@@ -91,21 +91,6 @@ data:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: cutover-step-06-helmrepository-patches
-  labels: {app.kubernetes.io/component: cutover-step}
-data:
-  kit-rewrite.sh: |
-{{ .Files.Get "files/kit-rewrite.sh" | indent 4 }}
-  podSpec: |
-    containers:
-      - name: helmrepository-patches
-        image: alpine/k8s:1.31.4
-        env:
-          - {name: UPSTREAM_PREFIX, value: {{ .Values.upstreamPrefix | quote }}}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
   name: cutover-bootstrap-kit-pins
 data:
   extract-pins.sh: |
@@ -114,19 +99,19 @@ data:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: cutover-secondary-pivot-script
+  name: cutover-secondary-mirror-script
 data:
-  secondary-pivot-job.yaml: |
-{{ tpl (.Files.Get "files/secondary-pivot-job.yaml") . | indent 4 }}
+  secondary-mirror-job.yaml: |
+{{ tpl (.Files.Get "files/secondary-mirror-job.yaml") . | indent 4 }}
 `
 
 // writeCutoverChart writes the fixture cutover chart at version into the work
 // tree w, with step03 as its step 03, and the kit slot that pins it.
 func (f *fixture) writeCutoverChart(w, version, step03 string) {
 	f.t.Helper()
-	// The follower pivot Job of step 06, its Gitea a value: the follower's
+	// The follower mirror Job, its Gitea a value: the follower's
 	// Gitea exists only once the run fixture made it.
-	job, err := yaml.Marshal(followerPivotJob("{{ .Values.followerGiteaURL }}"))
+	job, err := yaml.Marshal(followerMirrorJob("{{ .Values.followerGiteaURL }}"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -135,9 +120,8 @@ func (f *fixture) writeCutoverChart(w, version, step03 string) {
 	f.write(c, "values.yaml", "upstreamRepo: \"\"\ngiteaURL: \"\"\nfollowerGiteaURL: \"\"\nupstreamPrefix: "+upstreamPrefix+"\n")
 	f.write(c, "templates/steps.yaml", cutoverFixtureSteps)
 	f.write(c, "files/step03.sh", step03)
-	f.write(c, "files/kit-rewrite.sh", chartScript(f.t, "06-helmrepository-patches-job.yaml", "kit-rewrite.sh"))
 	f.write(c, "files/extract-pins.sh", chartScript(f.t, "03b-bootstrap-kit-pins.yaml", "extract-pins.sh"))
-	f.write(c, "files/secondary-pivot-job.yaml", string(job))
+	f.write(c, "files/secondary-mirror-job.yaml", string(job))
 	contract, err := os.ReadFile(filepath.Clean(filepath.Join(repoRoot(f.t), cutoverChartPath, "files/release/contract")))
 	if err != nil {
 		f.t.Fatal(err)

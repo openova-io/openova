@@ -15,12 +15,10 @@ controllers and the continuum controller, of either region under two
 regions (clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml),
 so by the key io.cilium.k8s.policy.cluster; the provisioning service of
 namespace org-services (core/services/provisioning/github/client.go); the
-cutover Jobs of namespace catalyst (the steps gitea-mirror, harbor-prewarm,
-helmrepository-patches, catalyst-api-env-patch, gitea-token-mint,
-vcluster-registry-pivot and crossplane-provider-pivot, and the day-two
-reconciler, read or write the mirrored repository at GITEA_INTERNAL_URL);
-after step flux-gitrepository-patch the source controller of Flux follows that
-repository here, and a follower region's source controller follows it
+cutover Jobs of namespace catalyst (the steps gitea-mirror, harbor-prewarm and
+gitea-token-mint, and the day-two reconciler, read or write the mirrored
+repository at GITEA_INTERNAL_URL); after step upstream-flip the source
+controller of Flux follows that repository here, and a follower region's source controller follows it
 through gitea.<sovereign FQDN> and the gateway when the follower has no Gitea
 copy of its own; the Gitea pods of the peer
 region (their push mirrors). The CNPG operator reads the status of gitea-pg
@@ -41,10 +39,7 @@ gitea-mirror of the self-sovereign cutover (and its opt-in CronJob
 mirror-resync) stamps a Job into this namespace
 (secondaryRegions.secondaryGiteaNamespace of bp-self-sovereign-cutover,
 templates/secondary-mirror-script-configmap.yaml) that clones upstream.repoURL,
-https://github.com/openova-io/openova, and pushes it to this region's Gitea;
-the in-region Job of step helmrepository-patches
-(templates/secondary-pivot-script-configmap.yaml) dials this region's Gitea
-alone, which the namespace's own rule admits.
+https://github.com/openova-io/openova, and pushes it to this region's Gitea.
 Left denied: SSH on 2222 (Service gitea-ssh), which no route serves and no
 caller of the tree dials.
 */ -}}

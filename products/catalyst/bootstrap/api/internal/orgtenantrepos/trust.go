@@ -2,15 +2,14 @@ package orgtenantrepos
 
 // The trust reference of the blocks on the Sovereign's registry.
 //
-// The in-cluster registry serves an LE-staging (node-untrusted) certificate on
-// a fresh install, and a Flux OCI HelmRepository has no insecureSkipVerify:
-// spec.certSecretRef is the only way source-controller trusts it. Cutover step
-// 06 (helmrepository-patches) writes that trust Secret in Phase 0.5 and gives
-// every HelmRepository it pivots a certSecretRef to it, in the live object and
-// in Git (inject_trust_ref, Phase 2b for the org-tenants tree). A block this
-// package writes on the Sovereign's registry after step 06 has run must carry
-// the same reference, or its source fails x509 while step 08, which judges the
-// url only, passes it.
+// Cutover step 06 (helmrepository-patches, deleted by SOV-240) wrote a trust
+// Secret in Phase 0.5 and gave every HelmRepository it pivoted a certSecretRef
+// to it. No step writes that Secret any more: since SOV-240 source-controller
+// trusts the registry through the chain the upstream-flip step writes to
+// flux-system/cutover-harbor-ca, which slot 03 mounts beside the system roots,
+// and no source carries a certSecretRef. That Secret carries the label of its
+// own step, so Trust does not take it as a reference. On a Sovereign that ran
+// step 06 its Secret stays, and the blocks keep referencing it.
 
 import (
 	"context"
@@ -22,20 +21,18 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// TrustSecretName is the chart's default helmRepositoryTrust.destSecretName
-// (platform/self-sovereign-cutover/chart/values.yaml; trust_test.go fails when
-// the two differ): the name Trust answers when the cluster cannot be read.
-// When it can, Trust answers the name step 06 actually gave the Secret.
+// TrustSecretName is the name step 06 (deleted by SOV-240) gave its trust
+// Secret by default; Trust answers the name the Secret actually has.
 const TrustSecretName = "cutover-harbor-ca"
 
-// TrustLabelSelector selects what step 06 writes (06-helmrepository-patches-job
-// .yaml Phase 0.5 has labelled the trust Secret so since #3379): in
+// TrustLabelSelector selects what step 06 wrote (06-helmrepository-patches-job
+// .yaml Phase 0.5 labelled the trust Secret so since #3379): in
 // TrustSecretNamespace that is the trust Secret alone, under whatever name the
-// chart's helmRepositoryTrust.destSecretName gives it.
+// chart's helmRepositoryTrust.destSecretName gave it.
 const TrustLabelSelector = "bp.openova.io/cutover-step=helmrepository-patches"
 
 // TrustSecretNamespace is the namespace of the six blocks, where step 06
-// writes the Secret (helmRepositories.namespace) and where Flux resolves their
+// wrote the Secret (helmRepositories.namespace) and where Flux resolves their
 // certSecretRef.
 const TrustSecretNamespace = "flux-system"
 
@@ -46,17 +43,13 @@ type TrustFunc func(context.Context) (string, error)
 // Trust is the step-06 rule read back from the cluster, in one read: the name
 // of the Secret step 06 wrote in TrustSecretNamespace (TrustLabelSelector, with a
 // ca.crt key; the newest when an override left two), so an overridden
-// helmRepositoryTrust.destSecretName is followed; "" when there is none (step
-// 06 has not reached Phase 0.5, trust is off, or the CA was unreadable; step
-// 06 then pivots without a reference too, and its Phase 2b injects one into
-// the file once it writes the Secret). A read error returns TrustSecretName
-// with the error, since trust is on by default: a reference to a Secret that
-// appears later heals by itself, a block without one fails x509 until
-// something rewrites the file.
+// helmRepositoryTrust.destSecretName is followed; "" when there is none. A
+// read error returns "" with the error: no step writes a Secret that a
+// reference named on a guess could wait for.
 func Trust(ctx context.Context, core kubernetes.Interface) (string, error) {
 	list, err := core.CoreV1().Secrets(TrustSecretNamespace).List(ctx, metav1.ListOptions{LabelSelector: TrustLabelSelector})
 	if err != nil {
-		return TrustSecretName, err
+		return "", err
 	}
 	name, newest := "", metav1.Time{}
 	for _, s := range list.Items {
@@ -74,11 +67,11 @@ func Trust(ctx context.Context, core kubernetes.Interface) (string, error) {
 func TrustInCluster(ctx context.Context) (string, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
-		return TrustSecretName, err
+		return "", err
 	}
 	core, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return TrustSecretName, err
+		return "", err
 	}
 	return Trust(ctx, core)
 }
@@ -88,9 +81,9 @@ func TrustInCluster(ctx context.Context) (string, error) {
 // (trust, nil: TrustInCluster). usable is ownSource, which has already looked
 // the trust Secret up when it decided from step 06's evidence; when it decided
 // from the step-07 stamp, or Base is CATALYST_LOCAL_REGISTRY_URL without the
-// evidence, the Secret is looked up here, and a lookup error is logged on log
-// (when not nil) with the reference it returned kept. The public catalog
-// needs no reference.
+// evidence, the Secret is looked up here. A lookup error is logged on log
+// (when not nil) and the blocks get no reference, whatever name the lookup
+// returned with it. The public catalog needs no reference.
 func File(ctx context.Context, env func(string) string, status map[string]string, pullAuth PullAuthFunc, trust TrustFunc, log *slog.Logger) string {
 	usable, ref, looked := ownSource(ctx, env, status, pullAuth, trust, log)
 	base := Base(env, usable)
@@ -104,9 +97,12 @@ func File(ctx context.Context, env func(string) string, status map[string]string
 		trust = TrustInCluster
 	}
 	ref, err := trust(ctx)
-	if err != nil && log != nil {
-		log.Warn("org-tenant: the cutover trust Secret is unreadable — the shared HelmRepositories reference the chart's default name",
-			"secret", TrustSecretNamespace+"/"+ref, "selector", TrustLabelSelector, "err", err)
+	if err != nil {
+		ref = ""
+		if log != nil {
+			log.Warn("org-tenant: the cutover trust Secret is unreadable — the shared HelmRepositories carry no certSecretRef",
+				"namespace", TrustSecretNamespace, "selector", TrustLabelSelector, "err", err)
+		}
 	}
 	return Render(base, ref)
 }

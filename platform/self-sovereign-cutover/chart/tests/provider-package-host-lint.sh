@@ -124,6 +124,20 @@ fi
 #    something incidental like the name or path.
 ALLOW="xpkg.upbound.io" got=$(run_case "provider-hcloud xpkg.upbound.io/crossplane-contrib/provider-hcloud:v0.4.0")
 expect "same package with an explicit allowHosts entry" PASS "${got}"
+# 3a. An allowed host is never a silent pass: it prints as a DECLARED EXCEPTION.
+if grep -q -F 'DECLARED EXCEPTION [primary] provider-hcloud xpkg.upbound.io/crossplane-contrib/provider-hcloud:v0.4.0 (egressTest.providerPackageHostLint.allowHosts)' "${TMP}/out.txt"; then
+  pass "the allowed package prints as a DECLARED EXCEPTION"
+else
+  fail "the allowed package passed without a DECLARED EXCEPTION line"; sed 's/^/        /' "${TMP}/out.txt"
+fi
+# 3b. SOV-240: no step rewrites spec.package, so the default render declares the
+#     host the kit's package lines name, and only that host.
+_allow=$(awk '/- name: PROVIDER_PACKAGE_HOST_ALLOW$/ { getline; sub(/^ *value: /, ""); print; exit }' "${TMP}/render.yaml")
+if [ "${_allow}" = '"xpkg.upbound.io"' ]; then
+  pass "the default render declares xpkg.upbound.io and no other host (${_allow})"
+else
+  fail "the default render's PROVIDER_PACKAGE_HOST_ALLOW is '${_allow}', not \"xpkg.upbound.io\""
+fi
 
 # 4. THE LIVE hw292 SHAPE, verbatim — step-11's actual digest-pinned pivot
 #    output (region-a, read-only, 2026-08-06). Must PASS: this is the

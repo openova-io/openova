@@ -584,9 +584,10 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	add(controller, resolvers, 53, "UDP", "TCP")
 	add("cert-manager/app.kubernetes.io/name=bp-cert-manager-powerdns-webhook", re(`\$\{PDNS_API_HOST:=https://([a-z0-9.-]+)\}`, "clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml"), 443)
 	add("crossplane-system/app=crossplane", re(`(?m)^  package: ([a-z0-9.-]+)/`, "clusters/_template/infrastructure/providers/base/provider-opentofu.yaml", "clusters/_template/infrastructure/providers/base/function-patch-and-transform.yaml"), 443)
-	// The OCI mirror every tofu init of the provider pod installs from, and its blob host.
+	// The OCI mirror every tofu init of the provider pod installs from, and its blob host;
+	// a host written as REGISTRY_HOST with its default is read as the default.
 	var tofuMirrors []string
-	for _, h := range re(`(?m)^ +repository_template += "([a-z0-9.-]+)/`, "clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml") {
+	for _, h := range re(`(?m)^ +repository_template += "(?:\$\{REGISTRY_HOST:=)?([a-z0-9.-]+)\}?/`, "clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml") {
 		tofuMirrors = append(append(tofuMirrors, h), n164Also[h]...)
 	}
 	add("crossplane-system/pkg.crossplane.io/provider=provider-opentofu", tofuMirrors, 443)
@@ -600,7 +601,7 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	}
 	for _, f := range slots {
 		rel, _ := filepath.Rel(root, f)
-		for _, h := range re(`(?m)^ +url: (?:oci|https)://([a-z0-9.-]+)`, rel) {
+		for _, h := range re(`(?m)^ +url: (?:oci|https)://(?:\$\{REGISTRY_HOST:=)?([a-z0-9.-]+)`, rel) {
 			if !slices.Contains(sources, h) {
 				sources = append(append(sources, h), n164Also[h]...)
 			}

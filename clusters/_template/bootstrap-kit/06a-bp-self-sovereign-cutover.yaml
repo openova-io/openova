@@ -39,11 +39,11 @@ spec:
   type: oci
   interval: 15m
   # Pre-cutover (Phase-1) — sources from openova-io GHCR, identical to
-  # every other bootstrap-kit slot. The cutover itself (step 06,
-  # helmrepository-patches) is what flips this URL to the local Harbor
+  # every other bootstrap-kit slot. The cutover itself (step upstream-flip,
+  # which sets REGISTRY_HOST) is what flips this URL to the local Harbor
   # post-handover; until then this Sovereign is soft-tethered like the
   # rest of the kit.
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -107,14 +107,11 @@ spec:
     # found` on t27 fresh-prov 2026-05-18, and bp-self-sovereign-
     # cutover sat forever in dependency-wait — cutover never fired,
     # handover never fired (A84 empirical test). The dependsOn entry
-    # was reverted in chart 0.1.32; the real fix moved INTO the
-    # chart's Step-06 helmrepository-patches Job, which now waits for
-    # `gateway.networking.k8s.io/cilium-gateway` in `kube-system` to
-    # report `Programmed=True` BEFORE rewriting any HelmRepository
-    # URL. That ordering breaks the deadlock without needing a cross-
-    # kind dependsOn. See platform/self-sovereign-cutover/chart/
-    # templates/06-helmrepository-patches-job.yaml (Phase -1 gateway-
-    # wait block) for the implementation.
+    # was reverted in chart 0.1.32; the ordering lives INSIDE the
+    # chart: step upstream-flip commits the variables and waits until
+    # every Flux source of the region is Ready off the origin, with no
+    # cross-kind dependsOn. See platform/self-sovereign-cutover/chart/
+    # templates/05-upstream-flip-job.yaml.
   chart:
     spec:
       chart: bp-self-sovereign-cutover
@@ -1179,27 +1176,6 @@ spec:
       # reads it anymore.
       giteaInternalURL: http://gitea-http.gitea.svc.cluster.local:3000
       giteaPublicURL: https://gitea.${SOVEREIGN_FQDN}
-      # G... (#2989, 2026-06-04): Step 07 (catalyst-api-env-patch, Phase 3
-      # of PR #3012) pivots CATALYST_PIN_ISSUER + CATALYST_HANDOVER_JWT_
-      # ISSUER + the two runtime-config public-URL keys to this value and
-      # FATALs ("Pillar 5 independence not met") if it is still the chart
-      # default `https://console.example.local`. PR #3012 added that
-      # assertion but never added the overlay line here — so the cutover
-      # engine FATAL'd at Step 07 on EVERY prov, and since the engine
-      # aborts at the first failed step (cutover.go), Steps 08-11 never
-      # ran and cutoverComplete stayed false. That leaves the registry
-      # tether half-pivoted: Step 06 (cutover-order 6, runs BEFORE 07)
-      # already stripped ghcr.io from the ghcr-pull Secret (Phase-0) and
-      # rewrote HelmRepository URLs → local Harbor + pushed to local
-      # Gitea (Phases 1/2) — but because cutoverComplete never flips
-      # true, the Step-01 finalize that SEVERS the gitea mirror (chart
-      # 0.1.48) never runs, so the */5 mirror-resync keeps pulling the
-      # upstream ghcr.io URLs back from GitHub and reverting Step 06's
-      # pivot. Net: ghcr.io creds gone + URLs reverted to ghcr.io → every
-      # fresh chart pull 401s "no auth config for ghcr.io". Caught live on
-      # hw91. This is the missing lockstep half of #3012; mirror of
-      # harbor/giteaPublicURL.
-      consolePublicURL: https://console.${SOVEREIGN_FQDN}
     # #4325 de-vcluster re-homed bp-harbor to the native HOST namespace
     # `harbor`; the mgmt plane vCluster + its syncer-mangled
     # `harbor-admin-x-harbor-x-mgmt-vcluster` are gone. bp-harbor mints the
@@ -1329,7 +1305,7 @@ spec:
       replicaRegion: '${SOVEREIGN_REPLICA_REGION:-}'
       mirrorToSecondaryGitea: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
       # #6764: each secondary region runs its OWN local Harbor; populate it
-      # in-region so step-06 can pivot region-B off ghcr. Same 2-region gate
+      # in-region so step upstream-flip can move region-B off ghcr. Same 2-region gate
       # (SOVEREIGN_ENABLE_CNPG_PAIR) as the gitea mirror above; single-region no-op.
       prewarmSecondaryHarbor: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
     # #5640 (Refs #5265) — POST-CUTOVER artifact delivery. Made explicit here
@@ -1352,8 +1328,7 @@ spec:
     # missing images are skopeo-copied into local Harbor on the operator's own
     # schedule — the exact companion of the Git mirror reaching github.com on
     # that schedule. Private openova-io artifacts additionally need
-    # daytwoReconciler.warm.credentialSecret, since step-06 strips the
-    # cutover's own ghcr auth by design.
+    # daytwoReconciler.warm.credentialSecret.
     daytwoReconciler:
       enabled: true
       mode: ${DAYTWO_RECONCILE_MODE:-detect}

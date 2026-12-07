@@ -24,19 +24,19 @@ import (
 // read, so a repair of the mechanism acts on the delivery that carries it.
 //
 // From the installed cutover chart the bootstrap reads only what staging needs:
-// the image and the Gitea and upstream settings of step 01, the kit rewrite and
-// UPSTREAM_PREFIX of step 06, the pin extractor (03b) and, on a Sovereign with
-// follower regions, the follower pivot Job of step 06; when step 11 carries it,
-// its package-line rewrite and settings (SOV-522). Its contract with a chart
-// version: platform/self-sovereign-cutover/chart/README.md, "Release
-// mechanism".
+// the image and the Gitea and upstream settings of step 01, the upstreamPrefix
+// of step 05 (upstream-flip), the pin extractor (03b) and, on a Sovereign with
+// follower regions, the follower mirror Job. Nothing is rewritten: the kit's
+// chart sources name their registry through the variables step 05 sets. Its
+// contract with a chart version: platform/self-sovereign-cutover/chart/README.md,
+// "Release mechanism".
 const (
-	mirrorStepConfigMap    = "cutover-step-01-gitea-mirror"
-	pivotStepConfigMap     = "cutover-step-06-helmrepository-patches"
-	providerStepConfigMap  = "cutover-step-11-crossplane-provider-pivot"
-	pinsConfigMap          = "cutover-bootstrap-kit-pins"
-	followerPivotConfigMap = "cutover-secondary-pivot-script"
-	secondaryKubeconfigs   = "cutover-secondary-kubeconfigs"
+	mirrorStepConfigMap     = "cutover-step-01-gitea-mirror"
+	flipStepConfigMap       = "cutover-step-05-upstream-flip"
+	pinsConfigMap           = "cutover-bootstrap-kit-pins"
+	followerMirrorConfigMap = "cutover-secondary-mirror-script"
+	followerMirrorKey       = "secondary-mirror-job.yaml"
+	secondaryKubeconfigs    = "cutover-secondary-kubeconfigs"
 
 	// ReleaseStatusConfigMap holds the state of the last release request.
 	ReleaseStatusConfigMap  = "sovereign-release"
@@ -78,10 +78,6 @@ type releaseInputs struct {
 	followers      int
 	followerNames  []string // the follower regions, as the state names them
 	cutoverRelease string   // <namespace>/<name> of the cutover HelmRelease
-	// providerEnv is step 11's settings of its package-line rewrite, set when
-	// its ConfigMap carries provider-pivot.sh (SOV-522); the primary's stage
-	// then applies that rewrite again to a Provider file a candidate changes.
-	providerEnv []corev1.EnvVar
 	// promotedFrom and promotedTo are what the promote of the region a
 	// rollback names recorded (SOV-521): the main of the stage and the commit
 	// pushed.
@@ -179,7 +175,9 @@ func readReleaseInputs(ctx context.Context, cs kubernetes.Interface, ns string) 
 		}
 	}
 
-	for _, need := range []struct{ cm, key string }{{pivotStepConfigMap, "kit-rewrite.sh"}, {pinsConfigMap, "extract-pins.sh"}} {
+	// The prefix under which the pins report names a kit chart upstream is
+	// step 05's upstreamPrefix. Step 03 is not read.
+	for _, need := range []struct{ cm, key string }{{flipStepConfigMap, "upstreamPrefix"}, {pinsConfigMap, "extract-pins.sh"}} {
 		cm, err := getConfigMap(ctx, cs, ns, need.cm)
 		if err != nil {
 			return nil, err
@@ -187,21 +185,9 @@ func readReleaseInputs(ctx context.Context, cs kubernetes.Interface, ns string) 
 		if strings.TrimSpace(cm.Data[need.key]) == "" {
 			return nil, &dependencyError{fmt.Sprintf("ConfigMap %s/%s has no %s", ns, need.cm, need.key)}
 		}
-		if need.cm != pivotStepConfigMap {
-			continue
+		if need.cm == flipStepConfigMap {
+			in.upstreamPrefix = strings.TrimSpace(cm.Data[need.key])
 		}
-		// The prefix the stage pivots away from is step 06's: the step that
-		// pivots the kit. Step 03 is not read.
-		pivot, err := podSpecOf(cm)
-		if err != nil {
-			return nil, err
-		}
-		if in.upstreamPrefix, _ = envValue(pivot.Containers[0].Env, "UPSTREAM_PREFIX"); in.upstreamPrefix == "" {
-			return nil, &dependencyError{fmt.Sprintf("step 06 (%s) sets no UPSTREAM_PREFIX", pivotStepConfigMap)}
-		}
-	}
-	if in.providerEnv, err = readProviderPivot(ctx, cs, ns); err != nil {
-		return nil, err
 	}
 
 	sec, err := cs.CoreV1().Secrets(ns).Get(ctx, secondaryKubeconfigs, metav1.GetOptions{})
@@ -219,47 +205,17 @@ func readReleaseInputs(ctx context.Context, cs kubernetes.Interface, ns string) 
 		sort.Strings(in.followerNames)
 	}
 	if in.followers > 0 {
-		cm, err := getConfigMap(ctx, cs, ns, followerPivotConfigMap)
+		cm, err := getConfigMap(ctx, cs, ns, followerMirrorConfigMap)
 		if err != nil {
 			return nil, &dependencyError{fmt.Sprintf("%d follower region(s) in Secret %s, but %v", in.followers, secondaryKubeconfigs, err)}
 		}
 		var job batchv1.Job
-		if err := yaml.Unmarshal([]byte(cm.Data["secondary-pivot-job.yaml"]), &job); err != nil || len(job.Spec.Template.Spec.Containers) == 0 || job.Namespace == "" {
-			return nil, &dependencyError{fmt.Sprintf("ConfigMap %s/%s carries no usable secondary-pivot-job.yaml", ns, followerPivotConfigMap)}
+		if err := yaml.Unmarshal([]byte(cm.Data[followerMirrorKey]), &job); err != nil || len(job.Spec.Template.Spec.Containers) == 0 || job.Namespace == "" {
+			return nil, &dependencyError{fmt.Sprintf("ConfigMap %s/%s carries no usable %s", ns, followerMirrorConfigMap, followerMirrorKey)}
 		}
 		in.follower, in.followerNS = &job, job.Namespace
 	}
 	return in, nil
-}
-
-// readProviderPivot reads cutover step 11's package-line rewrite (SOV-522):
-// when its ConfigMap carries provider-pivot.sh, the variables the stage runs it
-// with (step 11's own settings); otherwise none, and the stage refuses a
-// conflict on a Provider file as before.
-func readProviderPivot(ctx context.Context, cs kubernetes.Interface, ns string) ([]corev1.EnvVar, error) {
-	cm, err := cs.CoreV1().ConfigMaps(ns).Get(ctx, providerStepConfigMap, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(cm.Data["provider-pivot.sh"]) == "" {
-		return nil, nil
-	}
-	ps, err := podSpecOf(cm)
-	if err != nil {
-		return nil, err
-	}
-	env := []corev1.EnvVar{plain("PROVIDER_PIVOT", "/provider-pivot/provider-pivot.sh")}
-	for _, n := range []string{"SOVEREIGN_FQDN", "REGISTRY_PATH", "UPSTREAM_HOST", "MOTHERSHIP_PROXY_PREFIX"} {
-		v, _ := envValue(ps.Containers[0].Env, n)
-		if v == "" && n != "MOTHERSHIP_PROXY_PREFIX" {
-			return nil, &dependencyError{fmt.Sprintf("step 11 (%s) sets no %s", providerStepConfigMap, n)}
-		}
-		env = append(env, plain(n, v))
-	}
-	return env, nil
 }
 
 // releaseRequest is the body of PUT /api/v1/sovereign/release. Region names
@@ -308,7 +264,6 @@ func (in *releaseInputs) runContainer(name, phase, ns, job string, req releaseRe
 		plain("RELEASE_JOB", job),
 		plain("STATE", "/release-state"),
 		plain("UPSTREAM_PREFIX", in.upstreamPrefix),
-		plain("KIT_REWRITE", "/kit-rewrite/kit-rewrite.sh"),
 		plain("PIN_EXTRACTOR", "/pin-extractor/extract-pins.sh"),
 		plain("SECONDARY_KUBECONFIGS", "/secondary-kubeconfigs"),
 		plain("SECONDARY_GITEA_NAMESPACE", in.followerNS),
@@ -325,14 +280,9 @@ func (in *releaseInputs) runContainer(name, phase, ns, job string, req releaseRe
 	}
 	c.VolumeMounts = []corev1.VolumeMount{
 		{Name: "release-scripts", MountPath: "/release", ReadOnly: true},
-		{Name: "release-kit-rewrite", MountPath: "/kit-rewrite", ReadOnly: true},
 		{Name: "release-pins", MountPath: "/pin-extractor", ReadOnly: true},
 		{Name: "release-state", MountPath: "/release-state"},
 		{Name: "release-secondary-kubeconfigs", MountPath: "/secondary-kubeconfigs", ReadOnly: true},
-	}
-	if in.providerEnv != nil {
-		c.Env = setEnvs(c.Env, in.providerEnv...)
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "release-provider-pivot", MountPath: "/provider-pivot", ReadOnly: true})
 	}
 	return c
 }
@@ -358,7 +308,7 @@ func setEnvs(env []corev1.EnvVar, vs ...corev1.EnvVar) []corev1.EnvVar {
 	return env
 }
 
-// followerJobManifest is the follower pivot Job of the installed cutover chart,
+// followerJobManifest is the follower mirror Job of the installed cutover chart,
 // turned into one phase of release-region.sh. release-run.sh replaces __JOB__,
 // __REGION__, __PHASE__, __MAIN_SHA__ and __STAGED_SHA__ and applies it in each
 // follower region.
@@ -384,7 +334,7 @@ func (in *releaseInputs) followerJobManifest(req releaseRequest) (string, error)
 	c.Name = "release"
 	c.Command, c.Args = []string{"/bin/sh", "/release/release-region.sh"}, nil
 	upstreamRepo, _ := envValue(in.mirror.Env, "UPSTREAM_REPO_URL")
-	c.Env = dropEnv(c.Env, "LOCAL_PREFIX", "TRUST_SECRET")
+	c.Env = dropEnv(c.Env, "SOURCE_REF")
 	for _, v := range []corev1.EnvVar{
 		plain("HOME", "/tmp"),
 		plain("REGION", "__REGION__"),
@@ -394,7 +344,7 @@ func (in *releaseInputs) followerJobManifest(req releaseRequest) (string, error)
 		plain("MAIN_SHA", "__MAIN_SHA__"),
 		plain("STAGED_SHA", "__STAGED_SHA__"),
 		plain("UPSTREAM_REPO_URL", upstreamRepo),
-		plain("KIT_REWRITE", "/release/kit-rewrite.sh"),
+		plain("UPSTREAM_PREFIX", in.upstreamPrefix),
 		plain("PIN_EXTRACTOR", "/release/extract-pins.sh"),
 	} {
 		c.Env = setEnv(c.Env, v)
@@ -441,20 +391,12 @@ func composeRelease(in *releaseInputs, req releaseRequest, ns, name string, labe
 	vols := []corev1.Volume{
 		{Name: "release-scripts", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: releaseScriptsConfigMap}, DefaultMode: &mode}}},
-		{Name: "release-kit-rewrite", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: pivotStepConfigMap},
-			Items:                []corev1.KeyToPath{{Key: "kit-rewrite.sh", Path: "kit-rewrite.sh"}}}}},
 		{Name: "release-pins", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: pinsConfigMap},
 			Items:                []corev1.KeyToPath{{Key: "extract-pins.sh", Path: "extract-pins.sh"}}}}},
 		{Name: "release-state", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "release-secondary-kubeconfigs", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: secondaryKubeconfigs, Optional: &optional}}},
-	}
-	if in.providerEnv != nil {
-		vols = append(vols, corev1.Volume{Name: "release-provider-pivot", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: providerStepConfigMap},
-			Items:                []corev1.KeyToPath{{Key: "provider-pivot.sh", Path: "provider-pivot.sh"}}}}})
 	}
 	pod := corev1.PodSpec{
 		ServiceAccountName: in.mirrorPod.ServiceAccountName,

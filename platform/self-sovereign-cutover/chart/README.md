@@ -41,9 +41,7 @@ has run.
 | 02 | `cutover-step-02-harbor-projects` ConfigMap | pre-pivot | Create 7 proxy_cache projects in local Harbor |
 | 03 | `cutover-step-03-harbor-prewarm` ConfigMap | pre-pivot | HEAD-pull every image referenced by bootstrap-kit through proxy-cache |
 | 04 | `registry-pivot` DaemonSet | pre-pivot | Always-on per-node reconcile loop: on `registriesYamlActive=v2` it writes a containerd `certs.d/<host>/hosts.toml` per upstream host of the offline-mirror map → the local Harbor, with no `server` key (no public fallback, #4975), pins `registry.<fqdn>` in the node's `/etc/hosts` (#5007) and flips the `bp-dragonfly` dfdaemon upstream → local Harbor. It owns only the files it marks: a file k3s wrote from `registries.yaml` is kept as `hosts.toml.pre-pivot` and put back on rollback, the dormant `v1` changes no file, and after a k3s restart it re-applies v2 (SOV-132) |
-| 05 | `cutover-step-05-flux-gitrepository-patch` ConfigMap | post-pivot | Patch `flux-system/openova` GitRepository.url → local Gitea — in EVERY region (#5359: per-secondary-region leg via `/secondary-kubeconfigs`, fail-loud Ready wait) |
-| 06 | `cutover-step-06-helmrepository-patches` ConfigMap | post-pivot | Patch every OCI HelmRepository → `oci://harbor.<sov-fqdn>/openova-io` — in EVERY region (#5359: per-secondary leg syncs ghcr-pull auth + the harbor-ca trust Secret, pivots + read-back-asserts zero upstream HRs remain) |
-| 07 | `cutover-step-07-catalyst-api-env-patch` ConfigMap | post-pivot | `kubectl set env deploy/catalyst-api CATALYST_GITOPS_REPO_URL=...` |
+| 05 | `cutover-step-05-upstream-flip` ConfigMap | post-pivot | One commit to `upstreamFlip.repo` sets `SOVEREIGN_CONSUME=local`, `REGISTRY_HOST` and `REGISTRY_SCHEME` in every region's variables; the kit's sources follow them. Waits in every region until every Flux source is Ready and none names the origin host (sovereign-ops `upstream-flip`) |
 | 08 | `cutover-step-08-egress-block-test` ConfigMap | post-pivot | CiliumNetworkPolicy denies egress to upstream for 10 min, asserts cluster stays Ready — the hold + green-assertion cover EVERY region (#5359); before the hold the OpenTofu CLI configuration may name only the Sovereign's registry, and a cloud Workspace Ready and Synced before it must stay so (SOV-344) |
 | 09 | `self-sovereign-cutover-status` ConfigMap | mutable state | Per-step state machine read+written by every step + the UI (#5359 adds `step.<step>.region.<regionKey>.*` per-secondary-region keys) |
 
@@ -65,12 +63,12 @@ is the canonical list), and step 08 is the proof:
 | 9 | OpenTofu provider binaries of the cloud Workspaces and of the provisioning engine from `registry.opentofu.org` |
 
 Tether 9 is moved by step 03 (Phase A5 copies the packages that
-`crossplane-system/opentofu-providers` lists) and step 11 (it moves the OCI
-mirror of `crossplane-system/opentofu-cli-config` to the Sovereign's registry).
+`crossplane-system/opentofu-providers` lists); the host of the OCI mirror of
+`crossplane-system/opentofu-cli-config` is `REGISTRY_HOST`, so step 05 moves it.
 Step 08 lints that configuration, live and in the provider pod, before the hold,
 and fails when a cloud Workspace Ready and Synced before the hold is not so in it.
 Before that baseline it waits, at most `egressTest.workspaceSettle.timeoutSeconds`
-(900 s), for the re-sync that step 11's restart of the provider Pod causes; a
+(900 s), for the re-sync that a change of that configuration causes; a
 Workspace still not Ready and Synced then is NOT MEASURED: named, counted in the
 step's result line and on the status ConfigMap, never passed.
 
@@ -79,8 +77,9 @@ step's result line and on the status ConfigMap, never passed.
 On a 2-region Sovereign the pre-0.1.151 chain pivoted ONLY the
 control-plane region — region-B's Flux stayed on github/ghcr while
 `cutoverComplete=true` (hw288 false positive; also the #5339 per-region
-version drift). Steps 05/06/08 now run a leg per secondary region using
-`kubectl --kubeconfig /secondary-kubeconfigs/<regionKey>.yaml`. The
+version drift). Steps 01, 03 and 08 run a leg per secondary region using
+`kubectl --kubeconfig /secondary-kubeconfigs/<regionKey>.yaml`, and step 05
+waits in every region through the same files. The
 kubeconfigs come from the `cutover-secondary-kubeconfigs` Secret that
 catalyst-api (cutover.go `runCutover`, bp-catalyst-platform ≥1.4.1213
 RBAC) materialises at every run start from the secondary kubeconfig
@@ -137,7 +136,7 @@ has a companion (`step-01`'s re-runnable mirror); this template
 It is a **Deployment**, not a CronJob — a CronJob's scheduler dies with the
 control-plane region, so the loop must be a rescheduled workload to survive a
 region kill. It enumerates the frozen bootstrap-kit chart pins via the **same**
-`03b` `bootstrapkit_pins` extractor `step-03`/`step-06` use, diffs them against
+`03b` `bootstrapkit_pins` extractor `step-03` uses, diffs them against
 the local Harbor (the `#5030` durable artifact-API probe), and closes the drift.
 
 **Sovereignty-safe: ships disabled by default** (`daytwoReconciler.enabled:
@@ -166,14 +165,10 @@ copy of this chart.
 **Bootstrap** (the installed API's `release-run.sh`, `stage` then `deliver`;
 kept small and stable):
 
-1. Stage every region (fetch `rc/<id>`, merge it into each region's `main`, apply
-   the region's pivot, push `release/<id>`; a dry run pushes nothing). The
-   candidate decides which files exist and what they hold: a conflicted file
-   whose region side is exactly the region's registry rewrite of the merge base
-   (step 06's `rewrite_kit_tree`, with or without step 07's `imageRegistry`
-   seam) is deleted when the candidate deletes it, else taken from the candidate
-   with the rewrite applied again. Any other conflict stops the stage, names the
-   file and moves nothing (`tests/step7938-stage-takes-candidate-deletions.sh`).
+1. Stage every region (fetch `rc/<id>`, merge it into each region's `main`, push
+   `release/<id>`; a dry run pushes nothing). Nothing is rewritten: the kit's
+   sources name their registry through the variables step 05 sets. Any conflict
+   stops the stage, names the file and moves nothing.
 2. Export this chart's folder (`platform/self-sovereign-cutover/chart`) and its
    kit slot (`clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml`)
    from the staged commit of the primary region.
@@ -227,8 +222,9 @@ keeps these keys across the requests of one candidate and drops them for another
 two scripts on Git repositories on disk: one region promoted, its rollback, a
 rollback refused after the region moved.
 
-**The upstream credential.** After cutover the Sovereign holds no credential
-for `ghcr.io` (step 06 strips it), and nothing is made on it by hand. A delivery
+**The upstream credential.** A delivery never uses a credential for `ghcr.io`
+that the Sovereign holds (since step 06 is gone, the pull Secret keeps its origin
+login until the independence proof removes it), and nothing is made on it by hand. A delivery
 request carries the credential itself, from the signed-in sovereign-admin over
 the console's TLS: `"credential": {"registry": "ghcr.io", "username": "<user>",
 "password": "<password or token>"}`. The route signs in to the registry with it
@@ -288,10 +284,10 @@ or stops.
   (a chart without it is delivered whole only). They are read from the chart folder; nothing
   renders or installs them.
 - The render holds ConfigMaps `cutover-step-01-gitea-mirror` and `cutover-step-03-harbor-prewarm`
-  with a `podSpec`, `cutover-step-06-helmrepository-patches` with
-  `kit-rewrite.sh`, `cutover-bootstrap-kit-pins` with `extract-pins.sh`, and, on a
-  Sovereign with follower regions, `cutover-secondary-pivot-script` with
-  `secondary-pivot-job.yaml`.
+  with a `podSpec`, `cutover-step-05-upstream-flip` with `upstreamPrefix`,
+  `cutover-bootstrap-kit-pins` with `extract-pins.sh`, and, on a
+  Sovereign with follower regions, `cutover-secondary-mirror-script` with
+  `secondary-mirror-job.yaml`.
 
 `compose` builds the delivery Job from those: an init container `prewarm` (step
 03's container, its command run by `release-run.sh prewarm`) and a container

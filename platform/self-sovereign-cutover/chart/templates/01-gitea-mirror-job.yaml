@@ -106,6 +106,9 @@ data:
            more; it mints one of its own region's database (followerGiteaToken).
           */}}
           - { name: FOLLOWER_GIT_TOKEN_SECRET, value: {{ .Values.secondaryRegions.followerGitTokenSecret | default "" | quote }} }
+          {{- /* SOV-240 — the Deployments that read that Secret at their start, restarted after the copy. */}}
+          - { name: FOLLOWER_GIT_TOKEN_READERS, value: {{ .Values.secondaryRegions.followerGitTokenReaders | default "" | quote }} }
+          - { name: FOLLOWER_GIT_TOKEN_ROLLOUT_SECONDS, value: {{ .Values.secondaryRegions.followerGitTokenRolloutSeconds | quote }} }
           {{- end }}
         command: ["/bin/sh", "-c"]
         args:
@@ -429,6 +432,26 @@ data:
             EOF
               done >/tmp/sec-gitea-pat.yaml
               kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/sec-gitea-pat.yaml
+              {{- /*
+               SOV-240 — a reader (followerGitTokenReaders) reads the token from env at its start: when
+               its pod template lacks the copied Secrets' resourceVersions (joined by dots), a patch sets
+               them with restartedAt and restartedBy and the rollout is waited for. Absent readers pass.
+              */}}
+              tok_ver=""
+              for pat_dst in ${FOLLOWER_GIT_TOKEN_SECRET}; do tok_ver="${tok_ver:+${tok_ver}.}$(kubectl --kubeconfig "${skc}" -n "${pat_dst%%/*}" get secret "${pat_dst#*/}" -o jsonpath='{.metadata.resourceVersion}')"; done
+              for reader in ${FOLLOWER_GIT_TOKEN_READERS:-}; do
+                rns="${reader%%/*}"; rdep="${reader#*/}"
+                rgot=$(kubectl --kubeconfig "${skc}" -n "${rns}" get deployment "${rdep}" --ignore-not-found -o name)
+                [ -n "${rgot}" ] || { echo "[gitea-mirror] secondary region ${region}: ${reader} is not installed; a pod that starts later reads the token at its start"; continue; }
+                rhave=$(kubectl --kubeconfig "${skc}" -n "${rns}" get deployment "${rdep}" -o jsonpath='{.spec.template.metadata.annotations.catalyst\.openova\.io/git-token-version}')
+                [ "${rhave}" = "${tok_ver}" ] || kubectl --kubeconfig "${skc}" -n "${rns}" patch deployment "${rdep}" --type=merge --field-manager=catalyst-self-sovereign-cutover \
+                  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"catalyst.openova.io/git-token-version\":\"${tok_ver}\",\"catalyst.openova.io/restartedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"catalyst.openova.io/restartedBy\":\"catalyst-self-sovereign-cutover\"}}}}}"
+                kubectl --kubeconfig "${skc}" -n "${rns}" rollout status "deployment/${rdep}" --timeout="${FOLLOWER_GIT_TOKEN_ROLLOUT_SECONDS}s" || {
+                  echo "[gitea-mirror] FATAL: secondary region ${region}: ${reader} did not roll out with the copied token within ${FOLLOWER_GIT_TOKEN_ROLLOUT_SECONDS}s; its pods keep the token they started with" >&2
+                  exit 1
+                }
+                echo "[gitea-mirror] secondary region ${region}: ${reader} runs with the copied token"
+              done
               fi
               kubectl --kubeconfig "${skc}" -n "${SECONDARY_GITEA_NAMESPACE}" delete job "${jobname}" --ignore-not-found=true >/dev/null 2>&1 || true
               sed -e "s/__REGION__/${region}/g" -e "s#__SOURCE_REF__#${src_ref:-}#g" /secondary-mirror/secondary-mirror-job.yaml >/tmp/secjob.yaml

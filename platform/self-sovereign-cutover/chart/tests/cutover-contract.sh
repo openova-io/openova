@@ -14,11 +14,10 @@
 #   3. Each step ConfigMap MUST carry data keys:
 #        stepName  (always)
 #        podSpec   (mode=job only)
-#   4. EXACTLY 11 step ConfigMaps must render (steps 1..11; step 9
-#      gitea-token-mint added in chart 0.1.30, TBD-C18; step 10
-#      vcluster-registry-pivot added in chart 0.1.36, TBD-V24 MISS-1;
-#      step 11 crossplane-provider-pivot added in chart 0.1.37,
-#      TBD-V24 MISS-3).
+#   4. EXACTLY 7 step ConfigMaps must render (orders 1..7; the step
+#      upstream-flip replaced flux-gitrepository-patch,
+#      helmrepository-patches, catalyst-api-env-patch,
+#      vcluster-registry-pivot and crossplane-provider-pivot).
 #   5. Step 04 must be mode=daemonset-wait.
 #   6. The status ConfigMap (default name self-sovereign-cutover-status)
 #      MUST render with helm.sh/resource-policy: keep so a chart
@@ -27,10 +26,6 @@
 #      WITHOUT resourceNames (feedback_rbac_create_no_resourcenames.md
 #      auto-memory anchor — combining create + resourceNames produces
 #      403 every POST).
-#   20. Step-06 Phase -1 (#1871, chart 0.1.32) MUST wait for the
-#       Cilium Gateway in kube-system to report Programmed=True before
-#       rewriting any HelmRepository URL. RBAC MUST grant get/list/watch
-#       on gateway.networking.k8s.io/gateways so the poll resolves.
 #
 # Usage: bash tests/cutover-contract.sh [CHART_DIR]
 
@@ -204,13 +199,13 @@ echo "[cutover-contract] Case 1: chart renders with default values"
 helm template smoke . > "$TMP/render.yaml"
 echo "  PASS ($(wc -l < "$TMP/render.yaml") lines)"
 
-echo "[cutover-contract] Case 2 + 4: exactly 11 step ConfigMaps render with required labels"
+echo "[cutover-contract] Case 2 + 4: exactly 7 step ConfigMaps render with required labels"
 # Use yq if present (the CI runner installs it for the blueprint-release
 # guards); fall back to grep counting on workstations without yq.
-# Step 9 (gitea-token-mint) added in chart 0.1.30 (TBD-C18); step 10
-# (vcluster-registry-pivot) added in chart 0.1.36 (TBD-V24 MISS-1);
-# step 11 (crossplane-provider-pivot) added in chart 0.1.37 (TBD-V24
-# MISS-3, issue #2034) to pivot Provider.spec.package off xpkg.upbound.io.
+# Steps flux-gitrepository-patch, helmrepository-patches,
+# catalyst-api-env-patch, vcluster-registry-pivot and
+# crossplane-provider-pivot gave way to the one step upstream-flip:
+# eleven steps became seven.
 if command -v yq >/dev/null 2>&1; then
   # yq emits `---` separators between matched docs; filter those out
   # before counting names. `grep -E '^cutover-step-'` matches only the
@@ -221,28 +216,28 @@ else
   # — count distinct order values, which equals step count.
   step_count=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render.yaml")
 fi
-if [ "${step_count}" -ne 11 ]; then
-  echo "FAIL: expected 11 step ConfigMaps, got ${step_count}" >&2
+if [ "${step_count}" -ne 7 ]; then
+  echo "FAIL: expected 7 step ConfigMaps, got ${step_count}" >&2
   exit 1
 fi
-echo "  PASS (11 step ConfigMaps)"
+echo "  PASS (7 step ConfigMaps)"
 
 echo "[cutover-contract] Case 3: required data keys present"
-# stepName key must exist on every step ConfigMap (11 total).
-# podSpec key must exist on every job-mode step (10 of 11 — step 04 is daemonset-wait).
+# stepName key must exist on every step ConfigMap (7 total).
+# podSpec key must exist on every job-mode step (6 of 7 — step 04 is daemonset-wait).
 mode_job_count=$(grep -c 'bp.openova.io/cutover-mode: "job"' "$TMP/render.yaml")
-if [ "${mode_job_count}" -ne 10 ]; then
-  echo "FAIL: expected 10 job-mode step ConfigMaps, got ${mode_job_count}" >&2
+if [ "${mode_job_count}" -ne 6 ]; then
+  echo "FAIL: expected 6 job-mode step ConfigMaps, got ${mode_job_count}" >&2
   exit 1
 fi
 podspec_keys=$(grep -c '^  podSpec: |' "$TMP/render.yaml")
-if [ "${podspec_keys}" -lt 10 ]; then
-  echo "FAIL: expected at least 10 podSpec keys (one per job-mode step), got ${podspec_keys}" >&2
+if [ "${podspec_keys}" -lt 6 ]; then
+  echo "FAIL: expected at least 6 podSpec keys (one per job-mode step), got ${podspec_keys}" >&2
   exit 1
 fi
 stepname_keys=$(grep -c '^  stepName:' "$TMP/render.yaml")
-if [ "${stepname_keys}" -lt 11 ]; then
-  echo "FAIL: expected at least 11 stepName keys, got ${stepname_keys}" >&2
+if [ "${stepname_keys}" -lt 7 ]; then
+  echo "FAIL: expected at least 7 stepName keys, got ${stepname_keys}" >&2
   exit 1
 fi
 echo "  PASS (data keys present on every step)"
@@ -365,309 +360,6 @@ if ! grep -q 'gitea_host=' "$TMP/render.yaml"; then
 fi
 echo "  PASS (Step-01 has DNS readiness probe)"
 
-echo "[cutover-contract] Case 17: Step-06 phase-0 ADDS harbor.<sov-fqdn> auth to ghcr-pull (#1184)"
-# 0.1.23 only patched HelmRepository URLs; the pivoted URLs 401 on
-# first reconcile because ghcr-pull lacks auth for harbor.<sov-fqdn>.
-# 0.1.24 adds Phase-0 to Step-06 that merges admin:<password> into the
-# Secret. Guard against future regressions that drop the merge.
-#
-# Strip-before-pivot fix (Refs #3379 #3526): Phase-0 is now PURELY
-# ADDITIVE ("Phase 0: ADD harbor...") — the destructive mothership-auth
-# strip moved to Phase 3 (see Case 17b). The harbor-auth ADD itself MUST
-# still be wired here (it's the precondition for the pivot to pull from
-# local Harbor).
-if ! grep -q 'Phase 0: ADD harbor' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 missing Phase 0 (harbor.<sov-fqdn> auth ADD into ghcr-pull) (#1184)" >&2
-  exit 1
-fi
-if ! grep -q 'GHCR_PULL_SECRET_NAME' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 PodSpec missing GHCR_PULL_SECRET_NAME env (#1184)" >&2
-  exit 1
-fi
-if ! grep -q 'GHCR_PULL_SECRET_NAMESPACE' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 PodSpec missing GHCR_PULL_SECRET_NAMESPACE env (#1184)" >&2
-  exit 1
-fi
-if ! grep -q 'HARBOR_PASSWORD' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 PodSpec missing HARBOR_PASSWORD env (#1184)" >&2
-  exit 1
-fi
-# RBAC must allow patching Secrets cluster-wide for the merge.
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" \
-     | grep -B1 -A2 '"secrets"' | grep -E 'verbs:.*"patch"|verbs:.*"update"' >/dev/null; then
-  echo "FAIL: ClusterRole missing secrets [update|patch] (Phase-0 will 403) (#1184)" >&2
-  exit 1
-fi
-echo "  PASS (Step-06 Phase-0 ghcr-pull merge wired)"
-
-echo "[cutover-contract] Case 17b: Step-06 strips mothership auth in Phase 3 (AFTER pivot+readiness), NOT in Phase-0 (strip-before-pivot fix, Refs #3379 #3526)"
-# THE STRIP-BEFORE-PIVOT GUARD. hw139: Phase-0 stripped ghcr.io/harbor.
-# openova.io BEFORE the Phase-1 URL pivot; a later step wedged → ghcr.io
-# creds gone while HR sources still pointed at ghcr.io → 8 HRs wedged on
-# "no auth config for 'ghcr.io'", unrecoverable zero-touch. The fix moves
-# the destructive `del(.auths[...])` strip to a NEW Phase 3 at the END of
-# Step-06, gated behind a bounded wait that proves every local-Harbor
-# HelmRepository is Ready=True FIRST. This case locks that ordering in.
-#
-# (a) The strip must exist and be labelled Phase-3 (not Phase-0).
-if ! grep -q 'Phase 3 — readiness-gated mothership-auth STRIP' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 missing the Phase-3 readiness-gated strip block (strip-before-pivot fix, Refs #3379 #3526)" >&2
-  exit 1
-fi
-# (b) A readiness wait MUST gate the strip: the strip-readiness timeout
-#     env + the Ready=True wait loop + the fail-closed REFUSE message.
-if ! grep -q 'STRIP_READINESS_TIMEOUT_SECONDS' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 missing STRIP_READINESS_TIMEOUT_SECONDS env — the strip is not readiness-gated (Refs #3379 #3526)" >&2
-  exit 1
-fi
-if ! grep -q 'REFUSING to strip ghcr.io' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 strip is not fail-closed — must REFUSE the strip (exit non-zero, ghcr.io auth intact) when the pivot does not reach Ready (Refs #3379 #3526)" >&2
-  exit 1
-fi
-# (c) The strip env timeout MUST be backed by a chart value (the test
-#     runs from CHART_DIR, so values.yaml is CWD-relative). Belt-and-
-#     braces with (b): the rendered env carrying a non-empty value below
-#     already proves it flows, but assert the source knob exists too.
-if ! grep -q 'stripReadinessSeconds' values.yaml; then
-  echo "FAIL: chart values.yaml missing stepTimeouts.stripReadinessSeconds (backs STRIP_READINESS_TIMEOUT_SECONDS) (Refs #3379 #3526)" >&2
-  exit 1
-fi
-# The rendered env MUST carry a concrete positive integer (not empty).
-if ! grep -A1 'name: STRIP_READINESS_TIMEOUT_SECONDS' "$TMP/render.yaml" | grep -Eq 'value: "[0-9]+"'; then
-  echo "FAIL: STRIP_READINESS_TIMEOUT_SECONDS rendered with no/empty value (Refs #3379 #3526)" >&2
-  exit 1
-fi
-# (d) Phase-0 MUST NOT carry the destructive del() — verify the ONLY
-#     non-comment `del(.auths[` occurrence sits AFTER the Phase-3 header.
-#     (Comment lines mentioning del() are fine; the executable jq filter
-#     line `jq_filter="... | del(.auths[$s...` is the one that matters.)
-phase3_line=$(grep -n 'Phase 3 — readiness-gated mothership-auth STRIP' "$TMP/render.yaml" | head1 | cut -d: -f1)
-del_exec_line=$(grep -n 'jq_filter=.*del(.auths\[' "$TMP/render.yaml" | head1 | cut -d: -f1)
-if [ -z "${del_exec_line}" ]; then
-  echo "FAIL: Step-06 has no executable del(.auths[...]) jq filter — the strip was dropped entirely (Refs #3379 #3526)" >&2
-  exit 1
-fi
-if [ -z "${phase3_line}" ] || [ "${del_exec_line}" -lt "${phase3_line}" ]; then
-  echo "FAIL: Step-06 executable strip del(.auths[...]) at line ${del_exec_line} runs BEFORE the Phase-3 header at line ${phase3_line:-<none>} — strip-before-pivot regression (Refs #3379 #3526)" >&2
-  exit 1
-fi
-# (e) The Phase-3a readiness signal MUST be a DIRECT authenticated `helm pull`
-#     of the pivoted charts from local Harbor, NOT a read of the pivoted
-#     HelmRepository's .status.conditions[Ready] (Refs #3627). For
-#     spec.type=oci HelmRepositories Flux source-controller sets NO conditions
-#     at all (static pointers consumed lazily by HelmReleases), so the old
-#     Ready read could never become True → the strip was FATAL-refused every
-#     run and the cutover wedged at step-06 (hw146; also the hw144 0/0 shape,
-#     #3588). Guard against a regression back to the status-Ready read.
-if ! grep -Eq 'helm pull "oci://\$\{harbor_endpoint\}/openova-io/' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-3a does not prove pullability via 'helm pull oci://\${harbor_endpoint}/openova-io/<chart>' — the strip readiness gate is not a real authenticated pull against the external registry host (Refs #3627 #4682)" >&2
-  exit 1
-fi
-if ! grep -q 'helm registry login' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-3a does not 'helm registry login' the local Harbor before the pull probe (Refs #3627)" >&2
-  exit 1
-fi
-# #4682: the registry is reached ONLY via its EXTERNAL routable host
-# registry.<fqdn> on :443 (the Cilium Gateway `Service type=LoadBalancer`).
-# The pivoted HelmRepository url + the Phase-3a probe MUST target the BARE host
-# — NO :30443 append, NO GATEWAY_HTTPS_PORT env (that NodePort workaround is
-# gone). harbor_endpoint is the bare harbor_host. Guard against a regression
-# that re-introduces the port.
-if grep -q 'GATEWAY_HTTPS_PORT' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 still carries GATEWAY_HTTPS_PORT — the registry must be reached via the bare external host on :443, NOT a :30443 NodePort append (Refs #4682)" >&2
-  exit 1
-fi
-if grep -Eq 'harbor_endpoint="\$\{harbor_host\}:\$\{GATEWAY_HTTPS_PORT\}"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 still derives harbor_endpoint=host:GATEWAY_HTTPS_PORT — the registry endpoint must be the bare external host (implicit :443 via the Gateway LoadBalancer), no port append (Refs #4682)" >&2
-  exit 1
-fi
-if ! grep -Eq 'harbor_endpoint="\$\{harbor_host\}"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 does not set harbor_endpoint to the bare \${harbor_host} — the registry must be reached via its external host on :443 (Refs #4682)" >&2
-  exit 1
-fi
-if grep -Eq 'oci://registry\.[^/]*:30443' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 still pivots/probes an oci://registry.<fqdn>:30443 URL — the :30443 NodePort workaround must be gone (Refs #4682)" >&2
-  exit 1
-fi
-if ! grep -Eq 'helm registry login "\$\{harbor_endpoint\}"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-3a 'helm registry login' must target harbor_endpoint (the bare external host) — the login host must match the pull host (Refs #4682)" >&2
-  exit 1
-fi
-# The probe MUST run from a writable helm home (the Pod is
-# readOnlyRootFilesystem:true) — assert the HELM_*_HOME redirect to /tmp.
-if ! grep -q 'HELM_CACHE_HOME=/tmp' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-3a does not point HELM_CACHE_HOME at the writable /tmp emptyDir — helm pull would fail on the read-only root FS (Refs #3627)" >&2
-  exit 1
-fi
-# And the gate MUST NOT have regressed to gating on the HelmRepository Ready
-# condition (the wrong-object read this fix removed).
-if grep -q 'local-Harbor HelmRepository(ies) not yet Ready' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-3a still reads HelmRepository .status.conditions[Ready] — type:oci HRs carry no status; regression to the wrong-object gate (Refs #3627)" >&2
-  exit 1
-fi
-# HELM_PROBE_SAMPLE_SIZE env MUST render with a concrete positive integer.
-if ! grep -A1 'name: HELM_PROBE_SAMPLE_SIZE' "$TMP/render.yaml" | grep -Eq 'value: "[0-9]+"'; then
-  echo "FAIL: HELM_PROBE_SAMPLE_SIZE rendered with no/empty value — the Phase-3a probe sample size is unset (Refs #3627)" >&2
-  exit 1
-fi
-echo "  PASS (strip is in Phase 3, fail-closed; readiness proven via authenticated helm pull, not a non-existent HelmRepository Ready)"
-
-echo "[cutover-contract] Case 16: Step-06 helmrepository-patches pushes YAML edit to local Gitea (#970)"
-# 0.1.19 Step-06 only ran kubectl patch against live HelmRepository
-# objects. bootstrap-kit Kustomization reconciled YAML from local
-# Gitea every 1m and reverted each patch within ~30s — Step-08
-# verify caught 38/38 OFFENDERS (caught live on otech116 2026-05-05).
-#
-# 0.1.20 Step-06 has a Phase-2 that clones local Gitea, sed-rewrites
-# every clusters/_template/bootstrap-kit/*.yaml that declares the
-# upstream URL, commits, and pushes. This gate guards against future
-# regressions that drop the git-push.
-if ! grep -q 'git clone' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 missing git clone (no Gitea push — patches will be reverted by Flux) (#970)" >&2
-  exit 1
-fi
-if ! grep -q 'git push origin main' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 missing git push origin main (#970)" >&2
-  exit 1
-fi
-if ! grep -q 'clusters/_template/bootstrap-kit' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 missing target_dir reference (#970)" >&2
-  exit 1
-fi
-echo "  PASS (Step-06 pushes YAML edit to local Gitea)"
-
-echo "[cutover-contract] Case 16c: Step-06 re-asserts the Gitea admin password before the demirror PATCH (#4967)"
-# hw236 (#4967 live): step-04 registry-pivot rolls the gitea image ~minutes
-# before step-06. If the init container's keepUpdated re-sync races / no-ops, the
-# LIVE DB password drifts from gitea-admin-secret and the demirror PATCH 401s
-# `user's password is invalid [uid:1 name:gitea_admin]` (all live-K8s HR URL
-# patches succeed; only the Gitea-API auth fails). step-06 now execs
-# `gitea admin user change-password` in the live gitea Pod BEFORE the first
-# authenticated Gitea call to force the DB row to match the Secret (self-heal).
-# Lock the re-assert in AND lock its ordering ahead of the demirror.
-#
-# NOTE (#4969): read the Step-06 ConfigMap into a FILE and assert against the
-# file — never `printf "$STEP06" | grep -q` / `grep -n | head`. Under
-# `set -o pipefail`, `grep -q` (and `head -1`) closes the pipe on its first
-# match, the upstream `printf`/`grep` takes EPIPE ("printf: write error:
-# Broken pipe"), and the whole pipeline exits non-zero → the `if !` fires a
-# spurious FAIL even though the re-assert renders correctly (this is exactly
-# what false-FAILed the 0.1.111 release "Run chart integration tests" step).
-# File-fed `grep` has no upstream writer to SIGPIPE, and `awk '…{print NR;exit}'`
-# yields the first matching line number with no downstream reader to close early.
-STEP06_F="$TMP/step06.yaml"
-awk '/name: cutover-step-06-helmrepository-patches/,/^---$/' "$TMP/render.yaml" > "$STEP06_F"
-if ! grep -q 'gitea admin user change-password' "$STEP06_F"; then
-  echo "FAIL: Step-06 never execs 'gitea admin user change-password' — a drifted gitea DB password 401s the demirror PATCH (#4967)" >&2
-  exit 1
-fi
-if ! grep -q 'GITEA_ADMIN_PASSWORD_REASSERT' "$STEP06_F"; then
-  echo "FAIL: Step-06 missing the GITEA_ADMIN_PASSWORD_REASSERT gate env — the re-assert is not wired (#4967)" >&2
-  exit 1
-fi
-reassert_ln=$(awk 'index($0,"gitea admin user change-password"){print NR; exit}' "$STEP06_F")
-demirror_ln=$(awk 'index($0,"demirror_code="){print NR; exit}' "$STEP06_F")
-if [ -z "$reassert_ln" ] || [ -z "$demirror_ln" ] || [ "$reassert_ln" -ge "$demirror_ln" ]; then
-  echo "FAIL: Step-06 password re-assert (line ${reassert_ln:-?}) does not run BEFORE the demirror PATCH (line ${demirror_ln:-?}) — drift would still 401 the PATCH (#4967)" >&2
-  exit 1
-fi
-echo "  PASS (Step-06 re-asserts the gitea admin password before the demirror PATCH)"
-
-echo "[cutover-contract] Case 16b: Step-06 pivots the per-Org TENANT HelmRepositories (#4885)"
-# hw232 (#4885 10:36 residual): step-06 pivoted ONLY the curated
-# .Values.helmRepositories.names set, which NEVER lists the per-Org / marketplace
-# TENANT-blueprint HelmRepositories (bp-agenity / bp-openclaw / bp-stalwart-tenant /
-# bp-wordpress-tenant + shared bp-keycloak/bp-cnpg/bp-newapi) the catalyst-api
-# org-tenant pipeline seeds at Org-provisioning time in
-# clusters/<fqdn>/org-tenants/**.yaml. Those stayed on oci://ghcr.io/openova-io →
-# step-08's `-A` offender scan wedged its deny-egress PRE-CHECK on them →
-# cutoverComplete never set. 0.1.108 fixes this in step-06 with TWO changes; this
-# case locks both so a future edit can't silently drop them.
-#
-# (a) Phase-0.9 LIVE pivot must be DRIFT-PROOF: the Phase-1 patch input unions the
-#     curated names with EVERY live HelmRepository whose spec.url is the upstream
-#     OCI prefix (not just the hand-maintained list).
-if ! grep -q 'curated ∪ live-upstream' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-1 does not union the curated names with live upstream HelmRepositories — tenant/catalog HRs stay on ghcr.io (#4885)" >&2
-  exit 1
-fi
-if ! grep -Eq 'index\(\$2,p\)==1' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-1 missing the live-HR upstream-prefix enumeration (awk index match) (#4885)" >&2
-  exit 1
-fi
-if ! grep -q 'done < "${combined_names}"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-1 loop no longer iterates the curated∪live combined_names set (#4885)" >&2
-  exit 1
-fi
-# (b) Phase-2b DURABLE edit must rewrite the org-tenants Gitea source (the tenant
-#     HRs' durable source is the org-tenants parent Kustomization, NOT bootstrap-kit,
-#     so a live patch alone is reverted).
-if ! grep -q "grep '/org-tenants/'" "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-2b does not rewrite the clusters/<fqdn>/org-tenants HelmRepository files — the tenant-HR pivot is non-durable and reverts (#4885)" >&2
-  exit 1
-fi
-# #6293 — the two checks that used to sit here were the defect's own camouflage.
-# They grepped the render for the collector expression and for a log line, and
-# BOTH were present in a code path that ran inside a `git clone --branch main`
-# working tree. The org-tenants tree lives on the dedicated `org-tenants`
-# branch, so the collector matched nothing, the log line printed "0 file(s)",
-# and this case stayed green from #4885 until hw296 terminal-failed step 6 with
-# five reverted HelmRepositories. A render-text assertion cannot see a wrong
-# branch; what follows asserts the branch, and chart/tests/
-# step06-org-tenants-source.sh asserts the BEHAVIOUR against real git repos.
-if ! grep -q -- '--branch "${ot_branch}"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-2b does not clone the org-tenants BRANCH — the rewrite runs in a tree that cannot contain clusters/<fqdn>/org-tenants (#6293)" >&2
-  exit 1
-fi
-if ! grep -q 'git push origin "HEAD:${ot_branch}"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-2b does not push to the org-tenants branch — the per-Org HelmRepositories keep reverting on every 1m reconcile (#6293)" >&2
-  exit 1
-fi
-if ! grep -q 'Phase-2b OK: pushed' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-2b durable-push log line missing (#6293)" >&2
-  exit 1
-fi
-echo "  PASS (Step-06 pivots tenant HelmRepositories live + durably, on their own branch)"
-
-echo "[cutover-contract] Case 18: Step-06 Phase-0 probe is escape-free + has wait-loop (Fix #77, Gap A)"
-# 0.1.24 used kubectl jsonpath `{.data['.dockerconfigjson']}` which
-# silently returns EMPTY because the leading dot inside bracket-form
-# is interpreted as a child accessor. 0.1.25 replaces the probe with
-# `kubectl get -o json | jq -r --arg k` and adds a wait-loop +
-# flux-system fallback for Reflector lag.
-#
-# Guard against future regressions that re-introduce the brittle
-# jsonpath form against the dockerconfigjson key. The check anchors on
-# `-o "jsonpath=` so the documentation example in the inline-comment
-# block (which appears verbatim as `-o "jsonpath={.data['.dockerconfigjson']}"`
-# in the comment for posterity, prefixed with a `#` and three leading
-# spaces of comment indentation) is excluded — comment-prefixed lines
-# never start with `kubectl`/`-o` at any indent level recognized by
-# this check.
-if grep -E "^[[:space:]]*-o[[:space:]]+\"jsonpath=\{\.data\['.dockerconfigjson'\]\}\"" "$TMP/render.yaml" >/dev/null; then
-  echo "FAIL: Step-06 Phase-0 still uses brittle jsonpath bracket-form for .dockerconfigjson (Fix #77, Gap A)" >&2
-  exit 1
-fi
-# Must use jq-based read OR escaped jsonpath. Assert the new pattern.
-if ! grep -E "jq -r --arg k .* GHCR_PULL_SECRET_KEY|jq -r --arg k \"\\\$\\{GHCR_PULL_SECRET_KEY\\}\"" "$TMP/render.yaml" >/dev/null; then
-  # Looser fallback: any `jq -r --arg k` reading .data[$k] is acceptable.
-  if ! grep -E "jq -r --arg k .* '\.data\[\\\$k\]" "$TMP/render.yaml" >/dev/null; then
-    echo "FAIL: Step-06 Phase-0 missing jq-based read of .data[\$k] (Fix #77, Gap A)" >&2
-    exit 1
-  fi
-fi
-# Wait-loop + fallback presence — assert Phase-0 explicitly handles
-# Reflector lag without cratering on first miss.
-if ! grep -q 'Reflector lag suspected' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-0 missing Reflector-lag fallback to flux-system (Fix #77, Gap A)" >&2
-  exit 1
-fi
-if ! grep -q 'sleep 5' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase-0 missing wait-loop sleep (Fix #77, Gap A)" >&2
-  exit 1
-fi
-echo "  PASS (Phase-0 probe escape-free + wait-loop + fallback)"
-
 echo "[cutover-contract] Case 19: Step-09 gitea-token-mint mints a real API token (TBD-C18)"
 # Chart <0.1.30 had no Step-09; the catalyst-platform chart's
 # `provisioning-github-token.yaml` template mirrored the Gitea admin
@@ -709,319 +401,14 @@ if ! grep -F 'patch secret "${DEST_SECRET_NAME}"' "$TMP/render.yaml" >/dev/null;
   echo "FAIL: Step-09 missing kubectl patch of dest Secret (TBD-C18)" >&2
   exit 1
 fi
-# Step-09 is order=8 since #6214. Its old comment claimed order 9 made it
-# land LAST, which stopped being true the moment steps 10 and 11 were added
-# after it; and by its own reasoning the position is free — no other step
-# reads the token. The isolation proof is what must be last (Case 91).
-if ! grep -A15 'cutover-step-09-gitea-token-mint' "$TMP/render.yaml" | grep_q 'bp.openova.io/cutover-order: "8"'; then
-  echo "FAIL: Step-09 not labelled bp.openova.io/cutover-order=8 (TBD-C18, renumbered by #6214)" >&2
+# Step-09 is order=6 since the step upstream-flip replaced five steps (it
+# was order=8 since #6214). Its position is free — no other step reads the
+# token. The isolation proof is what must be last (Case 91).
+if ! grep -A15 'cutover-step-09-gitea-token-mint' "$TMP/render.yaml" | grep_q 'bp.openova.io/cutover-order: "6"'; then
+  echo "FAIL: Step-09 not labelled bp.openova.io/cutover-order=6 (TBD-C18, renumbered by #6214 and by the step upstream-flip)" >&2
   exit 1
 fi
 echo "  PASS (Step-09 mints Gitea API token + patches provisioning-github-token)"
-
-echo "[cutover-contract] Case 20: Step-06 Phase -1 waits for Cilium Gateway Programmed=True (#1871)"
-# Chart <0.1.32 fired the Step-06 URL rewrite the instant catalyst-api
-# stamped the Job. If the Cilium Gateway in kube-system had not yet
-# reached Programmed=True (= listener bound + wildcard cert wired),
-# every subsequent source-controller pull from `registry.<sov-fqdn>`
-# hit TLS handshake EOF, bp-catalyst-platform flipped Ready=False,
-# bootstrap-kit + sovereign-tls Kustomizations deadlocked, and the
-# Gateway was never installed → infinite chicken-and-egg loop. Hit
-# live on t26 zero-touch 2026-05-18 (99bb823cb0513f4b, A55 diag).
-#
-# Chart 0.1.32 inserts a Phase -1 gateway-wait at the top of the
-# Step-06 Job's args script. The Job polls
-# `gateway.networking.k8s.io/v1.Gateway cilium-gateway` in
-# `kube-system` until status.conditions[Programmed]=True, with a
-# 30 min default deadline. If the Gateway never programs, the Job
-# exits 1 (surfacing the block to the operator) rather than rewriting
-# URLs into a Gateway that won't answer.
-#
-# The previous fix attempt (PR #1875) added `sovereign-tls` to
-# bp-self-sovereign-cutover.dependsOn but Flux HR.dependsOn can ONLY
-# reference HelmReleases; sovereign-tls is a Kustomization, so
-# helm-controller logged `helmreleases.helm.toolkit.fluxcd.io
-# "sovereign-tls" not found` forever (A84 test on t27). Guard against
-# any future revival of the cross-kind dependsOn shape.
-if ! grep -q 'Phase -1: waiting for Gateway' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase -1 gateway-wait block missing (#1871)" >&2
-  exit 1
-fi
-if ! grep -q 'gateway.gateway.networking.k8s.io' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase -1 missing Gateway CR get/poll (#1871)" >&2
-  exit 1
-fi
-if ! grep -q 'GATEWAY_NAMESPACE' "$TMP/render.yaml" \
-   || ! grep -q 'GATEWAY_WAIT_TIMEOUT_SECONDS' "$TMP/render.yaml"; then
-  echo "FAIL: Step-06 Phase -1 missing configurable namespace/name/timeout env (#1871)" >&2
-  exit 1
-fi
-# RBAC: ClusterRole must allow get/list/watch on
-# gateway.networking.k8s.io/gateways so the in-Job poll resolves.
-if ! grep -B0 -A2 'apiGroups: \["gateway.networking.k8s.io"\]' "$TMP/render.yaml" \
-     | grep_q 'resources: \["gateways"\]'; then
-  echo "FAIL: ClusterRole missing gateway.networking.k8s.io.gateways read verbs (#1871)" >&2
-  exit 1
-fi
-echo "  PASS (Step-06 Phase -1 gateway-wait + RBAC wired)"
-
-echo "[cutover-contract] Case 21: Step-10 vcluster-registry-pivot patches bp-*-vcluster HelmReleases (TBD-V24 MISS-1)"
-# Chart <0.1.35 shipped NO vCluster image-registry pivot. The chart's
-# own comment at platform/bp-mgmt-vcluster/chart/values.yaml:77-79
-# promised "post-handover, the per-Sovereign overlay rewrites to
-# `harbor.<sovereign-fqdn>/proxy-ghcr/...`" but the rewrite step
-# never existed. Result: MGMT/RTZ/DMZ vCluster control-plane Pods
-# kept pulling from harbor.openova.io indefinitely post-handover,
-# violating Principle #11 (no tether to harbor.openova.io after
-# handover). Caught by the TBD-V24 tether audit 2026-05-20.
-#
-# Chart 0.1.35 adds Step-10 that:
-#   - kubectl patches each of {bp-mgmt-vcluster, bp-rtz-vcluster,
-#     bp-dmz-vcluster} HelmReleases with image.repository pointing at
-#     harbor.${SOVEREIGN_FQDN}/proxy-ghcr/loft-sh/vcluster
-#   - ALSO patches the upstream subchart's
-#     vcluster.controlPlane.statefulSet.image.{registry,repository}
-#   - git push edits clusters/_template/bootstrap-kit/{54,58,59}-bp-*-
-#     vcluster.yaml to local Gitea so the override survives reconciles
-#   - Idempotent on re-run (skip-if-already-pivoted + sentinel-comment
-#     guard on YAML injection)
-#
-# Guard against future regressions that drop the step.
-if ! grep -q 'cutover-step-10-vcluster-registry-pivot' "$TMP/render.yaml"; then
-  echo "FAIL: Step-10 vcluster-registry-pivot ConfigMap missing (TBD-V24 MISS-1)" >&2
-  exit 1
-fi
-if ! grep -A20 'cutover-step-10-vcluster-registry-pivot' "$TMP/render.yaml" | grep_q 'bp.openova.io/cutover-order: "9"'; then
-  echo "FAIL: Step-10 not labelled bp.openova.io/cutover-order=9 (TBD-V24 MISS-1, renumbered by #6214)" >&2
-  exit 1
-fi
-# All 3 vCluster HelmRelease names must be referenced in the patch script.
-for hr in bp-mgmt-vcluster bp-rtz-vcluster bp-dmz-vcluster; do
-  if ! grep -q "patch_hr \"${hr}\"" "$TMP/render.yaml"; then
-    echo "FAIL: Step-10 missing patch invocation for ${hr} (TBD-V24 MISS-1)" >&2
-    exit 1
-  fi
-done
-# All 3 role keys must be wired (umbrella chart values key).
-for role in mgmtVcluster rtzVcluster dmzVcluster; do
-  if ! grep -q "\"${role}\"" "$TMP/render.yaml"; then
-    echo "FAIL: Step-10 missing role-key wiring for ${role} (TBD-V24 MISS-1)" >&2
-    exit 1
-  fi
-done
-# Subchart pivot — must patch vcluster.controlPlane.statefulSet.image too.
-if ! grep -q 'controlPlane.statefulSet.image' "$TMP/render.yaml"; then
-  echo "FAIL: Step-10 missing subchart image pivot (TBD-V24 MISS-1)" >&2
-  exit 1
-fi
-# Phase-2 git push to local Gitea — without this, Phase-1 patches get
-# reverted by bootstrap-kit Kustomization reconcile within ~1 min.
-if ! grep -B2 -A8 'cutover-step-10-vcluster-registry-pivot' "$TMP/render.yaml" >/dev/null; then
-  echo "FAIL: Step-10 ConfigMap region not located for Phase-2 git push check" >&2
-  exit 1
-fi
-# RBAC: ClusterRole must permit patch on helmreleases (needed by Step-10
-# AND by Step-06 Phase-1.6, which was silently relying on this verb).
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" \
-     | grep -B1 -A2 '"helmreleases"' | grep -E 'verbs:.*"patch"|verbs:.*"update"' >/dev/null; then
-  echo "FAIL: ClusterRole missing helm.toolkit.fluxcd.io.helmreleases [update|patch] verb (TBD-V24 MISS-1)" >&2
-  exit 1
-fi
-# #2951 (#2940 ATTACK#9): Step-10 ALSO pivots the bp-sso-bridge HR
-# image.repository host (harbor.openova.io → harbor.<SOVEREIGN_FQDN>),
-# the one residual chart-default mothership tether the vCluster pivots
-# don't cover. Without this a cutover-complete Sovereign still pulls the
-# sso-bridge reconciler Pod image from mothership Harbor. Guard both the
-# live HR patch and the Gitea-injection seam.
-if ! grep -q 'sso_hr="bp-sso-bridge"' "$TMP/render.yaml"; then
-  echo "FAIL: Step-10 missing bp-sso-bridge image-host pivot (#2951)" >&2
-  exit 1
-fi
-if ! grep -q '13b-bp-sso-bridge.yaml' "$TMP/render.yaml"; then
-  echo "FAIL: Step-10 missing bp-sso-bridge Gitea-injection seam (#2951)" >&2
-  exit 1
-fi
-# #2951 (#2940 ATTACK#9, VERIFIED-PARTIAL follow-up): Step-10 must ALSO
-# self-assert that, post-pivot, none of the four image HRs still resolves
-# to harbor.openova.io. Without this Phase-1c the only acceptance gate was
-# a manual `kubectl get hr -A | grep harbor.openova.io` — the cutover Job
-# itself never failed loudly on a residual tether. Guard that the
-# assertion loop AND the FATAL exit-1 on residual!=0 are both present.
-if ! grep -q 'RESIDUAL-TETHER' "$TMP/render.yaml"; then
-  echo "FAIL: Step-10 missing Phase-1c residual-tether self-assertion (#2951)" >&2
-  exit 1
-fi
-if ! grep -q 'Pillar 5 independence not met' "$TMP/render.yaml"; then
-  echo "FAIL: Step-10 residual-tether assertion does not fail loudly on a remaining harbor.openova.io ref (#2951)" >&2
-  exit 1
-fi
-echo "  PASS (Step-10 wired to pivot vCluster + sso-bridge HRs to local Harbor + asserts zero residual mothership-Harbor tether)"
-
-echo "[cutover-contract] Case 22: Step-11 crossplane-provider-pivot patches Provider CRs (TBD-V24 MISS-3)"
-# Chart <0.1.37 shipped NO Crossplane Provider package pivot. Result:
-# every Provider package fetch (initial install, version bump, inactive
-# ProviderRevision reconcile, Pod-restart-with-evicted-cache) hit
-# xpkg.upbound.io directly post-handover — a direct violation of
-# Principle #11. Step 04's registries.yaml.v2 mirror is irrelevant to
-# Crossplane because Crossplane's fetcher uses go-containerregistry's
-# remote.Image() directly, bypassing the kubelet/containerd CRI client.
-# Caught by TBD-V24 empirical investigation 2026-05-20.
-#
-# Chart 0.1.37 adds Step-11 that:
-#   - kubectl patches every pkg.crossplane.io/v1.Provider CR's
-#     spec.package, swapping `xpkg.upbound.io/...` →
-#     `harbor.${SOVEREIGN_FQDN}/proxy-xpkg/...` while preserving the
-#     full upstream path + tag.
-#   - git push edits clusters/*/infrastructure/provider-*.yaml to
-#     local Gitea so the bootstrap-kit Kustomization reconcile
-#     doesn't revert Phase-1 within ~1 min.
-#   - Idempotent on re-run (skip-if-already-pivoted on Phase-1,
-#     no-op grep guard on Phase-2).
-#   - Skip-if-absent for the CRD (very-early-handover window where
-#     bp-crossplane hasn't installed yet — Phase-2 still rewrites
-#     Gitea so the eventual install pulls from local Harbor).
-#
-# Guard against future regressions that drop the step.
-if ! grep -q 'cutover-step-11-crossplane-provider-pivot' "$TMP/render.yaml"; then
-  echo "FAIL: Step-11 crossplane-provider-pivot ConfigMap missing (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-if ! grep -A20 'cutover-step-11-crossplane-provider-pivot' "$TMP/render.yaml" | grep_q 'bp.openova.io/cutover-order: "10"'; then
-  echo "FAIL: Step-11 not labelled bp.openova.io/cutover-order=10 (TBD-V24 MISS-3, renumbered by #6214)" >&2
-  exit 1
-fi
-# Default upstream host must be xpkg.upbound.io (the Crossplane Provider
-# package upstream the cutover pivots OFF of).
-# NB (#5214): the window is -A160 (was -A60) because the gitea-admin-secret
-# self-heal initContainer prepended to this step's podSpec adds ~84 lines
-# before the main container's env; 160 still lands well inside the single
-# step-11 ConfigMap (~456 lines), so the scope stays step-11-only.
-if ! grep -A160 'cutover-step-11-crossplane-provider-pivot' "$TMP/render.yaml" | grep_q 'value: "xpkg.upbound.io"'; then
-  echo "FAIL: Step-11 missing UPSTREAM_HOST=xpkg.upbound.io env (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# Default registry path must be proxy-xpkg (the Harbor proxy-cache
-# project that mirrors xpkg.upbound.io — created by Step 02).
-if ! grep -A160 'cutover-step-11-crossplane-provider-pivot' "$TMP/render.yaml" | grep_q 'value: "proxy-xpkg"'; then
-  echo "FAIL: Step-11 missing REGISTRY_PATH=proxy-xpkg env (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# The script body must call kubectl patch on provider.pkg.crossplane.io.
-if ! grep -q 'kubectl patch provider.pkg.crossplane.io' "$TMP/render.yaml"; then
-  echo "FAIL: Step-11 missing kubectl patch provider.pkg.crossplane.io invocation (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# Phase-2 must sed the package literal in clusters/*/infrastructure/
-# provider-*.yaml — guard the find path is wired.
-if ! grep -q "path '\*/infrastructure/provider-\*.yaml'" "$TMP/render.yaml"; then
-  echo "FAIL: Step-11 Phase-2 missing provider-*.yaml find pattern (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# RBAC: ClusterRole must permit update/patch on
-# pkg.crossplane.io.providers (Phase-1 kubectl patch).
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" \
-     | grep -B1 -A3 '"providers"' | grep -E 'verbs:.*"patch"|verbs:.*"update"' >/dev/null; then
-  echo "FAIL: ClusterRole missing pkg.crossplane.io.providers [update|patch] verb (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# RBAC: ClusterRole must permit get/list/watch on
-# apiextensions.k8s.io.customresourcedefinitions (CRD-presence probe).
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" \
-     | grep -B1 -A3 '"customresourcedefinitions"' | grep_q 'verbs:.*"get"'; then
-  echo "FAIL: ClusterRole missing apiextensions.k8s.io.customresourcedefinitions read verbs (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# xpkg.upbound.io must be added to mothershipAuthsToStrip + blockedDomains.
-if ! grep -q '"xpkg.upbound.io"' "$TMP/render.yaml"; then
-  echo "FAIL: xpkg.upbound.io not present in chart values (mothershipAuthsToStrip / blockedDomains) (TBD-V24 MISS-3)" >&2
-  exit 1
-fi
-# #5204: Step-11 must ALSO wire package-pull AUTHENTICATION. Pivoting the
-# spec.package host is necessary but not sufficient — proxy-xpkg is a Harbor
-# proxy-cache project that requires an authenticated pull even when public, and
-# the Crossplane package manager uses its own registry-auth path (not the node
-# certs.d nor the ghcr-pull dockerconfigjson). Without this the post-cutover
-# Provider re-pull 401s (live hw270). Guard the auth wiring is present so a
-# future edit can't silently drop it back to the anonymous-401 shape.
-#
-# (a) The auth-config env must render on the step-11 ConfigMap.
-step11_body="$(awk '/cutover-step-11-crossplane-provider-pivot/{f=1} f{print} /^---$/{if(f)exit}' "$TMP/render.yaml")"
-if ! grep -q 'name: PACKAGE_PULL_AUTH_ENABLED' <<<"${step11_body}"; then
-  echo "FAIL: Step-11 missing PACKAGE_PULL_AUTH_ENABLED env (#5204)" >&2
-  exit 1
-fi
-if ! grep -q 'name: CROSSPLANE_NAMESPACE' <<<"${step11_body}"; then
-  echo "FAIL: Step-11 missing CROSSPLANE_NAMESPACE env (#5204)" >&2
-  exit 1
-fi
-if ! grep -q 'name: HARBOR_PASSWORD' <<<"${step11_body}"; then
-  echo "FAIL: Step-11 missing HARBOR_PASSWORD env — cannot derive local-Harbor pull credential (#5204)" >&2
-  exit 1
-fi
-# (b) The script body must apply an ImageConfig (pkg.crossplane.io/v1beta1)
-# whose registry.authentication.pullSecretRef binds the local-Harbor pull
-# Secret — the Crossplane 1.18 native package-pull-auth mechanism.
-if ! grep -q 'kind: ImageConfig' <<<"${step11_body}"; then
-  echo "FAIL: Step-11 missing ImageConfig apply — package pull would 401 against the local Harbor proxy-cache (#5204)" >&2
-  exit 1
-fi
-if ! grep -q 'pullSecretRef' <<<"${step11_body}"; then
-  echo "FAIL: Step-11 ImageConfig missing registry.authentication.pullSecretRef (#5204)" >&2
-  exit 1
-fi
-if ! grep -q 'type: kubernetes.io/dockerconfigjson' <<<"${step11_body}"; then
-  echo "FAIL: Step-11 missing the dockerconfigjson pull Secret the ImageConfig references (#5204)" >&2
-  exit 1
-fi
-# (c) RBAC: ClusterRole must permit create + patch on
-# pkg.crossplane.io.imageconfigs (kubectl apply = get-then-create-or-patch).
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" \
-     | grep -B1 -A3 '"imageconfigs"' | grep -E 'verbs:.*"create"' >/dev/null; then
-  echo "FAIL: ClusterRole missing pkg.crossplane.io.imageconfigs create verb (#5204)" >&2
-  exit 1
-fi
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" \
-     | grep -B1 -A3 '"imageconfigs"' | grep -E 'verbs:.*"patch"|verbs:.*"update"' >/dev/null; then
-  echo "FAIL: ClusterRole missing pkg.crossplane.io.imageconfigs [update|patch] verb (#5204)" >&2
-  exit 1
-fi
-echo "  PASS (Step-11 wired to pivot Provider CRs to local Harbor proxy-xpkg + authenticate the package pull)"
-
-
-echo "[cutover-contract] Case 23: Step-07 Phase 3 pivots catalyst-api issuer envs + runtime-config URLs (#2940)"
-# The #2940 VERIFIED-PARTIAL review found Step-07 only patched
-# CATALYST_GITOPS_REPO_URL: the PIN/handover-JWT issuers and the
-# catalyst-runtime-config console/api-public URL keys kept mothership
-# defaults, so a cutover could pass the egress hold while every token
-# still carried a mothership `iss`. Phase 3 pivots all four seams and
-# read-back-asserts zero openova.io residue (FATAL otherwise).
-if ! grep -q 'CONSOLE_PUBLIC_URL' "$TMP/render.yaml"; then
-  echo "FAIL: Step-07 missing CONSOLE_PUBLIC_URL wiring (#2940 Phase 3)" >&2
-  exit 1
-fi
-for var in CATALYST_PIN_ISSUER CATALYST_HANDOVER_JWT_ISSUER; do
-  if ! grep -q "${var}" "$TMP/render.yaml"; then
-    echo "FAIL: Step-07 Phase 3 missing issuer pivot for ${var} (#2940)" >&2
-    exit 1
-  fi
-done
-for key in sovereign-console-url sovereign-api-public-url; do
-  if ! grep -q "${key}" "$TMP/render.yaml"; then
-    echo "FAIL: Step-07 Phase 3 missing runtime-config pivot for ${key} (#2940)" >&2
-    exit 1
-  fi
-done
-# The read-back assert must FAIL FATAL on mothership residue.
-if ! grep -q 'Pillar 5 independence not met' "$TMP/render.yaml"; then
-  echo "FAIL: Step-07 Phase 3 missing read-back FATAL assert (#2940)" >&2
-  exit 1
-fi
-# The example-default guard must be present (unconfigured overlay = FATAL).
-if ! grep -q 'consolePublicURL not overlaid' "$TMP/render.yaml"; then
-  echo "FAIL: Step-07 Phase 3 missing example-default guard (#2940)" >&2
-  exit 1
-fi
-echo "  PASS (Step-07 Phase 3 pivots issuers + runtime-config URLs with read-back asserts)"
 
 
 echo "[cutover-contract] Case 24: Step-09 re-run no-op probe + unique token name (#2938)"
@@ -1433,62 +820,6 @@ else
   echo "  SKIP (19-harbor.yaml not reachable from test cwd — chart consumed standalone)"
 fi
 
-echo "[cutover-contract] Case 35: step-06 wires a source-controller TLS-trust certSecretRef for the pivoted HelmRepositories (#3379, the last cert-tail leg)"
-# #3379: after step-06 pivots each openova-io HelmRepository to the in-cluster
-# Harbor (registry.<fqdn>), the Flux source-controller x509-fails the pull
-# because the LE-staging wildcard cert is not in its public CA bundle. Flux OCI
-# HelmRepository has NO insecureSkipVerify — the ONLY trust mechanism is
-# spec.certSecretRef -> a Secret whose ca.crt verifies the registry. Step-06
-# Phase-0.5 builds that Secret from the in-cluster Harbor wildcard cert and
-# Phase-1/Phase-2 wire each pivoted HR's certSecretRef to it. Assert the
-# rendered step-06 podSpec carries the trust env vars + the patch shape.
-STEP06_BLOCK=$(awk '/name: cutover-step-06-helmrepository-patches/,/^---$/' "$TMP/render.yaml")
-if [ -z "$STEP06_BLOCK" ]; then
-  # The ConfigMap name may render slightly differently across helm versions;
-  # fall back to the whole render so the substring asserts still fire.
-  STEP06_BLOCK=$(cat "$TMP/render.yaml")
-fi
-for tok in \
-  'HELMREPO_TRUST_ENABLED' \
-  'HELMREPO_TRUST_SRC_NAMESPACE' \
-  'HELMREPO_TRUST_SRC_NAME_PREFIX' \
-  'HELMREPO_TRUST_DEST_SECRET'; do
-  # here-string (not `printf | grep -q`): under `set -o pipefail`, grep -q
-  # closes the pipe on first match → printf takes SIGPIPE (141) → pipefail
-  # propagates 141 → `if !` flips it into a FALSE FAIL. Flaky by timing on the
-  # large STEP06_BLOCK (1222 lines); a here-string has no pipe, so no SIGPIPE.
-  if ! grep -q "$tok" <<<"$STEP06_BLOCK"; then
-    echo "FAIL: step-06 podSpec missing trust env var ${tok} — source-controller has no certSecretRef trust path for the pivoted in-cluster-Harbor HelmRepositories (#3379)" >&2
-    exit 1
-  fi
-done
-# The pivot patch must carry certSecretRef alongside the url, and Phase-0.5 must
-# read the wildcard cert (ca.crt with tls.crt fallback) + create the dest Secret.
-if ! grep -q 'certSecretRef' <<<"$STEP06_BLOCK"; then
-  echo "FAIL: step-06 podSpec never sets spec.certSecretRef on the pivoted HelmRepositories — source-controller will x509 on the LE-staging in-cluster Harbor (#3379)" >&2
-  exit 1
-fi
-if ! grep -Eq 'ca\.crt' <<<"$STEP06_BLOCK"; then
-  echo "FAIL: step-06 podSpec never reads ca.crt from the in-cluster Harbor wildcard Secret — no trust bundle for the certSecretRef (#3379)" >&2
-  exit 1
-fi
-# Trust defaults must be present + sane in values.yaml (enabled true; the
-# wildcard-secret source in kube-system; the flux-system dest secret name).
-# cwd is $CHART_DIR (the script cd'd into it above), so values.yaml is local.
-if ! grep -Eq '^helmRepositoryTrust:' values.yaml; then
-  echo "FAIL: values.yaml has no helmRepositoryTrust block — the #3379 cert-tail fix is unconfigurable" >&2
-  exit 1
-fi
-# Extract the helmRepositoryTrust block (from its header to the next top-level
-# key) and assert enabled:true lives inside it — the block carries several
-# comment lines before `enabled:`, so a fixed -A window is too brittle.
-HRT_BLOCK=$(awk '/^helmRepositoryTrust:/{f=1; next} f&&/^[a-zA-Z]/{exit} f{print}' values.yaml)
-if ! grep -Eq '^[[:space:]]+enabled:[[:space:]]*true' <<<"$HRT_BLOCK"; then
-  echo "FAIL: helmRepositoryTrust.enabled is not true by default — fresh/qaTestEnabled provs serve an LE-staging in-cluster Harbor and need the trust path on by default (#3379)" >&2
-  exit 1
-fi
-echo "  PASS (step-06 builds a ca.crt trust Secret from the in-cluster Harbor wildcard cert + wires every pivoted HelmRepository's certSecretRef to it; helmRepositoryTrust.enabled defaults true)"
-
 # ── Case 30 (#4975 Refs #3379 #3695): OFFLINE-MIRROR coverage-map wiring ──────
 # The systemic end of the step-08 whack-a-mole: ONE coverage map
 # (offlineMirror.hostProjects) consumed by step-03 (push), step-04 (containerd
@@ -1716,10 +1047,8 @@ c40_keep_policy() {
 for cm in cutover-offline-mirror-resolver \
           cutover-step-01-gitea-mirror cutover-step-02-harbor-projects \
           cutover-step-03-harbor-prewarm cutover-step-04-registry-pivot \
-          cutover-step-05-flux-gitrepository-patch cutover-step-06-helmrepository-patches \
-          cutover-step-07-catalyst-api-env-patch cutover-step-08-egress-block-test \
-          cutover-step-09-gitea-token-mint cutover-step-10-vcluster-registry-pivot \
-          cutover-step-11-crossplane-provider-pivot; do
+          cutover-step-05-upstream-flip cutover-step-08-egress-block-test \
+          cutover-step-09-gitea-token-mint; do
   if ! grep -q "^  name: ${cm}$" "$TMP/render.yaml"; then
     echo "FAIL: expected ConfigMap ${cm} not found in render (Case 40 list drifted from the chart)" >&2
     exit 1
@@ -1789,7 +1118,7 @@ fi
 # so the loop above could not have caught a real keep on any step CM.
 for _decoy in cutover-step-97-decoy-before cutover-step-98-decoy-after; do
   if [ "$(c40_keep_policy "$_decoy" "$TMP/c40-control.yaml")" != none ]; then
-    echo "FAIL: CONTROL — an UNannotated CM in a multi-document stream did not read \"none\" (got \"$(c40_keep_policy "$_decoy" "$TMP/c40-control.yaml")\"); the 12-CM loop above cannot detect a real keep and Case 40 is fail-open (#6262)" >&2
+    echo "FAIL: CONTROL — an UNannotated CM in a multi-document stream did not read \"none\" (got \"$(c40_keep_policy "$_decoy" "$TMP/c40-control.yaml")\"); the 8-CM loop above cannot detect a real keep and Case 40 is fail-open (#6262)" >&2
     exit 1
   fi
 done
@@ -1804,7 +1133,7 @@ if [ "$(c40_keep_policy cutover-step-09-gitea-token-mint "$TMP/render.yaml")" !=
   echo "FAIL: CONTROL 2 — a step CM whose SCRIPT BODY mentions helm.sh/resource-policy: keep was read as carrying the annotation; the #6235 body/metadata confusion is back" >&2
   exit 1
 fi
-echo "  PASS (resolver + 11 step CMs re-render on upgrade; only the status CM keeps; CONTROL proves a real metadata keep is caught AND an unannotated sibling reads none inside a multi-document stream, CONTROL 2 proves the _helpers.tpl comment is not read as the annotation)"
+echo "  PASS (resolver + 7 step CMs re-render on upgrade; only the status CM keeps; CONTROL proves a real metadata keep is caught AND an unannotated sibling reads none inside a multi-document stream, CONTROL 2 proves the _helpers.tpl comment is not read as the annotation)"
 
 echo "[cutover-contract] Case 41: Step-03 harbor-prewarm has a settled-roll pre-flight (Phase A0) that fail-closes on a mid-roll env BEFORE building the mirror (#4982 Finding B, Refs #3379)"
 # #4982 Finding B: harbor-prewarm mirrors the RUNNING / declared-template image
@@ -1919,64 +1248,6 @@ if ! grep -A1 'name: PREWARM_SKIP_IF_PRESENT' "$TMP/prewarm_4994.txt" | grep_q '
 fi
 echo "  PASS (Step-03 skips already-present copies + streams real-time progress; heartbeat drained via sentinel; default enabled)"
 
-echo "[cutover-contract] Case 43: Step-07 has pre-roll safety gates — image-warmed gate + EVS detach-gate + broken-CSI cordon + deadlock-aware rollout wait (#4996, Refs #4972 #4885)"
-# hw240 (#4996): step-07 pivoted catalyst-api's imageRegistry then blind
-# `kubectl rollout status --timeout=300s` (Recreate). It WEDGED because (a) the
-# pivoted image was momentarily unpullable from local Harbor and (b) the old
-# pod's RWO-EVS PVCs didn't detach on a broken-CSI node → Multi-Attach. 0.1.118
-# adds: an image-warmed gate BEFORE the pivot (FATAL pre-pivot on a genuine
-# miss), a broken-CSI node cordon + drain-old-pod-first, and a deadlock-aware
-# rollout wait that force-detaches STALE catalyst-api VolumeAttachments while
-# tolerating a self-healing ImagePullBackOff. Slice step-07's CM.
-awk '/cutover-step-07-catalyst-api-env-patch/{c=1} c{print} c&&/cutover-order: "8"/{exit}' "$TMP/render.yaml" > "$TMP/step07_4996.txt"
-[ -s "$TMP/step07_4996.txt" ] || cp "$TMP/render.yaml" "$TMP/step07_4996.txt"
-if ! grep -q 'image_warmed_gate()' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 missing image_warmed_gate() — catalyst-api can still be blind-pivoted onto an unpullable image (#4996)" >&2
-  exit 1
-fi
-# The image-warmed gate MUST run BEFORE the imageRegistry HR pivot (leaving the
-# env PRE-PIVOT on a genuine miss).
-gate_ln=$(awk 'index($0,"image_warmed_gate || exit 1"){print NR; exit}' "$TMP/step07_4996.txt")
-pivot_ln=$(awk 'index($0,"G61 HR patch"){print NR; exit}' "$TMP/step07_4996.txt")
-if [ -z "$gate_ln" ] || [ -z "$pivot_ln" ] || [ "$gate_ln" -ge "$pivot_ln" ]; then
-  echo "FAIL: Step-07 image-warmed gate (line ${gate_ln:-?}) must run BEFORE the imageRegistry pivot (line ${pivot_ln:-?}) so a miss leaves the env pre-pivot (#4996)" >&2
-  exit 1
-fi
-if ! grep -q 'roll_and_wait_catalyst_api' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 still uses the blind rollout wait — missing roll_and_wait_catalyst_api (#4996)" >&2
-  exit 1
-fi
-if ! grep -q 'evs_detach_gate()' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 missing evs_detach_gate() — the RWO-EVS Multi-Attach un-stick (#4972)" >&2
-  exit 1
-fi
-if ! grep -q 'preroll_node_prep()' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 missing preroll_node_prep() — the broken-CSI node cordon/drain (#4996)" >&2
-  exit 1
-fi
-if ! grep -q 'kubectl cordon' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 broken-CSI gate does not cordon the node (#4996)" >&2
-  exit 1
-fi
-if ! grep -q 'kubectl delete volumeattachment' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 detach-gate does not force-delete the stale VolumeAttachment (#4996 / #4972)" >&2
-  exit 1
-fi
-if ! grep -q 'name: EVS_CSI_ZONE_LABEL' "$TMP/step07_4996.txt"; then
-  echo "FAIL: Step-07 missing EVS_CSI_ZONE_LABEL env — the broken-CSI node signal (#4996)" >&2
-  exit 1
-fi
-# RBAC: the runner must be able to delete VolumeAttachments + patch nodes (cordon).
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" | grep -A3 '"volumeattachments"' | grep_q '"delete"'; then
-  echo "FAIL: ClusterRole missing storage.k8s.io/volumeattachments delete — the detach-gate will 403 (#4996)" >&2
-  exit 1
-fi
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" | grep -A3 'resources: \["nodes"\]' | grep_q '"patch"'; then
-  echo "FAIL: ClusterRole missing nodes patch — kubectl cordon will 403 (#4996)" >&2
-  exit 1
-fi
-echo "  PASS (Step-07 image-warmed gate pre-pivot + EVS detach-gate + broken-CSI cordon + deadlock-aware rollout wait; RBAC wired)"
-
 echo "[cutover-contract] Case 44: step-04 registry-pivot pins registry.<fqdn> on the NODE /etc/hosts to the gateway VIP so the local-registry pull never depends on public DNS (#5007, Refs #4682 #3379)"
 # hw241 live: post-pivot a fresh catalyst-api pull dialed the DEAD *.omantel.biz
 # wildcard IP (49.12.16.160) because the NODE resolver returned the wildcard for
@@ -2025,83 +1296,6 @@ if ! grep -A1 'name: LOCAL_REGISTRY_PIN_ENABLED' "$TMP/render.yaml" | grep_q 'va
   exit 1
 fi
 echo "  PASS (step-04 pins registry.<fqdn> to the gateway VIP on the node /etc/hosts; LB-ingress VIP with HOST_IP hostNetwork fallback; DNS-free; removed on rollback; default enabled)"
-
-echo "[cutover-contract] Case 45: Step-07 runs a COMPREHENSIVE pod-spec image sweep — every container + initContainer of every external-registry workload pivots to registry.<fqdn>, not just images honouring global.imageRegistry (#4973 #4975 #4961, Refs #4885 #3379)"
-# The HR global.imageRegistry patch only reaches images a chart renders THROUGH
-# that value; images pinned by full ref OUTSIDE it (evs-csi CSI sidecars #4973,
-# continuum's prerequisite-check initContainer #4975, flow-emitter #4961) stayed
-# tethered to a non-local host and wedged step-08's deny-egress roll-set. 0.1.120
-# adds a Phase-4 sweep that discovers external-registry workloads like step-08
-# does and rewrites EVERY container+initContainer image to the local Harbor path
-# via the SAME offline-mirror resolver. Slice step-07's CM.
-awk '/cutover-step-07-catalyst-api-env-patch/{c=1} c{print} c&&/cutover-order: "8"/{exit}' "$TMP/render.yaml" > "$TMP/step07_sweep.txt"
-[ -s "$TMP/step07_sweep.txt" ] || cp "$TMP/render.yaml" "$TMP/step07_sweep.txt"
-# (1) the sweep function + its call are present.
-if ! grep -q 'sweep_workload_podspec_images()' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 missing sweep_workload_podspec_images() — the comprehensive pod-spec pivot (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-if ! grep -q 'sweep_workload_podspec_images ||' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 never CALLS sweep_workload_podspec_images (fail-open) — the sweep would be dead code (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-# (2) the sweep must run AFTER the HR imageRegistry pivot (it is the suspenders to
-# the HR-pivot belt) — Phase 4 after Phase 1's G61 HR patch.
-sweep_ln=$(awk 'index($0,"sweep_workload_podspec_images ||"){print NR; exit}' "$TMP/step07_sweep.txt")
-hrpivot_ln=$(awk 'index($0,"G61 HR patch"){print NR; exit}' "$TMP/step07_sweep.txt")
-if [ -z "$sweep_ln" ] || [ -z "$hrpivot_ln" ] || [ "$sweep_ln" -le "$hrpivot_ln" ]; then
-  echo "FAIL: Step-07 pod-spec sweep (line ${sweep_ln:-?}) must run AFTER the HR imageRegistry pivot (line ${hrpivot_ln:-?}) (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-# (3) it sweeps BOTH containers AND initContainers (continuum #4975 is an initContainer).
-if ! grep -q 'initContainers' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 sweep does not cover initContainers — misses continuum's prerequisite-check init image (#4975)" >&2
-  exit 1
-fi
-# (4) it reuses the SHARED offline-mirror resolver (no forked mapping) — the CM is
-# mounted and offlinemirror_local_paths is used.
-if ! grep -q 'offlinemirror_local_paths' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 sweep does not use the shared offlinemirror_local_paths resolver — a forked mapping could target a path the mirror never held (#4975)" >&2
-  exit 1
-fi
-if ! grep -q 'name: cutover-offline-mirror-resolver' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 does not mount the shared cutover-offline-mirror-resolver ConfigMap — offlinemirror_local_paths would be undefined at runtime (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-# (5) presence-gated (never pivots onto an image the local Harbor cannot serve).
-if ! grep -q 'podspec_local_present' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 sweep missing the presence gate (podspec_local_present) — could induce an ImagePullBackOff by pivoting onto an unmirrored ref (#4975)" >&2
-  exit 1
-fi
-# (6) reversible — records the pre-sweep images in a pod-template annotation.
-if ! grep -q 'bp.openova.io/cutover-podspec-preimage' "$TMP/step07_sweep.txt"; then
-  echo "FAIL: Step-07 sweep does not record pre-sweep images (bp.openova.io/cutover-podspec-preimage) — not reversible (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-# (7) default enabled (fail-safe robustness posture — the deny-egress proof cannot
-# go green while any pod-spec still carries a non-local ref).
-if ! grep -A1 'name: PODSPEC_SWEEP$' "$TMP/step07_sweep.txt" | grep_q 'value: "true"'; then
-  echo "FAIL: PODSPEC_SWEEP must DEFAULT to enabled (rendered value != \"true\") (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-# (8) the resolver env the sweep needs is wired on step-07.
-for _e in HOST_PROJECT_MAP LOCAL_REGISTRY_HOST EXCLUDED_HOSTS EXCLUDED_SUBSTRINGS; do
-  if ! grep -q "name: ${_e}$" "$TMP/step07_sweep.txt"; then
-    echo "FAIL: Step-07 missing ${_e} env — the shared resolver needs it (#4973 #4975 #4961)" >&2
-    exit 1
-  fi
-done
-# (9) RBAC: the runner must patch deployments + daemonsets + statefulsets (the sweep
-# strategic-merges the pod-spec image). Already granted (step-08 rolls them).
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" | grep -A3 '"daemonsets", "statefulsets"' | grep_q '"patch"'; then
-  echo "FAIL: ClusterRole missing apps/daemonsets+statefulsets patch — the pod-spec sweep will 403 (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-if ! awk '/^kind: ClusterRole$/,/^---$/' "$TMP/render.yaml" | grep -A3 'resources: \["deployments"\]' | grep_q '"patch"'; then
-  echo "FAIL: ClusterRole missing apps/deployments patch — the pod-spec sweep will 403 (#4973 #4975 #4961)" >&2
-  exit 1
-fi
-echo "  PASS (Step-07 Phase 4 comprehensive pod-spec sweep: containers+initContainers, shared resolver, presence-gated, reversible annotation, default enabled; RBAC wired)"
 
 echo "[cutover-contract] Case 46: Step-01 gitea-mirror force-pushes the default branch FIRST, then tags, and no other upstream branch — never mirror mode, never prunes sovereign-local branches (#6754 #7922, Refs #5011 #6490 #3379 #4991)"
 # hw242 live (dep f05b0718dac62fe9, 2026-07-12): step-01's mirror-mode force-push
@@ -2190,7 +1384,7 @@ fi
 # (3) the step-08 script writes each PROVIDER_API_CIDRS entry into the CCNP —
 # the writer loop must sit INSIDE the default-deny allow-list (toCIDR) section,
 # i.e. after the ALLOW_CIDRS loop and before the toEntities block.
-step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "11"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
+step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "7"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
 if ! grep -q 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block"; then
   echo "FAIL: Step-08 CCNP writer has no PROVIDER_API_CIDRS loop — provider API CIDRs never reach the deny-egress allow-list (#5017)" >&2
   exit 1
@@ -2221,7 +1415,7 @@ if ! grep -A1 'name: FRESH_PULL_DS_PER_NODE' "$TMP/render.yaml" | grep_q 'value:
   echo "FAIL: FRESH_PULL_DS_PER_NODE env missing or default != 120 (#5022)" >&2
   exit 1
 fi
-step08_all="$(awk '/cutover-order: "11"/{c=1} c{print}' "$TMP/render.yaml")"
+step08_all="$(awk '/cutover-order: "7"/{c=1} c{print}' "$TMP/render.yaml")"
 if ! grep -q 'desiredNumberScheduled' <<<"$step08_all"; then
   echo "FAIL: roll_and_check_workload does not scale the DaemonSet budget from desiredNumberScheduled (#5022)" >&2
   exit 1
@@ -2248,45 +1442,19 @@ if ! grep -q 'for _w in ${FRESH_PULL_EXCLUDE_WORKLOADS}' <<<"$step08_all"; then
 fi
 echo "  PASS (registry-pivot excluded from the roll-set by ns/name; values-overridable)"
 
-echo "[cutover-contract] Case 50: step-07 sweep pivots the MOTHERSHIP Harbor host — harbor.openova.io/proxy-* -> registry.<fqdn>/proxy-* (path preserved) (#5026, hw243)"
-# The mothership Harbor (harbor.openova.io) is a sovereignty TETHER, not a local
-# host: velero-hcs + cnpg pin harbor.openova.io/proxy-* image refs that the
-# deny-egress hold blocks. Run the REAL resolver + podspec_pivot_ref (sliced
-# from the shipped chart) against a harbor.openova.io ref and assert it pivots.
+echo "[cutover-contract] Case 50: the rendered HOST_PROJECT_MAP carries the MOTHERSHIP Harbor host harbor.openova.io (host-swap) (#5026, hw243)"
 # awk slicer: dedents a `    <name>() { ... }` shell fn from a rendered template.
 _slice_fn() { awk -v fn="$2" '
   !st && $0 ~ "^[[:space:]]*"fn"\\(\\) \\{" { match($0,/^[[:space:]]*/); ind=substr($0,1,RLENGTH); st=1 }
   st { l=$0; sub("^"ind,"",l); print l; if (l=="}") exit }
 ' "$1"; }
-helm template smoke . --show-only templates/03a-offline-mirror-resolver.yaml > "$TMP/r03a.yaml"
-helm template smoke . --show-only templates/07-catalyst-api-env-patch-job.yaml > "$TMP/r07.yaml"
-# resolver.sh is a data key body, not a function.
-awk '/resolver.sh: \|/{f=1;next} f{if(/^    /){sub(/^    /,"");print} else if(/^[^ ]/){exit}}' "$TMP/r03a.yaml" > "$TMP/c_resolver.sh"
-_slice_fn "$TMP/r07.yaml" podspec_pivot_ref > "$TMP/c_pivot.sh"
-if ! grep -q 'podspec_pivot_ref() {' "$TMP/c_pivot.sh"; then
-  echo "FAIL: could not slice podspec_pivot_ref from step-07 (#5026)" >&2; exit 1
-fi
-_pivot_out=$(
-  set -u
-  export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-  # The rendered coverage map MUST carry harbor.openova.io (empty project = host-swap).
-  export HOST_PROJECT_MAP="ghcr.io:proxy-ghcr docker.io:proxy-dockerhub quay.io:proxy-quay registry.k8s.io:proxy-k8s harbor.openova.io:"
-  export EXCLUDED_HOSTS="xpkg.upbound.io"
-  export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-  . "$TMP/c_resolver.sh"; . "$TMP/c_pivot.sh"
-  podspec_pivot_ref "harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0"
-)
-if [ "$_pivot_out" != "registry.t99.omani.works/proxy-dockerhub/velero/velero:v1.18.0" ]; then
-  echo "FAIL: step-07 sweep did not pivot the mothership ref; got '$_pivot_out' (want registry.t99.omani.works/proxy-dockerhub/velero/velero:v1.18.0) (#5026)" >&2
-  exit 1
-fi
-# The rendered HOST_PROJECT_MAP env in step-08 MUST carry harbor.openova.io so
+# The rendered HOST_PROJECT_MAP env MUST carry harbor.openova.io so
 # the guarantee (helpers.tpl) is regression-proof against a values-overlay drop.
 if ! grep -A1 'name: HOST_PROJECT_MAP' "$TMP/render.yaml" | grep_q 'harbor.openova.io:'; then
   echo "FAIL: rendered HOST_PROJECT_MAP does not carry the mothership host harbor.openova.io: (host-swap) (#5026)" >&2
   exit 1
 fi
-echo "  PASS (mothership harbor.openova.io/proxy-* pivots to registry.<fqdn>/proxy-*; coverage map guarantees the host)"
+echo "  PASS (the coverage map guarantees the mothership host)"
 
 echo "[cutover-contract] Case 51: step-08 pre-hold ref-host lint is REDIRECT-AWARE — FAILS loud on an un-covered tether host, PASSES step-04 redirect-covered hosts (harbor.openova.io + ghcr.io) and the local registry (#5026 #5036 treadmill-breaker)"
 helm template smoke . --show-only templates/08-egress-block-test-job.yaml > "$TMP/r08.yaml"
@@ -3059,18 +2227,18 @@ echo "[cutover-contract] Case 63: #5214 gitea-admin-secret self-heal initContain
 # helm.sh/resource-policy: keep so it cannot be pruned again. This Case guards
 # BOTH that the init is present on all consumers AND that it is NOT applied
 # to steps that do not consume the secret (anti over-application / theater).
-# #5262 — steps 10/11 LEFT the consumer set: their git clone/push now
-# authenticates with the step-09 minted `catalyst-gitea-token` PAT (Case 67),
-# so they no longer reference gitea-admin-secret at all and must NOT carry
-# the self-heal init (it would keep a wedge-path on a secret they don't use).
+# Steps 06 and 07 are gone (the step upstream-flip replaced them); it reads
+# the PAT of gitRepositorySecretRef.patSource*, not gitea-admin-secret, so
+# it must NOT carry the self-heal init (it would keep a wedge-path on a
+# secret it does not use).
 # The 11-mirror-resync CronJob is severance-gated OFF by default, so render it
 # in with --set mirrorResync.enabled=true.
 helm template smoke-selfheal . --set mirrorResync.enabled=true > "$TMP/render-selfheal.yaml"
 sh_fail=0
-consumers="cutover-step-06-helmrepository-patches cutover-step-07-catalyst-api-env-patch cutover-step-09-gitea-token-mint"
-non_consumers="cutover-step-01-gitea-mirror cutover-step-02-harbor-projects cutover-step-03-harbor-prewarm cutover-step-05-flux-gitrepository-patch cutover-step-08-egress-block-test cutover-step-10-vcluster-registry-pivot cutover-step-11-crossplane-provider-pivot"
+consumers="cutover-step-09-gitea-token-mint"
+non_consumers="cutover-step-01-gitea-mirror cutover-step-02-harbor-projects cutover-step-03-harbor-prewarm cutover-step-05-upstream-flip cutover-step-08-egress-block-test"
 if command -v yq >/dev/null 2>&1; then
-  # 3 job-mode consumers carry the init inside the .data.podSpec block scalar
+  # The job-mode consumer carries the init inside the .data.podSpec block scalar
   # (parsed by catalyst-api); re-parse that string and assert the init exists.
   for step in $consumers; do
     if ! yq "select(.kind==\"ConfigMap\" and .metadata.name==\"$step\") | .data.podSpec" "$TMP/render-selfheal.yaml" \
@@ -3078,12 +2246,12 @@ if command -v yq >/dev/null 2>&1; then
       echo "FAIL: consuming step $step missing the #5214 gitea-admin-secret self-heal initContainer" >&2; sh_fail=1
     fi
   done
-  # 4th consumer: the mirror-resync CronJob (a real resource).
+  # 2nd consumer: the mirror-resync CronJob (a real resource).
   if ! yq 'select(.kind=="CronJob" and .metadata.name=="gitea-mirror-resync") | [.spec.jobTemplate.spec.template.spec.initContainers[]?.name] | contains(["ensure-gitea-admin-secret"])' "$TMP/render-selfheal.yaml" | grep_q -x true; then
     echo "FAIL: mirror-resync CronJob missing the #5214 gitea-admin-secret self-heal initContainer" >&2; sh_fail=1
   fi
   # Anti over-application: steps that read harbor/ghcr (or no) secret — and
-  # the #5262 PAT-authenticated steps 10/11 — must NOT carry the gitea
+  # the PAT-authenticated step upstream-flip — must NOT carry the gitea
   # self-heal init.
   for step in $non_consumers; do
     if yq "select(.kind==\"ConfigMap\" and .metadata.name==\"$step\") | .data.podSpec" "$TMP/render-selfheal.yaml" \
@@ -3092,10 +2260,10 @@ if command -v yq >/dev/null 2>&1; then
     fi
   done
 else
-  # No yq: assert exactly 4 init entries render (one per consumer).
+  # No yq: assert exactly 2 init entries render (one per consumer).
   n=$(grep -cE '^[[:space:]]*- name: ensure-gitea-admin-secret[[:space:]]*$' "$TMP/render-selfheal.yaml")
-  if [ "$n" -ne 4 ]; then
-    echo "FAIL: expected 4 self-heal initContainers (one per gitea-admin-secret consumer), got $n" >&2; sh_fail=1
+  if [ "$n" -ne 2 ]; then
+    echo "FAIL: expected 2 self-heal initContainers (one per gitea-admin-secret consumer), got $n" >&2; sh_fail=1
   fi
 fi
 # The applied copy MUST carry the #5214 provenance annotation (paired with
@@ -3104,67 +2272,13 @@ if ! grep -q 'gitea-admin-secret-cutover-ns-selfheal-5214' "$TMP/render-selfheal
   echo "FAIL: self-heal init missing the #5214 provenance annotation / resource-policy keep pairing" >&2; sh_fail=1
 fi
 if [ "$sh_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5214: self-heal init on all 4 gitea-admin-secret consumers, absent from the 7 non-consumers incl. the #5262 PAT-authenticated steps 10/11, applied copy stamped resource-policy: keep)"
-
-echo "[cutover-contract] Case 64: #5215 step-07 NEVER rolls the EVS/hcloud CSI driver — both the additionalHRs HR-pivot loop AND the Phase 4 pod-spec sweep exclude it (rolling csi-evs-node drops NodeStage globalmount for in-use EVS PVCs → catalyst-api wedges; step-04 containerd rewrite covers the pull; step-08 excludes the same driver #5074)"
-# Root-caused live hw271: step-07 rolled the csi-evs-node DaemonSet via TWO
-# vectors — (1) imageRegistryPivot.additionalHRs carried bp-huawei-evs-csi (added
-# #4892), so patching its HR global.imageRegistry Helm-upgraded the chart and
-# rolled the node plugin; (2) the Phase 4 sweep discovers EVERY DaemonSet and
-# rewrote csi-evs-node's sidecar images, rolling it too. The rolled plugin loses
-# the node-side NodeStage `globalmount` for already-attached EVS volumes → any
-# EVS-backed pod that remounts fails `globalmount does not exist` (exit 32) and
-# catalyst-api (2 RWO-EVS PVCs, also rolling here) wedges ContainerCreating → the
-# #4996 rollout-wait errors → cutover wedges. This Case guards BOTH exclusion
-# vectors + the overlay-resistant guard.
-helm template smoke . --show-only templates/07-catalyst-api-env-patch-job.yaml > "$TMP/r07_5215.yaml"
-c64_fail=0
-# (1) HR-pivot loop MUST NOT target the CSI driver.
-if grep -q 'pivot_extra_hr "bp-huawei-evs-csi"' "$TMP/r07_5215.yaml"; then
-  echo "FAIL: step-07 additionalHRs loop still pivots bp-huawei-evs-csi — rolling its HR rolls csi-evs-node and breaks NodeStage globalmount (#5215)" >&2; c64_fail=1
-fi
-# ...but the exclude guard MUST render bp-huawei-evs-csi (the exclusion is
-# auditable in the rendered manifest, not just absent).
-if ! grep -q 'NEVER pivoted here' "$TMP/r07_5215.yaml" \
-   || ! grep -A3 'NEVER pivoted here' "$TMP/r07_5215.yaml" | grep_q 'bp-huawei-evs-csi'; then
-  echo "FAIL: step-07 excludeHelmReleases guard comment does not render bp-huawei-evs-csi (#5215)" >&2; c64_fail=1
-fi
-# (2) Phase 4 pod-spec sweep env MUST carry the CSI driver "<ns>/<name>" set.
-if ! grep -A1 'name: PODSPEC_SWEEP_EXCLUDE_WORKLOADS$' "$TMP/r07_5215.yaml" \
-     | grep_q 'huawei-evs-csi/csi-evs-node'; then
-  echo "FAIL: step-07 PODSPEC_SWEEP_EXCLUDE_WORKLOADS env missing huawei-evs-csi/csi-evs-node (#5215)" >&2; c64_fail=1
-fi
-for _csi in huawei-evs-csi/csi-evs-controller kube-system/hcloud-csi-node kube-system/hcloud-csi-controller; do
-  if ! grep -A1 'name: PODSPEC_SWEEP_EXCLUDE_WORKLOADS$' "$TMP/r07_5215.yaml" | grep_q "$_csi"; then
-    echo "FAIL: step-07 PODSPEC_SWEEP_EXCLUDE_WORKLOADS env missing $_csi (#5215)" >&2; c64_fail=1
-  fi
-done
-# (2b) the sweep loop MUST consume that env with an exact "<ns>/<name>" match.
-if ! grep -q 'for _sw_x in ${PODSPEC_SWEEP_EXCLUDE_WORKLOADS' "$TMP/r07_5215.yaml"; then
-  echo "FAIL: step-07 pod-spec sweep does not honour PODSPEC_SWEEP_EXCLUDE_WORKLOADS (#5215)" >&2; c64_fail=1
-fi
-# (3) OVERLAY-RESISTANT: even if an overlay RE-ADDS bp-huawei-evs-csi to
-# additionalHRs, excludeHelmReleases (deny wins over allow) MUST still skip it.
-if helm template smoke . --show-only templates/07-catalyst-api-env-patch-job.yaml \
-     --set-json 'imageRegistryPivot.additionalHRs=[{"name":"bp-huawei-evs-csi","namespace":"flux-system","slotFile":"clusters/_template/bootstrap-kit/55b-bp-huawei-evs-csi.yaml"}]' \
-     > "$TMP/r07_5215_overlay.yaml" 2>/dev/null; then
-  if grep -q 'pivot_extra_hr "bp-huawei-evs-csi"' "$TMP/r07_5215_overlay.yaml"; then
-    echo "FAIL: an overlay that re-adds bp-huawei-evs-csi to additionalHRs is NOT neutralised by excludeHelmReleases — the guard is not deny-wins (#5215)" >&2; c64_fail=1
-  fi
-  if ! grep -q '#5215 SKIP HR pivot bp-huawei-evs-csi' "$TMP/r07_5215_overlay.yaml"; then
-    echo "FAIL: overlay re-add of bp-huawei-evs-csi did not render the excludeHelmReleases SKIP guard (#5215)" >&2; c64_fail=1
-  fi
-else
-  echo "FAIL: helm --set-json overlay render failed (#5215)" >&2; c64_fail=1
-fi
-if [ "$c64_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5215: step-07 excludes the CSI driver from BOTH the additionalHRs HR pivot [excludeHelmReleases] AND the Phase 4 pod-spec sweep [podSpecSweep.excludeWorkloads]; the exclusion renders auditably and is deny-wins against an overlay re-add)"
+echo "  PASS (#5214: self-heal init on both gitea-admin-secret consumers, absent from the 5 non-consumers incl. the PAT-authenticated step upstream-flip, applied copy stamped resource-policy: keep)"
 
 # ── Case 65 (#5204 + #5232, Refs #5209 #5226 #3379): Crossplane xpkg provider
 # packages are DURABLY warmed into the local Harbor proxy-xpkg project by
-# step-03 Phase A4 WITH a tag->digest resolution, and step-11 pivots
-# spec.package BY DIGEST only after verifying the digest artifact serves
-# locally (fail-loud) ─────────────────────────────────────────────────────────
+# step-03 Phase A4 WITH a tag->digest resolution (fail-loud). Step-11, which
+# pivoted spec.package by that digest, is gone: the step upstream-flip
+# replaced it ──────────────────────────────────────────────────────────────
 # Root cause #5204 (live hw270 dep b2f0a9b0585f6781): step-11 pivots
 # Provider.spec.package to harbor.<fqdn>/proxy-xpkg/... and #5209 wired the
 # pull AUTH, but harbor-prewarm SKIPPED the xpkg packages entirely
@@ -3188,9 +2302,8 @@ echo "  PASS (#5215: step-07 excludes the CSI driver from BOTH the additionalHRs
 # index correctly (HEAD tag → 200 + Docker-Content-Digest; GET digest → 200) —
 # exactly containerd/Crossplane's pull path. This Case asserts the warm + the
 # v2-HEAD digest resolution + the v2 digest-GET durable verify (with NO
-# artifact-management-API call in the xpkg leg) + the digest-addressed pivot
-# end-to-end.
-echo "[cutover-contract] Case 65: step-03 Phase A4 warms Crossplane xpkg provider packages into local proxy-xpkg, resolves the tag->digest via a registry v2 HEAD + durable-verifies via a v2 digest GET (no artifact-management API), and step-11 pivots spec.package BY DIGEST after the same v2 durable verify (#5204 #5232)"
+# artifact-management-API call in the xpkg leg).
+echo "[cutover-contract] Case 65: step-03 Phase A4 warms Crossplane xpkg provider packages into local proxy-xpkg, resolves the tag->digest via a registry v2 HEAD + durable-verifies via a v2 digest GET (no artifact-management API) (#5204 #5232)"
 [ -s "$TMP/s03pin.yaml" ] || awk '/name: cutover-step-03-harbor-prewarm/{c=1} /name: cutover-step-04-registry-pivot/{c=0} c' "$TMP/render.yaml" > "$TMP/s03pin.yaml"
 c65_fail=0
 # (a) step-03 enumerates the Provider package refs — the SAME set step-11
@@ -3291,206 +2404,39 @@ helm template smoke-noxpkg . --show-only templates/03-harbor-prewarm-job.yaml --
 if ! grep -A1 'name: XPKG_PREWARM_ENABLED' "$TMP/r03_5204_off.yaml" | grep_q 'value: "false"'; then
   echo "FAIL: prewarm.xpkgPackages.enabled=false did not render XPKG_PREWARM_ENABLED=\"false\" — the operator override is not wired (#5204)" >&2; c65_fail=1
 fi
-# (g) step-11: the verify gate exists, is DIGEST-addressed, fires BEFORE the
-#     patch AND on the already-pivoted branch, the pivot ref itself is the
-#     digest form, a pre-#5232 tag-form local pivot is UPGRADED, and a
-#     missing digest / verify miss FATALs via the sentinel.
-helm template smoke . --show-only templates/11-crossplane-provider-pivot-job.yaml > "$TMP/r11_5204.yaml"
-if ! grep -qF 'verify_local_pkg_artifact()' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 lost the verify_local_pkg_artifact gate — spec.package can be pivoted onto a ref the local registry never durably serves (#5204)" >&2; c65_fail=1
-fi
-# #5232 round 2: step-11's verify probes the REGISTRY V2 manifest API BY
-# DIGEST (200), NOT the Harbor artifact-management API — the same multi-arch-
-# aware durability signal step-03 uses (the artifact API 404s on a multi-arch
-# OCI index by its own digest; live hw274).
-if ! grep -qF '${HARBOR_INTERNAL_URL}/v2/${_vp}/manifests/${_vref}' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 verify_local_pkg_artifact does not probe the registry v2 manifest API BY DIGEST — the artifact-management API 404s on a multi-arch OCI index (live hw274) (#5232)" >&2; c65_fail=1
-fi
-if grep -Eq 'api/v2\.0/projects/.*/artifacts/' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 still calls the Harbor artifact-management API (/api/v2.0/.../artifacts/) — the xpkg verify must go through the registry v2 manifest API only (#5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'lookup_pkg_digest' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 lost the lookup into the step-03 tag->digest map — without it every pivot ref stays tag-form and 404s post-severance (#5232)" >&2; c65_fail=1
-fi
-if ! grep -A1 'name: XPKG_DIGEST_CM' "$TMP/r11_5204.yaml" | grep_q 'value: "self-sovereign-cutover-xpkg-digests"'; then
-  echo "FAIL: step-11 does not project XPKG_DIGEST_CM from prewarm.xpkgPackages.digestMapConfigMapName — the two steps can drift onto different maps (#5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'verify_local_pkg_artifact "${REGISTRY_PATH}/${pkg_repo}@${pkg_digest}"' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11's Phase-1 patch branch does not verify BY DIGEST before the spec.package rewrite (#5204 #5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'new_pkg="${target_prefix}/${pkg_repo}@${pkg_digest}"' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11's pivot ref is not the digest form <target>/<path>@sha256:<digest> — a tag-form ref genuinely 404s post-severance (Harbor records no tags on proxy projects; live hw274) (#5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'verify_local_pkg_artifact "${REGISTRY_PATH}/${piv_repo}@${piv_digest}"' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 does not re-verify an ALREADY-pivoted Provider BY DIGEST — the hw270 latent shape (pivoted ref, cold cache) would pass silently (#5204 #5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'tag->digest upgrade' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 does not UPGRADE a pre-#5232 tag-form local pivot to the digest form — the 0.1.142-era live shape would keep a dead tag ref (#5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'DIGEST-MISS' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 lost the DIGEST-MISS fail-loud path — a missing tag->digest entry must FATAL naming the recovery, never silently pivot a tag ref (#5232)" >&2; c65_fail=1
-fi
-if ! grep -qF 'step.harbor-prewarm.result' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11's DIGEST-MISS recovery does not name the step-03 success-marker clear — the runCutover resume skips result=success steps, so a bare re-trigger alone would NOT re-run step-03 (#5232)" >&2; c65_fail=1
-fi
-if ! grep -qF '/tmp/xpkg-verify-failed' "$TMP/r11_5204.yaml" || ! grep -qF 'NOT durably served by the local Harbor' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 lost the fail-loud sentinel — a verify miss inside the pipeline-subshell loop must FATAL the step before the durable Gitea rewrite (#5204)" >&2; c65_fail=1
-fi
-# (g2) #5232: Phase 2's Gitea rewrite pushes the SAME digest form so the
-#     bootstrap-kit reconcile re-asserts (never reverts) the live patch.
-if ! grep -qF '_f_new="${target_prefix}/${_f_repo}@${_f_digest}"' "$TMP/r11_5204.yaml"; then
-  echo "FAIL: step-11 Phase 2 does not rewrite the Gitea YAML package literal to the digest form — the bootstrap-kit reconcile would revert the live digest patch to a tag ref within minutes (#5232)" >&2; c65_fail=1
-fi
-if ! grep -A1 'name: VERIFY_LOCAL_ARTIFACT' "$TMP/r11_5204.yaml" | grep_q 'value: "true"'; then
-  echo "FAIL: VERIFY_LOCAL_ARTIFACT does not default to \"true\" (crossplaneProviderPivot.verifyLocalArtifact.enabled) (#5204)" >&2; c65_fail=1
-fi
-helm template smoke-noverify . --show-only templates/11-crossplane-provider-pivot-job.yaml --set crossplaneProviderPivot.verifyLocalArtifact.enabled=false > "$TMP/r11_5204_off.yaml"
-if ! grep -A1 'name: VERIFY_LOCAL_ARTIFACT' "$TMP/r11_5204_off.yaml" | grep_q 'value: "false"'; then
-  echo "FAIL: crossplaneProviderPivot.verifyLocalArtifact.enabled=false did not render VERIFY_LOCAL_ARTIFACT=\"false\" — the operator override is not wired (#5204)" >&2; c65_fail=1
-fi
 if [ "$c65_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5204 #5232: step-03 Phase A4 enumerates the Provider spec.package set, warms each xpkg ref DURABLY through the local proxy-xpkg endpoint [pull-through — Harbor rejects pushes into a proxy-cache project], resolves the tag->digest from a registry v2 HEAD [Docker-Content-Digest — the servable OCI index digest the artifact-management API never exposes; live hw274], asserts durability via a v2 digest GET [200], persists the map + FATALs on a v2 HEAD non-200 or a v2 digest GET non-200 [no artifact-management-API call in the xpkg leg]; step-11 pivots spec.package BY the minted digest with the SAME v2 digest-GET verify-before-pivot, re-verifies already-pivoted refs by digest, upgrades tag-form live pivots, pushes the digest form to Gitea, and FATALs loud on DIGEST-MISS naming the exact recovery; both toggles operator-wired; xpkg.upbound.io stays excluded from the generic push mirror)"
+echo "  PASS (#5204 #5232: step-03 Phase A4 enumerates the Provider spec.package set, warms each xpkg ref DURABLY through the local proxy-xpkg endpoint [pull-through — Harbor rejects pushes into a proxy-cache project], resolves the tag->digest from a registry v2 HEAD [Docker-Content-Digest — the servable OCI index digest the artifact-management API never exposes; live hw274], asserts durability via a v2 digest GET [200], persists the map + FATALs on a v2 HEAD non-200 or a v2 digest GET non-200 [no artifact-management-API call in the xpkg leg]; the toggle is operator-wired; xpkg.upbound.io stays excluded from the generic push mirror)"
 
-# ── Case 66 (#5237 Refs #5007): step-06 Phase-3a UNION-WARM-ON-DRIFT ─────────
-# A `bp-catalyst-platform` release published to ghcr AFTER step-03 harbor-
-# prewarm finishes (a mid-cutover deploy-bot bump) drifts the umbrella one
-# CONCRETE pin ahead of what prewarm mirrored; flux redeploys it BEFORE step-06,
-# so Phase-3a samples a tag prewarm never warmed (the #5007 step-03 union-warm
-# cannot cover it — that tag did not exist when prewarm ran). LIVE hw274 (dep
-# d51a69f8): prewarm warmed 1.4.1164; 1.4.1165 published ~2 min later; step-06
-# sampled 1165, 404'd locally, stalled stripReadinessSeconds → cutover parked at
-# pct=45 → hand-heal (manual skopeo). FIX: a sampled chart absent from local
-# Harbor is top-up-warmed from the still-reachable upstream (step-06 runs BEFORE
-# the step-08 deny-egress hold) via helm pull upstream + helm push local, then
-# re-probed — self-healing, no hand-skopeo. A chart unpullable from BOTH local
-# AND upstream still FATALs at the deadline (fail-loud preserved).
-echo "[cutover-contract] Case 66: step-06 Phase-3a top-up-warms a catalog-latest chart that drifted ahead of step-03 prewarm from the still-reachable upstream, instead of stalling (#5237 Refs #5007)"
-c66_fail=0
-# (a) the gate env defaults to "true".
-if ! grep -A1 'name: UNION_WARM_ON_DRIFT' "$STEP06_F" | grep_q 'value: "true"'; then
-  echo "FAIL: step-06 UNION_WARM_ON_DRIFT does not default to \"true\" (helmReadinessProbe.unionWarmOnDrift) — a drifted catalog-latest would stall the strip-readiness gate (#5237)" >&2; c66_fail=1
-fi
-# (b) the warm helper exists AND is invoked from the local-pull fail branch —
-#     a helper that is never called cannot self-heal the drift.
-if ! grep -qF 'warm_chart_from_upstream()' "$STEP06_F"; then
-  echo "FAIL: step-06 lost the warm_chart_from_upstream helper — a sampled chart that drifted ahead of prewarm has no self-heal path and stalls the gate (#5237)" >&2; c66_fail=1
-fi
-if ! grep -qF 'warm_chart_from_upstream "${p_chart}" "${p_ver}"' "$STEP06_F"; then
-  echo "FAIL: step-06's Phase-3a local-pull fail branch never calls warm_chart_from_upstream — the helper exists but is never invoked, so the drift still stalls the gate (#5237)" >&2; c66_fail=1
-fi
-# (c) the warm PULLS from the upstream (ghcr) and PUSHES to local Harbor's
-#     openova-io — the exact path the probe pulls from.
-if ! grep -qF 'helm pull "oci://${up_host}/${up_proj}/${w_chart}"' "$STEP06_F"; then
-  echo "FAIL: step-06 union-warm does not helm-pull the drifted chart from the upstream host — the top-up has no source (#5237)" >&2; c66_fail=1
-fi
-if ! grep -qF 'helm push "${w_tgz}" "oci://${harbor_endpoint}/openova-io"' "$STEP06_F"; then
-  echo "FAIL: step-06 union-warm does not helm-push the warmed chart into local Harbor's openova-io project — the probe would still 404 the next pull (#5237)" >&2; c66_fail=1
-fi
-# (d) the upstream pull keeps TLS verify ON (public-CA-signed ghcr) — the
-#     in-cluster LE-staging skip flag must NOT be applied to the external pull.
-if grep -F 'helm pull "oci://${up_host}' "$STEP06_F" | grep_q 'HELM_PULL_INSECURE_FLAG'; then
-  echo "FAIL: step-06 union-warm applies the in-cluster TLS-skip flag to the EXTERNAL upstream pull — ghcr.io is public-CA-signed and MUST be verified (#5237)" >&2; c66_fail=1
-fi
-# (e) fail-loud preserved: a bounded attempt cap + the REFUSE-to-strip FATAL
-#     both survive — a chart unpullable from BOTH local and upstream still
-#     parks the cutover recoverably instead of silently stripping auth.
-if ! grep -qF 'UNION_WARM_MAX_ATTEMPTS' "$STEP06_F"; then
-  echo "FAIL: step-06 union-warm lost the per-chart:ver attempt cap — a genuinely-absent tag would spin the upstream every 15s until the deadline (#5237)" >&2; c66_fail=1
-fi
-if ! grep -qF 'REFUSING to strip' "$STEP06_F"; then
-  echo "FAIL: step-06 lost the strip-readiness FATAL/REFUSE path — the union-warm must NOT weaken the fail-loud guard for a chart unpullable from both local and upstream (#5237)" >&2; c66_fail=1
-fi
-# (f) the toggle is operator-wired: disabling it renders UNION_WARM_ON_DRIFT="false".
-helm template smoke-nounionwarm . --show-only templates/06-helmrepository-patches-job.yaml --set helmReadinessProbe.unionWarmOnDrift=false > "$TMP/r06_5237_off.yaml"
-if ! grep -A1 'name: UNION_WARM_ON_DRIFT' "$TMP/r06_5237_off.yaml" | grep_q 'value: "false"'; then
-  echo "FAIL: helmReadinessProbe.unionWarmOnDrift=false did not render UNION_WARM_ON_DRIFT=\"false\" — the operator override is not wired (#5237)" >&2; c66_fail=1
-fi
-if [ "$c66_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5237: step-06 Phase-3a top-up-warms a sampled chart absent from local Harbor [catalog-latest drifted ahead of step-03 prewarm] from the still-reachable upstream — helm pull upstream [verify ON] + helm push local openova-io — then re-probes; bounded per chart:ver; the REFUSE-to-strip FATAL still guards a chart unpullable from both local and upstream; operator-toggleable via helmReadinessProbe.unionWarmOnDrift)"
-
-echo "[cutover-contract] Case 67: #5262 steps 10/11 git-persist authenticates with the step-09 minted PAT, never the gitea admin password"
-# Live hw277 (dep 1708c340ffc0e3f2, 2026-07-19): a mid-cutover bp-gitea
-# re-render rotated gitea-admin-secret while Gitea's DB kept the install-time
-# password -> step-10's Phase-2 git clone (BasicAuth gitea_admin:<secret pw>)
-# 401'd and git exited 128 in ~1s, wedging the chain at step-10. The durable
-# fix: steps 10/11 source their clone/push credential from the step-09 minted
-# `catalyst-gitea-token` PAT (fresh-per-cutover by construction, direct local
-# sha1 lookup — immune to admin-password drift AND to the external
-# openova-sso apiAuth hang), exactly the step-01 #3584 / step-05 #3536
-# pattern. This Case guards, per step:
-#   (a) the PAT source env triple renders (catalyst-system/catalyst-gitea-token.token);
-#   (b) the runtime PAT read loop + fail-loud empty-PAT FATAL are present;
-#   (c) the git remote URL embeds ${GITEA_PAT}, and NO ${GITEA_PASSWORD}
-#       reference survives anywhere in the step (anti-regression);
-#   (d) GITEA_USERNAME is a plain value from gitRepositorySecretRef.username,
-#       NOT a gitea-admin-secret secretKeyRef.
-c67_fail=0
-for tpl in 10-vcluster-registry-pivot-job.yaml 11-crossplane-provider-pivot-job.yaml; do
-  helm template smoke . --show-only "templates/${tpl}" > "$TMP/r_5262_${tpl%%-*}.yaml"
-  F="$TMP/r_5262_${tpl%%-*}.yaml"
-  # (a) PAT source env triple.
-  if ! grep -A1 'name: PAT_SOURCE_NAMESPACE' "$F" | grep_q 'value: "catalyst-system"'; then
-    echo "FAIL: ${tpl} missing PAT_SOURCE_NAMESPACE=catalyst-system env (#5262)" >&2; c67_fail=1
-  fi
-  if ! grep -A1 'name: PAT_SOURCE_SECRET_NAME' "$F" | grep_q 'value: "catalyst-gitea-token"'; then
-    echo "FAIL: ${tpl} missing PAT_SOURCE_SECRET_NAME=catalyst-gitea-token env (#5262)" >&2; c67_fail=1
-  fi
-  if ! grep -A1 'name: PAT_SOURCE_KEY' "$F" | grep_q 'value: "token"'; then
-    echo "FAIL: ${tpl} missing PAT_SOURCE_KEY=token env (#5262)" >&2; c67_fail=1
-  fi
-  # (b) runtime PAT read + fail-loud FATAL on an empty token byte.
-  if ! grep -qF 'jsonpath={.data.${PAT_SOURCE_KEY}}' "$F"; then
-    echo "FAIL: ${tpl} missing the runtime kubectl PAT read (#5262)" >&2; c67_fail=1
-  fi
-  if ! grep -qF 'refusing to clone with the admin password' "$F"; then
-    echo "FAIL: ${tpl} missing the fail-loud empty-PAT FATAL — an empty token must NOT silently fall back to any other credential (#5262)" >&2; c67_fail=1
-  fi
-  # (c) PAT-embedded remote URL; the admin password is fully severed.
-  if ! grep -qF ':${GITEA_PAT}@' "$F"; then
-    echo "FAIL: ${tpl} git remote URL does not embed the PAT (#5262)" >&2; c67_fail=1
-  fi
-  if grep -q 'GITEA_PASSWORD' "$F"; then
-    echo "FAIL: ${tpl} still references GITEA_PASSWORD — the gitea admin password can rotate out from under the DB and 401 the clone (#5262 regression)" >&2; c67_fail=1
-  fi
-  # (d) username is a plain value, not an admin-secret secretKeyRef.
-  if grep -A3 'name: GITEA_USERNAME' "$F" | grep_q 'secretKeyRef'; then
-    echo "FAIL: ${tpl} GITEA_USERNAME still sourced from a secretKeyRef — must be the plain gitRepositorySecretRef.username value (#5262)" >&2; c67_fail=1
-  fi
-done
-if [ "$c67_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5262: steps 10/11 clone/push with the step-09 minted catalyst-gitea-token PAT — runtime read, fail-loud on empty, PAT-embedded remote URL, zero GITEA_PASSWORD residue)"
-
-# ── Case 68 (#5237 round 2, Refs #5007 #5265): PIN-AWARE PREWARM + step-06 pin gate ──
+# ── Case 68 (#5237 round 2, Refs #5007 #5265): PIN-AWARE PREWARM ──
 # The durable close of the catalog-latest-vs-flux-pinned drift class (hw274):
 # the post-cutover pin ground truth is the bootstrap-kit slot set in the LOCAL
-# GITEA MIRROR (the commit flux consumes post-step-05). Step-03 Phase A2-pins
-# unions those FROZEN pins into the chart-mirror set; step-06 Phase 3a-pin
-# asserts EVERY frozen pin durably present in local Harbor before the
-# irreversible Phase-3b auth strip. Both consume the ONE shared extractor
+# GITEA MIRROR (the commit flux consumes after the cutover). Step-03 Phase A2-pins
+# unions those FROZEN pins into the chart-mirror set (the step-06 pin gate went
+# with step 06; the step upstream-flip waits until every source is Ready off
+# the origin). It and the Day-2 reconciler consume the ONE shared extractor
 # (cutover-bootstrap-kit-pins, 03b) — and THIS case runs that exact extractor
 # against the in-repo slot corpus, so slot-format drift fails CI at PR time
 # instead of silently narrowing a Sovereign's mirror.
-echo "[cutover-contract] Case 68: pin-aware prewarm (step-03 Phase A2-pins) + step-06 full pin-presence gate share the 03b extractor; the extractor parses the live slot corpus (#5237 round 2)"
+echo "[cutover-contract] Case 68: pin-aware prewarm (step-03 Phase A2-pins) uses the 03b extractor; the extractor parses the live slot corpus (#5237 round 2)"
 c68_fail=0
 helm template smoke . --show-only templates/03-harbor-prewarm-job.yaml > "$TMP/r03_5237.yaml"
-helm template smoke . --show-only templates/06-helmrepository-patches-job.yaml > "$TMP/r06_5237.yaml"
 helm template smoke . --show-only templates/03b-bootstrap-kit-pins.yaml > "$TMP/r03b_5237.yaml"
 
 # (a) the shared extractor ConfigMap renders, carries the library, and is NOT
-#     a cutover step (no order label — the 11-step contract must not grow).
+#     a cutover step (no order label — the 7-step contract must not grow).
 if ! grep -q 'name: cutover-bootstrap-kit-pins' "$TMP/r03b_5237.yaml"; then
-  echo "FAIL: cutover-bootstrap-kit-pins ConfigMap does not render — no shared pin extractor for step-03/step-06/#5265 (#5237)" >&2; c68_fail=1
+  echo "FAIL: cutover-bootstrap-kit-pins ConfigMap does not render — no shared pin extractor for step-03/#5265 (#5237)" >&2; c68_fail=1
 fi
 if ! grep -q 'bootstrapkit_pins()' "$TMP/r03b_5237.yaml"; then
   echo "FAIL: the 03b ConfigMap lost the bootstrapkit_pins() library function (#5237)" >&2; c68_fail=1
 fi
 if grep -q 'bp.openova.io/cutover-order' "$TMP/r03b_5237.yaml"; then
-  echo "FAIL: cutover-bootstrap-kit-pins must NOT carry bp.openova.io/cutover-order — it is a shared library, not a 12th step (#5237)" >&2; c68_fail=1
+  echo "FAIL: cutover-bootstrap-kit-pins must NOT carry bp.openova.io/cutover-order — it is a shared library, not an 8th step (#5237)" >&2; c68_fail=1
 fi
 
 # (b) BOTH consumers mount the SAME ConfigMap (single-source discipline —
 #     neither step may fork its own parser).
-for rf in "$TMP/r03_5237.yaml" "$TMP/r06_5237.yaml"; do
+for rf in "$TMP/r03_5237.yaml"; do
   if ! grep -q 'name: cutover-bootstrap-kit-pins' "$rf"; then
     echo "FAIL: $(basename "$rf") does not mount the cutover-bootstrap-kit-pins ConfigMap — the pin set would fork between mirror and gate (#5237)" >&2; c68_fail=1
   fi
@@ -3531,37 +2477,6 @@ fi
 helm template smoke-nopins . --show-only templates/03-harbor-prewarm-job.yaml --set prewarm.bootstrapKitPins.enabled=false > "$TMP/r03_5237_off.yaml"
 if ! grep -A1 'name: PREWARM_BOOTSTRAP_KIT_PINS' "$TMP/r03_5237_off.yaml" | grep_q 'value: "false"'; then
   echo "FAIL: prewarm.bootstrapKitPins.enabled=false did not render PREWARM_BOOTSTRAP_KIT_PINS=\"false\" — the emergency override is not wired (#5237)" >&2; c68_fail=1
-fi
-
-# (d) step-06 Phase 3a-pin: defaults ON, reads the FROZEN Phase-2 clone,
-#     probes EVERY pin via the in-cluster Harbor artifact API (the #5030
-#     never-pull-through probe), top-up-warms a missing pin via the #5237
-#     union-warm helper, FATALs with the full missing list BEFORE the strip,
-#     and re-arms the sample-probe deadline.
-if ! grep -A1 'name: PIN_PRESENCE_GATE' "$TMP/r06_5237.yaml" | grep_q 'value: "true"'; then
-  echo "FAIL: step-06 PIN_PRESENCE_GATE does not default to \"true\" (helmReadinessProbe.pinPresenceGate) (#5237)" >&2; c68_fail=1
-fi
-if ! grep -qF 'pin_src_dir=/tmp/repo/clusters/_template/bootstrap-kit' "$TMP/r06_5237.yaml"; then
-  echo "FAIL: step-06's pin gate does not read the Phase-2 clone of the local Gitea mirror — any other source is not the frozen commit flux consumes (#5237)" >&2; c68_fail=1
-fi
-if ! grep -qF '/api/v2.0/projects/openova-io/repositories/$1/artifacts/$2' "$TMP/r06_5237.yaml"; then
-  echo "FAIL: step-06's pin gate does not probe durable presence via the Harbor artifact API — a pull-through probe would false-pass a cold artifact (#5030 discipline) (#5237)" >&2; c68_fail=1
-fi
-if ! grep -A1 'name: HARBOR_INTERNAL_URL' "$TMP/r06_5237.yaml" | grep_q 'value:'; then
-  echo "FAIL: step-06 lost the HARBOR_INTERNAL_URL env — the artifact-API probe has no in-cluster endpoint (#5237)" >&2; c68_fail=1
-fi
-if ! grep -qF 'warm_chart_from_upstream "${pg_chart}" "${pg_ver}"' "$TMP/r06_5237.yaml"; then
-  echo "FAIL: step-06's pin gate never top-up-warms a missing pin via warm_chart_from_upstream — a frozen pin absent locally has no self-heal before the FATAL (#5237)" >&2; c68_fail=1
-fi
-if ! grep -q 'REFUSING to strip mothership auth (the post-pivot flux pin set' "$TMP/r06_5237.yaml"; then
-  echo "FAIL: step-06's pin gate lost its FATAL-with-missing-list REFUSE path — a missing frozen pin must park the step recoverably, never proceed to the strip (#5237)" >&2; c68_fail=1
-fi
-if ! grep -q 'Re-arm the sample-probe deadline' "$TMP/r06_5237.yaml"; then
-  echo "FAIL: step-06 no longer re-arms strip_wait_deadline after the pin gate — a warm-heavy gate pass would eat the sampled pull-probe's budget (#5237)" >&2; c68_fail=1
-fi
-helm template smoke-nopingate . --show-only templates/06-helmrepository-patches-job.yaml --set helmReadinessProbe.pinPresenceGate=false > "$TMP/r06_5237_off.yaml"
-if ! grep -A1 'name: PIN_PRESENCE_GATE' "$TMP/r06_5237_off.yaml" | grep_q 'value: "false"'; then
-  echo "FAIL: helmReadinessProbe.pinPresenceGate=false did not render PIN_PRESENCE_GATE=\"false\" — the emergency override is not wired (#5237)" >&2; c68_fail=1
 fi
 
 # (e) THE PARSER-VS-CORPUS LOCK: extract the rendered extractor and run it
@@ -3605,7 +2520,7 @@ else
 fi
 
 if [ "$c68_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5237 round 2: step-03 Phase A2-pins unions the FROZEN local-Gitea bootstrap-kit pins into the chart mirror [fail-loud, toggleable]; step-06 Phase 3a-pin asserts EVERY frozen pin durably present via the in-cluster artifact API before the irreversible strip [top-up-warm, FATAL with full missing list, deadline re-armed]; ONE shared 03b extractor for both + the #5265 Day-2 seam; ${corpus_note})"
+echo "  PASS (#5237 round 2: step-03 Phase A2-pins unions the FROZEN local-Gitea bootstrap-kit pins into the chart mirror [fail-loud, toggleable]; ONE shared 03b extractor for it + the #5265 Day-2 seam; ${corpus_note})"
 
 # ── Case 69 (#5095 round 2, Refs #5093 #5298): step-03 harbor-prewarm rides out
 # a mothership-proxy that is DOWN for the WHOLE step without paying a per-image
@@ -3729,15 +2644,15 @@ if grep -q 'kind: CronJob' "$DT_F"; then
   echo "FAIL: Day-2 Harbor reconciler renders a CronJob — must be a Deployment (#5265)" >&2
   c70_fail=1
 fi
-# (c) It must NOT carry a cutover-order label (so the 11-step count is unchanged).
+# (c) It must NOT carry a cutover-order label (so the 7-step count is unchanged).
 if grep -q 'bp.openova.io/cutover-order' "$DT_F"; then
-  echo "FAIL: Day-2 Harbor reconciler carries bp.openova.io/cutover-order — it would inflate the 11-step contract (#5265)" >&2
+  echo "FAIL: Day-2 Harbor reconciler carries bp.openova.io/cutover-order — it would inflate the 7-step contract (#5265)" >&2
   c70_fail=1
 fi
-# The 11-step count MUST be unchanged even with the reconciler enabled.
+# The 7-step count MUST be unchanged even with the reconciler enabled.
 dt_steps=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render-daytwo.yaml")
-if [ "${dt_steps}" -ne 11 ]; then
-  echo "FAIL: enabling the Day-2 reconciler changed the step count to ${dt_steps} (must stay 11) (#5265)" >&2
+if [ "${dt_steps}" -ne 7 ]; then
+  echo "FAIL: enabling the Day-2 reconciler changed the step count to ${dt_steps} (must stay 7) (#5265)" >&2
   c70_fail=1
 fi
 # (d) It sources the SHARED 03b extractor (single-source discipline) + mounts it.
@@ -3883,7 +2798,7 @@ fi
 if [ "$c70_fail" -ne 0 ]; then exit 1; fi
 echo "  PASS (#5265/#5640: Day-2 local-Harbor reconciler is a Deployment [region-kill canon], PRESENT by default with enabled=false still rendering nothing, reuses the 03b bootstrapkit_pins extractor + the durable artifact-API probe, publishes the offline-media missing manifest, defaults to a zero-egress-in-steady-state mode and never to warm, routes EVERY upstream fetch through one fail-closed daytwo_delivery_allowed gate with a lazy upstream login, carries the one-shot/audited/bounded operator-gated delivery contract, inverts a step-07-pivoted ref before copying and refuses a same-registry self-copy, and exposes the measured missing count as a fail-closed readinessProbe with no livenessProbe; step count unchanged at 11)"
 
-echo "[cutover-contract] Case 71: #5359 secondary-region legs — steps 05/06/08 mount the optional cutover-secondary-kubeconfigs Secret and run fail-loud region-B pivot/hold legs; single-region renders inert; step count stays 11"
+echo "[cutover-contract] Case 71: #5359 secondary-region legs — steps upstream-flip and egress-block-test mount the optional cutover-secondary-kubeconfigs Secret and wait/hold in region B; single-region renders inert; step count stays 7"
 # hw288 (dep 027f07559af1f9f7): cc=true with region-B still on github/ghcr/quay
 # — the cutover pivoted + deny-egress-proved ONLY the control-plane region.
 # 0.1.151 adds per-secondary-region legs driven by the kubeconfigs catalyst-api
@@ -3891,14 +2806,12 @@ echo "[cutover-contract] Case 71: #5359 secondary-region legs — steps 05/06/08
 # SIGPIPE discipline (Case 16c): every assertion below is a FILE-fed grep.
 c71_fail=0
 S05="$TMP/c71-step05.yaml"
-S06="$TMP/c71-step06.yaml"
 S08="$TMP/c71-step08.yaml"
-awk 'BEGIN{RS="\n---\n"} /name: cutover-step-05-flux-gitrepository-patch/{print; exit}' "$TMP/render.yaml" > "$S05"
-awk 'BEGIN{RS="\n---\n"} /name: cutover-step-06-helmrepository-patches/{print; exit}' "$TMP/render.yaml" > "$S06"
+awk 'BEGIN{RS="\n---\n"} /name: cutover-step-05-upstream-flip/{print; exit}' "$TMP/render.yaml" > "$S05"
 awk 'BEGIN{RS="\n---\n"} /name: cutover-step-08-egress-block-test/{print; exit}' "$TMP/render.yaml" > "$S08"
 # (a) Every leg-bearing step mounts the Secret OPTIONAL (single-region = no
 # Secret = the Pod still schedules and the leg no-ops — pre-#5359 behavior).
-for s in "$S05" "$S06" "$S08"; do
+for s in "$S05" "$S08"; do
   if ! grep -q 'secretName: cutover-secondary-kubeconfigs' "$s"; then
     echo "FAIL: $(basename "$s"): missing the cutover-secondary-kubeconfigs Secret volume (#5359)" >&2
     c71_fail=1
@@ -3912,64 +2825,15 @@ for s in "$S05" "$S06" "$S08"; do
     c71_fail=1
   fi
 done
-# (b) Step-05 leg: FAIL-LOUD convergence wait + per-region status keys. A leg
-# that silently skipped an unready region-B would re-mint the exact hw288
-# false positive.
-# 0.1.166: the ClusterMesh global-Service path (annotate gitea-http +
-# same-named alias Service in the secondary) is RETIRED — both gitea-http
-# Services are headless, which Cilium global-services cannot span, and the
-# secondary's own empty bp-gitea sits behind the same name (hw292:
-# "pkt-line 3: EOF", gen=2/obs=1 for 22h). Its REAPPEARANCE in step-05 is the
-# regression this now guards against.
-if grep -q 'service.cilium.io/global' "$S05"; then
-  echo "FAIL: step-05 re-grew the retired ClusterMesh global-Service leg — a headless gitea-http cannot be mesh-shared and the secondary's own empty Gitea answers that name; the secondary pivot target is the Sovereign's own Gitea door (#5359)" >&2
+# (b) Step upstream-flip waits in every follower region itself: it reads the
+# kubeconfigs of the mounted Secret. Its wait predicate (every Flux source
+# Ready at its generation, none naming the origin) is tested in
+# core/cmd/sovereign-ops/internal/flip.
+if ! grep -qF -- '--kubeconfig-dir=/secondary-kubeconfigs' "$S05"; then
+  echo "FAIL: step upstream-flip does not pass --kubeconfig-dir=/secondary-kubeconfigs — the follower regions would never be waited on (#5359)" >&2
   c71_fail=1
 fi
-if grep -q 'gitea-mesh-alias' "$S05"; then
-  echo "FAIL: step-05 re-grew the retired secondary gitea-http alias Service apply — it fights the secondary's own bp-gitea for the same Service name and cannot carry the dial (#5359)" >&2
-  c71_fail=1
-fi
-if ! grep -q 'SECONDARY_GITREPO_READY_SECONDS' "$S05"; then
-  echo "FAIL: step-05 leg has no bounded secondary GitRepository Ready wait (#5359)" >&2
-  c71_fail=1
-fi
-# The FATAL's WORDING changed in 0.1.164 (the predicate moved from a stale
-# Ready=True to convergence, and the leg now exhausts a candidate URL chain
-# before giving up), so this asserts the two invariants rather than the old
-# sentence: the branch is reached and it is fatal. Case 76 pins the predicate.
-if ! grep -q 'refusing to succeed (#5359)' "$S05"; then
-  echo "FAIL: step-05 leg lost its fail-loud secondary-not-converged FATAL (#5359)" >&2
-  c71_fail=1
-fi
-if ! grep -q 'region-B is still serving its pre-cutover artifact' "$S05"; then
-  echo "FAIL: step-05's FATAL no longer names the consequence (region-B serving its pre-cutover artifact, reverting every pivoted HelmRepository) — the operator gets a verdict with no diagnosis (#5359)" >&2
-  c71_fail=1
-fi
-if ! grep -q 'step.flux-gitrepository-patch.region.' "$S05"; then
-  echo "FAIL: step-05 leg does not record per-region status keys on the status ConfigMap (#5359)" >&2
-  c71_fail=1
-fi
-# (c) Step-06 leg: pivot + ZERO-upstream read-back assert + the post-Phase-3b
-# stripped-auth re-sync (sync_secondary_ghcr_pull must appear at its
-# definition AND at the two post-strip call sites).
-if ! grep -q 'pivot_secondary_regions' "$S06"; then
-  echo "FAIL: step-06 has no secondary-region HelmRepository pivot leg (#5359)" >&2
-  c71_fail=1
-fi
-if ! grep -q 'STILL-UPSTREAM' "$S06"; then
-  echo "FAIL: step-06 leg lost its zero-upstream-prefix read-back assert (#5359)" >&2
-  c71_fail=1
-fi
-c71_sync_calls=$(grep -c 'sync_secondary_ghcr_pull' "$S06")
-if [ "${c71_sync_calls}" -lt 3 ]; then
-  echo "FAIL: step-06 sync_secondary_ghcr_pull appears ${c71_sync_calls}x (< 3) — the post-Phase-3b stripped-auth re-sync call sites are missing (#5359)" >&2
-  c71_fail=1
-fi
-if ! grep -q 'step.helmrepository-patches.region.' "$S06"; then
-  echo "FAIL: step-06 leg does not record per-region status keys (#5359)" >&2
-  c71_fail=1
-fi
-# (d) Step-08 leg: the secondary hold manifest is a COPY of the region-A
+# (c) Step-08 leg: the secondary hold manifest is a COPY of the region-A
 # manifest (so ALLOW_CIDRS + the #4596/#5020-5025 provider-API carve-outs are
 # inherited verbatim), plus the mesh toEndpoints allow (toCIDR never matches a
 # ClusterMesh remote identity), delete-before-apply self-heal, teardown on
@@ -4002,14 +2866,14 @@ if ! grep -q 'step.egress-block-test.region.' "$S08"; then
   echo "FAIL: step-08 leg does not record per-region verdicts on the status ConfigMap (#5359)" >&2
   c71_fail=1
 fi
-# (e) The step count MUST stay 11 — the legs live INSIDE existing steps.
+# (d) The step count MUST stay 7 — the legs live INSIDE existing steps.
 c71_steps=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render.yaml")
-if [ "${c71_steps}" -ne 11 ]; then
-  echo "FAIL: #5359 legs changed the step count to ${c71_steps} (must stay 11)" >&2
+if [ "${c71_steps}" -ne 7 ]; then
+  echo "FAIL: #5359 legs changed the step count to ${c71_steps} (must stay 7)" >&2
   c71_fail=1
 fi
 if [ "$c71_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5359: steps 05/06/08 mount cutover-secondary-kubeconfigs optional:true [single-region inert]; step-05 pivots + FAIL-LOUD convergence-waits every secondary GitRepository against the Sovereign's own Gitea door [the retired mesh global-Service leg stays absent]; step-06 pivots every secondary HR with a zero-upstream read-back assert + re-syncs the STRIPPED auth bytes post-Phase-3b; step-08 extends the deny-egress hold to every region [region-A manifest inherited + mesh toEndpoints + own-gateway IPs] with teardown + per-region verdicts; step count unchanged at 11)"
+echo "  PASS (#5359: steps upstream-flip and egress-block-test mount cutover-secondary-kubeconfigs optional:true [single-region inert]; upstream-flip waits in every follower region; step-08 extends the deny-egress hold to every region [region-A manifest inherited + mesh toEndpoints + own-gateway IPs] with teardown + per-region verdicts; step count unchanged at 7)"
 
 # ── Case 72 (#5443): the marketplace's chart set is mirrored + asserted ──────
 # Step-06 pivots `openova-catalog` — the HelmRepository every per-Org
@@ -4148,62 +3012,6 @@ if ! grep -qF 'Phase A3-guard (#5442)' "$TMP/s03pin.yaml"; then
   exit 1
 fi
 echo "  PASS (#5525: scarf hosts fall back to the mothership proxy via the forward map lookup [direct-first stays proxy_src-gated], toomanyrequests latches the host + skips latched primaries + carries into A3, the dest-presence rescue keeps a durably-present image, and the A3 FATAL — executed both directions from the rendered condition — keys on durable_miss/unmapped only with the copy-fail shape a loud WARN)"
-
-# ── Case 74 (#5527, Refs #3379 #5529): step-07 Phase 3d stamps the per-Org
-# GitOps tree generator (org-services/provisioning) with the local OCI base ──
-# hw291 (2026-07-30): the org-tenant generators hardcoded oci://ghcr.io/
-# openova-io, so the git source Flux asserts from re-tethered every step-06
-# object pivot (step-08 OFFENDER wedge) and any post-cutover org mutation
-# silently reverted the pivot. PR #5529 fixed the catalyst-api writer via the
-# step-07 issuer stamp it already receives; the provisioning Deployment gets
-# NO such stamp, so its cutover-aware emitters (core/services/provisioning/
-# gitops/cutover_aware_5527.go) key on CATALYST_LOCAL_REGISTRY_URL — which
-# THIS phase must stamp, read-back-assert (FATAL when the Deployment exists),
-# and SKIP loudly when the marketplace tier is absent.
-echo "[cutover-contract] Case 74: step-07 Phase 3d stamps CATALYST_LOCAL_REGISTRY_URL on the per-Org provisioning Deployment (#5527)"
-awk '/name: cutover-step-07-catalyst-api-env-patch/{c=1} /name: cutover-step-08-egress-block-test/{c=0} c' "$TMP/render.yaml" > "$TMP/s07.yaml"
-if [ ! -s "$TMP/s07.yaml" ]; then
-  echo "FAIL: cannot extract the step-07 ConfigMap from the render (#5527 vacuity check)" >&2
-  exit 1
-fi
-# (a) the target inputs are values-driven (Inviolable Principle #4), rendered
-#     with the org-services defaults.
-if ! grep -qF 'ORG_PROVISIONING_DEPLOYMENT' "$TMP/s07.yaml" || ! grep -qF 'value: "provisioning"' "$TMP/s07.yaml" || ! grep -qF 'value: "org-services"' "$TMP/s07.yaml"; then
-  echo "FAIL: step-07 lacks the ORG_PROVISIONING_DEPLOYMENT/NAMESPACE inputs (defaults provisioning/org-services) — Phase 3d has no target (#5527)" >&2
-  exit 1
-fi
-# (b) the stamp itself + the read-back FATAL + the loud SKIP branch.
-if ! grep -qF '"CATALYST_LOCAL_REGISTRY_URL=${LOCAL_OCI_BASE}"' "$TMP/s07.yaml"; then
-  echo "FAIL: step-07 never stamps CATALYST_LOCAL_REGISTRY_URL on the provisioning Deployment — the next org mutation post-cutover re-emits ghcr and re-tethers the Sovereign (#5527)" >&2
-  exit 1
-fi
-if ! grep -qF "the per-Org generator would re-emit ghcr on the next org mutation" "$TMP/s07.yaml"; then
-  echo "FAIL: step-07 Phase 3d has no read-back FATAL — a failed stamp on an existing Deployment would fail open into the exact #5527 defect" >&2
-  exit 1
-fi
-if ! grep -qF 'Phase 3d SKIP' "$TMP/s07.yaml"; then
-  echo "FAIL: step-07 Phase 3d has no explicit Deployment-absent SKIP — a Sovereign without the marketplace tier would FATAL on a workload it does not run (#5527)" >&2
-  exit 1
-fi
-# (c) EXECUTE the rendered derivation line both directions so a re-worded but
-#     broken sed cannot pass: https scheme + trailing slash must normalise to
-#     oci://<host>/openova-io, and a bare host must pass through unchanged.
-d74=$(grep -F 'LOCAL_OCI_BASE="oci://' "$TMP/s07.yaml" | head1 | sed 's/^ *//')
-if [ -z "$d74" ]; then
-  echo "FAIL: cannot extract the LOCAL_OCI_BASE derivation from the step-07 render (#5527 vacuity check)" >&2
-  exit 1
-fi
-got74=$(HARBOR_PUBLIC_URL="https://registry.t90.omani.works/" sh -c "$d74; printf '%s' \"\$LOCAL_OCI_BASE\"")
-if [ "$got74" != "oci://registry.t90.omani.works/openova-io" ]; then
-  echo "FAIL: rendered derivation maps https://registry.t90.omani.works/ -> '$got74', want oci://registry.t90.omani.works/openova-io — the stamp would diverge from the value shape step-06 patches the live objects to (#5527)" >&2
-  exit 1
-fi
-got74b=$(HARBOR_PUBLIC_URL="registry.t91.omantel.biz" sh -c "$d74; printf '%s' \"\$LOCAL_OCI_BASE\"")
-if [ "$got74b" != "oci://registry.t91.omantel.biz/openova-io" ]; then
-  echo "FAIL: rendered derivation maps a scheme-less host to '$got74b', want oci://registry.t91.omantel.biz/openova-io (#5527)" >&2
-  exit 1
-fi
-echo "  PASS (#5527: Phase 3d present with values-driven target, executed derivation matches the step-06 value shape both input forms, read-back FATAL on an existing Deployment, loud SKIP when the marketplace tier is absent)"
 # ── Case 75 (#5640): the Day-2 reconciler's IMAGE leg — post-cutover delivery of
 # tags published AFTER step-03 ran ───────────────────────────────────────────
 # LIVE hw292 2026-08-03 (dep 1c56518035a83e03, cutoverComplete=true): deploy-bot
@@ -4324,7 +3132,7 @@ if [ "$c75_fail" -ne 0 ]; then exit 1; fi
 echo "  PASS (#5640: the Day-2 IMAGE leg mounts+sources the shared 03a resolver and its coverage-map env, enumerates declared workload templates as well as running Pods, proves presence with step-08's local-Harbor /v2 manifest probe, copies with step-03's exact skopeo invocation plus the #5095 and #5525 secondary-source fallbacks, keeps every upstream reach behind a mode=warm runtime branch, and refuses to report a zero-ref enumeration as an all-clear; render vacuity control: ${c75_lines}-line Deployment)"
 
 # ── Case 76 (#5359): the Flux source lint is PER-REGION and fail-closed, and
-#    step-05's secondary readiness asserts CONVERGENCE, not a stale Ready ──────
+#    the wiring it needs ─────────────────────────────────────────────────────
 #
 # hw292 (dep 1c56518035a83e03) set cutoverComplete=true, progressPercent=100,
 # failedStep empty, with region-b holding 64/64 HelmRepositories on ghcr.io and
@@ -4346,20 +3154,18 @@ echo "  PASS (#5640: the Day-2 IMAGE leg mounts+sources the shared 03a resolver 
 # The behavioural proof of the two lints lives in tests/flux-source-host-lint.sh
 # (verdicts in both directions against stubbed inventories, plus mutation
 # coverage). THIS case pins the wiring those functions need in order to be
-# reached at all: the per-region driver, the fail-closed enumeration, and
-# step-05's convergence predicate.
-echo "[cutover-contract] Case 76: #5359 per-region Flux source lint (host + health, fail-closed) and step-05 convergence-based secondary readiness"
+# reached at all: the per-region driver and the fail-closed enumeration. The
+# convergence wait of the step upstream-flip is tested in its Go package.
+echo "[cutover-contract] Case 76: #5359 per-region Flux source lint (host + health, fail-closed)"
 c76_fail=0
 C76_08="$TMP/c76-08.yaml"
-C76_05="$TMP/c76-05.yaml"
 awk '/stepName: egress-block-test/,/^---/' "$TMP/render.yaml" >"$C76_08"
-awk '/stepName: flux-gitrepository-patch/,/^---/' "$TMP/render.yaml" >"$C76_05"
 
 # (a) VACUITY CONTROL FIRST. Every assertion below is a grep for a string; if
-#     either capture is empty the negative ones pass on nothing.
-c76_l08=$(wc -l < "$C76_08"); c76_l05=$(wc -l < "$C76_05")
-if [ "${c76_l08}" -lt 200 ] || [ "${c76_l05}" -lt 100 ]; then
-  echo "FAIL: vacuity control — captured step-08 is ${c76_l08} lines and step-05 is ${c76_l05}; Case 76 would be asserting over nothing (#5359)" >&2
+#     the capture is empty the negative ones pass on nothing.
+c76_l08=$(wc -l < "$C76_08")
+if [ "${c76_l08}" -lt 200 ]; then
+  echo "FAIL: vacuity control — captured step-08 is ${c76_l08} lines; Case 76 would be asserting over nothing (#5359)" >&2
   c76_fail=1
 fi
 
@@ -4440,51 +3246,8 @@ if ! grep -qF '{"|"}{.status.observedGeneration}{"|"}' "$C76_08"; then
   c76_fail=1
 fi
 
-# (f) Step-05's secondary readiness must assert CONVERGENCE. The old predicate
-#     was `Ready == True && spec.url == sec_url`: the url half is a tautology
-#     (the leg wrote that value one line earlier) and the Ready half still
-#     describes the PREVIOUS spec immediately after a patch.
-if ! grep -qF '[ "${sg_obs}" = "${sg_gen}" ]' "$C76_05"; then
-  echo "FAIL: step-05's secondary readiness does not require observedGeneration == generation — it would accept the stale Ready=True left over from the pre-pivot github.com fetch, which is precisely how hw292 recorded success at the same second the fetch started failing (#5359)" >&2
-  c76_fail=1
-fi
-if ! grep -qF 'sec_url_chain' "$C76_05"; then
-  echo "FAIL: step-05 has no secondary candidate-URL chain — a secondary that cannot reach the in-cluster Gitea name has no other path and the pivot is cosmetic (#5359)" >&2
-  c76_fail=1
-fi
-# Exhausting the chain must be FATAL, never a soft skip.
-if ! grep -qF 'did not CONVERGE (observedGeneration==generation with Ready=True) on any candidate URL' "$C76_05"; then
-  echo "FAIL: step-05 does not fail loudly when no candidate URL converges (#5359)" >&2
-  c76_fail=1
-fi
-if ! grep -A8 'if \[ -z "${sg_ready}" \]; then' "$C76_05" | grep_q -F 'exit 1'; then
-  echo "FAIL: step-05's no-candidate-converged branch does not exit 1 (#5359)" >&2
-  c76_fail=1
-fi
-# The fallback candidate must be ON-Sovereign, or the "fix" would trade a dead
-# URL for a real tether.
-c76_fb=$(grep -A1 'name: SECONDARY_GITEA_FALLBACK_URL' "$C76_05" | grep 'value:' | head1)
-case "${c76_fb}" in
-  *'gitea.'*) : ;;
-  *) echo "FAIL: SECONDARY_GITEA_FALLBACK_URL does not render the Sovereign's own gitea door (got: ${c76_fb}) (#5359)" >&2; c76_fail=1 ;;
-esac
-case "${c76_fb}" in
-  *github.com*|*ghcr.io*|*openova.io*)
-    echo "FAIL: SECONDARY_GITEA_FALLBACK_URL renders an OFF-Sovereign host (${c76_fb}) — that is a tether, not a fallback (#5359)" >&2; c76_fail=1 ;;
-esac
-
-# (g) The step-05 ceiling must exceed the worst-case candidate chain, or the Job
-#     is killed mid-chain and the failure reads as a deadline instead of as the
-#     unreachable-Gitea diagnosis.
-c76_dl=$(grep -m1 'activeDeadlineSeconds' "$C76_05" | tr -dc '0-9')
-c76_rdy=$(grep -A1 'name: SECONDARY_GITREPO_READY_SECONDS' "$C76_05" | grep 'value:' | tr -dc '0-9')
-if [ -n "${c76_dl}" ] && [ -n "${c76_rdy}" ] && [ "${c76_dl}" -le $((c76_rdy * 2)) ]; then
-  echo "FAIL: step-05 activeDeadlineSeconds (${c76_dl}) does not exceed two candidate windows (2 x ${c76_rdy}); the chain would be truncated by the deadline (#5359)" >&2
-  c76_fail=1
-fi
-
 if [ "$c76_fail" -ne 0 ]; then exit 1; fi
-echo "  PASS (#5359: both source lints take a region+kubeconfig and dial it, the driver fans out across every secondary and ANDs the verdict with an unreadable region counted as FAIL, the health lint is scoped to reconciled kinds only and reads pipe-separated fields, and step-05's secondary leg walks a candidate URL chain whose success predicate is observedGeneration==generation on a Ready source, fatal when exhausted; vacuity control: step-08 ${c76_l08} lines / step-05 ${c76_l05} lines)"
+echo "  PASS (#5359: both source lints take a region+kubeconfig and dial it, the driver fans out across every secondary and ANDs the verdict with an unreadable region counted as FAIL, the health lint is scoped to reconciled kinds only and reads pipe-separated fields; vacuity control: step-08 ${c76_l08} lines)"
 
 echo "[cutover-contract] Case 77: Step-03 Phase A0 named settled-roll override (#5391) — EXECUTED, not grepped: the gate still blocks a stuck HR with no override, passes WITH a valid named override AND records it, and fail-closes on malformed/over-broad overrides"
 # #5391: a Stalled=True/RetriesExceeded HR never becomes Ready (Flux stops
@@ -4847,99 +3610,6 @@ grep -q -F 'flux-system/bp-powerdns=refused upgrade, ticket 5391' "$TMP/c77/patc
 echo "  PASS (SOV-231: a Stalled release a Flux Kustomization applies is refused without offering the annotation and with the three remedies that work; a mixed run keeps the offer for the unlabelled one; a mid-roll kit release's summary drops it; an annotation still present is honored and recorded as before)"
 echo "  PASS (#5391/#6253: gate executed in 13 directions — stuck+no-override blocks with TERMINAL diagnosis and remedy, valid named override passes AND records <ns>/<name>=<reason> durably, empty-reason/healthy/mid-roll overrides all fail-closed, unrecordable override refused, clean pass clears the record, hw290 DependencyNotReady cascade overridable, hw296 hollow pin tagged TERMINAL with the publish/re-pin remedy and NOT the reconcile-reset one and is overridable, two narrowness CONTROLS stay mid-roll and stay non-overridable — a transient chart-pull failure and the live hw296 ArtifactFailed "artifact not found. Retrying in 30s" rebuild that carries both suspect properties; extracted gate ${c77_lines} lines)"
 
-# ── Case 78 (#5439): step-07 Phase 3e — the per-Org IMAGE registry host ──────
-# LIVE hw292 2026-08-06 (dep 1c56518035a83e03, cutoverComplete=true since
-# 2026-08-03T08:12:04Z):
-#   kubectl -n uatco get helmrelease vcluster -o json | jq -r '.spec.values'
-#     "coredns":{"deployment":{"image":"harbor.openova.io/proxy-dockerhub/coredns/coredns:1.11.3"}}
-#     "image":{"registry":"harbor.openova.io"
-#     "statefulSet":{"image":{"registry":"harbor.openova.io"
-#   kubectl -n catalyst-system get deploy catalyst-organization-controller -o jsonpath=...
-#     CATALYST_VCLUSTER_IMAGE_REGISTRY=harbor.openova.io
-# #5527/Phase 3d pivoted the CHART base the per-Org generators emit; the IMAGE
-# registry host is a SECOND field and no step pivoted it, so every Organization
-# reconcile wrote the MOTHERSHIP Harbor back into the Flux-owned per-Org tree
-# after the cutover had reported success. Phase 3e stamps the local host on all
-# three generator Deployments.
-echo "[cutover-contract] Case 78: step-07 Phase 3e stamps CATALYST_LOCAL_IMAGE_REGISTRY_HOST on all three per-Org generators (#5439)"
-awk '/name: cutover-step-07-catalyst-api-env-patch/{c=1} /name: cutover-step-08-egress-block-test/{c=0} c' "$TMP/render.yaml" > "$TMP/s07e.yaml"
-if [ ! -s "$TMP/s07e.yaml" ]; then
-  echo "FAIL: cannot extract the step-07 ConfigMap from the render (#5439 vacuity check)" >&2
-  exit 1
-fi
-# (a) the org-controller target is values-driven and present. This is THE writer
-#     that was missing: it renders vcluster/vcluster.yaml on every Organization
-#     reconcile and no cutover step had ever named it.
-if ! grep -qF 'ORG_CONTROLLER_DEPLOYMENT' "$TMP/s07e.yaml" \
-   || ! grep -qF 'value: "catalyst-organization-controller"' "$TMP/s07e.yaml" \
-   || ! grep -qF 'value: "catalyst-system"' "$TMP/s07e.yaml"; then
-  echo "FAIL: step-07 lacks the ORG_CONTROLLER_DEPLOYMENT/NAMESPACE inputs — Phase 3e cannot reach the generator that wrote harbor.openova.io into HelmRelease uatco/vcluster on hw292 (#5439)" >&2
-  exit 1
-fi
-# (b) all THREE generator Deployments must be in the stamp loop. Naming only the
-#     provisioning one (the #5527 target) leaves the live re-tether writer out.
-for _t in '${ORG_CONTROLLER_DEPLOYMENT}:${ORG_CONTROLLER_NAMESPACE}' \
-          '${ORG_PROVISIONING_DEPLOYMENT}:${ORG_PROVISIONING_NAMESPACE}' \
-          '${DEPLOYMENT_NAME}:${DEPLOYMENT_NAMESPACE}'; do
-  if ! grep -qF "$_t" "$TMP/s07e.yaml"; then
-    echo "FAIL: step-07 Phase 3e does not stamp ${_t} — that generator keeps emitting the mothership Harbor into the Flux source after cutover (#5439)" >&2
-    exit 1
-  fi
-done
-# (c) the stamp itself + the read-back FATAL + the Deployment-absent SKIP.
-if ! grep -qF '"CATALYST_LOCAL_IMAGE_REGISTRY_HOST=${LOCAL_IMAGE_HOST}"' "$TMP/s07e.yaml"; then
-  echo "FAIL: step-07 never stamps CATALYST_LOCAL_IMAGE_REGISTRY_HOST — the generators have no readable pivot fact for the image host (#5439)" >&2
-  exit 1
-fi
-if ! grep -qF 'would write the mothership Harbor back into the per-Org Flux source' "$TMP/s07e.yaml"; then
-  echo "FAIL: step-07 Phase 3e has no read-back FATAL — a failed stamp on an existing Deployment fails open into the exact #5439 defect" >&2
-  exit 1
-fi
-if ! grep -qF 'Phase 3e SKIP' "$TMP/s07e.yaml"; then
-  echo "FAIL: step-07 Phase 3e has no explicit Deployment-absent SKIP (#5439)" >&2
-  exit 1
-fi
-# (d) the unconfigured-overlay guard: sovereign.fqdn left at the chart default
-#     must FATAL rather than stamp `harbor.example.local`.
-if ! grep -qF 'sovereign.fqdn not overlaid' "$TMP/s07e.yaml"; then
-  echo "FAIL: step-07 Phase 3e has no example-default guard — an unconfigured overlay would stamp harbor.example.local (#5439)" >&2
-  exit 1
-fi
-# (e) EXECUTE the rendered derivation, and pin it to step-10's. The two must
-#     agree exactly: step-10 pivots the LIVE platform-vCluster objects while
-#     Phase 3e pivots the GENERATED per-Org source. If they disagree, Flux
-#     drift-corrects one against the other forever. Extract BOTH from their own
-#     rendered templates rather than restating either here.
-d78=$(grep -F 'LOCAL_IMAGE_HOST="harbor.${SOVEREIGN_FQDN}"' "$TMP/s07e.yaml" | head1 | sed 's/^ *//')
-if [ -z "$d78" ]; then
-  echo "FAIL: cannot extract the LOCAL_IMAGE_HOST derivation from the step-07 render (#5439 vacuity check)" >&2
-  exit 1
-fi
-awk '/name: cutover-step-10-vcluster-registry-pivot/{c=1} /name: cutover-step-11-crossplane-provider-pivot/{c=0} c' "$TMP/render.yaml" > "$TMP/s10e.yaml"
-d78b=$(grep -F 'target_host="harbor.${SOVEREIGN_FQDN}"' "$TMP/s10e.yaml" | head1 | sed 's/^ *//')
-if [ -z "$d78b" ]; then
-  echo "FAIL: cannot extract step-10's target_host derivation — the cross-step consistency check would pass vacuously (#5439)" >&2
-  exit 1
-fi
-got78=$(SOVEREIGN_FQDN="t90.omani.works" sh -c "$d78; printf '%s' \"\$LOCAL_IMAGE_HOST\"")
-got78b=$(SOVEREIGN_FQDN="t90.omani.works" sh -c "$d78b; printf '%s' \"\$target_host\"")
-if [ "$got78" != "harbor.t90.omani.works" ]; then
-  echo "FAIL: Phase 3e derivation maps t90.omani.works -> '$got78', want harbor.t90.omani.works (#5439)" >&2
-  exit 1
-fi
-if [ "$got78" != "$got78b" ]; then
-  echo "FAIL: Phase 3e stamps '$got78' but step-10 pivots the live vCluster objects to '$got78b' — the generated source and the pivoted objects disagree and Flux drift-corrects forever (#5439)" >&2
-  exit 1
-fi
-# (f) CONTROL — green on the pre-fix tree too: Phase 3d's chart-base stamp must
-#     still be intact. #5439 is additive; if this fix removed or renamed the
-#     #5527 seam it would trade one re-tether for another.
-if ! grep -qF '"CATALYST_LOCAL_REGISTRY_URL=${LOCAL_OCI_BASE}"' "$TMP/s07e.yaml"; then
-  echo "FAIL: the #5527 Phase 3d chart-base stamp was lost while adding Phase 3e (#5439 control)" >&2
-  exit 1
-fi
-echo "  PASS (#5439: Phase 3e present with a values-driven org-controller target, stamps all three generator Deployments, executed derivation equals step-10's target_host exactly, read-back FATAL + absent-Deployment SKIP + unconfigured-overlay guard, #5527 Phase 3d intact)"
-
 echo "[cutover-contract] Case 91: the isolation proof runs LAST — every pivot precedes the deny-egress hold (#6214)"
 # #6214. Step-08's PRE-HOLD lints assert that every Flux source, every workload
 # image ref and every Crossplane Provider package already resolves to a
@@ -4956,7 +3626,7 @@ echo "[cutover-contract] Case 91: the isolation proof runs LAST — every pivot 
 #
 # The invariant, pinned so a future renumber cannot quietly reintroduce it:
 # the egress-block-test's order MUST be strictly greater than every other
-# step's. This asserts the RELATION, not the literal 11 — renumbering stays
+# step's. This asserts the RELATION, not a literal order — renumbering stays
 # free, inverting the relation does not.
 egress_order="$(awk '/cutover-step-08-egress-block-test/{c=1} c&&/bp.openova.io\/cutover-order:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$TMP/render.yaml")"
 if [ -z "$egress_order" ]; then
@@ -5121,7 +3791,7 @@ fi
 echo "  PASS (#6262: the chart's own HelmRelease is excluded from its own settled-roll gate under BOTH the .spec.chart and .spec.chartRef shapes and is still reported as a non-blocking NOTE; the CONTROL proves a foreign hollow pin is still caught, named, and classified TERMINAL)"
 
 echo "[cutover-contract] Case 92: the cutover-order labels are a CONTIGUOUS 1..N permutation — no duplicate, no gap (#6235, UAT row 166)"
-# UAT row 166 asks the `cutover` group on /jobs to read all-11-green. The order
+# UAT row 166 asks the `cutover` group on /jobs to read all green. The order
 # the group renders in is not the filename order — catalyst-api's
 # listCutoverSteps (api/internal/handler/cutover.go:513) sorts on the integer
 # `bp.openova.io/cutover-order` label and, ON A TIE, falls back to the ConfigMap
@@ -5129,10 +3799,10 @@ echo "[cutover-contract] Case 92: the cutover-order labels are a CONTIGUOUS 1..N
 # order labels exist to prevent: two steps sharing an order silently restore
 # lexicographic sequencing for that pair.
 #
-# Nothing else in this file can see that. Case 2 counts the step CMs (11) — a
+# Nothing else in this file can see that. Case 2 counts the step CMs (7) — a
 # count is satisfied by any permutation and by any duplicate. Case 91 pins the
 # egress-block-test as strictly last — a relation between one step and the max,
-# blind to a collision or a hole among the other ten. #6214 renumbered four
+# blind to a collision or a hole among the other six. #6214 renumbered four
 # labels by hand; a fifth hand-edit that lands two steps on the same integer
 # would pass both existing gates.
 #
@@ -5142,8 +3812,8 @@ yq 'select(.kind == "ConfigMap" and .metadata.labels."app.kubernetes.io/componen
     | .metadata.labels."bp.openova.io/cutover-order" + " " + .data.stepName' \
   "$TMP/render.yaml" | grep -vx -- --- | sort -n > "$TMP/c92-orders.txt"
 c92_n="$(wc -l < "$TMP/c92-orders.txt")"
-if [ "$c92_n" -ne 11 ]; then
-  echo "FAIL: expected 11 order-bearing step ConfigMaps, read $c92_n (#6235)" >&2
+if [ "$c92_n" -ne 7 ]; then
+  echo "FAIL: expected 7 order-bearing step ConfigMaps, read $c92_n (#6235)" >&2
   cat "$TMP/c92-orders.txt" >&2
   exit 1
 fi
@@ -5161,9 +3831,9 @@ if [ "$c92_got" != "$c92_want" ]; then
   exit 1
 fi
 # CONTROL — the predicate must REJECT a duplicate, or it is only counting rows.
-# Same eleven steps, orders 9 and 10 collapsed onto 9: a shape that renders
+# Same seven steps, orders 5 and 6 collapsed onto 5: a shape that renders
 # perfectly and that Case 2 (count) and Case 91 (egress strictly last) both pass.
-printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n9\n11\n' > "$TMP/c92-dupe.txt"
+printf '1\n2\n3\n4\n5\n5\n7\n' > "$TMP/c92-dupe.txt"
 c92_ctl_got="$(sort -n "$TMP/c92-dupe.txt" | paste -sd, -)"
 if [ "$c92_ctl_got" = "$c92_want" ]; then
   echo "FAIL: CONTROL — a duplicated order value compared EQUAL to the contiguous 1..$c92_n sequence; Case 92's predicate cannot detect a collision (#6235)" >&2
@@ -5181,7 +3851,7 @@ echo "[cutover-contract] Case 93: the pre-seeded status ConfigMap's step slugs E
 # must still render). Its cost is that the SEED is authoritative for existence:
 # a slug that appears ONLY in the status ConfigMap becomes a row on the cutover
 # group that has no step ConfigMap behind it, so the engine never runs it, and it
-# can never leave `pending`. The group could then never read all-11-green — UAT
+# can never leave `pending`. The group could then never read all green — UAT
 # row 166 would fail forever on a chain that is otherwise perfectly healthy, and
 # the failure would look like a stuck step rather than a typo in a template.
 #
@@ -5199,7 +3869,7 @@ if [ "$c93_steps" != "$c93_seed" ]; then
   comm -13 <(printf '%s\n' "$c93_steps") <(printf '%s\n' "$c93_seed") | sed 's/^/         /' >&2
   exit 1
 fi
-# totalSteps is what the wizard renders as the denominator ("3 of 11"). A drift
+# totalSteps is what the wizard renders as the denominator ("3 of 7"). A drift
 # here does not strand a row, but it misreports the chain length on every screen
 # that shows progress, including the one UAT row 166 is read off.
 c93_total="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "self-sovereign-cutover-status") | .data.totalSteps' "$TMP/render.yaml")"

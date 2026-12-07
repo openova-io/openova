@@ -35,7 +35,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   # ghcr-pull authenticates the OCI pull — bp-plane-isolation is a PRIVATE
   # ghcr package (like every other bp-* chart). Without this secretRef Flux
   # falls back to anonymous auth → 401 → the chart never pulls → the

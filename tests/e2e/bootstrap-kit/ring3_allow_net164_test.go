@@ -969,10 +969,7 @@ type n164CutoverValues struct {
 		URL     string `yaml:"url"`
 	} `yaml:"skopeo"`
 	HelmRepositories struct {
-		UpstreamPrefix    string `yaml:"upstreamPrefix"`
-		VclusterLoftPivot struct {
-			UpstreamRepoURL string `yaml:"upstreamRepoURL"`
-		} `yaml:"vclusterLoftPivot"`
+		UpstreamPrefix string `yaml:"upstreamPrefix"`
 	} `yaml:"helmRepositories"`
 	TofuProviders struct {
 		OriginPrefix string `yaml:"originPrefix"`
@@ -1011,30 +1008,27 @@ var n164Also = map[string][]string{
 // of the key in the pod's template in brackets): gitea-mirror and
 // mirror-resync clone the upstream (upstream.repoURL); harbor-prewarm, the
 // day-two reconciler and the release (which runs the candidate's step 03 as
-// its prewarm) download skopeo (skopeoFetch) and copy from the registries;
-// helmrepository-patches pulls the vCluster chart (vclusterLoftPivot). The
+// its prewarm) download skopeo (skopeoFetch) and copy from the registries. The
 // test Job of egress-block-test is in no row: what it dials outside before
 // the hold is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
-	"upstream.repoURL":                   {"cutover.openova.io/step=gitea-mirror", "app.kubernetes.io/component=mirror-resync", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"skopeo.url":                         {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"upstream.mothershipHarborURL":       {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"helmRepositories.upstreamPrefix":    {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"tofuProviders.originPrefix":         {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"offlineMirror.hostProjects":         {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"helmRepositories.vclusterLoftPivot": {"cutover.openova.io/step=helmrepository-patches"},
+	"upstream.repoURL":                {"cutover.openova.io/step=gitea-mirror", "app.kubernetes.io/component=mirror-resync", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"skopeo.url":                      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"upstream.mothershipHarborURL":    {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"helmRepositories.upstreamPrefix": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"tofuProviders.originPrefix":      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"offlineMirror.hostProjects":      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
 }
 
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
 var n164Reference = map[string]string{
-	"upstream.repoURL":                   "upstream.repoURL",
-	"skopeo.url":                         "skopeoFetch",
-	"upstream.mothershipHarborURL":       "mothershipHost",
-	"helmRepositories.upstreamPrefix":    "upstreamPrefix",
-	"tofuProviders.originPrefix":         "tofuProviders",
-	"offlineMirror.hostProjects":         "hostProjectMapInline",
-	"helmRepositories.vclusterLoftPivot": "vclusterLoftPivot",
+	"upstream.repoURL":                "upstream.repoURL",
+	"skopeo.url":                      "skopeoFetch",
+	"upstream.mothershipHarborURL":    "mothershipHost",
+	"helmRepositories.upstreamPrefix": "upstreamPrefix",
+	"tofuProviders.originPrefix":      "tofuProviders",
+	"offlineMirror.hostProjects":      "hostProjectMapInline",
 }
 
 // n164Denied are the rows of intended-denials.yaml: per namespace and
@@ -1180,12 +1174,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Fatal(err)
 	}
 	urls := map[string][]string{
-		"upstream.repoURL":                   {c.Upstream.RepoURL},
-		"skopeo.url":                         {strings.Replace(c.Skopeo.URL, "%s", c.Skopeo.Version, 1)},
-		"upstream.mothershipHarborURL":       {c.Upstream.MothershipHarborURL},
-		"helmRepositories.upstreamPrefix":    {c.HelmRepositories.UpstreamPrefix},
-		"tofuProviders.originPrefix":         {"oci://" + c.TofuProviders.OriginPrefix},
-		"helmRepositories.vclusterLoftPivot": {c.HelmRepositories.VclusterLoftPivot.UpstreamRepoURL},
+		"upstream.repoURL":                {c.Upstream.RepoURL},
+		"skopeo.url":                      {strings.Replace(c.Skopeo.URL, "%s", c.Skopeo.Version, 1)},
+		"upstream.mothershipHarborURL":    {c.Upstream.MothershipHarborURL},
+		"helmRepositories.upstreamPrefix": {c.HelmRepositories.UpstreamPrefix},
+		"tofuProviders.originPrefix":      {"oci://" + c.TofuProviders.OriginPrefix},
 	}
 	for _, hp := range c.OfflineMirror.HostProjects {
 		urls["offlineMirror.hostProjects"] = append(urls["offlineMirror.hostProjects"], "https://"+hp.Host)
@@ -1264,7 +1257,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		}
 	}
 	if follower < 6 {
-		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps gitea-mirror, harbor-prewarm, flux-gitrepository-patch, helmrepository-patches and egress-block-test, mirror-resync and the release do", follower)
+		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps gitea-mirror, harbor-prewarm, upstream-flip and egress-block-test, mirror-resync and the release do", follower)
 	}
 	// The front door the test Job samples, and the hosts of the hold, which
 	// it must find closed.

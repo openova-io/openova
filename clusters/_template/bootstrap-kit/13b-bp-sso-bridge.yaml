@@ -38,7 +38,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   # G2722 #2722 (2026-06-01): private GHCR registry — secretRef:
   # ghcr-pull required, else helm-controller falls back to anonymous
   # auth and the OCI pull returns 401. Caught live on hw86 — bp-sso-

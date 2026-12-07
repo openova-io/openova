@@ -80,8 +80,8 @@
 # or refuses, and the bootstrap's deliver whether the delivery completed or
 # failed (a delivery Job whose Pod was killed included: it reads the names of
 # step 03's copy from the delivery Job it composed). A rollback carries none.
-# No region keeps an upstream credential after a delivery (cutover step 06
-# strips the parent's); the next delivery sends one again.
+# No region keeps an upstream credential after a delivery; the next delivery
+# sends one again.
 #
 # An eviction (SOV-523). Every Job of a delivery replaces ONE Pod a disruption
 # took (RELEASE_RETRY: no other exit is retried, and no new Pod starts before
@@ -470,7 +470,7 @@ mechanism_render() {
     [ -n "${_l}" ] || continue
     printf '%s\n' "${_l}" >"${MECH}/cm/$(printf '%s' "${_l}" | jq -r .metadata.name).json"
   done <"${MECH}/cms.jsonl"
-  for _c in cutover-step-01-gitea-mirror cutover-step-03-harbor-prewarm cutover-step-06-helmrepository-patches cutover-bootstrap-kit-pins; do
+  for _c in cutover-step-01-gitea-mirror cutover-step-03-harbor-prewarm cutover-bootstrap-kit-pins; do
     [ -s "${MECH}/cm/${_c}.json" ] || { _mech_why="${_cn} ${_cv} renders no ConfigMap ${_c}, which a delivery runs"; return 1; }
   done
   for _k in release-run.sh release-region.sh; do
@@ -523,10 +523,10 @@ compose_delivery() {
           {name: "release-secondary-kubeconfigs", mountPath: "/release-secondary-kubeconfigs", readOnly: true}])) as $prewarm |
     ($s1.containers[0] | .name = "promote" | .command = ["/bin/sh", "/release/release-run.sh", "promote"] | del(.args)
       | .env = ((.env // []) | setall([plain("HOME"; "/tmp")] + $common + [plain("UPSTREAM_PREFIX"; envof($c3; "UPSTREAM_PREFIX")),
-          plain("KIT_REWRITE"; "/kit-rewrite/kit-rewrite.sh"), plain("PIN_EXTRACTOR"; "/pin-extractor/extract-pins.sh"),
+          plain("PIN_EXTRACTOR"; "/pin-extractor/extract-pins.sh"),
           plain("SECONDARY_KUBECONFIGS"; "/secondary-kubeconfigs"), plain("SECONDARY_GITEA_NAMESPACE"; $fns)]
           + (if $region == "" then [] else [plain("RELEASE_REGION"; $region)] end)))
-      | .volumeMounts = [{name: "release-scripts", mountPath: "/release", readOnly: true}, {name: "release-kit-rewrite", mountPath: "/kit-rewrite", readOnly: true},
+      | .volumeMounts = [{name: "release-scripts", mountPath: "/release", readOnly: true},
           {name: "release-pins", mountPath: "/pin-extractor", readOnly: true}, {name: "release-state", mountPath: "/release-state"},
           {name: "release-recorded", mountPath: "/release-recorded", readOnly: true},
           {name: "release-secondary-kubeconfigs", mountPath: "/secondary-kubeconfigs", readOnly: true}]) as $promote |
@@ -539,7 +539,6 @@ compose_delivery() {
            imagePullSecrets: $s3.imagePullSecrets, nodeSelector: $s3.nodeSelector, tolerations: $s3.tolerations, affinity: $s3.affinity,
            volumes: ((($s3.volumes // []) | map(if .configMap then .configMap.name += $sfx else . end)) + [
              {name: "release-scripts", configMap: {name: ("sovereign-release-delivery" + $sfx), defaultMode: 493}},
-             {name: "release-kit-rewrite", configMap: {name: ("cutover-step-06-helmrepository-patches" + $sfx), items: [{key: "kit-rewrite.sh", path: "kit-rewrite.sh"}]}},
              {name: "release-pins", configMap: {name: ("cutover-bootstrap-kit-pins" + $sfx), items: [{key: "extract-pins.sh", path: "extract-pins.sh"}]}},
              {name: "release-state", emptyDir: {}},
              {name: "release-recorded", configMap: {name: "sovereign-release-recorded"}},
@@ -547,16 +546,17 @@ compose_delivery() {
            initContainers: [$prewarm], containers: [$promote]} | with_entries(select(.value != null)))}})}'
 }
 
-# follower_job_of_mechanism: the rendered follower pivot Job of step 06, turned
+# follower_job_of_mechanism: the rendered follower mirror Job of step 01, turned
 # into one phase of release-region.sh (the bootstrap's route does the same for
 # its stage), JSON on stdout (read by k8s_json; JSON, so that no YAML reader
 # reads a value of it differently); nothing when the render has none.
 follower_job_of_mechanism() {
-  jq -r '.data["secondary-pivot-job.yaml"] // empty' "${MECH}/cm/cutover-secondary-pivot-script.json" >"${MECH}/follower-src.yaml" 2>/dev/null || true
+  jq -r '.data["secondary-mirror-job.yaml"] // empty' "${MECH}/cm/cutover-secondary-mirror-script.json" >"${MECH}/follower-src.yaml" 2>/dev/null || true
   [ -s "${MECH}/follower-src.yaml" ] || return 0
   _urepo=$(jq -r '([.containers[0].env[]? | select(.name == "UPSTREAM_REPO_URL") | .value] | .[0]) // ""' "${MECH}/p01.json")
+  _upre=$(jq -r '([.containers[0].env[]? | select(.name == "UPSTREAM_PREFIX") | .value] | .[0]) // ""' "${MECH}/p03.json")
   k8s_json "${MECH}/follower-src.yaml" >"${MECH}/follower-src.json" || return 1
-  head -n 1 "${MECH}/follower-src.json" | jq --arg cand "${CANDIDATE}" --arg urepo "${_urepo}" --argjson retry "${RELEASE_RETRY}" '
+  head -n 1 "${MECH}/follower-src.json" | jq --arg cand "${CANDIDATE}" --arg urepo "${_urepo}" --arg upre "${_upre}" --argjson retry "${RELEASE_RETRY}" '
     def plain($n; $v): {name: $n, value: $v};
     def setenv($e): if any(.[]; .name == $e.name) then map(if .name == $e.name then $e else . end) else . + [$e] end;
     .metadata.name = "__JOB__" | del(.metadata.resourceVersion, .metadata.uid)
@@ -564,20 +564,20 @@ follower_job_of_mechanism() {
     | .spec += $retry | .spec.activeDeadlineSeconds = 7200 | .spec.ttlSecondsAfterFinished = 259200
     | .spec.template.metadata.labels = ((.spec.template.metadata.labels // {}) + {"app.kubernetes.io/component": "sovereign-release"})
     | .spec.template.spec.containers[0] |= (.name = "release" | .command = ["/bin/sh", "/release/release-region.sh"] | del(.args)
-        | .env = ((.env // []) | map(select(.name != "LOCAL_PREFIX" and .name != "TRUST_SECRET"))
+        | .env = ((.env // []) | map(select(.name != "SOURCE_REF"))
             | reduce ([plain("HOME"; "/tmp"), plain("REGION"; "__REGION__"), plain("PHASE"; "__PHASE__"), plain("CANDIDATE"; $cand),
                 plain("DRY_RUN"; "false"), plain("MAIN_SHA"; "__MAIN_SHA__"), plain("STAGED_SHA"; "__STAGED_SHA__"),
-                plain("UPSTREAM_REPO_URL"; $urepo), plain("KIT_REWRITE"; "/release/kit-rewrite.sh"), plain("PIN_EXTRACTOR"; "/release/extract-pins.sh")])[] as $e (.; setenv($e)))
+                plain("UPSTREAM_REPO_URL"; $urepo), plain("UPSTREAM_PREFIX"; $upre), plain("PIN_EXTRACTOR"; "/release/extract-pins.sh")])[] as $e (.; setenv($e)))
         | .volumeMounts = [{name: "release", mountPath: "/release", readOnly: true}])
     | .spec.template.spec.volumes = [{name: "release", configMap: {name: "sovereign-release-scripts", defaultMode: 493}}]'
 }
 
-# follower_scripts_cm <release-region.sh> <kit-rewrite.sh> <extract-pins.sh>:
-# the ConfigMap of the scripts a follower's release Job runs, JSON.
+# follower_scripts_cm <release-region.sh> <extract-pins.sh>: the ConfigMap of
+# the scripts a follower's release Job runs, JSON.
 follower_scripts_cm() {
-  jq -n --rawfile a "$1" --rawfile b "$2" --rawfile c "$3" --arg ns "${SECONDARY_GITEA_NAMESPACE}" \
+  jq -n --rawfile a "$1" --rawfile c "$2" --arg ns "${SECONDARY_GITEA_NAMESPACE}" \
     '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sovereign-release-scripts", namespace: $ns},
-      data: {"release-region.sh": $a, "kit-rewrite.sh": $b, "extract-pins.sh": $c}}'
+      data: {"release-region.sh": $a, "extract-pins.sh": $c}}'
 }
 
 # follower_job_name <region> <phase>; follower_job <manifest> <region> <phase>:
@@ -618,8 +618,8 @@ plan_delivery() {
       "${MECH}/cm/${_c}.json" >"${_f}"
     plan_add "${_pd}" primary ssa "${_f}" "ConfigMap ${RELEASE_NAMESPACE}/${_c}${MECHANISM_SUFFIX}"
   done
-  follower_job_of_mechanism >"${MECH}/follower-job.yaml" || { _mech_why="cannot turn the rendered follower pivot Job into the release's: ${_k8s_why}"; return 1; }
-  if [ -n "$(followers)" ] && [ ! -s "${MECH}/follower-job.yaml" ]; then _mech_why="this Sovereign has follower regions, and the render has no follower pivot Job (cutover-secondary-pivot-script)"; return 1; fi
+  follower_job_of_mechanism >"${MECH}/follower-job.yaml" || { _mech_why="cannot turn the rendered follower mirror Job into the release's: ${_k8s_why}"; return 1; }
+  if [ -n "$(followers)" ] && [ ! -s "${MECH}/follower-job.yaml" ]; then _mech_why="this Sovereign has follower regions, and the render has no follower mirror Job (cutover-secondary-mirror-script)"; return 1; fi
   _f=$(_obj sovereign-release-delivery)
   jq -n --rawfile a "${MECH}/release-run.sh" --rawfile b "${MECH}/release-region.sh" --rawfile c "${MECH}/follower-job.yaml" \
     --arg n "sovereign-release-delivery${MECHANISM_SUFFIX}" --arg ns "${RELEASE_NAMESPACE}" \
@@ -653,7 +653,6 @@ plan_later() {
   # an empty docker configuration stands for it.
   _dcfg=$(printf '{"auths":{}}' | base64 | tr -d '\n')
   _src=$(jq -cn --arg d "${_dcfg}" '{type: "kubernetes.io/dockerconfigjson", data: {".dockerconfigjson": $d}}')
-  jq -r '.data["kit-rewrite.sh"] // ""' "${MECH}/cm/cutover-step-06-helmrepository-patches.json" >"${MECH}/kit-rewrite.sh"
   jq -r '.data["extract-pins.sh"] // ""' "${MECH}/cm/cutover-bootstrap-kit-pins.json" >"${MECH}/extract-pins.sh"
   for _kc in $(followers); do
     _r=$(basename "${_kc}" .yaml)
@@ -690,7 +689,7 @@ plan_later() {
       done <"${MECH}/objects/${_r}-pivot.jsonl"
     fi
     _f=$(_obj "${_r}-scripts")
-    follower_scripts_cm "${MECH}/release-region.sh" "${MECH}/kit-rewrite.sh" "${MECH}/extract-pins.sh" >"${_f}"
+    follower_scripts_cm "${MECH}/release-region.sh" "${MECH}/extract-pins.sh" >"${_f}"
     plan_add "${_pl}" "${_kc}" ssa "${_f}" "ConfigMap ${SECONDARY_GITEA_NAMESPACE}/sovereign-release-scripts in ${_r} (promote)"
     for _ph in check promote; do
       _f=$(_obj "${_r}-${_ph}")
@@ -878,7 +877,7 @@ run_follower() {
   [ -r "${RELEASE_SCRIPTS}/follower-job.yaml" ] || { say "FAILED: follower ${_region} has no Job manifest in ${RELEASE_SCRIPTS}"; return 1; }
   _job=$(follower_job_name "${_region}" "${_ph}")
   _out="${STATE}/${_region}.${_ph}.out"
-  follower_scripts_cm "${RELEASE_SCRIPTS}/release-region.sh" "${KIT_REWRITE}" "${PIN_EXTRACTOR}" >"${STATE}/${_region}.${_ph}.scripts.json"
+  follower_scripts_cm "${RELEASE_SCRIPTS}/release-region.sh" "${PIN_EXTRACTOR}" >"${STATE}/${_region}.${_ph}.scripts.json"
   follower_job "${RELEASE_SCRIPTS}/follower-job.yaml" "${_region}" "${_ph}" >"${STATE}/${_region}.${_ph}.job"
   # What the API server refuses ends the phase at once, with its answer.
   _sub="${SECONDARY_GITEA_NAMESPACE}/sovereign-release-scripts"

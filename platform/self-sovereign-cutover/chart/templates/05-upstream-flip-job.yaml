@@ -1,0 +1,132 @@
+{{- /*
+Step 05 - upstream-flip (SOV-240).
+
+One commit to the Sovereign repository (openova/sovereign-regions) sets, in the
+variables document of every region (regions/<region>/platform/root/
+sovereign-variables.yaml), SOVEREIGN_CONSUME=local, REGISTRY_HOST to the region's
+LOCAL_REGISTRY_HOST and REGISTRY_SCHEME=https. Every chart, kit and package source
+of the kit follows those variables through Flux's substitution, so no step patches
+a source any more: the former steps flux-gitrepository-patch,
+helmrepository-patches, catalyst-api-env-patch, vcluster-registry-pivot and
+crossplane-provider-pivot are gone.
+
+The step then waits, in this region and in every follower region (the kubeconfigs
+of /secondary-kubeconfigs), until every Flux source is Ready at its current
+generation and no source or Crossplane package names the origin registry host. A
+variables document that is already flipped is left as it is, so a repeat run
+commits nothing and only waits.
+
+The command is upstream-flip of the platform's sovereign-ops image
+(core/cmd/sovereign-ops/internal/flip). Its last line is the result line
+{"command","result","evidence","error"}; exit 75 means a transient failure.
+The init container copies the Gitea token into a file of the pod's own memory
+volume; the token is never printed.
+
+Before it commits, the step gives source-controller the registry's own chain in
+each region: it writes the CA chain of kube-system/sovereign-wildcard-tls-<fqdn
+with dashes> (ca.crt, or tls.crt when ca.crt is empty) to
+flux-system/cutover-harbor-ca, which slot 03 mounts beside the system roots, and
+restarts source-controller by a pod-template annotation carrying the chain's
+hash, then waits for the new pod Ready. A region with no certificate under either
+key refuses the step and nothing is committed. After the commit it asks every
+HelmChart of a flipped OCI repository to reconcile and waits until each has
+handled that request and is Ready; a chart that fails to pull fails the step
+with the chart's own message.
+
+The step runs under its own ServiceAccount (05-upstream-flip-rbac.yaml). The
+render refuses an upstreamFlip.waitSeconds that is not below
+stepTimeouts.upstreamFlipSeconds: the Job's deadline would cut the wait short.
+
+upstreamPrefix is not the step's: the release route reads it as the prefix
+under which its pins report names a chart of the kit upstream.
+*/ -}}
+{{- $wait := int .Values.upstreamFlip.waitSeconds }}
+{{- $deadline := int .Values.stepTimeouts.upstreamFlipSeconds }}
+{{- if or (le $wait 0) (ge $wait $deadline) }}
+{{- fail (printf "upstreamFlip.waitSeconds (%d) must be above 0 and below stepTimeouts.upstreamFlipSeconds (%d): the Job's deadline would cut the step's wait short" $wait $deadline) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cutover-step-05-upstream-flip
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cutover-step
+    bp.openova.io/cutover-order: "5"
+    bp.openova.io/cutover-mode: "job"
+data:
+  stepName: upstream-flip
+  upstreamPrefix: {{ .Values.helmRepositories.upstreamPrefix | quote }}
+  podSpec: |
+    serviceAccountName: {{ include "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" . }}
+    restartPolicy: Never
+    activeDeadlineSeconds: {{ $deadline }}
+    initContainers:
+      - name: gitea-token
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.kubectl.repository "tag" .Values.images.kubectl.tag "cutoverPhase" "post" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        env:
+          - name: PAT_NAMESPACE
+            value: {{ .Values.gitRepositorySecretRef.patSourceNamespace | quote }}
+          - name: PAT_SECRET
+            value: {{ .Values.gitRepositorySecretRef.patSourceSecretName | quote }}
+          - name: PAT_KEY
+            value: {{ .Values.gitRepositorySecretRef.patSourceKey | quote }}
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            set -eu
+            kubectl -n "${PAT_NAMESPACE}" get secret "${PAT_SECRET}" -o "jsonpath={.data.${PAT_KEY}}" | base64 -d > /work/token
+            if [ ! -s /work/token ]; then
+              echo "[upstream-flip] FATAL: Secret ${PAT_NAMESPACE}/${PAT_SECRET} has no value under ${PAT_KEY}"
+              exit 1
+            fi
+            echo "[upstream-flip] the Gitea token of ${PAT_NAMESPACE}/${PAT_SECRET} is in place"
+        volumeMounts:
+          - {name: work, mountPath: /work}
+        resources:
+          requests: { cpu: 10m, memory: 32Mi }
+          limits:   { memory: 128Mi }
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1001
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+    containers:
+      - name: upstream-flip
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "post" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        args:
+          - upstream-flip
+          - --fqdn={{ .Values.sovereign.fqdn }}
+          - --git-url={{ .Values.sovereign.giteaInternalURL }}
+          - --git-token-file=/work/token
+          - --repo={{ .Values.upstreamFlip.repo }}
+          - --kubeconfig-dir=/secondary-kubeconfigs
+          - --timeout={{ $wait }}s
+        volumeMounts:
+          - {name: work, mountPath: /work, readOnly: true}
+          - {name: tmp, mountPath: /tmp}
+          - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+        resources:
+          requests: { cpu: 50m, memory: 64Mi }
+          limits:   { memory: 256Mi }
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1001
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+    volumes:
+      - name: work
+        emptyDir: {medium: Memory, sizeLimit: 1Mi}
+      - name: tmp
+        emptyDir: {}
+      - name: secondary-kubeconfigs
+        secret:
+          secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}
+          optional: true

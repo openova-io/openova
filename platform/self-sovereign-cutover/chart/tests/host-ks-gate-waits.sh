@@ -26,6 +26,9 @@
 #       inventory nor a settled one;
 #   (c) Ready=False/BuildFailed: fails at once, without waiting, naming the holder;
 #   (f) no Ready condition: fails at once, without waiting;
+#   (g) an optional name (org-tenants, which exists only with the marketplace) the
+#       API reports NotFound is skipped and named; not optional, or unreadable for
+#       another reason, it fails; present, it is held to Ready; nothing left fails;
 #   (d) the rendered step calls the wait, the bound carries the default of
 #       values.yaml (900 s), and it reads every 15 s.
 #
@@ -104,6 +107,15 @@ kubectl() {
       case "${_field}" in status) printf '%s' "${S}" ;; reason) printf '%s' "${R}" ;; message) printf '%s' "${M}" ;; esac ;;
     "get kustomization sovereign-tls "*'(@.type=="Ready")].'*)
       case "${_field}" in status) printf 'True' ;; reason) printf 'ReconciliationSucceeded' ;; message) printf 'Applied revision: main@sha1:0123' ;; esac ;;
+    "get kustomization org-tenants "*'(@.type=="Ready")].'*)
+      [ "${ORGT:-}" = ready ] || return 1
+      case "${_field}" in status) printf 'True' ;; reason) printf 'ReconciliationSucceeded' ;; message) printf 'Applied revision: main@sha1:0123' ;; esac ;;
+    "get kustomization org-tenants -n flux-system -o name")
+      case "${ORGT:-}" in
+        absent) echo 'Error from server (NotFound): kustomizations.kustomize.toolkit.fluxcd.io "org-tenants" not found' >&2; return 1 ;;
+        unreadable) echo 'The connection to the server 10.0.0.1:6443 was refused' >&2; return 1 ;;
+        *) echo 'kustomization.kustomize.toolkit.fluxcd.io/org-tenants' ;;
+      esac ;;
     *lastAppliedRevision*) printf 'main@sha1:0123' ;;
     "get kustomization bootstrap-kit "*inventory*)
       printf '%s\n' flux-system_bp-sso-bridge_helm.toolkit.fluxcd.io_HelmRelease \
@@ -119,7 +131,8 @@ kubectl() {
   esac
 }
 HOST_KS_NAMESPACE=flux-system
-HOST_KS_NAMES="bootstrap-kit sovereign-tls"
+HOST_KS_NAMES="${NAMES:-bootstrap-kit sovereign-tls}"
+HOST_KS_OPTIONAL_NAMES="${OPTIONAL:-}"
 host_ks_wait_ready
 rc=$?
 echo "RESULT rc=${rc} slept=${SLEPT} elapsed=$((NOW - 1000)) bad=[${host_ks_bad}]"
@@ -181,9 +194,26 @@ run missing missing 900 15
 has missing "RESULT rc=1 slept=0 elapsed=0" && pass "a Kustomization with no Ready condition fails at the first reading" || fail "a missing Ready condition did not fail at once: $(tail -1 "${TMP}/missing.out")"
 has missing "FAIL — kustomization/bootstrap-kit Ready=<missing>" && pass "the failure says Ready is missing" || fail "the failure does not say Ready is missing"
 
+echo "[host-ks-gate] (g) an optional Kustomization that does not exist is skipped, out loud; a listed one that does not exist fails"
+grep -A1 -F -- '- name: HOST_KS_OPTIONAL_NAMES' "${TMP}/render.yaml" | grep -q -F 'value: "org-tenants"' \
+  && pass "HOST_KS_OPTIONAL_NAMES is org-tenants" || fail "HOST_KS_OPTIONAL_NAMES is not rendered as org-tenants"
+NAMES="bootstrap-kit sovereign-tls org-tenants" OPTIONAL="org-tenants" ORGT=absent run optional-absent then-ready 900 15
+has optional-absent "RESULT rc=0" && pass "an absent optional org-tenants does not fail the gate" || fail "an absent optional org-tenants failed the gate: $(tail -1 "${TMP}/optional-absent.out")"
+has optional-absent "SKIP — kustomization/org-tenants absent and optional" && pass "the skip is named" || fail "the skip of org-tenants is not named"
+if has optional-absent "OK — kustomization/org-tenants"; then fail "a skipped Kustomization is reported Ready"; else pass "a skipped Kustomization is not reported Ready"; fi
+NAMES="bootstrap-kit sovereign-tls org-tenants" OPTIONAL="" ORGT=absent run required-absent then-ready 900 15
+has required-absent "RESULT rc=1" && pass "an absent org-tenants that is not optional fails at once" || fail "an absent org-tenants that is not optional did not fail: $(tail -1 "${TMP}/required-absent.out")"
+NAMES="bootstrap-kit sovereign-tls org-tenants" OPTIONAL="org-tenants" ORGT=unreadable run optional-unreadable then-ready 900 15
+has optional-unreadable "RESULT rc=1" && pass "an optional org-tenants that cannot be read (not NotFound) still fails" || fail "an unreadable optional org-tenants was skipped: $(tail -1 "${TMP}/optional-unreadable.out")"
+NAMES="bootstrap-kit sovereign-tls org-tenants" OPTIONAL="org-tenants" ORGT=ready run optional-present then-ready 900 15
+has optional-present "OK — kustomization/org-tenants Ready=True" && pass "an optional org-tenants that exists is held to Ready" || fail "an existing optional org-tenants was not checked"
+NAMES="org-tenants" OPTIONAL="org-tenants" ORGT=absent run all-absent then-ready 900 15
+has all-absent "RESULT rc=1" && has all-absent "the gate measured nothing" \
+  && pass "a gate whose every Kustomization is skipped fails" || fail "a gate that measured nothing passed: $(tail -1 "${TMP}/all-absent.out")"
+
 if [ "${FAILURES}" -gt 0 ]; then
   echo "host-ks-gate-waits: ${FAILURES} check(s) failed"
-  for f in then-ready healthcheck healthcheck-600 forever failed missing; do echo "--- ${f}"; cat "${TMP}/${f}.out" 2>/dev/null; done
+  for f in then-ready healthcheck healthcheck-600 forever failed missing optional-absent required-absent optional-unreadable optional-present all-absent; do echo "--- ${f}"; cat "${TMP}/${f}.out" 2>/dev/null; done
   exit 1
 fi
 echo "host-ks-gate-waits: all checks passed"

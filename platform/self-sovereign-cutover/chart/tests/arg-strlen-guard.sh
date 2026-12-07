@@ -59,8 +59,8 @@ for d in docs:
 
 # Vacuity check (render_guard_needs_a_vacuity_check): the guard must have
 # actually inspected step containers, or a rename silently hollows it out.
-if checked < 10:
-    failures.append(f"vacuity: only {checked} step containers inspected (expect >=10) — guard is not seeing the steps")
+if checked < 8:
+    failures.append(f"vacuity: only {checked} step containers inspected (expect >=8) — guard is not seeing the steps")
 
 if failures:
     print("arg-strlen-guard: FAIL")

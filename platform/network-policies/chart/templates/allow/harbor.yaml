@@ -14,12 +14,10 @@ through the reserved ingress identity, the gateway's own node and the other
 nodes, the entities of the namespace's former gateway rule of
 bp-plane-isolation; after the cutover every pull of the region comes this way
 (containerd of the nodes from step registry-pivot, the source controller of
-Flux from step helmrepository-patches, catalyst-api from step
-catalyst-api-env-patch, the Crossplane package manager from step
-crossplane-provider-pivot, the step pushes of harbor-prewarm); on 8080 the
+Flux from step upstream-flip, the step pushes of harbor-prewarm); on 8080 the
 callers of harbor-core.harbor.svc, the cutover Jobs of namespace catalyst
-(HARBOR_INTERNAL_URL) (steps harbor-projects, harbor-prewarm and
-crossplane-provider-pivot, the day-two reconciler); the CNPG operator reads
+(HARBOR_INTERNAL_URL) (steps harbor-projects and harbor-prewarm, the day-two
+reconciler); the CNPG operator reads
 the status of harbor-pg on 8000; under two regions the Harbor pods of the
 peer region reach this region's Redis on 6379 (harbor-redis-mesh,
 templates/redis-mesh-service.yaml, crossRegion of slot 19); the kubelet

@@ -1,0 +1,75 @@
+{{- /*
+Step 05 (upstream-flip) runs under its own ServiceAccount (SOV-240). Its rights
+are what the step does in this region, and no more:
+  - it lists the Flux sources, the HelmCharts and the Crossplane Providers and
+    Functions while it waits, and asks every HelmChart of a flipped OCI
+    repository to reconcile (patch; the charts sit in their repositories'
+    namespaces, so cluster-wide);
+  - kube-system: it reads the registry's wildcard Secret, that one only;
+  - flux-system: it writes the registry's chain to cutover-harbor-ca (create
+    cannot be narrowed to a name; get and update are) and patches the pod
+    template of source-controller to restart it;
+  - the Gitea token's namespace: its init container reads the token.
+The names are those of core/cmd/sovereign-ops/internal/flip (flip.go). A
+follower region is reached through its kubeconfig, never through this
+ServiceAccount. tests/upstream-flip-rights.sh fails on any wider rule.
+*/ -}}
+{{- $sa := include "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" . }}
+{{- $wildcard := printf "sovereign-wildcard-tls-%s" (.Values.sovereign.fqdn | replace "." "-") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $sa }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [source.toolkit.fluxcd.io], resources: [gitrepositories, ocirepositories, helmrepositories, helmcharts], verbs: [list]}
+  - {apiGroups: [source.toolkit.fluxcd.io], resources: [helmcharts], verbs: [patch]}
+  - {apiGroups: [pkg.crossplane.io], resources: [providers, functions], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $sa }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $sa }}}
+subjects: [{kind: ServiceAccount, name: {{ $sa }}, namespace: {{ .Release.Namespace }}}]
+{{- range $r := list
+  (dict "ns" "kube-system" "suffix" "registry-chain" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $wildcard) "verbs" (list "get"))))
+  (dict "ns" "flux-system" "suffix" "trust" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "cutover-harbor-ca") "verbs" (list "get" "update"))
+    (dict "apiGroups" (list "") "resources" (list "secrets") "verbs" (list "create"))
+    (dict "apiGroups" (list "apps") "resources" (list "deployments") "resourceNames" (list "source-controller") "verbs" (list "get" "patch"))))
+  (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get")))) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-{{ $r.suffix }}
+  namespace: {{ $r.ns }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml $r.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-{{ $r.suffix }}
+  namespace: {{ $r.ns }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}-{{ $r.suffix }}}
+subjects: [{kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $.Release.Namespace }}}]
+{{- end }}

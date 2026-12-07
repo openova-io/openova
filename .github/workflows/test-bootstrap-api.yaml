@@ -30,11 +30,10 @@ name: Test — Bootstrap API (Go)
 # The test TestSchemaCopyMatchesSource of internal/blueprintedit keeps its
 # embedded copy of the Blueprint file schema (contract C1) equal to (SVC-200):
 #   platform/_schemas/blueprint.schema.json
-# The release tests of internal/lifecycle run the kit rewrite and the pin
-# extractor of the cutover chart, the lines of step 03 that read the pull
+# The release tests of internal/lifecycle run the pin extractor of the
+# cutover chart, the lines of step 03 that read the pull
 # credential in a follower region (#7938), and check the route against the
 # API's ClusterRole (#7922):
-#   platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml
 #   platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml
 #   platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
 # and, since a delivery runs the candidate's own mechanism (#7938), the release
@@ -78,7 +77,6 @@ on:
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
-      - 'platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
@@ -107,7 +105,6 @@ on:
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
-      - 'platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'

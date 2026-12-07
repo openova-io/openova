@@ -19,7 +19,7 @@
 #       that keeps each region's Secrets as files: on the PASSED path and on the
 #       enforceCIDRBlock=false path the step ends with status 0 and no region
 #       holds the copy, while every credential for the Sovereign's own registry
-#       (ghcr-pull and its mirrors, step 11's package-pull Secret, harbor-admin)
+#       (ghcr-pull and its mirrors, harbor-admin)
 #       is still there; a second run on the clean state passes too;
 #   (c) a follower whose API does not answer: the step ends non-zero, names that
 #       region, prints no PASSED, releases no reboot hold, and still deletes the
@@ -44,7 +44,7 @@ helm template ssc "${CHART_DIR}" --set sovereign.fqdn=t01.omani.works \
 }
 
 # What the render says: the chain's order, the copy step 03 writes, what the
-# follower Job reads, step 11's own-registry pull Secret, the last step's tail.
+# follower Job reads, the last step's tail.
 python3 - "${TMP}/render.yaml" "${TMP}" <<'PY' || { echo "  FAIL — the inputs cannot be read from the render"; exit 1; }
 import sys, yaml
 render, tmp = sys.argv[1], sys.argv[2]
@@ -56,7 +56,7 @@ last = max(order, key=order.get)
 def env(step):
     spec = yaml.safe_load(steps[step]["data"]["podSpec"])
     return {e["name"]: e.get("value") for c in spec["containers"] for e in c.get("env", [])}
-e03, e11 = env("harbor-prewarm"), env("crossplane-provider-pivot")
+e03 = env("harbor-prewarm")
 [script] = [d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "cutover-secondary-harbor-prewarm-script"]
 job = yaml.safe_load(script["data"]["secondary-harbor-prewarm-job.yaml"])
 reads = [e["valueFrom"]["secretKeyRef"]["name"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]
@@ -69,13 +69,12 @@ with open(tmp + "/facts.txt", "w") as f:
     f.write("%s %d %d %d\n" % (last, order[last], order["harbor-prewarm"], len(order)))
     f.write("%s %s\n" % (e03["SECONDARY_HARBOR_NAMESPACE"], e03["SECONDARY_GHCR_DEST_SECRET"]))
     f.write("%s %s\n" % (job["metadata"]["namespace"], " ".join(reads) or "-"))
-    f.write("%s %s\n" % (e11["CROSSPLANE_NAMESPACE"], e11["PULL_SECRET_NAME"]))
 rules = [r for d in docs if d.get("kind") == "ClusterRole" for r in d.get("rules") or []]
 ok = any("" in (r.get("apiGroups") or []) and "secrets" in (r.get("resources") or []) and "delete" in (r.get("verbs") or [])
          and not r.get("resourceNames") for r in rules)
 open(tmp + "/rbac.txt", "w").write("yes\n" if ok else "no\n")
 PY
-{ read -r LAST LAST_ORDER PREWARM_ORDER NSTEPS; read -r COPY_NS COPY_NAME; read -r JOB_NS JOB_READS; read -r XP_NS XP_NAME; } <"${TMP}/facts.txt"
+{ read -r LAST LAST_ORDER PREWARM_ORDER NSTEPS; read -r COPY_NS COPY_NAME; read -r JOB_NS JOB_READS; } <"${TMP}/facts.txt"
 COPY="${COPY_NS}/${COPY_NAME}"
 
 echo "[step7938-creds] (a) the copy, its reader, and the step that removes it"
@@ -124,7 +123,6 @@ seed() { # every region: the own-registry Secrets and the copy (a region that on
   for r in ${REGIONS}; do
     for s in ${OWN} "${COPY}"; do mkdir -p "${TMP}/state/${r}/${s%/*}"; : >"${TMP}/state/${r}/${s}"; done
   done
-  mkdir -p "${TMP}/state/primary/${XP_NS}"; : >"${TMP}/state/primary/${XP_NS}/${XP_NAME}"
 }
 sed "s#/secondary-kubeconfigs/#${TMP}/kc/#g" "${TMP}/tail.sh" >"${TMP}/tail-local.sh"
 run_tail() { # $1 POLICY_APPLIED, $2 ENFORCE_CIDR_BLOCK, $3 regions that do not answer
@@ -143,7 +141,6 @@ $(cat "${TMP}/tail-local.sh")" >"${TMP}/out.txt" 2>&1
 holders() { for r in ${REGIONS}; do [ -e "${TMP}/state/${r}/${COPY}" ] && printf ' %s' "${r}"; done; }
 own_missing() {
   for r in ${REGIONS}; do for s in ${OWN}; do [ -e "${TMP}/state/${r}/${s}" ] || printf ' %s/%s' "${r}" "${s}"; done; done
-  [ -e "${TMP}/state/primary/${XP_NS}/${XP_NAME}" ] || printf ' primary/%s/%s' "${XP_NS}" "${XP_NAME}"
 }
 
 echo "[step7938-creds] (b) the rendered tail of the last step, run for three regions"

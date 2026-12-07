@@ -15,11 +15,11 @@
 # step-record, workspace-hold, tofu-cli-lint and tofu-pre-hold, and runs them under
 # /bin/sh with `set -eu` and a stubbed kubectl. The configuration it passes is the
 # kit's file (clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml)
-# as step 11 rewrites it (tofu_cli_pivot_file of step 11's provider-pivot.sh, to the
-# host of sovereign.harborPublicURL) and Flux substitutes it. Four cases:
+# with the host of its mirror set to the host of sovereign.harborPublicURL, as Flux
+# substitutes it. Four cases:
 #   1 a configuration naming only the Sovereign's registry and no other method passes
 #   2 a direct block fails before the hold
-#   3 an oci_mirror host outside the Sovereign fails: the kit's file before step 11 in
+#   3 an oci_mirror host outside the Sovereign fails: the kit's file as shipped in
 #     the ConfigMap, and the same in the pod's file while the ConfigMap is moved
 #   4 a pod list or a pod's file that cannot be read fails with the API's own error,
 #     never as "no running pod mounts" or as an empty file
@@ -45,7 +45,6 @@ helm template ssc "${CHART_DIR}" --set sovereign.fqdn="${FQDN}" --set sovereign.
   || { echo "helm template failed:"; cat "${TMP}/render.err"; exit 1; }
 cm() { yq "select(.kind == \"ConfigMap\" and .metadata.name == \"$1\") | .data[\"$2\"]" "${TMP}/render.yaml"; }
 cm cutover-step-08-egress-block-test podSpec >"${TMP}/s08.yaml"
-cm cutover-step-11-crossplane-provider-pivot provider-pivot.sh >"${TMP}/provider-pivot.sh"
 yq '.containers[0].args[0]' "${TMP}/s08.yaml" >"${TMP}/s08.sh"
 yq '.containers[0].env[] | select(.name | test("^(TOFU_|LOCAL_REGISTRY_HOST$|SOVEREIGN_FQDN$|CUTOVER_NAMESPACE$|STATUS_CONFIGMAP$)")) | "export " + .name + "=\"" + .value + "\""' \
   "${TMP}/s08.yaml" >"${TMP}/env.sh"
@@ -53,15 +52,16 @@ block() { awk -v b="# $2 BEGIN" -v e="# $2 END" '$0 == b {f = 1} f {print} $0 ==
 for b in step-record workspace-hold tofu-cli-lint tofu-pre-hold; do block "${TMP}/s08.sh" "${b}"; done >"${TMP}/pre.sh"
 grep -q '^run_tofu_cli_config_host_lint() {$' "${TMP}/pre.sh" && grep -q '^ *run_tofu_cli_config_host_lint "' "${TMP}/pre.sh" \
   || { echo "[tofu-cli-config-host-lint] step 08 of the render has no tofu-cli-lint run before the hold: nothing to run"; exit 1; }
-grep -q '^tofu_cli_pivot_file() {$' "${TMP}/provider-pivot.sh" || { echo "[tofu-cli-config-host-lint] step 11 has no tofu_cli_pivot_file"; exit 1; }
 
-# The configurations: the kit's file (the origin), and that file as step 11 writes it
-# and Flux substitutes it ($$ becomes $).
-yq '.data[".tofurc"]' "${REPO_ROOT}/clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" | sed 's/\$\$/$/g' >"${TMP}/origin"
-cp "${TMP}/origin" "${TMP}/local"
-sh -c '. "$1"; tofu_cli_pivot_file "$2" "$3"' sh "${TMP}/provider-pivot.sh" "${TMP}/local" "${PUB#https://}"
+# The configurations: the kit file as Flux substitutes it ($$ becomes $), before the
+# cutover (REGISTRY_HOST unset, so its default, the origin) and after step 05 sets
+# REGISTRY_HOST to the host of the Sovereign's registry. The host of the mirror must
+# be the variable, or the flip does not move it.
+yq '.data[".tofurc"]' "${REPO_ROOT}/clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"${TMP}/kit"
+sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/ghcr.io/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/origin"
+sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/'"${PUB#https://}"'/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/local"
 grep -q "repository_template = \"reg.${FQDN}/openova-io/tofu-providers/\${namespace}/\${type}\"" "${TMP}/local" \
-  || { echo "[tofu-cli-config-host-lint] step 11's rewrite did not give the local mirror:"; cat "${TMP}/local"; exit 1; }
+  || { echo "[tofu-cli-config-host-lint] REGISTRY_HOST does not give the local mirror:"; cat "${TMP}/local"; exit 1; }
 grep -q 'repository_template = "ghcr.io/' "${TMP}/origin" || { echo "[tofu-cli-config-host-lint] the kit's file names no origin mirror"; exit 1; }
 
 # The stubs: kubectl answers the ConfigMap from <case>/live, the file in the pod from
@@ -104,7 +104,7 @@ echo "── Case 1: a configuration naming only the Sovereign's registry and no
 run 1 "${TMP}/local-commented" "${TMP}/local-commented"
 if [ "$(cat "${TMP}/1/rc")" = 0 ] && grep -qxF "HOLD WOULD START" "${TMP}/1/out" && ! grep -q 'EXTERNAL-TOFU-SOURCE' "${TMP}/1/out" \
     && grep -qF "PASS — region primary: the OpenTofu CLI configuration and the file in each pod that mounts it name only the Sovereign's registry" "${TMP}/1/out"; then
-  pass "step 11's configuration (reg.${FQDN}) passes, in the ConfigMap and in the pod"
+  pass "the local configuration (reg.${FQDN}) passes, in the ConfigMap and in the pod"
 else fail "case 1"; show 1; fi
 
 echo "── Case 2: a direct block fails before the hold ──"

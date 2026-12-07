@@ -85,6 +85,9 @@ data:
        pivoted local prefix. Slot docs order apiVersion/kind/metadata/spec
        with metadata.name at 2-space and spec.url at 2-space; secretRef.name
        sits at 4-space, so the exact-indent anchors cannot cross-match.
+       A kit url names its registry through Flux variables with defaults,
+       oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}:
+       each ${NAME:=default} is read as its default before the match.
       */}}
       _bk_pivot=$(awk -v up="${_bk_up}" -v lp="${_bk_lp}" '
         FNR==1 { kind=""; rname="" }
@@ -94,6 +97,7 @@ data:
         kind=="HelmRepository" && rname=="" && /^  name:[[:space:]]*[^[:space:]]/ { rname=$2; next }
         kind=="HelmRepository" && rname!="" && /^  url:[[:space:]]*[^[:space:]]/ {
           url=$2; gsub(/"/,"",url)
+          gsub(/\$\{[A-Za-z_][A-Za-z0-9_]*:=/,"",url); gsub(/\}/,"",url)
           if (index(url, up)==1 || (lp!="" && index(url, lp)==1)) print rname
           else printf "[bootstrapkit-pins] skip repo %s (non-openova url %s)\n", rname, url > "/dev/stderr"
           kind=""; rname=""
