@@ -802,6 +802,31 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-conformance",
+    "slug": "conformance",
+    "title": "Conformance",
+    "summary": "The Sovereign runs the conformance suite on itself after each install and each release, and writes the report that gate check FND-G15 reads.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-crossplane",
     "slug": "crossplane",
     "title": "Crossplane",
@@ -4537,6 +4562,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
   "platform/cnpg/blueprint.yaml",
+  "platform/conformance/blueprint.yaml",
   "platform/crossplane-claims/blueprint.yaml",
   "platform/crossplane/blueprint.yaml",
   "platform/dragonfly/blueprint.yaml",
@@ -5000,5 +5026,13 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "file": "95-bp-stalwart-sovereign.yaml",
     "order": 95,
     "ring": "foundation"
+  },
+  {
+    "id": "bp-conformance",
+    "slug": "conformance",
+    "label": "conformance",
+    "file": "99-bp-conformance.yaml",
+    "order": 99,
+    "ring": "operations"
   }
 ] as const

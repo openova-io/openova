@@ -376,3 +376,7 @@ resources:
   # Job and the release does not wait for it (install/upgrade disableWait),
   # so mail never holds this Kustomization; no slot depends on it.
   - 95-bp-stalwart-sovereign.yaml
+  # bp-conformance (slot 99, FND-152) — the Sovereign runs the conformance
+  # suite on itself after each install and each release. An ordinary bounded
+  # Job the release does not wait for; no slot depends on it.
+  - 99-bp-conformance.yaml

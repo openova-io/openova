@@ -849,6 +849,39 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-conformance
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Conformance
+    summary: The Sovereign runs the conformance suite on itself after each install and each release, and writes the report that gate check FND-G15 reads.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  manifests:
+    chart: ./chart
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-conformance
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-crossplane
   labels:
     catalyst.openova.io/managed-by: catalog-seed

@@ -1445,12 +1445,13 @@ checks:
 - id: FND-G15
   title: Self-conformance
   owner: FND
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The in-cluster `self` run finished on the candidate and its report shows no failed `required` check.
+  implementation: tests/acceptance/sovereign/internal/suite/check_self_conformance.go
   delivered_by: FND-152
 - id: FND-G16
   title: 'Restore: etcd'

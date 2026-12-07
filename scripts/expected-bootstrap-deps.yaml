@@ -925,3 +925,12 @@ slots:
     name: bp-stalwart-sovereign
     depends_on: [bp-cert-manager, storage-ready]
     wave: present
+
+  # ---- Slot 99 — bp-conformance (FND-152), the conformance suite run on the
+  # Sovereign itself. Its Job runs as catalyst-system/catalyst-conformance,
+  # which bp-catalyst-platform creates. The release does not wait for the Job
+  # and no slot depends on it.
+  - slot: 99
+    name: bp-conformance
+    depends_on: [bp-catalyst-platform]
+    wave: present

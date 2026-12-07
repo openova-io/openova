@@ -30,6 +30,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/cluster-classes | - | - | - | - |
 | platform/cnpg | bp-cnpg | bp-cnpg | unlisted | 16 |
 | platform/cnpg-pair | bp-cnpg-pair | bp-cnpg-pair | unlisted | 16b |
+| platform/conformance | bp-conformance | bp-conformance | unlisted | 99 |
 | platform/crossplane | bp-crossplane | bp-crossplane | unlisted | 04 |
 | platform/crossplane-claims | bp-crossplane-claims | bp-crossplane-claims | unlisted | 14 |
 | platform/dragonfly | bp-dragonfly | bp-dragonfly | unlisted | 06 |

@@ -39,10 +39,12 @@ type Config struct {
 	Preflight string
 
 	// A run in self (runner.go, executeSelf): the digest of the image that the
-	// Job runs, the name of the report it writes, and how long it waits until
-	// every HelmRelease runs the chart version its spec names.
-	SuiteImageDigest, ReportName string
-	WaitForReleaseMinutes        int
+	// Job runs, the name of the report it writes, the release the Sovereign
+	// runs (the report's label catalyst.openova.io/release, none when empty),
+	// and how long it waits until every HelmRelease runs the chart version its
+	// spec names.
+	SuiteImageDigest, ReportName, Release string
+	WaitForReleaseMinutes                 int
 	// APIPortOutside is what a dial of port 6443 of every control-plane address
 	// gave from a machine that is in no list of the firewall:
 	// "<address>=<outcome>,..." (see parseAPIPortOutside). Check NET-G02 reads it.

@@ -444,3 +444,6 @@ spec:
     - {file: 95-bp-stalwart-sovereign.yaml, hr: bp-stalwart-sovereign, vcluster: host, target: host,
        namespace: platform,
        justification: "SOV-322 — sends the console's sign-in codes; its setup Job writes catalyst-system/sovereign-smtp-credentials and the kube-system CoreDNS pin of the submission host, both host namespaces"}
+    # ── bp-conformance (99, FND-152) — the conformance suite run on the Sovereign itself ──
+    - {file: 99-bp-conformance.yaml, hr: bp-conformance, vcluster: host, target: host, namespace: catalyst-system,
+       justification: "FND-152 — the run reads every HelmRelease and node of the host cluster and writes a cluster-scoped report, as the host account catalyst-system/catalyst-conformance"}
