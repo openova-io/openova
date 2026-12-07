@@ -1426,100 +1426,6 @@ func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit 
 	return entries, nil
 }
 
-// UsageEntry captures one ledger insert produced by NewAPI metering. Per
-// #798 + ADR-0001 §6, the sub-baisa amount is stored in amount_micro_omr
-// (1 OMR = 1,000,000 micro-OMR; -0.000234 OMR = -234 micro-OMR — exact),
-// the reason follows the convention `usage:newapi:<model>`, the
-// external_ref is the NewAPI request_id (idempotency key), and metadata
-// is the raw envelope (model, tokens_used, tenant_id, latency_ms,
-// completed_at) preserved for downstream analytics.
-type UsageEntry struct {
-	CustomerID     string
-	AmountMicroOMR int64
-	Reason         string
-	ExternalRef    string
-	Metadata       json.RawMessage
-}
-
-// RecordUsage inserts a metering ledger row and returns the new balance
-// in micro-OMR. Idempotent on ExternalRef — a duplicate key returns the
-// existing row's id and the unchanged balance, NOT an error. This is the
-// at-least-once contract for both the NATS subscriber and the synchronous
-// HTTP handler: a redelivered envelope with the same request_id collapses
-// into a single ledger row.
-//
-// AmountMicroOMR MUST be negative for usage spend (the convention matches
-// SpendCredit's negative-on-spend posture). A zero amount short-circuits
-// to a no-op for free-tier callouts (some upstreams emit usage events
-// with zero tokens on health-checks).
-//
-// Returns:
-//   - ledgerID: id of the new (or pre-existing-on-duplicate) row
-//   - balanceAfterMicroOMR: post-insert balance for the caller to surface
-//   - duplicate: true when the row already existed (ExternalRef collision)
-func (s *Store) RecordUsage(ctx context.Context, entry UsageEntry) (ledgerID string, balanceAfterMicroOMR int64, duplicate bool, err error) {
-	if entry.CustomerID == "" {
-		return "", 0, false, fmt.Errorf("store: record usage: customer_id required")
-	}
-	if entry.ExternalRef == "" {
-		return "", 0, false, fmt.Errorf("store: record usage: external_ref required for idempotency")
-	}
-	if entry.Reason == "" {
-		return "", 0, false, fmt.Errorf("store: record usage: reason required")
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", 0, false, fmt.Errorf("store: record usage: begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Insert with ON CONFLICT on the partial unique index over external_ref.
-	// The DO UPDATE … SET external_ref = EXCLUDED.external_ref is a no-op
-	// that lets us use RETURNING uniformly: a fresh INSERT and a duplicate
-	// hit both produce the row's id, and the (xmax = 0) trick distinguishes
-	// the two paths so callers can surface "duplicate" without a follow-up
-	// SELECT.
-	var metadata any = entry.Metadata
-	if len(entry.Metadata) == 0 {
-		metadata = nil
-	}
-	var existed bool
-	err = tx.QueryRowContext(ctx,
-		`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, external_ref, metadata)
-		 VALUES ($1, 0, $2, $3, $4, $5)
-		 ON CONFLICT (external_ref)
-		   WHERE external_ref IS NOT NULL
-		 DO UPDATE SET external_ref = EXCLUDED.external_ref
-		 RETURNING id, (xmax <> 0) AS existed`,
-		entry.CustomerID, entry.AmountMicroOMR, entry.Reason, entry.ExternalRef, metadata,
-	).Scan(&ledgerID, &existed)
-	if err != nil {
-		return "", 0, false, fmt.Errorf("store: record usage: insert: %w", err)
-	}
-
-	// Sum the running balance INSIDE the same tx so concurrent writers see
-	// a consistent snapshot. Negative balances are permitted (post-paid Organization
-	// tier; balance enforcement is a policy decision at a higher layer).
-	// CAST(... AS BIGINT) so lib/pq scans a Go int64 instead of a numeric
-	// string — see GetCreditBalanceMicroOMR.
-	var bal sql.NullInt64
-	err = tx.QueryRowContext(ctx,
-		`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000
-		                + CAST(SUM(amount_micro_omr) AS BIGINT), 0)
-		 FROM credit_ledger WHERE customer_id = $1`,
-		entry.CustomerID,
-	).Scan(&bal)
-	if err != nil {
-		return "", 0, false, fmt.Errorf("store: record usage: balance: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return "", 0, false, fmt.Errorf("store: record usage: commit: %w", err)
-	}
-	return ledgerID, bal.Int64, existed, nil
-}
-
 // ErrInsufficientFunds is returned by DebitWallet when the debit would take the
 // wallet below zero. Nothing is written: there is no partial debit.
 var ErrInsufficientFunds = errors.New("store: insufficient funds")
@@ -1608,10 +1514,12 @@ func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int
 	}
 
 	// ON CONFLICT DO NOTHING gives no row when a row with this external_ref
-	// exists. The index it relies on is on external_ref alone, so that row is
-	// either this customer's, committed in the meantime by a writer that does
-	// not take the row lock (RecordUsage): a duplicate; or another customer's:
-	// ErrRequestIDInUse. Either way this transaction writes nothing.
+	// exists. The index it relies on is on external_ref alone. The one writer
+	// of external_ref in this service is DebitWallet, which looks the request
+	// up under the row lock above, so that row is another customer's:
+	// ErrRequestIDInUse. A row of this customer's committed in the meantime
+	// by a writer outside this service is still answered as a duplicate.
+	// Either way this transaction writes nothing.
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, external_ref)
 		 VALUES ($1, 0, $2, $3, $4, $5)

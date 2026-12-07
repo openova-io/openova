@@ -351,3 +351,5 @@ products/catalyst/bootstrap/ui/src/lib/compliance.api.ts
 products/catalyst/bootstrap/ui/src/lib/useComplianceStream.ts
 products/catalyst/bootstrap/ui/src/lib/useComplianceStream.test.ts
 products/catalyst/bootstrap/ui/e2e/compliance-dashboards.spec.ts
+core/services/billing/handlers/metering_consumer.go
+core/services/billing/handlers/metering_consumer_test.go

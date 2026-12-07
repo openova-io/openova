@@ -17,8 +17,7 @@ package events
 // A single canonical type here is the seam the producer-side
 // unification rides — the Organization CR is minted from THIS shape, the
 // same one every door emits. Lives in the shared module both the
-// tenant-service and provisioning-service already import (alongside
-// UsageRecordedPayload).
+// tenant-service and provisioning-service already import.
 //
 // Only the fields the Organization CR needs are modelled (Apps, the cart: CTL-205);
 // unused store.Tenant fields (AddOns, CustomDomains, …) are intentionally

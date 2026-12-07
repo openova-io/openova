@@ -44,11 +44,9 @@ func main() {
 	// BSS pricing off — package orders are then refused with 503, never
 	// priced from the catalog instead.
 	chargebackPublicURL := getEnv("CHARGEBACK_PUBLIC_URL", "http://chargeback.chargeback.svc.cluster.local:8080")
-	// NATS_URL — JetStream broker URL for BOTH:
-	//   (a) the catalyst.usage.recorded metering stream (#798), and
-	//   (b) the canonical billing event bus per ADR-0001 §6
-	//       (`catalyst.billing.order.placed` etc., wired via
-	//       events.MultiPublisher below).
+	// NATS_URL — JetStream broker URL of the canonical billing event bus per
+	// ADR-0001 §6 (`catalyst.billing.order.placed` etc., wired via
+	// events.MultiPublisher below, and the tenant-events consumer).
 	// On Sovereigns this is wired to
 	// nats-jetstream.nats-system.svc.cluster.local:4222 by the chart.
 	// NATS is the only event bus: when this is empty the publisher
@@ -84,10 +82,10 @@ func main() {
 	}
 	slog.Info("database migration complete")
 
-	// Wire the broker publisher up front so both the metering subscriber
-	// (below) and the Handler share a single NATS connection. ADR-0001 §6
-	// requires NATS for the canonical `catalyst.billing.order.placed`
-	// subject. NATS is the only transport.
+	// Wire the broker connection up front so the publisher and the
+	// tenant-events consumer (below) share a single NATS connection.
+	// ADR-0001 §6 requires NATS for the canonical
+	// `catalyst.billing.order.placed` subject. NATS is the only transport.
 	var natsConn *events.NATSConn
 	if natsURL != "" {
 		nc, err := events.ConnectNATS(natsURL)
@@ -95,21 +93,10 @@ func main() {
 			slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
 			os.Exit(1)
 		}
-		// Bootstrap the canonical CATALYST_ORG Stream (subjects
-		// `catalyst.>`) at startup so the metering sidecar can publish
-		// immediately on a fresh Sovereign cold-start. We previously
-		// created a separate CATALYST_USAGE Stream here, but on t20
-		// (2026-05-18) that crashed billing with NATS error code 10065
-		// "subjects overlap with an existing stream" — by the time
-		// billing started, CATALYST_ORG (subject filter `catalyst.>`)
-		// had already been created by the tenant / provisioning
-		// MultiSubscribers, and JetStream rejects overlapping subject
-		// filters across Streams. The fix is to share CATALYST_ORG and
-		// scope billing's reads via a consumer-side FilterSubject
-		// below (SubscribeUsageRecordedOnOrg).
-		//
-		// EnsureCatalystOrgStream is idempotent — first-writer-wins
-		// with whatever subscriber bootstraps the Stream first.
+		// Bind to the canonical CATALYST_ORG Stream (subjects
+		// `catalyst.>`), which the chart bp-nats-jetstream declares: every
+		// subject billing publishes or reads is on it, so billing exits
+		// while it is absent. EnsureCatalystOrgStream never creates it.
 		ensureCtx, ensureCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := nc.EnsureCatalystOrgStream(ensureCtx); err != nil {
 			ensureCancel()
@@ -119,8 +106,7 @@ func main() {
 		ensureCancel()
 		natsConn = nc
 		slog.Info("connected to NATS JetStream", "url", natsURL,
-			"stream", events.StreamCatalystOrg,
-			"subject", events.SubjectUsageRecorded)
+			"stream", events.StreamCatalystOrg)
 	}
 	producer, err := events.NewMultiPublisher(natsConn)
 	if err != nil {
@@ -180,41 +166,6 @@ func main() {
 		"nats_subject", "catalyst.tenant.deleted",
 		"nats_enabled", natsConn != nil,
 		"group", "billing-tenant-events")
-
-	// NATS metering subscriber (#798 §B) — uses the same NATS connection
-	// opened for the publisher above so we have a single TCP socket per
-	// process. When NATS_URL is unset the subscriber is skipped. (POST
-	// /billing/metering/record is not this path: it is the engine's debit
-	// port, which books through Store.DebitWallet.)
-	//
-	// t20 fix (2026-05-18): consume off CATALYST_ORG with a FilterSubject
-	// scoped to `catalyst.usage.recorded` instead of a separate
-	// CATALYST_USAGE Stream — JetStream rejects overlapping subject
-	// filters across Streams. See EnsureCatalystOrgStream above.
-	if natsConn != nil {
-		subCtx := context.Background()
-		usageSub, err := natsConn.SubscribeUsageRecordedOnOrg(subCtx)
-		if err != nil {
-			slog.Error("failed to subscribe to catalyst.usage.recorded on CATALYST_ORG", "error", err)
-			os.Exit(1)
-		}
-		defer usageSub.Close()
-
-		meteringConsumer := &handlers.MeteringConsumer{
-			Store:            billingStore,
-			CustomerResolver: handlers.DefaultCustomerResolver{Store: billingStore},
-		}
-		go func() {
-			if err := meteringConsumer.Start(subCtx, usageSub); err != nil {
-				slog.Error("billing metering consumer stopped", "error", err)
-			}
-		}()
-		slog.Info("billing metering consumer started",
-			"subject", events.SubjectUsageRecorded,
-			"durable", events.ConsumerOrgBillingMetering)
-	} else {
-		slog.Warn("NATS_URL is empty — metering consumer disabled (HTTP path still active)")
-	}
 
 	// #6242 — settlement-launch reconciler. dispatchOrderPlaced's launch call
 	// is the last, non-durable leg of a transaction whose earlier legs (the
