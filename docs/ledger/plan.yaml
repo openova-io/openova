@@ -9808,11 +9808,13 @@ packages:
   - id: A1
     run: "d=\"$(mktemp -d)\" && cd core/cmd/cert-manager-dynadot-webhook && go vet ./workspacemodule/ && NO_COLOR=1 go test -count=1 -v -run '^Test(PolicyShape|Combinations|Addresses|Updates|Layer|Kit|Matches|HarnessCanFail)$' ./workspacemodule/ > \"$d/out\" 2>&1 && n=\"$(grep -c -E '^--- PASS: Test(PolicyShape|Combinations|Addresses|Updates|Layer|Kit|Matches|HarnessCanFail) ' \"$d/out\")\" && test \"$n\" = 8"
   - id: A2
-    run: "n=\"$(grep -c -x -F '  - workspace-module-policy.yaml' clusters/_template/infrastructure/admission/kustomization.yaml)\" && test \"$n\" = 1 && b=\"$(cat clusters/_template/infrastructure/base/kustomization.yaml)\" && case \"$b\" in *workspace-module-policy*) false ;; esac && grep -q -x -F '  - infrastructure-admission-kustomization.yaml # CLD-177, a dependency of infrastructure-config' clusters/_template/infrastructure/providers/kustomization.yaml && grep -q -x -F '    - name: infrastructure-admission' clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml && grep -q -x -F \"      - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'\" .github/workflows/remote-key-scope-cel.yaml && grep -q -x -F '        run: go test -count=1 -v ./workspacemodule/' .github/workflows/remote-key-scope-cel.yaml"
+    run: "n=\"$(grep -c -x -F '  - workspace-module-policy.yaml' clusters/_template/infrastructure/admission/kustomization.yaml)\" && test \"$n\" = 1 && test -f clusters/_template/infrastructure/base/kustomization.yaml && ! grep -q -F 'workspace-module-policy' clusters/_template/infrastructure/base/kustomization.yaml && grep -q -x -F '  - infrastructure-admission-kustomization.yaml # CLD-177, a dependency of infrastructure-config' clusters/_template/infrastructure/providers/kustomization.yaml && grep -q -x -F '    - name: infrastructure-admission' clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml && grep -q -x -F \"      - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'\" .github/workflows/remote-key-scope-cel.yaml && grep -q -x -F '        run: go test -count=1 -v ./workspacemodule/' .github/workflows/remote-key-scope-cel.yaml"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 25
+    lines: 1200
   repeatable: false
   ticket_rev: 2
   dropped: false
@@ -34680,7 +34682,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 3700
   repeatable: false
   ticket_rev: 2
   dropped: false
