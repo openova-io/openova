@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T18:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T18:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T18:03 | [#9984](https://github.com/openova-io/openova/pull/9984) | #7087 | docs(ledger): plan update |
 | 2026-12-07T17:13 | [#9981](https://github.com/openova-io/openova/pull/9981) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:46 | [#9980](https://github.com/openova-io/openova/pull/9980) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:40 | [#9979](https://github.com/openova-io/openova/pull/9979) | #9968 | test(release): the release train switches transcription on a |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T09:08 | [#9947](https://github.com/openova-io/openova/pull/9947) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:06 | [#9946](https://github.com/openova-io/openova/pull/9946) | #9943 | refactor(billing): delete the legacy usage consumer, RecordU |
 | 2026-12-07T09:01 | [#9945](https://github.com/openova-io/openova/pull/9945) | #7087 | docs(ledger): plan update |
-| 2026-12-07T12:11 | [#9944](https://github.com/openova-io/openova/pull/9944) | #9941 | feat(providers): unit module day2/virtualmachine for the loc |
 
 ---
 
