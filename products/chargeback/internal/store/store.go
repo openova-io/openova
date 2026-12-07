@@ -618,6 +618,13 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// one once, and the held ones with their reasons (modelusage.go).
 	// Appended at the very END: migrations are positional.
 	usageEventsMigrationSQL,
+	// BSS-201 — a source's kind is any kind a registered collector serves, so
+	// the fixed list of kinds leaves the schema: the kind CHECK is dropped and
+	// the layer, generated until now from that list, becomes a plain column
+	// the store writes on insert (LayerOfKind). Every row keeps its layer and
+	// the layer CHECK stays. Appended at the very END: migrations are
+	// positional. Located by content as MigrationSourceKinds.
+	sourceKindsMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the
@@ -762,6 +769,27 @@ UPDATE cost_sources s SET price_book_id = c.price_book_id
 UPDATE cost_sources s SET price_book_id = b.id
   FROM price_books b
  WHERE lower(b.name) = lower('` + PlanBookName + `') AND s.layer = 'platform' AND NOT s.internal AND s.price_book_id IS NULL;
+`
+
+// MigrationSourceKinds is the schema_migrations version of the migration
+// that takes the fixed list of kinds out of cost_sources; its test stands a
+// database at the version before it, seeds a source of every layer, and then
+// applies it.
+var MigrationSourceKinds = func() int {
+	for i, m := range migrations {
+		if m == sourceKindsMigrationSQL {
+			return i + 1
+		}
+	}
+	return len(migrations)
+}()
+
+// sourceKindsMigrationSQL keeps every column, row and value: DROP EXPRESSION
+// turns the generated layer into a plain NOT NULL column holding the value it
+// had, so nothing that reads it changes.
+const sourceKindsMigrationSQL = `
+ALTER TABLE cost_sources DROP CONSTRAINT IF EXISTS cost_sources_kind_check;
+ALTER TABLE cost_sources ALTER COLUMN layer DROP EXPRESSION IF EXISTS;
 `
 
 // Migrate applies every migration not yet recorded in schema_migrations.

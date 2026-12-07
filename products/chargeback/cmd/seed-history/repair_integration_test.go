@@ -69,8 +69,8 @@ func addCustomer(t *testing.T, db *sql.DB, slug, bookID string) string {
 func addSource(t *testing.T, db *sql.DB, customerID, projectID, bookID string) string {
 	t.Helper()
 	return scalar[string](t, db,
-		`INSERT INTO cost_sources (customer_id, kind, region, project_id, status, price_book_id)
-		 VALUES ($1, 'file', 'me-east-215-a', $2, 'verified', $3) RETURNING id`, customerID, projectID, bookID)
+		`INSERT INTO cost_sources (customer_id, kind, region, project_id, status, price_book_id, layer)
+		 VALUES ($1, 'file', 'me-east-215-a', $2, 'verified', $3, 'cloud') RETURNING id`, customerID, projectID, bookID)
 }
 
 // TestRepointShowcaseMovesOnlyTheShowcase — the showcase's sources and

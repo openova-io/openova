@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openova-io/openova/products/chargeback/internal/collector"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
@@ -843,12 +844,29 @@ func (s *OrgSync) syncInternalOrganization(ctx context.Context, f orgFields) err
 // through the engine's API (POST /api/v1/sources/{id}/credential) or its
 // console, which seal it with the engine's own key (ADR-0014 D8a). The sync
 // never reads a Kubernetes Secret.
+//
+// The kind is one a registered collector serves (collector.Get). The
+// adapter's own kinds are the sync's to create, never declared. Any other
+// kind the definition admits (a name of its pattern) is kept as a row marked
+// failed with "unknown source kind", so the operator sees the declaration
+// instead of it vanishing.
 func (s *OrgSync) syncCostSource(ctx context.Context, c store.Customer, slug string, cs costSourceSpec) error {
-	if cs.Kind != "huawei-project" {
-		return fmt.Errorf("unsupported cost source kind %q", cs.Kind)
-	}
 	region := strings.TrimSpace(cs.Region)
 	projectID := strings.TrimSpace(cs.ProjectID)
+	if adapterKind(cs.Kind) {
+		return fmt.Errorf("unsupported cost source kind %q", cs.Kind)
+	}
+	if _, known := collector.Get(cs.Kind); !known {
+		src, _, err := s.Repo.UpsertSource(ctx, c.ID, cs.Kind, region, projectID)
+		if err != nil {
+			return fmt.Errorf("upsert source: %w", err)
+		}
+		if err := s.Repo.SetSourceFailed(ctx, src.ID, unknownSourceKind); err != nil {
+			return fmt.Errorf("mark source failed: %w", err)
+		}
+		slog.Warn("openova adapter: declared cost source of a kind no collector serves; marked failed", "org", slug, "kind", cs.Kind, "source", src.ID)
+		return nil
+	}
 	if region == "" || projectID == "" {
 		return errors.New("cost source needs region and projectId")
 	}
@@ -860,6 +878,21 @@ func (s *OrgSync) syncCostSource(ctx context.Context, c store.Customer, slug str
 		slog.Info("openova adapter: declared cost source registered; it stays pending until its credential is entered", "org", slug, "region", region, "project", projectID)
 	}
 	return nil
+}
+
+// unknownSourceKind is the error a declared source of a kind no collector
+// serves is marked failed with.
+const unknownSourceKind = "unknown source kind"
+
+// adapterKind reports whether kind is one of the kinds this adapter creates
+// itself (the Organization's platform source, the Sovereign's internal one,
+// a namespace).
+func adapterKind(kind string) bool {
+	switch kind {
+	case store.SourceKindOrg, store.SourceKindPlatform, store.SourceKindNamespace:
+		return true
+	}
+	return false
 }
 
 // SuspendOrganization marks the customer of a deleted Organization

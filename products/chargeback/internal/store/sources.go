@@ -140,9 +140,9 @@ func (s *Store) UpsertSource(ctx context.Context, customerID, kind, region, proj
 		return CostSource{}, false, fmt.Errorf("%w: %s is the internal platform source and has no customer; use EnsureInternalSource", ErrInvalid, kind)
 	}
 	var id string
-	err = s.db.QueryRowContext(ctx, `INSERT INTO cost_sources (customer_id, kind, region, project_id) VALUES ($1, $2, $3, $4)
+	err = s.db.QueryRowContext(ctx, `INSERT INTO cost_sources (customer_id, kind, region, project_id, layer) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (customer_id, kind, region, project_id) DO UPDATE SET kind = EXCLUDED.kind RETURNING id, (xmax = 0)`,
-		customerID, kind, strings.TrimSpace(region), strings.TrimSpace(projectID)).Scan(&id, &created)
+		customerID, kind, strings.TrimSpace(region), strings.TrimSpace(projectID), LayerOfKind(kind)).Scan(&id, &created)
 	if err != nil {
 		return CostSource{}, false, mapErr(err)
 	}
@@ -156,10 +156,10 @@ func (s *Store) UpsertSource(ctx context.Context, customerID, kind, region, proj
 // external to check). created reports whether this call made it.
 func (s *Store) EnsureInternalSource(ctx context.Context, projectID string) (src CostSource, created bool, err error) {
 	var id string
-	err = s.db.QueryRowContext(ctx, `INSERT INTO cost_sources (customer_id, kind, region, project_id, internal, status, verified_at)
-		VALUES (NULL, $1, '', $2, true, 'verified', now())
+	err = s.db.QueryRowContext(ctx, `INSERT INTO cost_sources (customer_id, kind, region, project_id, internal, status, verified_at, layer)
+		VALUES (NULL, $1, '', $2, true, 'verified', now(), $3)
 		ON CONFLICT (kind, region, project_id) WHERE customer_id IS NULL DO UPDATE SET kind = EXCLUDED.kind RETURNING id, (xmax = 0)`,
-		SourceKindPlatform, strings.TrimSpace(projectID)).Scan(&id, &created)
+		SourceKindPlatform, strings.TrimSpace(projectID), LayerOfKind(SourceKindPlatform)).Scan(&id, &created)
 	if err != nil {
 		return CostSource{}, false, mapErr(err)
 	}

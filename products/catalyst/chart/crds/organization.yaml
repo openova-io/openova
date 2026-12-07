@@ -168,10 +168,12 @@ spec:
                     properties:
                       kind:
                         type: string
-                        enum: [huawei-project]
+                        pattern: '^[a-z][a-z0-9-]{1,30}$'
                         description: |
-                          Cost-source kind. Today only huawei-project
-                          (HCSO Kom4DC); further kinds extend the enum.
+                          Cost-source kind: the kind a chargeback collector
+                          serves. A kind no collector serves is still synced,
+                          as a source marked failed with the error "unknown
+                          source kind".
                       region:
                         type: string
                         description: |

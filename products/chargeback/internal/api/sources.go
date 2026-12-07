@@ -218,7 +218,7 @@ func (h *Handler) verifySource(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "credential cannot be decrypted with the current APP_ENCRYPTION_KEY")
 		return
 	}
-	verr := h.verify(r.Context(), src.ID, src.Region, src.ProjectID, ak, string(sk))
+	verr := h.verify(r.Context(), src, ak, string(sk))
 	for i := range sk {
 		sk[i] = 0
 	}

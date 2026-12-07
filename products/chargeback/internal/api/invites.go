@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/openova-io/openova/products/chargeback/internal/collector"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
@@ -163,7 +164,7 @@ func (h *Handler) attachAndVerify(ctx context.Context, customerID, region string
 			return nil, false, err
 		}
 		res := activationResult{SourceID: src.ID, ProjectID: pid}
-		if verr := h.verify(ctx, src.ID, region, pid, accessKey, secretKey); verr != nil {
+		if verr := h.verify(ctx, src, accessKey, secretKey); verr != nil {
 			res.Status, res.Error = "failed", verr.Error()
 			allOK = false
 			if created {
@@ -185,14 +186,18 @@ func (h *Handler) attachAndVerify(ctx context.Context, customerID, region string
 	return results, allOK && len(results) > 0, nil
 }
 
-// verify runs the activation check and records the outcome on the source.
-// The returned error never contains the secret.
-func (h *Handler) verify(ctx context.Context, sourceID, region, projectID, accessKey, secretKey string) error {
-	if h.Verifier == nil {
-		_ = h.Store.SetSourceFailed(ctx, sourceID, "no verifier configured")
-		return errors.New("no verifier configured")
+// verify runs the activation check of the source's kind (its collector's
+// Verify) and records the outcome on the source. A kind no collector serves
+// fails the source with "unknown source kind". The returned error never
+// contains the secret.
+func (h *Handler) verify(ctx context.Context, src store.CostSource, accessKey, secretKey string) error {
+	sourceID, projectID := src.ID, src.ProjectID
+	c, ok := collector.Get(src.Kind)
+	if !ok {
+		_ = h.Store.SetSourceFailed(ctx, sourceID, errUnknownSourceKind)
+		return errors.New(errUnknownSourceKind)
 	}
-	err := h.Verifier.VerifyProject(ctx, region, projectID, accessKey, secretKey)
+	err := c.Verify(ctx, collectorSource(src), map[string]string{"accessKey": accessKey, "secretKey": secretKey})
 	if err == nil {
 		if serr := h.Store.SetSourceVerified(ctx, sourceID, ""); serr != nil {
 			return serr
@@ -212,4 +217,13 @@ func (h *Handler) verify(ctx context.Context, sourceID, region, projectID, acces
 	h.Metrics.Inc("chargeback_source_verifications_total", "Source verification outcomes", map[string]string{"result": "failed"}, 1)
 	slog.Warn("source verification failed", "source", sourceID, "project", projectID, "error", msg)
 	return errors.New(msg)
+}
+
+// errUnknownSourceKind is the error a source of a kind no collector serves
+// is failed with.
+const errUnknownSourceKind = "unknown source kind"
+
+// collectorSource is the part of a source its collector may read.
+func collectorSource(src store.CostSource) collector.Source {
+	return collector.Source{ID: src.ID, CustomerID: src.CustomerID, Kind: src.Kind, Region: src.Region, ProjectID: src.ProjectID}
 }

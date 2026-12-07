@@ -25,29 +25,14 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/notify"
 	"github.com/openova-io/openova/products/chargeback/internal/offerpub"
 	"github.com/openova-io/openova/products/chargeback/internal/settle"
+	"github.com/openova-io/openova/products/chargeback/internal/sourcekind"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
-// VerifyError classifies a failed credential check. Message never carries
-// the secret; Code is the gateway/service error code when one was returned.
-type VerifyError struct {
-	Code         string
-	Message      string
-	Unauthorized bool
-	NotPublished bool
-}
-
-func (e *VerifyError) Error() string {
-	if e.Code != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Message
-}
-
-// Verifier performs the activation check against the cloud.
-type Verifier interface {
-	VerifyProject(ctx context.Context, region, projectID, accessKey, secretKey string) error
-}
+// VerifyError classifies a failed credential check: a source kind's Verify
+// answers with it (sourcekind holds it so the kind never imports this
+// package). Message never carries the secret.
+type VerifyError = sourcekind.VerifyError
 
 // StatementHook is notified after a statement is issued (ADR-0014 D6).
 // The OpenOva adapter's billing hook implements it; nil = off. A hook
@@ -59,15 +44,14 @@ type StatementHook interface {
 
 // Deps wires the handler.
 type Deps struct {
-	Store    *store.Store
-	Keys     *crypto.Keyring
-	Mail     mail.Sender
-	Verifier Verifier
-	Config   config.Config
-	Metrics  *metrics.Registry
-	UI       fs.FS
-	Now      func() time.Time
-	Version  string
+	Store   *store.Store
+	Keys    *crypto.Keyring
+	Mail    mail.Sender
+	Config  config.Config
+	Metrics *metrics.Registry
+	UI      fs.FS
+	Now     func() time.Time
+	Version string
 
 	// Notify is notification management (DESIGN.md §21): every message this
 	// product sends goes through it — the catalogue, the templates, the

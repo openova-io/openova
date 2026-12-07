@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/chargeback/internal/collector"
 )
 
 // Decimal is an exact numeric value carried as its Postgres text form and
@@ -72,9 +74,14 @@ const (
 	LayerPlatform = "platform"
 )
 
-// LayerOfKind derives a source's layer from its kind — the same CASE the
-// generated column cost_sources.layer stores.
+// LayerOfKind is the layer a source of the kind belongs to, the value the
+// store writes into cost_sources.layer on insert: the Layer of the collector
+// registered for the kind, else this table, which the kinds had before the
+// registry: a cloud project and a file are cloud, every other kind platform.
 func LayerOfKind(kind string) string {
+	if c, ok := collector.Get(kind); ok {
+		return c.Layer()
+	}
 	switch kind {
 	case SourceKindHuaweiProject, SourceKindFile:
 		return LayerCloud
