@@ -101,6 +101,12 @@ spec:
       rerank:
         url: http://bge-bp-bge.model-serving.svc.cluster.local:7997
         enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+      # The task back end of slot 85 (PRD-306): the speaches server of bp-speech,
+      # Service speech-bp-speech of namespace model-serving in this region. On
+      # where MODEL_PLANE_TRANSCRIPTION is true, the key that switches slot 85.
+      transcription:
+        url: http://speech-bp-speech.model-serving.svc.cluster.local:8000
+        enabled: ${MODEL_PLANE_TRANSCRIPTION:=false}
     aliases:
       - name: agent-default
         backend: simulation
@@ -130,6 +136,14 @@ spec:
         upstreamModel: mmarco-mminilmv2-l12-h384-v1
         firstByteTimeoutSeconds: 60
         requestTimeoutSeconds: 60
+      # The servedName of slot 85. The server answers in one body; at the slowest
+      # speed measured on CPU a segment of 30 seconds takes about 37 seconds,
+      # after a first load of up to 14 (platform/speech/README.md).
+      - name: transcribe-default
+        backend: transcription
+        upstreamModel: whisper-large-v3-turbo
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 120
     meter:
       replicas: 2
       spoolSize: 1Gi

@@ -89,6 +89,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 81 | 81-bp-model-gateway.yaml | bp-model-gateway | model-gateway | model-gateway | bp-model-gateway | bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi | - | same |
 | 81a | 81a-bp-model-gateway-controller.yaml | bp-model-gateway-controller | model-gateway-controller | model-gateway | bp-model-gateway | bp-gateway-api, bp-cilium | - | same |
 | 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |
+| 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
 | 95 | 95-bp-stalwart-sovereign.yaml | bp-stalwart-sovereign | bp-stalwart-sovereign | platform | bp-stalwart-sovereign | bp-cert-manager, storage-ready | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 99 | 99-bp-conformance.yaml | bp-conformance | conformance | catalyst-system | bp-conformance | bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 

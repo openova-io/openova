@@ -5020,6 +5020,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "ai"
   },
   {
+    "id": "bp-speech",
+    "slug": "speech",
+    "label": "speech",
+    "file": "85-bp-speech.yaml",
+    "order": 85,
+    "ring": "ai"
+  },
+  {
     "id": "bp-stalwart-sovereign",
     "slug": "stalwart-sovereign",
     "label": "stalwart-sovereign",

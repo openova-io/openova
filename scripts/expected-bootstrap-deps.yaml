@@ -932,6 +932,15 @@ slots:
     depends_on: [bp-openbao, bp-secrets-store-csi, bp-cilium]
     wave: present
 
+  # ---- Slot 85 — bp-speech, transcription of the model plane (PRD-306).
+  # bp-bge creates and owns the Namespace model-serving, which this chart does
+  # not render; storage-ready (slot 15b): its weights claim binds a volume of
+  # the default class.
+  - slot: 85
+    name: bp-speech
+    depends_on: [bp-bge, storage-ready]
+    wave: present
+
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It
   # sends the console's sign-in codes. The chart renders a cert-manager
   # Certificate (bp-cert-manager) and keeps its mail store on a volume

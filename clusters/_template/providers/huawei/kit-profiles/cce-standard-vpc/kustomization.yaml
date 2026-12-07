@@ -88,5 +88,6 @@ resources:
   - ../../../../bootstrap-kit/81-bp-model-gateway.yaml
   - ../../../../bootstrap-kit/81a-bp-model-gateway-controller.yaml
   - ../../../../bootstrap-kit/82-bp-axon.yaml
+  - ../../../../bootstrap-kit/85-bp-speech.yaml
   - ../../../../bootstrap-kit/95-bp-stalwart-sovereign.yaml
   - ../../../../bootstrap-kit/99-bp-conformance.yaml
