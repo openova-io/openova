@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T01:30:04Z` |
+| Last refreshed | `2026-12-07T01:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -313,6 +313,7 @@ flowchart LR
 | 2026-12-07T00:26 | [#9902](https://github.com/openova-io/openova/pull/9902) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:11 | [#9901](https://github.com/openova-io/openova/pull/9901) | #7087 | docs(ledger): plan update |
 | 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
+| 2026-12-07T01:41 | [#9898](https://github.com/openova-io/openova/pull/9898) | fix(speech): the chart's documents name the kit key that rea |  |
 | 2026-12-06T22:08 | [#9896](https://github.com/openova-io/openova/pull/9896) | #7087 | docs(ledger): plan update |
 | 2026-12-06T23:56 | [#9895](https://github.com/openova-io/openova/pull/9895) | #9889 | refactor(compliance): delete the old compliance pages and th |
 | 2026-12-06T21:58 | [#9893](https://github.com/openova-io/openova/pull/9893) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T18:47 | [#9864](https://github.com/openova-io/openova/pull/9864) | #9860 | feat(catalyst-api): the parent releases a handed-over Sovere |
 | 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
-| 2026-12-06T15:30 | [#9858](https://github.com/openova-io/openova/pull/9858) | #7087 | docs(ledger): plan update |
 
 ---
 
