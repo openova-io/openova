@@ -504,7 +504,7 @@ epics:
 - id: PRD-500
   title: 'Epic: open-banking slice B1, sandbox account information'
   wave: W4
-  packages: [PRD-503, PRD-502, PRD-501, PRD-508, PRD-513, PRD-509, PRD-506, PRD-512, PRD-504, PRD-511, PRD-505, PRD-507, PRD-510]
+  packages: [PRD-503, PRD-502, PRD-501, PRD-508, PRD-513, PRD-509, PRD-512, PRD-506, PRD-504, PRD-511, PRD-505, PRD-507, PRD-510]
 - id: PRD-600
   title: 'Epic: open-banking slice B2, domestic payments, funds confirmation, recurring payments, events'
   wave: W4
@@ -19260,7 +19260,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
+  after: [SEC-250, FND-011, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, INF-160, INF-410, ACC-105, PRD-512]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -20274,7 +20274,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SOV-240, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-290, SEC-291, SEC-292, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-070, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, INF-410]
+  after: [FND-011, SOV-151, SOV-240, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-290, SEC-291, SEC-292, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-070, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, INF-410, PRD-512]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
@@ -40069,7 +40069,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-141, AIP-320]
-  after: [FND-011, FND-152, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, CLD-143, CLD-144, CLD-162, CLD-171, CLD-173, CLD-176, CLD-183, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-338, SOV-342, SOV-405, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-164, SEC-180, SEC-181, SEC-196, SEC-197, SEC-218, SEC-221, SEC-225, SEC-229, SEC-231, SEC-234, SEC-235, SEC-236, SEC-247, SEC-250, SEC-257, SEC-259, SEC-290, SEC-292, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-323, NET-325, SVC-270, SVC-275, CTL-041, CTL-126, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410, PRD-208, PRD-306]
+  after: [FND-011, FND-152, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, CLD-143, CLD-144, CLD-162, CLD-171, CLD-173, CLD-176, CLD-183, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-338, SOV-342, SOV-405, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-164, SEC-180, SEC-181, SEC-196, SEC-197, SEC-218, SEC-221, SEC-225, SEC-229, SEC-231, SEC-234, SEC-235, SEC-236, SEC-247, SEC-250, SEC-257, SEC-259, SEC-290, SEC-292, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-323, NET-325, SVC-270, SVC-275, CTL-041, CTL-126, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410, PRD-208, PRD-306, PRD-512]
   touches:
   - products/catalyst/bootstrap/api/internal/modelkeys/**
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -41938,7 +41938,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, CTL-180, CTL-190, CTL-205, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109, ACC-121]
+  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, CTL-180, CTL-190, CTL-205, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109, ACC-121, PRD-512]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -45201,7 +45201,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, CLD-143, SOV-723, SOV-724, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-137, CTL-620, CTL-815, INF-160, INF-410, ACC-121]
+  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, CLD-143, SOV-723, SOV-724, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-137, CTL-620, CTL-815, INF-160, INF-410, ACC-121, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -45622,7 +45622,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-221]
-  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, INF-160, INF-410, ACC-121]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, INF-160, INF-410, ACC-121, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -47733,26 +47733,32 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-190, SEC-250]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SEC-310, SEC-344, SVC-040, SVC-041, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
+  after: [FND-011]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
-  - tests/e2e/bp-openbao-config-live.sh
   - platform/openbao/chart/values.yaml
+  - tests/e2e/bp-openbao-config-live.sh
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'partner-client' platform/openbao/chart/templates/_config.tpl"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=platform/openbao/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/policy-templates-render.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  (T9|T10) ')\" && v=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  vacuity: (a role partner-client|a URI name of any namespace|a workload policy without the sign line|an exportable key of transitKeys|a policy beside the reconciler)')\" && e=\"$(printf '%s\\n' \"$out\" | grep -c -x -F 'PASS: bp-openbao mounts, templated policies and generic roles')\" && test \"$n/$v/$e\" = 6/5/1"
+  - id: A2
+    run: "set -o pipefail; c=platform/openbao/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && on=\"$(helm template openbao \"$c\" --namespace openbao --set pki.enabled=true --set 'transitKeys[0]=a/x/sig')\" && r=\"$(printf '%s\\n' \"$on\" | grep -c -x -F '  pki.roles.partner-client.json: \"{\\\"allow_any_name\\\":true,\\\"allowed_uri_sans\\\":[\\\"urn:openova:partner-client:{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}:*\\\"],\\\"allowed_uri_sans_template\\\":true,\\\"client_flag\\\":true,\\\"enforce_hostnames\\\":false,\\\"key_type\\\":\\\"any\\\",\\\"max_ttl\\\":\\\"9552h\\\",\\\"no_store\\\":false,\\\"server_flag\\\":false}\"')\" && k=\"$(printf '%s\\n' \"$on\" | grep -c -x -F '  transit.keys.a.x.sig.json: \"{\\\"exportable\\\":false,\\\"type\\\":\\\"rsa-3072\\\"}\"')\" && w=\"$(printf '%s\\n' \"$on\" | grep -E '^  sys\\.policies\\.acl\\.workload\\.json: ' | grep -c -F 'path \\\\\\\"pki/sign/partner-client\\\\\\\" {\\\\n  capabilities = [\\\\\\\"update\\\\\\\"]\\\\n}')\" && off=\"$(helm template openbao \"$c\" --namespace openbao)\" && z=\"$(printf '%s\\n' \"$off\" | awk '/partner-client/ {n++} END {print n+0}')\" && bad=\"$(helm template openbao \"$c\" --namespace openbao --set 'transitKeys[0]=Bad/x' 2>&1 || true)\" && b=\"$(printf '%s\\n' \"$bad\" | grep -c -F 'transitKeys: \"Bad/x\" is not <namespace>/<service account>/<key name>')\" && test \"$r/$k/$w/$z/$b\" = 1/1/1/0/1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Policy line `pki/sign/NS.partner-client` (update) on policy workload, and role pki/roles/<ns>.partner-client with client-auth usage only and a maximum lifetime of 398 days. Holds the lock on the bp-openbao chart. Who creates the role per namespace is unsettled; no ticket before the secrets area confirms.
+  delivers: The OpenBao chart writes one partner client-certificate role whose certificates carry a URI name bound to the caller's namespace, gives the workload policy the line that signs with it when the internal PKI is on, and creates the non-exportable signing keys that a validated values list names.
 - id: PRD-513
   title: 'Resource server: PostgreSQL consent store with migration 0001, the definitions informer and the fingate-api program'
   area: PRD
