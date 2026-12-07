@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T00:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-07T00:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T00:26 | [#9902](https://github.com/openova-io/openova/pull/9902) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:11 | [#9901](https://github.com/openova-io/openova/pull/9901) | #7087 | docs(ledger): plan update |
 | 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
 | 2026-12-06T22:08 | [#9896](https://github.com/openova-io/openova/pull/9896) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T14:29 | [#9856](https://github.com/openova-io/openova/pull/9856) | #9840 | fix(providers): every Hetzner control-plane node keeps the s |
 | 2026-12-06T14:22 | [#9855](https://github.com/openova-io/openova/pull/9855) | #9854 | feat(sovereign-ops): ownership-pivot installs an own cloud k |
 | 2026-12-06T13:45 | [#9853](https://github.com/openova-io/openova/pull/9853) | #7087 | docs(ledger): plan update |
-| 2026-12-06T13:30 | [#9852](https://github.com/openova-io/openova/pull/9852) | #7087 | docs(ledger): plan update |
 
 ---
 
