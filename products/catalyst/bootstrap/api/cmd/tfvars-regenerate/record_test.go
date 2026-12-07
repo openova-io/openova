@@ -24,8 +24,6 @@ var credentialFields = map[string]string{
 	"GHCRPullToken":          "a registry pull token",
 	"HarborRobotToken":       "a registry robot token",
 	"PowerDNSAPIKey":         "the DNS server's API key",
-	"PDMBasicAuthUser":       "the user of the pool-domain manager's login",
-	"PDMBasicAuthPass":       "the password of that login",
 	"KubeconfigBearerToken":  "the bearer the new Sovereign posts its kubeconfig with; the record holds its hash only",
 	"HandoverJWTPublicKey":   "key material of the engine's hand-over signer, stamped server-side and rotated with it: the applied key is the kept file's",
 	"ObjectStorageAccessKey": "the Object Storage access key",

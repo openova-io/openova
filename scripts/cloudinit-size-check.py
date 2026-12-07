@@ -116,9 +116,6 @@ TOKENS = {
     "harbor": 32,
     # PowerDNS API key: randAlphaNum 32 (platform/powerdns/chart api-credentials-secret.yaml).
     "powerdns": 32,
-    # pool-domain-manager basic auth: no format in the code; 32 and 64 characters.
-    "pdm_user": 32,
-    "pdm_pass": 64,
 }
 # handover_jwt_public_key: the RSA-2048 public JWK that handoverjwt.PublicJWK
 # marshals (kty, use, alg, n, e; n is 256 bytes, 342 base64url characters): 399 characters.

@@ -935,8 +935,6 @@ locals {
     object_storage_secret_key  = var.object_storage_secret_key
     harbor_robot_token         = var.harbor_robot_token
     powerdns_api_key           = var.powerdns_api_key
-    pdm_basic_auth_user        = var.pdm_basic_auth_user
-    pdm_basic_auth_pass        = var.pdm_basic_auth_pass
     handover_jwt_public_key    = var.handover_jwt_public_key
     kubeconfig_bearer_token    = var.kubeconfig_bearer_token
     catalyst_api_url           = var.catalyst_api_url
@@ -1540,8 +1538,6 @@ locals {
       object_storage_secret_key  = var.object_storage_secret_key
       harbor_robot_token         = var.harbor_robot_token
       powerdns_api_key           = var.powerdns_api_key
-      pdm_basic_auth_user        = var.pdm_basic_auth_user
-      pdm_basic_auth_pass        = var.pdm_basic_auth_pass
       handover_jwt_public_key    = var.handover_jwt_public_key
       kubeconfig_bearer_token    = var.kubeconfig_bearer_token
       catalyst_api_url           = var.catalyst_api_url

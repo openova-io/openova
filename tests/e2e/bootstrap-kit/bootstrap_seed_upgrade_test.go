@@ -17,6 +17,12 @@ package bootstrapkit
 // bootstrap-kit. cloud-credentials stays as first boot wrote it: the builder
 // does not read it and nothing renders it from the seed.
 //
+// SOV-331: the pool-domain manager's login leaves the kit. The builder reads
+// no pdm-basicauth and no manifest renders it, so prune: true on
+// bootstrap-secrets deletes the copy an earlier render applied; a seed that
+// holds its two values keeps them (the builder never removes a key), and
+// nothing renders them.
+//
 // The tests run that script against a kubectl stub that keeps Secrets as files,
 // render the manifests the way Flux substitutes them (a Secret source is
 // read decoded; ${NAME} is the value, the empty text when unset), and replay
@@ -26,6 +32,7 @@ package bootstrapkit
 //	TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue (b)
 //	TestBootstrapSeedUpgradeKeepsTheOldValues                   (c)
 //	TestBootstrapSeedUpgradeAddsWhatTheSeedLacks                (d)
+//	TestBootstrapSeedUpgradeDropsThePoolDomainManagersLogin     (e)
 //
 // Each also proves on a broken copy that its check can fail.
 
@@ -41,6 +48,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -52,6 +60,7 @@ const (
 	seedNamespace  = "flux-system"
 	seedSecret     = "bootstrap-seed"
 	seedJobFile    = "clusters/_template/bootstrap-secrets/seed/job.yaml"
+	seedRBACFile   = "clusters/_template/bootstrap-secrets/seed/rbac.yaml"
 	seedSecretsDir = "clusters/_template/bootstrap-secrets"
 	seedTemplate   = "infra/providers/_shared/cloudinit-control-plane.tftpl"
 	reflectorKey   = "reflector.v1.k8s.emberstack.com/"
@@ -184,12 +193,33 @@ func oldBootstrapSecrets() []liveSecret {
 // for the OpenBao snapshot backup and its restore drill (SEC-181, register
 // entry openbao-snapshot-bucket) and crossplane-system/object-storage for the
 // state back end of the provider pod (CLD-171, register entry
-// state-backend-bucket). The first boot before SEC-181 wrote none.
+// state-backend-bucket). The first boot before SEC-181 wrote none. The
+// pool-domain manager's login is not among them (SOV-331): nothing renders it.
 func upgradedBootstrapSecrets() []liveSecret {
-	out := oldBootstrapSecrets()
-	for i := range out {
-		if out[i].id() == "flux-system/object-storage" {
-			out[i].annotations = reflection("openbao,crossplane-system")
+	var out []liveSecret
+	for _, s := range oldBootstrapSecrets() {
+		switch s.id() {
+		case poolLoginID:
+			continue
+		case "flux-system/object-storage":
+			s.annotations = reflection("openbao,crossplane-system")
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// poolLoginID is the Secret of the pool-domain manager's login that the
+// kit planted before SOV-331; poolLoginSeed are its two values as first boot
+// wrote them into the seed (the base64 text of each stored value).
+const poolLoginID = "flux-system/pdm-basicauth"
+
+func poolLoginSeed() map[string]string {
+	out := map[string]string{}
+	for _, s := range oldBootstrapSecrets() {
+		if s.id() == poolLoginID {
+			out["PDM_BASIC_AUTH_USER"] = base64.StdEncoding.EncodeToString([]byte(s.data["username"]))
+			out["PDM_BASIC_AUTH_PASS"] = base64.StdEncoding.EncodeToString([]byte(s.data["password"]))
 		}
 	}
 	return out
@@ -630,7 +660,7 @@ func reconcileRegion(t *testing.T, root string, ks map[string]fluxKustomization,
 				}
 				ready[n] = true
 			case "bootstrap-kit":
-				for _, s := range oldBootstrapSecrets() {
+				for _, s := range upgradedBootstrapSecrets() {
 					if _, ok := f.get(t, s.ns, s.name); !ok {
 						problems = append(problems, "bootstrap-kit was reconciled before the Secret "+s.id()+" existed")
 					}
@@ -786,10 +816,10 @@ func TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue(t *testing.T) {
 	}{
 		{"a missing Secret", "flux-system/harbor-robot-token", "token", change("flux-system/harbor-robot-token", "", nil)},
 		{"a missing Secret of catalyst-system", "catalyst-system/catalyst-handover-jwt-public", "public.jwk", change("catalyst-system/catalyst-handover-jwt-public", "", nil)},
-		{"a missing Secret pdm-basicauth", "flux-system/pdm-basicauth", "username", change("flux-system/pdm-basicauth", "", nil)},
+		{"a missing Secret object-storage", "flux-system/object-storage", "s3-endpoint", change("flux-system/object-storage", "", nil)},
 		{"a missing Secret sovereign-tls-secrets", "flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", change("flux-system/sovereign-tls-secrets", "", nil)},
-		{"a missing key", "flux-system/pdm-basicauth", "password", change("flux-system/pdm-basicauth", "password", nil)},
-		{"an empty value", "flux-system/pdm-basicauth", "username", change("flux-system/pdm-basicauth", "username", &empty)},
+		{"a missing key", "flux-system/harbor-robot-token", "token", change("flux-system/harbor-robot-token", "token", nil)},
+		{"an empty value", "catalyst-system/catalyst-handover-jwt-public", "public.jwk", change("catalyst-system/catalyst-handover-jwt-public", "public.jwk", &empty)},
 		{"an empty value under stringData", "flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", change("flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", &empty)},
 		{"a stringData value that is not base64 text", "flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", change("flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", &notBase64)},
 		{"a missing Secret ghcr-pull", "flux-system/ghcr-pull", ".dockerconfigjson", change("flux-system/ghcr-pull", "", nil)},
@@ -842,13 +872,13 @@ func TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue(t *testing.T) {
 	for k, v := range seed {
 		short[k] = v
 	}
-	delete(short, "PDM_BASIC_AUTH_PASS")
+	delete(short, "HARBOR_ROBOT_TOKEN")
 	found := 0
 	for _, r := range renderBootstrapSecrets(t, root, short) {
 		found += len(r.problems)
 	}
 	if found == 0 {
-		t.Error("a seed without PDM_BASIC_AUTH_PASS renders no empty value: the check cannot fail")
+		t.Error("a seed without HARBOR_ROBOT_TOKEN renders no empty value: the check cannot fail")
 	}
 	ks := cloneKustomizations(rootKustomizations(t, root, "clusters/_template/root/base-primary"))
 	k := ks["bootstrap-secrets"]
@@ -971,11 +1001,15 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 	for _, d := range compareWithOld(upgradedBootstrapSecrets(), rendered) {
 		t.Errorf("rendered from the built seed: %s", d)
 	}
-	// Against the Secrets as first boot wrote them, the one difference is the
-	// annotations gained by flux-system/object-storage: no value is lost and no
-	// other Secret changes.
-	if d := compareWithOld(old, rendered); len(d) != 1 || !strings.HasPrefix(d[0], "flux-system/object-storage reflector annotations ") {
-		t.Errorf("against the Secrets first boot wrote, want only the reflector annotations of flux-system/object-storage gained, got %q", d)
+	// Against the Secrets as first boot wrote them, the differences are the
+	// pool-domain manager's login, no longer rendered (SOV-331), and the
+	// annotations gained by flux-system/object-storage: no other value is lost
+	// and no other Secret changes.
+	if d := compareWithOld(old, rendered); len(d) != 3 ||
+		d[0] != fmt.Sprintf("%d Secrets rendered, want %d", len(old)-1, len(old)) ||
+		d[1] != poolLoginID+" is not rendered" ||
+		!strings.HasPrefix(d[2], "flux-system/object-storage reflector annotations ") {
+		t.Errorf("against the Secrets first boot wrote, want only %s not rendered and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, d)
 	}
 	for _, r := range rendered {
 		f.put(t, r.ns, r.name, r.data)
@@ -1036,13 +1070,14 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 }
 
 // sec153Seed is the seed of a Sovereign installed between SEC-153 and
-// SEC-154: the five values of SEC-153, as first boot wrote them.
+// SEC-154: the five values of SEC-153, as first boot wrote them, the
+// pool-domain manager's login among them.
 func sec153Seed(t *testing.T, root string) map[string]string {
 	t.Helper()
-	out := map[string]string{}
+	out := poolLoginSeed()
 	for k, v := range builtSeed(t, root) {
 		switch k {
-		case "HARBOR_ROBOT_TOKEN", "PDM_BASIC_AUTH_USER", "PDM_BASIC_AUTH_PASS", "POWERDNS_API_KEY", "HANDOVER_JWT_PUBLIC_KEY":
+		case "HARBOR_ROBOT_TOKEN", "POWERDNS_API_KEY", "HANDOVER_JWT_PUBLIC_KEY":
 			out[k] = v
 		}
 	}
@@ -1073,8 +1108,14 @@ func TestBootstrapSeedUpgradeAddsWhatTheSeedLacks(t *testing.T) {
 		t.Errorf("want one patch of the seed and no create, calls:\n%s", calls)
 	}
 	seed, _ := f.get(t, seedNamespace, seedSecret)
-	if want := builtSeed(t, root); !reflect.DeepEqual(seed, want) {
-		t.Errorf("the completed seed %v differs from the seed built from the Secrets %v", sortedKeys(seed), sortedKeys(want))
+	// The completed seed is the seed built from the Secrets, and the two values
+	// of the pool-domain manager's login it held stay (SOV-331).
+	want := builtSeed(t, root)
+	for k, v := range poolLoginSeed() {
+		want[k] = v
+	}
+	if !reflect.DeepEqual(seed, want) {
+		t.Errorf("the completed seed %v differs from the seed built from the Secrets with the login it held %v", sortedKeys(seed), sortedKeys(want))
 	}
 	for _, d := range compareWithOld(upgradedBootstrapSecrets(), renderBootstrapSecrets(t, root, seed)) {
 		t.Errorf("rendered from the completed seed: %s", d)
@@ -1153,6 +1194,212 @@ func TestBootstrapSeedUpgradeAddsWhatTheSeedLacks(t *testing.T) {
 		for _, p := range reconcileRegion(t, root, rootKustomizations(t, root, dir), h) {
 			t.Errorf("%s, installed with a seed of SEC-153: %s", dir, p)
 		}
+	}
+}
+
+// formerLoginEntries are the two SEED_ENTRIES of the pool-domain manager's
+// login before SOV-331: a builder with them is the builder of a revert.
+const formerLoginEntries = "PDM_BASIC_AUTH_USER flux-system pdm-basicauth username data\nPDM_BASIC_AUTH_PASS flux-system pdm-basicauth password data\n"
+
+var poolLogin = regexp.MustCompile(`(?i)pdm[-_]basic`)
+
+// loginPlanted lists where the kit plants or reads the pool-domain manager's
+// login: a builder entry, a rendered Secret, or a seed key that first boot
+// writes or a manifest reads.
+func loginPlanted(entries string, rendered []renderedSecret, keys map[string][]string) []string {
+	var out []string
+	if poolLogin.MatchString(entries) {
+		out = append(out, "the builder's SEED_ENTRIES read the login")
+	}
+	for _, r := range rendered {
+		if r.id() == poolLoginID || poolLogin.MatchString(r.name) {
+			out = append(out, "the manifests render "+r.id())
+		}
+	}
+	for what, l := range keys {
+		for _, k := range l {
+			if poolLogin.MatchString(k) {
+				out = append(out, what+" "+k)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// seedGrants are the Secrets, namespace/name, that the builder's Roles let it
+// get.
+func seedGrants(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	for _, d := range readYAMLDocs(t, filepath.Join(root, seedRBACFile)) {
+		if d["kind"] != "Role" {
+			continue
+		}
+		for _, r := range list(d["rules"]) {
+			if !strings.Contains(fmt.Sprint(dig(r, "verbs")), "get") {
+				continue
+			}
+			for _, n := range list(dig(r, "resourceNames")) {
+				out = append(out, fmt.Sprint(dig(d, "metadata", "namespace"))+"/"+fmt.Sprint(n))
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// moduleVariables are the variables that the provider modules declare and
+// their contract lists: the values the provisioning engine can hand a module.
+func moduleVariables(t *testing.T, root string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(root, "infra", "providers", "*", "variables.tf"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no variables.tf of a provider module: %v", err)
+	}
+	decl := regexp.MustCompile(`(?m)^variable "([^"]+)"`)
+	var out []string
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Clean(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		vars := decl.FindAllStringSubmatch(string(b), -1)
+		if len(vars) == 0 {
+			t.Fatalf("%s declares no variable", f)
+		}
+		for _, m := range vars {
+			out = append(out, filepath.Base(filepath.Dir(f))+": "+m[1])
+		}
+	}
+	contract := filepath.Join(root, "infra", "providers", "_contract", "contract.json")
+	for _, d := range readYAMLDocs(t, contract) {
+		for _, v := range list(d["variables"]) {
+			out = append(out, "contract: "+fmt.Sprint(dig(v, "name")))
+		}
+	}
+	if !slices.Contains(out, "contract: org_email") {
+		t.Fatalf("%s: the variables are not read", contract)
+	}
+	return out
+}
+
+// entrySecrets are the Secrets, namespace/name, that SEED_ENTRIES name, and
+// the seed itself: those the builder reads.
+func entrySecrets(entries string) []string {
+	seen := map[string]bool{seedNamespace + "/" + seedSecret: true}
+	for _, l := range strings.Split(entries, "\n") {
+		if f := strings.Fields(l); len(f) == 5 {
+			seen[f[1]+"/"+f[2]] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// (e) SOV-331: the kit plants no login of the pool-domain manager on a
+// Sovereign: first boot writes none into the seed, the builder reads no
+// pdm-basicauth and its Roles grant no read of it (they grant get on exactly
+// the Secrets it reads), no manifest renders it or reads a key of it, and no
+// provider module or its contract has a variable of it. Once prune has
+// deleted pdm-basicauth, the builder still succeeds: on a region without a
+// seed it builds one, and on a region whose seed holds the login it adds
+// nothing and keeps those two values. That keeps a revert safe: the builder of
+// a revert finds the login in the seed and never reads the deleted Secret.
+func TestBootstrapSeedUpgradeDropsThePoolDomainManagersLogin(t *testing.T) {
+	root := repoRoot(t)
+	_, entries := seedBuilderScript(t, root)
+	seed := builtSeed(t, root)
+	keys := map[string][]string{
+		"first boot writes the seed key":   firstBootSeedKeys(t, root),
+		"the builder writes the seed key":  sortedKeys(seed),
+		"a manifest reads the seed key":    manifestReferences(t, root),
+		"the builder's Role grants get on": seedGrants(t, root),
+		"the provider variable":            moduleVariables(t, root),
+	}
+	rendered := renderBootstrapSecrets(t, root, seed)
+	for _, p := range loginPlanted(entries, rendered, keys) {
+		t.Error(p)
+	}
+	if grants, reads := seedGrants(t, root), entrySecrets(entries); !reflect.DeepEqual(grants, reads) {
+		t.Errorf("%s grants get on %v, the builder reads %v", seedRBACFile, grants, reads)
+	}
+	if reflect.DeepEqual(entrySecrets(entries), entrySecrets(entries+formerLoginEntries)) {
+		t.Error("the former entries add no read to grant: the check cannot fail")
+	}
+	// The check can fail: the former entries, a rendered pdm-basicauth and a
+	// seed key of the login are each found.
+	if len(loginPlanted(entries+formerLoginEntries, rendered, keys)) == 0 {
+		t.Error("the builder's former entries are not found: the check cannot fail")
+	}
+	planted := append(append([]renderedSecret(nil), rendered...), renderedSecret{liveSecret: liveSecret{ns: "flux-system", name: "pdm-basicauth"}})
+	if len(loginPlanted(entries, planted, keys)) == 0 {
+		t.Error("a rendered pdm-basicauth is not found: the check cannot fail")
+	}
+	if len(loginPlanted(entries, rendered, map[string][]string{"a manifest reads the seed key": {"PDM_BASIC_AUTH_PASS"}})) == 0 {
+		t.Error("a seed key of the login is not found: the check cannot fail")
+	}
+
+	// On a region that still holds pdm-basicauth, the builder never reads it.
+	f := newSeedFixture(t, root)
+	f.putAll(t, oldBootstrapSecrets())
+	if rc, out := f.build(t); rc != 0 || strings.Contains(f.calls(t), "secret pdm-basicauth") {
+		t.Errorf("on the Secrets first boot wrote, build-seed.sh exits %d (%q) and reads pdm-basicauth: %v", rc, out, strings.Contains(f.calls(t), "secret pdm-basicauth"))
+	}
+	// ... which a builder with the former entries does.
+	f = newSeedFixture(t, root)
+	f.entries += formerLoginEntries
+	f.putAll(t, oldBootstrapSecrets())
+	f.build(t)
+	if !strings.Contains(f.calls(t), "secret pdm-basicauth") {
+		t.Error("a builder with the former entries does not read pdm-basicauth: the check cannot fail")
+	}
+
+	// After the prune: no seed, the builder builds it from the other Secrets.
+	f = newSeedFixture(t, root)
+	f.putAll(t, upgradedBootstrapSecrets())
+	if rc, out := f.build(t); rc != 0 {
+		t.Errorf("after the prune of pdm-basicauth, build-seed.sh exits %d: %s", rc, out)
+	} else if got, _ := f.get(t, seedNamespace, seedSecret); !reflect.DeepEqual(got, seed) {
+		t.Errorf("after the prune of pdm-basicauth, the built seed holds %v, want %v", sortedKeys(got), sortedKeys(seed))
+	}
+
+	// After the prune, with a seed that holds the login: this builder and the
+	// builder of a revert add nothing, change nothing, and read no
+	// pdm-basicauth.
+	held := map[string]string{}
+	for k, v := range seed {
+		held[k] = v
+	}
+	for k, v := range poolLoginSeed() {
+		held[k] = v
+	}
+	for what, extra := range map[string]string{"this builder": "", "the builder of a revert": formerLoginEntries} {
+		g := newSeedFixture(t, root)
+		g.entries += extra
+		g.putAll(t, upgradedBootstrapSecrets())
+		g.put(t, seedNamespace, seedSecret, held)
+		before := g.snapshot(t)
+		rc, out := g.build(t)
+		if rc != 0 || !strings.Contains(out, "holds every value, nothing to add") {
+			t.Errorf("%s, after the prune with a seed that holds the login, exits %d and says %q; want 0 and nothing to add", what, rc, out)
+		}
+		if after := g.snapshot(t); !reflect.DeepEqual(before, after) || strings.Contains(g.calls(t), "secret pdm-basicauth") {
+			t.Errorf("%s, after the prune with a seed that holds the login, changed the seed or read pdm-basicauth", what)
+		}
+	}
+	// The check can fail: the builder of a revert on a seed without the login
+	// stops, naming pdm-basicauth.
+	g := newSeedFixture(t, root)
+	g.entries += formerLoginEntries
+	g.putAll(t, upgradedBootstrapSecrets())
+	g.put(t, seedNamespace, seedSecret, seed)
+	if rc, out := g.build(t); rc != 1 || !strings.Contains(out, "Secret "+poolLoginID+" key username: ") {
+		t.Errorf("the builder of a revert on a seed without the login exits %d and says %q; want 1, naming %s", rc, out, poolLoginID)
 	}
 }
 

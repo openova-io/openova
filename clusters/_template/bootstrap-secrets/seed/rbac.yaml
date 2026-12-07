@@ -21,7 +21,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["bootstrap-seed", "harbor-robot-token", "pdm-basicauth", "sovereign-tls-secrets", "ghcr-pull", "object-storage"]
+    resourceNames: ["bootstrap-seed", "harbor-robot-token", "sovereign-tls-secrets", "ghcr-pull", "object-storage"]
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]

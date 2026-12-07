@@ -1525,34 +1525,17 @@ spec:
             # POOL_DOMAIN_MANAGER_URL — base URL of the Pool Domain Manager (PDM), rendered only
             # when global.sovereignMode is mothership (SOV-330): only a parent that allocates a
             # child uses the manager. Overlays may override it through `catalystApi.env`.
+            #
+            # CATALYST_PDM_BASIC_AUTH_USER / _PASS — the manager's login (issue #879), which the
+            # parent's client of the manager (internal/pdm) sends as basic auth. SOV-331: it is
+            # the parent's alone, so it renders in mothership mode only, and the kit plants no
+            # Secret pdm-basicauth: the parent's sovereign-admin provides it in the namespace of
+            # catalyst-api (optional: true, so the Pod starts without it and the manager answers
+            # 401). A child Sovereign neither carries nor reads it. The values never enter a
+            # logged struct or a deployment record.
             {{- if eq (.Values.global.sovereignMode | default "sovereign") "mothership" }}
             - name: POOL_DOMAIN_MANAGER_URL
               value: "https://pool.openova.io"
-            {{- end }}
-            # CATALYST_PDM_BASIC_AUTH_USER / _PASS — basic-auth credentials
-            # for the PDM public ingress (issue #879 Bug 2). The Sovereign-
-            # side catalyst-api adds `Authorization: Basic …` to every PDM
-            # call so the Traefik basicAuth Middleware in front of
-            # pool.openova.io accepts the request. Without this, every
-            # Day-2 add-domain call returns 401 from PDM (caught live on
-            # otech103).
-            #
-            # Source Secret (`pdm-basicauth`, keys `username` + `password`)
-            # is pre-provisioned by cloud-init on every Sovereign at
-            # provision time, mirrored via the same Reflector seam ghcr-
-            # pull / harbor-robot-token already use. optional=true so:
-            #   - Catalyst-Zero pods (contabo's catalyst-api) start cleanly
-            #     when the Secret is absent. On contabo the in-cluster
-            #     Service path bypasses the ingress entirely and BasicAuth
-            #     is a no-op.
-            #   - CI / local dev / older Sovereigns that pre-date this
-            #     provisioning seam start cleanly. POSTs without auth get
-            #     401 from PDM with a clear log line, instead of the Pod
-            #     crashlooping on start.
-            #
-            # Per Inviolable Principle #10: the credentials never enter a
-            # logged struct or a deployment record — loaded into the Pod
-            # env once at start, read per-call by pdmFlipNS only.
             - name: CATALYST_PDM_BASIC_AUTH_USER
               valueFrom:
                 secretKeyRef:
@@ -1565,6 +1548,7 @@ spec:
                   name: pdm-basicauth
                   key: password
                   optional: true
+            {{- end }}
             # CATALYST_HANDOVER_SIGNER_PATH — path to the RS256 PRIVATE
             # key catalyst-api uses to mint magic-link + handover JWTs. The
             # signer auto-generates the keypair on first start if absent.

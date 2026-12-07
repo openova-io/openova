@@ -58,8 +58,6 @@
     }
   ],
   "parent_domains_yaml": "[{\"name\":\"example.com\",\"role\":\"primary\"},{\"name\":\"orgs.example.net\",\"role\":\"org-pool\"}]",
-  "pdm_basic_auth_pass": "test-pdm-pass",
-  "pdm_basic_auth_user": "test-pdm-user",
   "pool_domain": "example.com",
   "powerdns_api_key": "test-powerdns-api-key",
   "provider": "huawei",

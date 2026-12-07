@@ -58,8 +58,8 @@ func request(provider string) provisioner.Request {
 		SSHPublicKey:  "ssh-ed25519 AAAAregeneratetestkey owner@example.com",
 		DynadotAPIKey: "test-dynadot-key", DynadotAPISecret: "test-dynadot-secret",
 		GHCRPullToken: "test-ghcr-pull-token", HarborRobotToken: "test-harbor-robot-token",
-		PowerDNSAPIKey: "test-powerdns-api-key", PDMBasicAuthUser: "test-pdm-user", PDMBasicAuthPass: "test-pdm-pass",
-		DeploymentID: "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
+		PowerDNSAPIKey: "test-powerdns-api-key",
+		DeploymentID:   "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
 		HandoverJWTPublicKey:   `{"kty":"RSA","n":"dGVzdA","e":"AQAB"}`,
 		ObjectStorageAccessKey: "test-object-storage-access-key", ObjectStorageSecretKey: "test-object-storage-secret-key",
 		ObjectStorageBucket: "rg-bucket", BcpTopology: "active-active",
@@ -159,7 +159,7 @@ func TestRoundTrip(t *testing.T) {
 func TestCredentialKeys(t *testing.T) {
 	pinEnv(t)
 	common := []string{"dynadot_key", "dynadot_secret", "powerdns_api_key", "ghcr_pull_token", "harbor_robot_token",
-		"pdm_basic_auth_user", "pdm_basic_auth_pass", "kubeconfig_bearer_token", "handover_jwt_public_key",
+		"kubeconfig_bearer_token", "handover_jwt_public_key",
 		"object_storage_access_key", "object_storage_secret_key"}
 	for provider, own := range map[string][]string{
 		"huawei":  {"huawei_access_key", "huawei_secret_key", "huawei_project_id", "huawei_region"},

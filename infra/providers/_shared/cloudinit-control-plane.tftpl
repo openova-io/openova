@@ -202,14 +202,15 @@ write_files:
   # hand-over key is JSON). runcmd creates the Secret flux-system/bootstrap-seed
   # from this file and shreds it. The Flux Kustomization bootstrap-secrets
   # (clusters/_template/root/base-primary/bootstrap-secrets.yaml), which the kit
-  # depends on, renders six Secrets from it (postBuild.substituteFrom):
-  # harbor-robot-token, pdm-basicauth, sovereign-tls-secrets,
-  # catalyst-handover-jwt-public, ghcr-pull and object-storage; their names,
-  # namespaces, types, keys and reflector annotations are files in Git, under
+  # depends on, renders five Secrets from it (postBuild.substituteFrom):
+  # harbor-robot-token, sovereign-tls-secrets, catalyst-handover-jwt-public,
+  # ghcr-pull and object-storage; their names, namespaces, types, keys and
+  # reflector annotations are files in Git, under
   # clusters/_template/bootstrap-secrets. Only the values must be here: no
   # secret store exists before Flux, and the kit's first pull (ghcr-pull), the
-  # catalyst API, the pool-domain calls, the DNS-01 solver, the hand-over check
-  # and the registry and backup charts (object-storage) read them from the start.
+  # catalyst API, the DNS-01 solver, the hand-over check and the registry and
+  # backup charts (object-storage) read them from the start. SOV-331: the
+  # pool-domain manager's login is not here; a child Sovereign never carries it.
   # SEC-154: GHCR_PULL_DOCKERCONFIGJSON is the whole .dockerconfigjson, one value
   # under one name; the five OBJECT_STORAGE_* values fill the ten keys of
   # object-storage. cloud-credentials is not in the seed: its manifest is the
@@ -222,8 +223,6 @@ write_files:
     permissions: '0600'
     content: |
       HARBOR_ROBOT_TOKEN=${base64encode(harbor_robot_token)}
-      PDM_BASIC_AUTH_USER=${base64encode(pdm_basic_auth_user)}
-      PDM_BASIC_AUTH_PASS=${base64encode(pdm_basic_auth_pass)}
       POWERDNS_API_KEY=${base64encode(powerdns_api_key)}
       HANDOVER_JWT_PUBLIC_KEY=${base64encode(handover_jwt_public_key)}
       GHCR_PULL_DOCKERCONFIGJSON=${base64encode(jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
@@ -1230,7 +1229,7 @@ runcmd:
   # SEC-153, SEC-154: then `kubectl create secret` makes the seed Secret
   # flux-system/bootstrap-seed from bootstrap-seed.env; create records no
   # last-applied state either. The Flux Kustomization bootstrap-secrets renders
-  # six bootstrap Secrets from it.
+  # five bootstrap Secrets from it.
   # CLD-173: the same apply applies k3s-join.yaml, the join Secret of the
   # node pools and its namespace, and shred -u removes that file too.
   # SEC-040: when the apply and the create succeed (&&), shred -u removes the

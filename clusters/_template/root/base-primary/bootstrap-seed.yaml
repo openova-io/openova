@@ -1,6 +1,6 @@
 # bootstrap-seed Kustomization (SEC-153, SEC-154) — the upgrade path of a
 # Sovereign installed before the seed Secret held all of its values. Such a
-# Sovereign holds the six bootstrap Secrets harbor-robot-token, pdm-basicauth,
+# Sovereign holds the five bootstrap Secrets harbor-robot-token,
 # sovereign-tls-secrets, ghcr-pull, object-storage (flux-system) and
 # catalyst-handover-jwt-public (catalyst-system), which its first boot wrote,
 # and no flux-system/bootstrap-seed, or one without the values of ghcr-pull
@@ -11,7 +11,7 @@
 # and does nothing.
 #
 # The Kustomization bootstrap-secrets dependsOn this one, and wait: true makes
-# this one Ready only when the Job has completed, so the six Secrets are never
+# this one Ready only when the Job has completed, so the five Secrets are never
 # rendered before the seed holds their values. A missing Secret, key or value
 # builds no seed: the Job fails and names it, and bootstrap-secrets and the
 # kit wait, their Secrets untouched. It covers both ways a change

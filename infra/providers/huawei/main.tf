@@ -1298,8 +1298,6 @@ locals {
       enable_unattended_upgrades = var.enable_unattended_upgrades
       enable_fail2ban            = var.enable_fail2ban
       powerdns_api_key           = var.powerdns_api_key
-      pdm_basic_auth_user        = var.pdm_basic_auth_user
-      pdm_basic_auth_pass        = var.pdm_basic_auth_pass
       harbor_robot_token         = var.harbor_robot_token
       # SOVEREIGN_LB_IP / SOVEREIGN_CONTROL_PLANE_IP → the RESTORED gateway ELB's
       # OWN routable EIP (#4690 / #4686 foundation-fix). The wildcard *.<fqdn>

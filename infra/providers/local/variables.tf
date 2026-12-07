@@ -142,20 +142,6 @@ variable "powerdns_api_key" {
   sensitive   = true
 }
 
-variable "pdm_basic_auth_user" {
-  type        = string
-  description = "Domain pool manager user."
-  default     = ""
-  sensitive   = true
-}
-
-variable "pdm_basic_auth_pass" {
-  type        = string
-  description = "Domain pool manager password."
-  default     = ""
-  sensitive   = true
-}
-
 variable "k3s_version" {
   type        = string
   description = "k3s release that every machine installs."
