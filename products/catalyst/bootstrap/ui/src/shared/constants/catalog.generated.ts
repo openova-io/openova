@@ -3673,7 +3673,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "whisper",
       "ai"
     ],
-    "visibility": "unlisted",
+    "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
     "version": "1.0.1",

@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T02:15:05Z` |
+| Last refreshed | `2026-12-07T04:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9510](https://github.com/openova-io/openova/issues/9510) | AIP-159 The workspace Pod passes the baseline pod-security level | Other |
 | [#9513](https://github.com/openova-io/openova/issues/9513) | CTL-224 Batch D3: ad-hoc schedules from Git | Other |
 | [#9521](https://github.com/openova-io/openova/issues/9521) | CTL-190 Batch B2: suspend, resume and overage by commit | Other |
 | [#9528](https://github.com/openova-io/openova/issues/9528) | CTL-260 Controllers' Git writes onto the library | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9894](https://github.com/openova-io/openova/issues/9894) | CTL-710 Push for the Organization console and the storefront | Other |
 | [#9905](https://github.com/openova-io/openova/issues/9905) | CLD-176 Bootstrap unit provisioner-access: the provisioner's API-port rule leave | Other |
 | [#9909](https://github.com/openova-io/openova/issues/9909) | SEC-292 Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databa | Other |
+| [#9914](https://github.com/openova-io/openova/issues/9914) | CLD-174 Unit module nodepool for the local and Huawei packs, proven as plain uni | Other |
 
 ---
 
@@ -307,6 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T03:59 | [#9920](https://github.com/openova-io/openova/pull/9920) | #7087 | docs(ledger): plan update |
+| 2026-12-07T03:37 | [#9919](https://github.com/openova-io/openova/pull/9919) | #7087 | docs(ledger): plan update |
+| 2026-12-07T03:26 | [#9917](https://github.com/openova-io/openova/pull/9917) | #7087 | docs(ledger): plan update |
+| 2026-12-07T03:07 | [#9916](https://github.com/openova-io/openova/pull/9916) | #7087 | docs(ledger): plan update |
+| 2026-12-07T03:26 | [#9915](https://github.com/openova-io/openova/pull/9915) | #9914 | feat(providers): unit module nodepool for the local and Huaw |
+| 2026-12-07T02:25 | [#9913](https://github.com/openova-io/openova/pull/9913) | #7087 | docs(ledger): plan update |
+| 2026-12-07T02:21 | [#9912](https://github.com/openova-io/openova/pull/9912) | #7087 | docs(ledger): plan update |
+| 2026-12-07T02:15 | [#9911](https://github.com/openova-io/openova/pull/9911) | #7087 | docs(ledger): plan update |
 | 2026-12-07T01:51 | [#9908](https://github.com/openova-io/openova/pull/9908) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:09 | [#9907](https://github.com/openova-io/openova/pull/9907) | #9905 | feat(provisioner): the bootstrap unit provisioner-access hol |
 | 2026-12-07T00:55 | [#9906](https://github.com/openova-io/openova/pull/9906) | #7087 | docs(ledger): plan update |
@@ -329,14 +337,6 @@ flowchart LR
 | 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:48 | [#9877](https://github.com/openova-io/openova/pull/9877) | fix(tests): four tests that fail only on a loaded machine wa |  |
 | 2026-12-06T21:55 | [#9876](https://github.com/openova-io/openova/pull/9876) | #9871 | feat(catalyst-api): entitlement decisions arrive as events a |
-| 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
-| 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
-| 2026-12-06T23:50 | [#9872](https://github.com/openova-io/openova/pull/9872) | #9863 | feat(access): intent routes for access targets and grants, e |
-| 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
-| 2026-12-06T18:07 | [#9867](https://github.com/openova-io/openova/pull/9867) | #7087 | docs(ledger): plan update |
-| 2026-12-06T20:42 | [#9866](https://github.com/openova-io/openova/pull/9866) | #9859 | feat(compliance): remediation requests with a due day, open, |
-| 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
-| 2026-12-06T18:47 | [#9864](https://github.com/openova-io/openova/pull/9864) | #9860 | feat(catalyst-api): the parent releases a handed-over Sovere |
 
 ---
 
