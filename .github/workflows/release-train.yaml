@@ -70,13 +70,16 @@ concurrency:
 
 # TRAIN_PROVISION_REQUEST is merged into the fire body, each of its regions into the region at its place: 5 workers per
 # region, the size of every fresh installation the records on main hold (3 workers block pods on Insufficient cpu).
+# A kit key the train switches on is paired with the capability its gate run declares (kit key MODEL_PLANE_TRANSCRIPTION,
+# capability model-transcription); tools/guards/cmd/release-publish/train_request_test.go holds the pairs.
 env:
-  TRAIN_CAPABILITIES: multi-region
+  TRAIN_CAPABILITIES: multi-region,model-transcription
   TRAIN_PROVISION_REQUEST: |
     {
       "enableSharedPostgres": true,
       "qaTestEnabled": false,
       "fireCutoverOnHandover": true,
+      "kitKeys": {"MODEL_PLANE_TRANSCRIPTION": "true"},
       "regions": [{"workerCount": 5}, {"workerCount": 5}]
     }
 
