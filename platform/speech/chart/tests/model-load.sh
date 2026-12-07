@@ -17,31 +17,51 @@
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>`. Needs helm, yq, jq, curl,
 # base64, a container runtime (docker; DOCKER=podman for a rootless podman) and the internet
 # (the model hub, ghcr.io, Docker Hub). It fails, never skips, when one is missing.
+#
+# The runtime's daemon may run on another host than this script: on the CI runners the script
+# runs in a job container that talks to the host's daemon through its socket, so a path of
+# this script's file system does not exist where the daemon looks for it. No such path is
+# ever bound into a container: a file goes in through a container's standard input into a
+# volume of this run, comes out by the runtime's copy, and reaches the server's file mount
+# from the folder the daemon itself reports for that volume, as kubelet hands a subPath.
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 D="${DOCKER:-docker}"
 TMP="$(mktemp -d)"
-RUN="speech-model-load-$$"
+# The process number alone repeats between job containers that share one daemon.
+RUN="speech-model-load-$$-${TMP##*.}"
 BUSYBOX=docker.io/library/busybox:1.36.1-musl
 REGISTRY_IMAGE=docker.io/library/registry:2.8.3
 fail() { echo "FAIL: $1" >&2; exit 1; }
+# Self-check: every volume argument of this script names a volume of this run, and the only bind
+# mount takes its source from the folder the daemon reported for such a volume (daemon_path).
+SELF="${BASH_SOURCE[0]}"
+ARGS="$(grep -n -o -E -- '(^|[[:space:](])(-[v]|--volume)([[:space:]]*|=)[^[:space:]]+' "$SELF")" || fail "self-check: no volume argument found in $SELF"
+BAD="$(printf '%s\n' "$ARGS" | grep --invert-match -E -- '(-[v]|--volume)([[:space:]]*|=)"\$RUN-' || true)"
+[ -z "$BAD" ] || fail "self-check: a volume argument that is not a volume of this run: $BAD"
+BAD="$(grep -n -o -E -- '(^|[[:space:](])--mount([[:space:]]*|=)[^[:space:]]+' "$SELF" | grep --invert-match -E -- '--mount "type=bind,src=\$vdir/' || true)"
+[ -z "$BAD" ] || fail "self-check: a mount whose source is not a volume folder the daemon reported: $BAD"
+BAD="$(grep -n -o -E -- '(^|[[:space:];&|(])vdir=.*' "$SELF" | grep --invert-match -E -- '^[0-9]+:.?vdir="\$\(daemon_path "\$RUN-' || true)"
+[ -z "$BAD" ] || fail "self-check: vdir is set from something else than a volume of this run: $BAD"
 PULLED=""
+BUILT=""
 cleanup() {
-  for c in "$RUN-hf" "$RUN-oci" "$RUN-registry"; do "$D" rm -f "$c" >/dev/null 2>&1 || true; done
-  if [ -n "$PULLED" ]; then "$D" rmi -f "$PULLED" >/dev/null 2>&1 || true; fi
-  "$D" run --rm -v "$TMP:/t" "$BUSYBOX" rm -rf /t/ctx >/dev/null 2>&1 || true
-  for v in "$RUN-hf" "$RUN-oci" "$RUN-hf-tmp" "$RUN-oci-tmp"; do "$D" volume rm -f "$v" >/dev/null 2>&1 || true; done
+  local c i v
+  for c in init put ctx hf oci registry; do "$D" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
+  for i in "$PULLED" "$BUILT"; do if [ -n "$i" ]; then "$D" rmi -f "$i" >/dev/null 2>&1 || true; fi; done
+  for v in hf hf-tmp hf-aliases oci oci-tmp oci-aliases; do "$D" volume rm -f "$RUN-$v" >/dev/null 2>&1 || true; done
   rm -rf "$TMP"
 }
 trap cleanup EXIT
-for tool in helm yq jq curl base64 "$D"; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for tool in helm yq jq curl base64 "$D"; do type -P "$tool" >/dev/null || fail "$tool is required"; done
 "$D" info >/dev/null 2>&1 || fail "the container runtime $D does not answer"
 PODMAN=false
 if "$D" --version 2>/dev/null | grep -q -i podman; then PODMAN=true; fi
 TLS=()
-OWNER=(--user "$(id -u):$(id -g)")
-if $PODMAN; then TLS=(--tls-verify=false); OWNER=(--userns=keep-id --user "$(id -u):$(id -g)"); fi
+if $PODMAN; then TLS=(--tls-verify=false); fi
 
 cd "$CHART_DIR"
 if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
@@ -55,7 +75,6 @@ yq '.binaryData."function-test-sample"' "$TMP/cm.yaml" | base64 -d > "$TMP/sampl
 # The function test's script as Kubernetes hands it to the shell, with its /tmp moved under $TMP/ft.
 helm template speech . --namespace model-serving "${SERVE[@]}" --show-only templates/tests/function-test.yaml \
   | yq '.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/ft/#g" > "$TMP/ft.sh"
-chmod a+r "$TMP/hf-aliases.json" "$TMP/sample.ogg"
 NAME="$(yq '.model.servedName' values.yaml)"
 SRC="$(yq '.model.source' values.yaml | sed 's#^hf://##')"
 REV="$(yq '.model.revision' values.yaml)"
@@ -63,13 +82,26 @@ UID_GID="$(yq '.spec.template.spec.securityContext.runAsUser' "$TMP/hf.yaml"):$(
 # The digest names the image; a runtime that refuses a tag beside a digest gets the digest alone.
 image_of() { yq "$1" "$2" | sed -E 's#:[^/@]+@sha256:#@sha256:#'; }
 
-# volume <name>: an empty volume the Pod's group may write, as fsGroup makes it.
+# volume <suffix>: an empty volume $RUN-<suffix> the Pod's group may write, as fsGroup makes it.
 volume() {
-  "$D" volume create "$1" >/dev/null
-  "$D" run --rm -v "$1:/v" "$BUSYBOX" chown "$UID_GID" /v
+  "$D" volume create "$RUN-$1" >/dev/null
+  "$D" run --rm -v "$RUN-$1:/v" "$BUSYBOX" chown "$UID_GID" /v
 }
-# init <render> <index> <volume> [runtime args...]: one init container as the render describes it: its image,
-# command, arguments, environment, user and read-only root, with the weights volume and /tmp.
+# put_in <suffix> <name> <file>: the file of this script, sent on the standard input, as <name> in a new volume $RUN-<suffix>.
+put_in() {
+  "$D" volume create "$RUN-$1" >/dev/null
+  "$D" run --rm -i --name "$RUN-put" -v "$RUN-$1:/v" "$BUSYBOX" sh -c 'cat > "/v/$1" && chmod a+r "/v/$1"' put_in "$2" < "$3"
+}
+# daemon_path <volume>: the folder of a volume of this run on the daemon's own host.
+daemon_path() {
+  local p
+  case "$1" in "$RUN"-*) ;; *) fail "daemon_path: $1 is not a volume of this run" ;; esac
+  p="$("$D" volume inspect -f '{{.Mountpoint}}' "$1")"
+  [[ "$p" == /* ]] || fail "daemon_path: the runtime reports no folder for the volume $1: $p"
+  printf '%s\n' "$p"
+}
+# init <render> <index> <suffix> [runtime args...]: one init container as the render describes it: its image,
+# command, arguments, environment, user and read-only root, with the weights volume $RUN-<suffix> and /tmp.
 init() {
   local r=$1 k=".spec.template.spec.initContainers[$2]" vol=$3 line env=() cmd=() f j
   shift 3
@@ -79,17 +111,22 @@ init() {
   for f in command args; do
     for ((j = 0; j < $(yq "($k.$f // []) | length" "$r"); j++)); do cmd+=("$(yq "${k}.${f}[${j}]" "$r")"); done
   done
-  "$D" run --rm "$@" --read-only -v "$vol-tmp:/tmp" -v "$vol:/models" --cap-drop ALL --security-opt no-new-privileges --user "$UID_GID" \
+  "$D" run --rm --name "$RUN-init" "$@" --read-only -v "$RUN-$vol-tmp:/tmp" -v "$RUN-$vol:/models" --cap-drop ALL --security-opt no-new-privileges --user "$UID_GID" \
     "${env[@]}" --entrypoint "${cmd[0]}" "$(image_of "$k.image" "$r")" "${cmd[@]:1}"
 }
-# serve <render> <container> <volume> <aliases file>: the server container as the render describes it.
+# serve <render> <suffix> <aliases file>: the server container $RUN-<suffix> as the render describes it, with the weights
+# volume $RUN-<suffix> read-only. The alias file sits in the volume $RUN-<suffix>-aliases and is bound, from the folder the
+# daemon reports for that volume, to the one path the render mounts it at.
 serve() {
-  local r=$1 c='.spec.template.spec.containers[0]' env=() line mount
+  local r=$1 c='.spec.template.spec.containers[0]' env=() line dst vdir
   while IFS= read -r line; do env+=(-e "$line"); done < <(yq "$c.env[] | .name + \"=\" + .value" "$r")
   [ "$(yq "$c.securityContext.readOnlyRootFilesystem" "$r")" = "true" ] || fail "the render no longer asks for a read-only root"
   [ "$(yq "$c.volumeMounts[0].readOnly" "$r")" = "true" ] || fail "the render no longer mounts the weights read-only"
-  mount="$3:$(yq "$c.volumeMounts[0].mountPath" "$r"):ro"
-  "$D" run -d --name "$2" --read-only -v "$3-tmp:/tmp" -v "$mount" -v "$4:$(yq "$c.volumeMounts[2].mountPath" "$r"):ro" \
+  dst="$(yq "$c.volumeMounts[2].mountPath" "$r")"
+  put_in "$2-aliases" "${dst##*/}" "$3"
+  vdir="$(daemon_path "$RUN-$2-aliases")"
+  "$D" run -d --name "$RUN-$2" --read-only -v "$RUN-$2-tmp:/tmp" -v "$RUN-$2:$(yq "$c.volumeMounts[0].mountPath" "$r"):ro" \
+    --mount "type=bind,src=$vdir/${dst##*/},dst=$dst,readonly" \
     --memory "$(yq "$c.resources.limits.memory" "$r" | sed "s/Gi$/g/")" --cap-drop ALL --security-opt no-new-privileges --user "$UID_GID" \
     -w "$(yq "$c.workingDir" "$r")" -p "127.0.0.1::$(yq "$c.ports[0].containerPort" "$r")" "${env[@]}" "$(image_of "$c.image" "$r")" >/dev/null
 }
@@ -128,50 +165,55 @@ judge() {
 }
 
 echo "[model-load] Case 1: the hf:// model fetched at its revision by the rendered init container, then served"
-volume "$RUN-hf"
-volume "$RUN-hf-tmp"
+volume hf
+volume hf-tmp
 "$D" run --rm -v "$RUN-hf-tmp:/v" "$BUSYBOX" chmod 1777 /v
 [ "$(yq '.spec.template.spec.initContainers[0].name' "$TMP/hf.yaml")" = "model" ] || fail "the hf:// render has no fetch"
-init "$TMP/hf.yaml" 0 "$RUN-hf" || fail "the rendered fetch failed"
+init "$TMP/hf.yaml" 0 hf || fail "the rendered fetch failed"
 DIR="models--${SRC%%/*}--${SRC#*/}"
 [ "$("$D" run --rm -v "$RUN-hf:/m:ro" "$BUSYBOX" cat "/m/hf/$DIR/refs/main")" = "$REV" ] || fail "refs/main does not name the pinned revision $REV"
 "$D" run --rm -v "$RUN-hf:/m:ro" "$BUSYBOX" sh -c "cd /m/hf/$DIR/snapshots && ls" > "$TMP/snapshots.txt"
 [ "$(cat "$TMP/snapshots.txt")" = "$REV" ] || fail "the cache holds other snapshots than $REV: $(tr '\n' ' ' < "$TMP/snapshots.txt")"
-serve "$TMP/hf.yaml" "$RUN-hf" "$RUN-hf" "$TMP/hf-aliases.json"
+serve "$TMP/hf.yaml" hf "$TMP/hf-aliases.json"
 judge "$RUN-hf" "hf://" "$TMP/hf.yaml"
 "$D" rm -f "$RUN-hf" >/dev/null
+"$D" volume rm -f "$RUN-hf-aliases" >/dev/null
 
 echo "[model-load] Case 2: an oci:// model image pulled by digest from a registry, laid out, copied, then served read-only"
 "$D" run -d --name "$RUN-registry" -p 127.0.0.1::5000 "$REGISTRY_IMAGE" >/dev/null
 RP="$("$D" port "$RUN-registry" 5000/tcp)"
 RP="${RP%%$'\n'*}"
 RP="${RP##*:}"
+# The fetched snapshot, its links resolved, inside a container, then out of it by the runtime's copy.
+"$D" run --name "$RUN-ctx" -v "$RUN-hf:/models:ro" "$BUSYBOX" \
+  sh -c "mkdir /out && cp -RL /models/hf/$DIR/snapshots/$REV /out/model && chmod -R a+rX /out/model"
 mkdir -p "$TMP/ctx"
-"$D" run --rm "${OWNER[@]}" -v "$RUN-hf:/models:ro" -v "$TMP/ctx:/out" "$BUSYBOX" \
-  sh -c "cp -RL /models/hf/$DIR/snapshots/$REV /out/model && chmod -R a+rX /out/model"
+"$D" cp "$RUN-ctx:/out/model" "$TMP/ctx/model"
+"$D" rm -f "$RUN-ctx" >/dev/null
 "$D" volume rm -f "$RUN-hf" >/dev/null
 printf 'FROM %s AS tools\nFROM scratch\nCOPY --from=tools /bin/busybox /bin/cp\nCOPY model /model\n' "$BUSYBOX" > "$TMP/ctx/Containerfile"
-"$D" build -q -f "$TMP/ctx/Containerfile" -t "127.0.0.1:$RP/speech-test/whisper:packed" "$TMP/ctx" >/dev/null
+BUILT="127.0.0.1:$RP/speech-test/whisper:packed"
+"$D" build -q -f "$TMP/ctx/Containerfile" -t "$BUILT" "$TMP/ctx" >/dev/null
 (cd "$TMP/ctx/model" && find . -type f | LC_ALL=C sort | xargs md5sum) > "$TMP/packed.sums"
-"$D" run --rm -v "$TMP:/t" "$BUSYBOX" rm -rf /t/ctx
-"$D" push -q "${TLS[@]}" "127.0.0.1:$RP/speech-test/whisper:packed" >/dev/null
+rm -rf "$TMP/ctx"
+"$D" push -q "${TLS[@]}" "$BUILT" >/dev/null
 # A runtime with the containerd image store pushes an image index (the image and its attestation): the registry
 # answers a manifest request only for the kinds the Accept header names, so it names the index kinds too.
 DIGEST="$(curl -sI -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
   "http://127.0.0.1:$RP/v2/speech-test/whisper/manifests/packed" | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p')"
 [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "the registry gave no digest for the model image"
-"$D" rmi -f "127.0.0.1:$RP/speech-test/whisper:packed" >/dev/null
+"$D" rmi -f "$BUILT" >/dev/null
+BUILT=""
 helm template speech . --namespace model-serving --set home=true --set enabled=true \
   --set "model.source=oci://localhost/speech-test/whisper@$DIGEST" --set model.revision=null \
   --show-only templates/deployment.yaml > "$TMP/oci.yaml"
 helm template speech . --namespace model-serving --set home=true --set enabled=true \
   --set "model.source=oci://localhost/speech-test/whisper@$DIGEST" --set model.revision=null \
   --show-only templates/configmap.yaml | yq '.data."model_aliases.json"' > "$TMP/oci-aliases.json"
-chmod a+r "$TMP/oci-aliases.json"
 SNAP="${DIGEST#sha256:}"
 SNAP="${SNAP:0:40}"
-volume "$RUN-oci"
-volume "$RUN-oci-tmp"
+volume oci
+volume oci-tmp
 "$D" run --rm -v "$RUN-oci-tmp:/v" "$BUSYBOX" chmod 1777 /v
 [ "$(yq '.spec.template.spec.initContainers[0].name' "$TMP/oci.yaml")" = "model-layout" ] || fail "the oci:// render has no layout"
 [ "$(yq '.spec.template.spec.initContainers[1].image' "$TMP/oci.yaml")" = "localhost/speech-test/whisper@$DIGEST" ] || fail "the copy does not pull the model image by digest"
@@ -179,14 +221,14 @@ volume "$RUN-oci-tmp"
 sed -i "s#image: \"localhost/#image: \"127.0.0.1:$RP/#" "$TMP/oci.yaml"
 PULLED="127.0.0.1:$RP/speech-test/whisper@$DIGEST"
 for pass in first second; do
-  init "$TMP/oci.yaml" 0 "$RUN-oci" || fail "the $pass layout failed"
-  init "$TMP/oci.yaml" 1 "$RUN-oci" "${TLS[@]}" || fail "the $pass copy of the model image failed"
+  init "$TMP/oci.yaml" 0 oci || fail "the $pass layout failed"
+  init "$TMP/oci.yaml" 1 oci "${TLS[@]}" || fail "the $pass copy of the model image failed"
 done
 [ "$("$D" run --rm -v "$RUN-oci:/m:ro" "$BUSYBOX" cat /m/hf/models--oci--model/refs/main)" = "$SNAP" ] || fail "refs/main does not name the snapshot $SNAP"
 "$D" run --rm -v "$RUN-oci:/m:ro" "$BUSYBOX" sh -c "cd /m/hf/models--oci--model/snapshots/$SNAP && find . -type f | sort | xargs md5sum" > "$TMP/copied.sums"
 cmp -s "$TMP/packed.sums" "$TMP/copied.sums" || fail "the copied files differ from the packed ones"
 echo "  $(wc -l < "$TMP/copied.sums") files copied from $DIGEST"
-serve "$TMP/oci.yaml" "$RUN-oci" "$RUN-oci" "$TMP/oci-aliases.json"
+serve "$TMP/oci.yaml" oci "$TMP/oci-aliases.json"
 judge "$RUN-oci" "oci://" "$TMP/oci.yaml"
 
 echo "model-load: all cases passed"
