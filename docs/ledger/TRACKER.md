@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T23:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-07T00:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
 | 2026-12-06T22:08 | [#9896](https://github.com/openova-io/openova/pull/9896) | #7087 | docs(ledger): plan update |
+| 2026-12-06T23:56 | [#9895](https://github.com/openova-io/openova/pull/9895) | #9889 | refactor(compliance): delete the old compliance pages and th |
 | 2026-12-06T21:58 | [#9893](https://github.com/openova-io/openova/pull/9893) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:53 | [#9892](https://github.com/openova-io/openova/pull/9892) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:32 | [#9891](https://github.com/openova-io/openova/pull/9891) | #7087 | docs(ledger): plan update |
@@ -322,6 +323,7 @@ flowchart LR
 | 2026-12-06T21:55 | [#9876](https://github.com/openova-io/openova/pull/9876) | #9871 | feat(catalyst-api): entitlement decisions arrive as events a |
 | 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
 | 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
+| 2026-12-06T23:50 | [#9872](https://github.com/openova-io/openova/pull/9872) | #9863 | feat(access): intent routes for access targets and grants, e |
 | 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:07 | [#9867](https://github.com/openova-io/openova/pull/9867) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:42 | [#9866](https://github.com/openova-io/openova/pull/9866) | #9859 | feat(compliance): remediation requests with a due day, open, |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-06T13:45 | [#9853](https://github.com/openova-io/openova/pull/9853) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:30 | [#9852](https://github.com/openova-io/openova/pull/9852) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:44 | [#9851](https://github.com/openova-io/openova/pull/9851) | #9847 | feat(compliance): the axis efficiency, the memory each workl |
-| 2026-12-06T14:51 | [#9850](https://github.com/openova-io/openova/pull/9850) | #9827 | feat(compliance): the break-glass uses of each region on the |
-| 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
 
 ---
 
