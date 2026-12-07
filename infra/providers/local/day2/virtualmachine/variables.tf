@@ -1,0 +1,180 @@
+# The inputs of the unit module virtualmachine of the local pack, by source:
+# the machine's values (spec.forProvider.vars), the image catalogue (ConfigMap
+# catalyst-infra/machine-images), the facts and the bootstrap module's inputs
+# (the container engine asks for no credential). A key no variable declares
+# is ignored with a warning. The machine's values are those of every pack,
+# with the same rules; the fields this pack does not honour are listed in
+# the file UNSUPPORTED. The checks that span variables (the image, the
+# region) are preconditions of the machine.
+
+# ── The machine (spec.forProvider.vars) ──────────────────────────────────────
+
+variable "machine_name" {
+  type        = string
+  description = "Name of the machine's resource. The machine is named <name_prefix>-vm-<machine_namespace>-<machine_name>, shortened as main.tf says when that is longer than 63 characters."
+  validation {
+    condition     = can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.machine_name))
+    error_message = "machine_name must be the name of a Kubernetes object: at most 253 lower-case letters, digits, dashes and dots, starting and ending with a letter or digit."
+  }
+}
+
+variable "machine_namespace" {
+  type        = string
+  description = "Namespace of the machine's resource, the middle of the machine name."
+  validation {
+    condition     = can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", var.machine_namespace))
+    error_message = "machine_namespace must be the name of a Kubernetes namespace: at most 63 lower-case letters, digits and dashes, starting and ending with a letter or digit."
+  }
+}
+
+variable "flavor" {
+  type        = string
+  description = "Flavor of the machine. The machines of this pack take the host's resources: the flavor sizes nothing here."
+}
+
+variable "image" {
+  type        = string
+  description = "Key of the image catalogue (machine_images) the machine runs."
+}
+
+variable "stateless" {
+  type        = bool
+  description = "Whether the machine may be destroyed and recreated when its image changes. The module does not read it: the definition refuses an image change of a machine that is not stateless, and the module replaces the machine whenever the image reference changes."
+  default     = false
+  nullable    = false
+}
+
+variable "power_state" {
+  type        = string
+  description = "Running or Stopped. A change replaces the machine's container, created running or stopped: the root file system starts again from the image, the data disks stay."
+  default     = "Running"
+  nullable    = false
+  validation {
+    condition     = contains(["Running", "Stopped"], var.power_state)
+    error_message = "power_state must be Running or Stopped"
+  }
+}
+
+variable "zone" {
+  type        = string
+  description = "Not honoured (UNSUPPORTED): every machine of this pack runs on one host."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.zone == "" || can(regex("^(([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9])$", var.zone))
+    error_message = "zone must be empty or a label value: at most 63 letters, digits, dashes, dots and underscores, starting and ending with a letter or digit."
+  }
+}
+
+variable "root_disk_gib" {
+  type        = number
+  description = "Size of the system disk in GiB. The machine's root file system is the container's, on the host's disk: the size limits nothing here."
+  validation {
+    condition     = var.root_disk_gib >= 1 && var.root_disk_gib <= 1024 && floor(var.root_disk_gib) == var.root_disk_gib
+    error_message = "root_disk_gib must be a whole number from 1 to 1024."
+  }
+}
+
+variable "data_disks" {
+  type = list(object({
+    name     = string
+    size_gib = number
+  }))
+  description = "Data disks of the machine: one volume of the container engine each, mounted at /mnt/<name>, deleted with the machine and kept when the machine is replaced. The engine's volumes have no size: size_gib limits nothing here."
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for d in var.data_disks : can(regex("^[a-z][a-z0-9-]{0,14}$", d.name))]) && length(distinct([for d in var.data_disks : d.name])) == length(var.data_disks)
+    error_message = "Every data disk must have a distinct name of 1 to 15 lower-case letters, digits and dashes, starting with a letter."
+  }
+  validation {
+    condition     = alltrue([for d in var.data_disks : d.size_gib >= 10 && d.size_gib <= 32768 && floor(d.size_gib) == d.size_gib])
+    error_message = "Every data disk's size_gib must be a whole number from 10 to 32768."
+  }
+  validation {
+    condition     = length(var.data_disks) <= 23
+    error_message = "data_disks must have at most 23 entries."
+  }
+}
+
+variable "private_address" {
+  type        = string
+  description = "Not honoured (UNSUPPORTED): the container engine gives the machine an address of the machine network when it starts."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.private_address == "" || (can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", var.private_address)) && can(cidrhost("${var.private_address}/32", 0)))
+    error_message = "private_address must be empty or an IPv4 address, such as 10.0.1.20."
+  }
+}
+
+variable "ingress" {
+  type = list(object({
+    protocol = string
+    port     = number
+    from     = string
+  }))
+  description = "Not honoured (UNSUPPORTED): the machine network has no filter, so every machine and pod of the host reaches every port of the machine."
+  default     = []
+  nullable    = false
+  validation {
+    condition = alltrue([for r in var.ingress :
+      contains(["tcp", "udp"], r.protocol) &&
+      r.port >= 1 && r.port <= 65535 && floor(r.port) == r.port &&
+      can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$", r.from)) && can(cidrnetmask(r.from))
+    ])
+    error_message = "Every ingress rule must have protocol tcp or udp, a port from 1 to 65535 and from an IPv4 CIDR, such as 10.20.0.0/16."
+  }
+}
+
+variable "user_data" {
+  type        = string
+  description = "First-boot configuration of the machine (cloud-config), read by cloud-init from the NoCloud seed. Empty: an empty cloud-config. A change is applied only when the machine is next replaced (an image or power change)."
+  default     = ""
+  nullable    = false
+}
+
+variable "implementation" {
+  type        = string
+  description = "Name of the implementation whose image reference the machine runs, the key of refs in the image catalogue: native."
+}
+
+# ── The image catalogue (ConfigMap catalyst-infra/machine-images) ────────────
+
+variable "machine_images" {
+  type = map(object({
+    refs         = map(string)
+    os_family    = string
+    os_version   = string
+    arch         = string
+    default_user = string
+  }))
+  description = "The image catalogue: image name to its references by implementation and its description. The machine runs machine_images[image].refs[implementation], an image of the container engine that boots systemd and cloud-init, as the pack's own machine image (../../image) does."
+}
+
+# ── The facts (ConfigMap catalyst-infra/infrastructure-facts) ─────────────────
+# infra/providers/PROVIDER-INTERFACE.md, section 2.2.
+
+variable "region_code" {
+  type        = string
+  description = "Code of the region whose cluster runs this Workspace: the machine's region."
+}
+
+variable "network_ids_json" {
+  type        = string
+  description = "JSON object: region code to the region's network (the pack's machine network), which the machine joins."
+}
+
+variable "name_prefix" {
+  type        = string
+  description = "The prefix of the pack's resource names (infra/providers/PROVIDER-INTERFACE.md, section 3), on which the orphan sweep relies."
+}
+
+# ── The installation (ConfigMap catalyst-infra/sovereign-base-inputs) ─────────
+# The same variable, with the same default, as the pack's bootstrap module.
+
+variable "runner_socket" {
+  type        = string
+  description = "Address of the container engine that runs the machines (the profile's credential field runner_socket)."
+  default     = "unix:///var/run/docker.sock"
+}

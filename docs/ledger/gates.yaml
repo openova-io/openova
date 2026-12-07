@@ -1571,12 +1571,13 @@ checks:
 - id: INF-G03
   title: Virtual machine by Git
   owner: INF
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Virtual machine by Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_inf_g03.go
   implemented_by: INF-220
   delivered_by: INF-240
 - id: INF-G04
