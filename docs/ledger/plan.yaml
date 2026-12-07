@@ -188,7 +188,7 @@ epics:
 - id: CLD-170
   title: 'Epic: unit Workspaces and NodePool'
   wave: W1b
-  packages: [CLD-171, CLD-172, CLD-173, CLD-174, CLD-176, CLD-177, CLD-175]
+  packages: [CLD-171, CLD-172, CLD-173, CLD-174, CLD-176, CLD-175, CLD-177]
 - id: CLD-180
   title: 'Epic: second-provider proof, Hetzner single region'
   wave: W1d
@@ -404,7 +404,7 @@ epics:
 - id: INF-200
   title: 'Epic: virtual machines (INF-210, 220, 230, 240, 250, 260)'
   wave: W2
-  packages: [INF-210, INF-220, INF-230, INF-250, INF-240, INF-260]
+  packages: [INF-210, INF-220, INF-230, INF-240, INF-250, INF-260]
 - id: INF-300
   title: 'Epic: discovery and ownership (INF-310, 320, 330, 340, 350)'
   wave: W2
@@ -412,7 +412,7 @@ epics:
 - id: INF-400
   title: 'Epic: operations on machines over SSH (INF-410, 420, 430, 440, 450, 455, 460, 465, 470, 480, 490, 540)'
   wave: W3
-  packages: [INF-410, INF-420, INF-465, INF-430, INF-440, INF-450, INF-455, INF-460, INF-470, INF-480, INF-490, INF-540, INF-495]
+  packages: [INF-410, INF-420, INF-430, INF-440, INF-450, INF-465, INF-455, INF-460, INF-470, INF-480, INF-490, INF-540, INF-495]
 - id: INF-500
   title: 'Epic: light testing (INF-510, 512, 513, 515, 520, 530)'
   wave: W3
@@ -9063,13 +9063,13 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-111, CLD-151, FND-032]
-  after: [FND-011, FND-033, FND-034, FND-075, FND-152, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-067, CLD-107, CLD-125, CLD-143, CLD-171, CLD-172, CLD-174, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-340, SOV-343, SOV-510, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-106, BSS-131, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [FND-011, CLD-107, CLD-172, SVC-040, SVC-041, CTL-032, INF-110, INF-112]
   touches:
   - products/catalyst/bootstrap/api/cmd/cloud-controller/**
   - products/catalyst/bootstrap/api/Containerfile
   - platform/huawei-cloud-controller/chart/templates/**
   - products/catalyst/bootstrap/api/go.mod
-  - tests/acceptance/sovereign/internal/suite/check_*.go
+  - tests/acceptance/sovereign/internal/suite/check_cld_g08*.go
   resources: []
   flips: [CLD-G08]
   implements: []
@@ -9674,12 +9674,12 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-174, CTL-045, CTL-150]
-  after: [FND-011, FND-152, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-107, CLD-125, CLD-143, CLD-163, SOV-171, SOV-175, SOV-310, SOV-340, SOV-343, SOV-510, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-081, CMP-083, CMP-085, CMP-086, CMP-087, CMP-091, CMP-092, CMP-095, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-106, BSS-131, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [FND-011, CLD-107, CLD-163, SVC-040, SVC-041, CMP-086, CMP-095]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/nodepool.yaml
   - platform/crossplane-claims/chart/values.yaml
   - products/catalyst/chart/templates/intent-lock/bindings.yaml
-  - tests/acceptance/sovereign/internal/suite/check_*.go
+  - tests/acceptance/sovereign/internal/suite/check_cld_g04*.go
   resources: []
   flips: [CLD-G04]
   implements: []
@@ -10161,9 +10161,9 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-175, FND-032, SVC-270]
-  after: [FND-152, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-107, CLD-125, CLD-143, SOV-171, SOV-175, SOV-310, SOV-340, SOV-343, SOV-510, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-106, BSS-131, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [CLD-107]
   touches:
-  - tests/acceptance/sovereign/internal/suite/check_*.go
+  - tests/acceptance/sovereign/internal/suite/check_cld_g18*.go
   resources: []
   flips: [CLD-G18]
   implements: []
@@ -10187,15 +10187,15 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-221, SVC-320]
-  after: [CLD-075, FND-152, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-092, CLD-107, CLD-125, CLD-143, CLD-176, SOV-171, SOV-175, SOV-310, SOV-340, SOV-343, SOV-410, SOV-510, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-106, BSS-131, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [CLD-075, CLD-092, CLD-107, CLD-143, CLD-176, SOV-410]
   touches:
   - infra/providers/huawei/day2/postgresinstance/**
   - clusters/_template/providers/huawei/compositions/postgresinstance-native.yaml
   - clusters/_template/providers/huawei/kustomization.yaml
   - infra/providers/huawei/profile.yaml
   - infra/providers/huawei/pack.yaml
-  - tests/acceptance/sovereign/internal/suite/check_*.go
   - docs/generated/providers.md
+  - tests/acceptance/sovereign/internal/suite/check_cld_g19*.go
   resources: []
   flips: [CLD-G19]
   implements: []
@@ -12724,7 +12724,7 @@ packages:
     files: 120
     lines: 8000
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: Cutover step 05 runs upstream-flip of sovereign-ops, which gives the Flux source controller of every region the certificate chain of its own registry, sets SOVEREIGN_CONSUME, REGISTRY_HOST and REGISTRY_SCHEME in the variables document of every region in one commit, waits until no Flux source or Crossplane package names the origin registry and then until every chart on the local registry has been fetched again; the chart sources of the kit and the OpenTofu provider mirror follow those variables; the steps flux-gitrepository-patch, helmrepository-patches, catalyst-api-env-patch, vcluster-registry-pivot and crossplane-provider-pivot are deleted with their tests; and the egress test no longer stops on the local-path provisioner source or on an absent org-tenants Kustomization. It still stops on the two sources the variables do not move, the catalogue and the loft chart repository, until the package that copies them moves both.
 - id: SOV-241
@@ -31467,13 +31467,13 @@ packages:
   - id: A1
     run: "cd core/services/gateway && go vet ./... && go test -count=1 ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestStreamRelaysTheOrganizationStream|TestStreamEndsWhenTheTokenExpires|TestStreamRefusals|TestStreamNeverLogsTheToken|TestStreamRelayIsBounded|TestRouteTable)$' .)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 6"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && go vet ./internal/orgstream/ ./cmd/api/ && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestRefusals|TestStreamCarriesOnlyTheOrganization|TestStreamDefaultsAndPings|TestKindsOf|TestRoutesGolden|TestBusEventsReachTheStreamOfTheirOrganization)$' ./internal/orgstream/ ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 6"
+    run: "cd products/catalyst/bootstrap/api && go vet ./internal/orgstream/ ./cmd/api/ && out=\"$(NO_COLOR=1 go test -race -count=1 -v -run '^(TestRefusals|TestStreamCarriesOnlyTheOrganization|TestStreamDefaultsAndPings|TestKindsOf|TestRoutesGolden|TestBusEventsReachTheStreamOfTheirOrganization|TestBusDeclaresASilentServerLostWithin30s|TestBusSlowConsumerEndsTheOpenStreams|TestBusAdmitsNoStreamWhileNotLive|TestBusCountsAnEventThatNamesNoOrganization)$' ./internal/orgstream/ ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 10"
   - id: A3
     run: "bash products/catalyst/chart/tests/gateway-org-stream-ingress.sh && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -timeout 40m -v -run '^TestNetworkPolicies_Ring3$' .)\" && n=\"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\")\" && test \"$n\" = 1"
   - id: A4
     run: "python3 scripts/check-no-new-polling.py && python3 scripts/check-network-guards.py && test \"$(grep -c -E '\"core/(console/src/components/(AppsPage|JobsPage)|marketplace/src/components/CheckoutStep)\\.svelte\"' scripts/baselines/polling.json)\" = 0 && test \"$(grep -c -E '^products/catalyst/chart/templates/network-policies/gateway-org-stream-ingress\\.yaml[[:space:]]CTL-710[[:space:]]' scripts/network-guards-exceptions.tsv)\" = 1"
   - id: A5
-    run: "cmp core/console/src/lib/orgStream.ts core/marketplace/src/lib/orgStream.ts && cd core/marketplace && npm ci && out=\"$(NO_COLOR=1 npx vitest run src/lib/orgStream.test.ts src/components/streamPages.test.ts)\" && n=\"$(grep -c -E '^ +Tests +21 passed \\(21\\)$' <<<\"$out\")\" && test \"$n\" = 1"
+    run: "cmp core/console/src/lib/orgStream.ts core/marketplace/src/lib/orgStream.ts && cd core/marketplace && npm ci && out=\"$(NO_COLOR=1 npx vitest run src/lib/orgStream.test.ts src/components/streamPages.test.ts)\" && n=\"$(grep -c -E '^ +Tests +22 passed \\(22\\)$' <<<\"$out\")\" && test \"$n\" = 1"
   - id: A6
     run: "out=\"$(grep -c -E '^  - \\{subject: catalyst\\.(provision\\.[a-z_]+|tenant\\.app_(un)?install_requested), .*consumers: \\[catalyst-api[],]' docs/contracts/C3-event-subjects.yaml)\" && test \"$out\" = 13"
   rollback: revert
@@ -31483,7 +31483,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The Organization gateway serves GET /api/stream/organizations/{id}, the state stream of an Organization relayed from catalyst-api to a signed-in member, and the Organization console and the storefront read their state again on its changes instead of on four timers.
 - id: CTL-800
