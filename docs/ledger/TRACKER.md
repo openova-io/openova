@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T10:00:02Z` |
+| Last refreshed | `2026-12-07T10:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,9 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T10:01 | [#9951](https://github.com/openova-io/openova/pull/9951) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:15 | [#9950](https://github.com/openova-io/openova/pull/9950) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:14 | [#9949](https://github.com/openova-io/openova/pull/9949) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:08 | [#9947](https://github.com/openova-io/openova/pull/9947) | #7087 | docs(ledger): plan update |
+| 2026-12-07T10:06 | [#9946](https://github.com/openova-io/openova/pull/9946) | #9943 | refactor(billing): delete the legacy usage consumer, RecordU |
 | 2026-12-07T09:01 | [#9945](https://github.com/openova-io/openova/pull/9945) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:55 | [#9942](https://github.com/openova-io/openova/pull/9942) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:47 | [#9940](https://github.com/openova-io/openova/pull/9940) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T02:25 | [#9913](https://github.com/openova-io/openova/pull/9913) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:21 | [#9912](https://github.com/openova-io/openova/pull/9912) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:15 | [#9911](https://github.com/openova-io/openova/pull/9911) | #7087 | docs(ledger): plan update |
-| 2026-12-07T01:51 | [#9908](https://github.com/openova-io/openova/pull/9908) | #7087 | docs(ledger): plan update |
-| 2026-12-07T02:09 | [#9907](https://github.com/openova-io/openova/pull/9907) | #9905 | feat(provisioner): the bootstrap unit provisioner-access hol |
 
 ---
 
