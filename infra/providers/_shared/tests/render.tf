@@ -178,8 +178,6 @@ locals {
     ghcr_pull_auth_b64            = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q="
     harbor_robot_token            = "render-test-harbor-token"
     kubeconfig_bearer_token       = "render-test-bearer"
-    pdm_basic_auth_user           = "render-test"
-    pdm_basic_auth_pass           = "render-test-pass"
     powerdns_api_key              = "render-test-pdns-key"
     keycloak_client_secret_salt   = "render-test-keycloak-salt"
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}"

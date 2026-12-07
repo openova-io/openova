@@ -1324,8 +1324,6 @@ run "post_back_render_fits_the_size_guards_with_room" {
     org_email                  = "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
     org_name                   = "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
     parent_domains_yaml        = "[{\"name\":\"ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works\",\"role\":\"primary\"},{\"name\":\"omani.homes\",\"role\":\"org-pool\"},{\"name\":\"omani.rest\",\"role\":\"org-pool\"},{\"name\":\"omani.trade\",\"role\":\"org-pool\"}]"
-    pdm_basic_auth_pass        = "fOxOud9JoeoSGJjfNZbUSGrONfhEzatlUijrH0u89WedgLRW8pfiDsNrOUvDba2U"
-    pdm_basic_auth_user        = "ZMsusu7pFBC5ulGjXvckKA4VmcIdqn6A"
     powerdns_api_key           = "qG5I3mpjZOOQFPsRBhyYUUFybJWNzvTY"
     provider_api_cidrs = [
       "149.104.149.0/24",

@@ -1120,20 +1120,6 @@ func (h *Handler) nsAlreadyMatches(ctx context.Context, domain string, expected 
 	return true
 }
 
-// pdmBasicAuth reads the basic-auth credentials for the PDM public
-// ingress out of the Pod env. Returns ("", "") when unset — callers
-// then skip SetBasicAuth and rely on the in-cluster Service path
-// (unauthenticated). Read every call so a Secret rotation propagates
-// without a Pod restart (Reloader handles the env reload).
-//
-// Per Inviolable Principle #10, this is the ONE call site that touches
-// the credentials — they never enter a struct that gets logged.
-func pdmBasicAuth() (string, string) {
-	user := strings.TrimSpace(os.Getenv("CATALYST_PDM_BASIC_AUTH_USER"))
-	pass := os.Getenv("CATALYST_PDM_BASIC_AUTH_PASS")
-	return user, pass
-}
-
 // pdmCreatePowerDNSZone — runtime PowerDNS zone-create for the
 // admin-console "Add another parent domain" flow.
 //
@@ -1206,11 +1192,9 @@ func (h *Handler) pdmCreatePowerDNSZone(ctx context.Context, domain string) erro
 		return fmt.Errorf("build-request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	// Same basic-auth treatment as pdmFlipNS — the public PDM ingress
-	// requires the Authorization header. Issue #879 Bug 2 follow-up.
-	if user, pass := pdmBasicAuth(); user != "" {
-		httpReq.SetBasicAuth(user, pass)
-	}
+	// SOV-331: no Authorization header. The pool-domain manager's login
+	// belongs to the parent's client (internal/pdm); this handler serves a
+	// child Sovereign too, and reads no login of the manager.
 	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(httpReq)
 	if err != nil {
 		return fmt.Errorf("pdm-unreachable: %w", err)

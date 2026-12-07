@@ -397,24 +397,6 @@ variable "powerdns_api_key" {
   default     = ""
 }
 
-variable "pdm_basic_auth_user" {
-  type        = string
-  sensitive   = true
-  description = <<-EOT
-    Pool-Domain-Manager basic-auth username. Seeded into the Sovereign's
-    flux-system/pdm-basicauth Secret; Reflector mirrors to catalyst-system.
-    catalyst-api mounts via secretKeyRef for Day-2 add-parent-domain calls.
-  EOT
-  default     = ""
-}
-
-variable "pdm_basic_auth_pass" {
-  type        = string
-  sensitive   = true
-  description = "PDM basic-auth password. Paired with pdm_basic_auth_user."
-  default     = ""
-}
-
 # ── OBS bucket (S3-protocol; mirrors Hetzner object-storage_* triplet) ───
 
 variable "obs_bucket_name" {

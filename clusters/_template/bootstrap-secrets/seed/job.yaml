@@ -148,8 +148,6 @@ spec:
             - name: SEED_ENTRIES
               value: |
                 HARBOR_ROBOT_TOKEN flux-system harbor-robot-token token data
-                PDM_BASIC_AUTH_USER flux-system pdm-basicauth username data
-                PDM_BASIC_AUTH_PASS flux-system pdm-basicauth password data
                 POWERDNS_API_KEY flux-system sovereign-tls-secrets POWERDNS_API_KEY text
                 HANDOVER_JWT_PUBLIC_KEY catalyst-system catalyst-handover-jwt-public public.jwk data
                 GHCR_PULL_DOCKERCONFIGJSON flux-system ghcr-pull .dockerconfigjson data

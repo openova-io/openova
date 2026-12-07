@@ -7,7 +7,9 @@
 #   2. orgDNS=local gives both CATALYST_ORG_DNS=local and the optional mount of
 #      powerdns-org-dns-api-key, and the controller the issuer of the own zone.
 #   3. orgDNS=local without global.wildcardCertIssuer fails the render.
-#   4. sovereignMode=mothership renders POOL_DOMAIN_MANAGER_URL.
+#   4. sovereignMode=mothership renders POOL_DOMAIN_MANAGER_URL and the
+#      manager's login from the optional Secret pdm-basicauth; any other render
+#      reads no login of the manager (SOV-331).
 #   5. global.orgPoolDomains is the TENANT_POOL_DOMAINS of both org services,
 #      and its first entry their TENANT_PARENT_DOMAIN when no org-pool entry
 #      sets it; without it a central render serves the seeded pool domains, a
@@ -42,6 +44,11 @@ envs() {
 # env <deployment> <container> <name>: the values of env <name>, one per line.
 env() {
   yq ea "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec.template.spec.containers[] | select(.name == \"$2\") | .env[] | select(.name == \"$3\") | .value" "$TMP/r.yaml"
+}
+# login: "<name> <secret> <key> <optional>" of each catalyst-api env entry that
+# reads the pool-domain manager's login or the Secret pdm-basicauth, one per line.
+login() {
+  yq ea 'select(.kind == "Deployment" and .metadata.name == "catalyst-api") | .spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select((.name | test("PDM_BASIC_AUTH")) or .valueFrom.secretKeyRef.name == "pdm-basicauth") | .name + " " + .valueFrom.secretKeyRef.name + " " + .valueFrom.secretKeyRef.key + " " + (.valueFrom.secretKeyRef.optional | tostring)' "$TMP/r.yaml"
 }
 # mount <deployment> <container>: "<mountPath>|<secret> <optional>" of the volume org-dns.
 mount() {
@@ -89,10 +96,18 @@ fi
 grep -q "global.wildcardCertIssuer (the issuer of the own zone) is required" "$TMP/err" || fail "the render failed for another reason: $(cat "$TMP/err")"
 echo "  PASS"
 
-echo "[org-dns-switch] Case 4: only a mothership names the pool-domain manager"
+echo "[org-dns-switch] Case 4: only a mothership names the pool-domain manager and reads its login"
 render --set global.sovereignMode=mothership
 # shellcheck disable=SC2086
 [ "$(env $API POOL_DOMAIN_MANAGER_URL)" = "https://pool.openova.io" ] || fail "mothership: POOL_DOMAIN_MANAGER_URL is '$(env $API POOL_DOMAIN_MANAGER_URL)'"
+want="CATALYST_PDM_BASIC_AUTH_USER pdm-basicauth username true
+CATALYST_PDM_BASIC_AUTH_PASS pdm-basicauth password true"
+[ "$(login)" = "$want" ] || fail "mothership: the manager's login is read as '$(login)', want '$want'"
+for mode in "" "--set global.sovereignMode=sovereign" "--set global.orgDNS=local --set global.wildcardCertIssuer=letsencrypt-dns01-prod-own-zone"; do
+  # shellcheck disable=SC2086
+  render $mode
+  [ -z "$(login)" ] || fail "a child Sovereign ($mode) reads the manager's login: '$(login)'"
+done
 echo "  PASS"
 
 echo "[org-dns-switch] Case 5: the org services serve the pool domains the parent recorded"

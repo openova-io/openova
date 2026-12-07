@@ -53,8 +53,6 @@ def worst_case(c, limit):
         "gitops_repo_url": c.variables_doc(fqdn, c.PARENT_FQDN, c.CATALYST_API_URL)["GITOPS_REPO_URL"],
         "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM),
         "powerdns_api_key": c.filler("powerdns", c.TOKENS["powerdns"], c.ALNUM),
-        "pdm_basic_auth_user": c.filler("pdm-user", c.TOKENS["pdm_user"], c.ALNUM),
-        "pdm_basic_auth_pass": c.filler("pdm-pass", c.TOKENS["pdm_pass"], c.ALNUM),
         "obs_bucket_name": "catalyst-" + fqdn.replace(".", "-") + "-" + c.DEPLOYMENT_ID[:8],
         "marketplace_enabled": "true",
         "console_isolation_enabled": "true",

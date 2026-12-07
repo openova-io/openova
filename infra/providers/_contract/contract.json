@@ -16,8 +16,6 @@
     {"name": "ghcr_pull_token", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "harbor_robot_token", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "powerdns_api_key", "type": "string", "required": false, "sensitive": true, "default": ""},
-    {"name": "pdm_basic_auth_user", "type": "string", "required": false, "sensitive": true, "default": ""},
-    {"name": "pdm_basic_auth_pass", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "k3s_version", "type": "string", "required": false, "sensitive": false, "default": null},
     {"name": "default_storage_class", "type": "string", "required": true, "sensitive": false, "default": null},
     {"name": "variables", "type": "map(string)", "required": true, "sensitive": false, "default": null},

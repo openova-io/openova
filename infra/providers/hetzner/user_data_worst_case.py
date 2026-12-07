@@ -73,8 +73,6 @@ def worst_case(c, limit):
         "object_storage_access_key": c.filler("obs-ak", 64, c.ALNUM),
         "object_storage_secret_key": c.filler("obs-sk", 128, c.ALNUM),
         "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM),
-        "pdm_basic_auth_user": c.filler("pdm-user", c.TOKENS["pdm_user"], c.ALNUM),
-        "pdm_basic_auth_pass": c.filler("pdm-pass", c.TOKENS["pdm_pass"], c.ALNUM),
         "object_storage_bucket_name": "catalyst-" + slug + "-" + c.DEPLOYMENT_ID[:8],
         "handover_jwt_public_key": c.HANDOVER_JWK,
         "provider_api_cidrs": c.PROVIDER_API_CIDRS,
