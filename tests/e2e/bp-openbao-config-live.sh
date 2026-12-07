@@ -81,8 +81,24 @@
 #       labels it, and the login needs the chart's namespace read; with the
 #       peer, orga's Job mints at B a token naming orga, creates its value at
 #       A below orga only, A's reader reads it, and A's own token is refused.
+#   L12 PRD-512, on a third dev server C, the chart rendered with PKI on (the
+#       primary region) and one entry of transitKeys: the reconciler converges
+#       in one tick and its next tick also converges; with a root issuer on pki/
+#       (made as root, in place of the pki-bootstrap Job), workload of a/x, a/y
+#       and b/x (namespace/service account) each signs its own name
+#       urn:openova:partner-client:<namespace>:<service account> through role
+#       partner-client, and the certificate holds exactly that one name, an
+#       empty subject and client authentication only; a/y is refused a/x's
+#       name, b/x is refused it too; a request with only a common name, with
+#       a DNS name, with an IP address, with the common name localhost, with
+#       a common name that is no host name, or with a common name in the API
+#       is refused; names given in the API are ignored; a request with no name
+#       yields a certificate with no name at all; eso-ns is refused the
+#       signing path, workload creates no role and no key and cannot rewrite
+#       partner-client, and the listed key a.x.sig is rsa-3072, not exportable.
+#       It runs before L11, as it needs no Kubernetes API.
 #
-# The ONLY stand-ins (L1 to L10): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
 # apiserver here; the login request shape is identical). For L8 and L9 a
 # stand-in role per generic role carries the same policies and maps the token's
@@ -102,7 +118,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CHART="$ROOT/platform/openbao/chart"
 BAO_BIN="${BAO_BIN:-$(command -v bao || true)}"
 [ -x "$BAO_BIN" ] || { echo "FAIL: BAO_BIN not set / not executable"; exit 2; }
-for t in helm python3 openssl curl wget; do command -v "$t" >/dev/null || { echo "FAIL: $t required"; exit 2; }; done
+for t in helm python3 openssl curl wget yq jq; do command -v "$t" >/dev/null || { echo "FAIL: $t required"; exit 2; }; done
 
 TMP="$(mktemp -d)"
 PIDS=()
@@ -152,7 +168,7 @@ wait_up() {  # $1 port $2 what
 code() { "${CURL[@]}" -o /dev/null -w '%{http_code}' "$@"; }   # HTTP status only
 
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
-read -r PA PB PE PK < <(freeports 4)   # PE, PE+1: etcd; PK: kube-apiserver (L11)
+read -r PA PB PE PK PP < <(freeports 5)   # PE, PE+1: etcd; PK: kube-apiserver (L11); PP: dev server C (L12)
 
 # ── render the chart once per region ──────────────────────────────────────
 helm dependency build "$CHART" >/dev/null 2>&1 || ls "$CHART"/charts/*.tgz >/dev/null 2>&1 || die "helm dependency build failed"
@@ -556,6 +572,122 @@ CT2="$("${CURL[@]}" "${O[@]}" -X POST -d '{}' "$BAO_ADDR/v1/transit/datakey/plai
 [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 204 ] && [ "$(code "${RT[@]}" "$AR")" = 404 ] \
   && pass "L10 sovereign-ops deletes the hand-over archive, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
 
+# ══ L12 PRD-512: partner client certificates and the listed signing keys, on
+# a third dev server C (before L11: it needs no Kubernetes API) ══
+# Every role, policy and key below is written by the reconciler from the
+# render; the test writes only the root issuer and the login stand-ins.
+helm template openbao "$CHART" --namespace openbao --set pki.enabled=true --set pki.regionRole=primary \
+  --set 'transitKeys[0]=a/x/sig' > "$TMP/render-12.yaml"
+yq -o json 'select(.kind == "ConfigMap" and .metadata.name == "openbao-config-desired") | .data' "$TMP/render-12.yaml" > "$TMP/desired-12.json"
+mkdir "$TMP/desired-12"
+while read -r k; do jq -j --arg k "$k" '.[$k]' "$TMP/desired-12.json" > "$TMP/desired-12/$k"; done < <(jq -r 'keys[]' "$TMP/desired-12.json")
+[ -s "$TMP/desired-12/manifest" ] || fail "L12 the render with PKI on has no desired state"
+bao server -dev -dev-no-store-token -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PP" > "$TMP/devC.log" 2>&1 & PIDS+=($!)
+wait_up "$PP" "dev server C"
+setup_server "$PP"
+if run_reconciler "$PP" "$TMP/desired-12" && run_reconciler "$PP" "$TMP/desired-12"; then
+  pass "L12 the reconciler converges on the render with PKI on and a listed key, and its next tick too"
+else
+  fail "L12 the reconciler did not converge on the render with PKI on"; tail -15 "$TMP/reconcile-$PP.log"
+fi
+[ "$(code "${RT[@]}" -X POST -d '{"common_name":"live-test root","key_type":"ec","ttl":"720h"}' "$BAO_ADDR/v1/pki/root/generate/internal")" = 200 ] \
+  || fail "L12 could not make the root issuer on pki/"
+# The stand-ins carry the policies of the rendered roles workload and eso-ns.
+for r in workload eso-ns; do
+  pols=""
+  [ -f "$TMP/desired-12/auth.kubernetes.role.$r.json" ] && pols="$(sed -n 's/.*"policies":\[\([^]]*\)\].*/\1/p' "$TMP/desired-12/auth.kubernetes.role.$r.json")"
+  [ -n "$pols" ] || fail "L12 the render has no role $r with policies; its stand-in carries none"
+  "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":[$pols],\"token_ttl\":\"15m\"}" \
+    "$BAO_ADDR/v1/auth/login-jwt/role/sim-$r"
+done
+PCN=urn:openova:partner-client
+req12() {  # $1 name, $2 subject ("" = empty), $3 subjectAltName ("" = none), $4 API fields (JSON) -> $TMP/sign-<name>.json
+  local a=(-new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$TMP/partner-$1.key" -out "$TMP/partner-$1.csr" -subj "${2:-/}")
+  [ -z "$3" ] || a+=(-addext "subjectAltName=$3")
+  openssl req "${a[@]}" 2>/dev/null || fail "L12 could not make the sign request $1"
+  jq -n --rawfile c "$TMP/partner-$1.csr" --argjson x "$4" '{csr: $c, ttl: "1h"} + $x' > "$TMP/sign-$1.json"
+}
+req12 own-ax "" "URI:$PCN:a:x" '{}'
+req12 own-ay "" "URI:$PCN:a:y" '{}'
+req12 own-bx "" "URI:$PCN:b:x" '{}'
+req12 cn "/CN=partner-a.example" "" '{}'
+req12 dns "" "URI:$PCN:a:x,DNS:partner-a.example" '{}'
+req12 ip "" "URI:$PCN:a:x,IP:10.0.0.1" '{}'
+req12 localhost "/CN=localhost" "URI:$PCN:a:x" '{}'
+req12 nothost "/CN=not a hostname" "URI:$PCN:a:x" '{}'
+req12 api-names "" "URI:$PCN:a:x" "{\"alt_names\":\"partner-a.example\",\"ip_sans\":\"10.0.0.1\",\"uri_sans\":\"$PCN:a:y\"}"
+req12 api-cn "" "URI:$PCN:a:x" '{"common_name":"partner-a.example"}'
+req12 nameless "" "" "{\"uri_sans\":\"$PCN:a:x\"}"
+sign() {  # $1 token, $2 request name -> HTTP status; the response in $TMP/signed.json
+  "${CURL[@]}" -H "X-Vault-Token: $1" -X POST --data-binary @"$TMP/sign-$2.json" -o "$TMP/signed.json" -w '%{http_code}' "$BAO_ADDR/v1/pki/sign/partner-client"
+}
+certnames() {  # the certificate in $TMP/signed.json -> its subject, EVERY subjectAltName and its extended key usage
+  jq -r .data.certificate "$TMP/signed.json" > "$TMP/signed.crt"
+  printf 'subject=[%s] names=[%s] usage=[%s]' \
+    "$(openssl x509 -in "$TMP/signed.crt" -noout -subject -nameopt RFC2253 | sed 's/^subject=//')" \
+    "$(openssl x509 -in "$TMP/signed.crt" -noout -ext subjectAltName 2>/dev/null | sed 1d | tr -d ' \n')" \
+    "$(openssl x509 -in "$TMP/signed.crt" -noout -ext extendedKeyUsage 2>/dev/null | sed 1d | tr -d ' \n')"
+}
+only() { printf 'subject=[] names=[%s] usage=[TLSWebClientAuthentication]' "$1"; }   # $1 the one name
+refused() {  # $1 token, $2 request name, $3 the store's reason -> 0 when refused for that reason
+  [ -n "$1" ] && [ "$(sign "$1" "$2")" = 400 ] && has "$(cat "$TMP/signed.json")" "$3"
+}
+WA="$(login_as workload a x)"; WAY="$(login_as workload a y)"; WB="$(login_as workload b x)"; EA="$(login_as eso-ns a eso-reader)"
+URIREF='URI Subject Alternative Names were provided via CSR which are not valid for this role'
+# The certificate's names, compared whole: one name, the caller's own URI, an
+# empty subject, client authentication only (a second name of any kind fails).
+for c in WA:own-ax:a:x WAY:own-ay:a:y WB:own-bx:b:x; do
+  IFS=: read -r tv rq ns sa <<< "$c"
+  N=""; [ -n "${!tv}" ] && [ "$(sign "${!tv}" "$rq")" = 200 ] && N="$(certnames)"
+  [ "$N" = "$(only "URI:$PCN:$ns:$sa")" ] \
+    && pass "L12 workload of $ns/$sa signs its own name: the certificate holds exactly URI:$PCN:$ns:$sa, an empty subject, client authentication only" \
+    || fail "L12 workload of $ns/$sa: its own name not signed, or the certificate holds more: ${N:-$(cut -c1-300 "$TMP/signed.json" 2>/dev/null)}"
+done
+# Mutant caught: the service-account part dropped from the role's URI template.
+refused "$WAY" own-ax "$URIREF" && pass "L12 workload of a/y is refused a/x's name (another service account of the same namespace)" \
+  || fail "L12 workload of a/y got a/x's name signed, or was refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+refused "$WB" own-ax "$URIREF" && pass "L12 workload of b/x is refused a/x's name (another namespace)" \
+  || fail "L12 workload of b/x got a/x's name signed, or was refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+# Mutant caught: allow_any_name true again (the DNS request also names the caller's own URI).
+refused "$WA" cn 'common name partner-a.example not allowed by this role' && pass "L12 a request with only a common name is refused" \
+  || fail "L12 a request with only a common name was signed, or refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+refused "$WA" dns 'subject alternate name partner-a.example not allowed by this role' && pass "L12 a request with the own URI and a DNS name is refused" \
+  || fail "L12 a request with a DNS name was signed, or refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+refused "$WA" api-cn 'common name partner-a.example not allowed by this role' && pass "L12 a common name given in the API next to the request is refused" \
+  || fail "L12 a common name given in the API was signed, or refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+# Mutant caught: IP names allowed.
+refused "$WA" ip 'IP Subject Alternative Names are not allowed in this role' && pass "L12 a request with the own URI and an IP address is refused" \
+  || fail "L12 a request with an IP address was signed, or refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+# Mutants caught: allow_localhost true; cn_validations disabled (a common name
+# that is no host name passes the name checks then).
+refused "$WA" localhost 'common name localhost not allowed by this role' && pass "L12 a request with the common name localhost is refused" \
+  || fail "L12 a request with the common name localhost was signed, or refused for another reason: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+refused "$WA" nothost 'common name not a hostname not allowed by this role' && pass "L12 a request with a common name that is no host name is refused" \
+  || fail "L12 a request with a common name that is no host name was signed: $(cut -c1-300 "$TMP/signed.json" 2>/dev/null)"
+# Names given in the API next to a request are ignored by the store (the
+# request's own names are used): the certificate still holds the one URI name.
+N=""; [ -n "$WA" ] && [ "$(sign "$WA" api-names)" = 200 ] && N="$(certnames)"
+[ "$N" = "$(only "URI:$PCN:a:x")" ] && pass "L12 DNS, IP and URI names given in the API are ignored: the certificate holds exactly URI:$PCN:a:x" \
+  || fail "L12 names given in the API reached the certificate: ${N:-$(cut -c1-300 "$TMP/signed.json" 2>/dev/null)}"
+# What the store (OpenBao 2.7.2) does with a request that has NO name: it signs
+# it, and the certificate carries no name at all (no subject, no
+# subjectAltName; the API uri_sans is ignored), so it names no namespace and
+# no service account and a partner that checks the URI name refuses it.
+N=""; [ -n "$WA" ] && [ "$(sign "$WA" nameless)" = 200 ] && N="$(certnames)"
+[ "$N" = "$(only "")" ] && pass "L12 a request with no name yields a certificate with no name at all (no subject, no subjectAltName)" \
+  || fail "L12 a request with no name: ${N:-$(cut -c1-300 "$TMP/signed.json" 2>/dev/null)}"
+[ -n "$EA" ] && [ "$(sign "$EA" own-ax)" = 403 ] && pass "L12 eso-ns of namespace a is refused pki/sign/partner-client" \
+  || fail "L12 eso-ns of a reached pki/sign/partner-client"
+WAH=(-H "X-Vault-Token: $WA")
+[ -n "$WA" ] && [ "$(code "${WAH[@]}" -X POST -d '{"client_flag":true,"allow_any_name":true}' "$BAO_ADDR/v1/pki/roles/a-own")" = 403 ] \
+  && [ "$(code "${WAH[@]}" -X POST -d '{"allowed_uri_sans":["*"]}' "$BAO_ADDR/v1/pki/roles/partner-client")" = 403 ] \
+  && [ "$(code "${WAH[@]}" -X POST -d '{"type":"rsa-3072"}' "$BAO_ADDR/v1/transit/keys/a.x.other")" = 403 ] \
+  && pass "L12 workload creates no PKI role and no transit key and cannot rewrite partner-client" || fail "L12 workload created a role or a key"
+TK="$("${CURL[@]}" "${RT[@]}" "$BAO_ADDR/v1/transit/keys/a.x.sig")"
+has "$TK" '"type":"rsa-3072"' && has "$TK" '"exportable":false' \
+  && pass "L12 the listed key transit/keys/a.x.sig exists: rsa-3072, not exportable" || fail "L12 listed key $TK"
+export BAO_ADDR="http://127.0.0.1:$PA" BAO_TOKEN=root
+
 # ══ L11 SEC-259: an Organization's namespaces, by their label, on a REAL
 # Kubernetes API (etcd and kube-apiserver of envtest; no cluster, no node) ══
 # Pinned here, as the bao image is in the workflow: the minor the platform
@@ -733,4 +865,4 @@ SELF_PJ="$(BAO_TOKEN="$SAA" timeout 20 bao read -field=token identity/oidc/token
   && pass "L11 a token that A minted itself is refused at jwt-peer-$B" || fail "L11 A's own org-birth token was accepted as B's"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao live config / peer trust"; exit 1; fi
-echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key, the producer identities, the hand-over identity and the Organization namespaces by label on Kubernetes $ENVTEST_K8S"
+echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key, the producer identities, the hand-over identity, the Organization namespaces by label on Kubernetes $ENVTEST_K8S, and the partner client certificate by namespace and service account with no other name, and the listed signing key"

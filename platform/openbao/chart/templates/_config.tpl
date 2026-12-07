@@ -147,7 +147,11 @@ the copy of a static role's password that the owner region of a database
 writes for it into both regions' stores (platform/secrets-lib, the rotator
 of openova.dbBinder with regions): <kv>/<apps>/<database namespace>/db.static/
 <its namespace>/<its service account>/<database>, from any database namespace
-(the segment +), for its own namespace and service account only. */ -}}
+(the segment +), for its own namespace and service account only. PRD-512: with
+the PKI on (.pki) it may also have role partner-client of pki/ sign a client
+certificate; that role signs only the one URI name that carries the caller's
+own namespace and service account, so the grant is the same text for every
+namespace. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
@@ -164,6 +168,11 @@ path "db/static-creds/{{ .ns }}.{{ .sa }}.*" {
 }
 path "{{ .kv }}/data/{{ .apps }}/+/db.static/{{ .ns }}/{{ .sa }}/*" {
   capabilities = ["read"]
+}
+{{- end }}
+{{- if .pki }}
+path "pki/sign/partner-client" {
+  capabilities = ["update"]
 }
 {{- end }}
 {{ end -}}
@@ -652,7 +661,7 @@ openbao.configOps — the ordered desired state as JSON
 {{- $idNs := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}" -}}
 {{- $idSa := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}" -}}
 {{- $db := hasKey $engines "db" -}}
-{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db -}}
+{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db "pki" $pki.enabled -}}
 {{- /* SEC-200: the namespaces whose birth Job writes shared values into the
 peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs := list -}}
@@ -700,6 +709,28 @@ block each in policy sovereign-ops and, with peers, in sovereign-ops-peer. */ -}
 {{- $hr = append $hr $rp -}}
 {{- end -}}
 {{- $_ := set $ctx "handoverReaders" $hr -}}
+{{- /* PRD-512: transitKeys, the signing keys of a product's process,
+<namespace>/<service account>/<key name> each; the key is
+transit/keys/<namespace>.<service account>.<key name>. The reconciler writes
+them, so the process never holds a right to create one. A name that is listed
+twice, or that would land on the state key or on its config (the payload of an
+op is stored under its path with every slash turned into a dot), fails the
+render, and so does a list without engines.transit, where no key could be
+written. Any value that is not a list fails too, an empty map, an empty string,
+false or 0 included (no default hides it); null or no key means no key. */ -}}
+{{- $tk := list -}}
+{{- $tkIn := list -}}
+{{- if not (kindIs "invalid" .Values.transitKeys) }}{{ $tkIn = .Values.transitKeys }}{{ end -}}
+{{- if not (kindIs "slice" $tkIn) }}{{ fail "transitKeys must be a list of <namespace>/<service account>/<key name>" }}{{ end -}}
+{{- range $tkIn -}}
+{{- $e := toString . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $e) }}{{ fail (printf "transitKeys: %q is not <namespace>/<service account>/<key name>" $e) }}{{ end -}}
+{{- $tn := join "." (splitList "/" $e) -}}
+{{- if has $tn $tk }}{{ fail (printf "transitKeys: %q is listed twice" $e) }}{{ end -}}
+{{- if has $tn (list $key (printf "%s.config" $key)) }}{{ fail (printf "transitKeys: %q names transit/keys/%s, which the chart writes as the state key or its config" $e $tn) }}{{ end -}}
+{{- $tk = append $tk $tn -}}
+{{- end -}}
+{{- if and $tk (not (hasKey $engines "transit")) }}{{ fail "transitKeys needs engines.transit: without the transit/ mount no key is written" }}{{ end -}}
 {{- $ns := .Release.Namespace -}}
 {{- /* SEC-192: the producer identities of the value `producers`, each pattern
 in the path grammar that values.yaml states; anything else fails the render. */ -}}
@@ -869,6 +900,11 @@ one-way), so that the one offline backup can be taken; never deletable. */ -}}
 {{- /* ACC-105: the access controller's key for the signature of a session
 recording, ed25519, never exportable. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "transit/keys/access-recordings" "payload" (dict "type" "ed25519" "exportable" false)) -}}
+{{- /* PRD-512: the keys of transitKeys, RSA 3072, never exportable. The
+reconciler never deletes a key it no longer finds in the list. */ -}}
+{{- range $tk -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "transit/keys/%s" .) "payload" (dict "type" "rsa-3072" "exportable" false)) -}}
+{{- end -}}
 {{- end -}}
 {{- /* SEC-250: the two roles of pki/. internal-server signs names below
 svc.cluster.local and cluster.local for at most 30 days; mesh signs any name
@@ -889,6 +925,21 @@ the caller's service account (the identity template). */ -}}
 {{- $exec := dict "allow_any_name" true "enforce_hostnames" false "allowed_uri_sans" (list "urn:openova:access:exec:*") "client_flag" true "server_flag" false "key_type" "ec" "key_bits" 256 "ttl" "5m" "max_ttl" "10m" "no_store" true -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/access-exec" "payload" $exec) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/access-exec-self" "payload" (merge (dict "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:access:exec:%s:*" $idNs))) $exec)) -}}
+{{- /* PRD-512: the client certificate a product's process presents to a
+partner, signed for any namespace by this one role: client only, at most 8760h
+(the cap of the pki/ mount), stored so that it can be revoked, any key the
+request carries. It signs one name only, the URI name
+urn:openova:partner-client:<namespace>:<service account> of the caller's own
+service account (the identity template, no glob): a request for the name of
+another service account, of the same namespace or another, is refused, and so
+is any other name: no common name, DNS name, localhost, wildcard, IP address
+or email (no domain is allowed, so every common name fails the check of
+cn_validations; "disabled" there would sign any common name that is not a
+hostname, OpenBao 2.7.2). The common name is not required. A request with no
+name at all is signed, and the certificate then carries no name (OpenBao 2.7.2
+neither refuses it nor adds the URI name): a partner that checks the URI name
+refuses it. Policy workload grants the sign path. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/partner-client" "payload" (dict "allow_any_name" false "allowed_domains" (list) "allow_bare_domains" false "allow_subdomains" false "allow_glob_domains" false "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" false "require_cn" false "cn_validations" (list "email" "hostname") "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:partner-client:%s:%s" $idNs $idSa)) "client_flag" true "server_flag" false "key_type" "any" "max_ttl" "8760h" "no_store" false)) -}}
 {{- end -}}
 {{- /* SEC-310: role node-admin of ssh/ signs user certificates for user
 catalyst only, 30 minutes unless the request names a ttl, at most 1h, with extension

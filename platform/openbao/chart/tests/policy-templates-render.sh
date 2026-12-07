@@ -49,9 +49,34 @@
 #       db/static-creds/<ns>.<sa>.* and (SEC-291) the copies of a static
 #       role at secret/data/openova/apps/+/db.static/<ns>/<sa>/; with engines.db null no db/ mount, no
 #       policy or role db-binder, and workload is the two mounted/ lines.
+#   T9  the client certificate a product's process presents to a partner
+#       (PRD-512): with the PKI on, in the primary and the secondary region,
+#       one role pki/roles/partner-client for every namespace (client only,
+#       any key, at most 8760h, the cap of the pki/ mount, stored), whose only
+#       name is the URI urn:openova:partner-client:<namespace of the
+#       caller>:<service account of the caller>, written once after the pki/
+#       mount; no other name: no free common name, DNS name, localhost or IP
+#       address (the role's fields, each checked by name). Policy workload is
+#       the text of T2 plus update on pki/sign/partner-client, also with
+#       engines.db null; no other policy may write pki/sign/ or pki/issue/
+#       partner-client. A caller asking for the URI name of another service
+#       account of its namespace, or of another namespace, is refused: the
+#       table fills the template in as OpenBao does (tests/e2e/
+#       bp-openbao-config-live.sh L12 has OpenBao itself refuse it, and each
+#       request with another name). With the PKI off nothing of it renders.
+#   T10 transitKeys (PRD-512): each entry <ns>/<sa>/<name> is one op write
+#       transit/keys/<ns>.<sa>.<name>, RSA 3072, not exportable, after key
+#       access-recordings and in the order of the list; T1 to T4 stay as
+#       they are; no policy but the reconciler's own names transit/keys/ or
+#       pki/roles/. The failure table: not a list (a string, a map, false,
+#       0, an empty string), an entry of another form (a trailing hyphen, an
+#       empty segment among them), one listed twice, one on the state key or
+#       its config, a list without engines.transit; each fails the render and
+#       names the fault.
 #
 # Vacuity: the checker must fail on a render whose eso-ns policy may read
-# below mounted/, and on one whose workload role lost its audience.
+# below mounted/, and on one whose workload role lost its audience; the
+# checkers of T9 and T10 on copies with one fault each.
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -85,7 +110,9 @@ SA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_
 want_policy() {  # $1 name $2 key name -> the exact text the chart must render
   case "$1" in
     workload) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/+/db.static/%s/%s/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" "$NS" "$SA" ;;
+    workload-pki) want_policy workload "$2"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" ;;
+    workload-nodb-pki) want_policy workload-nodb "$2"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
     eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
     tofu-state) printf 'path "transit/datakey/plaintext/%s" {\n  capabilities = ["update"]\n}\npath "transit/decrypt/%s" {\n  capabilities = ["update"]\n}\n' "$2" "$2" ;;
@@ -219,6 +246,190 @@ sed -i 's|db/config/{{identity|db/config/*{{identity|' "$TMP/m3/sys.policies.acl
 check "$TMP/m3" tofu-state > "$TMP/v3.txt"
 if grep -q 'T8 role db-binder' "$TMP/v3.txt" && grep -q 'T2 policy db-binder differs' "$TMP/v3.txt"; then pass "vacuity: a db-binder role of any service account and a policy beyond the caller's namespace are caught"
 else fail "vacuity: a widened db-binder role or policy passed: $(tr '\n' ';' < "$TMP/v3.txt")"; fi
+
+# T9 and T10 (PRD-512)
+R_PARTNER="{\"allow_any_name\":false,\"allow_bare_domains\":false,\"allow_glob_domains\":false,\"allow_ip_sans\":false,\"allow_localhost\":false,\"allow_subdomains\":false,\"allow_wildcard_certificates\":false,\"allowed_domains\":[],\"allowed_uri_sans\":[\"urn:openova:partner-client:$NS:$SA\"],\"allowed_uri_sans_template\":true,\"client_flag\":true,\"cn_validations\":[\"email\",\"hostname\"],\"enforce_hostnames\":false,\"key_type\":\"any\",\"max_ttl\":\"8760h\",\"no_store\":false,\"require_cn\":false,\"server_flag\":false}"
+K_SIGN='{"exportable":false,"type":"rsa-3072"}'
+line_no() { { grep -n -x -F "$2" "$1" || true; } | cut -d: -f1 | head -1; }  # $1 file, $2 line -> its first line number, or nothing
+
+# partner <directory>: one line per fault of T9 on a render with the PKI on.
+partner() {
+  local r=$1 n m f pn line re t
+  { value "$r" manifest | grep . || true; } > "$TMP/pm"
+  want_policy workload-pki tofu-state > "$TMP/want-pki.hcl"
+  policy "$r" workload > "$TMP/got-pki.hcl"
+  cmp -s "$TMP/want-pki.hcl" "$TMP/got-pki.hcl" || echo "T9 policy workload: $(tr '\n' ' ' < "$TMP/got-pki.hcl")"
+  [ "$(payload "$r" pki.roles.partner-client.json)" = "$R_PARTNER" ] || echo "T9 role partner-client $(payload "$r" pki.roles.partner-client.json)"
+  n="$(line_no "$TMP/pm" 'secrets-mount sys/mounts/pki')"; m="$(line_no "$TMP/pm" 'write pki/roles/partner-client')"
+  [ "$(grep -c -x -F 'write pki/roles/partner-client' "$TMP/pm" || true)" = 1 ] && [ -n "$n" ] && [ "$n" -lt "$m" ] \
+    || echo "T9 role partner-client is not written once after the pki/ mount (mount at ${n:-none}, role at ${m:-none})"
+  grep -q -x -F 'path "pki/roles/*" { capabilities = ["create", "update", "read"] }' <<<"$(policy "$r" openbao-config-admin)" || echo "T9 the reconciler's grant lacks pki/roles/*"
+  # No policy but workload may write the role's sign or issue path: each
+  # path of each other policy that holds create, update, patch or sudo, its
+  # glob (+, a trailing *, a template) read as OpenBao reads it.
+  for f in "$r"/sys.policies.acl.*.json; do
+    pn="${f##*/sys.policies.acl.}"; pn="${pn%.json}"
+    [ "$pn" != workload ] || continue
+    jq -j .policy "$f" | tr '\n' ' ' | { grep -o -E 'path "[^"]*" *\{ *capabilities *= *\[[^]]*\]' || true; } > "$TMP/pp.txt"
+    while IFS= read -r line; do
+      grep -q -E '"(create|update|patch|sudo)"' <<<"$line" || continue
+      # shellcheck disable=SC2016  # $ is a regex character to escape, not a shell expansion
+      re="$(sed -E -e 's/^path "([^"]*)".*/\1/' -e 's/\{\{[^}]*\}\}/\x01/g' -e 's/[][\.^$(){}|?]/\\&/g' -e 's/\+/\x01/g' \
+        -e 's/\*$/\x02/' -e 's/\*/\\*/g' -e 's|\x01|[^/]+|g' -e 's|\x02|.*|' <<<"$line")"
+      for t in pki/sign/partner-client pki/issue/partner-client; do
+        if [[ "$t" =~ ^${re}$ ]]; then echo "T9 policy $pn may $t"; fi
+      done
+    done < "$TMP/pp.txt"
+  done
+}
+# names <directory>: one line per field of role partner-client that lets
+# OpenBao 2.7.2 sign a name other than the role's URI name, or refuse the
+# request that carries only it (L12 of the live test has OpenBao refuse each
+# such request).
+names() {
+  local f
+  f="$(value "$1" pki.roles.partner-client.json)"
+  [ -n "$f" ] || { echo "T9 role partner-client is missing"; return 0; }
+  [ "$(jq -c '[.allow_any_name, .allowed_domains, .allow_bare_domains, .allow_subdomains, .allow_glob_domains, .allow_wildcard_certificates]' <<<"$f")" = '[false,[],false,false,false,false]' ] \
+    || echo "T9 a request with only a common name or with a DNS name is not refused: $(jq -c '{allow_any_name, allowed_domains, allow_bare_domains, allow_subdomains, allow_glob_domains, allow_wildcard_certificates}' <<<"$f")"
+  [ "$(jq -c .allow_localhost <<<"$f")" = false ] || echo "T9 a request naming localhost is not refused: allow_localhost $(jq -c .allow_localhost <<<"$f") (absent is true)"
+  [ "$(jq -c .allow_ip_sans <<<"$f")" = false ] || echo "T9 a request with an IP address is not refused: allow_ip_sans $(jq -c .allow_ip_sans <<<"$f") (absent is true)"
+  [ "$(jq -c .cn_validations <<<"$f")" = '["email","hostname"]' ] || echo "T9 a common name that is neither a host name nor an email is not refused: cn_validations $(jq -c .cn_validations <<<"$f")"
+  [ "$(jq -c .require_cn <<<"$f")" = false ] || echo "T9 the request with only the URI name is refused: require_cn $(jq -c .require_cn <<<"$f") (absent is true)"
+}
+# refusal <directory>: one line per row of the table on which the role's URI
+# name, its template filled in with the caller's namespace and service account
+# as OpenBao fills it, signs where the row refuses or refuses where the row
+# signs.
+refusal() {
+  local pat c s uri want got p
+  pat="$(value "$1" pki.roles.partner-client.json | jq -r '.allowed_uri_sans[]?' 2>/dev/null || true)"
+  [ -n "$pat" ] || { echo "T9 role partner-client has no URI name"; return 0; }
+  [ "$(value "$1" pki.roles.partner-client.json | jq -r .allowed_uri_sans_template)" = true ] || echo "T9 role partner-client does not fill in its template"
+  while read -r c s uri want; do
+    got=refused
+    while IFS= read -r p; do
+      p="${p//"$NS"/$c}"; p="${p//"$SA"/$s}"
+      # shellcheck disable=SC2053 # the URI name of the role is a glob
+      [[ "$uri" == $p ]] && got=signed
+    done <<<"$pat"
+    [ "$got" = "$want" ] || echo "T9 caller $c/$s asking for $uri is $got, want $want"
+  done <<'EOF'
+a x urn:openova:partner-client:a:x signed
+b x urn:openova:partner-client:b:x signed
+a y urn:openova:partner-client:a:y signed
+a x urn:openova:partner-client:a:y refused
+a y urn:openova:partner-client:a:x refused
+a x urn:openova:partner-client:a:x:y refused
+a x urn:openova:partner-client:b:x refused
+b x urn:openova:partner-client:a:x refused
+a x urn:openova:partner-client:ab:x refused
+ab x urn:openova:partner-client:a:x refused
+a xy urn:openova:partner-client:a:x refused
+a x urn:openova:partner-client:a refused
+a x urn:openova:partner-client:a: refused
+a x urn:openova:access:exec:a:x refused
+EOF
+}
+# keys <directory> <dotted key names of transitKeys, in order>: one line per fault of T10.
+keys() {
+  local r=$1 k want got p; shift
+  want="write transit/keys/tofu-state;write transit/keys/tofu-state/config;write transit/keys/access-recordings;"
+  for k in "$@"; do want="${want}write transit/keys/$k;"; done
+  got="$(value "$r" manifest | grep -F 'transit/keys/' | tr '\n' ';' || true)"
+  [ "$got" = "$want" ] || echo "T10 the key ops are $got want $want"
+  for k in "$@"; do [ "$(payload "$r" "transit.keys.$k.json")" = "$K_SIGN" ] || echo "T10 key $k $(payload "$r" "transit.keys.$k.json")"; done
+  for p in "$r"/sys.policies.acl.*.json; do
+    [ "$p" != "$r/sys.policies.acl.openbao-config-admin.json" ] || continue
+    if grep -q -E 'transit/keys/|pki/roles/' <<<"$(jq -j .policy "$p")"; then echo "T10 policy ${p##*/sys.policies.acl.} names transit/keys/ or pki/roles/"; fi
+  done
+}
+# refused <message> <helm flags>...: one line if the render does not fail with that message.
+refused() {
+  local want=$1 msg; shift
+  if msg="$(render "$TMP/bad.yaml" "$@" 2>&1)"; then echo "T10 renders: $*"
+  elif ! grep -q -F -- "$want" <<<"$msg"; then echo "T10 fails without '$want': $* ($(grep -m1 -o 'Error: .*' <<<"$msg" || true))"; fi
+}
+
+# T9: the PKI on in each region, and off
+for reg in primary secondary; do
+  render "$TMP/pki-$reg.yaml" --set pki.enabled=true --set pki.regionRole=$reg; extract "$TMP/pki-$reg.yaml" "$TMP/pki-$reg"
+  { partner "$TMP/pki-$reg"; names "$TMP/pki-$reg"; refusal "$TMP/pki-$reg"; } > "$TMP/t.txt"
+  if [ ! -s "$TMP/t.txt" ]; then pass "T9 $reg: one role partner-client for every namespace, client only, at most 8760h; its one name the URI of the caller's namespace and service account, no other name; another service account and another namespace refused; only workload may sign with it"
+  else fail "T9 $reg $(tr '\n' ';' < "$TMP/t.txt")"; fi
+done
+if [ -s "$TMP/d/manifest" ] && [ ! -e "$TMP/d/pki.roles.partner-client.json" ] && ! grep -r -q -F partner-client "$TMP/d"; then
+  pass "T9 the PKI off: no role partner-client, no policy line of it"
+else fail "T9 the PKI off renders partner-client"; fi
+render "$TMP/pki-nodb.yaml" --set pki.enabled=true --set pki.regionRole=primary --set engines.db=null; extract "$TMP/pki-nodb.yaml" "$TMP/pki-nodb"
+want_policy workload-nodb-pki tofu-state > "$TMP/want-nodb-pki.hcl"
+if policy "$TMP/pki-nodb" workload > "$TMP/got-nodb-pki.hcl" && cmp -s "$TMP/want-nodb-pki.hcl" "$TMP/got-nodb-pki.hcl" && [ ! -e "$TMP/pki-nodb/sys.mounts.db.json" ]; then
+  pass "T9 the PKI on with engines.db null: workload reads mounted/ and keeps the sign line"
+else fail "T9 the PKI on with engines.db null: workload $(tr '\n' ' ' < "$TMP/got-nodb-pki.hcl")"; fi
+
+# T10: two entries; the empty default; the failure table
+render "$TMP/keys.yaml" --set 'transitKeys[0]=b-2/y/k-2' --set 'transitKeys[1]=a/x/sig'; extract "$TMP/keys.yaml" "$TMP/k"
+{ check "$TMP/k" tofu-state; keys "$TMP/k" b-2.y.k-2 a.x.sig; } > "$TMP/t.txt"
+if [ ! -s "$TMP/t.txt" ]; then pass "T10 transitKeys b-2/y/k-2 and a/x/sig: keys b-2.y.k-2 and a.x.sig in that order, RSA 3072, not exportable; T1 to T4 unchanged"
+else fail "T10 transitKeys $(tr '\n' ';' < "$TMP/t.txt")"; fi
+{ keys "$TMP/d"; keys "$TMP/pki-primary"; keys "$TMP/pki-secondary"; } > "$TMP/t.txt"
+if [ ! -s "$TMP/t.txt" ]; then pass "T10 the empty list, the PKI off and on: no other key; no policy but the reconciler's names transit/keys/ or pki/roles/"
+else fail "T10 defaults $(tr '\n' ';' < "$TMP/t.txt")"; fi
+{
+  refused 'transitKeys must be a list of <namespace>/<service account>/<key name>' --set transitKeys=x
+  refused 'transitKeys: "a/x" is not <namespace>/<service account>/<key name>' --set 'transitKeys[0]=a/x'
+  refused 'transitKeys: "a/x/sig/z" is not' --set 'transitKeys[0]=a/x/sig/z'
+  refused 'transitKeys: "a/X/sig" is not' --set 'transitKeys[0]=a/X/sig'
+  refused 'transitKeys: "a.b/x/sig" is not' --set 'transitKeys[0]=a.b/x/sig'
+  refused 'transitKeys: "a/x/-sig" is not' --set 'transitKeys[0]=a/x/-sig'
+  refused 'transitKeys: "a/x/sig-" is not' --set 'transitKeys[0]=a/x/sig-'
+  refused 'transitKeys: "a//sig" is not' --set 'transitKeys[0]=a//sig'
+  refused 'transitKeys must be a list' --set-json 'transitKeys={}'
+  refused 'transitKeys must be a list' --set transitKeys=false
+  refused 'transitKeys must be a list' --set transitKeys=0
+  refused 'transitKeys must be a list' --set-json 'transitKeys=""'
+  refused 'transitKeys: "a/x/sig" is listed twice' --set 'transitKeys[0]=a/x/sig' --set 'transitKeys[1]=b/y/k' --set 'transitKeys[2]=a/x/sig'
+  refused 'transitKeys: "a/b/c" names transit/keys/a.b.c, which the chart writes as the state key or its config' --set stateKey.name=a.b.c --set 'transitKeys[0]=a/b/c'
+  refused 'transitKeys: "x/y/config" names transit/keys/x.y.config, which the chart writes as the state key or its config' --set stateKey.name=x.y --set 'transitKeys[0]=x/y/config'
+  refused 'transitKeys needs engines.transit' --set engines.transit=null --set 'transitKeys[0]=a/x/sig'
+} > "$TMP/t.txt"
+if [ ! -s "$TMP/t.txt" ]; then pass "T10 failure table: five values that are not a list (a string, a map, false, 0, an empty string), six entries of another form (a trailing hyphen and an empty segment among them), one listed twice, the state key, its config, transit off; each fails the render naming the fault"
+else fail "T10 failure table $(tr '\n' ';' < "$TMP/t.txt")"; fi
+
+# Vacuity of T9 and T10: the same checkers on copies with one fault each
+caught() {  # $1 what the copy does, $2 the fault the checker must report, $3 its report
+  if grep -q -F -- "$2" "$3"; then pass "vacuity: $1 is caught"; else fail "vacuity: $1 passed: $(tr '\n' ';' < "$3")"; fi
+}
+cp -r "$TMP/pki-primary" "$TMP/m4"
+sed -i 's/"server_flag":false/"server_flag":true/' "$TMP/m4/pki.roles.partner-client.json" 2>/dev/null || true
+partner "$TMP/m4" > "$TMP/v4.txt"; caught "a role partner-client that also signs server certificates" "T9 role partner-client" "$TMP/v4.txt"
+cp -r "$TMP/pki-primary" "$TMP/m5"
+jq -c '.allowed_uri_sans = ["urn:openova:partner-client:*"]' "$TMP/pki-primary/pki.roles.partner-client.json" > "$TMP/m5/pki.roles.partner-client.json" 2>/dev/null || true
+refusal "$TMP/m5" > "$TMP/v5.txt"; caught "a URI name of any namespace" "asking for urn:openova:partner-client:b:x is signed, want refused" "$TMP/v5.txt"
+cp -r "$TMP/pki-primary" "$TMP/m6"
+jq -c '.policy |= (split("path \"pki/sign/partner-client\"") | .[0])' "$TMP/pki-primary/sys.policies.acl.workload.json" > "$TMP/m6/sys.policies.acl.workload.json" 2>/dev/null || true
+partner "$TMP/m6" > "$TMP/v6.txt"; caught "a workload policy without the sign line" "T9 policy workload" "$TMP/v6.txt"
+cp -r "$TMP/k" "$TMP/m7"
+sed -i 's/"exportable":false/"exportable":true/' "$TMP/m7/transit.keys.a.x.sig.json" 2>/dev/null || true
+keys "$TMP/m7" b-2.y.k-2 a.x.sig > "$TMP/v7.txt"; caught "an exportable key of transitKeys" "T10 key a.x.sig" "$TMP/v7.txt"
+cp -r "$TMP/k" "$TMP/m8"
+jq -c '.policy += "path \"transit/keys/*\" {\n  capabilities = [\"create\"]\n}\n"' "$TMP/k/sys.policies.acl.access-binder.json" > "$TMP/m8/sys.policies.acl.access-binder.json" 2>/dev/null || true
+keys "$TMP/m8" b-2.y.k-2 a.x.sig > "$TMP/v8.txt"; caught "a policy beside the reconciler's that may create a key" "T10 policy access-binder.json names" "$TMP/v8.txt"
+cp -r "$TMP/pki-primary" "$TMP/m9"
+jq -c '.allow_any_name = true' "$TMP/pki-primary/pki.roles.partner-client.json" > "$TMP/m9/pki.roles.partner-client.json" 2>/dev/null || true
+{ partner "$TMP/m9"; names "$TMP/m9"; } > "$TMP/v9.txt"; caught "allow_any_name true again" "T9 a request with only a common name or with a DNS name is not refused" "$TMP/v9.txt"
+cp -r "$TMP/pki-primary" "$TMP/m10"
+jq -c '.allow_ip_sans = true' "$TMP/pki-primary/pki.roles.partner-client.json" > "$TMP/m10/pki.roles.partner-client.json" 2>/dev/null || true
+{ partner "$TMP/m10"; names "$TMP/m10"; } > "$TMP/v10.txt"; caught "IP names allowed" "T9 a request with an IP address is not refused" "$TMP/v10.txt"
+cp -r "$TMP/pki-primary" "$TMP/m11"
+jq -c --arg ns "$NS" '.allowed_uri_sans = ["urn:openova:partner-client:" + $ns + ":*"]' "$TMP/pki-primary/pki.roles.partner-client.json" > "$TMP/m11/pki.roles.partner-client.json" 2>/dev/null || true
+refusal "$TMP/m11" > "$TMP/v11.txt"; caught "the service-account part dropped from the URI name" "T9 caller a/y asking for urn:openova:partner-client:a:x is signed, want refused" "$TMP/v11.txt"
+cp -r "$TMP/pki-primary" "$TMP/m12"
+jq -c '.policy += "path \"pki/sign/+\" {\n  capabilities = [\"update\"]\n}\n"' "$TMP/pki-primary/sys.policies.acl.pki-sign-internal.json" > "$TMP/m12/sys.policies.acl.pki-sign-internal.json" 2>/dev/null || true
+partner "$TMP/m12" > "$TMP/v12.txt"; caught "another policy that may sign with any role" "T9 policy pki-sign-internal may pki/sign/partner-client" "$TMP/v12.txt"
+cp -r "$TMP/pki-primary" "$TMP/m13"
+jq -c '.policy += "path \"pki/issue/partner*\" { capabilities = [\"create\"] }\n"' "$TMP/pki-primary/sys.policies.acl.access-session.json" > "$TMP/m13/sys.policies.acl.access-session.json" 2>/dev/null || true
+partner "$TMP/m13" > "$TMP/v13.txt"; caught "another policy that may issue with the role" "T9 policy access-session may pki/issue/partner-client" "$TMP/v13.txt"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao mounts, templated policies and generic roles"; exit 1; fi
 echo "PASS: bp-openbao mounts, templated policies and generic roles"
