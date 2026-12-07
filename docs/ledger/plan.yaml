@@ -12686,7 +12686,7 @@ packages:
   due: null
   budget:
     files: 120
-    lines: 6800
+    lines: 8000
   repeatable: false
   ticket_rev: 3
   dropped: false
