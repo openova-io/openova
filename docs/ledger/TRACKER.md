@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T17:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-07T18:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -327,6 +327,7 @@ flowchart LR
 | 2026-12-07T11:41 | [#9958](https://github.com/openova-io/openova/pull/9958) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:28 | [#9957](https://github.com/openova-io/openova/pull/9957) | #7087 | docs(ledger): plan update |
 | 2026-12-07T12:47 | [#9956](https://github.com/openova-io/openova/pull/9956) | #9953 | refactor(chargeback): every source kind through one collecto |
+| 2026-12-07T17:57 | [#9955](https://github.com/openova-io/openova/pull/9955) | #9948 | feat(crossplane-claims): NodePool definition with its two Co |
 | 2026-12-07T11:04 | [#9954](https://github.com/openova-io/openova/pull/9954) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:26 | [#9952](https://github.com/openova-io/openova/pull/9952) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:01 | [#9951](https://github.com/openova-io/openova/pull/9951) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T10:06 | [#9946](https://github.com/openova-io/openova/pull/9946) | #9943 | refactor(billing): delete the legacy usage consumer, RecordU |
 | 2026-12-07T09:01 | [#9945](https://github.com/openova-io/openova/pull/9945) | #7087 | docs(ledger): plan update |
 | 2026-12-07T12:11 | [#9944](https://github.com/openova-io/openova/pull/9944) | #9941 | feat(providers): unit module day2/virtualmachine for the loc |
-| 2026-12-07T08:55 | [#9942](https://github.com/openova-io/openova/pull/9942) | #7087 | docs(ledger): plan update |
 
 ---
 
