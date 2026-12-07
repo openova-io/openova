@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T05:00:02Z` |
+| Last refreshed | `2026-12-07T05:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9513](https://github.com/openova-io/openova/issues/9513) | CTL-224 Batch D3: ad-hoc schedules from Git | Other |
 | [#9521](https://github.com/openova-io/openova/issues/9521) | CTL-190 Batch B2: suspend, resume and overage by commit | Other |
 | [#9528](https://github.com/openova-io/openova/issues/9528) | CTL-260 Controllers' Git writes onto the library | Other |
 | [#9533](https://github.com/openova-io/openova/issues/9533) | NET-127 Mesh and encryption evidence without exec | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9905](https://github.com/openova-io/openova/issues/9905) | CLD-176 Bootstrap unit provisioner-access: the provisioner's API-port rule leave | Other |
 | [#9909](https://github.com/openova-io/openova/issues/9909) | SEC-292 Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databa | Other |
 | [#9914](https://github.com/openova-io/openova/issues/9914) | CLD-174 Unit module nodepool for the local and Huawei packs, proven as plain uni | Other |
+| [#9923](https://github.com/openova-io/openova/issues/9923) | CMP-131 Daily snapshot, history route and screen; the unread history bucket goes | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T05:01 | [#9922](https://github.com/openova-io/openova/pull/9922) | #7087 | docs(ledger): plan update |
 | 2026-12-07T04:26 | [#9921](https://github.com/openova-io/openova/pull/9921) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:59 | [#9920](https://github.com/openova-io/openova/pull/9920) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:37 | [#9919](https://github.com/openova-io/openova/pull/9919) | #7087 | docs(ledger): plan update |
@@ -333,10 +334,9 @@ flowchart LR
 | 2026-12-06T21:32 | [#9891](https://github.com/openova-io/openova/pull/9891) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:06 | [#9888](https://github.com/openova-io/openova/pull/9888) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:31 | [#9887](https://github.com/openova-io/openova/pull/9887) | #7087 | docs(ledger): plan update |
+| 2026-12-07T05:09 | [#9886](https://github.com/openova-io/openova/pull/9886) | #9885 | feat(conformance): kit slot 99 runs the conformance suite on |
 | 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:57 | [#9882](https://github.com/openova-io/openova/pull/9882) | #9879 | refactor(k3s): Kubernetes 1.35 with the feature gates of the |
-| 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
-| 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
 
 ---
 
