@@ -188,7 +188,7 @@ epics:
 - id: CLD-170
   title: 'Epic: unit Workspaces and NodePool'
   wave: W1b
-  packages: [CLD-171, CLD-172, CLD-173, CLD-176, CLD-174, CLD-175, CLD-177]
+  packages: [CLD-171, CLD-172, CLD-173, CLD-174, CLD-177, CLD-176, CLD-175]
 - id: CLD-180
   title: 'Epic: second-provider proof, Hetzner single region'
   wave: W1d
@@ -9615,9 +9615,9 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-088, CLD-172, CLD-173, FND-032, SOV-230]
-  after: [FND-152, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-107, CLD-125, CLD-143, SOV-171, SOV-175, SOV-310, SOV-340, SOV-343, SOV-510, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, SVC-160, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-106, BSS-131, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [CLD-107]
   touches:
-  - tests/acceptance/sovereign/internal/suite/check_*.go
+  - tests/acceptance/sovereign/internal/suite/check_cld_g04*.go
   resources: []
   flips: []
   implements: [CLD-G04]
