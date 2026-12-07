@@ -12730,7 +12730,7 @@ packages:
   due: null
   budget:
     files: 120
-    lines: 8000
+    lines: 8300
   repeatable: false
   ticket_rev: 6
   dropped: false
