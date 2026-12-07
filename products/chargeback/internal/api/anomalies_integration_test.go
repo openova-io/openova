@@ -40,14 +40,13 @@ func newAPIAt(t *testing.T, st *store.Store, now time.Time) (http.Handler, *recM
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := New(Deps{
-		Store:    st,
-		Keys:     keys,
-		Mail:     mail,
-		Verifier: &fakeVerifier{},
-		Config:   config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "sovereign", OperatorEmails: []string{opEmail}},
-		Metrics:  metrics.New(),
-		Now:      func() time.Time { return now },
-		Version:  "test",
+		Store:   st,
+		Keys:    keys,
+		Mail:    mail,
+		Config:  config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "sovereign", OperatorEmails: []string{opEmail}},
+		Metrics: metrics.New(),
+		Now:     func() time.Time { return now },
+		Version: "test",
 		// Every provider module is on (BSS-150): the tests over this harness
 		// exercise capacity and partners, which an empty database of kind
 		// sovereign has off by default.

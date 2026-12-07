@@ -32,10 +32,6 @@ type quietMail struct{}
 
 func (quietMail) Send(context.Context, string, string, string) error { return nil }
 
-type acceptAll struct{}
-
-func (acceptAll) VerifyProject(context.Context, string, string, string, string) error { return nil }
-
 // setupSeeder serves the product's API over HTTP with the trusted forward-auth
 // header on — the way the seeder signs in on a Sovereign behind the OIDC gate
 // — and returns a seeder whose client speaks to it as the operator.
@@ -48,7 +44,7 @@ func setupSeeder(t *testing.T, w synth.Window) (*seeder, *sql.DB) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := api.New(api.Deps{
-		Store: st, Keys: keys, Mail: quietMail{}, Verifier: acceptAll{},
+		Store: st, Keys: keys, Mail: quietMail{},
 		Config: config.Config{
 			PublicURL: "https://billing.t99.omani.works", Profile: "operator-central",
 			OperatorEmails: []string{seedOperator}, TrustedForwardAuthHeader: "X-Forwarded-Email",

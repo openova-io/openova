@@ -36,14 +36,13 @@ func setupBudgetAPI(t *testing.T) (http.Handler, *store.Store, *recMail) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := New(Deps{
-		Store:    st,
-		Keys:     keys,
-		Mail:     mail,
-		Verifier: &fakeVerifier{},
-		Config:   config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "operator-central", OperatorEmails: []string{opEmail}},
-		Metrics:  metrics.New(),
-		Now:      func() time.Time { return budgetNow },
-		Version:  "test",
+		Store:   st,
+		Keys:    keys,
+		Mail:    mail,
+		Config:  config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "operator-central", OperatorEmails: []string{opEmail}},
+		Metrics: metrics.New(),
+		Now:     func() time.Time { return budgetNow },
+		Version: "test",
 	})
 	return h, st, mail
 }

@@ -223,7 +223,8 @@ type OrganizationTenantPublic struct {
 // project's read-only credential is entered in the chargeback application;
 // the Organization never names one.
 type OrganizationCostSource struct {
-	// Kind is the cost-source kind. Today only "huawei-project".
+	// Kind is the cost-source kind, the kind a chargeback collector serves;
+	// the chargeback application marks a source of any other kind failed.
 	Kind string `json:"kind"`
 	// Region is the cloud region of the project (e.g. me-east-215).
 	Region string `json:"region"`

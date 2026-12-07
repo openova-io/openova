@@ -23,6 +23,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/budget"
 	"github.com/openova-io/openova/products/chargeback/internal/bus"
 	"github.com/openova-io/openova/products/chargeback/internal/collections"
+	"github.com/openova-io/openova/products/chargeback/internal/collector"
 	"github.com/openova-io/openova/products/chargeback/internal/collector/huawei"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial/external"
@@ -111,7 +112,7 @@ func main() {
 
 	reg := metrics.Default
 	client := huawei.NewClient(cfg.HuaweiEndpointTemplate, cfg.HuaweiInsecureTLS, huawei.DefaultTimeout, reg)
-	collector := &huawei.Collector{
+	hc := &huawei.Collector{
 		Store:           st,
 		Client:          client,
 		Keys:            keys,
@@ -120,6 +121,10 @@ func main() {
 		CTSInterval:     cfg.CTSPollInterval,
 		CESInterval:     cfg.CESInterval,
 	}
+	// Every source kind is reached through the collector registry: the API
+	// verifies, purges and recommends through it and the scheduler below
+	// runs each registered kind. Kinds are registered here, once, at start.
+	collector.Register(&huawei.Plugin{Collector: hc})
 
 	mailer := mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom})
 	// DESIGN.md §21 — notification management. ONE notifier for the whole
@@ -137,15 +142,14 @@ func main() {
 	}
 
 	deps := api.Deps{
-		Store:    st,
-		Keys:     keys,
-		Mail:     mailer,
-		Notify:   notifier,
-		Verifier: verifier{collector},
-		Config:   cfg,
-		Metrics:  reg,
-		UI:       api.UIFromDist(ui.Dist),
-		Version:  version,
+		Store:   st,
+		Keys:    keys,
+		Mail:    mailer,
+		Notify:  notifier,
+		Config:  cfg,
+		Metrics: reg,
+		UI:      api.UIFromDist(ui.Dist),
+		Version: version,
 	}
 	// The payment-gateway seam (DESIGN.md §8). Customers paid by bank
 	// transfer or settled as an internal recharge need no registration —
@@ -231,8 +235,11 @@ func main() {
 	go ledgerWorker.Run(ctx)
 
 	if cfg.CollectorEnabled {
-		go collector.Run(ctx)
-		slog.Info("collector started", "collect_interval", cfg.CollectInterval, "cts_interval", cfg.CTSPollInterval, "ces_interval", cfg.CESInterval, "endpoint_template", cfg.HuaweiEndpointTemplate, "insecure_tls", cfg.HuaweiInsecureTLS)
+		for _, kind := range collector.Kinds() {
+			c, _ := collector.Get(kind)
+			go c.Run(ctx)
+		}
+		slog.Info("collector started", "kinds", collector.Kinds(), "collect_interval", cfg.CollectInterval, "cts_interval", cfg.CTSPollInterval, "ces_interval", cfg.CESInterval, "endpoint_template", cfg.HuaweiEndpointTemplate, "insecure_tls", cfg.HuaweiInsecureTLS)
 	} else {
 		slog.Info("collector disabled by COLLECTOR_ENABLED=false")
 	}
@@ -384,23 +391,6 @@ func startBus(ctx context.Context, cfg config.Config, adapterOn bool, out bus.Ou
 		subscribed.Wait()
 		b.Close()
 	}
-}
-
-// verifier adapts the collector's gateway errors to the API's classification.
-type verifier struct {
-	c *huawei.Collector
-}
-
-func (v verifier) VerifyProject(ctx context.Context, region, projectID, accessKey, secretKey string) error {
-	err := v.c.VerifyProject(ctx, region, projectID, accessKey, secretKey)
-	if err == nil {
-		return nil
-	}
-	var ge *huawei.GatewayError
-	if errors.As(err, &ge) {
-		return &api.VerifyError{Code: ge.Code, Message: ge.Message, Unauthorized: ge.Unauthorized(), NotPublished: ge.NotPublished()}
-	}
-	return &api.VerifyError{Message: err.Error()}
 }
 
 // housekeeping purges expired sessions, pins and invites hourly.

@@ -35,7 +35,7 @@ func setupGateAPI(t *testing.T, hdr string) (http.Handler, *store.Store) {
 		cfg.TrustedForwardAuthHeader = http.CanonicalHeaderKey(hdr)
 	}
 	h := New(Deps{
-		Store: st, Keys: keys, Mail: &recMail{}, Verifier: &fakeVerifier{},
+		Store: st, Keys: keys, Mail: &recMail{},
 		Config: cfg, Metrics: metrics.New(), Version: "test",
 	})
 	return h, st

@@ -69,10 +69,3 @@ type Repository interface {
 }
 
 var _ Repository = (*store.Store)(nil)
-
-// Verifier performs the activation check for a declared huawei-project cost
-// source; the huawei collector implements it. Optional — nil leaves declared
-// sources pending until they are verified through the API.
-type Verifier interface {
-	VerifyProject(ctx context.Context, region, projectID, accessKey, secretKey string) error
-}
