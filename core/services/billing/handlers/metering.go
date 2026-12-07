@@ -12,9 +12,6 @@ package handlers
 // (audience billing-wallet), judged by one TokenReview (tokenreview.go) and
 // admitted only when it names the account WALLET_CALLER. No session token is
 // accepted on this route, so main.go serves it outside the session JWT check.
-//
-// The NATS metering consumer (metering_consumer.go) does not use this route;
-// it books through Store.RecordUsage.
 
 import (
 	"encoding/json"
