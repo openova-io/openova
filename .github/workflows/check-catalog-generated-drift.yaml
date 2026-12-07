@@ -20,9 +20,8 @@ name: check — generated catalog is in sync (#5520)
 # differs. It runs on pull requests, merge groups and every push to main.
 #
 # Prerequisite that makes this gate meaningful: the generator is DETERMINISTIC.
-# `generatedAt` keeps the committed stamp while the content is unchanged, so it
-# marks when the catalog CONTENT last changed; the last step proves two runs
-# write the same bytes.
+# It writes no time, so a change of one Blueprint changes only that Blueprint's
+# lines; the last step proves two runs write the same bytes.
 
 on:
   pull_request:

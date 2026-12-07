@@ -44,11 +44,10 @@ platform-component or deprecated Blueprint that is not unlisted; lifecycle suppo
 Each kit slot of outputs 1 and 2 carries ring: the label catalyst.openova.io/ring of the slot's release (its
 HelmRelease, or the Flux Kustomization of a slot that applies a folder), null when it has none.
 
-generatedAt marks when the catalogue content last changed: it keeps the committed stamp while the content is
-unchanged, else it is the current time (SOURCE_DATE_EPOCH, when set, gives the time instead).
+The outputs are a function of the inputs alone: no time is written, so two runs on one tree give the same bytes and a
+change of one Blueprint changes only its own lines.
 """
 import argparse
-import datetime
 import difflib
 import json
 import os
@@ -286,12 +285,6 @@ def kit(root):
     return sorted(out, key=lambda k: k["order"])
 
 
-def now(env):
-    epoch = env.get("SOURCE_DATE_EPOCH")
-    t = datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc) if epoch else datetime.datetime.now(datetime.timezone.utc)
-    return t.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (t.microsecond // 1000)
-
-
 def chart_version(root, name, spec, locations):
     """The version of the chart of a Blueprint: its chart location's Chart.yaml, else the file's spec.version."""
     if isinstance(locations.get(name), str):
@@ -330,8 +323,8 @@ def proof(root, docs, gate, errors):
                           % (rel, os.path.basename(gate), n, want, ", ".join(missing) or "(the record lists no region)"))
 
 
-def render(root, env=None, gate=None):
-    """(errors, {path: text}). The stamp of the committed JSON is kept while the content is unchanged."""
+def render(root, gate=None):
+    """(errors, {path: text})."""
     errors = ["%s/: input folder is missing; run from a checkout that has it" % d
               for d in SOURCES + (KIT,) if not os.path.isdir(os.path.join(root, d))]
     if errors:
@@ -346,19 +339,10 @@ def render(root, env=None, gate=None):
     if errors:
         return errors, {}
     payload = {"comment": CLAIM, "blueprints": entries, "bootstrapKit": kit(root)}
-    stamp = None
-    try:
-        with open(os.path.join(root, OUT_JSON), encoding="utf-8") as f:
-            prev = json.load(f)
-        if prev.get("generatedAt") and js_json({k: v for k, v in prev.items() if k != "generatedAt"}) == js_json(payload):
-            stamp = prev["generatedAt"]
-    except (OSError, ValueError, AttributeError):
-        pass
-    body = dict(generatedAt=stamp or now(os.environ if env is None else env), **payload)
     files = sorted({"platform/%s/blueprint.yaml" % e["slug"] for e in entries})
     parts = {"ENTRIES": js_json(entries), "FILES": js_json(files), "KIT": js_json(payload["bootstrapKit"])}
     ts = re.sub(r"@(ENTRIES|FILES|KIT)@", lambda m: parts[m.group(1)], TS)
-    return [], {OUT_JSON: js_json(body) + "\n", OUT_TS: ts, OUT_SEED: seed}
+    return [], {OUT_JSON: js_json(payload) + "\n", OUT_TS: ts, OUT_SEED: seed}
 
 
 def read_yaml(root, rel, errors):
@@ -509,7 +493,7 @@ def write(base, outputs):
             f.write(text)
 
 
-def main(argv=None, env=None):
+def main(argv=None):
     ap = argparse.ArgumentParser(description="Generate the embedded and console Blueprint catalogue.")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="exit 1 when a committed output differs; write nothing")
@@ -520,7 +504,7 @@ def main(argv=None, env=None):
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
-    errors, outputs = render(a.root, env, a.gate_record)
+    errors, outputs = render(a.root, a.gate_record)
     if errors:
         for e in errors:
             print("generate-catalog: " + e, file=sys.stderr)
@@ -602,10 +586,9 @@ def self_test():
                 os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
                 with open(os.path.join(d, rel), "w") as f:
                     f.write(text)
-            env = {"SOURCE_DATE_EPOCH": "0"}
             if "nokit" in how:
                 shutil.rmtree(os.path.join(d, KIT))
-            got = _quiet(["--root", d] + (["--gate-record", os.path.join(d, "rec.json")] if "gate" in how else []), env)
+            got = _quiet(["--root", d] + (["--gate-record", os.path.join(d, "rec.json")] if "gate" in how else []))
             if how and how != ["gate"] and got == 0:
                 if "edit" in how:
                     with open(os.path.join(d, OUT_TS), "a") as f:
@@ -615,10 +598,10 @@ def self_test():
                         f.write("# hand edit\n")
                 if "twice" in how:
                     first = _read(d)
-                    _quiet(["--root", d], {})
+                    _quiet(["--root", d])
                     got = 0 if _read(d) == first and json.loads(first[OUT_JSON])["blueprints"][0]["summary"] == "Two\nlines\n" else 1
                 else:
-                    got = _quiet(["--root", d, "--check"], env)
+                    got = _quiet(["--root", d, "--check"])
         finally:
             shutil.rmtree(d)
         ok = got == want
@@ -628,11 +611,11 @@ def self_test():
     return 1 if failed else 0
 
 
-def _quiet(argv, env):
+def _quiet(argv):
     out, err = sys.stdout, sys.stderr
     sys.stdout = sys.stderr = open(os.devnull, "w")
     try:
-        return main(argv, env)
+        return main(argv)
     finally:
         sys.stdout.close()
         sys.stdout, sys.stderr = out, err

@@ -570,9 +570,9 @@ tc_check_sites() { # <root> <chart_dir> [chart_name]
   [ "$bad" -eq 0 ]
 }
 
-# Sites 4+5 — regenerate and prove no diff. The generator preserves the prior
-# `generatedAt` when content is unchanged (#5520), so a clean tree regenerates
-# byte-identically and a plain `git diff` is the whole assertion. Restores the
+# Sites 4+5 — regenerate and prove no diff. The generator writes no time, so a
+# clean tree regenerates byte-identically and a plain `git diff` is the whole
+# assertion. Restores the
 # working tree on every exit path.
 tc_check_generated() { # <root>
   local root="$1"

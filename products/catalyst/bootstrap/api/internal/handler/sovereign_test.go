@@ -291,9 +291,6 @@ func TestSovereignApps_StatusJoinHelmReleases(t *testing.T) {
 			t.Errorf("bp-keycloak status = %q; want installing or bootstrap", kc.Status)
 		}
 	}
-	if got.GeneratedAt == "" {
-		t.Error("expected GeneratedAt to be populated from embedded catalog")
-	}
 }
 
 // TestSovereignApps_EnvironmentChipDefaultsToDev proves the qa-loop
