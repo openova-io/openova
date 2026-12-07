@@ -6,6 +6,7 @@
     "blueprints": "deny",
     "environments": "audit",
     "flux": "audit",
+    "infrastructure": "audit",
     "machine-ops": "audit",
     "organizations": "audit",
     "policy": "audit",

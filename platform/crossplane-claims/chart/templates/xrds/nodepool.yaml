@@ -1,0 +1,155 @@
+# Definition NodePool: one additional pool of named worker nodes in the region
+# whose cluster holds it (contract C6, docs/contracts/c6-crossplane-conventions.md,
+# sections Definitions, Compositions and selection, and Single writer; the
+# decision record is docs/adr/0016-cloud-abstraction-contract.md).
+#
+# A NodePool lives in namespace catalyst-infra, one file per pool in the
+# region's folder at the path of contract C4:
+# clusters/<fqdn>/regions/<region-id>/platform/infrastructure/nodepools/<name>.yaml.
+# The pack's template infra/providers/<pack>/workspaces/nodepool.yaml is the
+# file a writer fills. Each pack's provider overlay installs that pack's
+# Composition, clusters/_template/providers/<pack>/compositions/nodepool-native.yaml,
+# so a region holds one of the two; it composes one unit Workspace named as
+# the pool, external name
+# <namespace>-<name>, of the pack's module day2/nodepool. A NodePool never
+# touches the bootstrap workers, which the base Workspace writes.
+#
+# A pool has a fixed number of nodes: no autoscaling, no rollout strategy and
+# no replacement (ADR-0016). A node takes the pool's labels, taints and join
+# token once, when it joins, so only replicas may change. zone, flavor, labels
+# and taints are refused on update with a sentence: to change one, add a new
+# pool and remove the old one. The join token is Secret catalyst-infra/k3s-join
+# and not a field here: a new token reaches only the nodes that join after it.
+#
+# The API server enforces every rule below at admission: the server-side dry
+# run of the Flux Kustomization that applies the region's folder refuses a
+# pool that breaks one. What a definition cannot check is the writer's: the
+# name. Crossplane keeps only metadata.name's length (20, the module's
+# pool_name), so the writer refuses the names of the shared Workspaces of
+# catalyst-infra (state-canary, sovereign-base) and of any Workspace that
+# exists there, whose state a pool of that name would take over.
+{{- $default := dig "nodepool" "" (.Values.defaults | default dict) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
+{{- fail (printf "defaults.nodepool is %q: it must name the default Composition of NodePool, such as nodepool-native" ($default | toString)) }}
+{{- end }}
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: nodepools.compose.openova.io
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: nodepool
+spec:
+  group: compose.openova.io
+  names:
+    kind: NodePool
+    plural: nodepools
+  scope: Namespaced
+  defaultCompositionRef:
+    name: {{ $default }}
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: REPLICAS
+          type: integer
+          jsonPath: .spec.replicas
+        - name: FLAVOR
+          type: string
+          jsonPath: .spec.flavor
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: An additional pool of worker nodes in the region whose cluster holds it.
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 20
+            spec:
+              type: object
+              required: [flavor, replicas]
+              properties:
+                zone:
+                  type: string
+                  default: ""
+                  maxLength: 63
+                  pattern: '^(([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9])?$'
+                  description: Availability zone of the pool's machines. Empty is the zone of the region's bootstrap workers. Fixed at creation.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: zone is fixed at creation; a node keeps its zone. Add a new pool and remove this one.
+                flavor:
+                  type: string
+                  minLength: 1
+                  maxLength: 63
+                  pattern: '^[a-z0-9]+([.][a-z0-9]+)*$'
+                  description: Flavor of the pool's machines, one the pack's module accepts. Fixed at creation.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: flavor is fixed at creation; a pool has no rollout. Add a new pool and remove this one.
+                replicas:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  description: Number of nodes of the pool. The one field that changes; a pool scaled down loses its highest-numbered nodes.
+                labels:
+                  type: object
+                  default: {}
+                  maxProperties: 32
+                  description: Labels every node of the pool carries from its join on. Fixed at creation.
+                  additionalProperties:
+                    type: string
+                    maxLength: 63
+                    pattern: '^(([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9])?$'
+                  x-kubernetes-validations:
+                    - rule: self.all(k, size(k) <= 317 && k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9]$'))
+                      message: every key of labels must be a label key, [prefix/]name with a name of at most 63 letters, digits, dashes, dots and underscores.
+                    - rule: self.all(k, !(k in ['catalyst.openova.io/pool', 'catalyst.openova.io/role', 'catalyst.openova.io/provider', 'openova.io/region']))
+                      message: labels must not set catalyst.openova.io/pool, catalyst.openova.io/role, catalyst.openova.io/provider or openova.io/region; the pool's module sets them.
+                    - rule: self.all(k, !k.matches('^([^/]+[.])?(kubernetes[.]io|k8s[.]io)/') || k.matches('^(node|kubelet)[.]kubernetes[.]io/'))
+                      message: labels must not set a key of the kubernetes.io or k8s.io namespaces other than node.kubernetes.io/ and kubelet.kubernetes.io/; a kubelet may not set those on its own node.
+                    - rule: self == oldSelf
+                      message: labels are fixed at creation; a node takes them when it joins. Add a new pool and remove this one.
+                taints:
+                  type: array
+                  default: []
+                  maxItems: 16
+                  description: Taints every node of the pool carries from its join on; one taint per key and effect. Fixed at creation.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [key, effect]
+                  items:
+                    type: object
+                    required: [key, effect]
+                    properties:
+                      key:
+                        type: string
+                        maxLength: 317
+                        pattern: '^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9]$'
+                      value:
+                        type: string
+                        default: ""
+                        maxLength: 63
+                        pattern: '^(([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9])?$'
+                      effect:
+                        type: string
+                        enum: [NoSchedule, PreferNoSchedule, NoExecute]
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: taints are fixed at creation; a node takes them when it joins. Add a new pool and remove this one.
+            status:
+              type: object
+              properties:
+                nodeNames:
+                  type: array
+                  description: Names of the pool's nodes, the module's output node_names.
+                  items:
+                    type: string
+                cloudIds:
+                  type: array
+                  description: Identifiers of the pool's machines in the cloud, the module's output cloud_ids.
+                  items:
+                    type: string

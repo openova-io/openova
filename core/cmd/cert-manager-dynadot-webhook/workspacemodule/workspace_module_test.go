@@ -1,20 +1,25 @@
 // Package workspacemodule evaluates the admission rule workspace-module-address (CLD-177, contract C6)
 // of clusters/_template/infrastructure/admission with the Kubernetes admission CEL evaluator, compiled as
-// compilePolicy of k8s.io/apiserver does, after substituting GITOPS_REPO_URL as Flux does. No cluster;
-// the workflow remote-key-scope-cel.yaml runs it (see ../remotekeyscope).
+// compilePolicy of k8s.io/apiserver does, after substituting GITOPS_REPO_URL as Flux does, on the
+// Workspaces the kit commits and on those its Compositions compose, rendered as the function
+// function-patch-and-transform does. No cluster; the workflow remote-key-scope-cel.yaml runs it (see
+// ../remotekeyscope).
 package workspacemodule
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -493,9 +498,248 @@ func TestLayer(t *testing.T) {
 	}
 }
 
-// TestKit: the Workspaces that the kit and the provider packs commit are
-// admitted where they are committed; moved out of catalyst-infra, the canary
-// and the base are refused and a unit is not.
+// pathOf splits a field path of Crossplane (a.b[0].c, a[key.with/dots]) into
+// map keys (string) and list indexes (int).
+func pathOf(t *testing.T, p string) []any {
+	t.Helper()
+	var out []any
+	for rest := p; rest != ""; {
+		if rest[0] == '[' {
+			end := strings.IndexByte(rest, ']')
+			if end < 2 {
+				t.Fatalf("field path %q: an empty or unclosed bracket", p)
+			}
+			if n, err := strconv.Atoi(rest[1:end]); err == nil {
+				out = append(out, n)
+			} else {
+				out = append(out, rest[1:end])
+			}
+			rest = strings.TrimPrefix(rest[end+1:], ".")
+			continue
+		}
+		end := strings.IndexAny(rest, ".[")
+		if end < 0 {
+			end = len(rest)
+		}
+		out, rest = append(out, rest[:end]), strings.TrimPrefix(rest[end:], ".")
+	}
+	return out
+}
+
+func getPath(o any, path []any) (any, bool) {
+	for _, s := range path {
+		switch k := s.(type) {
+		case string:
+			m, _ := o.(map[string]any) // not a map: m is nil and the lookup below fails
+			var ok bool
+			if o, ok = m[k]; !ok {
+				return nil, false
+			}
+		case int:
+			l, ok := o.([]any)
+			if !ok || k >= len(l) {
+				return nil, false
+			}
+			o = l[k]
+		}
+	}
+	return o, true
+}
+
+// setPath sets the field at path, adding the maps it lacks; a list must hold the index already.
+func setPath(t *testing.T, where string, o map[string]any, path []any, v any) {
+	t.Helper()
+	var cur any = o
+	for i, s := range path {
+		last := i == len(path)-1
+		switch k := s.(type) {
+		case string:
+			m, ok := cur.(map[string]any)
+			if !ok {
+				t.Fatalf("%s: %v is not a map at %q", where, path, k)
+			}
+			if last {
+				m[k] = v
+				return
+			}
+			if _, ok := m[k]; !ok {
+				m[k] = map[string]any{}
+			}
+			cur = m[k]
+		case int:
+			l, ok := cur.([]any)
+			if !ok || k >= len(l) {
+				t.Fatalf("%s: %v has no element %d in the base", where, path, k)
+			}
+			if last {
+				l[k] = v
+				return
+			}
+			cur = l[k]
+		}
+	}
+}
+
+// transform applies the transforms that the kit's Compositions use, as
+// function-patch-and-transform does; any other fails the test.
+func transform(t *testing.T, where string, v any, ts []any) any {
+	t.Helper()
+	for _, tr := range ts {
+		m, _ := tr.(map[string]any)
+		toString := reflect.DeepEqual(m, map[string]any{"type": "convert", "convert": map[string]any{"toType": "string"}})
+		toJSON := reflect.DeepEqual(m, map[string]any{"type": "string", "string": map[string]any{"type": "Convert", "convert": "ToJson"}})
+		if s, ok := v.(string); toString && ok {
+			v = s
+		} else if toString || toJSON {
+			b, err := json.Marshal(v) // a number or a boolean as its text, as the convert does
+			if err != nil {
+				t.Fatalf("%s: %v", where, err)
+			}
+			v = string(b)
+		} else {
+			t.Fatalf("%s: the transform %v is not one the test renders", where, tr)
+		}
+	}
+	return v
+}
+
+// compose renders, for the composite xr, every resource of the Composition
+// comp that is a Workspace of opentofu.m.upbound.io, as the step
+// function-patch-and-transform does: its base, then each patch from the
+// composite in order (a patch from an absent field is not applied, a patch to
+// the composite is the composite's), in the namespace of the composite, as
+// Crossplane v2 places a composed resource of a namespaced composite. Another
+// function naming the group, or another patch or transform, fails the test.
+func compose(t *testing.T, where string, comp, xr map[string]any) []*unstructured.Unstructured {
+	t.Helper()
+	var out []*unstructured.Unstructured
+	steps, _, _ := unstructured.NestedSlice(comp, "spec", "pipeline")
+	for _, s := range steps {
+		step, _ := s.(map[string]any)
+		if fn, _, _ := unstructured.NestedString(step, "functionRef", "name"); fn != "function-patch-and-transform" {
+			if raw, _ := json.Marshal(step); bytes.Contains(raw, []byte(gvkWorkspace.Group)) {
+				t.Fatalf("%s: the step of function %q names %s; the test renders function-patch-and-transform alone", where, fn, gvkWorkspace.Group)
+			}
+			continue
+		}
+		resources, _, _ := unstructured.NestedSlice(step, "input", "resources")
+		for _, r := range resources {
+			res, _ := r.(map[string]any)
+			base, _ := res["base"].(map[string]any)
+			if gvk := (&unstructured.Unstructured{Object: base}).GroupVersionKind(); gvk.Group != gvkWorkspace.Group || gvk.Kind != gvkWorkspace.Kind {
+				continue
+			}
+			o := runtime.DeepCopyJSON(base)
+			patches, _ := res["patches"].([]any)
+			for _, p := range patches {
+				pm, _ := p.(map[string]any)
+				from, _ := pm["fromFieldPath"].(string)
+				var v any
+				switch typ, _ := pm["type"].(string); typ {
+				case "FromCompositeFieldPath", "":
+					got, ok := getPath(xr, pathOf(t, from))
+					if !ok {
+						continue
+					}
+					v = got
+				case "CombineFromComposite":
+					vars, _, _ := unstructured.NestedSlice(pm, "combine", "variables")
+					strategy, _, _ := unstructured.NestedString(pm, "combine", "strategy")
+					format, _, _ := unstructured.NestedString(pm, "combine", "string", "fmt")
+					if strategy != "string" {
+						t.Fatalf("%s: the combine strategy %q is not one the test renders", where, strategy)
+					}
+					args := []any{}
+					for _, cv := range vars {
+						f, _, _ := unstructured.NestedString(cv.(map[string]any), "fromFieldPath")
+						if got, ok := getPath(xr, pathOf(t, f)); ok {
+							args = append(args, got)
+						}
+					}
+					if len(args) < len(vars) {
+						continue
+					}
+					v = fmt.Sprintf(format, args...)
+				case "ToCompositeFieldPath", "CombineToComposite":
+					continue
+				default:
+					t.Fatalf("%s: the patch type %q is not one the test renders", where, typ)
+				}
+				to, _ := pm["toFieldPath"].(string)
+				if to == "" {
+					to = from
+				}
+				ts, _ := pm["transforms"].([]any)
+				setPath(t, where, o, pathOf(t, to), transform(t, where, v, ts))
+			}
+			w := &unstructured.Unstructured{Object: o}
+			w.SetNamespace((&unstructured.Unstructured{Object: xr}).GetNamespace())
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// composed renders the Workspaces of opentofu.m.upbound.io that the kit's
+// Compositions (clusters/_template/providers/<pack>) compose, each for every
+// sample composite of its pack: a document of infra/providers/<pack>/workspaces
+// of its compositeTypeRef, moved to namespace ns when ns is not empty. fill
+// stands for Flux's substitution in the Composition and for the writer in the
+// sample. Every Composition that names the group composes a Workspace.
+func composed(t *testing.T, fill *strings.Replacer, ns string) map[string]*unstructured.Unstructured {
+	t.Helper()
+	out := map[string]*unstructured.Unstructured{}
+	root := filepath.Join(repoRoot, "clusters", "_template")
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".yaml" {
+			return err
+		}
+		if raw, err := os.ReadFile(filepath.Clean(path)); err != nil || !bytes.Contains(raw, []byte(gvkWorkspace.Group)) {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, comp := range docs(t, path, fill) {
+			if comp["apiVersion"] != "apiextensions.crossplane.io/v1" || comp["kind"] != "Composition" {
+				continue
+			}
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if len(parts) < 3 || parts[0] != "providers" {
+				t.Fatalf("%s: a Composition naming %s outside providers/<pack>; the test has no sample composite for it", rel, gvkWorkspace.Group)
+			}
+			ref, _, _ := unstructured.NestedStringMap(comp, "spec", "compositeTypeRef")
+			samples, _ := filepath.Glob(filepath.Join(packs, parts[1], "workspaces", "*.yaml")) // the pattern is valid
+			n := len(out)
+			for _, sample := range samples {
+				for _, xr := range docs(t, sample, fill) {
+					if xr["apiVersion"] != ref["apiVersion"] || xr["kind"] != ref["kind"] {
+						continue
+					}
+					if ns != "" {
+						_ = unstructured.SetNestedField(xr, ns, "metadata", "namespace")
+					}
+					for i, w := range compose(t, rel, comp, xr) {
+						out[fmt.Sprintf("%s, Workspace %d for the %s of %s/workspaces/%s", rel, i, ref["kind"], parts[1], filepath.Base(sample))] = w
+					}
+				}
+			}
+			if len(out) == n {
+				t.Fatalf("%s names %s but composes no Workspace for a %s of infra/providers/%s/workspaces", rel, gvkWorkspace.Group, ref["kind"], parts[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestKit: the Workspaces that the kit and the provider packs commit, and
+// those that the kit's Compositions compose for the sample composite of their
+// pack, are admitted where they are committed or composed; moved out of
+// catalyst-infra, the canary and the base are refused and a unit is not (a
+// composed unit moves with its composite); a Composition whose address names
+// a repository other than GITOPS_REPO_URL composes a Workspace that is refused.
 func TestKit(t *testing.T) {
 	u := defaultURL(t)
 	pol, _ := load(t, u)
@@ -508,9 +752,14 @@ func TestKit(t *testing.T) {
 		{"the kit's canary with its marker changed", create(edited(canary, changedMarker)), false},
 	}
 	paths, _ := filepath.Glob(filepath.Join(packs, "*", "workspaces", "*.yaml")) // the pattern is valid; seen counts the files
-	fill := strings.NewReplacer("${GITOPS_REPO_URL}", u, "${GITOPS_REVISION}", revision,
-		"__NAME__", "np-a1b2", "__FLAVOR__", "s6.large.2", "__REPLICAS__", "2", "__ZONE__", "zone-a")
+	sample := []string{"__NAME__", "np-a1b2", "__FLAVOR__", "s6.large.2", "__REPLICAS__", "2", "__ZONE__", "zone-a"}
+	fill := strings.NewReplacer(append([]string{"${GITOPS_REPO_URL}", u, "${GITOPS_REVISION}", revision}, sample...)...)
 	seen := map[bool]int{} // by "is the base"
+	substituted := func(name string, o *unstructured.Unstructured) {
+		if m := module(o); m == "" || strings.Contains(m, "${") {
+			t.Fatalf("%s: the module address %q is empty or not substituted", name, m)
+		}
+	}
 	for _, path := range paths {
 		rel, _ := filepath.Rel(packs, path)
 		for _, doc := range docs(t, path, fill) {
@@ -518,16 +767,32 @@ func TestKit(t *testing.T) {
 			if o.GroupVersionKind() != gvkWorkspace {
 				continue
 			}
-			if m := module(o); m == "" || strings.Contains(m, "${") {
-				t.Fatalf("%s: the module address %q is empty or not substituted", rel, m)
-			}
+			substituted(rel, o)
 			isBase := o.GetName() == "sovereign-base"
 			seen[isBase]++
 			cases = append(cases, evalCase{rel, create(o), true}, evalCase{rel + " moved to namespace acme", create(edited(o, toAcme)), !isBase})
 		}
 	}
+	other := strings.NewReplacer(append([]string{"${GITOPS_REPO_URL}", otherURL, "${GITOPS_REVISION}", revision}, sample...)...)
+	for _, v := range []struct {
+		suffix string
+		units  map[string]*unstructured.Unstructured
+		admit  bool
+	}{
+		{"", composed(t, fill, ""), true},
+		{", its composite in namespace acme", composed(t, fill, "acme"), true},
+		{", the Composition's address naming " + otherURL, composed(t, other, ""), false},
+	} {
+		for _, name := range slices.Sorted(maps.Keys(v.units)) {
+			substituted(name+v.suffix, v.units[name])
+			if v.suffix == "" {
+				seen[false]++
+			}
+			cases = append(cases, evalCase{"composed by " + name + v.suffix, create(v.units[name]), v.admit})
+		}
+	}
 	if seen[true] == 0 || seen[false] == 0 {
-		t.Fatalf("the packs commit %d base and %d unit Workspaces; the test needs one of each at least", seen[true], seen[false])
+		t.Fatalf("the packs commit %d base Workspaces and the kit commits or composes %d unit Workspaces; the test needs one of each at least", seen[true], seen[false])
 	}
 	check(t, pol, cases)
 }

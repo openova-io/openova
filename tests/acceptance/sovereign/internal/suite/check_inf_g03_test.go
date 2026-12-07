@@ -336,16 +336,16 @@ func TestINFG03Walk(t *testing.T) {
 		{name: "the machine joins the cluster", pack: "local", want: "PPPPPPF", commits: walked, world: func(w *g03World) { w.joins = true },
 			errs: []string{`the nodes of the region changed during the walk of the machine: gone [], added ["catalyst-t42-0123abcd-vm-catalyst-infra-g03-`}},
 		{name: "a node of the region goes", pack: "huawei", want: "PPPPPSF", commits: walked, world: func(w *g03World) { w.nodeGoes = true }, errs: []string{`the nodes of the region changed during the walk of the machine: gone ["sov-cp-0"], added []`}},
-		{name: "the Git host refuses the create", pack: "huawei", want: "PFSSPSP", commits: "", world: func(w *g03World) { w.refuse["create"] = "500" },
+		{name: "the Git host refuses the create", pack: "huawei", want: "PFSSPSP", commits: "", world: func(w *g03World) { w.answers["create"] = []string{"500"} },
 			errs: []string{`the Git host answers 500 to the create of clusters/t42.omani.works/regions/me-east-215-a/platform/infrastructure/workspaces/g03-`}},
-		{name: "the Git host refuses the delete", pack: "local", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.refuse["delete"] = "403" }, errs: []string{"the Git host answers 403 to the delete of clusters/"}},
-		{name: "the file cannot be read before the delete", pack: "huawei", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.readAs = "500" }, errs: []string{`.yaml, the Git host answers 500: "{\"message\":\"boom\"}"`}},
-		{name: "the contents answer names no blob", pack: "local", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.readAs = "200" }, errs: []string{`.yaml names no blob: "{\"message\":\"boom\"}"`}},
+		{name: "the Git host refuses the delete", pack: "local", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.answers["delete"] = []string{"403"} }, errs: []string{"the Git host answers 403 to the delete of clusters/"}},
+		{name: "the file cannot be read before the delete", pack: "huawei", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.answers["read"] = []string{"500"} }, errs: []string{`.yaml, the Git host answers 500: "{\"message\":\"boom\"}"`}},
+		{name: "the contents answer names no blob", pack: "local", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.answers["read"] = []string{"200"} }, errs: []string{`.yaml names no blob: "{\"message\":\"boom\"}"`}},
 		{name: "the Git host's answer names no blob", pack: "huawei", want: "PFSSPSP", commits: "create delete", world: func(w *g03World) { w.strip = "file" }, errs: []string{`the Git host's answer names no blob of clusters/`}},
 		{name: "no PROVIDER", pack: "", want: "FSSSSSS", errs: []string{`PROVIDER of ConfigMap flux-system/sovereign-variables is "", not the name of a provider pack`}},
 		{name: "no SOVEREIGN_FQDN", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.vars["SOVEREIGN_FQDN"] = "t42" }, errs: []string{`SOVEREIGN_FQDN of ConfigMap flux-system/sovereign-variables is "t42", not a domain name`}},
 		{name: "a GITOPS_REPO_URL a module source cannot hold", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.vars["GITOPS_REPO_URL"] = "http://x/y z" }, errs: []string{`GITOPS_REPO_URL of ConfigMap flux-system/sovereign-variables is "http://x/y z", not a Git address`}},
-		{name: "no GITOPS_REVISION", pack: "local", want: "FSSSSSS", world: func(w *g03World) { delete(w.release, "GITOPS_REVISION") }, errs: []string{`GITOPS_REVISION of ConfigMap flux-system/sovereign-release is "", not a tag`}},
+		{name: "no GITOPS_REVISION", pack: "local", want: "FSSSSSS", world: func(w *g03World) { w.revision = "" }, errs: []string{`GITOPS_REVISION of ConfigMap flux-system/sovereign-release is "", not a tag`}},
 		{name: "the region folder of another Sovereign", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.folder = "./clusters/t41.omani.works/regions/me-east-215-a" }, errs: []string{`applies "./clusters/t41.omani.works/regions/me-east-215-a", want ./clusters/t42.omani.works/regions/<region-id>`}},
 		{name: "no ConfigMap infrastructure-facts", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.noConfigMap = "infrastructure-facts" }, errs: []string{`configmaps "infrastructure-facts" not found`}},
 		{name: "facts without region_code", pack: "local", want: "FSSSSSS", world: func(w *g03World) { delete(w.facts, "region_code") }, errs: []string{"the facts of ConfigMap catalyst-infra/infrastructure-facts have no region_code"}},
@@ -862,7 +862,7 @@ func TestINFG03Remove(t *testing.T) {
 	// A read that answers neither 200 nor 404 is an error, and nothing is
 	// deleted: the file may still be there.
 	w.files["clusters/x/a.yaml"] = g04File{content: "x", sha: "b9"}
-	w.readAs = "500"
+	w.answers["read"] = []string{"500"}
 	err := c.remove(context.Background(), region, infG03Machine{name: "g03-1", path: "clusters/x/a.yaml"}, ev)
 	if err == nil || err.Error() != `reading clusters/x/a.yaml, the Git host answers 500: "{\"message\":\"boom\"}"` || len(w.commits) != 1 || len(w.files) != 1 || ev["read_status"] != "500" {
 		t.Errorf("remove when the read answers 500: %v, %d commits, files %v, read %v; want the error, no commit and the file kept", err, len(w.commits), w.files, ev["read_status"])

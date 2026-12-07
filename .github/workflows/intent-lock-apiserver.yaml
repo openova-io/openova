@@ -5,10 +5,15 @@
 # the Kubernetes API server refuses and a render passes. So this workflow
 # starts one k3s v1.35.10+k3s1 server as a container, the release the
 # Sovereigns run, and runs the chart test of the lock in its --apiserver
-# mode: the policy and the nine bindings are accepted; audit admits a create
+# mode: the policy and the ten bindings are accepted; audit admits a create
 # with a warning and counts it in the audit series; deny refuses a create and
-# lets a label change pass. The test reaches the API server with the kubectl
-# inside the container. No port is published and no Service is created.
+# lets a label change pass; at deny Crossplane may set spec.crossplane of a
+# NodePool and nothing else of its spec. The NodePool's CRD comes from the
+# definition of bp-crossplane-claims, whose own API-server test runs first,
+# before the lock is installed: the API server judges each rule of the
+# definition. The tests reach
+# the API server with the kubectl inside the container. No port is published
+# and no Service is created.
 name: intent-lock-apiserver
 
 on:
@@ -18,6 +23,10 @@ on:
       - 'products/catalyst/chart/values.yaml'
       - 'products/catalyst/chart/tests/intent-lock.sh'
       - 'products/catalyst/chart/crds/application.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
+      - 'platform/crossplane-claims/chart/values.yaml'
+      - 'platform/crossplane-claims/chart/tests/xrd-crd.yq'
+      - 'platform/crossplane-claims/chart/tests/nodepool-apiserver.sh'
       - '.github/workflows/intent-lock-apiserver.yaml'
       - 'scripts/helm-dep.sh'
   workflow_dispatch:
@@ -41,6 +50,13 @@ jobs:
         with:
           version: v3.16.3
 
+      - name: Install yq
+        run: |
+          set -euo pipefail
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          yq --version | grep -F 'v4.44.3'
+
       - name: Start one k3s server as a container
         run: |
           set -euo pipefail
@@ -55,6 +71,11 @@ jobs:
           done
           docker exec lock-k3s kubectl get --raw /readyz
           docker exec lock-k3s kubectl version
+
+      - name: The NodePool definition on the API server
+        env:
+          KUBECTL: docker exec -i lock-k3s kubectl
+        run: bash platform/crossplane-claims/chart/tests/nodepool-apiserver.sh platform/crossplane-claims/chart --apiserver
 
       - name: The chart test of the lock, render and API server
         env:

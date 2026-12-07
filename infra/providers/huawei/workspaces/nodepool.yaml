@@ -1,54 +1,31 @@
-# The unit Workspace of an additional node pool, template of the unit module
-# day2/nodepool (contract C6, sections Workspace object, Inputs and Single
-# writer). The writer fills __NAME__ (pool name), __FLAVOR__, __REPLICAS__,
-# __ZONE__ (empty: the region's zone), GITOPS_REPO_URL and GITOPS_REVISION and
-# commits it in the infrastructure workspaces of the region of the fact
-# region_code. The variable files are the module's; the second carries the
-# cloud credential. Deleting it destroys the pool's instances, never the
-# bootstrap workers, which the base Workspace writes.
-apiVersion: opentofu.m.upbound.io/v1beta1
-kind: Workspace
+# An additional node pool of the Huawei pack, the template a writer fills
+# (contract C6, sections Compositions and selection and Single writer;
+# CLD-175). The writer fills __NAME__ (pool name), __FLAVOR__, __REPLICAS__
+# and __ZONE__ (empty: the region's zone), adds under metadata the label
+# app.kubernetes.io/managed-by: flux and the annotation
+# catalyst.openova.io/change-id, and commits it in the region's folder at the
+# path contract C4 names,
+# clusters/<fqdn>/regions/<region-id>/platform/infrastructure/nodepools/__NAME__.yaml,
+# the region of the fact region_code. The Composition nodepool-native of the
+# pack (clusters/_template/providers/huawei/compositions/nodepool-native.yaml)
+# makes it the unit Workspace of the module day2/nodepool, whose variable
+# files carry the facts, the cloud credential and the bootstrap inputs.
+#
+# A pool has no rollout: only replicas changes; zone, flavor, labels and
+# taints are fixed at creation (a new pool replaces it). A node takes the
+# join token of Secret k3s-join when it joins, so a new token reaches only
+# the nodes added later. The names state-canary and sovereign-base, and the
+# name of any Workspace of the namespace, are not a pool's. Deleting it
+# destroys the pool's instances, never the bootstrap workers, which the base
+# Workspace writes.
+apiVersion: compose.openova.io/v1alpha1
+kind: NodePool
 metadata:
   name: __NAME__
   namespace: catalyst-infra
-  labels:
-    compose.openova.io/workspace-class: unit
-  annotations:
-    crossplane.io/external-name: catalyst-infra-__NAME__
 spec:
-  providerConfigRef:
-    kind: ClusterProviderConfig
-    name: cloud
-  forProvider:
-    source: Remote
-    module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/nodepool?ref=${GITOPS_REVISION}
-    vars:
-      - key: pool_name
-        value: "__NAME__"
-      - key: flavor
-        value: "__FLAVOR__"
-      - key: replicas
-        value: "__REPLICAS__"
-      - key: zone
-        value: "__ZONE__"
-    varFiles:
-      - source: ConfigMapKey
-        format: JSON
-        configMapKeyRef:
-          name: infrastructure-facts
-          key: facts.auto.tfvars.json
-      - source: SecretKey
-        format: JSON
-        secretKeyRef:
-          name: sovereign-base-secret-inputs
-          key: secret.auto.tfvars.json
-      - source: ConfigMapKey
-        format: JSON
-        configMapKeyRef:
-          name: sovereign-base-inputs
-          key: inputs.auto.tfvars.json
-    env:
-      - name: TF_VAR_k3s_token
-        secretKeyRef:
-          name: k3s-join
-          key: token
+  zone: "__ZONE__"
+  flavor: "__FLAVOR__"
+  replicas: __REPLICAS__
+  labels: {}
+  taints: []

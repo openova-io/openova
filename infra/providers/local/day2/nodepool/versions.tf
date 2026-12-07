@@ -1,6 +1,8 @@
 # Unit module nodepool of the local provider pack (contract C6, section Unit
 # module contract, docs/contracts/c6-crossplane-conventions.md). The Workspace
-# that runs it (../../workspaces/nodepool.yaml) gives the state: no back end.
+# that runs it, which the Composition nodepool-native makes of a NodePool
+# (clusters/_template/providers/local/compositions/nodepool-native.yaml),
+# gives the state: no back end.
 
 terraform {
   required_version = ">= 1.8.0"
