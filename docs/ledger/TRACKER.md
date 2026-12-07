@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T02:00:05Z` |
+| Last refreshed | `2026-12-07T02:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-07T01:51 | [#9908](https://github.com/openova-io/openova/pull/9908) | #7087 | docs(ledger): plan update |
+| 2026-12-07T02:09 | [#9907](https://github.com/openova-io/openova/pull/9907) | #9905 | feat(provisioner): the bootstrap unit provisioner-access hol |
 | 2026-12-07T00:55 | [#9906](https://github.com/openova-io/openova/pull/9906) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:50 | [#9904](https://github.com/openova-io/openova/pull/9904) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:44 | [#9903](https://github.com/openova-io/openova/pull/9903) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T20:42 | [#9866](https://github.com/openova-io/openova/pull/9866) | #9859 | feat(compliance): remediation requests with a due day, open, |
 | 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:47 | [#9864](https://github.com/openova-io/openova/pull/9864) | #9860 | feat(catalyst-api): the parent releases a handed-over Sovere |
-| 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
 
 ---
 
