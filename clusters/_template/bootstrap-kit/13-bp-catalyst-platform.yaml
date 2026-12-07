@@ -25,7 +25,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -1636,6 +1636,12 @@ spec:
   # for console/admin/api. All chart-level Catalyst service config (image refs,
   # OTel endpoints, NATS subjects) lives in products/catalyst/chart/values.yaml.
   values:
+    # The Applications' chart source (HelmRepository openova-catalog) follows the
+    # Sovereign's variables like the kit's own chart sources: the hand-over step
+    # upstream-flip sets REGISTRY_HOST to this region's own registry.
+    catalog:
+      helmRepository:
+        url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
     functionTest:
       timeoutSeconds: 1800  # T = install.timeout (30m)
     # #4706 — console gateway listener host-ports, per-provider. This wires the

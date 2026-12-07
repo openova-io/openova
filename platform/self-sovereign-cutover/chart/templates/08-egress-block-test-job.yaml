@@ -36,7 +36,7 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
     app.kubernetes.io/component: cutover-step
-    bp.openova.io/cutover-order: "11"
+    bp.openova.io/cutover-order: "7"
     bp.openova.io/cutover-mode: "job"
 data:
   stepName: egress-block-test
@@ -159,6 +159,8 @@ data:
             value: {{ .Values.egressTest.hostKustomizationGate.namespace | default "flux-system" | quote }}
           - name: HOST_KS_NAMES
             value: {{ .Values.egressTest.hostKustomizationGate.names | default (list "bootstrap-kit") | join " " | quote }}
+          - name: HOST_KS_OPTIONAL_NAMES
+            value: {{ .Values.egressTest.hostKustomizationGate.optionalNames | default (list) | join " " | quote }}
           - name: HOST_KS_READY_WAIT_SECONDS
             value: {{ .Values.egressTest.hostKustomizationGate.readyWaitSeconds | default 900 | quote }}
           {{- /*
@@ -250,6 +252,8 @@ data:
             value: {{ eq (toString .Values.egressTest.fluxSourceHostLint.enabled) "true" | quote }}
           - name: FLUX_SOURCE_HOST_ALLOW
             value: {{ .Values.egressTest.fluxSourceHostLint.allowHosts | default (list) | join " " | quote }}
+          - name: FLUX_SOURCE_ALLOW_OBJECTS
+            value: {{ .Values.egressTest.fluxSourceHostLint.allowSources | default (list) | join " " | quote }}
           {{- /*
            #5359 — pre-hold Flux SOURCE HEALTH lint. The host lint reads
            spec.url; this reads whether the controller ever converged on it.
@@ -297,8 +301,8 @@ data:
            invisible to BOTH the podspec ref-host lint (#5026, which only
            walks Deployment/DaemonSet/StatefulSet pod specs) and the Flux
            source lint above (which only walks HelmRepository/GitRepository/
-           OCIRepository). Step-11 (crossplane-provider-pivot) durably
-           rewrites spec.package; this proves the rewrite HELD.
+           OCIRepository). No step rewrites spec.package since SOV-240; a
+           host in allowHosts prints as a DECLARED EXCEPTION.
           */}}
           - name: PROVIDER_PACKAGE_HOST_LINT
             value: {{ eq (toString .Values.egressTest.providerPackageHostLint.enabled) "true" | quote }}
@@ -393,8 +397,6 @@ data:
             value: {{ .Values.egressTest.workspaceSettle.timeoutSeconds | quote }}
           - name: WS_SETTLE_INTERVAL_SECONDS
             value: {{ .Values.egressTest.workspaceSettle.intervalSeconds | quote }}
-          - name: ORG_TENANTS_GITREPO
-            value: {{ .Values.helmRepositories.orgTenantsSource.gitRepositoryName | quote }}
           - name: ORG_TENANTS_KUSTOMIZATION
             value: {{ .Values.helmRepositories.orgTenantsSource.kustomizationName | quote }}
         volumeMounts:
@@ -500,124 +502,6 @@ data:
               MIRROR_COMPLETENESS_GATE="false"
             fi
 
-            {{- /*
-             Architectural assertion phase — verifies the data-plane
-             pivots from Steps 5/6/7 are actually live BEFORE we begin
-             the survival window.
-            */}}
-            echo "[egress-block-test] verifying post-cutover URLs are local"
-            gitrepo_url=$(kubectl get gitrepository openova -n flux-system -o jsonpath='{.spec.url}')
-            echo "  gitrepository.openova.url=${gitrepo_url}"
-            case "${gitrepo_url}" in
-              *gitea-http*|*gitea.*) : ;;
-              *) echo "  FAIL — GitRepository still upstream"; exit 1 ;;
-            esac
-            {{- /*
-             Slot-managed self-reference HelmRepositories (declared in
-             clusters/_template/bootstrap-kit/) are re-applied by Flux
-             Kustomization on every reconcile, so Step-6's patch is
-             transient for them. They're whitelisted here because the
-             data-plane impact is null — the chart they point at is
-             already installed and isn't pulled again until next
-             cutover cycle, which would re-apply the patch first. The
-             bulk of HelmRepositories ARE patched durably because
-             Step-06 also git-pushes the rewritten bootstrap-kit YAML.
-
-             #3526 — the pivot assertion MUST tolerate the async-git-push
-             window. Step-06 (cutover-order 6) does TWO things to pivot
-             the HelmRepository URLs:
-               (a) live `kubectl patch` of the listed HRs (immediate,
-                   in-memory) — but Flux's bootstrap-kit Kustomization
-                   re-applies the ORIGINAL ghcr.io manifests from Gitea
-                   on its next 5-min reconcile, REVERTING those patches;
-               (b) a git-push of the sed-rewritten
-                   clusters/_template/bootstrap-kit/*.yaml to local Gitea
-                   — the DURABLE rewrite, which only takes effect once
-                   the `openova` GitRepository pulls the new commit AND
-                   the bootstrap-kit Kustomization re-applies it.
-             Step-08 (cutover-order 8) runs ~3 min after Step-06, which
-             on hw136 (#3379 walk) landed inside the revert window of (a)
-             BEFORE (b) had reconciled — so a single-shot assertion saw
-             59 HRs back at ghcr.io and FAIL-FAST'd (exit 1, ~74s) before
-             the 600s deny-egress hold ever ran (cutover-egress-block CCNP
-             never applied, cutoverComplete stayed false).
-
-             Fix: FORCE-RECONCILE the GitRepository + bootstrap-kit
-             Kustomization so Step-06's durable git commit is pulled and
-             re-applied NOW, then POLL the pivot to convergence with a
-             bounded timeout. Only FAIL if the offenders persist after
-             the full wait — by then the revert window has closed and a
-             surviving ghcr.io URL is a real un-pivoted HelmRepository,
-             not the transient Flux-revert race.
-            */}}
-            count_offenders() {
-              {{- /*
-               Echoes the external (non-slot-self-ref) ghcr.io HelmRepositories, one per line,
-               each with owner=<ns>/<name>, the Flux Kustomization that re-applies it ("/": none).
-              */}}
-              kubectl get helmrepositories.source.toolkit.fluxcd.io -A \
-                -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}={.spec.url} owner={.metadata.labels.kustomize\.toolkit\.fluxcd\.io/namespace}/{.metadata.labels.kustomize\.toolkit\.fluxcd\.io/name}{"\n"}{end}' \
-                | grep -E '=oci://ghcr\.io/openova-io' \
-                | grep -vE '/(bp-newapi|bp-self-sovereign-cutover)=' || true
-            }
-
-            echo "[egress-block-test] #3526: force-reconciling Step-06's durable git-push before asserting HelmRepository pivot"
-            now_ts=$(date +%s)
-            {{- /*
-             GitRepository pull (SA has gitrepositories patch). This pulls
-             Step-06 phase-2's local-Gitea commit immediately rather than
-             waiting for the 1-min GitRepository interval.
-            */}}
-            kubectl annotate --overwrite gitrepository openova -n flux-system \
-              "reconcile.fluxcd.io/requestedAt=${now_ts}" >/dev/null 2>&1 \
-              && echo "  reconcile requested: gitrepository/openova" \
-              || echo "  WARN — could not annotate gitrepository/openova (continuing; the 1-min interval still converges)"
-            {{- /*
-             bootstrap-kit Kustomization re-apply (SA has kustomizations
-             patch as of chart 0.1.58 #3526). This re-applies the pulled
-             commit's rewritten HelmRepository manifests immediately
-             rather than waiting for the 5-min Kustomization interval —
-             the long interval is exactly what made the revert window wide
-             enough to catch Step-08 on hw136.
-            */}}
-            kubectl annotate --overwrite kustomization bootstrap-kit -n flux-system \
-              "reconcile.fluxcd.io/requestedAt=${now_ts}" >/dev/null 2>&1 \
-              && echo "  reconcile requested: kustomization/bootstrap-kit" \
-              || echo "  WARN — could not annotate kustomization/bootstrap-kit (continuing; the 5-min interval still converges)"
-
-            {{- /*
-             Bounded poll to convergence. Up to ~5 min, re-checking every
-             15s, so a slow source-controller pull + helm/kustomize
-             re-apply has time to land the durable local URLs before we
-             judge. Re-annotate the GitRepository + Kustomization each
-             cycle so a missed reconcile-request doesn't strand the poll.
-            */}}
-            pivot_deadline=$(( $(date +%s) + 300 ))
-            ext_offenders="$(count_offenders)"
-            ext_count=$(printf '%s' "${ext_offenders}" | grep -c '=' || true)
-            echo "  external HelmRepositories still pointing at ghcr.io/openova-io (excluding slot-managed self-refs): ${ext_count}"
-            while [ "${ext_count}" -gt 0 ] && [ "$(date +%s)" -lt "${pivot_deadline}" ]; do
-              printf '%s\n' "${ext_offenders}" | sed 's/^/    not-yet-pivoted /'
-              echo "  [egress-block-test] #3526: ${ext_count} HelmRepository(ies) not yet pivoted at $(($(date +%s) - now_ts))s; re-poking reconcile, re-checking in 15s (deadline in $((pivot_deadline - $(date +%s)))s)"
-              poke_ts=$(date +%s)
-              for poke_obj in gitrepository/openova kustomization/bootstrap-kit "gitrepository/${ORG_TENANTS_GITREPO:-openova-org-tenants}" "kustomization/${ORG_TENANTS_KUSTOMIZATION:-org-tenants}"; do kubectl annotate --overwrite "${poke_obj}" -n flux-system "reconcile.fluxcd.io/requestedAt=${poke_ts}" >/dev/null 2>&1 || true; done
-              sleep 15
-              ext_offenders="$(count_offenders)"
-              ext_count=$(printf '%s' "${ext_offenders}" | grep -c '=' || true)
-            done
-            if [ "${ext_count}" -gt 0 ]; then
-              printf '%s\n' "${ext_offenders}" | sed 's/^/    OFFENDER /'
-              echo "  FAIL — at least one HelmRepository did not pivot within the bounded reconcile wait (#3526); owner= names the Kustomization whose source still holds oci://ghcr.io/openova-io (owner=flux-system/${ORG_TENANTS_KUSTOMIZATION:-org-tenants}: catalyst-api writes clusters/<fqdn>/org-tenants/helmrepositories.yaml and re-renders it before this step, see its log line 'org-tenants shared HelmRepositories')"
-              exit 1
-            fi
-            echo "[egress-block-test] HelmRepository pivot converged — all external HelmRepositories on local Harbor"
-            api_env=$(kubectl get deploy catalyst-api -n catalyst-system \
-              -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalyst-api")].env[?(@.name=="CATALYST_GITOPS_REPO_URL")].value}' || echo "")
-            echo "  catalyst-api env CATALYST_GITOPS_REPO_URL=${api_env}"
-            case "${api_env}" in
-              *gitea-http*|*gitea.*) : ;;
-              *) echo "  FAIL — catalyst-api env still upstream"; exit 1 ;;
-            esac
             {{- /*
              #2940 — real egress-block enforcement (opt-in). Resolve the
              upstream hosts to public IPs and deny egress to those /32s
@@ -973,7 +857,7 @@ data:
                             esac ;;
                           *) continue ;;
                         esac
-                        {{- /* Excluded hosts (xpkg.upbound.io — step-11 owns it) → skip. */}}
+                        {{- /* Excluded hosts (xpkg.upbound.io, a declared exception) → skip. */}}
                         for _eh in ${EXCLUDED_HOSTS}; do
                           [ "${_lh}" = "${_eh}" ] && { _sk=1; break; }
                         done
@@ -1093,6 +977,10 @@ data:
                       [ "${_fh}" = "${_fa}" ] && { _fex=1; break; }
                     done
                     [ "${_fex}" = "1" ] && continue
+                    {{- /* One declared object (<kind>/<namespace>/<name>) of egressTest.fluxSourceHostLint.allowSources: named, never a host. */}}
+                    case " ${FLUX_SOURCE_ALLOW_OBJECTS:-} " in
+                      *" ${_fk}/${_fns}/${_fname} "*) echo "    DECLARED EXCEPTION [${_fs_region}] ${_fns}/${_fname} [${_fk}] ${_furl} (egressTest.fluxSourceHostLint.allowSources)"; continue ;;
+                    esac
                     {{- /*
                      A suspended source cannot reconcile, so it is reported
                      distinctly — still a declared dependency worth seeing, but
@@ -1205,19 +1093,19 @@ data:
              of defect this issue is about, on a DIFFERENT controller:
              Crossplane's package manager fetches spec.package with its own
              `remote.Image()` call straight from the crossplane-system
-             controller Pod (see step-11's header) — never through containerd
+             controller Pod — never through containerd
              (so a step-04 HOST_PROJECT_MAP redirect cannot cover it, exactly
              like a Flux source), and never through source-controller (so
              FLUX_SOURCE_HOST_LINT's `helmrepositories`/`gitrepositories`/
              `ocirepositories` enumeration cannot see it either — a Provider
-             is not any of those three kinds). Step-11 pivots spec.package
-             AND git-pushes the durable overlay rewrite, but nothing short of
-             this lint proves the pivot HELD: a Provider installed after
-             step-11 ran (an operator's own `kubectl apply`, or a bootstrap-
-             kit change that lands a new Provider CR) reverts to
-             xpkg.upbound.io silently, on the package manager's own
-             reconcile loop, invisible to a torn-down 600s hold in exactly
-             the way vcluster-system/loft was.
+             is not any of those three kinds). No step rewrites spec.package
+             since SOV-240: the kit's package lines name xpkg.upbound.io, so
+             values declare that host in providerPackageHostLint.allowHosts
+             and each Provider on it prints as a DECLARED EXCEPTION. Any
+             other non-Sovereign host (an operator's own `kubectl apply`, or
+             a kit change that lands a new Provider CR) fails here, on the
+             package manager's own reconcile loop being invisible to a
+             torn-down 600s hold in exactly the way vcluster-system/loft was.
             */}}
             run_provider_package_host_lint() {
               _pp_region="${1:-primary}"
@@ -1257,7 +1145,7 @@ data:
                    a ref with NO explicit host segment is NOT skipped here: the
                    podspec lint may treat an implicit "docker.io" ref as covered
                    because the kubelet's containerd default-registry mirror
-                   redirects it, but step-11's own header states Crossplane's
+                   redirects it, but Crossplane's
                    package manager pulls with its own remote.Image() call that
                    NEVER traverses containerd — so there is no redirect to save
                    a bare "org/name:tag" ref, and it resolves to the real
@@ -1282,12 +1170,15 @@ data:
                   for _pa in ${PROVIDER_PACKAGE_HOST_ALLOW:-}; do
                     [ "${_ph}" = "${_pa}" ] && { _pex=1; break; }
                   done
-                  [ "${_pex}" = "1" ] && continue
+                  if [ "${_pex}" = "1" ]; then
+                    echo "    DECLARED EXCEPTION [${_pp_region}] ${_pname} ${_ppkg} (egressTest.providerPackageHostLint.allowHosts)"
+                    continue
+                  fi
                   printf '%s [provider] %s (host:%s)\n' "${_pname}" "${_ppkg}" "${_ph}" >> "${_pp_off}"
               done <"${_pp_raw}"
               rm -f "${_pp_raw}" "${_pp_err}"
               if [ -s "${_pp_off}" ]; then
-                echo "  FAIL — region ${_pp_region}: these Crossplane Provider packages still point at a NON-Sovereign host. The package manager dials spec.package directly (never through containerd, never through Flux source-controller) on its own reconcile loop, so the torn-down 600s hold cannot see it — the same blind spot #5650 found in vcluster-system/loft (fix = re-run step-11's crossplane-provider-pivot, or declare a reviewed exception in egressTest.providerPackageHostLint.allowHosts):"
+                echo "  FAIL — region ${_pp_region}: these Crossplane Provider packages still point at a NON-Sovereign host. The package manager dials spec.package directly (never through containerd, never through Flux source-controller) on its own reconcile loop, so the torn-down 600s hold cannot see it — the same blind spot #5650 found in vcluster-system/loft (fix = a package line that reads the variables step 05 sets, or declare a reviewed exception in egressTest.providerPackageHostLint.allowHosts):"
                 sort -u "${_pp_off}" | while IFS= read -r _o; do echo "    EXTERNAL-PROVIDER-PACKAGE [${_pp_region}] ${_o}"; done
                 rm -f "${_pp_off}"
                 return 1
@@ -1325,7 +1216,7 @@ data:
 
              ARGS: $1 = region label, $2 = kubeconfig path ("" = this Job's own
              in-cluster context). The `_pv_kubectl` shim is written on ONE line
-             on purpose — chart/tests/perorg-vcluster-registry-pivot.sh extracts
+             on purpose — a chart test that extracts
              this function out of the RENDER with an awk range that terminates
              on the first bare `}` line, so a nested multi-line function would
              silently truncate the function under test (#5646).
@@ -1421,7 +1312,7 @@ data:
               done <"${_pv_raw}"
               rm -f "${_pv_raw}" "${_pv_err}" "${_pv_ns}"
               if [ -s "${_pv_off}" ]; then
-                echo "  FAIL — region ${_pv_region}: these per-Organization HelmReleases still name a mothership registry host in spec.values. Each is a Flux-owned DECLARATION, re-applied on every reconcile long after the 600s hold is torn down, so the hold cannot see it and a containerd redirect does not remove the dependency (fix = re-run step-09's vcluster-registry-pivot Phase-3, which rewrites the durable <slug>/catalyst-tenant source, or declare a reviewed exception in egressTest.perOrgHelmReleaseValuesLint.allowReleases):"
+                echo "  FAIL — region ${_pv_region}: these per-Organization HelmReleases still name a mothership registry host in spec.values. Each is a Flux-owned DECLARATION, re-applied on every reconcile long after the 600s hold is torn down, so the hold cannot see it and a containerd redirect does not remove the dependency (fix = point the durable <slug>/catalyst-tenant source at the Sovereign's own registry, or declare a reviewed exception in egressTest.perOrgHelmReleaseValuesLint.allowReleases):"
                 sort -u "${_pv_off}" | while IFS= read -r _o; do echo "    PERORG-MOTHERSHIP-REGISTRY [${_pv_region}] ${_o}"; done
                 rm -f "${_pv_off}"
                 return 1
@@ -1636,7 +1527,7 @@ data:
                 tofu_cli_judge /work/tofu_cli_pod "pod=${_tc_p}:${_tc_m}/.tofurc" || _tc_bad=1
               done </work/tofu_cli_pods
               if [ "${_tc_bad}" != 0 ]; then
-                echo "  FAIL — region $1: the OpenTofu CLI configuration names a source outside the Sovereign (step 11 moves its mirror)"
+                echo "  FAIL — region $1: the OpenTofu CLI configuration names a source outside the Sovereign (step 05 moves its mirror through REGISTRY_HOST)"
                 return 1
               fi
               echo "  PASS — region $1: the OpenTofu CLI configuration and the file in each pod that mounts it name only the Sovereign's registry"
@@ -2229,7 +2120,7 @@ data:
               fi
               {{- /*
                #4975 — never roll a workload the offline mirror deliberately
-               does NOT cover: xpkg.upbound.io (step-11 crossplane), rancher/k3s
+               does NOT cover: xpkg.upbound.io (a declared exception), rancher/k3s
                (per-Org vcluster distro), loft-sh/vcluster (step-10). Rolling
                them under deny-egress would ImagePullBackOff on an image the
                mirror was never meant to hold and FAIL the proof spuriously.
@@ -2530,16 +2421,27 @@ data:
                 END { if (n == 0) print "    no HelmRelease of kustomization/" ks " is unsettled; its own message above is the cause" }'
             }
             host_ks_wait_ready() {
+              {{- /* A name of HOST_KS_OPTIONAL_NAMES that the API reports NotFound is skipped, out loud; any other read error keeps it (fail-closed). */}}
+              _hk_names=""; host_ks_bad=""
+              for ks in ${HOST_KS_NAMES}; do
+                case " ${HOST_KS_OPTIONAL_NAMES:-} " in
+                  *" ${ks} "*) if ! _hk_err=$(kubectl get kustomization "${ks}" -n "${HOST_KS_NAMESPACE}" -o name 2>&1); then case "${_hk_err}" in
+                      *NotFound*) echo "  SKIP — kustomization/${ks} absent and optional (egressTest.hostKustomizationGate.optionalNames)"; continue ;;
+                    esac; fi ;;
+                esac
+                _hk_names="${_hk_names} ${ks}"
+              done
+              if [ -z "${_hk_names}" ]; then echo "  FAIL — none of the Kustomizations (${HOST_KS_NAMES}) exists; the gate measured nothing"; return 1; fi
               _hk_deadline=$(( $(date +%s) + HOST_KS_READY_WAIT_SECONDS )); _hk_left=${HOST_KS_READY_WAIT_SECONDS}
               while [ "${_hk_left}" -ge 0 ]; do
                 _hk_pending=""; host_ks_bad=""; _hk_why="FAIL"
-                for ks in ${HOST_KS_NAMES}; do case "$(host_ks_ready "${ks}" status)/$(host_ks_ready "${ks}" reason)" in
+                for ks in ${_hk_names}; do case "$(host_ks_ready "${ks}" status)/$(host_ks_ready "${ks}" reason)" in
                     True/*) ;;
                     Unknown/*|False/HealthCheckFailed) _hk_pending="${_hk_pending} ${ks}" ;;
                     *) host_ks_bad="${host_ks_bad} ${ks}" ;;
                   esac; done
                 [ -z "${host_ks_bad}" ] || break
-                if [ -z "${_hk_pending}" ]; then for ks in ${HOST_KS_NAMES}; do echo "  OK — kustomization/${ks} Ready=True (lastAppliedRevision=$(kubectl get kustomization "${ks}" -n "${HOST_KS_NAMESPACE}" -o jsonpath='{.status.lastAppliedRevision}' 2>/dev/null || echo "?"))"; done
+                if [ -z "${_hk_pending}" ]; then for ks in ${_hk_names}; do echo "  OK — kustomization/${ks} Ready=True (lastAppliedRevision=$(kubectl get kustomization "${ks}" -n "${HOST_KS_NAMESPACE}" -o jsonpath='{.status.lastAppliedRevision}' 2>/dev/null || echo "?"))"; done
                   return 0; fi
                 host_ks_bad="${_hk_pending}"; _hk_why="FAIL — still not Ready after ${HOST_KS_READY_WAIT_SECONDS}s"
                 _hk_left=$(( _hk_deadline - $(date +%s) )); [ "${_hk_left}" -gt 0 ] || break

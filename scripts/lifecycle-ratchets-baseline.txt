@@ -1,7 +1,7 @@
-chart_lines=20304
-chart_mutations=188
-chart_git_push=32
+chart_lines=13123
+chart_mutations=78
+chart_git_push=13
 sequencer_lines=6207
-child_client_sites=12
+child_client_sites=11
 twin_helm_only=21
 twin_kustomize_only=1

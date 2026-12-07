@@ -25,10 +25,11 @@ func TestDispatch(t *testing.T) {
 		code int
 		line string
 	}{
-		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [closure-copy ownership-pivot probe release-build release-refs seed-repo sovereign-object]"}`},
-		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [closure-copy ownership-pivot probe release-build release-refs seed-repo sovereign-object]"}`},
+		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [closure-copy ownership-pivot probe release-build release-refs seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [closure-copy ownership-pivot probe release-build release-refs seed-repo sovereign-object upstream-flip]"}`},
 		{[]string{"seed-repo"}, 1, `{"command":"seed-repo","result":"failed","evidence":[],"error":"usage: seed-repo --region <id> --git-url <url> --git-token-file <file> [--repo <owner>/<name>]"}`},
 		{[]string{"closure-copy", "--version", "1.0.0"}, 1, `{"command":"closure-copy","result":"failed","evidence":[],"error":"usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> (--from <host> [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"}`},
+		{[]string{"upstream-flip", "--fqdn", "t1.example.invalid"}, 1, `{"command":"upstream-flip","result":"failed","evidence":[],"error":"usage: upstream-flip --fqdn <fqdn> --git-url <url> --git-token-file <file> [--repo <owner>/<name>] [--kubeconfig-dir <dir>] [--timeout <d>] [--interval <d>]"}`},
 		{[]string{"sovereign-object", "x"}, 1, `{"command":"sovereign-object","result":"failed","evidence":[],"error":"usage: sovereign-object"}`},
 		{[]string{"release-build", "--version", "1.0.0"}, 1, `{"command":"release-build","result":"failed","evidence":[],"error":"usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only]"}`},
 		{[]string{"probe", "x"}, 0, `{"command":"probe","result":"success","evidence":["ran x"],"error":""}`},

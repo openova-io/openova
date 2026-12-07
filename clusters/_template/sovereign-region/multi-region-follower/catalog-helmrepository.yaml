@@ -8,10 +8,9 @@
 # app HelmRelease delivered to it through regions/<region-id>/apps fails with
 # `HelmRepository "openova-catalog" not found` (hw307 region B, 2026-11-11).
 #
-# Pre-cutover shape: the public catalog. Self-sovereign-cutover pivots it to
-# the local Harbor exactly like every bootstrap-kit HelmRepository
-# (step-06 durable edit: url -> oci://registry.<fqdn>/openova-io,
-# certSecretRef -> cutover-harbor-ca).
+# The url follows the Sovereign's variables like every bootstrap-kit
+# HelmRepository: the origin registry until the hand-over step upstream-flip
+# sets REGISTRY_HOST to this region's own registry.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
@@ -22,6 +21,6 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ghcr-pull

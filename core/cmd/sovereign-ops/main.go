@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
@@ -32,6 +33,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-refs":     releasebuild.KitRefs,
 	"seed-repo":        seedrepo.Main,
 	"sovereign-object": sovereignobject.Main,
+	"upstream-flip":    flip.Main,
 }
 
 func main() {

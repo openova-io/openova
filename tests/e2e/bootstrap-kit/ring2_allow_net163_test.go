@@ -163,7 +163,7 @@ var n163Edges = []n162Edge{
 	// upstream.repoURL from github.com.
 	{from: "catalyst", to: "gitea", port: 3000},
 	{from: "gitea", to: "dns:github.com", port: 443},
-	// harbor-projects, harbor-prewarm, crossplane-provider-pivot: the Jobs of
+	// harbor-projects, harbor-prewarm: the Jobs of
 	// namespace catalyst call harbor-core; in a follower region the prewarm Job
 	// runs in namespace harbor, downloads skopeo from its GitHub release
 	// (skopeo.url; github.com redirects to the release-asset host), copies
@@ -183,7 +183,7 @@ var n163Edges = []n162Edge{
 	{from: "dragonfly", to: "entity:remote-node", port: 443},
 	{from: "entity:host", to: "harbor", port: 8080},
 	{from: "entity:remote-node", to: "harbor", port: 8080},
-	// flux-gitrepository-patch: the source controller of Flux follows the
+	// upstream-flip: the source controller of Flux follows the
 	// local Gitea; a follower without its own copy goes through the gateway.
 	{from: "flux-system", to: "gitea", port: 3000},
 	{from: "entity:remote-node", to: "gitea", port: 3000},
@@ -881,10 +881,10 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if giteaNS == "" {
 		t.Errorf("sovereign.giteaInternalURL %s names no in-cluster Service", giteaHost)
 	}
-	for _, step := range []string{"gitea-mirror", "gitea-token-mint", "helmrepository-patches"} {
+	for _, step := range []string{"gitea-mirror", "gitea-token-mint"} {
 		admits(step, cut.ReleaseNS, giteaNS, giteaPort)
 	}
-	admits("flux-gitrepository-patch", "flux-system", giteaNS, giteaPort)
+	admits("upstream-flip", "flux-system", giteaNS, giteaPort)
 	repoHost, _, repoPort := n163Host(t, cut.RepoURL)
 	admits("gitea-mirror (follower region)", cut.FollowerGiteaNS, "dns:"+repoHost, repoPort)
 	harborHost, harborNS, harborPort := n163Host(t, cut.HarborInternalURL)
@@ -894,7 +894,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if p, ok := podPort[harborPort]; ok {
 		harborPort = p
 	}
-	for _, step := range []string{"harbor-projects", "harbor-prewarm", "crossplane-provider-pivot"} {
+	for _, step := range []string{"harbor-projects", "harbor-prewarm"} {
 		admits(step, cut.ReleaseNS, harborNS, harborPort)
 	}
 	if len(cut.ProxyUpstreams) == 0 {
@@ -927,7 +927,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 	}
 	for _, ent := range []string{"entity:ingress", "entity:host", "entity:remote-node"} {
-		admits("registry-pivot, helmrepository-patches, catalyst-api-env-patch", ent, harborNS, harborPort)
+		admits("registry-pivot and upstream-flip", ent, harborNS, harborPort)
 	}
 
 	// 7. model-serving from the source: the gateway's task back ends (dialed by

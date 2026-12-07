@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	kfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
-	"sigs.k8s.io/yaml"
 )
 
 const testLocal = "oci://registry.hw.test/openova-io"
@@ -82,28 +79,22 @@ func TestTrustFollowsTheStep06Secret(t *testing.T) {
 	broken.PrependReactor("list", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("the apiserver is unreachable")
 	})
-	if got, err := Trust(ctx, broken); got != TrustSecretName || err == nil {
-		t.Errorf("unreadable: %q, %v; want %q with the error", got, err, TrustSecretName)
+	if got, err := Trust(ctx, broken); got != "" || err == nil {
+		t.Errorf("unreadable: %q, %v; want no name with the error", got, err)
+	}
+	chain := step06Secret(TrustSecretName, TrustSecretNamespace, 5)
+	chain.Labels["bp.openova.io/cutover-step"] = "upstream-flip"
+	if got, _ := Trust(ctx, kfake.NewSimpleClientset(chain)); got != "" {
+		t.Errorf("the chain the upstream-flip step mounts into source-controller is not a reference: %q", got)
 	}
 }
 
-// The name Trust answers when the cluster cannot be read is the chart's
-// default: the test reads the cutover chart's values file in this checkout.
-func TestTrustSecretNameIsTheChartDefault(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Clean("../../../../../../platform/self-sovereign-cutover/chart/values.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var values struct {
-		HelmRepositoryTrust struct {
-			DestSecretName string `json:"destSecretName"`
-		} `json:"helmRepositoryTrust"`
-	}
-	if err := yaml.Unmarshal(raw, &values); err != nil {
-		t.Fatal(err)
-	}
-	if got := values.HelmRepositoryTrust.DestSecretName; got != TrustSecretName {
-		t.Errorf("chart helmRepositoryTrust.destSecretName = %q, TrustSecretName = %q: change both", got, TrustSecretName)
+// TestTrustInClusterOutsideACluster: a cluster that cannot be read gives no
+// name, with the error.
+func TestTrustInClusterOutsideACluster(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	if got, err := TrustInCluster(context.Background()); got != "" || err == nil {
+		t.Errorf("outside a cluster: %q, %v; want no name with the error", got, err)
 	}
 }
 
@@ -133,7 +124,7 @@ func TestFileTakesTheTrustReferenceOnce(t *testing.T) {
 		{"the trust Secret unreadable", env, v2, evidence{cred: true, trustErr: errors.New("forbidden")}, Template, 1, 1, true},
 		{"step-07 stamp, Secret present", stamp, nil, evidence{trust: TrustSecretName}, Render(testLocal, TrustSecretName), 0, 1, false},
 		{"step-07 stamp, Secret absent", stamp, nil, evidence{}, Render(testLocal, ""), 0, 1, false},
-		{"step-07 stamp, Secret unreadable: the chart's default name", stamp, nil, evidence{trustErr: errors.New("forbidden")}, Render(testLocal, TrustSecretName), 0, 1, true},
+		{"step-07 stamp, Secret unreadable: no reference", stamp, nil, evidence{trustErr: errors.New("forbidden")}, Render(testLocal, ""), 0, 1, true},
 	} {
 		creds, trusts := 0, 0
 		pull, trust := tc.ev.counted(t, &creds, &trusts)

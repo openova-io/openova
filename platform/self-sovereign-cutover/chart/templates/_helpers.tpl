@@ -41,7 +41,7 @@ Image reference helper. Routes through .Values.global.imageRegistry IF
 set AND the caller passes `cutoverPhase: post`. The first three steps
 (01/02/03) and the registry-pivot DaemonSet MUST use upstream-public
 images (cutoverPhase: pre) because they run BEFORE registries.yaml v2
-takes effect on the node containerd. Post-pivot steps (05/06/07/08)
+takes effect on the node containerd. Post-pivot steps (05, 06 and 07)
 declare cutoverPhase: post so they pull from local Harbor when the
 operator overlay sets global.imageRegistry.
 
@@ -64,6 +64,14 @@ the same SA so RBAC is single-source.
 */}}
 {{- define "bp-self-sovereign-cutover.serviceAccountName" -}}
 {{- printf "%s-runner" (include "bp-self-sovereign-cutover.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/*
+The one exception: step 05 (upstream-flip) runs under its own ServiceAccount
+with only the rights of templates/05-upstream-flip-rbac.yaml (SOV-240).
+*/}}
+{{- define "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" -}}
+{{- printf "%s-upstream-flip" (include "bp-self-sovereign-cutover.name" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{/*
@@ -144,9 +152,9 @@ resolver (LOCAL_REGISTRY_ALIASES) read this one declaration.
 
 {{/*
 The local projects a cutover step pivots references into that the coverage map
-does not name, as `host:project`: step 11 rewrites <upstreamHost>/<path> to
+does not name, as `host:project`: a package <upstreamHost>/<path> is held at
 harbor.<fqdn>/<registryPath>/<path> (.Values.crossplaneProviderPivot, which
-step 11 reads). offlinemirror_upstream_ref inverts it (PIVOT_PROJECT_MAP).
+step 03 reads). offlinemirror_upstream_ref inverts it (PIVOT_PROJECT_MAP).
 */}}
 {{- define "bp-self-sovereign-cutover.pivotProjectMapInline" -}}
 {{- with .Values.crossplaneProviderPivot -}}
@@ -167,7 +175,7 @@ a read through it with the local credential (PROXY_CACHE_PROJECTS).
 
 {{/*
 Hosts EXCLUDED from the offline mirror (handled elsewhere / un-mirrorable):
-xpkg.upbound.io is pivoted by step-11 (crossplaneProviderPivot) and bypasses
+xpkg.upbound.io is pulled by the Crossplane package manager, which bypasses
 containerd. Space-separated, env-safe.
 */}}
 {{- define "bp-self-sovereign-cutover.excludedHostsInline" -}}
@@ -179,9 +187,8 @@ containerd. Space-separated, env-safe.
 The DURABLE close of the #4557→#4558→#4661 recurrence class.
 
 WHY (verified live hw271). Every cutover step Job that reads the Gitea admin
-credential (06-helmrepository-patches, 07-catalyst-api-env-patch,
-09-gitea-token-mint, 10-vcluster-registry-pivot, 11-crossplane-provider-pivot,
-11-mirror-resync) resolves it via a Kubernetes `secretKeyRef` on
+credential (09-gitea-token-mint, 11-mirror-resync)
+resolves it via a Kubernetes `secretKeyRef` on
 `gitea-admin-secret`, which resolves ONLY in the Pod's OWN namespace
 (`catalyst`). Two install-time mechanisms materialise that copy —
 00-gitea-admin-secret-bridge.yaml (render-time Helm lookup+mirror, keep-policy)
@@ -471,12 +478,11 @@ tofu_local_digest() {
 {{- /*
 followerGiteaToken — the credential of a follower leg (CTL-801, decision record
 0027 R2). Each region's Gitea has its own database, so a token of the writer's
-database is refused by a follower's Gitea. The in-region Jobs of steps 01, 06
-and 11 (secondary-mirror-script-configmap.yaml, secondary-pivot-script-
-configmap.yaml) therefore mint, at their start, a token of THIS region's
-database from this region's own admin credential (gitea-admin-secret of the
+database is refused by a follower's Gitea. The in-region Job of step 01
+(secondary-mirror-script-configmap.yaml) therefore mints, at its start, a
+token of THIS region's database from this region's own admin credential (gitea-admin-secret of the
 gitea namespace the Job runs in; the parent copies the one value to every
-region), the way step 09 mints: Basic auth for the mint only, bounded tries,
+region), the way step 06 (gitea-token-mint) mints: Basic auth for the mint only, bounded tries,
 a unique name, the token never printed. The rest of each script keeps its
 contract: every /api/v1 call sends `Authorization: token`, every git call
 presents user:token. The token is revoked when the script ends. The Jobs never

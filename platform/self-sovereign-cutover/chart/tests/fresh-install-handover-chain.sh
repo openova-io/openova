@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #7900 — six defects of the hand-over chain that a fresh two-region
+# #7900 — five defects of the hand-over chain that a fresh two-region
 # installation met on 15 November 2026. Each case below fails on the tree
 # before the repair: it either EXECUTES the shell the chart renders, with
 # stubbed tools, or reads the render of the kit slot's own values.
@@ -16,8 +16,6 @@
 #        that is installed nowhere.
 #   D16  the hold denied a region's Envoy the backends in the other region, and
 #        the survival window never asked the front door.
-#   D17  step 11 reported success while the owning Kustomization still put the
-#        old Provider package back.
 #
 # Usage: bash tests/fresh-install-handover-chain.sh [CHART_DIR]
 # REPO_ROOT (env) overrides where clusters/ is read from.
@@ -75,7 +73,7 @@ render "${TMP}/single.yaml"
 render "${TMP}/two.yaml" --set secondaryRegions.replicaRegion=hw-x-b-rtz-prod
 extract "${TMP}/single.yaml" "${TMP}/single"
 extract "${TMP}/two.yaml" "${TMP}/two"
-for f in gitea-mirror harbor-prewarm egress-block-test crossplane-provider-pivot; do
+for f in gitea-mirror harbor-prewarm egress-block-test; do
   [ -s "${TMP}/single/${f}.sh" ] || { echo "FAIL: could not extract the ${f} step script from the render"; exit 1; }
 done
 
@@ -470,97 +468,6 @@ if [ "$(grep -c 'front-door-sample BEGIN' "${TMP}/single/egress-block-test.sh")"
   pass "the sample is part of the step in a single-region render too"
 else
   fail "the single-region render has no front-door sample"
-fi
-
-# ──────────────────────────────────────────────────────────────────────── D17
-echo "[fresh-install] D17: step 11 does not report success before the live Provider is pivoted for good"
-S11="${TMP}/single/crossplane-provider-pivot.sh"
-awk '/# live-provider-pivot BEGIN/ {f=1} f {print} /# live-provider-pivot END/ {exit}' "${S11}" >"${TMP}/wait.sh"
-if ! grep -q 'wait_live_provider_pivot()' "${TMP}/wait.sh"; then
-  fail "the rendered step-11 script has no wait for the live Provider (it reports success right after its Git push)"
-else
-  LOCAL="harbor.${FQDN}/proxy-xpkg/upbound/provider-opentofu@sha256:aa"
-  UP="xpkg.upbound.io/upbound/provider-opentofu:v1.1.3"
-  # run_wait <state before the watch> <state after the watch>
-  # A state is "<live package> <revision the owning Kustomization applied>".
-  # The pivot commit is "new"; "newer" is a later commit that holds it; "old"
-  # does not. The kubectl stub's `wait` is the watch: it moves the state on and
-  # succeeds only when the Kustomization then reads exactly the pivot commit.
-  run_wait() {
-    printf '%s\n%s\n' "$1" "$2" >"${TMP}/wait.states"
-    (
-      set -eu
-      LIVE_SETTLE_SECONDS=420; upstream_prefix="xpkg.upbound.io"; MOTHERSHIP_PROXY_PREFIX="proxy.parent.test/proxy-xpkg"
-      matches="clusters/_template/infrastructure/providers/base/provider-opentofu.yaml"
-      : >"${TMP}/wait.n"
-      cur() { sed -n "$(( $(wc -l <"${TMP}/wait.n") + 1 ))p" "${TMP}/wait.states"; }
-      git() {
-        case "$1 ${2-}" in
-          "rev-parse HEAD") echo new ;;
-          "merge-base --is-ancestor") [ "$3" = new ] && { [ "$4" = new ] || [ "$4" = newer ]; } ;;
-        esac
-      }
-      kubectl() {
-        local line; line=$(cur)
-        case " $* " in
-          *" wait "*)
-            case " $* " in *" --for=jsonpath={.status.lastAppliedRevision}=main@sha1:new --timeout=420s "*) : ;; *) echo "unexpected wait: $*" >&2; return 9 ;; esac
-            echo x >>"${TMP}/wait.n"; line=$(cur); [ "${line##* }" = new ] ;;
-          *" providers.pkg.crossplane.io "*"io/namespace"*) printf '%s/%s\n' "${WAIT_KNS-flux-system}" "${WAIT_KS-infrastructure-providers}" ;;
-          *" providers.pkg.crossplane.io "*) printf 'provider-opentofu=%s\n' "${line%% *}" ;;
-          *" kustomizations.kustomize.toolkit.fluxcd.io "*) printf 'main@sha1:%s' "${line##* }" ;;
-        esac
-      }
-      # shellcheck source=/dev/null
-      . "${TMP}/wait.sh"
-      rc=0; wait_live_provider_pivot >"${TMP}/wait.out" 2>&1 || rc=$?
-      echo "${rc}:$(wc -l <"${TMP}/wait.n")"
-    ) 2>&1 | tail -1
-  }
-  r=$(run_wait "${UP} old" "${LOCAL} new")
-  [ "${r}" = "0:1" ] && pass "the race of the run: the Kustomization is on the old revision and has put the old package back; the step watches it, and succeeds once the pivot commit is applied" \
-    || fail "the race of the run: ended '${r}' (wanted success after one watch): $(tail -1 "${TMP}/wait.out" 2>/dev/null | cut -c1-200)"
-  r=$(run_wait "${LOCAL} old" "${LOCAL} new")
-  [ "${r}" = "0:1" ] && pass "patched live but the Kustomization is still on the old revision: not a success yet, the step watches (this is the moment step 11 used to report success)" \
-    || fail "patched live, Kustomization on the old revision: ended '${r}' (wanted success only after one watch)"
-  r=$(run_wait "${LOCAL} newer" "${LOCAL} newer")
-  [ "${r}" = "0:0" ] && pass "the Kustomization already applied a later commit that holds the pivot: success without a watch" || fail "later commit applied: ended '${r}' (wanted 0:0)"
-  r=$(run_wait "${LOCAL} old" "${LOCAL} newer")
-  [ "${r}" = "0:1" ] && pass "the watch ends without the exact commit but a later commit that holds the pivot was applied: success" || fail "later commit applied during the watch: ended '${r}' (wanted 0:1)"
-  r=$(run_wait "${UP} old" "${UP} old")
-  if [ "${r}" = "1:1" ] && grep -q 'FATAL' "${TMP}/wait.out" \
-     && grep -q 'kustomization=flux-system/infrastructure-providers\[applied=main@sha1:old\]' "${TMP}/wait.out" \
-     && grep -q "provider=provider-opentofu\[live-package=${UP}\]" "${TMP}/wait.out"; then
-    pass "never settles: the step fails after the watch and names the Kustomization, its revision, the Provider and the package it still reads"
-  else
-    fail "never settles: ended '${r}' (wanted failure 1:1 with both named): $(tail -1 "${TMP}/wait.out" 2>/dev/null | cut -c1-220)"
-  fi
-  r=$(run_wait "${UP} new" "${UP} new")
-  [ "${r}" = "1:0" ] && pass "pivot commit applied but a live package is still upstream: not a success" || fail "applied but package upstream: ended '${r}' (wanted 1:0)"
-  r=$(WAIT_KS="" WAIT_KNS="" run_wait "${LOCAL} old" "${LOCAL} old")
-  [ "${r}" = "0:0" ] && pass "a Provider no Kustomization owns: the live package alone decides, no watch" || fail "Provider without a Flux owner: ended '${r}' (wanted 0:0)"
-  if grep -Eq 'while (true|:)' "${TMP}/wait.sh"; then
-    fail "the wait is a polling loop; it must watch (kubectl wait)"
-  else
-    pass "the wait is a watch (kubectl wait), not a polling loop"
-  fi
-  # Nothing between the Git phase and the wait may leave the script early.
-  awk '/sed edited \$\{edited\} files/ {f=1} f {print}' "${S11}" >"${TMP}/s11-tail.sh"
-  if grep -Eq '^[[:space:]]*exit 0' "${TMP}/s11-tail.sh"; then
-    fail "step 11 can still exit 0 after its Git phase without waiting for the live Provider"
-  elif [ "$(grep -c '^wait_live_provider_pivot$' "${TMP}/s11-tail.sh")" = 1 ] \
-       && [ "$(grep -n '^wait_live_provider_pivot$' "${TMP}/s11-tail.sh" | cut -d: -f1)" -lt "$(grep -n 'step complete' "${TMP}/s11-tail.sh" | cut -d: -f1)" ]; then
-    pass "every path through the Git phase runs the wait before 'step complete'"
-  else
-    fail "the wait is not called exactly once before 'step complete'"
-  fi
-  settle=$(sed -n '/name: LIVE_SETTLE_SECONDS/{n;s/.*value: "\([0-9]*\)".*/\1/p}' "${TMP}/single/crossplane-provider-pivot.podspec.yaml")
-  deadline=$(sed -n 's/^activeDeadlineSeconds: \([0-9]*\)$/\1/p' "${TMP}/single/crossplane-provider-pivot.podspec.yaml")
-  if [ -n "${settle}" ] && [ -n "${deadline}" ] && [ "${settle}" -lt "${deadline}" ]; then
-    pass "the wait's budget (${settle}s) lies inside the step's deadline (${deadline}s)"
-  else
-    fail "the wait's budget ('${settle}') is not below the step's deadline ('${deadline}')"
-  fi
 fi
 
 for f in "${TMP}/single"/*.sh "${TMP}/two"/*.sh; do

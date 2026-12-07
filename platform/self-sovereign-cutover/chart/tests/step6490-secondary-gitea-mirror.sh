@@ -21,7 +21,6 @@ set -uo pipefail
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_ROOT="$(cd "${CHART_DIR}/../../.." && pwd)"
 FQDN="hw300.omani.works"
-INCLUSTER="http://gitea-http.gitea.svc.cluster.local:3000/openova/openova"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 FAILURES=0
@@ -47,10 +46,11 @@ for tok in \
   'cutover-secondary-mirror-script' \
   'secondary-mirror.sh' \
   'secondary-mirror-job.yaml' \
-  'SECONDARY_INCLUSTER_GITEA_URL' \
   'SECONDARY_GITEA_NAMESPACE' \
   'secondary-gitea-mirror' \
   'sec-gitea-pat.yaml' \
+  'FOLLOWER_GIT_TOKEN_READERS' \
+  'catalyst.openova.io/git-token-version' \
   'cutover-follower-'; do
   if grep -qF "${tok}" "${TMP}/off.yaml"; then
     fail "OFF render contains '${tok}' — the leg is not fully gated (single-region NOT a no-op)"
@@ -498,6 +498,18 @@ if [ -n "${BASE_TREE}" ]; then
         mv "${TMP}/${t}.nocv" "${TMP}/${t}.yaml"
       done
     fi
+    # And one more: SOV-240 replaces steps 05, 06, 07, 10 and 11 by upstream-flip, renumbers
+    # the steps after it, and the pin extractor reads a source url that names its registry
+    # through the variables, in EVERY topology; not the follower gitea leg. While origin/main
+    # lacks "stepName: upstream-flip", the documents of those templates are left out of BOTH
+    # trees; tests/cutover-contract.sh asserts the change. The axis switches itself off once
+    # origin/main holds it.
+    if ! grep -qx '  stepName: upstream-flip' "${TMP}/main.yaml"; then
+      for t in main off; do
+        awk '/^# Source: / {d = ($0 ~ /\/templates\/(03b-bootstrap-kit-pins|0[5-7]-[a-z-]+|08-egress-block-test-job|09-[a-z-]+|1[01]-[a-z]+-[a-z-]*pivot-job|rbac|secondary-pivot-script-configmap)\.yaml$/)} d != 1 {print}' "${TMP}/${t}.yaml" >"${TMP}/${t}.no240"
+        mv "${TMP}/${t}.no240" "${TMP}/${t}.yaml"
+      done
+    fi
     norm "${TMP}/main.yaml" >"${TMP}/main.norm"
     norm "${TMP}/off.yaml"  >"${TMP}/off.norm"
     if diff -q "${TMP}/main.norm" "${TMP}/off.norm" >/dev/null; then
@@ -512,42 +524,6 @@ if [ -n "${BASE_TREE}" ]; then
 else
   echo "  skip — no merge base with origin/main in this checkout (not fetched, or the history is cut); the token-absence gate above is the no-op proof"
 fi
-
-echo "[step6490] (a) step-05 pivots each secondary at its IN-CLUSTER gitea-http Service"
-# Extract step-05's podSpec script from the ON render and assert the secondary
-# chain seeds from the in-cluster svc (mirroring region-A), NOT the external door.
-python3 - "${TMP}/on.yaml" "${TMP}/step05.sh" <<'PY'
-import sys, yaml
-docs=[d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-for d in docs:
-    if d.get('kind')=='ConfigMap' and d['metadata']['name']=='cutover-step-05-flux-gitrepository-patch':
-        ps=yaml.safe_load(d['data']['podSpec'])
-        open(sys.argv[2],'w').write(ps['containers'][0]['args'][0]); break
-PY
-if grep -A1 'name: SECONDARY_INCLUSTER_GITEA_URL' "${TMP}/on.yaml" | grep -qF "${INCLUSTER}"; then
-  pass "step-05 SECONDARY_INCLUSTER_GITEA_URL env == ${INCLUSTER}"
-else
-  fail "step-05 does not set the secondary in-cluster URL to ${INCLUSTER}"
-fi
-if grep -qF 'sec_url_chain="${SECONDARY_INCLUSTER_GITEA_URL:-}"' "${TMP}/step05.sh"; then
-  pass "step-05 secondary candidate chain resolves to the in-cluster svc (not the external door)"
-else
-  fail "step-05 secondary chain does not use SECONDARY_INCLUSTER_GITEA_URL"
-fi
-# CTL-801 — each region's Gitea has its own database, which holds no token of
-# the writer's: step-05's SECONDARY leg builds the secondary's Flux Secret from
-# that region's own gitea-admin-secret (read with its kubeconfig) and never
-# applies region-A's /tmp/git-auth-secret.yaml (the writer's PAT) there.
-# #7901 — applied server-side: a client-side apply keeps the credential in the
-# Secret's last-applied annotation. tests/step05-secondary-chain.sh executes it.
-if grep -qF 'fol_pass=$(kubectl --kubeconfig "${skc}" -n "${FOLLOWER_GITEA_ADMIN_NAMESPACE}" get secret "${FOLLOWER_GITEA_ADMIN_SECRET}"' "${TMP}/step05.sh" \
-   && grep -qF 'kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret-follower.yaml' "${TMP}/step05.sh" \
-   && ! grep -qF -- '-f /tmp/git-auth-secret.yaml' <(grep -F 'kubeconfig "${skc}"' "${TMP}/step05.sh"); then
-  pass "step-05 wires the secondary's own gitea-admin-secret into its Flux secretRef, never the writer's PAT (CTL-801)"
-else
-  fail "step-05 does not build the secondary's Flux Secret from the region's own gitea-admin-secret, or applies region-A's PAT Secret there (CTL-801)"
-fi
-bash -n "${TMP}/step05.sh" && pass "step-05 script parses (bash -n)" || fail "step-05 script has a syntax error"
 
 echo "[step6490] (a) the shared secondary-mirror script pushes to the IN-CLUSTER Gitea + ls-remote gates"
 python3 - "${TMP}/on.yaml" "${TMP}/secmirror.sh" "${TMP}/secjob.yaml" <<'PY'
@@ -624,12 +600,6 @@ if grep -qF 'users/${GITEA_ADMIN_USERNAME}/tokens' "${TMP}/secmirror.sh" \
   pass "secondary-mirror.sh mints a token of its own region's database from the admin credential and revokes it (CTL-801)"
 else
   fail "secondary-mirror.sh does not mint a token of its own region's database from the admin credential (CTL-801)"
-fi
-# CTL-801: the follower leg of step 06 (secondary-pivot.sh) carries the same mint.
-if [ "$(grep -c -F 'trap revoke_follower_token EXIT' "${TMP}/on.yaml")" = "2" ]; then
-  pass "both in-region scripts (mirror and pivot) mint their token of the region's own database (CTL-801)"
-else
-  fail "the mirror and pivot scripts do not both mint a token of the region's own database (CTL-801)"
 fi
 # CTL-801: EXECUTE the mint against a stub curl: the token is minted with the admin
 # credential, revoked at exit and never printed; an empty credential stops at once.
@@ -802,12 +772,113 @@ else
   fail "one-secondary execution did not stamp the in-cluster mirror Job:"; sed 's/^/       /' "${TMP}/act.out"
 fi
 
+echo "[step6490] (c) SOV-240 — after the token copy the leg restarts each reader and waits for it"
+# A follower's continuum-controller reads GITEA_TOKEN from env at its start; the
+# deleted step 06 rolled it by writing slot 62's imageRegistry. It is the default reader.
+if [ ! -e "${REPO_ROOT}/clusters" ]; then # a tree of the chart alone, as tools/guards/cmd/release-own-tree builds
+  echo "  skip — this tree holds the chart alone: the reader and the Secret are compared with slot 62 in the repository"
+else
+want_reader="$(awk '$1 == "targetNamespace:" {print $2; exit}' "${REPO_ROOT}/clusters/_template/bootstrap-kit/62-bp-continuum.yaml")/$(awk '/define "continuum.fullname"/ {getline; print; exit}' "${REPO_ROOT}/products/continuum/chart/templates/_helpers.tpl")"
+want_secret="${want_reader%%/*}/$(awk '$1 == "tokenSecret:" {getline; print $2; exit}' "${REPO_ROOT}/products/continuum/chart/values.yaml")"
+if [ "${want_reader}" = "catalyst-system/continuum-controller" ] && [ "${want_secret}" = "catalyst-system/catalyst-gitea-token" ] \
+   && grep -qF "name: FOLLOWER_GIT_TOKEN_READERS, value: \"${want_reader}\"" "${TMP}/on.yaml" \
+   && grep -qF "name: FOLLOWER_GIT_TOKEN_SECRET, value: \"${want_secret}\"" "${TMP}/on.yaml"; then
+  pass "step 01 copies ${want_secret} and restarts ${want_reader}: slot 62's targetNamespace, the continuum chart's tokenSecret and fullname"
+else
+  fail "step 01's FOLLOWER_GIT_TOKEN_SECRET / _READERS are not '${want_secret}' / '${want_reader}' (slot 62's targetNamespace, the continuum chart's tokenSecret and fullname)"
+fi
+fi
+mkdir -p "${TMP}/tokrun"
+{ printf '%s\n' 'set -eu' SECONDARY_GITEA_NAMESPACE=gitea MIRROR_JOB_WAIT_SECONDS=5 MIRROR_JOB_POLL_SECONDS=1 PAT_SOURCE_NAMESPACE=catalyst-system \
+    PAT_SOURCE_SECRET_NAME=catalyst-gitea-token GITEA_PAT=testpat FOLLOWER_GIT_TOKEN_SECRET=catalyst-system/catalyst-gitea-token \
+    FOLLOWER_GIT_TOKEN_READERS=catalyst-system/continuum-controller FOLLOWER_GIT_TOKEN_ROLLOUT_SECONDS=7
+  # /tmp/ first: ${TMP} itself may hold /tmp/.
+  sed -e "s#/tmp/#${TMP}/tokrun/#g" -e "s#/secondary-kubeconfigs/#${TMP}/skc/#g" -e "s#/secondary-mirror/#${TMP}/smir/#g" "${TMP}/leg.body"
+  echo 'fi'
+} >"${TMP}/tok.sh"
+# Stub kubectl: logs each call; the Deployment exists while dep-present does, with the annotation in dep-annot; the copied Secret is at version 4711.
+cat >"${TMP}/kubectl" <<STUB
+#!/bin/sh
+echo "\$*" >>"${TMP}/tok-calls.log"
+for a in "\$@"; do case "\$a" in *succeeded*) echo 1; exit 0;; esac; done
+case "\$*" in
+  *"get deployment continuum-controller --ignore-not-found -o name"*) [ ! -e "${TMP}/dep-present" ] || echo deployment.apps/continuum-controller ;;
+  *"get secret catalyst-gitea-token -o jsonpath={.metadata.resourceVersion}"*) echo 4711 ;;
+  *git-token-version*) cat "${TMP}/dep-annot" 2>/dev/null || true ;;
+  *"rollout status"*) exit "\$(cat "${TMP}/rollout-rc")" ;;
+esac
+exit 0
+STUB
+chmod +x "${TMP}/kubectl"
+# tok_run <leg script> <present: yes|no> <annotation> <rollout rc>: runs the leg, sets tok_rc.
+tok_run() {
+  : >"${TMP}/tok-calls.log"; rm -f "${TMP}/dep-present"; printf '%s' "$3" >"${TMP}/dep-annot"; echo "$4" >"${TMP}/rollout-rc"
+  [ "$2" = no ] || : >"${TMP}/dep-present"
+  PATH="${TMP}:${PATH}" sh "$1" >"${TMP}/tok.out" 2>&1; tok_rc=$?
+}
+# tok_restarts: in the follower, the Secret is applied and its version read, then a patch by the catalyst field manager sets the version, restartedAt and restartedBy on the pod template, then the rollout is waited.
+tok_restarts() {
+  local a v p r
+  a=$(grep -n -- "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml apply --server-side .*-f ${TMP}/tokrun/sec-gitea-pat.yaml" "${TMP}/tok-calls.log" | cut -d: -f1)
+  v=$(grep -n -F -- "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml -n catalyst-system get secret catalyst-gitea-token -o jsonpath={.metadata.resourceVersion}" "${TMP}/tok-calls.log" | cut -d: -f1)
+  p=$(grep -n -F -- "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml -n catalyst-system patch deployment continuum-controller --type=merge --field-manager=catalyst-self-sovereign-cutover -p {\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"catalyst.openova.io/git-token-version\":\"4711\"," "${TMP}/tok-calls.log" | grep -E '"catalyst\.openova\.io/restartedAt":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z","catalyst\.openova\.io/restartedBy":"catalyst-self-sovereign-cutover"\}' | cut -d: -f1)
+  r=$(grep -n -F -- "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml -n catalyst-system rollout status deployment/continuum-controller --timeout=7s" "${TMP}/tok-calls.log" | cut -d: -f1)
+  [ "${tok_rc}" = 0 ] && [ -n "${a}" ] && [ -n "${v}" ] && [ -n "${p}" ] && [ -n "${r}" ] && [ "${a}" -lt "${v}" ] && [ "${v}" -lt "${p}" ] && [ "${p}" -lt "${r}" ]
+}
+tok_run "${TMP}/tok.sh" yes "" 0
+if tok_restarts && ! grep -qF testpat "${TMP}/tok.out"; then
+  pass "EXECUTED: after the token copy the leg restarts continuum-controller by a patch that sets the copied Secret's version, restartedAt and restartedBy, and waits for its rollout, never printing the token"
+else
+  fail "EXECUTED: the leg did not apply the Secret, read its version, then restart continuum-controller with it, then wait (rc=${tok_rc}):"; sed 's/^/       /' "${TMP}/tok-calls.log" "${TMP}/tok.out"
+fi
+# The same check refuses a leg that copies the token and restarts nothing, and one that does not wait.
+sed 's/ patch deployment / get deployment /' "${TMP}/tok.sh" >"${TMP}/tok-norestart.sh"
+sed 's/ rollout status / get /' "${TMP}/tok.sh" >"${TMP}/tok-nowait.sh"
+for m in norestart:"restarts nothing" nowait:"does not wait for the rollout"; do
+  tok_run "${TMP}/tok-${m%%:*}.sh" yes "" 0
+  if tok_restarts; then
+    fail "vacuity: the check passes a leg that ${m#*:} (SOV-240)"
+  else
+    pass "vacuity: the check refuses a leg that ${m#*:} (SOV-240)"
+  fi
+done
+tok_run "${TMP}/tok.sh" yes 4000 0
+if tok_restarts; then
+  pass "EXECUTED: a pod template that records an older version (4000) than the copied Secret's (4711) is restarted with 4711 and waited for"
+else
+  fail "EXECUTED: a reader that runs an older copy of the token was not restarted with the new one and waited for (rc=${tok_rc}):"; sed 's/^/       /' "${TMP}/tok-calls.log"
+fi
+# The same case refuses a leg that restarts the reader only when no version is recorded.
+sed 's/\[ "${rhave}" = "${tok_ver}" \]/[ -n "${rhave}" ]/' "${TMP}/tok.sh" >"${TMP}/tok-once.sh"
+tok_run "${TMP}/tok-once.sh" yes 4000 0
+if ! cmp -s "${TMP}/tok.sh" "${TMP}/tok-once.sh" && ! tok_restarts; then
+  pass "vacuity: the check refuses a leg that restarts the reader only when no version is recorded (SOV-240)"
+else
+  fail "vacuity: the check passes a leg that restarts the reader only when no version is recorded, or the comparison of step 01 was not found (SOV-240)"
+fi
+tok_run "${TMP}/tok.sh" yes 4711 0
+if [ "${tok_rc}" = 0 ] && ! grep -q ' patch deployment ' "${TMP}/tok-calls.log" && grep -q ' rollout status deployment/continuum-controller ' "${TMP}/tok-calls.log"; then
+  pass "EXECUTED: a pod template that already carries the copied Secret's version is not restarted again (a repeat run restarts nothing)"
+else
+  fail "EXECUTED: a repeat run with the same token restarted continuum-controller again (rc=${tok_rc}):"; sed 's/^/       /' "${TMP}/tok-calls.log"
+fi
+tok_run "${TMP}/tok.sh" no "" 0
+if [ "${tok_rc}" = 0 ] && ! grep -q -e ' patch deployment ' -e ' rollout status ' "${TMP}/tok-calls.log" && grep -qF 'catalyst-system/continuum-controller is not installed' "${TMP}/tok.out"; then
+  pass "EXECUTED: a follower without continuum-controller is passed, with a line that says so"
+else
+  fail "EXECUTED: a follower without continuum-controller was not passed cleanly (rc=${tok_rc}):"; sed 's/^/       /' "${TMP}/tok.out"
+fi
+tok_run "${TMP}/tok.sh" yes "" 1
+if [ "${tok_rc}" != 0 ] && grep -qF 'FATAL: secondary region me-east-215-b-1: catalyst-system/continuum-controller did not roll out with the copied token within 7s' "${TMP}/tok.out"; then
+  pass "EXECUTED: a rollout that does not finish stops step 01, naming the Deployment"
+else
+  fail "EXECUTED: a rollout that does not finish did not stop step 01 (rc=${tok_rc}):"; sed 's/^/       /' "${TMP}/tok.out"
+fi
+
 echo "[step6490] CTL-801 — the credential of each follower leg, from a FOLLOWER render (replicaRegion set)"
 # Each region's Gitea has its own database: a leg must read the region's own
 # gitea-admin-secret, keys username and password, and no Secret of the writer
-# region. Steps 01 and 11 stamp secondary-mirror-job.yaml; step 06 and the
-# release's follower Job stamp secondary-pivot-job.yaml (step 05:
-# tests/step05-secondary-chain.sh).
+# region. Steps 01 and 11 and the release follower Job stamp secondary-mirror-job.yaml.
 render "--set secondaryRegions.replicaRegion=hw-b --set mirrorResync.enabled=true" "${TMP}/follower.yaml"
 cm_key() { awk -v k="  $1: |" '$0==k{f=1;next} f&&/^[^ ]|^  [^ ]/{exit} f{print substr($0,5)}' "$2"; }
 leg_refs() { # every secretKeyRef of a Job manifest: <env>=<secret>/<key>, one line, sorted
@@ -815,9 +886,8 @@ leg_refs() { # every secretKeyRef of a Job manifest: <env>=<secret>/<key>, one l
 }
 want_refs="GITEA_ADMIN_PASSWORD=gitea-admin-secret/password GITEA_ADMIN_USERNAME=gitea-admin-secret/username "
 cm_key secondary-mirror-job.yaml "${TMP}/follower.yaml" >"${TMP}/leg-mirror.yaml"
-cm_key secondary-pivot-job.yaml "${TMP}/follower.yaml" >"${TMP}/leg-pivot.yaml"
 sed 's/key: "password"/key: "token"/; s/name: "gitea-admin-secret"/name: "catalyst-gitea-token"/' "${TMP}/leg-mirror.yaml" >"${TMP}/leg-mutant.yaml"
-for leg in "mirror:steps 01 and 11" "pivot:step 06 and the release follower Job" "mutant:VACUITY, a leg reading the writer's catalyst-gitea-token/token"; do
+for leg in "mirror:steps 01 and 11 and the release follower Job" "mutant:VACUITY, a leg reading the writer's catalyst-gitea-token/token"; do
   got="$(leg_refs "${TMP}/leg-${leg%%:*}.yaml")"
   case "${leg%%:*}:${got}" in
     mutant:"${want_refs}") fail "vacuity: leg_refs cannot tell a leg reading the writer's token (CTL-801)" ;;
@@ -837,7 +907,7 @@ fi
 
 echo
 if [ "${FAILURES}" -eq 0 ]; then
-  echo "[step6490] all assertions passed — single-region renders byte-identical (no-op proven by token-absence, origin/main diff, and execution), and with a secondary the leg mirrors into the region-local Gitea + pivots step-05 at the in-cluster svc + ls-remote gates."
+  echo "[step6490] all assertions passed — single-region renders byte-identical (no-op proven by token-absence, origin/main diff, and execution), and with a secondary the leg mirrors into the region-local Gitea + ls-remote gates."
   exit 0
 fi
 echo "[step6490] ${FAILURES} assertion(s) FAILED"

@@ -105,6 +105,8 @@ jobs:
       # SOV-175: the writer of the Sovereign object runs this image in every
       # region. The slot holds exactly one newTag line; a pin that is not found
       # fails the job instead of pushing nothing.
+      # SOV-240: cutover step 05 (upstream-flip) runs it too; its pin in the
+      # cutover chart values moves with it, one line marked sovereign-ops pin.
       - name: Pin the image in the slot of the Sovereign object writer
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -115,11 +117,15 @@ jobs:
           test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$f")" = 1
           sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$f"
           grep -x "      newTag: ${SHA_SHORT}" "$f"
+          v=platform/self-sovereign-cutover/chart/values.yaml
+          test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$v")" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$v"
+          grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$v"
 
       - name: Push the pin
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer (Refs SOV-175)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml platform/self-sovereign-cutover/chart/values.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer and cutover step 05 (Refs SOV-175 SOV-240)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}

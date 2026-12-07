@@ -331,7 +331,7 @@ var (
 		"RELEASE_JOB", "PULL_SECRET", "SECONDARY_HARBOR_NAMESPACE", "SECONDARY_GHCR_DEST_SECRET"}
 	prewarmSets = nameSet(append([]string{"UPSTREAM_BRANCH", "GHCR_DOCKERCONFIG", "GHCR_DOCKERCONFIG_NAMESPACE",
 		"SECONDARY_GHCR_SOURCE_NAMESPACE", "SECONDARY_GHCR_SOURCE_SECRET", "SECONDARY_KUBECONFIGS"}, composeCommon...)...)
-	promoteSets = nameSet(append([]string{"HOME", "UPSTREAM_PREFIX", "KIT_REWRITE", "PIN_EXTRACTOR", "SECONDARY_KUBECONFIGS",
+	promoteSets = nameSet(append([]string{"HOME", "UPSTREAM_PREFIX", "PIN_EXTRACTOR", "SECONDARY_KUBECONFIGS",
 		"SECONDARY_GITEA_NAMESPACE"}, composeCommon...)...)
 )
 
@@ -404,7 +404,7 @@ func ptrTo[T any](v T) *T { return &v }
 
 // followerJobsAgainstRender: the Jobs the delivery creates in a follower,
 // against the Jobs the render carries for it: step 03's prewarm Job as it is
-// (its name is generated in a dry run), and promote's from the follower pivot
+// (its name is generated in a dry run), and promote's from the follower mirror
 // Job, whose image, resources, security and pod settings it keeps.
 func followerJobsAgainstRender(t *testing.T, sent map[string]map[string]any, cms map[string]corev1.ConfigMap) []string {
 	t.Helper()
@@ -415,7 +415,7 @@ func followerJobsAgainstRender(t *testing.T, sent map[string]map[string]any, cms
 		}
 	}
 	prewarm := renderedJob(t, cms, "cutover-secondary-harbor-prewarm-script", "secondary-harbor-prewarm-job.yaml", "__REGION__", "region-b", "__REGISTRY_PIN_IP__", "")
-	pivot := renderedJob(t, cms, "cutover-secondary-pivot-script", "secondary-pivot-job.yaml")
+	mirror := renderedJob(t, cms, "cutover-secondary-mirror-script", "secondary-mirror-job.yaml")
 	seen := map[string]bool{}
 	for k, o := range sent {
 		if !strings.HasPrefix(k, "region-b.Job.") {
@@ -429,14 +429,14 @@ func followerJobsAgainstRender(t *testing.T, sent map[string]map[string]any, cms
 			diff(k+" labels", j.Labels, prewarm.Labels)
 		case strings.HasPrefix(j.GenerateName, "sovereign-release-check-") || strings.HasPrefix(j.GenerateName, "sovereign-release-promote-"):
 			seen[strings.Split(j.GenerateName, "-")[2]] = true
-			got, want := j.Spec.Template.Spec, pivot.Spec.Template.Spec
+			got, want := j.Spec.Template.Spec, mirror.Spec.Template.Spec
 			c, wc := got.Containers[0], want.Containers[0]
 			diff(k+" image", c.Image, wc.Image)
 			diff(k+" imagePullPolicy", c.ImagePullPolicy, wc.ImagePullPolicy)
 			diff(k+" resources", c.Resources, wc.Resources)
 			diff(k+" securityContext", c.SecurityContext, wc.SecurityContext)
 			diff(k+" pod securityContext", got.SecurityContext, want.SecurityContext)
-			diff(k+" namespace", j.Namespace, pivot.Namespace)
+			diff(k+" namespace", j.Namespace, mirror.Namespace)
 		default:
 			d = append(d, "an unexpected Job in the follower: "+k)
 		}

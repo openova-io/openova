@@ -21,7 +21,7 @@
 # the signup rule [a-z][a-z0-9-]{2,30}; org-.* stays for the legacy
 # org-<uuid> namespaces. NEVER put a {m,n} quantifier in a reflector list.
 # Refs #3383, #4246, #4293, #4328, #4423.
-# Rendered once (ssa IfNotPresent: Flux creates it from the seed, never writes it back) for its writers after first boot: platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml, platform/harbor/chart/templates/pull-robot-job.yaml, scripts/local-pack.sh.
+# Rendered once (ssa IfNotPresent: Flux creates it from the seed, never writes it back) for its writers after first boot: platform/harbor/chart/templates/pull-robot-job.yaml, scripts/local-pack.sh.
 apiVersion: v1
 kind: Secret
 metadata:

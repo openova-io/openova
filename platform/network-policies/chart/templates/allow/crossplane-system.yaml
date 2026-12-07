@@ -16,21 +16,21 @@ ClusterProviderConfig cloud (clusters/_template/infrastructure/base/
 provider-config-cloud.yaml line 56; no pod of the namespace must find it
 closed). The Crossplane pod (label app=crossplane) pulls the packages from
 xpkg.upbound.io (provider-opentofu.yaml line 73, function-patch-and-
-transform.yaml line 22) and, after step crossplane-provider-pivot of the
-cutover, from harbor.<sovereignFQDN>/proxy-xpkg through the gateway
-(11-crossplane-provider-pivot-job.yaml line 4).
+transform.yaml line 22); those lines do not read the variables of step
+upstream-flip of the cutover yet, so no step moves them to
+harbor.<sovereignFQDN>/proxy-xpkg, through the gateway (found file).
 The provider pod (label pkg.crossplane.io/provider=provider-opentofu, which
 Crossplane gives the pods of a Provider and tests/acceptance/sovereign/
 internal/suite/check_state_canary.go line 52 selects them by) runs tofu init
 for every Workspace, which installs the OpenTofu providers only from the OCI
 mirror of the CLI configuration (clusters/_template/infrastructure/providers/
-base/opentofu-cli-config.yaml line 31, repository_template): ghcr.io, and the
+base/opentofu-cli-config.yaml line 32, repository_template): REGISTRY_HOST,
+ghcr.io until the cutover, and the
 host ghcr.io serves every blob from, pkg-containers.githubusercontent.com
 (infra/providers/_shared/cloudinit-control-plane.tftpl line 81), by name as
-ring 3 names them (catalyst.yaml line 59). After the cutover, step
-crossplane-provider-pivot rewrites the mirror to the Sovereign's own registry
-(11-crossplane-provider-pivot-job.yaml lines 4 to 6 and 510): registry_host,
-the host of sovereign.harborPublicURL (line 162), registry.<sovereignFQDN>
+ring 3 names them (catalyst.yaml line 59). After step upstream-flip of the
+cutover sets REGISTRY_HOST, the mirror names the Sovereign's own
+registry, the host of sovereign.harborPublicURL, registry.<sovereignFQDN>
 (kit slot 06a line 1170). The Harbor chart serves that name through the
 Gateway cilium-gateway of kube-system (platform/harbor/chart/templates/
 httproute.yaml lines 32 to 39, gateway.host of slot 19 line 427) to its

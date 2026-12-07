@@ -29,8 +29,7 @@
 #   3 source unreadable: step 01 fails, local main is not created
 #   4 follower leg with the ref step 01 hands it: its local main == candidate;
 #     with an empty ref (re-run): its own commit is kept
-#   5 render: the branch step 01 writes is the branch step 05 points Flux at,
-#     and step 01 hands its resolved ref to the follower Job it stamps
+#   5 render: step 01 hands its resolved ref to the follower Job it stamps
 # On origin/main before this change cases 1, 2, 3 and 4 FAIL.
 #
 # Usage: bash step7922-cutover-keeps-candidate.sh [chart-dir]   (CI passes the chart dir)
@@ -55,7 +54,7 @@ if ! helm template ssc "${CHART_DIR}" --set sovereign.fqdn="${FQDN}" \
   echo "helm template failed:"; cat "${TMP}/render.err"; exit 1
 fi
 
-# Slice the two scripts, their env and the step-05 branch out of the RENDER.
+# Slice the two scripts and their env out of the RENDER.
 python3 - "${TMP}/on.yaml" "${TMP}" <<'PY'
 import sys, yaml, shlex
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
@@ -76,9 +75,6 @@ for d in docs:
         open(out + '/step01.sh', 'w').write(c['args'][0])
         envfile(c.get('env', []), out + '/step01.env')
         open(out + '/step01.branch', 'w').write(env_of(c, 'UPSTREAM_BRANCH'))
-    elif name == 'cutover-step-05-flux-gitrepository-patch':
-        c = yaml.safe_load(d['data']['podSpec'])['containers'][0]
-        open(out + '/step05.branch', 'w').write(env_of(c, 'BRANCH'))
     elif name == 'cutover-secondary-mirror-script':
         open(out + '/secmirror.sh', 'w').write(d['data']['secondary-mirror.sh'])
         raw = d['data']['secondary-mirror-job.yaml']
@@ -200,10 +196,7 @@ run_script "${TMP}/secmirror.env" "${TMP}/secmirror.sh" "${fx}" "" "export SOURC
   && pass "with an empty ref (a re-run after the pivot) the follower keeps its own commit" \
   || fail "with an empty ref the follower leg exited $(rc_of "${fx}") and left main at $(sha_of "${fx}/gitea/openova/openova.git" refs/heads/main | cut -c1-9), want its own ${own:0:9}"
 
-echo "[step7922-candidate] (5) render: one branch from step 01 to step 05, and the ref handed to the follower"
-b01="$(cat "${TMP}/step01.branch")"; b05="$(cat "${TMP}/step05.branch" 2>/dev/null)"
-[ -n "${b01}" ] && [ "${b01}" = "${b05}" ] && pass "step 01 writes local '${b01}', the branch step 05 points Flux at" \
-  || fail "step 01 writes '${b01}' but step 05 points Flux at '${b05:-?}'"
+echo "[step7922-candidate] (5) render: the ref handed to the follower"
 grep -q 'value: "__SOURCE_REF__"' "${TMP}/secjob.raw" && grep -q 's#__SOURCE_REF__#${src_ref:-}#g' "${TMP}/step01.sh" \
   && pass "the follower Job carries SOURCE_REF, and step 01 substitutes its resolved ref into it" \
   || fail "the follower Job is not handed the ref step 01 resolved"

@@ -14,7 +14,7 @@ func ghcrPull(ns, meta string) string {
 
 const (
 	renderOnceAnnotation = "  annotations:\n    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent\n    reflector.v1.k8s.emberstack.com/reflection-allowed: \"true\"\n"
-	pullWriters          = "platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml, platform/harbor/chart/templates/pull-robot-job.yaml, scripts/local-pack.sh"
+	pullWriters          = "platform/harbor/chart/templates/pull-robot-job.yaml, scripts/local-pack.sh"
 )
 
 // laterWriterTree is a repository whose folder clusters/a, rendered from a

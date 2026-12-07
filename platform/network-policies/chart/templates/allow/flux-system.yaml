@@ -15,10 +15,10 @@ inside the namespace (artifacts on 9090, events on 9090).
 Out: the API server (every controller); Gitea of namespace gitea on 3000
 (the GitRepository of every Organization, GiteaInClusterURL of
 core/controllers/organization/internal/controller/organization_controller.go
-line 200, and the platform's own GitRepository after step
-flux-gitrepository-patch of the cutover,
-platform/self-sovereign-cutover/chart/templates/05-flux-gitrepository-patch-job.yaml
-line 28); the API server of each Organization's vCluster, pod port 8443
+line 200, and the platform's own GitRepository after step upstream-flip of
+the cutover sets SOVEREIGN_CONSUME of flux-system/sovereign-variables,
+platform/self-sovereign-cutover/chart/templates/05-upstream-flip-job.yaml);
+the API server of each Organization's vCluster, pod port 8443
 (server https://vcluster.<slug>:443 of the kubeconfig the Kustomizations
 and HelmReleases apply through, core/controllers/organization/internal/
 gitops/manifests.go line 1045; the namespace baseline of the Organization
@@ -28,8 +28,8 @@ app=source-controller) fetches the platform's GitRepository from github.com
 provisioner/provisioner.go line 3288), the OCI HelmRepositories of every
 kit slot from ghcr.io and its blob host (oci://ghcr.io/openova-io, for
 example slot 03 line 44), the vCluster charts from charts.loft.sh (slot 60
-line 116) and, after step helmrepository-patches of the cutover, the local
-registry registry.<sovereign FQDN> through the gateway (harborPublicURL,
+line 116) and, after step upstream-flip of the cutover sets REGISTRY_HOST,
+the local registry registry.<sovereign FQDN> through the gateway (harborPublicURL,
 slot 06a line 1170).
 */ -}}
 {{- define "allow.flux-system.rules" }}

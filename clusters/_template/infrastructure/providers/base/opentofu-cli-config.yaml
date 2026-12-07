@@ -13,9 +13,10 @@
 # the mirror holds are listed in opentofu-providers.yaml. The pull credential is the
 # Secret that REGISTRY_PULL_SECRET names (ghcr-pull; the reflector keeps its copy in
 # crossplane-system), mounted at /etc/opentofu/oci; a credential file that cannot be
-# read fails init. The cutover moves this address to the Sovereign's registry
-# (SOV-343). The Kustomization infrastructure-providers substitutes from
-# sovereign-variables, and Flux writes a doubled dollar sign as one: the template
+# read fails init. The Kustomization infrastructure-providers substitutes from
+# sovereign-variables: the host is REGISTRY_HOST (ghcr.io when unset), so the
+# cutover's step upstream-flip moves this address to the Sovereign's registry,
+# which holds the same path. Flux writes a doubled dollar sign as one: the template
 # reaches OpenTofu with the interpolations of namespace and type.
 apiVersion: v1
 kind: ConfigMap
@@ -28,7 +29,7 @@ data:
   .tofurc: |
     provider_installation {
       oci_mirror {
-        repository_template = "ghcr.io/openova-io/tofu-providers/$${namespace}/$${type}"
+        repository_template = "${REGISTRY_HOST:=ghcr.io}/openova-io/tofu-providers/$${namespace}/$${type}"
         include             = ["registry.opentofu.org/*/*"]
       }
     }

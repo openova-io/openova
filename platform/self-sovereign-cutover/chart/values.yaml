@@ -32,8 +32,8 @@ sovereign:
   fqdn: "example.local"
   # Local Harbor URL (in-cluster Service form). Used by step 02
   # (harbor-projects) and step 03 (harbor-prewarm). The PUBLIC
-  # `registry.<sovereign.fqdn>` URL is what registries.yaml v2 + step 06
-  # (helmrepository-patches) rewrite to (since containerd + Flux
+  # `registry.<sovereign.fqdn>` URL is what registries.yaml v2 (step 04) and
+  # the upstream flip (step 05, REGISTRY_HOST) point at (since containerd + Flux
   # source-controller resolve through public DNS, not in-cluster
   # CoreDNS). NB: the HTTPRoute hostname is `registry.<sov>`, NOT
   # `harbor.<sov>` — see `clusters/_template/bootstrap-kit/19-harbor.yaml`
@@ -61,15 +61,6 @@ sovereign:
   giteaInternalURL: "http://gitea-http.gitea.svc.cluster.local:3000"
   # ↓ overlay supplies https://gitea.${SOVEREIGN_FQDN} (informational; jobs use internal URL).
   giteaPublicURL: "https://gitea.example.local"
-  # ↓ overlay required for real cutover (uses ${SOVEREIGN_FQDN}).
-  #    #2940 Phase 3: Step 07 pivots the catalyst-api issuer envs
-  #    (CATALYST_PIN_ISSUER / CATALYST_HANDOVER_JWT_ISSUER) + the
-  #    catalyst-runtime-config console/api-public URL keys to this
-  #    value, then read-back-asserts zero openova.io residue. The Job
-  #    FAILS FATAL if left at the example default — a cutover that
-  #    skipped the issuer pivot would pass the egress hold while every
-  #    token still carried a mothership `iss`.
-  consolePublicURL: "https://console.example.local"
 
 # ── plane-isolation carve-out for the cutover Job namespace ───────────
 # (#3821 mgmt-era, Refs #3379 #3642; #4325 de-vcluster update, Refs #4291 #4293)
@@ -195,48 +186,16 @@ gitea:
     namespace: "gitea"
     usernameKey: "username"
     passwordKey: "password"
-
-  # #4967 (Refs #3379 #4885) — self-healing re-assert of the Gitea admin
-  # password before step-06's authenticated Gitea-API calls (the demirror
-  # PATCH + the git clone/push).
-  #
-  # ROOT CAUSE (hw236 live cutover step-06 demirror 401). step-06 authenticates
-  # to Gitea with BasicAuth gitea_admin:<gitea-admin-secret.password>. step-04
-  # registry-pivot rolls the gitea image ~minutes earlier; on a gitea Pod
-  # restart the init container re-seeds the admin password from the Secret via
-  # GITEA_ADMIN_PASSWORD_MODE=keepUpdated. If that re-sync races / no-ops / is
-  # reverted by a CNPG restore, the LIVE DB password DRIFTS from the Secret and
-  # EVERY admin-API auth 401s `user's password is invalid [uid:1 name:
-  # gitea_admin]`. bp-gitea's admin-secret Helm-lookup pin + the #4885
-  # bp-reloader roll SHRINK the drift window but do not CLOSE it.
-  #
-  # FIX. Phase-1.4 of 06-helmrepository-patches-job.yaml execs
-  # `gitea admin user change-password` in the live gitea Pod to force the DB row
-  # to match the Secret BEFORE the first authenticated call. The CLI writes the
-  # users table directly (no admin session needed) so it heals even while the
-  # API is 401ing. Best-effort: if the Pod can't be resolved it logs and falls
-  # through to the PATCH (either succeeds — no drift — or fails the same clear
-  # 401 as before; no regression). The cutover runner already has pods/exec.
-  adminPasswordReassert:
-    # Flip false only where the cutover runner is barred from execing the gitea
-    # Pod (then the demirror relies on keepUpdated + reloader having converged).
-    enabled: true
-    # Host namespace where bp-gitea runs. Post-#4325 de-vcluster gitea lives in
-    # the native host `gitea` namespace.
-    namespace: "gitea"
-    # Label selector for the live gitea Pod. Upstream gitea 10.5.0 renders a
-    # Deployment (pod name gitea-<hash>-<id>), so we select by label, not an
-    # index. Release name is `gitea` on Sovereigns (matches sso-configure #2818).
-    podSelector: "app.kubernetes.io/name=gitea,app.kubernetes.io/instance=gitea"
-    # Container inside the gitea Pod that carries the `gitea` CLI.
-    containerName: "gitea"
+  # The re-assert of the Gitea admin password (adminPasswordReassert, #4967)
+  # ran in the deleted step helmrepository-patches only, and went with it
+  # (SOV-240).
 
 # #4557 (Refs #3379 #3642 #3811): durable host bridge of `gitea-admin-secret`
 # into THIS chart's release namespace (`catalyst`).
 #
 # WHY THIS EXISTS. Every cutover step Job that needs the Gitea admin
-# credential (06-helmrepository-patches, 07-catalyst-api-env-patch,
-# 09-gitea-token-mint, 10-vcluster-registry-pivot, 11-mirror-resync) is
+# credential (09-gitea-token-mint, 11-mirror-resync and the follower mirror
+# script) is
 # stamped by catalyst-api into the cutover release namespace (`catalyst`) and
 # reads `gitea-admin-secret` via a Kubernetes `secretKeyRef`. A secretKeyRef
 # resolves ONLY in the Pod's own namespace — there is no cross-namespace
@@ -277,8 +236,8 @@ giteaAdminSecretBridge:
   # bridge Secret is never emitted into the release namespace. Once the cutover
   # HR reaches Ready (no drift) helm-controller does NOT re-render, so the
   # render-time bridge stays absent indefinitely and the first cutover step Job
-  # that references `gitea-admin-secret` (06-helmrepository-patches /
-  # 09-gitea-token-mint, secretKeyRef in the Pod's OWN namespace) fails
+  # that references `gitea-admin-secret` (09-gitea-token-mint, secretKeyRef in
+  # the Pod's OWN namespace) fails
   # `CreateContainerConfigError: secret "gitea-admin-secret" not found` → the
   # cutover wedges at step-06 (live on prov 17c2e8b2).
   #
@@ -313,48 +272,16 @@ giteaAdminSecretBridge:
     # forensics for a day by default, then auto-GC.
     ttlSecondsAfterFinished: 86400
 
-# GitRepository pivot credential — step 05 (flux-gitrepository-patch). #3536.
+# The Gitea token of the cutover's git legs. #3536 #5262.
 #
-# THE BUG (hw138/hw136 keystone catch, Refs #3379): step 05 repoints
-# GitRepository/openova from public github.com to the local Gitea, but the
-# cloud-init bootstrap GitRepository carries NO secretRef (public GitHub
-# clones anonymously). bp-gitea sets service.REQUIRE_SIGNIN_VIEW=true
-# (platform/gitea/chart/values.yaml) — anonymous clone of the local Gitea
-# 401s "authentication required" even for a PUBLIC repo (PROVEN live on
-# hw133, see products/catalyst/.../org-tenants-gitrepo-auth-secret.yaml).
-# So after the pivot, source-controller can never fetch the local source →
-# step 06's HelmRepository URL rewrites never reconcile → step 08's bounded
-# pivot-wait can never converge → the 600s deny-egress hold never runs →
-# cutoverComplete=false. The Gitea PAT was only minted at step 09 (after
-# step 08), which is too late.
-#
-# THE FIX: step 05 wires a Flux basic-auth Secret into
-# GitRepository.spec.secretRef BEFORE flipping the URL, using the
-# `catalyst-gitea-token` PAT (key `token`) that bp-catalyst-platform's
-# pre-install hook already minted at BOOTSTRAP — long before cutover fires.
-# This is the identical credential + pattern issue #3454 used for the
-# openova-org-tenants GitRepository. A Gitea PAT is accepted as the HTTP
-# git password (REQUIRE_SIGNIN_VIEW=true → anonymous 401, PAT → 200).
-#
-# Flux GitRepository.spec.secretRef accepts only `name` (no namespace) and
-# resolves it in the GitRepository's OWN namespace (flux-system). The PAT
-# Secret lives in catalyst-system, so step 05 reads it and materialises a
-# basic-auth Secret in flux-system (keys username/password) that the
-# GitRepository can reference.
-#
-# #5262 — this block is ALSO the PAT source for the git clone/push legs of
-# step-01 (gitea-mirror, #3584), step-10 (vcluster-registry-pivot) and
-# step-11 (crossplane-provider-pivot): they read the token at runtime via
-# kubectl and embed `<username>:<PAT>@` in the git remote URL. Steps 10/11
-# previously authenticated with the gitea-admin-secret password, which can
-# rotate out from under Gitea's DB on a mid-cutover bp-gitea re-render
-# (live hw277: clone 401 / git exit 128); the step-09 re-minted PAT is
-# fresh-per-cutover by construction and immune to that drift.
+# The `catalyst-gitea-token` PAT (key `token`) that bp-catalyst-platform's
+# pre-install hook mints at BOOTSTRAP, long before cutover fires. A Gitea PAT is
+# accepted as the HTTP git password (bp-gitea sets REQUIRE_SIGNIN_VIEW=true, so
+# an anonymous clone 401s). Step 01 (gitea-mirror), step 03 and the day-two
+# reconciler read it at runtime via kubectl and embed `<username>:<PAT>@` in the
+# git remote URL; step 05 (upstream-flip) copies it into a file of its pod's own
+# memory volume and commits the flipped variables documents with it.
 gitRepositorySecretRef:
-  # Destination basic-auth Secret name (created/updated by step 05 in the
-  # GitRepository's namespace = gitopsRepository.namespace). The
-  # GitRepository's spec.secretRef.name is patched to this.
-  destSecretName: "cutover-gitea-git-auth"
   # Source PAT Secret minted at bootstrap by bp-catalyst-platform
   # (templates/catalyst-gitea-token-secret.yaml). catalyst-platform's
   # HelmRelease has targetNamespace: catalyst-system, so the Secret lands
@@ -400,34 +327,6 @@ harbor:
     # Secrets of dockerconfigjson type carry their value under
     # `.dockerconfigjson`; step 02 parses it for username/password.
     dockerConfigKey: ".dockerconfigjson"
-  # Mothership-side auth entries to STRIP from `ghcr-pull` Secret's
-  # `.dockerconfigjson` during step-06 Phase-0 (TBD-V24 MISS-2, chart
-  # 0.1.35). Once cutover lands and harbor.<sov-fqdn> auth is merged
-  # in, the original ghcr.io + harbor.openova.io auth entries are no
-  # longer needed — Catalyst-authored images pull through the local
-  # Harbor proxy-cache via containerd registries.yaml v2 (step 04),
-  # not through Flux source-controller against upstream GHCR.
-  # Stripping enforces credential hygiene: post-cutover the cluster
-  # CANNOT silently fall back to mothership-side registries even
-  # under a regression. CLAUDE.md §3 Principle #11 ("Sovereigns must
-  # be independent of openova-io after handover") is the canonical
-  # source for the list — keep this list in lockstep with the 4
-  # tether URL families enumerated there. Idempotent: re-runs with
-  # entries already gone are no-ops. (Refs #2034)
-  mothershipAuthsToStrip:
-    - "ghcr.io"
-    - "harbor.openova.io"
-    # TBD-V24 MISS-3 (chart 0.1.37, 2026-05-20): xpkg.upbound.io is the
-    # Crossplane Provider package upstream — Step 11 pivots every
-    # `Provider.spec.package` literal from xpkg.upbound.io to
-    # `harbor.<sov-fqdn>/proxy-xpkg`, so any standing auth for the
-    # upstream xpkg host on the ghcr-pull Secret is no longer needed.
-    # Strip it for the same credential-hygiene rationale as the other
-    # mothership entries above (CLAUDE.md §3 Principle #11). Defence-
-    # in-depth: even though ghcr-pull rarely carries xpkg auth today
-    # (Provider packages typically pull anonymously), an operator
-    # overlay that adds xpkg credentials gets the same clean-up here.
-    - "xpkg.upbound.io"
   # G66 #2615 (2026-05-31): push-mode projects for skopeo native
   # uploads of openova-io application images. Distinct from
   # proxyProjects (which are proxy-cache mode with upstream
@@ -666,7 +565,7 @@ offlineMirror:
     # per-Org vcluster distro image — un-mirrorable on the host plane (it runs
     # inside each Org's vcluster, not a host workload).
     - "rancher/k3s"
-    # vcluster control-plane image — step-10 vcluster-registry-pivot owns it.
+    # vcluster control-plane image — its pivot step was deleted (SOV-240).
     - "loft-sh/vcluster"
   # Substrings from excludedImageSubstrings that step-03 STILL copies into
   # local Harbor (they stay out of the step-08 roll-set). step-10 only
@@ -1310,24 +1209,22 @@ prewarm:
   # it; an operator MAY still HEAD-warm a proxy-cache project via overlay.
   images: []
 
-# GitOps source — Flux GitRepository in flux-system namespace that step
-# 05 (flux-gitrepository-patch) patches to point at local Gitea.
+# GitOps source — the Flux GitRepository in flux-system that step 01 reads for
+# the release this Sovereign was installed from.
 gitopsRepository:
   name: "openova"
   namespace: "flux-system"
 
-# HelmRepository patch list — step 06 (helmrepository-patches) iterates
-# this list and replaces oci://ghcr.io/openova-io →
-# oci://harbor.<sov-fqdn>/openova-io for every entry. Default is
-# materialised by listing the bp-* HelmRepositories the bootstrap-kit
-# ships; per-Sovereign overlays may extend the list with operator-added
-# Application Blueprints.
+# The kit's chart repositories by name: step 03 (harbor-prewarm) mirrors each
+# into the local registry, under the path the upstream flip (step 05) points
+# the sources at. Default is materialised by listing the bp-* HelmRepositories
+# the bootstrap-kit ships; per-Sovereign overlays may extend the list with
+# operator-added Application Blueprints.
 helmRepositories:
   namespace: "flux-system"
   upstreamPrefix: "oci://ghcr.io/openova-io"
-  # Local prefix is computed at runtime from sovereign.harborPublicURL
-  # so we don't double-encode the FQDN here. Step 06 PodSpec carries
-  # the pivot script that does the substitution.
+  # The local prefix is computed at runtime from sovereign.harborPublicURL,
+  # so the FQDN is not encoded here.
   names:
     - "bp-cilium"
     - "bp-gateway-api"
@@ -1410,564 +1307,13 @@ helmRepositories:
     # ghcr.io). Caught live on t22.omantel.biz 2026-05-18.
     - "openova-catalog"
 
-  # ── #5436: region-A pivot READ-BACK assert ────────────────────────────
-  #
-  # Step-06 used to report `success` whenever every `kubectl patch` CALL
-  # returned zero — it never read the cluster back. An HelmRepository the
-  # Phase-0.9 enumeration missed (org-tenant pipeline seeds one AFTER the
-  # enumeration ran) or one Flux reverted from a durable source Phase-2/2b
-  # did not rewrite was invisible: the step exited 0 and catalyst-api
-  # recorded `step.helmrepository-patches.result=success` on a Sovereign
-  # whose charts still resolved to the mothership (live hw290 2026-07-27,
-  # six flux-system HRs on oci://ghcr.io/openova-io with the step green).
-  # Step-06 now read-back-asserts region-A the same way the #5359
-  # secondary-region leg already asserted every secondary.
-  #
-  # Names tolerated by the read-back. This MUST mirror the slot-managed
-  # self-reference whitelist step-08's own offender scan applies
-  # (08-egress-block-test-job.yaml, count_offenders' `grep -vE`) — the
-  # step-06 assert must never be STRICTER than the step-08 gate that
-  # follows it, or a cutover step-08 would pass dies at step-06 instead.
-  readbackExcludeNames:
-    - "bp-newapi"
-    - "bp-self-sovereign-cutover"
-  # Kustomizations re-poked (alongside the `openova` GitRepository) inside
-  # the read-back's bounded convergence window, so a durable Phase-2/2b
-  # rewrite is pulled + re-applied rather than waited out at the polling
-  # interval. `bootstrap-kit` carries the slot HelmRepositories;
-  # `org-tenants` carries the per-Org tenant HelmRepositories Phase-2b
-  # rewrites. All are in flux-system; a name that does not exist is a
-  # harmless no-op (the annotate is `|| true`).
-  readbackReconcileKustomizations:
-    - "bootstrap-kit"
-    - "org-tenants"
-
-  # ── #6293: per-Org tenant HelmRepository DURABLE-SOURCE pivot (Phase-2b) ──
-  #
-  # The six shared bp-* HelmRepositories the per-Org overlays sourceRef
-  # (bp-keycloak / bp-newapi / bp-wordpress-tenant / bp-openclaw /
-  # bp-stalwart-tenant / bp-agenity) are NOT owned by bootstrap-kit. The
-  # catalyst-api org-tenant pipeline writes them to
-  # clusters/<fqdn>/org-tenants/helmrepositories.yaml on a DEDICATED branch
-  # and the org-tenants Kustomization re-applies that file every 1m with
-  # prune=true. A live `kubectl patch` of an object under that Kustomization
-  # is reverted before it can matter — hw296 measured bp-keycloak at
-  # metadata.generation 101 while step-06 logged `live-K8s ok=4 fail=0`.
-  #
-  # `branch` MUST equal the branch three other places already agree on:
-  #   - products/catalyst/chart/templates/org-services/
-  #     org-repo-gitrepository.yaml  → spec.ref.branch
-  #   - the same chart's gitea-org-repo-bootstrap-job.yaml → the branch it
-  #     creates
-  #   - catalyst-api's CATALYST_GITOPS_BRANCH → where the writer pushes
-  # Override all four together or not at all.
+  # The Kustomization that applies the org-tenants branch (products/catalyst/chart
+  # org-services/org-repo-kustomization.yaml, default org-tenants). Step 07 (file 08-)
+  # asks it to reconcile and its host gate waits on it when it exists
+  # (ORG_TENANTS_KUSTOMIZATION). Renaming it also means renaming it in
+  # egressTest.hostKustomizationGate.names.
   orgTenantsSource:
-    enabled: true
-    branch: "org-tenants"
-    # Flux GitRepository poked after the push so the pivot lands on the next
-    # reconcile instead of the polling interval. A name that does not exist is
-    # a harmless no-op (the annotate is `|| true`).
-    gitRepositoryName: "openova-org-tenants"
-    gitRepositoryNamespace: "flux-system"
-    # The Kustomization that applies that branch (products/catalyst/chart
-    # org-services/org-repo-kustomization.yaml, default org-tenants). Step 08
-    # reads both names (ORG_TENANTS_GITREPO, ORG_TENANTS_KUSTOMIZATION): its
-    # #3526 check pokes them and its #3376 gate waits on the Kustomization.
-    # Renaming it also means renaming it in readbackReconcileKustomizations above
-    # and egressTest.hostKustomizationGate.names.
     kustomizationName: "org-tenants"
-
-  # ── #6309: per-Org `<slug>/catalyst-tenant` DURABLE-SOURCE pivot (Phase-2d) ─
-  #
-  # THE THIRD REPO CLASS. Three kinds of GitOps repo carry HelmRepository URLs
-  # on a Sovereign; before 0.1.188 the cutover pivoted two of them:
-  #
-  #   clusters/_template/bootstrap-kit  committed in-repo    step-05 / step-06
-  #   clusters/<fqdn>/org-tenants       catalyst-api         Phase-2b (#6293)
-  #   <slug>/catalyst-tenant            org-services/        NOTHING
-  #                                       provisioning
-  #
-  # The third is one repo PER ORGANIZATION, written by GeneratePerOrgAppsTree
-  # into `vcluster/apps/` + `vcluster/host-apps/`, and reconciled onto the host
-  # `<slug>` namespace by the org-controller's `catalyst-tenant-<slug>-apps` /
-  # `-host-apps` Kustomizations. Because the per-Org Kustomization carries
-  # `targetNamespace: <slug>`, those HelmRepositories land OUTSIDE
-  # helmRepositories.namespace — which is why assert_region_a_pivot (scoped to
-  # flux-system) structurally cannot see them and step-11's cluster-wide `-A`
-  # scan is what caught them on hw296:
-  #
-  #   walkfour/bp-stalwart-tenant = oci://ghcr.io/openova-io
-  #   walkfive/bp-stalwart-tenant = oci://ghcr.io/openova-io
-  #
-  # THE COUNT SCALES WITH THE NUMBER OF ORGANIZATIONS. That is the whole reason
-  # this must be a cutover step and not a manual repair: the more the platform
-  # is used, the more offenders a cutover inherits. The scan is therefore driven
-  # from the LIVE Organization list — Organization CRs UNION the live
-  # `catalyst-tenant-*` Flux GitRepositories — and never from a curated set. An
-  # Org created five minutes before the cutover is scanned like any other.
-  #
-  # The generator itself is already correct: #5629/#5527 resolveCatalogOCIBase
-  # reads the step-07 CATALYST_LOCAL_REGISTRY_URL stamp as its FIRST branch, so
-  # every per-Org tree written after the cutover is born pivoted. This leg is for
-  # the trees written before it, whose only other trigger is a day-2 app install.
-  perOrgTenantSource:
-    enabled: true
-    # MUST track the org-controller's perOrgTenantRepoName constant
-    # (core/controllers/organization/internal/controller/per_org_flux.go) and
-    # org-services/provisioning's TENANT_GITOPS_REPO. One naming decision seen
-    # from three sides; a mismatch is a silent no-op.
-    repoName: "catalyst-tenant"
-    branch: "main"
-    # Where the per-Org GitRepository + Kustomizations live (per_org_flux.go
-    # creates them in flux-system, not in the Org namespace).
-    fluxNamespace: "flux-system"
-    # The trees the per-Org Kustomizations actually reconcile
-    # (gitops/perorg_apps_tree.go PerOrgAppsDir + PerOrgHostAppsDir). Both sit
-    # under `vcluster/`, so one entry covers them; rewriting anything outside a
-    # reconciled path would be divergence with no reconciler behind it.
-    treePaths:
-      - "vcluster"
-    # Suffixes of the HR-owning per-Org Kustomizations, appended to
-    # `<repoName>-<slug>-`. These are the objects whose re-apply the Stage-2
-    # read-back waits to OBSERVE (status.lastHandledReconcileAt == the poked
-    # token) before certifying the pivot durable.
-    kustomizationSuffixes:
-      - "apps"
-      - "host-apps"
-    # Presence is probed before listing, and ABSENCE must be established from a
-    # NotFound — `kubectl get crd` exits non-zero for both "not installed" and
-    # "forbidden", and treating a refusal as an absence would silently drop
-    # every Organization from the scan.
-    organizationCRD: "organizations.orgs.openova.io"
-    # Read-back budget, per stage. Stage 1 waits for the durable rewrite to
-    # reach the live objects; Stage 2 waits for the owning Kustomization to
-    # HANDLE a token minted after Stage 1 went clean. Both are inside
-    # stepTimeouts.helmRepositoryPatchesSeconds (2400s) alongside the region-A
-    # read-back and the Phase-3a strip-readiness worst case.
-    readbackBudgetSeconds: 300
-    # Consecutive clean samples required in Stage 2, the last of which must land
-    # at or after the observed re-apply.
-    readbackSettleSamples: 2
-    readbackIntervalSeconds: 10
-
-  # ── #5650: vcluster loft chart-source pivot (step-06 Phase-2c) ──────────
-  #
-  # The ONE Flux source the URL-pivot above cannot reach. The
-  # bp-vcluster-helmrepo slot installs HelmRepository vcluster-system/loft at
-  # https://charts.loft.sh — a TRADITIONAL index.yaml source (spec.type
-  # default, NOT oci) in the vcluster-system namespace (NOT flux-system =
-  # helmRepositories.namespace), which the org-controller renders every
-  # per-Org vcluster boundary HelmRelease against
-  # (core/controllers/organization/internal/gitops/manifests.go, sourceRef
-  # name=loft namespace=vcluster-system, chart=vcluster version=<chartVersion>). The
-  # Phase-1 URL-pivot walks flux-system and matches only the openova-io OCI
-  # UPSTREAM_PREFIX, so it misses loft on BOTH axes → post-cutover the loft
-  # source keeps re-fetching charts.loft.sh on its 15m interval. That interval
-  # can straddle the 600s step-08 hold entirely, so the timed deny-egress
-  # proof never observes it (the residual tether #5650 found live on hw292,
-  # artifact re-fetched ~10h after cutoverComplete=true).
-  #
-  # This leg closes it. Because charts.loft.sh is an index.yaml repo that no
-  # OpenOva registry mirrors, and the source default must stay upstream for
-  # non-Sovereign / pre-cutover installs (the step-10 philosophy — keep chart
-  # defaults, rewrite POST-handover), the pivot is a runtime cutover step, not
-  # a source-chart change:
-  #   1. MIRROR — `helm pull` the upstream vcluster chart (egress still open at
-  #      step-06) and `helm push` it OCI into the Sovereign-local Harbor
-  #      `openova-io` project (the loft-canonical air-gapped pattern).
-  #   2. PIVOT  — live-patch the loft HelmRepository to spec.type=oci,
-  #      spec.url=oci://registry.<fqdn>/openova-io, spec.secretRef=ghcr-pull
-  #      (Phase-0 already added the registry.<fqdn> auth) + spec.certSecretRef
-  #      to the in-cluster Harbor CA (both replicated into vcluster-system,
-  #      where source-controller reads them). The tenant HRs resolve
-  #      chart=vcluster version=<chartVersion> against the mirrored OCI tag unchanged.
-  #   3. DURABLE — suspend the bp-vcluster-helmrepo HelmRelease (live + a
-  #      spec.suspend:true edit to the Gitea slot file) so the next 15m
-  #      reconcile does not re-render the loft HR back to charts.loft.sh.
-  #
-  # FAIL-CLOSED: any sub-step that cannot complete leaves the loft HR on
-  # charts.loft.sh and FATALs — step-08's fluxSourceHostLint (allowHosts now
-  # empty) then fails the cutover on it, loudly, rather than stamping a false
-  # cutoverComplete=true. That is the property the #5652 lint exists to
-  # enforce; this leg is what makes it pass honestly.
-  #
-  # ── PER-REGION as of 0.1.172 (#5650) ────────────────────────────────────
-  # 0.1.168 shipped this leg PRIMARY-ONLY — every kubectl in Phase-2c ran
-  # against the Job's own in-cluster context. Slot 60 installs the loft
-  # HelmRepository in EVERY region, so on a 2-region Sovereign the tether is
-  # TWO objects. Live on hw292 (dep 1c56518035a83e03), sampled 2026-08-06 over
-  # 75 minutes — deliberately longer than the actor's 15m period, because one
-  # sample inside a window cannot characterise a periodic actor:
-  #   region-a 23:36:44Z / region-b 23:24:43Z
-  #     "stored fetched index of size 3.893MB from 'https://charts.loft.sh'"
-  # both ~63h AFTER cutoverComplete=true. Region-b's copy is referenced by no
-  # HelmRelease and still reconciles — source-controller drives a
-  # HelmRepository on its own interval regardless of consumers.
-  # Phase-2c now runs loft_pivot_region() for the primary and every mounted
-  # secondary kubeconfig — the SAME target list step-08's per-region
-  # fluxSourceHostLint builds, so the pivot covers exactly what the lint
-  # measures. Sovereign-wide work (Harbor chart mirror, durable Gitea slot
-  # suspend) still runs once. Each region ends with a read-back, and a region
-  # that cannot be READ fails the step rather than being skipped (#5359).
-  vclusterLoftPivot:
-    # Default true — the residual tether is present on every fresh prov by
-    # construction, so the keystone cc=true path needs the pivot. Set false
-    # only on a Sovereign whose bp-vcluster-helmrepo overlay ALREADY points
-    # loft at a Sovereign-local OCI mirror (then there is nothing to pivot and
-    # the empty-allowHosts lint passes on the pre-set local URL).
-    enabled: true
-    # The HelmRepository the bp-vcluster-helmrepo slot installs (matches the
-    # org-controller CATALYST_VCLUSTER_HELMREPO_{NAME,NAMESPACE} defaults).
-    # Present in EVERY region, which is why the pivot loops the region set.
-    helmRepositoryName: "loft"
-    namespace: "vcluster-system"
-    # The HelmRelease that reconciles the loft HR — suspended so it stops
-    # reverting the live pivot. Lives in flux-system (bootstrap-kit slot 60)
-    # in EVERY region, so the suspend is issued per-region too.
-    helmReleaseName: "bp-vcluster-helmrepo"
-    helmReleaseNamespace: "flux-system"
-    # The slot file in the local Gitea mirror where the durable suspend lands
-    # (the Phase-2 clone's bootstrap-kit tree — the same durable source the
-    # other HR pivots write to).
-    slotFile: "clusters/_template/bootstrap-kit/60-bp-vcluster-helmrepo.yaml"
-    # Upstream index.yaml chart coordinates to mirror. chartVersion is the
-    # exact vcluster chart version, never a range. It MUST equal the
-    # org-controller's CATALYST_VCLUSTER_CHART_VERSION default and the
-    # platform chart value controllers.organization.vclusterChartVersion, so
-    # the tag helm pulls and pushes is the tag every per-Org HelmRelease asks for.
-    upstreamRepoURL: "https://charts.loft.sh"
-    chartName: "vcluster"
-    chartVersion: "0.33.4"
-    # Local Harbor push project — the SAME openova-io project the other HR
-    # pivots target and Phase-0 already added registry.<fqdn> auth for, so the
-    # pivoted loft url reuses ghcr-pull + the cutover-harbor-ca trust ref.
-    localProject: "openova-io"
-    # Bounded upstream-pull retries (absorb a transient charts.loft.sh blip;
-    # a genuine failure still FATALs fail-closed).
-    pullAttempts: 3
-
-# ── HelmRepository TLS-trust for the in-cluster Harbor (Refs #3379) ──────
-#
-# THE LAST LEG OF THE CUTOVER CERT-TAIL. Step-06 Phase-1 pivots every
-# openova-io HelmRepository's spec.url from oci://ghcr.io/openova-io to
-# oci://registry.<sov-fqdn>/openova-io. The Flux SOURCE-CONTROLLER then
-# pulls those OCI charts from the in-cluster Harbor — whose wildcard
-# `*.<sov-fqdn>` cert is served by the BOOTSTRAP issuer
-# `letsencrypt-dns01-staging-powerdns` (LE-STAGING, untrusted by the public
-# CA bundle) on a fresh / qaTestEnabled prov. source-controller runs with
-# only the public CA bundle, so EVERY pivoted pull fails
-# `tls: x509: certificate signed by unknown authority` → the pivot never
-# reconciles → step-06 Phase-3a's strip-readiness gate never converges →
-# the cutover never reaches the 600s deny-egress hold → cutoverComplete
-# never set (live on dep 00720a7a).
-#
-# WHY certSecretRef (not a skip flag): unlike skopeo (#4529 --dest-tls-
-# verify=false), the helm CLI (#4557 --insecure-skip-tls-verify) and
-# containerd (step-04 skip_verify), the Flux OCI HelmRepository API has NO
-# `insecure`/`insecureSkipVerify` field for spec.type=oci — the ONLY trust
-# mechanism source-controller honors is `spec.certSecretRef` pointing at a
-# Secret whose `ca.crt` key holds the CA to verify the registry against
-# (host-scoped to registry.<sov-fqdn>, same scoping #4573 F2's
-# disableRedirect relies on). Step-06 extracts the in-cluster Harbor
-# serving cert's CA from the wildcard TLS Secret and patches every pivoted
-# HelmRepository's certSecretRef to it (live HR patch + durable Gitea edit),
-# so source-controller trusts the LE-staging registry over the cluster
-# network without trusting it publicly.
-#
-# This is a per-leg trust path consistent with the rest of the cert-tail;
-# it does NOT widen source-controller's trust for any external host (the
-# CA bundle here verifies ONLY the cluster's own registry cert chain).
-helmRepositoryTrust:
-  # Master switch. Default true — every fresh / qaTestEnabled prov serves
-  # the in-cluster Harbor on an LE-staging (or otherwise node-untrusted)
-  # wildcard, so source-controller needs the certSecretRef trust path. An
-  # operator whose in-cluster Harbor presents a public-CA-trusted cert AND
-  # whose source-controller already trusts it may set this false via
-  # overlay (then the pivoted HRs pull with the default public trust store).
-  enabled: true
-  # The cert-manager TLS Secret backing the in-cluster Harbor's wildcard
-  # serving cert. Lives in `kube-system` (clusters/_template/sovereign-tls/
-  # cilium-gateway-cert.yaml: secretName sovereign-wildcard-tls-<fqdn-
-  # dashed>). Step-06 reads its `ca.crt` (the issuing CA — LE-staging
-  # intermediate on a fresh prov) and, if absent, falls back to `tls.crt`
-  # (the served leaf+chain used as a self-trust bundle). The `<fqdn-dashed>`
-  # suffix is computed at runtime from sovereign.fqdn ('.'->'-').
-  sourceSecretNamespace: "kube-system"
-  sourceSecretNamePrefix: "sovereign-wildcard-tls-"
-  # Destination Secret created/updated by step-06 in the HelmRepository
-  # namespace (flux-system) carrying ONLY the `ca.crt` key. Every pivoted
-  # HelmRepository's spec.certSecretRef.name is patched to this. A
-  # source-controller-only object — never exposes the cert's private key.
-  destSecretName: "cutover-harbor-ca"
-
-# catalyst-api Deployment to patch in step 07 (catalyst-api-env-patch).
-# Sovereign-side namespace is `catalyst-system`, NOT `catalyst-platform`
-# — caught live on otech103 2026-05-04 (Step-7 'deployment catalyst-api
-# not found' in catalyst-platform). Verified `kubectl get deploy -A` →
-# catalyst-system/catalyst-api.
-catalystAPI:
-  deploymentName: "catalyst-api"
-  namespace: "catalyst-system"
-  # The env var that catalyst-api reads for its GitOps source URL.
-  envVar: "CATALYST_GITOPS_REPO_URL"
-
-  # #4996 (Refs #4972 #4885) — pre-roll safety gates. Step-07 pivots
-  # catalyst-api's imageRegistry to the local Harbor then rolls the Deployment
-  # (Recreate). On kom4dc that WEDGED the cutover two ways (hw240 dep
-  # 0f1aac5431e6a436): (a) the pivoted image was momentarily unpullable from the
-  # local Harbor during a transient gateway blip → ImagePullBackOff cascade; (b)
-  # the old Recreate pod's RWO-EVS PVCs did not detach — worse on a broken-CSI
-  # node with no topology.evs.csi.huaweicloud.com/zone (#4972 wd2ab90) — so the
-  # new pod hit Multi-Attach and never scheduled (succeeded=0 failed=4). These
-  # gates make the roll bounded + self-healing + idempotent, and never leave the
-  # Sovereign half-pivoted. All FAIL-OPEN (a tooling gap never wedges worse than
-  # the prior blind `kubectl rollout status --timeout=300s`).
-  rollSafety:
-    # Master switch. false = revert to the blind `rollout status --timeout=300s`.
-    enabled: true
-    # Total budget (seconds) for the deadlock-aware rollout wait, replacing the
-    # blind 300s. Covers image pull + EVS attach/detach on a slow Huawei prov.
-    rollBudgetSeconds: 600
-    # (a) image-warmed gate — before pivoting catalyst-api's imageRegistry,
-    # confirm the local-Harbor catalyst-api manifest is present + servable
-    # (authenticated HEAD, bounded poll). A genuine miss FATALs the step PRE-PIVOT
-    # (recoverable re-run) instead of a blind pivot onto an unpullable image.
-    imageWarmedGate:
-      enabled: true
-      pollSeconds: 240
-    # (b/c) EVS detach + broken-CSI node gate. On a Recreate roll of an RWO-EVS-
-    # backed catalyst-api, a stale VolumeAttachment / broken-CSI node deadlocks
-    # the new pod on Multi-Attach (#4972). The gate cordons every node MISSING the
-    # EVS zone label (broken CSI can't attach EVS) before the roll, drains
-    # catalyst-api off such a node, and force-deletes VolumeAttachments that bind
-    # catalyst-api's OWN PVs to a node with no live catalyst-api pod (provably
-    # stale). NO-OP off Huawei (no node carries zoneLabel → Hetzner hcloud-csi).
-    evsGate:
-      enabled: true
-      # The node label a correctly-registered Huawei EVS CSI publishes. A Ready
-      # node LACKING it (while others carry it) is broken-CSI and is cordoned.
-      # Empty disables the broken-CSI cordon (the detach-gate still runs).
-      zoneLabel: "topology.evs.csi.huaweicloud.com/zone"
-
-# #5527 — step-07 Phase 3d: the org-services provisioning Deployment (the
-# per-Org GitOps tree generator, core/services/provisioning) is NOT covered by
-# the catalyst-api env stamps above, yet its emitters declare the bp-* catalog
-# OCI base in every tree they regenerate. Without a pivot fact readable from
-# that process, the NEXT org mutation after cutover regenerates HelmRepository
-# blocks pointing at oci://ghcr.io/openova-io and Flux drift-corrects the
-# step-06 object pivot straight back — the hw291 step-08 OFFENDER wedge,
-# recurring silently post-cutover (Pillar 5). Phase 3d stamps
-# CATALYST_LOCAL_REGISTRY_URL=oci://<registry-host>/openova-io (derived from
-# sovereign.harborPublicURL — the SAME value shape step-06 patches the live
-# objects to) onto this Deployment via `kubectl set env`; the generator's
-# explicit-override seam (cutover_aware_5527.go) flips on it. The set-env
-# rolls the Deployment, so every subsequent regeneration carries the fact.
-orgProvisioning:
-  deploymentName: "provisioning"
-  namespace: "org-services"
-
-# #5439 — step-07 Phase 3e: the organization-controller Deployment. It renders
-# the per-Org `vcluster/vcluster.yaml` (core/controllers/organization/internal/
-# gitops/manifests.go) on EVERY Organization reconcile, and the IMAGE registry
-# host it declares was never pivoted by any cutover step — the chart always
-# stamps CATALYST_VCLUSTER_IMAGE_REGISTRY=harbor.openova.io (the MOTHERSHIP
-# Harbor) and no step overrode it. Live on hw292 with cutoverComplete=true,
-# HelmRelease uatco/vcluster still carried `image.registry: harbor.openova.io`
-# in three places. Phase 3e stamps CATALYST_LOCAL_IMAGE_REGISTRY_HOST=
-# harbor.<sovereign.fqdn> — byte-identical to step-10's target_host — onto this
-# Deployment, the provisioning Deployment and catalyst-api. The var is absent
-# from every chart manifest, so it survives the helm/Flux 3-way merge that
-# would revert a set-env on CATALYST_VCLUSTER_IMAGE_REGISTRY itself.
-orgController:
-  deploymentName: "catalyst-organization-controller"
-  namespace: "catalyst-system"
-
-# #4885 (Refs #3379 #4563): step-07 image-registry pivot — the CURATED set of
-# ADDITIONAL openova-io HelmReleases whose chart HONOURS global.imageRegistry
-# and must be pivoted to the local Harbor at cutover.
-#
-# THE BUG (#4885 Defect 3, live wedge hw232): step-07 hard-coded the
-# global.imageRegistry pivot to ONLY bp-catalyst-platform (~L71) +
-# bp-openova-flow-server (#4563, ~L224). Every OTHER openova-io-image HR whose
-# chart honours global.imageRegistry stayed on ghcr.io → under the step-08
-# deny-egress hold its image ref 401s → the hold never goes green →
-# cutoverComplete never set. bp-continuum is such a chart (its
-# templates/_helpers.tpl `continuum.image` honours global.imageRegistry, same
-# mechanism bp-catalyst-platform uses).
-#
-# Each entry is pivoted with the IDENTICAL live-HR-patch + durable-Gitea-edit
-# pattern step-07 already applies to bp-catalyst-platform / bp-openova-flow-
-# server: `kubectl patch hr <name> --type=merge -p
-# '{"spec":{"values":{"global":{"imageRegistry":"<registry.fqdn>"}}}}'` plus a
-# sed of the slot file's `imageRegistry: ''` seam (6-space indent) so Flux
-# Kustomization doesn't revert the live patch. So every slotFile below MUST
-# carry a `global.imageRegistry: ''` seam at 6-space indent (added to
-# 62-bp-continuum.yaml in lockstep with this chart bump).
-#
-# ⚠️ ONLY list charts VERIFIED to template their images through
-# global.imageRegistry. Patching an HR whose chart does NOT read the value is a
-# SILENT NO-OP — the workload stays on ghcr.io and step-08 still FATALs, but the
-# cutover log falsely reports the pivot "OK".
-#
-# #4892 (Refs #4885): bp-guacamole / bp-huawei-evs-csi / bp-newapi / bp-sandbox
-# were FORMERLY excluded (their openova-io images were literal ghcr.io refs). The
-# per-chart templating fix landed in #4892 — each image helper now host-swaps the
-# leading registry segment when global.imageRegistry is set (verbatim ghcr.io when
-# empty, byte-identical pre-cutover) — so they are now VERIFIED to honour the value
-# and are listed below. Their bootstrap-kit slot files each carry a
-# `global.imageRegistry: ''` seam at 6-space indent (added in lockstep with this
-# chart bump) so the durable Gitea edit sticks.
-#
-# #4899 (Refs #4885, commit af60a2438): org-services marketplace.yaml + auth.yaml
-# — FORMERLY the residual offender listed here — now template their image through
-# `{{ if .Values.global.imageRegistry }}…{{ end }}`, so they pivot via the
-# bp-catalyst-platform HR patch step-07 already applies. That residual is CLOSED;
-# no org-services entry is needed here.
-#
-# #4961 (Refs #4885): the LAST residual — the two bootstrap-kit DaemonSets
-# bp-openova-flow-emitter (slot 57) + bp-k8s-ws-proxy (slot 51) — carried literal
-# ghcr.io images because their image helpers ignored global.imageRegistry. Under
-# the step-08 generalized fresh-pull they rolled under the ghcr.io deny-egress →
-# 401 → cutoverComplete stayed false (hw235). This bump makes both helpers
-# registry-aware AND lists their HRs in additionalHRs below, so step-07 pivots
-# them with the identical live-HR-patch + durable-Gitea-edit pattern. With that,
-# NO openova-io-image HR is left un-pivoted — there is no remaining residual.
-# #4975 (Refs #3379 #3695 #4885): DEMOTED to an OPTIONAL fallback. step-07's
-# global.imageRegistry pivot (this list) is now a BELT to the step-04 offline
-# mirror's SUSPENDERS: even an openova-io-image HR whose chart does NOT honour
-# global.imageRegistry — so step-07 leaves it on a literal ghcr.io/openova-io ref
-# — survives the step-08 deny-egress hold, because step-03 Phase A3 pushed that
-# image into registry.<fqdn>/proxy-ghcr/openova-io/<path> and step-04 rewrites
-# ghcr.io → that local path. So a chart missing from this list no longer FATALs
-# the cutover (the old whack-a-mole). The list is KEPT because pivoting the HR to
-# global.imageRegistry is still the CLEANER end-state (the pod ref reads
-# registry.<fqdn> directly, no containerd rewrite dependency) — but it is no
-# longer the sole thing standing between a new chart and a wedged cutover.
-imageRegistryPivot:
-  additionalHRs:
-    # followerRegions: true (#7834) — the same durable edit of this slot file is
-    # also made in every FOLLOWER region's own Gitea, by the step-06 in-region
-    # pivot Job (secondary-pivot-script-configmap.yaml). Step-07 above edits only
-    # the primary region's Gitea, and since ADR-0015 D8 slot 62 runs in EVERY
-    # region (catalyst.openova.io/region-role: every-region), so without it a
-    # follower region's continuum-controller keeps its ghcr.io image name after
-    # the cutover. Set on an entry only when its HelmRelease runs unsuspended in
-    # a follower region and that region's own Harbor (step-03 secondary prewarm)
-    # holds its image; excludeHelmReleases below wins here too.
-    # SOV-241 marks bp-guacamole, bp-newapi and bp-k8s-ws-proxy the same way.
-    # Their slots carry no suspend and no region-role label, so they run in
-    # every region, and step-03's follower leg mirrors every ghcr.io/openova-io
-    # image of the follower's own pods and workloads to
-    # registry.<fqdn>/openova-io, the path their image helpers pivot to.
-    - name: bp-continuum
-      namespace: flux-system
-      slotFile: clusters/_template/bootstrap-kit/62-bp-continuum.yaml
-      followerRegions: true
-    # #4892 (Refs #4885): the charts formerly excluded above now honour
-    # global.imageRegistry, so their HRs pivot cleanly (no longer silent no-ops).
-    # Each metadata.name matches the live HelmRelease the cutover patches, and
-    # each slotFile carries the 6-space `global.imageRegistry: ''` seam.
-    # #5215: bp-huawei-evs-csi is DELIBERATELY NOT in this pivot list — pivoting
-    # its HR imageRegistry rolls the csi-evs-node DaemonSet, which drops the
-    # node-side NodeStage globalmount for already-attached EVS volumes → every
-    # EVS-backed pod that remounts hits `globalmount does not exist` (exit 32)
-    # and catalyst-api (2 RWO-EVS PVCs, also rolling in step-07) wedges
-    # ContainerCreating → the #4996 rollout-wait errors → cutover wedges. step-04's
-    # containerd certs.d rewrite ALREADY pivots its images to local WITHOUT a roll,
-    # so the pivot is redundant AND harmful. Enforced by excludeHelmReleases below
-    # (step-08 excludes the same driver for the identical reason — #5074).
-    - name: bp-guacamole
-      namespace: flux-system
-      slotFile: clusters/_template/bootstrap-kit/52-bp-guacamole.yaml
-      followerRegions: true
-    - name: bp-newapi
-      namespace: flux-system
-      slotFile: clusters/_template/bootstrap-kit/80-newapi.yaml
-      followerRegions: true
-    # #4961 (Refs #4885): the two remaining un-pivoted bootstrap-kit DaemonSets.
-    # Both carried a literal ghcr.io image (their image helpers ignored
-    # global.imageRegistry), so under the step-08 generalized fresh-pull
-    # (egressTest.rollAllExternalRegistryWorkloads) they rolled under the ghcr.io
-    # deny-egress → 401 → step-08 exited 1 → cutoverComplete stayed false (the
-    # #4885 residual, hw235). Each image helper now host-swaps the leading registry
-    # segment when global.imageRegistry is set (verbatim ghcr.io when empty), so
-    # their HRs pivot cleanly. Each slotFile carries the 6-space
-    # `global.imageRegistry: ''` seam so the durable Gitea edit sticks.
-    - name: bp-k8s-ws-proxy
-      namespace: flux-system
-      slotFile: clusters/_template/bootstrap-kit/51-bp-k8s-ws-proxy.yaml
-      followerRegions: true
-
-  # #5215 — storage/CSI-driver HelmReleases that step-07 MUST NEVER pivot, even
-  # if an overlay (or a future edit) re-adds one to additionalHRs above. Deny
-  # wins over allow: the additionalHRs loop skips any HR whose name is listed
-  # here. Patching a CSI driver's global.imageRegistry rolls its node plugin
-  # (csi-evs-node DaemonSet); the rolled plugin loses the node-side NodeStage
-  # `globalmount` for already-attached EVS volumes, so any EVS-backed pod that
-  # remounts on that node fails `MountVolume.SetUp ... globalmount does not
-  # exist ... exit status 32`. catalyst-api (Recreate, 2 RWO-EVS PVCs) rolls in
-  # the SAME step-07 window and wedges ContainerCreating → the #4996 rollout
-  # wait errors → cutover wedges (live hw271, cutoverComplete never re-set after
-  # a re-fire). step-04's registry-pivot DaemonSet ALREADY rewrites the node
-  # containerd certs.d so the CSI images resolve to the local registry WITHOUT a
-  # roll, so the HR pivot is redundant AND harmful. This is the step-07 twin of
-  # step-08's CSI exclusion (#5074: never bounce the mechanism every stateful
-  # mount depends on). Auditable + overlay-extensible.
-  excludeHelmReleases:
-    - bp-huawei-evs-csi
-
-  # #4973 #4975 #4961 — COMPREHENSIVE pod-spec image sweep (step-07 Phase 4).
-  #
-  # THE WHACK-A-MOLE, ROOTED. additionalHRs above pivots an HR's
-  # spec.values.global.imageRegistry — which only reaches images the chart
-  # renders THROUGH that value. Three classes slip through and keep a NON-local
-  # pod-spec ref, which step-08's roll-set then rolls under the deny-egress hold
-  # → ImagePullBackOff → cutoverComplete never sets:
-  #   • #4973 — evs-csi CSI SIDECARS (csi-provisioner/attacher/resizer/
-  #     snapshotter/livenessprobe/node-driver-registrar) pinned by full ref;
-  #   • #4975 — continuum's prerequisite-check INITCONTAINER, whose image is a
-  #     hardcoded harbor.openova.io/proxy-dockerhub/alpine/k8s ref set OUTSIDE
-  #     global.imageRegistry, AND the continuum-controller ghcr tether;
-  #   • #4961 — bp-openova-flow-emitter (+ siblings) whose helper ignores the
-  #     value on some paths.
-  # Rather than chase each chart-helper (the shallow per-workload allowlist that
-  # keeps missing the NEXT un-pivoted image), step-07 Phase 4 sweeps EVERY
-  # container + initContainer of every external-registry workload and rewrites
-  # its registry host to registry.<fqdn> using the SAME offline-mirror resolver
-  # step-03 (push) / step-04 (containerd) / step-08 (completeness gate) share —
-  # so the sweep target is byte-identical to where the image actually lives
-  # locally. This is the SUSPENDERS to the HR-pivot BELT and the step-04
-  # containerd-rewrite (which remains the durable steady-state safety net after a
-  # Flux reconcile reverts a non-honouring chart's pod-spec ref).
-  podSpecSweep:
-    # Default ON — the deny-egress proof cannot go green while any pod-spec still
-    # carries a non-local ref; disabling this re-opens the whack-a-mole.
-    enabled: true
-    # Never sweep the cutover engine's own catalyst-api (step-07 pivots it via the
-    # bp-catalyst-platform HR + env roll above). Substring match on workload name.
-    excludeWorkloadSubstring: "catalyst-api"
-    # #5215 — storage/CSI-driver workloads ("<namespace>/<name>") the sweep MUST
-    # NEVER touch. Rewriting a CSI driver's pod-spec image rolls its node plugin
-    # (csi-evs-node DaemonSet), which drops the node-side NodeStage `globalmount`
-    # for already-attached EVS volumes → every EVS-backed pod that remounts on
-    # that node fails `globalmount does not exist` (exit 32) and catalyst-api (2
-    # RWO-EVS PVCs) wedges ContainerCreating → the #4996 rollout wait errors →
-    # cutover wedges (live hw271). This is the second step-07 vector that rolls
-    # the driver (the additionalHRs HR pivot is the first — see
-    # excludeHelmReleases above); both are closed for the same root cause. step-04's
-    # containerd certs.d rewrite already resolves the CSI images to local WITHOUT a
-    # roll, and step-08 excludes the same drivers by name (#5074) + never rolls a
-    # DaemonSet in an infra namespace (#5081 rule b). Covers Huawei EVS + Hetzner
-    # hcloud CSI (driver + controller); auditable + overlay-extensible.
-    excludeWorkloads:
-      - "huawei-evs-csi/csi-evs-node"
-      - "huawei-evs-csi/csi-evs-controller"
-      - "kube-system/hcloud-csi-node"
-      - "kube-system/hcloud-csi-controller"
-    # Refuse to pivot a pod-spec image onto a ref the local Harbor does not yet
-    # serve — leave it as-is so step-08's completeness gate names the REAL offender
-    # instead of a sweep-induced ImagePullBackOff. Keep ON.
-    presenceGate: true
 
 # THE ONE SKOPEO (_helpers.tpl, define skopeoFetch; these rules sit here because a
 # template's comments are stored in every Helm release Secret, #6004). Every site that
@@ -2022,6 +1368,11 @@ images:
   curl:
     repository: "harbor.openova.io/proxy-dockerhub/curlimages/curl"
     tag: "8.10.1"
+  # Step 05 (upstream-flip) runs the platform's sovereign-ops command. The tag is
+  # the one slot 12b runs; build-sovereign-ops.yaml moves both on every build.
+  sovereignOps:
+    repository: "ghcr.io/openova-io/openova/sovereign-ops"
+    tag: "f6f603d"  # sovereign-ops pin
 
 # registry-pivot DaemonSet — runs from chart install to converge each node's
 # containerd registry mirror onto the local Dragonfly dfdaemon (#4639). The
@@ -2111,7 +1462,8 @@ registryPivot:
     harborCA:
       enabled: true
       # Source wildcard TLS Secret (cert-manager) — name = <prefix><fqdn-dashed>
-      # in sourceNamespace; mirrors helmRepositoryTrust.sourceSecret* (#3379).
+      # in sourceNamespace; the same Secret step 05 reads for source-controller's
+      # chain (core/cmd/sovereign-ops/internal/flip, SOV-240).
       sourceNamespace: "kube-system"
       sourceNamePrefix: "sovereign-wildcard-tls-"
       # The Opaque Secret the pivot creates in the dragonfly namespace; matches
@@ -2483,32 +1835,33 @@ egressTest:
   # an entry is a reviewable sovereignty exception, not a config tweak.
   fluxSourceHostLint:
     enabled: true
-    # allowHosts is EMPTY — the #5650 instance fix has landed, so there is no
-    # longer a residual external Flux source to declare an exception for, and an
-    # external host is a tether until a human declares otherwise here, in Git,
-    # under review.
+    # allowHosts is EMPTY: an external host is a tether until a human declares
+    # otherwise here, in Git, under review. A host entry exempts every source
+    # on that host, so prefer allowSources below, which names one object.
     #
-    # HISTORY. This key formerly carried `charts.loft.sh`, a SHIPPED EXCEPTION
-    # for the one Flux source the step-06 URL-pivot missed:
-    # `clusters/_template/bootstrap-kit/60-bp-vcluster-helmrepo.yaml` installs
-    # HelmRepository vcluster-system/loft at https://charts.loft.sh (a
-    # traditional index.yaml source the org-controller renders per-Org vcluster
-    # HelmReleases against). The URL-pivot walked flux-system OCI
-    # HelmRepositories only, so it missed loft on BOTH axes — wrong namespace
-    # (vcluster-system) and wrong kind (index.yaml, not the openova-io OCI
-    # prefix). The exception was the honest stop-gap: convert an UNKNOWN
-    # residual tether into a DECLARED one until the mirror+repoint landed.
-    #
-    # It has landed. `helmRepositories.vclusterLoftPivot` (step-06 Phase-2c)
-    # now mirrors the upstream vcluster chart into the Sovereign's local Harbor
-    # while egress is still open, repoints the loft HelmRepository to that
-    # Sovereign-local OCI copy (oci://registry.<fqdn>/openova-io), and suspends
-    # the bp-vcluster-helmrepo HelmRelease (live + durably in the Gitea slot)
-    # so the pivot is not reverted. By the time this step-08 lint runs the loft
-    # source already resolves to a Sovereign-local host and passes with an
-    # EMPTY allowHosts — the lint now proves the tether is GONE, not merely
-    # declared. Every host nobody has declared still fails closed (#5650).
+    # The upstream-flip step (05) moves every kit chart source onto the local
+    # registry through the variables; it does not move a source whose address
+    # is not written from the variables. Two such sources of the default graph
+    # remain, and the lint REPORTS both, on every Sovereign, until the
+    # closure-copy story moves them (neither is a declared exception):
+    # HelmRepository vcluster-system/loft (https://charts.loft.sh, slot 60),
+    # which the removed helmrepository-patches step used to mirror and repoint,
+    # and OCIRepository flux-system/catalog, which cloud-init applies once with
+    # the origin's registry (cloudinit-control-plane.tftpl, FLUXBOOTSTRAP). So
+    # step 08 does not complete before that story. tests/flux-source-host-
+    # lint.sh pins exactly these two on the kit's default graph after the flip.
+    # A third source outside the variables, GitRepository flux-system/local-
+    # path-provisioner, exists only in the local provider pack, which installs
+    # no cutover; it is declared below.
     allowHosts: []
+    # allowSources: <kind>/<namespace>/<name> of one Flux source the lint
+    # reports as a DECLARED EXCEPTION instead of failing on it (kind is
+    # helmrepositories, gitrepositories or ocirepositories). Default: the
+    # local provider pack's GitRepository of the local-path provisioner chart,
+    # which exists only on a local-pack Sovereign, has no mirror in the
+    # release, and stays external until it has one.
+    allowSources:
+      - "gitrepositories/flux-system/local-path-provisioner"
   # #5359 — the SOURCE-HEALTH half of the same gate. fluxSourceHostLint above
   # asserts what every Flux source DECLARES (spec.url); this asserts whether the
   # controller ever CONVERGED on that declaration (observedGeneration ==
@@ -2543,26 +1896,26 @@ egressTest:
   # manager is not Flux. Crossplane fetches spec.package with its own
   # `remote.Image()` call directly from the crossplane-system controller Pod
   # (never through containerd, so a step-04 HOST_PROJECT_MAP redirect cannot
-  # cover it either — see step-11's header for the full mechanism), on its
-  # own reconcile loop, independent of the 600s hold. Step-11
-  # (crossplane-provider-pivot) already pivots spec.package durably (live
-  # patch + a Gitea git-push of the rewritten overlay, so a Kustomization
-  # reconcile cannot silently revert it) — this lint is what PROVES the pivot
-  # held, the same relationship fluxSourceHostLint has to steps 05/06.
+  # cover it either), on its own reconcile loop, independent of the 600s hold.
   #
-  # Without this lint, a Provider installed AFTER step-11 ran (an operator's
-  # own `kubectl apply -f provider-foo.yaml`, or any future bootstrap-kit
-  # change landing a new Provider CR) would silently tether to
-  # xpkg.upbound.io and nothing in the cutover proof would catch it — the
-  # exact defect class #5650 exists to close, one CRD kind wider than the
-  # issue's original finding.
+  # Without this lint, a Provider installed by an operator's own
+  # `kubectl apply -f provider-foo.yaml`, or by any future bootstrap-kit
+  # change landing a new Provider CR, would silently tether to an outside
+  # host and nothing in the cutover proof would catch it — the exact defect
+  # class #5650 exists to close, one CRD kind wider than the issue's original
+  # finding.
   #
-  # allowHosts is EMPTY by default, same rationale as fluxSourceHostLint: a
-  # host is a tether until a human declares otherwise here, in Git, under
-  # review.
+  # allowHosts: a host here is a tether a human declared in Git, under
+  # review; each Provider on it prints as a DECLARED EXCEPTION, never as a
+  # silent pass. xpkg.upbound.io is declared: no step rewrites spec.package
+  # since the crossplane-provider-pivot step was removed (SOV-240), and the
+  # kit's package lines (provider-opentofu.yaml, function-patch-and-
+  # transform.yaml) name that host until they read the variables the
+  # upstream-flip step sets.
   providerPackageHostLint:
     enabled: true
-    allowHosts: []
+    allowHosts:
+      - xpkg.upbound.io
   # #5439 — PRE-HOLD per-Organization HelmRelease VALUES registry lint.
   #
   # THE BLIND SPOT IT CLOSES, stated as the two lints that could not see it:
@@ -2676,6 +2029,12 @@ egressTest:
     names:
       - "bootstrap-kit"
       - "sovereign-tls"
+      - "org-tenants"
+    # optionalNames: an entry of names that the gate skips, out loud, when the API
+    # reports it NotFound; any other read error still fails. org-tenants
+    # exists only on a Sovereign with the marketplace (its Kustomization is
+    # rendered by the catalyst chart's org-services).
+    optionalNames:
       - "org-tenants"
     # A Kustomization that is still PROGRESSING (Ready=Unknown, "Reconciliation
     # in progress") is not a corrupted Git loop. This step's own fresh-pull roll
@@ -3289,123 +2648,6 @@ daytwoReconciler:
       usernameKey: "username"
       passwordKey: "password"
 
-# Gateway readiness gate (issue #1871, chart 0.1.32).
-#
-# Step-06 (helmrepository-patches) rewrites every HelmRepository URL
-# `oci://ghcr.io/openova-io` → `oci://registry.<sov-fqdn>/openova-io`.
-# That rewrite MUST NOT fire until the Cilium Gateway in `kube-system`
-# is `Programmed=True` (= listener bound to `*.<sov-fqdn>:443` with a
-# valid TLS cert). Without the wait, source-controller's very next
-# pull hits TLS handshake EOF against `registry.<sov-fqdn>` and the
-# whole bootstrap-kit Kustomization deadlocks — see Chart.yaml 0.1.32
-# header for the full chicken-and-egg chain (t26 99bb823cb0513f4b
-# A55 diagnostic).
-#
-# The wait is implemented inside the Step-06 Job (Phase -1) rather
-# than as a Flux HelmRelease `dependsOn` because dependsOn can only
-# reference other HelmReleases — sovereign-tls is a Kustomization, so
-# the previous attempt (PR #1875) was an unresolvable cross-kind
-# reference and helm-controller logged
-# `helmreleases.helm.toolkit.fluxcd.io "sovereign-tls" not found`
-# forever (A84 empirical test on t27).
-gateway:
-  # The single per-Sovereign Gateway lives in `kube-system` — installed
-  # by `clusters/_template/sovereign-tls/cilium-gateway.yaml`. Every
-  # other bootstrap-kit HTTPRoute (gitea, auth, grafana, harbor, openbao,
-  # powerdns, console/catalyst-platform) attaches here; this is the same
-  # Gateway whose TLS listener Step-06 implicitly depends on.
-  namespace: "kube-system"
-  name: "cilium-gateway"
-  # 30 min covers the slowest observed cold-start (Hetzner ≈18 min:
-  # bootstrap-kit Ks reconcile → sovereign-tls Ks reconcile → cert-
-  # manager issues wildcard cert → cilium-agent wires listener) with
-  # comfortable headroom. Exceeding the timeout exits the Job with a
-  # clear failure (NOT exit-0-and-continue) — better to surface the
-  # Gateway block to operators than silently rewrite URLs that won't
-  # answer.
-  waitTimeoutSeconds: 1800
-
-# Step-06 Phase-3a chart-pullability probe (Refs #3627 #3379, root-caused
-# live on hw146). The strip-before-pivot fix (#3568) gates the destructive
-# ghcr.io / harbor.openova.io auth strip behind a proof that the pivoted
-# charts reconcile from local Harbor. The ORIGINAL gate read each pivoted
-# HelmRepository's `.status.conditions[Ready]` — but for spec.type=oci
-# HelmRepositories Flux source-controller sets NO conditions at all (they are
-# static pointers consumed lazily by HelmReleases; no HelmChart/OCIRepository
-# is ever created). On hw146 all 61 pivoted HRs were type=oci with EMPTY
-# conditions, so the gate's Ready could never become True and the strip was
-# FATAL-refused on every run → cutover wedged at step-06. The corrected gate
-# performs a DIRECT authenticated `helm pull` of a representative sample of
-# the pivoted charts from registry.<fqdn>; success proves Harbor serves the
-# chart artifact (step-03 Phase A2 mirrored it) AND the Phase-0 Harbor auth
-# works. The charts are skopeo-prewarmed into local Harbor at step-03, so a
-# pull is typically seconds.
-helmReadinessProbe:
-  # Number of pivoted charts (besides bp-catalyst-platform, which is always
-  # probed when present) to pull in the Phase-3a proof. A successful pull of
-  # any pivoted chart already proves Harbor + auth; a small sample keeps the
-  # gate fast while remaining a genuine end-to-end pull. Operators may raise
-  # this to probe more charts.
-  sampleSize: 5
-  # #5237 (Refs #5007): union-warm-on-drift. Phase-3a samples the LIVE chart
-  # version off each pivoted HelmRelease. If a `bp-catalyst-platform` release
-  # is published to ghcr AFTER step-03 harbor-prewarm finishes (a mid-cutover
-  # merge's deploy-bot bump), flux redeploys the umbrella to the newer concrete
-  # pin BEFORE this step runs, so the sampled tag is one bump ahead of what
-  # prewarm mirrored (catalog-latest drift) → the local pull 404s → step-06
-  # stalls stripReadinessSeconds and the cutover parks (LIVE hw274, dep
-  # d51a69f8). When true (default), a sampled chart absent from local Harbor is
-  # top-up-warmed from the still-reachable upstream (this step runs BEFORE the
-  # step-08 deny-egress hold) into local Harbor, then re-probed — self-healing
-  # the drift with no hand-skopeo. A chart genuinely unpullable from BOTH local
-  # AND upstream still FATALs at the deadline (fail-loud preserved). Set false
-  # to restore pure fail-loud (no upstream top-up).
-  unionWarmOnDrift: true
-  # #5237 round 2 (Refs #5007) — step-06 Phase 3a-pin: BEFORE the sampled
-  # pull-probe (and therefore before the irreversible Phase-3b mothership-auth
-  # strip), assert EVERY bootstrap-kit-pinned chart version — enumerated from
-  # the step-06 Phase-2 clone of the local Gitea mirror (the frozen commit
-  # flux consumes post-pivot) via the SAME cutover-bootstrap-kit-pins
-  # extractor step-03 mirrors from — is durably present in local Harbor
-  # (artifact-API probe on the in-cluster Harbor Service, the #5030
-  # never-pull-through discipline). A missing version is first top-up-warmed
-  # from the still-reachable upstream (the #5237 union-warm helper; egress is
-  # open until step-08); anything STILL missing FATALs with the full missing
-  # list and the ghcr.io auth intact — a clear, recoverable step-06 failure
-  # instead of HelmReleases wedging on `does not have an artifact` after the
-  # strip. The Phase-3a sample probe only proves a SAMPLE pulls; this gate
-  # proves the WHOLE frozen pin set exists. Set false only to restore the
-  # pre-#5237-round-2 sample-only gating.
-  pinPresenceGate: true
-  # #4557 (Refs #3379): TLS verification on the helm-CLI probe DESTINATION —
-  # the IN-CLUSTER Harbor reached as `registry.<sov-fqdn>` (HARBOR_PUBLIC_URL
-  # → harbor_host). DEFAULT false (skip verify for the in-cluster target).
-  #
-  # WHY false is correct (the same rationale as prewarm.destTLSVerify #4529).
-  # Step-06 Phase-3a proves the pivoted charts are pullable from the cluster's
-  # OWN in-cluster Harbor over the cluster pod network — `helm registry login`
-  # + `helm pull oci://registry.<sov-fqdn>/...`. On a fresh prov that Harbor's
-  # wildcard `*.<sov-fqdn>` cert is served by the BOOTSTRAP issuer
-  # `letsencrypt-dns01-staging-powerdns` (LE-STAGING, untrusted by the public
-  # CA bundle), and even with production LE certs the helm binary in a Job Pod
-  # carries no node trust store → every probe raises `x509: certificate signed
-  # by unknown authority` → the strip-readiness gate never converges → it
-  # FATALs at stripReadinessSeconds → the cutover never reaches the 600s
-  # deny-egress hold → cutoverComplete never set (live keystone re-prov
-  # c39f0cd4455b7a46 on registry.kv202251.omani.works, #4557). The destination
-  # is the cluster's OWN registry — trust is established by the cluster
-  # network, NOT a public CA — exactly the seam #4529 (skopeo
-  # --dest-tls-verify=false) and the cold-start registries.yaml v1
-  # (tls.insecure_skip_verify) already use. The witnessed 600s deny-egress
-  # hold (step-08) is the real security gate and is wholly untouched by this
-  # flag. This skip is IN-CLUSTER-ONLY: external ghcr/upstream calls keep
-  # verify (they are public-CA-signed hosts that MUST be authenticated).
-  #
-  # Operators with a public-CA-trusted internal registry cert AND a helm
-  # trust store may set this true via overlay; default false is the correct
-  # fresh-prov behaviour.
-  inClusterTLSVerify: false
-
 # Per-step Job-stamp tuning. Each value lands inside the corresponding
 # PodSpec ConfigMap; catalyst-api copies it onto the stamped Job.
 stepTimeouts:
@@ -3475,107 +2717,9 @@ stepTimeouts:
   # census itself is still the ~105-min slow path this ceiling was sized for, and
   # a slow-but-reachable-egress run needs the same headroom regardless.
   harborPrewarmSeconds: 9600
-  # #5359 — raised 600 -> 1800. The step-05 secondary leg walks a CANDIDATE
-  # URL CHAIN, giving each candidate its own secondaryRegions.
-  # gitRepositoryReadySeconds (300s) window to converge. The 0.1.166 default
-  # chain is ONE candidate (the Sovereign's own external Gitea door — the
-  # doomed in-cluster mesh candidate is retired), so the default worst case is
-  # regions x 1 x 300s on top of the region-A patch; the ceiling must exceed
-  # that sum or the Job is killed mid-chain and the failure reads as a deadline
-  # rather than as the unreachable-Gitea diagnosis the leg was about to print.
-  # 1800 keeps headroom for a 3-region topology AND for an operator-supplied
-  # multi-candidate chain. The step stays event-driven (catalyst-api watches
-  # to completion), so a converging run still returns in seconds and never
-  # waits out the ceiling.
-  fluxGitRepositoryPatchSeconds: 1800
-  # Step 06 (helmrepository-patches) activeDeadlineSeconds. This step now
-  # has FOUR potentially-slow waits inside one Job and the deadline must
-  # cover their SUM in the worst case:
-  #   Phase -1  gateway-wait        up to gateway.waitTimeoutSeconds (1800s/30m)
-  #   Phase 0/1/2  auth-add + URL pivot + Gitea push   (seconds)
-  #   Phase 3a  strip-readiness wait up to stripReadinessSeconds (600s/10m)
-  # Raised 600 → 2400 (40m) by the strip-before-pivot fix (Refs #3379
-  # #3526) so the new Phase-3 readiness gate can run to convergence
-  # without the Job-level deadline killing it mid-wait (which would be a
-  # DeadlineExceeded = transient, so the engine re-runs — but a clean
-  # 40m ceiling avoids needless churn). Honored end-to-end because
-  # catalyst-api stamps the Job/watch deadline from this per-step value
-  # (cutover.go cutoverStepDeadline → createCutoverJob /
-  # watchJobToCompletion), taking the MAX of it and the global default.
-  # Event-driven: a fast run (gateway already Programmed, HRs reconcile
-  # in seconds) returns immediately and never waits out the ceiling.
-  # Raised 2400 -> 3600 by #5596 (0.1.202): the secondary-region durable rewrite
-  # adds up to secondaryRegions.pivotJobWaitSeconds + gitRepositoryReadySeconds
-  # per secondary (1380s) before the existing per-region assert; still
-  # event-driven, a healthy 2-region run finishes in minutes.
-  helmRepositoryPatchesSeconds: 3600
-  # Step 06 Phase-3a (strip-before-pivot fix, Refs #3379 #3526). After the
-  # Phase-1 URL pivot + Phase-2 durable Gitea push, Step-06 waits up to
-  # this long for EVERY HelmRepository now pointing at local Harbor to
-  # report Ready=True (source-controller fetched + verified the OCI
-  # artifact — proving registry.<fqdn> serves the chart AND the Phase-0
-  # Harbor auth works) BEFORE it strips the ghcr.io / harbor.openova.io
-  # fallback from ghcr-pull. If the pivot does not converge within this
-  # budget the strip is REFUSED and the Job exits non-zero with the
-  # mothership auth INTACT — the cluster keeps pulling from ghcr.io and
-  # the step is recoverable on the next engine re-run (the prior fail is a
-  # genuine exit, so an operator /cutover/start re-fire re-drives it; a
-  # DeadlineExceeded variant re-runs automatically). 600s (10m) is
-  # generous: the charts were skopeo-prewarmed into local Harbor at
-  # Step-03, so a pivoted HR's first authenticated pull is typically
-  # seconds. The re-poke-reconcile inside the loop means a fast converge
-  # returns well under the ceiling.
-  stripReadinessSeconds: 600
-  # Step 06 Phase-3 pre-strip read-back (#5436). Bounded convergence budget
-  # for the region-A "zero HelmRepositories left on the upstream prefix"
-  # assert placed at the head of Phase 3. It exists purely to absorb the
-  # #3526 revert-race: Phase-2/2b pushed the durable rewrite to local Gitea,
-  # but the `openova` GitRepository has to pull it and the bootstrap-kit /
-  # org-tenants Kustomizations have to re-apply it before a Flux-reverted
-  # URL settles back on local Harbor. Same 300s the step-08 pivot-poll uses,
-  # for the same race. Reconciles are re-poked every 15s inside the window,
-  # so a converged cluster returns on the FIRST pass and never waits this
-  # out; the budget only costs wall-clock on a genuinely un-pivoted
-  # Sovereign, where spending 5 minutes before failing loud is exactly the
-  # right trade. Set 0 to make the assert single-shot.
-  # NB: this is inside helmRepositoryPatchesSeconds (2400s) alongside the
-  # gateway-wait + stripReadinessSeconds worst-case sum.
-  pivotReadbackSeconds: 300
-  # Step 07 (catalyst-api-env-patch). Was 600s from the day it was written and
-  # never revisited, while the step grew five bounded waits whose worst case sums
-  # to nearly FOUR TIMES that. Measured from the shipped values + the actual call
-  # sites in templates/07-catalyst-api-env-patch-job.yaml, in execution order:
-  #
-  #   image_warmed_gate               240s  (catalystAPI.rollSafety.
-  #     line 666, one call                   imageWarmedGate.pollSeconds)
-  #   roll_and_wait_catalyst_api      630s  (rollBudgetSeconds 600 + the final
-  #     line 964, "image pivot"              blocking `rollout status
-  #                                          --timeout=30s` at its budget end)
-  #   roll_and_wait_catalyst_api      630s  (SAME function, called a SECOND time)
-  #     line 1008, "issuer envs"
-  #   Phase 3d rollout status         180s  (line 1076)
-  #   Phase 3e rollout status         540s  (line 1142, --timeout=180s inside a
-  #                                          loop over THREE Deployments)
-  #                                 ------
-  #                                  2220s  of bounded waits alone
-  #
-  # plus the unbounded Phase 4 pod-spec sweep (lines 402-443: one `kubectl get`
-  # per workload kind cluster-wide, then a per-image local-Harbor presence probe
-  # and a strategic patch per offender — ~130 workloads on a 2-region prov), plus
-  # preroll_node_prep / evs_detach_gate. Against a 600s deadline ONE slow roll
-  # consumed the entire budget before Phase 3 began, and the Job died
-  # DeadlineExceeded mid-pivot — the same shape #4723/#5065 diagnosed on step-11,
-  # where a deadline shorter than the step's own internal budget was read for two
-  # cycles as an egress failure. A half-applied env pivot leaves catalyst-api
-  # pointing at a mix of local and mothership endpoints, so the deadline must
-  # cover the worst case rather than truncate it.
-  #
-  # 3600s = the 2220s bounded worst case + ~62% headroom for the unbounded sweep,
-  # and it puts step 07 back in family with its neighbours (fluxGitRepositoryPatch
-  # 1800, helmRepositoryPatches 2400, egressBlockTest 7200, harborPrewarm 9600) —
-  # it was the outlier, not the exception. A healthy run still returns in minutes:
-  # activeDeadlineSeconds caps the worst case, it does not schedule one.
-  catalystAPIEnvPatchSeconds: 3600
+  # Step 05 (upstream-flip): one commit, then the wait of upstreamFlip.waitSeconds
+  # for every region's Flux sources; the deadline must exceed that wait.
+  upstreamFlipSeconds: 2400
   # 600s deny survival window + up to 300s #3526 bounded pivot-poll
   # (force-reconcile GitRepository + bootstrap-kit Kustomization and wait
   # for Step-06's durable git-push to converge BEFORE the window opens)
@@ -3596,320 +2740,21 @@ stepTimeouts:
   # 600s leaves generous headroom for the provisioning Deployment
   # rollout (which can take a few minutes on a cold-start cluster).
   giteaTokenMintSeconds: 600
-  # Step 10 (vcluster-registry-pivot, TBD-V24 MISS-1) — three HR patches
-  # + one git clone/push to local Gitea. Bounded by the Gitea push
-  # round-trip; 600s is generous (typical run completes in <60s).
-  vclusterRegistryPivotSeconds: 600
-  # Step 11 (crossplane-provider-pivot, TBD-V24 MISS-3) — Provider CR
-  # patch loop + one git clone/push to local Gitea. Bounded by the
-  # Gitea push round-trip + the Provider revision reconcile triggered
-  # by the patch (Crossplane is typically <30s to re-fetch from local
-  # Harbor); typical run completes in <60s. 900s since #7900: the step also
-  # waits up to crossplaneProviderPivot.liveSettleSeconds (420) for the
-  # owning Kustomization to apply the pushed commit.
-  crossplaneProviderPivotSeconds: 900
 
-# Step 10 (vcluster-registry-pivot, TBD-V24 MISS-1, issue #2034) — pivot
-# the three bp-*-vcluster HelmReleases' image.repository from
-# `harbor.openova.io/proxy-ghcr/loft-sh/vcluster` to
-# `harbor.<SOVEREIGN_FQDN>/proxy-ghcr/loft-sh/vcluster` so the
-# MGMT/RTZ/DMZ vCluster control-plane Pods pull from the Sovereign-local
-# Harbor mirror post-cutover. Without this step the vCluster image-pull
-# remains tethered to mothership Harbor indefinitely — a Pillar-5
-# (Sovereign independence) violation. See 10-vcluster-registry-pivot-job.yaml
-# for the full protocol.
-vclusterRegistryPivot:
-  # Namespace where the 3 bp-*-vcluster HelmReleases live. The
-  # bootstrap-kit's slots 54/58/59 all install into flux-system, so the
-  # default here matches the canonical layout. Per-Sovereign overlay
-  # can change this if a future topology splits the HRs elsewhere.
-  helmReleaseNamespace: "flux-system"
-  # vCluster image tag — must match the tag pinned in each bp-*-vcluster
-  # chart's values.yaml (currently 0.20.0 across all three). This is
-  # NOT used by the merge-patch directly (the chart's existing
-  # image.tag value is preserved untouched); it's threaded through
-  # only for the YAML-edit comment so the injected block is
-  # self-documenting. Override via per-Sovereign overlay if you've
-  # pinned a different upstream vCluster version.
-  imageTag: "0.20.0"
+# Step 05 (upstream-flip, templates/05-upstream-flip-job.yaml): the Sovereign
+# repository whose regions/<region>/platform/root/sovereign-variables.yaml the step
+# flips, and how long it waits for every region's Flux sources to be Ready at
+# their generation with no source naming the origin registry. Below
+# stepTimeouts.upstreamFlipSeconds.
+upstreamFlip:
+  repo: "openova/sovereign-regions"
+  waitSeconds: 1800
 
-  # ── Phase 3 (#5439): the per-Organization `<slug>/catalyst-tenant` leg ──
-  #
-  # THE GAP THIS CLOSES. Phases 1/1b/1d/2 above pivot exactly FOUR named
-  # HelmReleases in ONE namespace (bp-mgmt/rtz/dmz-vcluster + bp-sso-bridge,
-  # flux-system). The per-Organization vCluster HelmRelease is a FIFTH shape
-  # they structurally cannot reach: it is named `vcluster`, it lives in the
-  # Org's OWN namespace, there is one PER ORGANIZATION, and its durable source
-  # is a THIRD repo class — `<slug>/catalyst-tenant@main:vcluster/vcluster.yaml`
-  # — written by core/controllers/organization/internal/gitops (Render) and
-  # reconciled by the `catalyst-tenant-<slug>-vcluster` Kustomization
-  # (prune=true). Measured live on hw292 with cutoverComplete=true since
-  # 2026-08-03T08:12:04Z:
-  #
-  #   kubectl -n uatco get hr vcluster -o json | jq -r .spec.values
-  #     "image":{"registry":"harbor.openova.io"
-  #     "statefulSet":{"image":{"registry":"harbor.openova.io"
-  #     "coredns":{...:"harbor.openova.io/proxy-dockerhub/coredns/..."}
-  #
-  # A live tether to the MOTHERSHIP Harbor, surviving a cutover that reported
-  # success. It did not fail the run because nothing looked: step-11's pod-spec
-  # ref-host lint EXEMPTS harbor.openova.io as step-04-redirect-covered, and the
-  # Flux source lint reads only HelmRepository/GitRepository/OCIRepository URLs
-  # — never a HelmRelease's spec.values. `cutoverComplete=true` with a live
-  # mothership tether is worse than a red: it is a green that overstates.
-  #
-  # WHY THIS LEG RUNS AT ORDER 9 AND NOT IN STEP-06 (order 6). The generator is
-  # made cutover-aware by step-07 Phase 3e (order 7), which stamps
-  # CATALYST_LOCAL_IMAGE_REGISTRY_HOST onto the org-controller / provisioning /
-  # catalyst-api Deployments and rolls them. Rewriting the repos BEFORE that
-  # stamp lands would race the org-controller: any Organization reconcile
-  # between the rewrite and the stamp re-renders the mothership literal straight
-  # back into the Flux-owned source. At order 9 the stamp is already in the pod
-  # template, so a regeneration after this leg reproduces the SAME local host
-  # and Flux has nothing to drift-correct.
-  #
-  # WHY NOT A LIVE `kubectl patch` ON THE PER-ORG HR. The per-Org boundary tree
-  # is owned by a prune=true Kustomization; a live patch is reverted on its next
-  # reconcile. That is the #6293/#6309 finding, restated one field over. This
-  # leg is durable-source-then-verify: rewrite the repo, push, then poll the
-  # LIVE HelmReleases until the rewrite has been fetched and re-applied.
-  perOrgTenant:
-    # Default true — on any Sovereign that sold an Organization before the
-    # operator fired the cutover, the tether is present by construction. Set
-    # false only on a Sovereign with no per-Org gitops trees at all.
-    enabled: true
-    # The per-Organization Gitea repo name. Fixed contract with
-    # core/controllers/organization/internal/controller/per_org_flux.go
-    # (perOrgTenantRepoName) — the same literal step-06 Phase-2d walks.
-    repo: "catalyst-tenant"
-    branch: "main"
-    # Namespace holding the per-Org `catalyst-tenant-<slug>` GitRepositories
-    # (SOURCE 1 of the Organization enumeration).
-    fluxNamespace: "flux-system"
-    # The Organization CRD probed for SOURCE 2 of the enumeration. Its ABSENCE
-    # is a real state (a pre-org-controller cluster) but must be established by
-    # POSITIVE NotFound evidence — `kubectl get crd` exits non-zero for BOTH
-    # "not installed" and "forbidden", and collapsing those is how a missing
-    # grant reads as "this Sovereign has no Organizations".
-    organizationCRD: "organizations.orgs.openova.io"
-    # Space-separated top-level directories of the per-Org repo to rewrite.
-    # `vcluster` is the tree the `catalyst-tenant-<slug>-vcluster` /
-    # `-apps` / `-host-apps` Kustomizations reconcile (PerOrgAppsDir /
-    # PerOrgHostAppsDir live under it), so it covers vcluster.yaml AND the app
-    # manifests. Anything outside it has no reconciler behind it, so rewriting
-    # it would be divergence with nothing to apply it.
-    trees: "vcluster"
-    # Bound on the post-push live read-back (Stage CONVERGE). The per-Org
-    # Kustomizations reconcile on the org-controller's FluxIntervalSeconds, so
-    # this must comfortably exceed one interval. Reaching the deadline with
-    # offenders still live is FATAL — a durable rewrite that the owning
-    # reconciler never applied is a pivot that does not exist.
-    readbackDeadlineSeconds: 300
-    # The host literal whose presence in a per-Org tree IS the defect. This is
-    # the bootstrap default every generator in this program ships
-    # (core/controllers/organization/internal/gitops/cutover_aware_vcluster_5439.go
-    # mothershipHarborHost, and the chart env CATALYST_VCLUSTER_IMAGE_REGISTRY
-    # `| default "harbor.openova.io"`), which is why it is the live value on
-    # every Sovereign from birth. Threaded as a value rather than inlined so
-    # the chart test can drive the block with a host of its own.
-    mothershipHarborHost: "harbor.openova.io"
-
-# Step 11 (crossplane-provider-pivot, TBD-V24 MISS-3, issue #2034) —
-# pivot every `pkg.crossplane.io/v1.Provider` CR's `spec.package` host
-# literal from `xpkg.upbound.io/...` to
-# `harbor.<SOVEREIGN_FQDN>/proxy-xpkg/...` so the Crossplane package
-# manager fetches Provider packages from the Sovereign-local Harbor
-# `proxy-xpkg` project. Without this step the Provider package fetch
-# remains tethered to xpkg.upbound.io indefinitely post-handover —
-# Step 04 (containerd registries.yaml.v2 mirror for xpkg.upbound.io)
-# does NOT catch it because Crossplane's `internal/xpkg/fetch.go` uses
-# go-containerregistry's `remote.Image()` DIRECTLY, NOT through the
-# kubelet/containerd CRI client. See 11-crossplane-provider-pivot-job.yaml
-# for the full protocol.
-# The design of template 11-crossplane-provider-pivot-job.yaml, its header until SOV-343,
-# word for word (a template's comments are stored in every Helm release Secret, #6004):
-#
-# Pivots every `pkg.crossplane.io/v1.Provider` CR's `spec.package` host
-# literal from `xpkg.upbound.io/...` to `harbor.<SOVEREIGN_FQDN>/
-# proxy-xpkg/...` so the Crossplane package manager fetches Provider
-# packages from the Sovereign-local Harbor `proxy-xpkg` project, NOT
-# from `xpkg.upbound.io`. Without this step, every Provider package
-# fetch (initial install, version bump, ProviderRevision reconcile of
-# an inactive revision, Pod-restart-with-evicted-cache, any new
-# operator-installed Provider) hits `xpkg.upbound.io` directly — a
-# direct violation of Principle #11 (no tether to external upstreams
-# after handover).
-#
-# Why Step 04 (containerd registries.yaml.v2 pivot) does NOT catch it
-# ───────────────────────────────────────────────────────────────────
-# Crossplane's package manager uses `github.com/google/go-container
-# registry`'s `remote.Image()` DIRECTLY from inside the
-# `crossplane-system` controller Pod (see crossplane source
-# `internal/xpkg/fetch.go`). It does NOT route fetches through the
-# kubelet's CRI containerd client, so the `/etc/containerd/certs.d/`
-# and `/etc/rancher/k3s/registries.yaml` mirror config (rewritten by
-# Step 04's DaemonSet) is irrelevant to it. The package pull is a
-# plain HTTPS dial-out from the Crossplane controller Pod to the
-# literal hostname in `spec.package`.
-#
-# There is no first-class registry-mirror knob on Crossplane v1
-# `Provider`/`ProviderRevision`/`Lock`/`Configuration` CRDs and the
-# chart's `global.imageRegistry` controls only the controller image,
-# not the package URL. The ONLY way to redirect Provider package
-# fetches is to rewrite each Provider's `spec.package` host literal.
-#
-# Patches applied (idempotent merge-patch + Gitea YAML edit)
-# ──────────────────────────────────────────────────────────
-# The bootstrap-kit ships THREE Provider CRs that all carry
-# `spec.package = xpkg.upbound.io/crossplane-contrib/provider-hcloud:v0.4.0`:
-#
-#   - clusters/_template/infrastructure/hetzner/provider-hcloud.yaml  (#4212 — moved under hetzner/)
-#   - clusters/omantel.omani.works/infrastructure/provider-hcloud.yaml
-#   - clusters/otech.omani.works/infrastructure/provider-hcloud.yaml
-#
-# Each per-Sovereign overlay copy ships only into ITS Sovereign cluster.
-# The live K8s patch is therefore scoped per-cluster (only the local
-# Sovereign's Provider CR is present at cutover time). The Gitea YAML
-# edit fixes ALL infrastructure provider-*.yaml files under
-# `clusters/<sov>/infrastructure/` defensively so a fresh prov pulls the
-# already-pivoted spec from local Gitea.
-#
-# Phase inventory
-# ───────────────
-#   Phase 1  Live K8s patch — `kubectl patch provider.pkg.crossplane.io`
-#            for every Provider CR (cluster-scoped). Computes the new
-#            package literal by replacing the `xpkg.upbound.io` prefix
-#            with `harbor.<SOVEREIGN_FQDN>/proxy-xpkg` while preserving
-#            the path, and (#5232) replacing the TAG with the
-#            `@sha256:<digest>` step-03 Phase A4 minted — Harbor
-#            proxy-cache never records tags for pulled-through xpkg
-#            artifacts, so only a digest ref serves post-severance.
-#            Triggers an immediate Crossplane revision reconcile so the
-#            new package is fetched within seconds.
-#   Phase 2  Push YAML edit to local Gitea — rewrite every
-#            `clusters/<sov>/infrastructure/provider-<name>.yaml` package
-#            literal to the SAME digest form (#5232). Without this phase,
-#            the bootstrap-kit Kustomization reconcile (every ~1 min from
-#            local Gitea) would silently revert Phase 1 back to the
-#            upstream URL (or a dead tag-form ref) within minutes.
-#
-# Idempotency
-# ───────────
-# - Phase 1: a merge-patch with the SAME spec.package literal is a
-#   no-op (kubectl emits "no change", resourceVersion unchanged). The
-#   step reads the current literal first and SKIPs the patch if
-#   already pivoted.
-# - Phase 2: the sed pattern targets `xpkg.upbound.io/` so a re-run
-#   against a YAML where the literal has been replaced finds no match
-#   and exits cleanly. We also guard with a sentinel grep so the git
-#   commit is skipped when the diff is empty.
-#
-# Order rationale: 11 (after Step 10)
-# ────────────────────────────────────
-# Placed at order 11 to run LAST. Functionally it depends on:
-#   - Step 02 (harbor-projects) so the `proxy-xpkg` Harbor project
-#     exists for the new pulls (chart values.yaml ships proxy-xpkg in
-#     the canonical list since chart 0.1.x).
-#   - Step 06 Phase-0 (helmrepository-patches) so the ghcr-pull Secret
-#     carries auth for `harbor.<sov-fqdn>` (Crossplane fetch uses the
-#     same pull-secret machinery via K8sFetcher's pullSecretFromConfig).
-#   - Step 04 / containerd is NOT a hard dep (Crossplane bypasses it)
-#     but running after Step 04 ensures the rest of the cluster is on
-#     the Sovereign-local mirror plane before the Provider re-fetches.
-#
-# Image phase: post (uses the same alpine/k8s image as Step 10).
-#
-# From 11-crossplane-provider-pivot-job.yaml, the comment "Phase 0: wire package-pull AUTH (ImageConfig + Secret)", word for word:
-#   ---- Phase 0: wire package-pull AUTH (ImageConfig + Secret) ----
-#
-#   #5204 (Refs #3379). Pivoting spec.package to the local Harbor's
-#   `proxy-xpkg` project is NOT sufficient: `proxy-xpkg` is a Harbor
-#   PROXY-CACHE project, and Harbor requires an AUTHENTICATED pull
-#   from a proxy-cache project even when the project is public
-#   (unlike the push-mode offline-mirror projects step 02 creates
-#   public:true for anonymous pull). The Crossplane package manager
-#   (go-containerregistry remote.Image()) uses its OWN registry-auth
-#   path — NOT the node containerd certs.d (step 04) nor the
-#   flux-system/ghcr-pull dockerconfigjson (step 06, wired for Flux
-#   source-controller). With no credential wired it pulls anonymously
-#   and 401s (live hw270: provider-opentofu Installed=False,
-#   UnpackingPackage, 401 Unauthorized) — a latent Pillar-5 gap: the
-#   existing revision keeps running, but the Sovereign can never
-#   upgrade its own Crossplane providers post-severance.
-#
-#   FIX (Crossplane 1.18 native): create a dockerconfigjson Secret in
-#   the Crossplane namespace carrying the SAME admin:<HARBOR password>
-#   credential step 02/03/06 use, and an ImageConfig
-#   (pkg.crossplane.io/v1beta1) whose matchImages prefixes cover the
-#   pivot host `harbor.<fqdn>/proxy-xpkg` AND the canonical
-#   `registry.<fqdn>/proxy-xpkg` alias, with
-#   spec.registry.authentication.pullSecretRef -> that Secret. The
-#   package manager then authenticates every package pull against the
-#   local Harbor. Runs BEFORE Phase 1 so the spec.package patch's
-#   immediate re-pull already has auth. Idempotent (kubectl apply).
-#
-# From 11-crossplane-provider-pivot-job.yaml, the comment "Phase 0.5 (#5204): local-artifact verify gate", word for word:
-#   ---- Phase 0.5 (#5204): local-artifact verify gate ----
-#
-#   Rewrite a Provider's spec.package onto the local Harbor ONLY
-#   after the registry v2 manifest API confirms the package's digest
-#   is durably served locally (#5232 round 2, live hw274 — the
-#   multi-arch-aware durability signal; the Harbor artifact-
-#   management API records only the per-arch CHILD manifests for a
-#   multi-arch package and never exposes the top-level OCI index by
-#   its own digest, so a digest-addressed artifact-API probe 404s
-#   even when the index IS durable + servable via /v2, exactly
-#   containerd/Crossplane's pull path). Step-03 Phase A4 warms every
-#   Provider package through proxy-xpkg for exactly this; a miss here
-#   means the warm never ran / was skipped for this package (e.g. a
-#   Provider created mid-cutover after step-03 enumerated), and
-#   pivoting anyway would point spec.package at a ref the local
-#   registry cannot serve post-severance. FAIL-LOUD: the offender is
-#   named and the step exits 1 so the operator re-triggers the
-#   cutover (step-03 re-warms, idempotent) instead of shipping a
-#   silently-dangling pivot.
-#
-# From 11-crossplane-provider-pivot-job.yaml, the comment "#5232: digest-addressed pivot refs", word for word:
-#   ---- #5232: digest-addressed pivot refs ----
-#
-#   Harbor proxy-cache NEVER records TAGS for pulled-through xpkg
-#   artifacts (live hw274 dep d51a69f885872a81: manual tag-create
-#   401s on proxy projects; a fresh tag manifest GET serves the OCI
-#   index but still records no tag — deterministic), so a tag-form
-#   local ref genuinely 404s post-severance. Every spec.package
-#   pivot below is therefore DIGEST-addressed:
-#   registry-path preserved, tag replaced by @sha256:<digest>.
-#   Crossplane's package manager accepts digest refs: spec.package
-#   is an unrestricted string (pkg.crossplane.io_providers.yaml CRD)
-#   parsed by go-containerregistry name.ParseReference (crossplane
-#   v1.18.0 internal/controller/pkg/manager/revisioner.go), and the
-#   xpkg naming layer treats ":@" as the identifier delimiter set
-#   (internal/xpkg/name.go) — digest identifiers are first-class.
-#   The ONLY digest mint is step-03 Phase A4's full pull-through +
-#   durable verify; there is NO live re-resolve here (a fresh tag
-#   GET through the proxy could record a manifest with COLD blobs).
-#
-# From 11-crossplane-provider-pivot-job.yaml, the comment "#5232 — rewrite each file's `package:` literal to the DIGEST", word for word:
-#   #5232 — rewrite each file's `package:` literal to the DIGEST
-#   form so the bootstrap-kit reconcile from local Gitea
-#   re-asserts the SAME digest ref Phase 1 patched live (a
-#   tag-form YAML would revert the live patch on the next
-#   reconcile AND 404 post-severance). Handles all three source
-#   shapes Phase 1 handles: the raw upstream host, the mothership
-#   proxy prefix (#4488 Huawei), and a pre-#5232 tag-form local
-#   pivot. A ref with NO minted digest (a foreign-Sovereign /
-#   _template overlay whose Provider never ran on THIS cluster,
-#   or the very-early-handover path where step-03 skipped on the
-#   absent CRD) keeps the pre-#5232 host-swap so no upstream-host
-#   literal survives; the eventual step re-run upgrades it to the
-#   digest form. `,` sed delimiter — the refs never contain
-#   commas; the OLD literal has its `.` escaped for -E.
+# The Crossplane package host and the local proxy project that stands in for it.
+# Step 03's offline-mirror coverage reads them (pivotProjectMapInline): a
+# package <upstreamHost>/<path> is held at harbor.<fqdn>/<registryPath>/<path>.
 crossplaneProviderPivot:
-  # Upstream package host literal to match in `spec.package`. The
-  # cutover-step script swaps this prefix for `harbor.<sov-fqdn>/
-  # ${registryPath}` while preserving the rest of the package path
-  # and tag. Per-Sovereign overlay can override if a future Crossplane
-  # release ships from a different upstream OCI host.
+  # Upstream package host literal of a package reference.
   upstreamHost: "xpkg.upbound.io"
   # Sovereign-local Harbor proxy-cache project path that proxies
   # `xpkg.upbound.io`. Step 02 (harbor-projects) creates this project
@@ -3930,79 +2775,6 @@ crossplaneProviderPivot:
   # host + "/" + registryPath. Hetzner Sovereigns ship the upstream host
   # so this prefix simply never matches there (harmless).
   mothershipProxyPrefix: "harbor.openova.io/proxy-xpkg"
-  # #5204 (Refs #3379) — package-pull AUTHENTICATION for the Sovereign-local
-  # Harbor. Pivoting spec.package to `harbor.<sov-fqdn>/proxy-xpkg` is NOT
-  # sufficient on its own: `proxy-xpkg` is a Harbor PROXY-CACHE project, and
-  # Harbor requires an AUTHENTICATED pull from a proxy-cache project even when
-  # the project is public (unlike the push-mode offline-mirror projects
-  # proxy-ghcr/proxy-dockerhub/… which serve anonymous pulls). The Crossplane
-  # package manager fetches packages with go-containerregistry's remote.Image()
-  # and its OWN registry-auth path — it does NOT read the node containerd
-  # certs.d (step 04) NOR the flux-system/ghcr-pull dockerconfigjson
-  # (step 06 wired that for source-controller, not for Crossplane). With no
-  # credential wired for the package manager, EVERY post-cutover Provider
-  # package re-pull / version upgrade / inactive-revision reconcile 401s
-  # against the local Harbor (live hw270 dep b2f0a9b0585f6781: provider-opentofu
-  # Installed=False, reason UnpackingPackage, `401 Unauthorized` — the existing
-  # revision keeps running so live adoption is unaffected TODAY, but the
-  # Sovereign can never upgrade its own providers post-severance → a Pillar-5
-  # durability gap).
-  #
-  # THE FIX (Crossplane 1.18 native mechanism). Step 11 wires an
-  # `ImageConfig` (pkg.crossplane.io/v1beta1) whose spec.matchImages prefixes
-  # cover the pivoted host(s) and whose spec.registry.authentication.pullSecretRef
-  # points at a dockerconfigjson Secret it also creates in the Crossplane
-  # install namespace. The package manager then authenticates package pulls
-  # against the local Harbor with the SAME `admin:<HARBOR_ADMIN_PASSWORD>`
-  # credential step 02/03/06 use (read from harbor.adminSecretRef). The auth
-  # entry is keyed on BOTH `harbor.<sov-fqdn>` (the spec.package pivot host)
-  # AND the canonical `registry.<sov-fqdn>` (sovereign.harborPublicURL host,
-  # the gateway.aliasHarborHost alias) — go-containerregistry auth lookup is an
-  # exact host[:port] match, so covering both aliases is robust regardless of
-  # which literal a Provider carries.
-  packagePullAuth:
-    # Master switch. Default true — the fix is active on every cutover. Flip
-    # false ONLY on a Sovereign whose local Harbor serves proxy-xpkg with
-    # anonymous pull already permitted (then the Provider re-pull needs no
-    # credential). Per docs/INVIOLABLE-PRINCIPLES.md #4 (operator-tunable).
-    enabled: true
-    # Namespace where Crossplane's package manager runs — the pullSecretRef +
-    # ImageConfig both resolve here (bootstrap-kit slot 04 installs bp-crossplane
-    # into crossplane-system). Override per-Sovereign if a future topology moves
-    # the Crossplane control plane.
-    crossplaneNamespace: "crossplane-system"
-    # dockerconfigjson Secret step 11 creates in crossplaneNamespace, carrying
-    # the local-Harbor pull credential the ImageConfig references.
-    pullSecretName: "cutover-harbor-xpkg-pull"
-    # ImageConfig (pkg.crossplane.io/v1beta1) name step 11 applies to bind the
-    # matchImages prefixes to the pullSecretRef.
-    imageConfigName: "cutover-harbor-xpkg"
-  # #5204 (Refs #5209) — verify-before-pivot gate. Step 11 rewrites a
-  # Provider's spec.package onto harbor.<sov-fqdn>/proxy-xpkg/<path> ONLY
-  # after the local Harbor ARTIFACT API (Harbor CORE DB — durable, never
-  # pull-through: the #5030 probe discipline, dialed via the in-cluster
-  # harborInternalURL per #5036) confirms the package artifact is durably
-  # present locally (step-03 Phase A4 / prewarm.xpkgPackages warms it).
-  # An ALREADY-pivoted Provider is re-verified too — that is exactly the
-  # hw270 latent shape (pivoted ref, cold cache). A miss FAILS the step
-  # LOUD naming the package (before the durable Gitea rewrite, so nothing
-  # is half-pivoted) instead of silently pointing spec.package at a ref the
-  # local registry cannot serve post-severance. Set false to restore the
-  # unverified pivot.
-  verifyLocalArtifact:
-    enabled: true
-  # #7900 — how long step 11 watches (kubectl wait, no polling loop), after
-  # its live patch and its Git push, for the Kustomization that owns each
-  # Provider to apply the pushed commit; it then reads the live packages
-  # once more and fails if one is still an upstream package. Without this wait
-  # the step reported success while the Kustomization still applied the
-  # revision from before the push and put the old package back; step 08,
-  # which starts at once, read that and two of its pods failed the pre-hold
-  # lint. A healthy Sovereign settles in seconds (the step asks Flux to fetch
-  # at once); the budget covers one Kustomization interval. Must stay below
-  # stepTimeouts.crossplaneProviderPivotSeconds. SOV-343: the same budget
-  # covers the wait for the OpenTofu CLI configuration (tofuProviders, at the end).
-  liveSettleSeconds: 420
 
 # Step 09 (gitea-token-mint, TBD-C18) — bootstrap the Gitea API token
 # that the Organization provisioning service uses for tenant repo materialisation.
@@ -4111,94 +2883,6 @@ secondaryRegions:
   # region) renders the legs inert. Must match catalyst-api's
   # CATALYST_CUTOVER_SECONDARY_KUBECONFIGS_SECRET (default identical).
   kubeconfigSecretName: "cutover-secondary-kubeconfigs"
-  # Step 05 region-B leg: bounded wait, PER CANDIDATE URL, for the
-  # secondary GitRepository to CONVERGE — observedGeneration ==
-  # generation with Ready=True, not merely Ready=True. FAIL-LOUD: a
-  # secondary that cannot converge on any candidate fails the step.
-  #
-  # #5359 (hw292): the old predicate accepted a stale Ready=True left
-  # over from the object's last successful clone of PUBLIC github.com,
-  # so the leg recorded success at 07:39:48Z — the same second Ready
-  # actually flipped to False — and the region stayed on its pre-pivot
-  # artifact for 22h. Ready is a status field; immediately after a patch
-  # it still describes the previous spec.
-  gitRepositoryReadySeconds: 300
-  # Step 06 secondary leg: DURABLE pivot assert (#5596). After patching a
-  # secondary region's HelmRepositories, the leg pokes that region's own
-  # GitRepository + HR-owning Kustomizations (helmRepositories.
-  # readbackReconcileKustomizations) with a reconcile token and refuses to
-  # record success until one of those Kustomizations reports
-  # status.lastHandledReconcileAt == that token — i.e. the actor that would
-  # REVERT the pivot has already run — with the read-back clean on every
-  # sample up to that point.
-  #
-  # #5596 (hw292, dep 1c56518035a83e03): the pre-0.1.171 read-back was
-  # single-shot and fired seconds after the patch loop, so it sampled the
-  # PATCH and never the PIVOT. The step recorded
-  # step.helmrepository-patches.region.me-east-215-b-1.result=success at
-  # 07:41:13Z; region-b's kustomize-controller re-applied its FROZEN
-  # pre-cutover artifact at 07:42:08Z and put all 64 HelmRepositories back
-  # on oci://ghcr.io/openova-io. cutoverComplete=true landed at 08:12:30Z
-  # and 3 days later region-b was still 64/65 on ghcr.io. 55 seconds was
-  # the entire width of the window the old assert could see.
-  #
-  # A converged secondary handles the poke in seconds, so a healthy region
-  # costs ~2 samples of wall-clock and never waits the budget out; the
-  # budget is only spent on a region that genuinely cannot prove durability,
-  # where failing loud after 5 minutes is exactly the right trade. Inside
-  # stepTimeouts.helmRepositoryPatchesSeconds (2400s) alongside the region-A
-  # read-back + Phase-3a strip-readiness worst case.
-  pivotReadbackSeconds: 300
-  # Consecutive clean read-backs required (the last of which must land at or
-  # after the poked re-apply). 2 keeps a healthy region fast while still
-  # spanning one interval of live observation.
-  pivotReadbackSettleSamples: 2
-  # Seconds between read-back samples. Same 10s cadence step-05's secondary
-  # convergence poll uses.
-  pivotReadbackIntervalSeconds: 10
-  # Git URL the SECONDARY regions' GitRepository is pivoted to. Empty
-  # (default) = the chain is the Sovereign's OWN external Gitea door
-  # (giteaFallbackURL / giteaFallbackToPublicDoor below). Setting this
-  # pins the chain to exactly one URL (explicit operator intent — e.g.
-  # the qaTestEnabled LE-staging case where the public door is
-  # x509-hostile and the operator must name a reachable path).
-  #
-  # #5359 — why the in-cluster URL is NOT in the default chain (0.1.166;
-  # 0.1.151..0.1.165 tried it first and every 2-region cutover burned a
-  # gitRepositoryReadySeconds window on it). `gitea-http.gitea.svc.
-  # cluster.local` resolves LOCALLY in the secondary: a 2-region
-  # Sovereign installs bp-gitea in both regions, so the secondary has
-  # its own same-named Service selecting its own (empty, never mirrored)
-  # Gitea. The retired step-05 mesh alias could not override that,
-  # because BOTH Services are HEADLESS (clusterIP: None) and Cilium
-  # ClusterMesh global-services do not span headless Services at all —
-  # CoreDNS answers straight from the local EndpointSlice, making
-  # `service.cilium.io/global` inert — and even a non-headless global
-  # pair would MERGE the empty local backend into the pool. Live on
-  # hw292 region-b that name resolved to 10.43.3.228 (its own gitea
-  # pod), whose openova/openova advertises zero refs → "pkt-line 3: EOF"
-  # on every fetch, generation=2/observedGeneration=1 for 22h.
-  giteaURL: ""
-  # #5359 — the DEFAULT secondary pivot target. Empty +
-  # giteaFallbackToPublicDoor=true (the default) means
-  # `https://gitea.<sovereign.fqdn>/<org>/<repo>`: the Sovereign's OWN
-  # external Gitea door. That is ON-Sovereign, not a tether — it is the
-  # Sovereign's own gateway VIP (served DIRECT per §854: LB-IPAM VIP /
-  # hostPort, never a NodePort), it satisfies the step-08 source-host
-  # lint's *.<fqdn> exemption, and the step-08 secondary deny-egress leg
-  # already carves out that gateway's public IPs so the hold does not cut
-  # it. Live-verified on hw292: from region-b this door served HEAD
-  # 7bcd1d59… — byte-identical to region-A's in-cluster Gitea, i.e. the
-  # PIVOTED content — while the in-cluster name served zero refs.
-  #
-  # The key keeps its historical FALLBACK spelling so pinned values files
-  # survive the 0.1.166 default flip unchanged (#5323 key-rename class).
-  # giteaFallbackToPublicDoor=false with giteaURL and giteaFallbackURL
-  # both empty leaves a secondary with NO candidate: the leg fails LOUD
-  # at its first region (stamping result=failed) instead of silently
-  # pivoting to an unreachable URL or leaving the region tethered.
-  giteaFallbackURL: ""
-  giteaFallbackToPublicDoor: true
   # Extra CIDRs allowed by the SECONDARY regions' deny-egress hold, ON
   # TOP of egressTest.allowIntraClusterCIDRs + allowProviderCIDRs (both
   # inherited verbatim) + the auto-resolved public IPs of the
@@ -4285,46 +2969,6 @@ secondaryRegions:
   mirrorJobWaitSeconds: 2100
   # Poll cadence (seconds) for the mirror-Job wait loop above.
   mirrorJobPollSeconds: 10
-  # #5596 — step-06 SECONDARY-region DURABLE rewrite. Since #6490 each secondary's
-  # Flux consumes its OWN in-cluster Gitea (filled from upstream by step-01), which
-  # step-06's Phase-2 push (region-A's Gitea only) never reaches, so the region's
-  # bootstrap-kit Kustomization re-applied the 65 literal ghcr URLs on every
-  # reconcile and the #5596 assert FATALed each attempt (hw305, 10 days). Before
-  # the live patch loop step-06 now stamps an in-region Job (ns
-  # secondaryGiteaNamespace, default SA, a token it mints from that region's own
-  # gitea-admin-secret, CTL-801)
-  # that applies the same kit-rewrite.sh to that region's own clone, pushes it, and
-  # self-verifies the sha; region-A then converges the region's GitRepository onto
-  # that sha (gitRepositoryReadySeconds) and only then runs the durable assert.
-  # Render-gated on mirrorToSecondaryGitea like the mirror leg.
-  #
-  # activeDeadlineSeconds for the in-region pivot Job: a --depth 1 clone of main
-  # from the region-local Gitea + a ~65-file rewrite + one push; generous.
-  pivotJobTimeoutSeconds: 900
-  # Bounded wall-clock the region-A leg polls for that Job; must exceed
-  # pivotJobTimeoutSeconds plus scheduling/pull margin.
-  pivotJobWaitSeconds: 1080
-  # Poll cadence (seconds) for the pivot-Job wait loop.
-  pivotJobPollSeconds: 10
-  # #7834 — further directories of the repository that a FOLLOWER region's Flux
-  # applies and that declare a HelmRepository on helmRepositories.upstreamPrefix.
-  # The in-region pivot Job applies the same kit-rewrite.sh transform to each
-  # (url -> the local registry, certSecretRef -> the trust Secret) and pushes it
-  # in the same commit as the bootstrap-kit rewrite.
-  #
-  # multi-region-follower is the path cloud-init gives a follower region's
-  # `sovereign-region-bootstrap` Kustomization (infra/providers/_shared/
-  # cloudinit-control-plane.tftpl). It holds catalog-helmrepository.yaml, the
-  # flux-system/openova-catalog source of every per-region Application
-  # HelmRelease (ADR-0015 D1). In the primary region that object comes from
-  # bp-catalyst-platform and step-06 Phase-2.5 pivots it; a follower runs no
-  # bp-catalyst-platform. Without this entry the Kustomization re-applies
-  # `url: oci://ghcr.io/openova-io` within 5 minutes of step-06's live patch, and
-  # step-08's per-region source-host lint fails the follower region, so
-  # cutoverComplete never becomes true. A directory missing from the mirror is
-  # skipped with a log line.
-  followerSourceDirs:
-    - "clusters/_template/sovereign-region/multi-region-follower"
   # #7834 — <namespace>/<name> of the copy of the catalyst-gitea-token PAT that
   # step-01 writes into each follower region (key `token`). bp-continuum runs in
   # every region (slot 62, ADR-0015 D8) and reads env GITEA_TOKEN from this Secret
@@ -4333,16 +2977,20 @@ secondaryRegions:
   # In the primary region bp-catalyst-platform mints it; a follower runs no
   # bp-catalyst-platform, so without the copy a follower's Continuum calls the
   # writer Gitea with an empty token. MUST equal slot 62's targetNamespace and
-  # the continuum chart's tokenSecret.name (tests/follower-region-pivots.sh).
+  # the continuum chart's tokenSecret.name (tests/step6490-secondary-gitea-mirror.sh).
   # The namespace comes from slot 13's Namespace object, applied in every region.
   #
-  # An env value is read at container start. No separate restart is made: the
-  # follower's continuum-controller started at Phase 1 rolls in step-06, after
-  # this copy, because the in-region pivot Job writes slot 62's imageRegistry
-  # (imageRegistryPivot.additionalHRs followerRegions: true) and the new image
-  # name rolls the pod. A follower whose slot 62 was pivoted before any copy
-  # (a hand change) keeps an empty token until that pod restarts. Empty = off.
+  # Empty = off.
   followerGitTokenSecret: "catalyst-system/catalyst-gitea-token"
+  # SOV-240 — <namespace>/<name> of each follower Deployment that reads that
+  # Secret from env at its start (space-separated). The step that rolled the
+  # follower's continuum-controller, by writing slot 62's imageRegistry, is
+  # deleted; so step 01, after the copy, restarts it once per copied Secret
+  # version (catalyst.openova.io/git-token-version) and waits up to
+  # followerGitTokenRolloutSeconds for the rollout. The reloader cannot: the copy
+  # CREATES the Secret and the reloader runs with reloadOnCreate false. Empty = off.
+  followerGitTokenReaders: "catalyst-system/continuum-controller"
+  followerGitTokenRolloutSeconds: 300
   # #6764 — SECONDARY-region Harbor prewarm. A 2-region Sovereign runs bp-harbor
   # in BOTH regions, so region-B has its OWN empty local Harbor; step-03's
   # PRIMARY prewarm (Phase A/A2) populates region-A's Harbor only, so step-06

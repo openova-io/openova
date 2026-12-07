@@ -33,6 +33,9 @@
 #            dependencies, and the pack's own files). Each slot's HelmRelease takes its chart from
 #            a HelmRepository at PUBLISHED_URL, at the version the slot pins: the chart that
 #            blueprint-release.yaml published from main, not the chart of the change under test.
+#            The kit writes that URL as oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=
+#            openova-io}; the plan reads each such variable as its default (flux_defaults), and up
+#            sets the pack's variables to the same registry (PUBLISHED_VARIABLES).
 #            The release local-path takes the upstream chart from the GitRepository of
 #            rancher/local-path-provisioner. With --changed <file> (one changed path per line,
 #            relative to the tree) a release whose chart is published from a folder of this tree
@@ -133,8 +136,8 @@
 #            lists instead of its own (kit_rebase); the chart plan reads it. --kit-key <file>:
 #            the cosign key that signs the kit artifact instead of a key of the run; its public
 #            half must be RELEASE_PUBLIC_KEY_B64 of the variables. --variables <file>:
-#            lines KEY=VALUE set into the module input variables (vars_override); a key the
-#            fixture's variables do not hold stops up. --mirror <file>: the body of
+#            lines KEY=VALUE set into the module input variables (vars_override), after
+#            PUBLISHED_VARIABLES; a key the fixture's variables do not hold stops up. --mirror <file>: the body of
 #            registries.yaml instead of MIRROR and of LOCAL_PACK_REGISTRY_MIRROR (mirror_file).
 #            --after-apply <command>: run once right after the
 #            apply as one command line of bash (after_apply; a path in it that holds a space is
@@ -216,6 +219,15 @@ CONSOLE_RELEASE="bp-catalyst-platform"
 # The kit of the pack (charts in the header) and the registry its own charts are published to.
 KIT_PATH="clusters/_template/providers/local/kit"
 PUBLISHED_URL="oci://ghcr.io/openova-io"
+# The registry keys of the pack's variables (contract C5), set by up before --variables: the kit's
+# chart sources read oci://${REGISTRY_HOST}/${REGISTRY_PATH_CHARTS}, which these make
+# PUBLISHED_URL, as the parent serves them to a child (origin and consumed registry alike). The
+# contract fixture names a parent registry that does not exist.
+PUBLISHED_VARIABLES="REGISTRY_HOST=ghcr.io
+REGISTRY_SCHEME=https
+ORIGIN_REGISTRY_HOST=ghcr.io
+ORIGIN_REGISTRY_SCHEME=https
+REGISTRY_PATH_CHARTS=openova-io"
 # The pack's kit folder in the kit artifact (the folder the module names; up --kit lists another
 # folder's resources there), the host of the run's kit registry in the machine network, and the
 # folder of that registry that holds the packaged charts of the tree (kit_build).
@@ -949,8 +961,15 @@ chart_deps() {
   done
 }
 
+# flux_defaults <text>: the text with each ${NAME:=default} of Flux's post-build substitution
+# replaced by its default. The pack's variables give the registry keys of the kit's sources their
+# defaults (PUBLISHED_VARIABLES), so this is the source URL the pack's Flux reads.
+flux_defaults() {
+  printf '%s\n' "$1" | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:=([^}]*)\}/\1/g'
+}
+
 # kit_plan <tree> [<file of changed paths>]: one line per HelmRelease of the kit KIT_PATH of the
-# tree, the seven fields of kit_releases and three more:
+# tree, the seven fields of kit_releases (the source URL with flux_defaults) and three more:
 #   <origin>   tree       its source is a HelmRepository at PUBLISHED_URL (blueprint-release.yaml
 #                         publishes there from main), a folder of the tree holds a chart of its
 #                         name, and a changed path lies in that folder or in the folder of a
@@ -983,6 +1002,7 @@ kit_plan() {
   }
   while IFS=$'\t' read -r rel ns chart ver kind name url; do
     origin=source folder=- because=-
+    url=$(flux_defaults "$url")
     if [ "$kind" = HelmRepository ] && [ "$url" = "$PUBLISHED_URL" ]; then
       origin=published
       folder=${folder_of[$chart]:--}
@@ -1077,6 +1097,25 @@ vars_override() {
     ( umask 077; K="$k" V="${line#*=}" yq -p json -o json '.variables[strenv(K)] = strenv(V)' "$f" > "$f.next" ) || return 1
     cat "$f.next" > "$f" && rm -f "$f.next"
   done < "$2"
+}
+
+# published_vars <module inputs>: sets PUBLISHED_VARIABLES into the module input variables
+# (vars_override). Exit 1 when it cannot.
+published_vars() {
+  vars_override "$1" <(printf '%s\n' "$PUBLISHED_VARIABLES")
+}
+
+# up_vars <fixture> <module inputs> <deployment> <branch> <image> [<file of --variables>]: the
+# module input variables of up, in this order: the fixture's with the pack's values
+# (write_tfvars), the registry keys of PUBLISHED_VARIABLES (published_vars), then the lines of
+# the file of --variables (vars_override), so a key of that file wins. Exit 1, naming the part,
+# when one fails. Each part is checked here: a function called in a test of || runs without -e.
+up_vars() {
+  write_tfvars "$1" "$2" "$3" "$4" "$5" || { echo "local-pack: the module inputs $2 could not be written from $1" >&2; return 1; }
+  published_vars "$2" || { echo "local-pack: the registry keys of PUBLISHED_VARIABLES could not be set into $2" >&2; return 1; }
+  if [ -n "${6:-}" ]; then
+    vars_override "$2" "$6" || { echo "local-pack: --variables $6: a line is not KEY=VALUE of a key the fixture's variables hold" >&2; return 1; }
+  fi
 }
 
 # mirror_file <file>: the file of up --mirror becomes the machines' registry file. It replaces
@@ -1885,7 +1924,7 @@ cmd_up() {
       || die "api image: $api_ref did not build in $API_IMAGE_ATTEMPTS attempts of at most ${API_IMAGE_ATTEMPT_LIMIT}s"
     echo "  image $api_ref of the tree at $api_commit, docker image id $(docker image inspect --format '{{.Id}}' "$api_ref"), ready after $(( $(date +%s) - t0 ))s, never pushed" >> "$DIR/api-image.txt"
   fi
-  write_tfvars "$fixture" "$vars" "$dep" "$branch" "$image"
+  up_vars "$fixture" "$vars" "$dep" "$branch" "$image" "$varsfile" || die "up: the module inputs $vars are not written (above)"
   # The kit's images are pulled within CORE_LIMIT: say where from, so a run without the caches shows.
   if [ -n "$mirror" ]; then
     log "machines: their registry file is the one --mirror $mirror gives (it replaces MIRROR and LOCAL_PACK_REGISTRY_MIRROR)"
@@ -1894,8 +1933,8 @@ cmd_up() {
   else
     log "machines: their registry file is the pack's own (MIRROR: the upstream registries, no cache)"
   fi
+  log "variables: the kit's chart sources read $PUBLISHED_URL (PUBLISHED_VARIABLES)"
   if [ -n "$varsfile" ]; then
-    vars_override "$vars" "$varsfile" || die "--variables $varsfile: a line is not KEY=VALUE of a key the fixture's variables hold"
     log "variables: $(grep -c '^[A-Z]' "$varsfile") keys set from $varsfile"
   fi
   if [ -n "$upstream" ]; then
@@ -2950,9 +2989,10 @@ SH
   expect 0 "pull_secret: a failed patch fails and prints no pull credential set" pin_failed
 
   # The kit charts of a run, on a throw-away tree: rel-a and rel-c are published charts of
-  # folders of the tree; rel-b's chart depends on the library lib, which depends on lib2;
-  # rel-gone's chart has no folder; rel-other is a chart of the name bp-a from another
-  # repository, rel-up an upstream chart from a GitRepository.
+  # folders of the tree; rel-b's chart depends on the library lib, which depends on lib2, and its
+  # source names the registry by the variables of Flux, as the kit does; rel-gone's chart has no
+  # folder; rel-other is a chart of the name bp-a from another repository, rel-up an upstream
+  # chart from a GitRepository.
   local kt="$t/kt" kk="$t/kt/$KIT_PATH"
   mkdir -p "$kt/platform/a/chart" "$kt/platform/b/chart" "$kt/platform/lib/chart" "$kt/platform/lib2/chart" "$kt/products/c/chart" "$kk"
   printf 'apiVersion: v2\nname: bp-a\nversion: 1.0.0\n' > "$kt/platform/a/chart/Chart.yaml"
@@ -2967,7 +3007,10 @@ SH
     kit_hr rel-a bp-a '      version: 1.0.0\n' HelmRepository repo
     kit_hr rel-c bp-c '      version: 2.0.0\n' HelmRepository repo
     kit_hr rel-gone bp-gone '      version: 1.0.0\n' HelmRepository repo; } > "$kk/a.yaml"
-  kit_hr rel-b bp-b '      version: 3.0.0\n' HelmRepository repo > "$kk/b.yaml"
+  # shellcheck disable=SC2016 # the variables are Flux's, not the shell's
+  local vurl='oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}'
+  { kit_src HelmRepository repo-v "$vurl"
+    kit_hr rel-b bp-b '      version: 3.0.0\n' HelmRepository repo-v; } > "$kk/b.yaml"
   { kit_src HelmRepository other https://charts.example.test
     kit_hr rel-other bp-a '      version: 9.9.9\n' HelmRepository other
     kit_src GitRepository upstream https://github.com/example/upstream
@@ -2975,7 +3018,7 @@ SH
   local tab=$'\t' fl="$t/kt-changed"
   kit_rel_want() { printf '%s\n' \
     "rel-a${tab}flux-system${tab}bp-a${tab}1.0.0${tab}HelmRepository${tab}repo${tab}oci://ghcr.io/openova-io" \
-    "rel-b${tab}flux-system${tab}bp-b${tab}3.0.0${tab}HelmRepository${tab}repo${tab}oci://ghcr.io/openova-io" \
+    "rel-b${tab}flux-system${tab}bp-b${tab}3.0.0${tab}HelmRepository${tab}repo-v${tab}$vurl" \
     "rel-c${tab}flux-system${tab}bp-c${tab}2.0.0${tab}HelmRepository${tab}repo${tab}oci://ghcr.io/openova-io" \
     "rel-gone${tab}flux-system${tab}bp-gone${tab}1.0.0${tab}HelmRepository${tab}repo${tab}oci://ghcr.io/openova-io" \
     "rel-other${tab}flux-system${tab}bp-a${tab}9.9.9${tab}HelmRepository${tab}other${tab}https://charts.example.test" \
@@ -2997,8 +3040,9 @@ SH
     plan_case "published|platform/a/chart|-" "tree|platform/b/chart|platform/lib2/chart/templates/_h.tpl" platform/lib2/chart/templates/_h.tpl
   expect 0 "kit_plan: a path beside a chart's folder, or of a folder whose name starts like it, takes nothing from the tree" \
     plan_case "published|platform/a/chart|-" "published|platform/b/chart|-" platform/a/README.md platform/a/chart-old/values.yaml platform/lib2/Chart.yaml ""
-  plan_none() { kit_plan "$kt" > "$t/kt-plan" && [ "$(plan_of rel-a)" = "published|platform/a/chart|-" ] && [ "$(plan_of rel-b)" = "published|platform/b/chart|-" ]; }
-  expect 0 "kit_plan: without a file of changed paths every chart is the published one" plan_none
+  plan_none() { kit_plan "$kt" > "$t/kt-plan" && [ "$(plan_of rel-a)" = "published|platform/a/chart|-" ] && [ "$(plan_of rel-b)" = "published|platform/b/chart|-" ] \
+      && [ "$(awk -F'\t' '$1 == "rel-b" {print $7}' "$t/kt-plan")" = "$PUBLISHED_URL" ]; }
+  expect 0 "kit_plan: without a file of changed paths every chart is the published one; a source in the variables of Flux reads their defaults" plan_none
   expect 1 "kit_plan: a file of changed paths that does not exist is refused" kit_plan "$kt" "$t/no-such-file"
   mkdir -p "$t/kt2/platform/a/chart" "$t/kt2/products/a/chart"
   cp "$kt/platform/a/chart/Chart.yaml" "$t/kt2/platform/a/chart/Chart.yaml"
@@ -3427,6 +3471,24 @@ SH
   expect 0 "vars_override: and the inputs are unchanged" test "$(yq -p json '.variables | has("REGISTRY_HOTS")' "$t/vo.json")" = false
   printf 'not a line\n' > "$t/vo-bad.env"
   expect 1 "vars_override: a line that is not KEY=VALUE is refused" vars_override "$t/vo.json" "$t/vo-bad.env"
+  # The pack's variables as up writes them (up_vars, the function cmd_up calls): the fixture, which
+  # names a parent registry that does not exist, then the published registry, then the file of
+  # --variables (the hand-over scenario names its fixture parent).
+  printf 'REGISTRY_HOST=registry.parent.test\nORIGIN_REGISTRY_HOST=registry.parent.test\n' > "$t/vp.env"
+  printf 'REGISTRY_HOTS=registry.parent.test\n' > "$t/vp-bad.env"
+  pv_keys() { yq -p json '[.variables.REGISTRY_HOST, .variables.ORIGIN_REGISTRY_HOST, .variables.REGISTRY_SCHEME, .variables.ORIGIN_REGISTRY_SCHEME, .deployment_id] | join("|")' "$1"; }
+  pv_case() { up_vars "$FIXTURES/two-region.tfvars.json" "$t/vp.json" 0123456789abcdef wp/X "" || return 1
+    [ "$(pv_keys "$t/vp.json")" = "ghcr.io|ghcr.io|https|https|0123456789abcdef" ] \
+      && [ "oci://$(yq -p json '.variables.REGISTRY_HOST + "/" + .variables.REGISTRY_PATH_CHARTS' "$t/vp.json")" = "$PUBLISHED_URL" ]; }
+  expect 0 "up_vars: the registry keys make the kit's chart sources PUBLISHED_URL, origin and consumed alike, over the fixture's parent" pv_case
+  pv_file() { up_vars "$FIXTURES/two-region.tfvars.json" "$t/vp2.json" 0123456789abcdef wp/X "" "$t/vp.env" || return 1
+    [ "$(pv_keys "$t/vp2.json")" = "registry.parent.test|registry.parent.test|https|https|0123456789abcdef" ]; }
+  expect 0 "up_vars: --variables sets its keys after the published registry, so they win" pv_file
+  expect 1 "up_vars: a --variables key the fixture does not hold is refused" \
+    up_vars "$FIXTURES/two-region.tfvars.json" "$t/vp3.json" 0123456789abcdef wp/X "" "$t/vp-bad.env"
+  pv_up() { local body; body=$(declare -f cmd_up)
+    [ "$(grep -c -E '(^|[^_a-z])up_vars ' <<< "$body")" = 1 ] && ! grep -q -E '(^|[^_a-z])(write_tfvars|published_vars|vars_override) ' <<< "$body"; }
+  expect 0 "up: cmd_up writes the variables of its module inputs through up_vars alone" pv_up
   # The file of --mirror against the runner's file (LOCAL_PACK_REGISTRY_MIRROR set, as on the runner).
   printf 'mirrors:\n  "*":\n    endpoint:\n      - "https://registry.parent.test"\n' > "$t/mf.yaml"
   : > "$t/mf-empty.yaml"

@@ -43,10 +43,6 @@ const (
 // the files of its writers, from the repository root.
 var laterWriters = map[string][]string{
 	"flux-system/ghcr-pull": {
-		// The cutover's step 06: phase 0 merges the Sovereign's own registry
-		// login, the part for a secondary region applies region A's bytes,
-		// phase 3b removes the parent's logins.
-		"platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml",
 		// bp-harbor's pull-robot Job adds the local registry's robot login.
 		"platform/harbor/chart/templates/pull-robot-job.yaml",
 		// The local pack (pin_flux) puts the CI runner's pull login.

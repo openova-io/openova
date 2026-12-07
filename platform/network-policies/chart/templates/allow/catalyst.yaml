@@ -16,9 +16,9 @@ Out, every pod: the local Gitea, gitea-http.gitea.svc on 3000
 (sovereign.giteaInternalURL); the local Harbor core, harbor-core.harbor.svc
 (Service port 80, pod 8080; sovereign.harborInternalURL); the local registry
 registry.<sovereignFQDN> (sovereign.harborPublicURL of slot 06a: the pushes of
-harbor-prewarm, the probes of catalyst-api-env-patch and of the registry
-pivot) by its DNS name and through the gateway, the entities ingress, host
-and remote-node on 443; the API server.
+harbor-prewarm and the probes of the registry pivot) by its DNS name and
+through the gateway, the entities ingress, host and remote-node on 443; the
+API server.
 Out, by pod (the list pods): on 443, github.com, the clone of the upstream
 (upstream.repoURL) by gitea-mirror, mirror-resync, the release and the
 catalogue leg of the day-two reconciler; the skopeo download
@@ -30,14 +30,14 @@ and the host of its blobs pkg-containers.githubusercontent.com
 offlineMirror.hostProjects named there), harbor.openova.io
 (upstream.mothershipHarborURL) and Docker Hub (index.docker.io,
 registry-1.docker.io, auth.docker.io, production.cloudflare.docker.com);
-charts.loft.sh, the vCluster chart helmrepository-patches pulls
-(helmRepositories.vclusterLoftPivot.upstreamRepoURL); console.<sovereignFQDN>,
-the front-door samples of egress-block-test (egressTest.frontDoor.hosts of the
-cutover's values). On 6443, the API server of the follower region: steps
-gitea-mirror, harbor-prewarm, flux-gitrepository-patch, helmrepository-patches
-and egress-block-test, the mirror-resync CronJob and the release run kubectl
+console.<sovereignFQDN>, the front-door samples of egress-block-test
+(egressTest.frontDoor.hosts of the cutover's values). On 6443, the API server
+of the follower region: steps gitea-mirror, harbor-prewarm, upstream-flip (it
+waits until every Flux source and Crossplane package of the follower is Ready
+off the origin) and egress-block-test, the mirror-resync CronJob and the
+release run kubectl
 with the kubeconfigs mounted at /secondary-kubeconfigs (01-gitea-mirror-job.yaml
-lines 389 to 448 and the same mount in 03, 05, 06, 08 and 11), whose server is
+lines 389 to 448 and the same mount in 03, 05 and 08), whose server is
 the private address of the follower's control-plane node
 (handler/cutover_secondary_kubeconfigs.go). No value of the kit holds that
 address (the provider modules derive the follower's subnet and do not pass
@@ -86,14 +86,8 @@ pods:
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [remote-node]
         toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
-  - matchLabels: {cutover.openova.io/step: flux-gitrepository-patch}
+  - matchLabels: {cutover.openova.io/step: upstream-flip}
     egress:
-      - toEntities: [remote-node]
-        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
-  - matchLabels: {cutover.openova.io/step: helmrepository-patches}
-    egress:
-      - toFQDNs: [{matchName: "charts.loft.sh"}]
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [remote-node]
         toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: egress-block-test}
