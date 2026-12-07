@@ -1576,6 +1576,7 @@ checks:
   needs: []
   proof: running
   asserts: Virtual machine by Git
+  implemented_by: INF-220
   delivered_by: INF-240
 - id: INF-G04
   title: Inventory truth
