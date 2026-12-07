@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T12:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-07T13:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9552](https://github.com/openova-io/openova/issues/9552) | CTL-176 Remove lookup from the platform Application templates | Other |
 | [#9557](https://github.com/openova-io/openova/issues/9557) | SEC-290 Database engine: mount, binder, static and dynamic roles | Other |
 | [#9558](https://github.com/openova-io/openova/issues/9558) | SOV-330 The pool-domain manager is used only when a parent allocates a child | Other |
 | [#9562](https://github.com/openova-io/openova/issues/9562) | NET-162 Allow rules and enforcement, ring 1 (observability and scanners) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
 | [#9948](https://github.com/openova-io/openova/issues/9948) | CLD-175 NodePool definition with its two Compositions | Other |
 | [#9953](https://github.com/openova-io/openova/issues/9953) | BSS-201 Collector interface and registry; the existing collector behind it | Other |
+| [#9963](https://github.com/openova-io/openova/issues/9963) | CMP-076 Delete the parent's enforce patch | Other |
 
 ---
 
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T12:47 | [#9961](https://github.com/openova-io/openova/pull/9961) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:56 | [#9960](https://github.com/openova-io/openova/pull/9960) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:45 | [#9959](https://github.com/openova-io/openova/pull/9959) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:41 | [#9958](https://github.com/openova-io/openova/pull/9958) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:28 | [#9957](https://github.com/openova-io/openova/pull/9957) | #7087 | docs(ledger): plan update |
+| 2026-12-07T12:47 | [#9956](https://github.com/openova-io/openova/pull/9956) | #9953 | refactor(chargeback): every source kind through one collecto |
 | 2026-12-07T11:04 | [#9954](https://github.com/openova-io/openova/pull/9954) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:26 | [#9952](https://github.com/openova-io/openova/pull/9952) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:01 | [#9951](https://github.com/openova-io/openova/pull/9951) | #7087 | docs(ledger): plan update |
@@ -325,6 +327,7 @@ flowchart LR
 | 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:05 | [#9938](https://github.com/openova-io/openova/pull/9938) | #9937 | test(acceptance): a usage record lands in the billing engine |
 | 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
+| 2026-12-07T12:58 | [#9935](https://github.com/openova-io/openova/pull/9935) | #9934 | feat(crossplane): admission rule on the module address of a  |
 | 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:03 | [#9932](https://github.com/openova-io/openova/pull/9932) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:58 | [#9931](https://github.com/openova-io/openova/pull/9931) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-07T05:19 | [#9927](https://github.com/openova-io/openova/pull/9927) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:15 | [#9925](https://github.com/openova-io/openova/pull/9925) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:01 | [#9922](https://github.com/openova-io/openova/pull/9922) | #7087 | docs(ledger): plan update |
-| 2026-12-07T04:26 | [#9921](https://github.com/openova-io/openova/pull/9921) | #7087 | docs(ledger): plan update |
-| 2026-12-07T03:59 | [#9920](https://github.com/openova-io/openova/pull/9920) | #7087 | docs(ledger): plan update |
-| 2026-12-07T03:37 | [#9919](https://github.com/openova-io/openova/pull/9919) | #7087 | docs(ledger): plan update |
 
 ---
 
