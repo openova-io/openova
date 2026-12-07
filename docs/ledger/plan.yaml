@@ -33404,6 +33404,7 @@ packages:
   - docs/ledger/deleted-paths.txt
   - docs/ledger/gates.yaml
   - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_dr_integrity_test.go
   - products/catalyst/bootstrap/api/internal/handler/phase1_watch.go
   - products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go
   - products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce_test.go
@@ -33421,11 +33422,11 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "test ! -e products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go\ntest ! -e products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce_test.go\ntest \"$(grep -c -x -F products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go docs/ledger/deleted-paths.txt)\" = 1\ntest \"$(grep -c -x -F products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce_test.go docs/ledger/deleted-paths.txt)\" = 1\npython3 scripts/check-repo-hygiene.py paths\nrc=0; git grep -q -E 'runPostHandoverPolicyEnforceFlip|flipRegionPolicyBootstrapMode|dynamicClientForPolicyFlip|policyFlipPrimaryRegionLabel|bpKyvernoPoliciesHRName|bpKyvernoPoliciesHRNamespace|phase2b-policy-enforce-flip' -- products || rc=$?; test \"$rc\" = 1"
+    run: "test ! -e products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go\ntest ! -e products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce_test.go\ngrep -q -x -F products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go docs/ledger/deleted-paths.txt\ngrep -q -x -F products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce_test.go docs/ledger/deleted-paths.txt\npython3 scripts/check-repo-hygiene.py paths\nrc=0; git grep -q -E 'runPostHandoverPolicyEnforceFlip|flipRegionPolicyBootstrapMode|dynamicClientForPolicyFlip|policyFlipPrimaryRegionLabel|bpKyvernoPoliciesHRName|bpKyvernoPoliciesHRNamespace|phase2b-policy-enforce-flip' -- products || rc=$?; test \"$rc\" = 1"
   - id: A2
-    run: "rc=0; grep -q -F 'PolicyEnforce' products/catalyst/bootstrap/api/internal/handler/phase1_watch.go || rc=$?; test \"$rc\" = 1\nrc=0; grep -q -F 'PolicyEnforce' products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go || rc=$?; test \"$rc\" = 1\ntest \"$(grep -c -F post_handover_policy_enforce scripts/baselines/api-structure.json)\" = 0\ntest \"$(grep -c -F post_handover_policy_enforce scripts/baselines/direct-cluster-writes.json)\" = 0\npython3 scripts/check-api-structure.py\npython3 scripts/check-no-direct-cluster-write.py\npython3 scripts/check-service-model.py\ncd products/catalyst/bootstrap/api\ngo build ./...\ngo vet ./internal/handler/ ./internal/compliance/\nNO_COLOR=1 go test -count=1 -run 'Phase1|HandOver|Handover|ConvergedLate' ./internal/handler/\nNO_COLOR=1 go test -count=1 ./internal/compliance/"
+    run: "rc=0; grep -q -i -E 'policy-flip|policy flip|PolicyEnforce' products/catalyst/bootstrap/api/internal/handler/phase1_watch.go products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go products/catalyst/bootstrap/api/internal/handler/phase1_dr_integrity_test.go || rc=$?; test \"$rc\" = 1\nrc=0; grep -q -F post_handover_policy_enforce scripts/baselines/api-structure.json || rc=$?; test \"$rc\" = 1\nrc=0; grep -q -F post_handover_policy_enforce scripts/baselines/direct-cluster-writes.json || rc=$?; test \"$rc\" = 1\npython3 scripts/check-api-structure.py\npython3 scripts/check-no-direct-cluster-write.py\npython3 scripts/check-service-model.py\ncd products/catalyst/bootstrap/api\ngo build ./...\ngo vet ./internal/handler/ ./internal/compliance/\nNO_COLOR=1 go test -count=1 -run 'Phase1|HandOver|Handover|ConvergedLate' ./internal/handler/\nNO_COLOR=1 go test -count=1 ./internal/compliance/"
   - id: A3
-    run: "test \"$(grep -A10 -x -F -- '- id: CMP-G26' docs/ledger/gates.yaml | grep -c -x -E '  state: required|  implementation: tests/acceptance/sovereign/internal/suite/check_policy_window.go|  delivered_by: CMP-076')\" = 3\nd=\"$(mktemp -d)\"\ncd tests/acceptance/sovereign\ngo vet ./...\nNO_COLOR=1 go test -count=1 -v -run '^TestPolicyWindow' ./internal/suite/ > \"$d/out\" 2>&1\nn=\"$(grep -c -E '^--- PASS: TestPolicyWindow(Check|EnforcedIsTheChartsList) ' \"$d/out\")\"\ntest \"$n\" = 2\nNO_COLOR=1 go test -count=1 ./..."
+    run: "d=\"$(mktemp -d)\"\ngrep -A10 -x -F -- '- id: CMP-G26' docs/ledger/gates.yaml > \"$d/g\"\nn=0; n=\"$(grep -c -x -E '  state: required|  implementation: tests/acceptance/sovereign/internal/suite/check_policy_window.go|  delivered_by: CMP-076' \"$d/g\")\" || true; test \"$n\" = 3\ncd tests/acceptance/sovereign\ngo vet ./...\nNO_COLOR=1 go test -count=1 -v -run '^TestPolicyWindow' ./internal/suite/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: TestPolicyWindow(Check|EnforcedIsTheChartsList) ' \"$d/out\")\" || true; test \"$n\" = 2\nNO_COLOR=1 go test -count=1 ./..."
   rollback: revert
   adr: null
   due: null
@@ -33433,7 +33434,7 @@ packages:
     files: 25
     lines: 1400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'After hand-over no program of the parent patches the policy release of a region any more: the audit window of bp-kyverno-policies closes in every region through the hand-over variable alone, and gate check CMP-G26 proves that after hand-over in a cloud run.'
 - id: CMP-077
