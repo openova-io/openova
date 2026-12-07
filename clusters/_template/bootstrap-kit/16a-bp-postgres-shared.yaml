@@ -99,6 +99,12 @@ spec:
     # bp-postgres.
     - name: bp-external-secrets-stores
       namespace: flux-system
+    # SEC-292: the function test mounts its role's login as files through
+    # SecretProviderClass <release>-function-test, whose CRD slot 15b
+    # installs. No cycle: 15b waits only for bp-openbao, which never reaches
+    # bp-postgres.
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-postgres
@@ -331,6 +337,14 @@ spec:
       name: platform-placement
       valuesKey: bp-postgres-shared.yaml
       optional: true
+    # SEC-292: rolePasswords.retired true once the retire gate (release
+    # bp-postgres-shared-retire of slot 16c) wrote it: the consumers run on their
+    # static roles, so the owners lose their login, their role Secrets and
+    # the hub copies. Absent until then (optional). Lockstep 16a/16c/16d.
+    - kind: ConfigMap
+      name: bp-postgres-shared-retired
+      valuesKey: values.yaml
+      optional: true
   values:
     # ── SAFE-BY-DEFAULT master gate ─────────────────────────────────────
     # OFF → the chart renders ZERO resources → this HR installs an EMPTY
@@ -525,3 +539,20 @@ spec:
           # Secret); this mangled copy is its ONLY in-vc DB-secret source.
           mangledTarget:
             vclusterNamespace: keycloak
+    # SEC-292: Keycloak and Harbor log in as static roles of OpenBao's
+    # database engine, <owner>_app, a member of the owner, so the objects
+    # their sessions create belong to the owner. Each pod reads its role's
+    # password as a file, from the copy the binder writes into its own
+    # region's store (platform/secrets-lib, openova.dbCopyKey: another
+    # namespace reads the copy, in one region too); the consumer's service
+    # account is the one reader. Gitea runs its own database (CTL-801): its
+    # entry above keeps the owner only. The owner logins, their role Secrets
+    # and the hub copies retire once the consumers run on these roles: the
+    # retire gate of slot 16c. functionTest: the function test (spec.test)
+    # logs in as its own static role, function_test, before and after that
+    # retirement (lockstep 16a/16c/16d).
+    databaseCredentials:
+      functionTest: true
+      static:
+        - {serviceAccount: keycloak, namespace: keycloak, database: keycloak, role: keycloak_app, setRole: keycloak}
+        - {serviceAccount: harbor-core, namespace: harbor, database: registry, role: harbor_app, setRole: harbor}

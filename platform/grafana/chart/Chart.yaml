@@ -132,3 +132,8 @@ dependencies:
   - name: grafana
     version: "10.5.15"
     repository: "https://grafana.github.io/helm-charts"
+  # SEC-292: the copy path of the static login to the shared database is
+  # openova.dbCopyPath of the library (templates/database-static.yaml).
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

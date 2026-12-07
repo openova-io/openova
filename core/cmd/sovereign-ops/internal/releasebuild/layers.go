@@ -44,6 +44,8 @@ var runtimeLayers = map[string]string{
 		"application controller: the openova.topology contract and database.topology.promotionToken",
 	"ConfigMap flux-system/bp-kured-install-hold": "platform/self-sovereign-cutover (kuredInstallHold of values.yaml): the lock annotation and " +
 		"a DaemonSet annotation of kured",
+	"ConfigMap flux-system/bp-postgres-shared-retired": "platform/postgres/chart/templates/retire-gate.yaml (HelmRelease bp-postgres-shared-retire of " +
+		"slot 16c), once the consumers of the shared databases run on their static roles: rolePasswords.retired, which turns no image on",
 }
 
 // layerKey is the key of the kit's documents of a ConfigMap.

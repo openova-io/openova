@@ -39,6 +39,20 @@
 #       field of keycloak.keycloakConfigCli set to a probe value, but for
 #       KEYCLOAK_PASSWORD (SPRING_CONFIG_IMPORT in its place) and the admin
 #       volumes, in sovereign and in tenant mode.
+#   M11 SEC-292, the slot's database values as Flux substitutes them: with the
+#       shared database Keycloak logs in as static role keycloak_app, the
+#       password the file db-password of SecretProviderClass keycloak-admin
+#       (the copy path of namespace keycloak, account keycloak, database
+#       keycloak); keycloak-admin-file, the last envFrom source, sets
+#       KC_DB_USERNAME and KC_DB_PASSWORD_FILE; the pod template names the
+#       login; the second patch of the post-render makes the owner's Secret
+#       keycloak-database-secret an optional source; Reloader rolls on a new
+#       version of the class. With Keycloak's own cluster none of it. The
+#       path is openova.dbCopyPath of secrets-lib (a probe library's prefix
+#       reaches it). One predicate, bp-keycloak.dbLogin: the db-login
+#       annotation, the login and the password file agree with the shared
+#       database, in sovereign mode without the slot's mount annotation and
+#       outside sovereign mode.
 # Usage: tests/admin-password-mounted.sh [chart dir]. helm, jq and yq (CI:
 # v4.44.3; plain selections and index access only).
 set -euo pipefail
@@ -65,16 +79,22 @@ render() { # OUT [helm flags...]
 }
 EXTDB=(--set keycloak.postgresql.enabled=false --set keycloak.externalDatabase.host=pg.test --set keycloak.externalDatabase.existingSecret=keycloak-database-secret)
 
-# The post-render of the slot: one kustomize patch of StatefulSet keycloak.
-yq 'select(.kind == "HelmRelease") | .spec.postRenderers[0].kustomize.patches[0]' "$SLOT" >"$TMP/p.yaml"
-yq '.patch' "$TMP/p.yaml" >"$TMP/ops.yaml"
-# The annotation the post-render selects, as the slot sets it (values
-# keycloak.statefulsetAnnotations); a sovereign render below takes it (ANN).
+# The post-render of the slot: kustomize patches of StatefulSet keycloak, each
+# selected by an annotation, applied in their order.
+NP="$(yq 'select(.kind == "HelmRelease") | .spec.postRenderers[0].kustomize.patches | length' "$SLOT")"
+[ "$NP" -ge 1 ] || die "the slot has no post-render patch"
+for ((j = 0; j < NP; j++)); do
+  yq "select(.kind == \"HelmRelease\") | .spec.postRenderers[0].kustomize.patches[$j]" "$SLOT" >"$TMP/p$j.yaml"
+  yq '.patch' "$TMP/p$j.yaml" >"$TMP/ops$j.yaml"
+  [ "$(yq '.target.kind + "/" + .target.name' "$TMP/p$j.yaml")" = StatefulSet/keycloak ] || die "patch $j of the slot's post-render does not target StatefulSet keycloak"
+  case "$(yq '.target.annotationSelector' "$TMP/p$j.yaml")" in *=*) ;; *) die "patch $j of the slot's post-render selects by no annotation" ;; esac
+done
+# The annotations the post-render selects, as the slot sets them (values
+# keycloak.statefulsetAnnotations); a sovereign render below takes them (ANN).
+# Flux has not substituted them: the SEC-292 patch, which selects
+# own-cluster-false, applies only in the renders of the shared database below.
 yq 'select(.kind == "HelmRelease") | {"keycloak": {"statefulsetAnnotations": .spec.values.keycloak.statefulsetAnnotations}}' "$SLOT" >"$TMP/ann.yaml"
 ANN=(-f "$TMP/ann.yaml")
-sel="$(yq '.target.annotationSelector' "$TMP/p.yaml")"
-[ "$(yq '.target.kind + "/" + .target.name' "$TMP/p.yaml")" = StatefulSet/keycloak ] || die "the slot's post-render does not target StatefulSet keycloak"
-case "$sel" in *=*) ;; *) die "the slot's post-render selects by no annotation ('$sel')" ;; esac
 
 ptr() { # JSON pointer -> yq path; refuses what this applier cannot read
   local p="$1" out="" tok
@@ -87,20 +107,22 @@ ptr() { # JSON pointer -> yq path; refuses what this applier cannot read
   done
   printf '.%s' "$out"
 }
-# postrender IN OUT: the StatefulSet keycloak of IN with the slot's patch,
-# applied as kustomize does when the target's annotation matches; every other
-# document unchanged.
+# postrender IN OUT: the StatefulSet keycloak of IN with the slot's patches,
+# each applied in order, as kustomize does, when the target's annotation
+# matches; every other document unchanged.
 postrender() {
-  local in="$1" out="$2" n i op path q
+  local in="$1" out="$2" n i j op path q sel last
   yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$in" >"$TMP/sts.yaml"
   yq 'select((.kind == "StatefulSet" and .metadata.name == "keycloak") | not)' "$in" >"$TMP/rest.yaml"
-  K="${sel%%=*}" V="${sel#*=}" yq '.metadata.annotations[strenv(K)] == strenv(V)' "$TMP/sts.yaml" >"$TMP/match"
-  if [ "$(cat "$TMP/match")" = true ]; then
-    n="$(yq 'length' "$TMP/ops.yaml")"
+  for ((j = 0; j < NP; j++)); do
+    sel="$(yq '.target.annotationSelector' "$TMP/p$j.yaml")"
+    K="${sel%%=*}" V="${sel#*=}" yq '.metadata.annotations[strenv(K)] == strenv(V)' "$TMP/sts.yaml" >"$TMP/match"
+    [ "$(cat "$TMP/match")" = true ] || continue
+    n="$(yq 'length' "$TMP/ops$j.yaml")"
     for ((i = 0; i < n; i++)); do
-      op="$(yq ".[$i].op" "$TMP/ops.yaml")"
-      path="$(yq ".[$i].path" "$TMP/ops.yaml")"
-      yq ".[$i].value" "$TMP/ops.yaml" >"$TMP/val.yaml"
+      op="$(yq ".[$i].op" "$TMP/ops$j.yaml")"
+      path="$(yq ".[$i].path" "$TMP/ops$j.yaml")"
+      yq ".[$i].value" "$TMP/ops$j.yaml" >"$TMP/val.yaml"
       case "$op" in
         test)
           q="$(ptr "$path")" || die "post-render: cannot read path $path"
@@ -109,13 +131,23 @@ postrender() {
           q="$(ptr "$path")" || die "post-render: cannot read path $path"
           yq -i "del($q)" "$TMP/sts.yaml" ;;
         add)
-          case "$path" in */-) ;; *) die "post-render: add at $path is not an append, which this applier does not read" ;; esac
-          q="$(ptr "${path%/-}")" || die "post-render: cannot read path $path"
-          yq -i "$q += [load(\"$TMP/val.yaml\")]" "$TMP/sts.yaml" ;;
+          last="${path##*/}"
+          if [ "$last" = - ]; then
+            q="$(ptr "${path%/-}")" || die "post-render: cannot read path $path"
+            yq -i "$q += [load(\"$TMP/val.yaml\")]" "$TMP/sts.yaml"
+          elif [[ "$last" =~ ^[0-9]+$ ]]; then
+            die "post-render: add at $path inserts into a list, which this applier does not read"
+          else
+            # A member of an object: the object must exist (else kustomize fails).
+            q="$(ptr "${path%/*}")" || die "post-render: cannot read path $path"
+            [ "$(yq "$q | tag" "$TMP/sts.yaml")" = '!!map' ] || return 1
+            q="$(ptr "$path")" || die "post-render: cannot read path $path"
+            yq -i "$q = load(\"$TMP/val.yaml\")" "$TMP/sts.yaml"
+          fi ;;
         *) die "post-render: operation $op is not one this applier reads" ;;
       esac
     done
-  fi
+  done
   { cat "$TMP/rest.yaml"; echo "---"; cat "$TMP/sts.yaml"; } >"$out"
 }
 # names_admin RENDER: each workload that names Secret keycloak-admin, as
@@ -358,6 +390,92 @@ for m in sovereign tenant; do
     fail "M10 ($m) the chart's Job differs from the upstream Job beyond the password: $(diff <(tr ',' '\n' <"$TMP/up.json") <(tr ',' '\n' <"$TMP/our.json") | head -n 8 | tr '\n' ' ')"
   fi
 done
+
+echo "[M11] SEC-292: with the shared database Keycloak logs in as its static role"
+# The slot's database values and StatefulSet annotations as Flux substitutes
+# them: the shared database (OWN_CLUSTER false) and Keycloak's own cluster.
+kitdb() { # OWN_CLUSTER OUT
+  yq 'select(.kind == "HelmRelease") | {"keycloak": {"statefulsetAnnotations": .spec.values.keycloak.statefulsetAnnotations, "postgresql": .spec.values.keycloak.postgresql, "externalDatabase": .spec.values.keycloak.externalDatabase}} | ... comments = ""' "$SLOT" \
+    | sed -e "s/\${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}/$1/g" -e 's/\${SOVEREIGN_KEYCLOAK_PG_HOST:=\([^}]*\)}/\1/g' >"$2"
+  ! grep -q '\${' "$2" || die "the slot's database values hold a substitution this test does not make: $(grep '\${' "$2")"
+}
+kitdb false "$TMP/kit-shared.yaml"
+kitdb true "$TMP/kit-own.yaml"
+render "$TMP/sh.yaml" -f "$TMP/kit-shared.yaml" || die "the render with the shared database failed: $(cat "$TMP/sh.yaml.err")"
+render "$TMP/ow.yaml" -f "$TMP/kit-own.yaml" || die "the render with Keycloak's own cluster failed: $(cat "$TMP/ow.yaml.err")"
+postrender "$TMP/sh.yaml" "$TMP/sh.post.yaml" || die "the post-render's test operations fail on the render with the shared database"
+postrender "$TMP/ow.yaml" "$TMP/ow.post.yaml" || die "the post-render's test operations fail on the render with Keycloak's own cluster"
+cmdata() { yq -o=json -I=0 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data' "$1"; }
+dbobj() { yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$1" | yq -o=json -I=0 '[.[] | select(.objectName == "db-password")]'; }
+stsq() { yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$1" | yq -o=json -I=0 "$2"; }
+want_cm='{"KC_BOOTSTRAP_ADMIN_PASSWORD_FILE":"/var/run/secrets/openova/admin-password","KC_DB_USERNAME":"keycloak_app","KC_DB_PASSWORD_FILE":"/var/run/secrets/openova/db-password"}'
+[ "$(cmdata "$TMP/sh.yaml")" = "$want_cm" ] && pass "M11 ConfigMap keycloak-admin-file names role keycloak_app and the mounted file db-password" \
+  || fail "M11 ConfigMap keycloak-admin-file holds $(cmdata "$TMP/sh.yaml")"
+want_obj='[{"objectName":"db-password","secretPath":"secret/data/openova/apps/shared-data/db.static/keycloak/keycloak/keycloak","secretKey":"password"}]'
+[ "$(dbobj "$TMP/sh.yaml")" = "$want_obj" ] && [ "$SA" = keycloak ] \
+  && pass "M11 SecretProviderClass keycloak-admin mounts db-password from the copy of namespace keycloak, account keycloak, database keycloak" \
+  || fail "M11 the db-password object is $(dbobj "$TMP/sh.yaml"), the account $SA"
+# The whole entry of slot 16a that writes that copy: the role keycloak_app is a
+# member of the database's owner keycloak (setRole), so the objects Keycloak's
+# sessions create belong to the owner.
+HUB="$(dirname "$SLOT")/16a-bp-postgres-shared.yaml"
+hubkc="$(yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-postgres-shared")' "$HUB" | yq -o=json -I=0 '[.spec.values.databaseCredentials.static[] | select(.namespace == "keycloak")]' -)"
+[ "$hubkc" = '[{"serviceAccount":"keycloak","namespace":"keycloak","database":"keycloak","role":"keycloak_app","setRole":"keycloak"}]' ] \
+  && pass "M11 slot 16a's whole static entry of namespace keycloak: account keycloak, database keycloak, role keycloak_app, setRole keycloak" \
+  || fail "M11 slot 16a's static entries of namespace keycloak are $hubkc"
+# The path is the library's, not a copy of its format: a copy of the chart
+# whose secrets-lib prefixes openova.dbCopyPath with lib-probe/ renders the
+# prefix (a hand-written path in bp-keycloak.dbCopyPath does not).
+cp -r "$CHART_DIR" "$TMP/libchart"
+rm "$TMP/libchart/charts/secrets-lib-0.1.0.tgz"
+tar -xzf "$CHART_DIR/charts/secrets-lib-0.1.0.tgz" -C "$TMP/libchart/charts"
+sed -i 's|{{- printf "secret/data/%s" (include "openova.dbCopyKey"|lib-probe/&|' "$TMP/libchart/charts/secrets-lib/templates/_db-regions.tpl"
+helm template keycloak "$TMP/libchart" --namespace keycloak --set sovereignFQDN=hw00.omani.works -f "$TMP/kit-shared.yaml" >"$TMP/lib.yaml" 2>"$TMP/lib.yaml.err" || die "the render with the probe library failed: $(cat "$TMP/lib.yaml.err")"
+[ "$(dbobj "$TMP/lib.yaml")" = "${want_obj/secret\/data/lib-probe/secret/data}" ] \
+  && pass "M11 the db-password path is openova.dbCopyPath of secrets-lib (the probe library's prefix reaches the class)" \
+  || fail "M11 the db-password path does not follow openova.dbCopyPath of secrets-lib: $(dbobj "$TMP/lib.yaml")"
+envdb="$(stsq "$TMP/sh.post.yaml" '[.spec.template.spec.containers[] | select(.name == "keycloak") | .env[] | select(.name | test("^KC_DB_(USERNAME|PASSWORD)"))] | length')"
+last="$(stsq "$TMP/sh.post.yaml" '.spec.template.spec.containers[] | select(.name == "keycloak") | .envFrom[-1].configMapRef.name')"
+[ "$envdb" = 0 ] && [ "$last" = '"keycloak-admin-file"' ] \
+  && pass "M11 no env entry sets KC_DB_USERNAME or KC_DB_PASSWORD*, and keycloak-admin-file is the last envFrom source, so its two lines win" \
+  || fail "M11 env entries of KC_DB_: $envdb, last envFrom source $last"
+[ "$(stsq "$TMP/sh.post.yaml" '.spec.template.metadata.annotations["secrets.openova.io/db-login"]')" = '"keycloak_app"' ] \
+  && pass "M11 the pod template names the static login keycloak_app (the retire gate reads it)" \
+  || fail "M11 the pod's db-login annotation is $(stsq "$TMP/sh.post.yaml" '.spec.template.metadata.annotations["secrets.openova.io/db-login"]')"
+src="$(stsq "$TMP/sh.post.yaml" '[.spec.template.spec.volumes[] | select(.name == "keycloak-secrets") | .projected.sources[] | .secret.name + "/" + (.secret.optional // false | tostring)]')"
+csi="$(stsq "$TMP/sh.post.yaml" '[.spec.template.spec.volumes[] | select(.name == "openova-admin") | .csi.volumeAttributes.secretProviderClass]')"
+[ "$src" = '["keycloak-database-secret/true"]' ] && [ "$csi" = '["keycloak-admin"]' ] \
+  && pass "M11 after the post-render the owner's Secret keycloak-database-secret is an optional source and the class is mounted" \
+  || fail "M11 projected sources $src, CSI classes $csi"
+[ "$(stsq "$TMP/sh.post.yaml" '.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"]')" = '"keycloak-admin"' ] \
+  && pass "M11 Reloader rolls the StatefulSet on a new version of SecretProviderClass keycloak-admin" \
+  || fail "M11 the Reloader annotation is $(stsq "$TMP/sh.post.yaml" '.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"]')"
+src="$(stsq "$TMP/ow.post.yaml" '[.spec.template.spec.volumes[] | select(.name == "keycloak-secrets") | .projected.sources[] | select(.secret.optional == true)] | length')"
+[ "$(cmdata "$TMP/ow.yaml")" = '{"KC_BOOTSTRAP_ADMIN_PASSWORD_FILE":"/var/run/secrets/openova/admin-password"}' ] && [ "$(dbobj "$TMP/ow.yaml")" = '[]' ] \
+  && [ "$(stsq "$TMP/ow.post.yaml" '.spec.template.metadata.annotations["secrets.openova.io/db-login"]')" = '""' ] && [ "$src" = 0 ] \
+  && pass "M11 Keycloak's own cluster: no KC_DB_ line, no db-password object, an empty db-login, no optional source" \
+  || fail "M11 Keycloak's own cluster: ConfigMap $(cmdata "$TMP/ow.yaml"), objects $(dbobj "$TMP/ow.yaml"), optional sources $src"
+# One predicate, bp-keycloak.dbLogin: with the external database the pod's
+# db-login annotation names exactly the user ConfigMap keycloak-admin-file
+# logs in with and the class mounts db-password for it, in each mode: the
+# kit's shared database, sovereign mode without the slot's mount annotation
+# (no post-render mounts the class or the file) and outside sovereign mode.
+render "$TMP/sv.yaml" "${EXTDB[@]}" || die "the sovereign render with the external database failed: $(cat "$TMP/sv.yaml.err")"
+render "$TMP/te.yaml" "${EXTDB[@]}" "${TENANT[@]}" || die "the render outside sovereign mode with the external database failed: $(cat "$TMP/te.yaml.err")"
+login3() { # FILE -> annotation|KC_DB_USERNAME|db-password objects
+  printf '%s|%s|%s' "$(yq ea '[select(.kind == "StatefulSet" and .metadata.name == "keycloak") | .spec.template.metadata.annotations["secrets.openova.io/db-login"]] | .[0] // "-"' "$1")" \
+    "$(yq ea '[select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data.KC_DB_USERNAME] | .[0] // "-"' "$1")" \
+    "$(yq ea '[select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects | from_yaml | .[] | select(.objectName == "db-password")] | length' "$1")"
+}
+while read -r f want; do
+  got="$(login3 "$TMP/$f.yaml")"
+  [ "$got" = "$want" ] && pass "M11 one predicate ($f): the annotation, the login and the password file are '$got'" \
+    || fail "M11 one predicate ($f): annotation|login|db-password objects are '$got', want '$want'"
+done <<'EOF'
+sh keycloak_app|keycloak_app|1
+sv |-|0
+te |-|0
+EOF
 
 [ "$FAIL" = 0 ] || { echo "FAIL: SEC-341 admin password mounted"; exit 1; }
 echo "PASS: SEC-341 admin password mounted"

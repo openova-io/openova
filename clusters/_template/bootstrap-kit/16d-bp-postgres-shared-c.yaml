@@ -60,6 +60,9 @@ spec:
     # bp-postgres.
     - name: bp-external-secrets-stores
       namespace: flux-system
+    # SEC-292: the function test's SecretProviderClass (see 16a).
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-postgres
@@ -228,6 +231,14 @@ spec:
       name: platform-placement
       valuesKey: bp-postgres-shared-c.yaml
       optional: true
+    # SEC-292: rolePasswords.retired true once the retire gate (slot 16c,
+    # release bp-postgres-shared-retire) wrote it: the owners lose their
+    # login, their role Secrets and the hub copies. Absent until then
+    # (optional). Lockstep 16a/16c/16d.
+    - kind: ConfigMap
+      name: bp-postgres-shared-retired
+      valuesKey: values.yaml
+      optional: true
   values:
     # Same master gate as 16a/16c — one switch for all three instances.
     enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
@@ -340,6 +351,11 @@ spec:
     # bindings). Database names mirror orgPostgres.cluster.database +
     # additionalDatabases in products/catalyst/chart/values.yaml so the
     # adoption flip is a host+secret swap, not a rename.
+    # SEC-292: the function test (spec.test) logs in as its own static role of
+    # OpenBao's database engine, function_test, before and after the owners
+    # retire (lockstep 16a/16c/16d); no consumer here has a static role yet.
+    databaseCredentials:
+      functionTest: true
     databases:
       - name: org_auth          # auth service primary DB
         owner: org

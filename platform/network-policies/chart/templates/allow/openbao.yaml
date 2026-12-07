@@ -26,7 +26,13 @@ templates/auth-delegator-rbac.yaml; the reconciler and the Jobs); OpenBao of
 the peer region on 8200 (the key discovery of jwt-peer-<peer>, peer-trust.yaml
 lines 130 to 175); the database engine to the CNPG Clusters of the
 Organizations on 5432 (platform/wordpress-tenant/chart/templates/
-db-credentials.yaml line 20); the region's object storage (the snapshot of
+db-credentials.yaml line 20); the server pods only, to the instance pods
+of the shared databases in namespace shared-data (label
+cnpg.io/podRole=instance) on 5432: the database engine's connection to
+$DB_CLUSTER-rw.$DB_NAMESPACE.svc:5432, the login of the static roles of
+Keycloak, Harbor, Grafana and PowerDNS-Admin
+(platform/secrets-lib/chart/templates/_db-binder.tpl lines 606 and 607,
+SEC-292); the region's object storage (the snapshot of
 backup-snapshot.yaml line 49 and the drill of restore-drill.yaml line 103;
 no pod of the namespace must find it closed). The server pods (labels
 app.kubernetes.io/name=openbao, component=server) read the discovery
@@ -65,5 +71,7 @@ pods:
       - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

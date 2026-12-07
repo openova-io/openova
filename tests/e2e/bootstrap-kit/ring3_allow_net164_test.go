@@ -159,6 +159,9 @@ var n164Edges = []n164Edge{
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
 	{from: "shared-data", to: "shared-data", port: 5432, peer: true},
+	// The database engine of the region's OpenBao server logs in to the
+	// instances and rotates the static roles of the consumers (SEC-292).
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "shared-data/cnpg.io/podRole=instance", port: 5432},
 	{from: "cnpg-system", to: "shared-data", port: 8000},
 	{from: "entity:host", to: "shared-data", port: 8000},
 	{from: "shared-data", to: "openbao", port: 8200},

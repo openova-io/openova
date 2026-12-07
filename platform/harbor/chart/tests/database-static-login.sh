@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# bp-harbor — the core logs in to the shared database as its static role
+# (SEC-292, templates/database-static.yaml and the post-render of kit slot 19).
+#
+# The chart renders as the kit renders it (slot 19's values, its ${VAR:=default}
+# defaults put in), then the slot's kustomize patches apply through
+# `kubectl kustomize`, as Flux applies them. No cluster.
+#
+#   L1  shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER false): harbor-core
+#       runs as ServiceAccount harbor-core, mounts SecretProviderClass
+#       harbor-core-db (the copy kit slot 16a writes for namespace harbor,
+#       account harbor-core, database registry), starts through the shim, logs
+#       in as harbor_app, carries the annotations Reloader and the retire gate
+#       read; nothing of the render names Secret harbor-database-secret.
+#   L2  the shim: the password from the file, then the image's entrypoint; a
+#       missing file stops the pod with a sentence (run here with the path and
+#       the entrypoint swapped for a scratch directory and a printer).
+#   L3  own cluster (the kit's default) and the host bridge (the chart alone,
+#       cluster false, sync true): no class, no static login, the password
+#       variable stays.
+#   L4  the register (gate check SEC-G11's census) matches the database login
+#       Secret each kit mode writes: harbor-database-secret with the own
+#       cluster, none on the shared database; not that name elsewhere.
+#   L5  refused, each with its sentence: no account, an account or namespace
+#       that is no DNS label, a user that is no role name.
+#
+# Usage: bash tests/database-static-login.sh [CHART_DIR] (after the chart's
+# dependencies are built). Needs: helm, yq v4, jq, kubectl (kustomize only).
+export KUBECONFIG=/dev/null LC_ALL=C
+set -euo pipefail
+
+chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+repo="$(cd "$chart_dir/../../.." && pwd)"
+slot="$repo/clusters/_template/bootstrap-kit/19-harbor.yaml"
+hub="$repo/clusters/_template/bootstrap-kit/16a-bp-postgres-shared.yaml"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+FAIL=0
+fail() { echo "  FAIL  $1"; FAIL=1; }
+pass() { echo "  ok    $1"; }
+eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: got '$2', want '$3'"; fi; }
+
+# post <own-cluster true|false> <out> [helm args...]: the kit's render after its post-render.
+post() {
+  local own="$1" out="$2" d="$tmp/k-$1"; shift 2
+  mkdir -p "$d"
+  sed -e "s/\${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}/$own/g" -e 's/\${SOVEREIGN_FQDN}/t1.omani.works/g' \
+    -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' "$slot" \
+    | yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-harbor")' > "$d/hr.yaml"
+  yq '.spec.values' "$d/hr.yaml" > "$d/values.yaml"
+  helm template harbor "$chart_dir" --namespace harbor --api-versions postgresql.cnpg.io/v1 -f "$d/values.yaml" "$@" > "$d/all.yaml" 2> "$d/err" \
+    || { fail "the render (own cluster $own) errors: $(tail -1 "$d/err")"; return 1; }
+  yq '{"resources": ["all.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' "$d/hr.yaml" > "$d/kustomization.yaml"
+  kubectl kustomize "$d" > "$out" 2> "$d/err" || { fail "the post-render of slot 19 does not apply: $(tail -1 "$d/err")"; return 1; }
+}
+core() { yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-core")' "$1"; }
+
+echo "[bp-harbor] L1: shared database"
+post false "$tmp/shared.yaml"
+core "$tmp/shared.yaml" > "$tmp/core.json"
+[ -s "$tmp/core.json" ] || fail "the render holds no Deployment harbor-core"
+entry="$(yq 'select(.metadata.name == "bp-postgres-shared")' "$hub" | yq -o=json -I=0 '[.spec.values.databaseCredentials.static[] | select(.namespace == "harbor")]' -)"
+eq "slot 16a's static entry of namespace harbor" "$entry" '[{"serviceAccount":"harbor-core","namespace":"harbor","database":"registry","role":"harbor_app","setRole":"harbor"}]'
+eq "the core's account" "$(jq -r '.spec.template.spec.serviceAccountName' "$tmp/core.json")" harbor-core
+eq "ServiceAccount harbor-core" "$(yq 'select(.kind == "ServiceAccount" and .metadata.name == "harbor-core") | .metadata.namespace + " " + (.automountServiceAccountToken | tostring)' "$tmp/shared.yaml")" "harbor false"
+yq 'select(.kind == "SecretProviderClass" and .metadata.name == "harbor-core-db")' "$tmp/shared.yaml" > "$tmp/spc.yaml"
+eq "SecretProviderClass harbor-core-db" "$(yq '.spec.provider + " " + .spec.parameters.roleName + " " + .spec.parameters.audience' "$tmp/spc.yaml")" "openbao workload openbao"
+eq "the class reads the copy of slot 16a's entry" "$(yq '.spec.parameters.objects' "$tmp/spc.yaml" | yq -o=json -I=0 .)" \
+  '[{"objectName":"db-password","secretPath":"secret/data/openova/apps/shared-data/db.static/harbor/harbor-core/registry","secretKey":"password"}]'
+eq "the core's annotations" "$(jq -c '[.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"], .spec.template.metadata.annotations["secrets.openova.io/db-login"]]' "$tmp/core.json")" '["harbor-core-db","harbor_app"]'
+jq '.spec.template.spec.containers[] | select(.name == "core")' "$tmp/core.json" > "$tmp/c.json"
+eq "the core's variables of the database login" "$(jq -c '[.env[] | select(.name | startswith("POSTGRESQL_")) | {name, value, valueFrom}]' "$tmp/c.json")" \
+  '[{"name":"POSTGRESQL_USERNAME","value":"harbor_app","valueFrom":null}]'
+eq "the core's mount" "$(jq -c '[.volumeMounts[] | select(.name == "openova-db")]' "$tmp/c.json")" '[{"mountPath":"/var/run/secrets/openova","name":"openova-db","readOnly":true}]'
+eq "the core's volume" "$(jq -c '[.spec.template.spec.volumes[] | select(.name == "openova-db")]' "$tmp/core.json")" \
+  '[{"csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"harbor-core-db"}},"name":"openova-db"}]'
+eq "the core's command" "$(jq -c '.command' "$tmp/c.json")" '["/bin/sh","-c"]'
+cat > "$tmp/want-shim" <<'EOF'
+set -eu
+while IFS='=' read -r var file; do
+  [ -n "$var" ] || continue
+  [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }
+  export "$var=$(cat "/var/run/secrets/openova/$file")"
+done <<'OPENOVA_ENV_MAP'
+POSTGRESQL_PASSWORD=db-password
+OPENOVA_ENV_MAP
+exec '/harbor/entrypoint.sh'
+EOF
+jq -j '.args[0]' "$tmp/c.json" > "$tmp/shim"
+if diff "$tmp/want-shim" "$tmp/shim" > "$tmp/shim.diff"; then pass "the core starts through the shim: POSTGRESQL_PASSWORD from db-password, then /harbor/entrypoint.sh"
+else fail "the core's shim differs: $(tr '\n' ';' < "$tmp/shim.diff")"; fi
+n="$(grep -c 'harbor-database-secret' "$tmp/shared.yaml" || true)"
+eq "the lines of the render that name harbor-database-secret" "$n" 0
+
+echo "[bp-harbor] L2: the shim"
+mkdir -p "$tmp/files"
+sed -e "s#/var/run/secrets/openova#$tmp/files#g" -e "s#^exec '/harbor/entrypoint.sh'\$#exec printenv POSTGRESQL_PASSWORD#" "$tmp/shim" > "$tmp/shim.sh"
+printf 'p4ss' > "$tmp/files/db-password"
+out="$(sh "$tmp/shim.sh" 2>&1)" && rc=0 || rc=$?
+eq "the shim with the file" "$out rc=$rc" "p4ss rc=0"
+rm "$tmp/files/db-password"
+out="$(sh "$tmp/shim.sh" 2>&1)" && rc=0 || rc=$?
+eq "the shim without the file" "$out rc=$rc" "openova: secret file db-password is not mounted rc=78"
+
+echo "[bp-harbor] L3: own cluster and host bridge"
+post true "$tmp/own.yaml"
+# The host bridge is a placement of the chart, not of the kit (slot 19 sets
+# both switches from one variable): the chart's render alone.
+helm template harbor "$chart_dir" --namespace harbor --set postgres.cluster.enabled=false --set postgres.databaseSecretSync.enabled=true > "$tmp/bridge.yaml"
+for f in own bridge; do
+  core "$tmp/$f.yaml" > "$tmp/$f.json"
+  [ -s "$tmp/$f.json" ] || fail "$f: the render holds no Deployment harbor-core"
+  eq "$f: the classes harbor-core-db" "$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "harbor-core-db") | .metadata.name' "$tmp/$f.yaml" | grep -c . || true)" 0
+  eq "$f: POSTGRESQL_PASSWORD" "$(jq -c '[.spec.template.spec.containers[] | select(.name == "core") | .env[] | select(.name == "POSTGRESQL_PASSWORD") | .valueFrom.secretKeyRef.name]' "$tmp/$f.json")" '["harbor-database-secret"]'
+done
+eq "own: the core's login annotation and command" "$(jq -c '[.spec.template.metadata.annotations["secrets.openova.io/db-login"], (.spec.template.spec.containers[] | select(.name == "core") | .command)]' "$tmp/own.json")" '[null,null]'
+
+echo "[bp-harbor] L4: the register matches the database login Secret of each mode"
+# Gate check SEC-G11 matches every Secret of a region against the register
+# (scripts/check-secret-object-register.sh --census). The Secret of Harbor's
+# database login each kit mode writes is the sync Job's DEST_SECRET: harbor-
+# database-secret with the own cluster, none on the shared database. Each list
+# matches in full; the same name in another namespace and the old copy of the
+# management vcluster do not.
+for f in own shared; do
+  yq 'select(.kind == "Job") | .spec.template.spec.containers[].env[] | select(.name == "DEST_SECRET") | .value' "$tmp/$f.yaml" > "$tmp/$f.names"
+  : > "$tmp/$f.tsv"
+  while read -r s; do printf 'harbor\t%s\tOpaque\n' "$s" >> "$tmp/$f.tsv"; done < "$tmp/$f.names"
+  bash "$repo/scripts/check-secret-object-register.sh" --census "$tmp/$f.tsv" > "$tmp/$f.census" || fail "$f: the census errors: $(cat "$tmp/$f.census")"
+done
+eq "own: the census of the database login Secret" "$(jq -c '[.judged, .matched, .unmatched]' "$tmp/own.census")" '[1,1,[]]'
+eq "shared: the census of the database login Secret" "$(jq -c '[.judged, .matched, .unmatched]' "$tmp/shared.census")" '[0,0,[]]'
+printf 'catalyst\tharbor-database-secret\tOpaque\nharbor\tharbor-database-secret-x-harbor-x-mgmt-vcluster\tOpaque\n' > "$tmp/probe.tsv"
+bash "$repo/scripts/check-secret-object-register.sh" --census "$tmp/probe.tsv" > "$tmp/probe.census" || fail "the census of the probe errors: $(cat "$tmp/probe.census")"
+eq "the names outside the entry" "$(jq -c '.unmatched' "$tmp/probe.census")" '["catalyst/harbor-database-secret","harbor/harbor-database-secret-x-harbor-x-mgmt-vcluster"]'
+
+echo "[bp-harbor] L5: refusals"
+refuse() { # refuse <label> <sentence> <helm args...>
+  local label="$1" say="$2"; shift 2
+  if helm template harbor "$chart_dir" --namespace harbor --set postgres.cluster.enabled=false --set postgres.databaseSecretSync.enabled=false "$@" > /dev/null 2> "$tmp/refuse.err"; then
+    fail "$label: rendered"
+  elif grep -qF -- "$say" "$tmp/refuse.err"; then pass "$label: refused ($say)"
+  else fail "$label: refused without '$say': $(tail -1 "$tmp/refuse.err")"; fi
+}
+refuse "no account" "harbor.core.serviceAccountName is empty on the shared database" --set harbor.core.serviceAccountName=
+refuse "an account that is no DNS label" 'harbor.core.serviceAccountName "Core_1" is not a DNS label' --set harbor.core.serviceAccountName=Core_1
+refuse "a namespace that is no DNS label" 'sharedDatabase.namespace "" is not a DNS label' --set sharedDatabase.namespace=
+refuse "a user that is no role name" 'harbor.database.external.username "har-bor" is not [a-z_][a-z0-9_]*' --set harbor.database.external.username=har-bor
+
+[ "$FAIL" -eq 0 ] || { echo "[bp-harbor] database-static-login: FAILED"; exit 1; }
+echo "[bp-harbor] database-static-login: all checks passed"

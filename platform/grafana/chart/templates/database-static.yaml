@@ -1,0 +1,64 @@
+{{- /*
+SEC-292 — Grafana logs in to the shared database as its static role.
+
+With database.staticLogin (kit slot 25 sets it when the Sovereign's shared
+database is on), ConfigMap grafana-database-settings sets Grafana's
+[database] settings as GF_ variables: the host of the instance's write
+Service, the database, the static role database.role, and the password as
+$__file{/var/run/secrets/openova/db-password}, the file SecretProviderClass
+grafana-sso mounts (templates/sso-mounted.yaml). Grafana applies the GF_
+variables to grafana.ini and only then expands $__file{} (Grafana v12.3.1
+pkg/setting/setting.go 999-1011), so the value is the file's content.
+values.yaml grafana.envFromConfigMaps names the ConfigMap after every Secret
+of envFromSecrets, so these variables win over the owner login of the kit's
+grafana-database-env while that Secret still exists.
+
+The role is a static role of OpenBao's database engine: bp-postgres (kit slot
+16c, databaseCredentials.static) declares it as a member of the owner, so the
+objects its sessions create belong to the owner, and copies its password
+every minute into this region's store at the path bp-grafana.dbCopyPath
+gives: openova.dbCopyPath of platform/secrets-lib. Policy workload of
+bp-openbao lets the pods of this namespace and service account read it.
+*/ -}}
+{{- define "bp-grafana.dbCopyPath" -}}
+{{- $d := .Values.database -}}
+{{- include "openova.dbCopyPath" (dict "dbNamespace" $d.namespace "namespace" .Release.Namespace "serviceAccount" $d.serviceAccount "database" $d.name) -}}
+{{- end -}}
+{{- define "bp-grafana.dbHost" -}}
+{{- $d := .Values.database -}}
+{{- $t := $d.topology | default dict -}}
+{{- $mesh := or (ne (toString ($t.crossRegion | default "false")) "false") (and (ne (trim (toString ($t.primaryRegion | default ""))) "") (ne (trim (toString ($t.replicaRegion | default ""))) "")) -}}
+{{- printf "%s-%s.%s.svc.cluster.local" $d.instance (ternary "mesh-rw" "rw" $mesh) $d.namespace -}}
+{{- end -}}
+{{- $d := .Values.database | default dict }}
+{{- if eq (toString $d.staticLogin) "true" }}
+{{- $label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }}
+{{- $ident := "^[a-z_][a-z0-9_]*$" }}
+{{- range $k := list "namespace" "instance" "serviceAccount" }}
+{{- if not (regexMatch $label (toString (index $d $k | default ""))) }}{{ fail (printf "bp-grafana: database.%s %q is not a DNS label: the static login of Grafana needs it (SEC-292)" $k (toString (index $d $k | default ""))) }}{{ end }}
+{{- end }}
+{{- range $k := list "name" "role" }}
+{{- if not (regexMatch $ident (toString (index $d $k | default ""))) }}{{ fail (printf "bp-grafana: database.%s %q is not [a-z_][a-z0-9_]*: the static login of Grafana needs it (SEC-292)" $k (toString (index $d $k | default ""))) }}{{ end }}
+{{- end }}
+{{- $vol := "" }}
+{{- range .Values.grafana.extraVolumes }}{{ if eq (dig "csi" "volumeAttributes" "secretProviderClass" "" .) "grafana-sso" }}{{ $vol = .name }}{{ end }}{{ end }}
+{{- $mounted := false }}
+{{- range .Values.grafana.extraVolumeMounts }}{{ if and $vol (eq .name $vol) (eq .mountPath "/var/run/secrets/openova") }}{{ $mounted = true }}{{ end }}{{ end }}
+{{- if not $mounted }}
+{{- fail "bp-grafana: database.staticLogin is true but grafana.extraVolumes and grafana.extraVolumeMounts do not mount SecretProviderClass grafana-sso at /var/run/secrets/openova: Grafana would find no database password (SEC-292)" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-database-settings
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-grafana
+data:
+  GF_DATABASE_TYPE: postgres
+  GF_DATABASE_HOST: {{ printf "%s:5432" (include "bp-grafana.dbHost" .) | quote }}
+  GF_DATABASE_NAME: {{ $d.name | quote }}
+  GF_DATABASE_USER: {{ $d.role | quote }}
+  GF_DATABASE_PASSWORD: "$__file{/var/run/secrets/openova/db-password}"
+  GF_DATABASE_SSL_MODE: disable
+{{- end }}

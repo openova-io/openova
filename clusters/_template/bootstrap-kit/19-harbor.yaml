@@ -319,6 +319,81 @@ spec:
                   rollingUpdate:
                     maxUnavailable: 0
                     maxSurge: 1
+          # SEC-292: on the shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER
+          # false) the core logs in as the static role harbor_app of OpenBao's
+          # database engine (kit slot 16a, databaseCredentials.static), with
+          # the password read as a file. The first patch writes the mode on
+          # the Deployment; the second selects it by that annotation (patches
+          # apply in order) and mounts SecretProviderClass harbor-core-db
+          # (platform/harbor/chart, templates/database-static.yaml), starts
+          # the core through the shim of platform/secrets-lib
+          # (openova.envFromFiles: POSTGRESQL_PASSWORD from the file db-password,
+          # then the image's entrypoint), removes the variable that read
+          # Secret harbor-database-secret and sets the user. Reloader rolls
+          # the core when the CSI driver mounts a new version of the password
+          # (a rotation, a region switch); with two copies and the API's
+          # default strategy one copy keeps serving. The annotation
+          # secrets.openova.io/db-login is what the retire gate of bp-postgres
+          # reads before it takes the owner's login away.
+          # platform/harbor/chart/tests/database-static-login.sh holds these
+          # patches to the chart and to the shim.
+          - target:
+              kind: Deployment
+              name: harbor-core
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-core
+                annotations:
+                  bp-harbor.openova.io/database: own-cluster-${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}
+          - target:
+              kind: Deployment
+              name: harbor-core
+              annotationSelector: bp-harbor.openova.io/database=own-cluster-false
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-core
+                annotations:
+                  secretproviderclass.reloader.stakater.com/reload: harbor-core-db
+              spec:
+                template:
+                  metadata:
+                    annotations:
+                      secrets.openova.io/db-login: harbor_app
+                  spec:
+                    containers:
+                      - name: core
+                        command: ["/bin/sh", "-c"]
+                        args:
+                          - |
+                            set -eu
+                            while IFS='=' read -r var file; do
+                              [ -n "$var" ] || continue
+                              [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }
+                              export "$var=$(cat "/var/run/secrets/openova/$file")"
+                            done <<'OPENOVA_ENV_MAP'
+                            POSTGRESQL_PASSWORD=db-password
+                            OPENOVA_ENV_MAP
+                            exec '/harbor/entrypoint.sh'
+                        env:
+                          - name: POSTGRESQL_PASSWORD
+                            $patch: delete
+                          - name: POSTGRESQL_USERNAME
+                            value: harbor_app
+                        volumeMounts:
+                          - name: openova-db
+                            mountPath: /var/run/secrets/openova
+                            readOnly: true
+                    volumes:
+                      - name: openova-db
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: harbor-core-db
   # ── Vendor-agnostic Object Storage backend wiring (issue #383 / #425) ──
   #
   # Each entry below pulls a single key from the canonical

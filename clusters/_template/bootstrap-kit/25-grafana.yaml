@@ -144,6 +144,61 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  # SEC-292: secrets.openova.io/db-login on the pod template is what the
+  # retire gate of bp-postgres (slot 16c, static: grafana_app) reads before
+  # it takes the owner's login away. The upstream subchart renders
+  # podAnnotations without a condition, so, as slot 19 does for harbor-core,
+  # the first patch writes the mode on the Deployment from the flag that sets
+  # database.staticLogin below, and the second selects it by that annotation
+  # (patches apply in order): only a Grafana that logs in as grafana_app
+  # names it. platform/grafana/chart/tests/database-static-login.sh (case 9)
+  # applies these patches to the chart's render.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Deployment
+              name: grafana
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: grafana
+                annotations:
+                  bp-grafana.openova.io/database: static-login-${SOVEREIGN_ENABLE_SHARED_PG:=false}
+          - target:
+              kind: Deployment
+              name: grafana
+              annotationSelector: bp-grafana.openova.io/database=static-login-true
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: grafana
+              spec:
+                template:
+                  metadata:
+                    annotations:
+                      secrets.openova.io/db-login: grafana_app
+          # SEC-292: with the shared database on, the grafana container
+          # requires ConfigMap grafana-database-settings (optional false):
+          # without its GF_DATABASE_ settings the pod does not start, where
+          # Grafana would otherwise start on sqlite. The chart keeps it
+          # optional (it renders only with database.staticLogin). The test
+          # op fails the post-render, and so the release, if the chart moves
+          # the container or the entry (only the grafana container has the
+          # entry), rather than patch another one.
+          - target:
+              kind: Deployment
+              name: grafana
+              annotationSelector: bp-grafana.openova.io/database=static-login-true
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/2/envFrom/2/configMapRef/name
+                value: grafana-database-settings
+              - op: replace
+                path: /spec/template/spec/containers/2/envFrom/2/configMapRef/optional
+                value: false
   # Per-Sovereign overrides — issue #387:
   # Wire the per-Sovereign hostname into the HTTPRoute template
   # (platform/grafana/chart/templates/httproute.yaml). The HTTPRoute
@@ -190,28 +245,38 @@ spec:
       # bring the Secret grafana-sso-oidc-credentials back (#3374).
       mountedCopy: true
       skipExternalSecret: true
+    # ── Login to the shared database (SEC-292) ──────────────────────────
+    # With the Sovereign's shared database on (the one enable_shared_pg
+    # flag of slots 16a/16c/16d), grafana logs in to the shared-pg-b
+    # `grafana` database as grafana_app, the static role of OpenBao's
+    # database engine that slot 16c declares (databaseCredentials.static,
+    # a member of the owner grafana). The chart mounts its password as a
+    # file from this region's store (SecretProviderClass grafana-sso) and
+    # ConfigMap grafana-database-settings sets the GF_DATABASE_ variables
+    # (templates/database-static.yaml). topology mirrors slot 16c's, so the
+    # host is the one bp-postgres gives its consumers: shared-pg-b-mesh-rw
+    # when the pair is on or both regions are set, else shared-pg-b-rw.
+    database:
+      staticLogin: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
+      topology:
+        crossRegion: ${SOVEREIGN_ENABLE_CNPG_PAIR:-false}
+        primaryRegion: '${SOVEREIGN_PRIMARY_REGION:-}'
+        replicaRegion: '${SOVEREIGN_REPLICA_REGION:-}'
     # ── Shared-instance flip (#3188 three-instance model) ───────────────
     # The upstream grafana subchart appends this envFrom secretRef to the
-    # Deployment. The hub Secret `grafana-database-env` (slot 16c, chart
-    # bp-postgres 0.1.5) carries grafana's NATIVE env contract —
-    # GF_DATABASE_TYPE/HOST/NAME/USER (reflect.extraData) + the minted
-    # GF_DATABASE_PASSWORD (passwordAliases) — and per grafana's config
-    # precedence env vars override grafana.ini, so injecting it flips
-    # grafana from its sqlite default to the shared-pg-b `grafana`
-    # database with ZERO grafana.ini churn. Grafana migrates its own
-    # schema on first boot.
+    # Deployment. The hub Secret `grafana-database-env` (slot 16c) carries
+    # the owner login grafana: GF_DATABASE_TYPE/HOST/NAME/USER and the
+    # minted GF_DATABASE_PASSWORD. ConfigMap grafana-database-settings of
+    # the static login comes after it in envFrom, so its variables win.
     #
-    # The `optional` seam is the safety: cloud-init computes it from the
-    # SAME enable_shared_pg var as the 16a/16c/16d gates (one-flag
-    # contract). Default optional=true → the Secret never exists on a
-    # non-sharing prov and the stanza is provably inert (a secretRef
-    # marked optional on an absent Secret injects nothing). Shared mode
-    # optional=false → kubelet hard-gates the Pod (CreateContainer-
-    # ConfigError, auto-retried) until reflector pushes the Secret, so
-    # grafana can NEVER silently start on sqlite while the binding is
-    # live — the race documented in feedback_netpol_carveouts / #3283 is
-    # closed by construction.
+    # SEC-292: optional is true in every mode. Slot 16c's
+    # bp-postgres-shared-retire takes the owner logins away (and with them
+    # this Secret) once grafana runs on its static role, so a grafana pod
+    # that starts after that must not wait for the Secret. The post-render
+    # above makes ConfigMap grafana-database-settings required in that
+    # mode, so a pod of the shared mode never starts without its database
+    # settings.
     grafana:
       envFromSecrets:
         - name: grafana-database-env
-          optional: ${SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL:=true}
+          optional: true

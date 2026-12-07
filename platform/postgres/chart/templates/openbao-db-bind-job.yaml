@@ -21,13 +21,26 @@ single source the instance already has:
     bp-postgres.pairFailedOver (_helpers.tpl), which is true on the primary
     side once it is demoted and on the replica side once it is promoted; the
     region ids are secretRegions' (selfRegion and its one peer).
-The instance's NetworkPolicy of several regions already admits 5432 from
-every namespace (networkpolicy.yaml), the OpenBao server pods included.
+In one region (SEC-292) the binder gets the peers of secretRegions, so the
+copies of the static entries of another namespace (Keycloak, Harbor, Grafana,
+PowerDNS-Admin) also reach the stores of the other regions, whose consumers
+log in to this database before the regions form a pair. Only the primary side
+has entries: a pre-flip secondary (bp-postgres.preFlipSecondary) gets none,
+its placeholder Cluster is thrown away at the flip (tests/owner-roles-retired.sh
+R3 renders both sides and one region). The function test reads its static role
+(bp-postgres.functionTestRole) through SecretProviderClass
+<release>-function-test (openova.dbCredentials), with the binder's regions.
+The OpenBao server pods reach the instances on 5432 through the flow
+shared-data <- openbao of platform/network-policies (allow/shared-data.yaml,
+allow/openbao.yaml); the instance's NetworkPolicy of several regions admits
+5432 from every namespace (networkpolicy.yaml).
 */ -}}
 {{- $dc := .Values.databaseCredentials | default dict -}}
-{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (or $dc.static $dc.dynamic) }}
+{{- $static := (include "bp-postgres.staticRoles" . | fromJson).static -}}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (or $static $dc.dynamic) }}
 {{- $cluster := include "bp-postgres.instanceName" . }}
 {{- $regions := dict }}
+{{- $peers := list }}
 {{- if include "bp-postgres.contractActive" . }}
 {{- $t := include "openova.topology.get" . | fromJson }}
 {{- $cluster = include "bp-postgres.memberName" (dict "ctx" . "region" $t.self) }}
@@ -43,6 +56,11 @@ every namespace (networkpolicy.yaml), the OpenBao server pods included.
 {{- $home := ternary $peer $r.self (eq $replicaSide "true") }}
 {{- $away := ternary $r.self $peer (eq $replicaSide "true") }}
 {{- $regions = dict "name" (include "bp-postgres.instanceName" .) "self" $r.self "primary" (ternary $away $home (eq (include "bp-postgres.pairFailedOver" .) "true")) "peers" $r.peers }}
+{{- else }}
+{{- $peers = (include "bp-postgres.secretRegions" . | fromJson).peers }}
 {{- end }}
-{{- include "openova.dbBinder" (dict "ctx" . "cluster" $cluster "namespace" (include "bp-postgres.namespace" .) "static" ($dc.static | default list) "dynamic" ($dc.dynamic | default list) "regions" $regions) }}
+{{- include "openova.dbBinder" (dict "ctx" . "cluster" $cluster "namespace" (include "bp-postgres.namespace" .) "static" $static "dynamic" ($dc.dynamic | default list) "regions" $regions "peers" $peers) }}
+{{- with include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
+{{- include "openova.dbCredentials" (dict "ctx" $ "name" .serviceAccount "serviceAccount" .serviceAccount "database" .database "mode" "static" "regions" $regions) }}
+{{- end }}
 {{- end }}

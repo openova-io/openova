@@ -12,22 +12,29 @@ pg_isready. The script is POSIX sh: tests/postgres-render.sh refuses the string
 Three cases, decided at render time:
   - databases[] is empty: nothing to log in to; it passes with the reason
     "no databases declared".
-  - this is a replica side (bp-postgres.isReplicaSide): this region births no
-    role password, and its role Secret exists only once the primary's value has
-    reached its store (templates/role-secrets.yaml, SEC-231), so the test
-    reads no credential. pg_isready must report that the Cluster accepts
-    connections.
-  - otherwise it mounts the role Secret of the first declared database (the
-    Secret the ExternalSecret of templates/role-secrets.yaml writes) and logs
-    in as that database's
-    owner. When the server answers that it is in recovery (a demoted or standby
-    copy), it passes with that reason. Otherwise it creates a table, inserts a
-    row, reads it back and drops the table.
+  - this is a replica side (bp-postgres.isReplicaSide), whose credentials
+    exist only once the primary region's copy has reached this region's
+    store, or the instance declares no static role for the test
+    (databaseCredentials.functionTest false): the test reads no credential,
+    and pg_isready must report that the Cluster accepts connections.
+  - otherwise it logs in as the test's own static role of OpenBao's database
+    engine (SEC-292, bp-postgres.functionTestRole): role function_test of
+    ServiceAccount <release>-function-test, declared beside the other static
+    entries; the CSI driver mounts its username and password files from this
+    region's store through SecretProviderClass <release>-function-test
+    (templates/openbao-db-bind-job.yaml), as for every consumer of the
+    engine. It reads no Kubernetes Secret and never logs in as an owner or
+    the superuser, so it logs in the same way before and after the owners
+    retire (bp-postgres.rolesRetired). When the server answers that it is in
+    recovery (a demoted or standby copy), it passes with that reason.
+    Otherwise it creates a table in schema function_test, the one object the
+    role owns (database.yaml), inserts a row, reads it back and drops the
+    table.
 
 The namespace of the host instances (shared-data) is under the platform's
 default-deny policy, so a NetworkPolicy of this file, created with the Pod by
 `helm test`, lets the test Pod reach cluster DNS and port 5432 of the Cluster
-it dials, and nothing else.
+it dials, and nothing else; the CSI driver, not the Pod, reaches OpenBao.
 */ -}}
 {{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") }}
 {{- $local := include "bp-postgres.instanceName" . }}
@@ -35,15 +42,33 @@ it dials, and nothing else.
 {{- $local = include "bp-postgres.replicaName" . }}
 {{- end }}
 {{- $host := printf "%s-rw.%s.svc.cluster.local" $local (include "bp-postgres.namespace" .) }}
+{{- $test := include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
 {{- $mode := "write" }}
+{{- $why := "" }}
 {{- if not .Values.databases }}
 {{- $mode = "none" }}
 {{- else if include "bp-postgres.isReplicaSide" . }}
 {{- $mode = "ready" }}
+{{- $why = "this is a replica side, so no login was tried" }}
+{{- else if not $test }}
+{{- $mode = "ready" }}
+{{- $why = "no static role is declared for the test (databaseCredentials.functionTest), so no login was tried" }}
 {{- end }}
-{{- $db := dict }}
 {{- if eq $mode "write" }}
-{{- $db = index .Values.databases 0 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $test.serviceAccount }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+automountServiceAccountToken: false
+---
 {{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -103,6 +128,9 @@ metadata:
 spec:
   restartPolicy: Never
   activeDeadlineSeconds: 300
+  {{- if eq $mode "write" }}
+  serviceAccountName: {{ $test.serviceAccount }}
+  {{- end }}
   automountServiceAccountToken: false
   containers:
     - name: function-test
@@ -127,6 +155,8 @@ spec:
       env:
         - name: TEST_MODE
           value: {{ $mode | quote }}
+        - name: NO_LOGIN
+          value: {{ $why | quote }}
         - name: PGHOST
           value: {{ $host | quote }}
         - name: PGPORT
@@ -135,9 +165,7 @@ spec:
           value: "10"
         {{- if eq $mode "write" }}
         - name: PGDATABASE
-          value: {{ $db.name | quote }}
-        - name: PGUSER
-          value: {{ $db.owner | quote }}
+          value: {{ $test.database | quote }}
         {{- end }}
       {{- if eq $mode "write" }}
       volumeMounts:
@@ -157,28 +185,29 @@ spec:
           fi
           if [ "${TEST_MODE}" = "ready" ]; then
             out="$(pg_isready -h "${PGHOST}" -p "${PGPORT}" -t 10 2>&1)" || fail "${PGHOST} does not accept connections: $(oneline "${out}")"
-            echo "FUNCTION-TEST pass {{ .Chart.Name }} ${PGHOST} accepts connections; this region holds no role Secret, so no login was tried"
+            echo "FUNCTION-TEST pass {{ .Chart.Name }} ${PGHOST} accepts connections; ${NO_LOGIN}"
             exit 0
           fi
-          PGPASSWORD="$(cat /etc/function-test/role/password)" || fail "cannot read the password of role ${PGUSER}"
-          export PGPASSWORD
+          PGUSER="$(cat /etc/function-test/role/username)" || fail "cannot read the username file of the test's static role"
+          PGPASSWORD="$(cat /etc/function-test/role/password)" || fail "cannot read the password file of role ${PGUSER}"
+          export PGUSER PGPASSWORD
           recovery="$(psql -X -q -A -t -c 'select pg_is_in_recovery()' 2>&1)" || fail "cannot log in to ${PGDATABASE} on ${PGHOST} as ${PGUSER}: $(oneline "${recovery}")"
           if [ "${recovery}" = "t" ]; then
             echo "FUNCTION-TEST pass {{ .Chart.Name }} logged in to ${PGDATABASE} on ${PGHOST} as ${PGUSER}; the server is in recovery, so no table was written"
             exit 0
           fi
           [ "${recovery}" = "f" ] || fail "pg_is_in_recovery() answered '$(oneline "${recovery}")'"
-          table="function_test_$(date +%s)_$$"
+          table="function_test.function_test_$(date +%s)_$$"
           out="$(psql -X -q -A -t -v ON_ERROR_STOP=1 -c "create table ${table} (v text)" -c "insert into ${table} values ('written')" -c "select v from ${table}" -c "drop table ${table}" 2>&1)" || fail "write and read as ${PGUSER} in ${PGDATABASE} failed: $(oneline "${out}")"
           [ "${out}" = "written" ] || fail "the row read back is '$(oneline "${out}")', not 'written'"
           echo "FUNCTION-TEST pass {{ .Chart.Name }} created, wrote, read and dropped table ${table} in ${PGDATABASE} on ${PGHOST} as ${PGUSER}"
   {{- if eq $mode "write" }}
   volumes:
     - name: role
-      secret:
-        secretName: {{ include "bp-postgres.roleSecretName" (dict "ctx" . "db" $db) | quote }}
-        items:
-          - key: password
-            path: password
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: {{ $test.serviceAccount | quote }}
   {{- end }}
 {{- end }}

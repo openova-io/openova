@@ -143,59 +143,7 @@ spec:
           property: primary
 {{- if $rg.owner }}
 {{- range $static }}
-{{- $e := .e }}
-{{- $copy := printf "%s-db-copy-%s" $rg.name (sha256sum .n | trunc 10) }}
----
-apiVersion: generators.external-secrets.io/v1alpha1
-kind: VaultDynamicSecret
-metadata:
-  name: {{ $copy }}
-  namespace: {{ $ns | quote }}
-  labels:
-    {{- toYaml $labels | nindent 4 }}
-spec:
-  method: GET
-  path: {{ printf "db/static-creds/%s" .n | quote }}
-  resultType: Data
-  provider:
-    server: {{ $.addr | quote }}
-    auth:
-      kubernetes:
-        mountPath: kubernetes
-        role: workload
-        serviceAccountRef:
-          name: {{ .e.serviceAccount }}
-          audiences: [openbao]
----
-apiVersion: external-secrets.io/v1alpha1
-kind: PushSecret
-metadata:
-  name: {{ $copy }}
-  namespace: {{ $ns | quote }}
-  labels:
-    {{- toYaml $labels | nindent 4 }}
-spec:
-  refreshInterval: 1m
-  updatePolicy: Replace
-  deletionPolicy: None
-  secretStoreRefs:
-{{- range $stores }}
-    - kind: ClusterSecretStore
-      name: {{ . }}
-{{- end }}
-  selector:
-    generatorRef:
-      apiVersion: generators.external-secrets.io/v1alpha1
-      kind: VaultDynamicSecret
-      name: {{ $copy }}
-  data:
-{{- range list "username" "password" }}
-    - match:
-        secretKey: {{ . }}
-        remoteRef:
-          remoteKey: {{ include "openova.dbCopyKey" (dict "ns" $ns "sa" $e.serviceAccount "database" $e.database) }}
-          property: {{ . }}
-{{- end }}
+{{- include "openova.dbCopyObjects" (dict "name" (include "openova.dbCopyName" (dict "cluster" $rg.name "n" .n)) "ns" $ns "n" .n "e" .e "addr" $.addr "labels" $labels "stores" $stores) }}
 {{- end }}
 {{- end }}
 {{- $script := include "openova.dbRotatorScript" . }}
@@ -289,11 +237,90 @@ spec:
 the kv mount secret of every region's store, the contract the consumers read
 (openova.dbCredentials): openova/apps/<database namespace>/db.static/
 <consumer namespace>/<service account>/<database>. The consumer's namespace is
-the database's here; policy workload of bp-openbao lets a pod read the copies
-of its own namespace and service account from any database namespace. Input:
-dict ns, sa, database. */ -}}
+the database's unless the entry names another (SEC-292); policy workload of
+bp-openbao lets a pod read the copies of its own namespace and service account
+from any database namespace. Input: dict ns (the database's namespace), cns
+(optional, the consumer's), sa, database. */ -}}
 {{- define "openova.dbCopyKey" -}}
-{{- printf "openova/apps/%s/db.static/%s/%s/%s" .ns .ns .sa .database -}}
+{{- printf "openova/apps/%s/db.static/%s/%s/%s" .ns (.cns | default .ns) .sa .database -}}
+{{- end -}}
+
+{{- /* openova.dbCopyName: the name of the two copy objects of one static
+role, <cluster>-db-copy-<the first 10 hex digits of the role's sha256>, in
+one region and in a region pair alike. Input: dict cluster, n (the role). */ -}}
+{{- define "openova.dbCopyName" -}}
+{{- printf "%s-db-copy-%s" .cluster (sha256sum .n | trunc 10) -}}
+{{- end -}}
+
+{{- /* openova.dbCopyPath (SEC-292): the path a consumer of another
+namespace reads its static role at, the copy in its own region's store, in
+one region too: secret/data/<openova.dbCopyKey>. For a chart that lists the
+two files in a SecretProviderClass of its own (openova.dbCredentials renders
+one with only them). Input: dict dbNamespace, namespace (the consumer's),
+serviceAccount, database. */ -}}
+{{- define "openova.dbCopyPath" -}}
+{{- printf "secret/data/%s" (include "openova.dbCopyKey" (dict "ns" .dbNamespace "cns" .namespace "sa" .serviceAccount "database" .database)) -}}
+{{- end -}}
+
+{{- /* openova.dbCopyObjects: the copy of one static role, a
+VaultDynamicSecret generator and a PushSecret of one name: every minute
+External Secrets reads db/static-creds/<role> of this region's store as the
+entry's service account and writes username and password at
+openova.dbCopyKey into each store. Input: dict name, ns, n (the OpenBao role),
+e (its entry), addr, labels, stores. */ -}}
+{{- define "openova.dbCopyObjects" -}}
+{{- $key := include "openova.dbCopyKey" (dict "ns" .ns "cns" .e.namespace "sa" .e.serviceAccount "database" .e.database) }}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: VaultDynamicSecret
+metadata:
+  name: {{ .name }}
+  namespace: {{ .ns | quote }}
+  labels:
+    {{- toYaml .labels | nindent 4 }}
+spec:
+  method: GET
+  path: {{ printf "db/static-creds/%s" .n | quote }}
+  resultType: Data
+  provider:
+    server: {{ .addr | quote }}
+    auth:
+      kubernetes:
+        mountPath: kubernetes
+        role: workload
+        serviceAccountRef:
+          name: {{ .e.serviceAccount }}
+          audiences: [openbao]
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: {{ .name }}
+  namespace: {{ .ns | quote }}
+  labels:
+    {{- toYaml .labels | nindent 4 }}
+spec:
+  refreshInterval: 1m
+  updatePolicy: Replace
+  deletionPolicy: None
+  secretStoreRefs:
+{{- range .stores }}
+    - kind: ClusterSecretStore
+      name: {{ . }}
+{{- end }}
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: VaultDynamicSecret
+      name: {{ .name }}
+  data:
+{{- range list "username" "password" }}
+    - match:
+        secretKey: {{ . }}
+        remoteRef:
+          remoteKey: {{ $key }}
+          property: {{ . }}
+{{- end }}
 {{- end -}}
 
 {{- /* openova.dbCronPod: the pod of the rotator or the reaper: the binder's
@@ -687,6 +714,10 @@ consumer's namespace (the release's).
                         only where this region is the primary: a standby
                         cannot issue a user (spike SEC-280, step 1), so a
                         consumer of another region is refused here.
+dbNamespace (optional, SEC-292) is the database's namespace when it is not the
+consumer's: the consumer reads the copy of its static role in its own region's
+store (openova.dbCopyPath), in one region too, and only mode static is
+accepted.
 */ -}}
 {{- define "openova.dbCredentials" -}}
 {{- $ctx := .ctx -}}
@@ -697,9 +728,14 @@ consumer's namespace (the release's).
 {{- $mode := toString (.mode | default "") -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $sa) }}{{ fail (printf "openova.dbCredentials: serviceAccount %q is not a service account name" $sa) }}{{ end -}}
 {{- if not (regexMatch "^[a-z_][a-z0-9_]*$" $db) }}{{ fail (printf "openova.dbCredentials: database %q is not [a-z_][a-z0-9_]*" $db) }}{{ end -}}
+{{- $dbns := toString (.dbNamespace | default $ns) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $dbns) }}{{ fail (printf "openova.dbCredentials: dbNamespace %q is not a namespace name" $dbns) }}{{ end -}}
 {{- $rg := include "openova.dbRegions" (dict "in" . "ns" $ns "cluster" "") | fromJson -}}
 {{- $path := "" -}}
-{{- if eq $mode "static" -}}
+{{- if ne $dbns $ns -}}
+{{- if ne $mode "static" }}{{ fail (printf "openova.dbCredentials: %s of namespace %s asks for mode %q of database %s of namespace %s: a consumer of another namespace reads only the copy of its static role (mode static)" $sa $ns $mode $db $dbns) }}{{ end -}}
+{{- $path = include "openova.dbCopyPath" (dict "dbNamespace" $dbns "namespace" $ns "serviceAccount" $sa "database" $db) -}}
+{{- else if eq $mode "static" -}}
 {{- $path = ternary (printf "secret/data/%s" (include "openova.dbCopyKey" (dict "ns" $ns "sa" $sa "database" $db))) (printf "db/static-creds/%s.%s.%s" $ns $sa $db) $rg.multi -}}
 {{- else if has $mode (list "ro" "rw") -}}
 {{- if and $rg.multi (not $rg.owner) }}{{ fail (printf "openova.dbCredentials: %s asks for a dynamic user (%s) of database %s in region %s, but the database is primary in region %s: a standby cannot issue a user and its store cannot renew one, so a consumer outside the primary region reads the static role's copy (mode static)" $sa $mode $db $rg.self $rg.primary) }}{{ end -}}

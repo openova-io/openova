@@ -185,14 +185,14 @@ echo "[bp-postgres] S7: kit slots 16a, 16c and 16d"
 stores="$(yq e -N 'select(.kind == "HelmRelease") | .spec.values.peerStores.selfRegion + "|" + .spec.values.peerStores.regions' "$kit/15a-external-secrets-stores.yaml")"
 [ "$stores" = '${SOVEREIGN_REGION_CANONICAL_LABEL:-}|${SOVEREIGN_REGIONS_JSON:-}' ] || fail "slot 15a's peer store inputs are '$stores'"
 for s in 16a-bp-postgres-shared 16c-bp-postgres-shared-b 16d-bp-postgres-shared-c; do
-  got="$(yq e -N 'select(.kind == "HelmRelease") | .spec.values.secretRegions.selfRegion + "|" + .spec.values.secretRegions.regions' "$kit/$s.yaml")"
+  got="$(yq e -N "select(.kind == \"HelmRelease\" and .metadata.name == \"${s#*-}\")"' | .spec.values.secretRegions.selfRegion + "|" + .spec.values.secretRegions.regions' "$kit/$s.yaml")"
   [ "$got" = "$stores" ] && pass "$s gives secretRegions from slot 15a's inputs" || fail "$s secretRegions are '$got', slot 15a gives '$stores'"
-  dep="$(yq e -N 'select(.kind == "HelmRelease") | .spec.dependsOn[] | select(.name == "bp-external-secrets-stores") | .namespace' "$kit/$s.yaml")"
+  dep="$(yq e -N "select(.kind == \"HelmRelease\" and .metadata.name == \"${s#*-}\")"' | .spec.dependsOn[] | select(.name == "bp-external-secrets-stores") | .namespace' "$kit/$s.yaml")"
   [ "$dep" = flux-system ] && pass "$s waits for bp-external-secrets-stores" || fail "$s does not depend on flux-system/bp-external-secrets-stores ('$dep')"
 done
 for s in 16a-bp-postgres-shared:null 16c-bp-postgres-shared-b:false 16d-bp-postgres-shared-c:false; do
   f="${s%%:*}"; want="${s##*:}"
-  got="$(yq e -N 'select(.kind == "HelmRelease") | .spec.values.rolePasswords.namespaceStores' "$kit/$f.yaml")"
+  got="$(yq e -N "select(.kind == \"HelmRelease\" and .metadata.name == \"${f#*-}\")"' | .spec.values.rolePasswords.namespaceStores' "$kit/$f.yaml")"
   [ "$got" = "$want" ] && pass "$f: rolePasswords.namespaceStores is $want" || fail "$f: rolePasswords.namespaceStores is '$got', want '$want' (slot 16a alone renders the reader of shared-data)"
 done
 

@@ -1,0 +1,356 @@
+{{- /*
+SEC-292 — the retire gate of the owner logins.
+
+The consumers of the shared instances (Keycloak, Harbor, Grafana and
+PowerDNS-Admin) log in as static roles of OpenBao's database engine
+(databaseCredentials.static); the owner logins, their role Secrets and the hub
+copies stay only until those consumers run on them. Kit slot 16c installs this
+chart a second time as release bp-postgres-shared-retire, ordered after the
+three instances, Keycloak and Harbor in the kit's dependsOn (Grafana and
+PowerDNS-Admin, rings a sovereign-admin may switch off, are ordered by check 1
+alone), with enabled false (no instance object) and retireGate.enabled true.
+
+Before the release applies anything its hook Job checks, in this region:
+  1. each consumer of retireGate.consumers that runs here has rolled out
+     (observed generation; pods, updated, ready and available replicas all
+     equal to the replicas wanted, so no old pod is left; the StatefulSet's
+     revisions), its pod template names its static login (static: the role
+     of annotation secrets.openova.io/db-login, which each consumer renders
+     only when it logs in as that role) and no reference in it to one of its
+     old Secrets is required (an env value or envFrom of it, a secret volume or
+     a projected secret, without optional true), so a pod restarted afterwards
+     starts on its static role;
+  2. on the primary instance of each Cluster of the namespace, no client
+     session of a role that owns a database is open: the consumers of the
+     other regions dial the primary, and an owner still in use stops the gate.
+A check that fails prints a sentence naming the workload, the Secret, the
+Cluster or the owner, and the hook fails; Flux retries the release. Then the
+release writes the marker ConfigMap (retireGate.marker), which slots 16a, 16c
+and 16d read through valuesFrom as rolePasswords.retired true. The marker
+outlives the release (helm.sh/resource-policy keep) and, once it exists, the
+hook passes at once. A fresh install waits on nothing: the instances and the
+consumers never depend on this release.
+*/ -}}
+{{- $g := .Values.retireGate | default dict -}}
+{{- if eq (toString $g.enabled) "true" }}
+{{- $ns := include "bp-postgres.namespace" . }}
+{{- $name := printf "%s-gate" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $m := $g.marker | default dict }}
+{{- if or (not $m.name) (not $m.namespace) }}
+{{- fail "bp-postgres: retireGate.marker needs name and namespace: the ConfigMap that retires the owner logins (SEC-292)" }}
+{{- end }}
+{{- if not $g.consumers }}
+{{- fail "bp-postgres: retireGate.consumers is empty: the gate would retire the owner logins without checking a consumer (SEC-292)" }}
+{{- end }}
+{{- $byNs := dict }}
+{{- $lines := list }}
+{{- range $i, $c := $g.consumers }}
+{{- if or (not $c.namespace) (not $c.name) (not $c.secrets) (not $c.static) (not (has (toString $c.kind) (list "Deployment" "StatefulSet"))) }}
+{{- fail (printf "bp-postgres: retireGate.consumers[%d] needs namespace, name, secrets, static and kind Deployment or StatefulSet, got %v (SEC-292)" $i $c) }}
+{{- end }}
+{{- range $w := concat (list $c.namespace $c.name $c.static) $c.secrets }}
+{{- if not (regexMatch "^[A-Za-z0-9][-A-Za-z0-9_.]*$" (toString $w)) }}
+{{- fail (printf "bp-postgres: retireGate.consumers[%d] holds %q, which is not a name: the gate reads its consumers as words (SEC-292)" $i (toString $w)) }}
+{{- end }}
+{{- end }}
+{{- $kind := ternary "deployments" "statefulsets" (eq (toString $c.kind) "Deployment") }}
+{{- $_ := set $byNs $c.namespace (append (get $byNs $c.namespace | default list) (dict "kind" $kind "name" $c.name)) }}
+{{- $lines = append $lines (printf "%s %s %s %s %s" $c.namespace $kind $c.name (join "," $c.secrets) $c.static) }}
+{{- end }}
+{{- /* hook-succeeded: once every hook of the event has passed, Helm deletes
+the ServiceAccount, its Roles (pods/exec in the namespace of the instances)
+and the Job, so no access outlives the check; before-hook-creation clears
+the objects a failed run left at the next try. */}}
+{{- $hook := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $labels := dict "app.kubernetes.io/name" "bp-postgres-retire-gate" "app.kubernetes.io/instance" .Release.Name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+rules:
+  # The Clusters of the namespace and the primary instance of each.
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  # psql as the superuser inside the instance, over its local socket.
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-9") $hook) | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns | quote }}}
+{{- range $cns := keys $byNs | sortAlpha }}
+{{- $rules := list }}
+{{- range $kind := list "deployments" "statefulsets" }}
+{{- $names := list }}
+{{- range (get $byNs $cns) }}{{ if eq .kind $kind }}{{ $names = append $names .name }}{{ end }}{{ end }}
+{{- if $names }}{{ $rules = append $rules (dict "apiGroups" (list "apps") "resources" (list $kind) "resourceNames" ($names | uniq | sortAlpha) "verbs" (list "get")) }}{{ end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $cns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+rules: {{- toYaml $rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $cns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-9") $hook) | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns | quote }}}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $m.namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $m.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $m.namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-9") $hook) | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns | quote }}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+data:
+  consumers: |
+{{- range $lines }}
+    {{ . }}
+{{- end }}
+  gate.sh: |
+{{ include "bp-postgres.retireGateScript" . | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "0") $hook) | nindent 4 }}
+spec:
+  # A failed check fails the release at once; Flux retries it (slot 16c).
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {{- toYaml $labels | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gate
+          image: {{ printf "%s:%s" $g.image.repository $g.image.tag | quote }}
+          imagePullPolicy: {{ $g.image.pullPolicy | default "IfNotPresent" }}
+          command: ["/bin/sh"]
+          args: ["/etc/retire-gate/gate.sh"]
+          env:
+            - {name: KUBE_API, value: "https://kubernetes.default.svc"}
+            - {name: KUBE_DIR, value: /var/run/secrets/retire-gate-kube}
+            - {name: DB_NAMESPACE, value: {{ $ns | quote }}}
+            - {name: MARKER_NAMESPACE, value: {{ $m.namespace | quote }}}
+            - {name: MARKER_NAME, value: {{ $m.name | quote }}}
+            - {name: CONSUMERS, value: /etc/retire-gate/consumers}
+            - {name: WORK_DIR, value: /work}
+            - {name: HOME, value: /work}
+            - {name: KUBECACHEDIR, value: /work/cache}
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: script, mountPath: /etc/retire-gate, readOnly: true}
+            - {name: kube, mountPath: /var/run/secrets/retire-gate-kube, readOnly: true}
+            - {name: work, mountPath: /work}
+      volumes:
+        - name: script
+          configMap:
+            name: {{ $name }}
+        - name: kube
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - {key: ca.crt, path: ca.crt}
+        - name: work
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $m.name }}
+  namespace: {{ $m.namespace | quote }}
+  labels:
+    app.kubernetes.io/name: bp-postgres-retire-gate
+    # helm-controller re-renders the releases that read it the moment it
+    # appears (slots 16a, 16c and 16d, valuesFrom).
+    reconcile.fluxcd.io/watch: Enabled
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  values.yaml: |
+    rolePasswords:
+      retired: true
+{{- end }}
+
+{{- define "bp-postgres.retireGateScript" -}}
+#!/bin/sh
+# The retire gate of the owner logins (SEC-292, templates/retire-gate.yaml).
+set -u
+say() { printf 'retire-gate: %s\n' "$*"; }
+fail=0
+bad() { printf 'retire-gate: ERROR: %s\n' "$*"; fail=1; }
+[ -r "$KUBE_DIR/token" ] || { bad "the API token $KUBE_DIR/token is not mounted"; exit 1; }
+mkdir -p "$WORK_DIR/cache"
+cat > "$WORK_DIR/kubeconfig" <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: here
+    cluster: {server: "$KUBE_API", certificate-authority: "$KUBE_DIR/ca.crt"}
+users:
+  - name: gate
+    user: {tokenFile: "$KUBE_DIR/token"}
+contexts:
+  - name: here
+    context: {cluster: here, user: gate, namespace: "$DB_NAMESPACE"}
+current-context: here
+EOF
+export KUBECONFIG="$WORK_DIR/kubeconfig"
+
+# 0. Retired already: the marker exists.
+if kubectl -n "$MARKER_NAMESPACE" get configmap "$MARKER_NAME" -o name >/dev/null 2>&1; then
+  say "ConfigMap $MARKER_NAMESPACE/$MARKER_NAME exists: the owner logins are retired already"
+  exit 0
+fi
+
+# 1. Each consumer that runs in this region: rolled out, its pod template names
+# its static login, and no reference in it to a Secret its old template read is
+# required: an optional one lets a pod start without the Secret.
+while read -r cns kind name secrets static; do
+  [ -n "$cns" ] || continue
+  if ! out="$(kubectl -n "$cns" get "$kind" "$name" -o json 2>&1)"; then
+    case "$out" in
+      *NotFound*) say "$kind $cns/$name does not run in this region: nothing to wait for here"; continue ;;
+    esac
+    bad "$kind $cns/$name cannot be read ($out): the owner logins stay until it can"
+    continue
+  fi
+  # As kubectl rollout status: every pod is of the new template (pods equal to
+  # updated, so no old pod is left while it drains) and available.
+  st="$(printf '%s' "$out" | jq -r '[.metadata.generation, (.status.observedGeneration // 0), (.spec.replicas // 1), (.status.replicas // 0), (.status.updatedReplicas // 0), (.status.readyReplicas // 0), (.status.availableReplicas // 0), (.status.currentRevision // "-"), (.status.updateRevision // "-")] | map(tostring) | join(" ")')"
+  # shellcheck disable=SC2086
+  set -- $st
+  if [ "$1" != "$2" ] || [ "$4" != "$3" ] || [ "$5" != "$3" ] || [ "$6" != "$3" ] || [ "$7" != "$3" ] || [ "$8" != "$9" ]; then
+    bad "$kind $cns/$name has not finished rolling out (generation $1, observed $2; $4 pods, $5 updated, $6 ready and $7 available of $3 replicas; revision $8 of $9): the owner logins stay until it has"
+  fi
+  if ! printf '%s' "$out" | jq -e --arg v "$static" '[.spec.template | .. | strings | select(. == $v)] | length > 0' >/dev/null; then
+    bad "the pod template of $kind $cns/$name does not name its static login $static: its release has not moved to its static role, so the owner logins stay"
+  fi
+  for s in $(printf '%s' "$secrets" | tr ',' ' '); do
+    if printf '%s' "$out" | jq -e --arg s "$s" '[.spec.template | .. | objects | to_entries[] | select(.key | test("^secret(KeyRef|Ref)?$")) | .value | objects | select(((.name // .secretName) == $s) and (.optional != true))] | length > 0' >/dev/null; then
+      bad "the pod template of $kind $cns/$name still requires Secret $s: a pod restarted after the owner logins retire would not start, so they stay"
+    fi
+  done
+done < "$CONSUMERS"
+
+# 2. No client session of a database owner on the primary of each Cluster.
+q="SELECT r.rolname || ':' || count(*) FROM pg_catalog.pg_stat_activity a JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid
+WHERE a.backend_type = 'client backend' AND r.rolname <> 'postgres'
+AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datdba = r.oid) GROUP BY r.rolname ORDER BY 1;"
+if ! clusters="$(kubectl -n "$DB_NAMESPACE" get clusters.postgresql.cnpg.io -o jsonpath='{.items[*].metadata.name}' 2>&1)"; then
+  bad "the Clusters of namespace $DB_NAMESPACE cannot be listed ($clusters): the owner sessions are not checked, so the owner logins stay"
+  clusters=""
+elif [ -z "$clusters" ]; then
+  bad "namespace $DB_NAMESPACE holds no Cluster: the owner sessions cannot be checked, so the owner logins stay"
+fi
+for c in $clusters; do
+  pod="$(kubectl -n "$DB_NAMESPACE" get pods -l "cnpg.io/cluster=$c,cnpg.io/instanceRole=primary" \
+    --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)" || pod=""
+  pod="${pod%% *}"
+  if [ -z "$pod" ]; then
+    bad "Cluster $c has no running primary instance: its owner sessions cannot be checked, so the owner logins stay"
+    continue
+  fi
+  if ! r="$(printf '%s\n' "$q" | kubectl -n "$DB_NAMESPACE" exec -i "$pod" -c postgres -- psql -X -q -t -A -v ON_ERROR_STOP=1 -U postgres -d postgres 2>&1)"; then
+    bad "psql in $pod of Cluster $c failed ($r): its owner sessions are not checked, so the owner logins stay"
+    continue
+  fi
+  for row in $r; do
+    bad "$pod of Cluster $c has ${row#*:} open session(s) of owner ${row%%:*}: a consumer, of this region or another, still logs in as the owner, so the owner logins stay"
+  done
+  [ -n "$r" ] || say "Cluster $c ($pod): no session of a database owner"
+done
+
+[ "$fail" -eq 0 ] || exit 1
+say "every consumer runs on its static role: the owner logins retire (ConfigMap $MARKER_NAMESPACE/$MARKER_NAME)"
+{{- end -}}

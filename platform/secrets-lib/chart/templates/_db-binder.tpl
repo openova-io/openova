@@ -8,13 +8,30 @@ Input: a dict
   cluster    the name of the CloudNativePG Cluster ([a-z0-9-], at most 50)
   namespace  the Cluster's namespace (default, when absent or null: the
              release's namespace; openova.secretsNamespace)
-  static     [{serviceAccount, database, role, setRole}]: a role that the
-             Cluster declares in managed.roles with login and no
+  static     [{serviceAccount, database, role, setRole, namespace}]: a role
+             that the Cluster declares in managed.roles with login and no
              passwordSecret, whose password OpenBao sets and rotates (720h);
              the pods of serviceAccount read it at
              db/static-creds/<ns>.<serviceAccount>.<database>. setRole
              (optional) is the role its sessions take at login (ALTER ROLE
              ... SET role), so the objects it creates belong to that role.
+             namespace (optional, SEC-292) is the consumer's namespace when
+             it is not the Cluster's: the consumer then reads the copy of
+             its role in its own region's store, in one region too
+             (openova.dbCopyKey, written by the copy below), never
+             db/static-creds. The OpenBao role keeps the name
+             <ns>.<serviceAccount>.<database>; a ServiceAccount of that
+             name in the Cluster's namespace, which nothing else uses,
+             reads the role for the copy. So the consumer's own service
+             account is the one reader of the copy, and a service account
+             of the Cluster's namespace that names an entry of its own
+             namespace never also names an entry of another.
+  peers      (optional, SEC-292; one region only) the ids of the other
+             regions whose stores also receive the copies of the entries of
+             another namespace (ClusterSecretStore vault-<peer>): their
+             consumers log in to this region's database before the regions
+             form a pair. Across regions (regions below) the peers are
+             regions.peers and this input is not read.
   dynamic    [{serviceAccount, database, mode, ttl}]: users that OpenBao
              makes on a read of db/creds/<ns>.<serviceAccount>.<database>.<mode>
              by the pods of serviceAccount; mode ro or rw; ttl the lease of a
@@ -51,6 +68,19 @@ With no entry nothing renders. Else, in the namespace:
              Job named with a hash of every input (the roles, the cluster, the
              script, the image, the address, the identity), so a change runs
              a new Job and an unchanged chart runs none.
+  ServiceAccount <serviceAccount>   per static entry of another namespace,
+             in every region: the identity of its copy.
+  VaultDynamicSecret and PushSecret <cluster>-db-copy-<hash of the OpenBao
+             role>, and <that name>-<peer> per peer   per static entry of
+             another namespace, one region only: every minute External
+             Secrets reads the role as that service account and writes
+             username and password at its copy's key, the first pair into
+             vault-region1, each other into its peer's store
+             (openova.dbCopyObjects). One pair per store: a store a push
+             cannot reach yet (a peer before the mesh) never holds back the
+             copy of this region's own consumers.
+             Across regions the owner region writes every copy
+             (_db-regions.tpl).
 
 What the Job does (openova.dbBinderScript), in order. It never polls: a
 prerequisite that is not there yet ends the run with exit 1 before anything
@@ -129,13 +159,19 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $_ := set $groups (printf "%s_ro" $db) $db -}}
 {{- $_ := set $groups (printf "%s_rw" $db) $db -}}
 {{- end -}}
+{{- $local := dict -}}
+{{- range $dynamic }}{{ $_ := set $local (toString .serviceAccount) true }}{{ end -}}
+{{- $copiers := dict -}}
 {{- range $static -}}
 {{- $e := . | default dict -}}
 {{- $sa := toString ($e.serviceAccount | default "") -}}
 {{- $db := toString ($e.database | default "") -}}
 {{- $role := toString ($e.role | default "") -}}
 {{- $set := toString ($e.setRole | default "") -}}
+{{- $cns := toString ($e.namespace | default $ns) -}}
 {{- if or (gt (len $sa) 63) (not (regexMatch $label $sa)) }}{{ fail (printf "openova.dbBinder: static serviceAccount %q is not a service account name (a DNS label)" $sa) }}{{ end -}}
+{{- if or (gt (len $cns) 63) (not (regexMatch $label $cns)) }}{{ fail (printf "openova.dbBinder: the namespace %q of the static entry of %s/%s is not a namespace name (a DNS label)" $cns $sa $db) }}{{ end -}}
+{{- if eq $cns $ns }}{{ $_ := set $local $sa true }}{{ else }}{{ $_ := set $copiers $sa $cns }}{{ end -}}
 {{- if or (gt (len $db) 50) (not (regexMatch $ident $db)) }}{{ fail (printf "openova.dbBinder: static database %q is not [a-z_][a-z0-9_]* of at most 50 characters" $db) }}{{ end -}}
 {{- range list $role $set -}}
 {{- if and (ne . "") (or (gt (len .) 63) (not (regexMatch $ident .)) (has . $reserved) (hasPrefix "pg_" .)) }}{{ fail (printf "openova.dbBinder: %q is not a role a static entry may name ([a-z_][a-z0-9_]*, at most 63 characters, not reserved)" .) }}{{ end -}}
@@ -148,7 +184,16 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if hasKey $roles $name }}{{ fail (printf "openova.dbBinder: the OpenBao role %s is listed twice" $name) }}{{ end -}}
 {{- $v := dict "serviceAccount" $sa "database" $db "role" $role -}}
 {{- if ne $set "" }}{{ $_ := set $v "setRole" $set }}{{ end -}}
+{{- if ne $cns $ns }}{{ $_ := set $v "namespace" $cns }}{{ end -}}
 {{- $_ := set $roles $name ($v | toJson) -}}
+{{- end -}}
+{{- range $sa, $cns := $copiers -}}
+{{- if hasKey $local $sa }}{{ fail (printf "openova.dbBinder: service account %s of namespace %s names an entry of its own namespace and copies the static role of namespace %s: the copy's identity must be no consumer's, or that consumer could read another namespace's password" $sa $ns $cns) }}{{ end -}}
+{{- end -}}
+{{- $peers := .peers | default list -}}
+{{- if not (kindIs "slice" $peers) }}{{ fail "openova.dbBinder: peers must be a list of region ids" }}{{ end -}}
+{{- range $peers -}}
+{{- if or (gt (len (toString .)) 63) (not (regexMatch $label (toString .))) }}{{ fail (printf "openova.dbBinder: peer %q is not a region id (a DNS label)" (toString .)) }}{{ end -}}
 {{- end -}}
 {{- $rg := include "openova.dbRegions" (dict "in" . "ns" $ns "cluster" $cluster) | fromJson -}}
 {{- if $roles -}}
@@ -235,6 +280,31 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
+{{- range $copier := keys $copiers | sortAlpha }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $copier }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: openbao-db-copy
+    secrets.openova.io/library: secrets-lib
+automountServiceAccountToken: false
+{{- end }}
+{{- if not $rg.multi }}
+{{- $copyLabels := dict "app.kubernetes.io/name" "openbao-db-copy" "secrets.openova.io/library" "secrets-lib" "secrets.openova.io/db-cluster" $cluster -}}
+{{- range $n := $names }}
+{{- $e := index $roles $n | fromJson }}
+{{- if hasKey $e "namespace" }}
+{{- $copy := include "openova.dbCopyName" (dict "cluster" $cluster "n" $n) }}
+{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "labels" $copyLabels "stores" (list "vault-region1")) }}
+{{- range $peer := $peers }}
+{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "labels" $copyLabels "stores" (list (printf "vault-%s" $peer))) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if or (not $rg.multi) $rg.owner }}
 ---
 apiVersion: v1
