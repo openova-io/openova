@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T13:30:09Z` |
+| Last refreshed | `2026-12-07T13:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T13:39 | [#9965](https://github.com/openova-io/openova/pull/9965) | #7087 | docs(ledger): plan update |
+| 2026-12-07T13:35 | [#9964](https://github.com/openova-io/openova/pull/9964) | #7087 | docs(ledger): plan update |
+| 2026-12-07T13:30 | [#9962](https://github.com/openova-io/openova/pull/9962) | #7087 | docs(ledger): plan update |
 | 2026-12-07T12:47 | [#9961](https://github.com/openova-io/openova/pull/9961) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:56 | [#9960](https://github.com/openova-io/openova/pull/9960) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:45 | [#9959](https://github.com/openova-io/openova/pull/9959) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-07T05:36 | [#9930](https://github.com/openova-io/openova/pull/9930) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:29 | [#9929](https://github.com/openova-io/openova/pull/9929) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:17 | [#9928](https://github.com/openova-io/openova/pull/9928) | #9926 | refactor(sovereign): the login of the pool-domain manager le |
-| 2026-12-07T05:19 | [#9927](https://github.com/openova-io/openova/pull/9927) | #7087 | docs(ledger): plan update |
-| 2026-12-07T05:15 | [#9925](https://github.com/openova-io/openova/pull/9925) | #7087 | docs(ledger): plan update |
-| 2026-12-07T05:01 | [#9922](https://github.com/openova-io/openova/pull/9922) | #7087 | docs(ledger): plan update |
 
 ---
 
