@@ -4,3 +4,4 @@
 # The package that ships a key's reader adds the key here, and to the byte copy
 # products/catalyst/bootstrap/api/cmd/api/contract/c5-kit-keys-settable.txt, in one pull request.
 MODEL_PLANE_EMBEDDINGS
+MODEL_PLANE_TRANSCRIPTION

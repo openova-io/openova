@@ -2092,12 +2092,13 @@ checks:
 - id: PRD-G08
   title: Transcription behind the alias
   owner: PRD
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Transcription behind the alias
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_transcription.go
   delivered_by: PRD-306
 - id: PRD-G09
   title: Agent tool access trimmed

@@ -439,6 +439,9 @@ spec:
     # ── bp-axon (82, AIP-116) — the simulation back end of the model plane ──
     - {file: 82-bp-axon.yaml, hr: bp-axon, vcluster: host, target: host, namespace: axon,
        justification: "AIP-116 — the model plane's simulation back end is a platform plane, not a tenant boundary; its own host namespace, fenced by the chart's CiliumNetworkPolicy (meter to 3000, catalyst-api to 3001)"}
+    # ── bp-speech (85, PRD-306) — transcription of the model plane ──
+    - {file: 85-bp-speech.yaml, hr: bp-speech, vcluster: host, target: host, namespace: model-serving,
+       justification: "PRD-306 — the model plane's transcription server is a platform plane, not a tenant boundary: the meter of model-gateway is its one caller; host namespace model-serving under the default deny of slot 26 (PRD-212)"}
 
     # ── bp-stalwart-sovereign (95, SOV-322) — the Sovereign's own mail server ──
     - {file: 95-bp-stalwart-sovereign.yaml, hr: bp-stalwart-sovereign, vcluster: host, target: host,

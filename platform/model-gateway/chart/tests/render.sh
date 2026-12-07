@@ -77,17 +77,18 @@ fi
 
 FQDN=t1.example.org
 REGION=region-a
-# slot_values <slot file> <secondary> [<MODEL_PLANE_EMBEDDINGS>]: the values of
-# the slot's HelmRelease as Flux substitutes them in a region
-# (SECONDARY_HR_SUSPEND, SOVEREIGN_FQDN, SOVEREIGN_REGION_KEY, and the kit key
-# of slot 42 that switches the task back ends embedding and rerank, unset by
-# default so that its default false applies). A variable this test does not
-# set fails it.
+# slot_values <slot file> <secondary> [<MODEL_PLANE_EMBEDDINGS> [<MODEL_PLANE_TRANSCRIPTION>]]:
+# the values of the slot's HelmRelease as Flux substitutes them in a region
+# (SECONDARY_HR_SUSPEND, SOVEREIGN_FQDN, SOVEREIGN_REGION_KEY, and the kit keys
+# of slot 42, which switches the task back ends embedding and rerank, and of
+# slot 85, which switches transcription, each unset by default so that its
+# default false applies). A variable this test does not set fails it.
 slot_values() {
-  local e="${3:-}"
+  local e="${3:-}" t="${4:-}"
   yq ea 'select(.kind == "HelmRelease") | .spec.values' "$1" \
     | sed -e "s|\${SECONDARY_HR_SUSPEND:=false}|$2|g" -e "s|\${SOVEREIGN_FQDN}|$FQDN|g" \
-          -e "s|\${SOVEREIGN_REGION_KEY:-}|$REGION|g" -e "s|\${MODEL_PLANE_EMBEDDINGS:=false}|${e:-false}|g"
+          -e "s|\${SOVEREIGN_REGION_KEY:-}|$REGION|g" -e "s|\${MODEL_PLANE_EMBEDDINGS:=false}|${e:-false}|g" \
+          -e "s|\${MODEL_PLANE_TRANSCRIPTION:=false}|${t:-false}|g"
 }
 slot_values "$SLOT" false > "$TMP/v-primary.yaml"
 slot_values "$SLOT" true > "$TMP/v-secondary.yaml"
@@ -458,9 +459,9 @@ is "both slots install this chart, into model-gateway" \
   "$chart_name model-gateway $chart_name model-gateway"
 is "slot 81a installs the controller part, slot 81 the gateway part" \
   "$(yq '.crdsAndController' "$TMP/v-controller.yaml") $(yq '.crdsAndController' "$V")" "true false"
-is "slot 81 carries the three aliases of the contract and the two task aliases of slot 42, simulation and stub enabled, selfhosted disabled" \
+is "slot 81 carries the three aliases of the contract, the two task aliases of slot 42 and the one of slot 85, simulation and stub enabled, selfhosted disabled" \
   "$(yq '[.aliases[].name] | join(",")' "$V") $(yq '.backends.simulation.enabled' "$V") $(yq '.backends.stub.enabled' "$V") $(yq '.backends.selfhosted.enabled' "$V")" \
-  "agent-default,agent-fast,conformance-echo,embed-default,rerank-default true true false"
+  "agent-default,agent-fast,conformance-echo,embed-default,rerank-default,transcribe-default true true false"
 is "the kit lists both slots" \
   "$(yq '.resources[]' "$KIT_DIR/kustomization.yaml" | grep -x -E '81a?-bp-model-gateway(-controller)?\.yaml' | LC_ALL=C sort | tr '\n' ' ' || true)" \
   "81-bp-model-gateway.yaml 81a-bp-model-gateway-controller.yaml "
@@ -495,33 +496,31 @@ echo "[bp-model-gateway] R14: the task routes and their back ends"
 is "the task back ends embedding, rerank and transcription are disabled by default" \
   "$(yq '(.backends.embedding.enabled | tostring) + " " + (.backends.rerank.enabled | tostring) + " " + (.backends.transcription.enabled | tostring)' "$CHART_DIR/values.yaml")" \
   "false false false"
-# The back ends embedding and rerank and the aliases embed-default and rerank-default are the
-# slot's own lines (PRD-208), switched by the kit key MODEL_PLANE_EMBEDDINGS of slot 42. The line
-# of the back end transcription and its alias are modelled in the form PRD-306 writes them.
-cat > "$TMP/task-backends.txt" <<'EOF'
-backends:
-  transcription:
-    url: http://speech.model-serving.svc.cluster.local:8000
-    enabled: ${MODEL_PLANE_TRANSCRIPTION:=false}
-EOF
+# The back ends embedding and rerank with the aliases embed-default and rerank-default (PRD-208),
+# and the back end transcription with the alias transcribe-default (PRD-306), are the slot's own
+# lines, switched by the kit keys MODEL_PLANE_EMBEDDINGS of slot 42 and MODEL_PLANE_TRANSCRIPTION
+# of slot 85.
+is "slot 81: the back end transcription is the Service of slot 85, off unless its kit key is true" \
+  "$(yq '.backends.transcription.url + " " + (.backends.transcription.enabled | tostring)' "$V")" \
+  "http://speech-bp-speech.model-serving.svc.cluster.local:8000 false"
+is "slot 81: the alias transcribe-default asks the back end transcription for the servedName of slot 85" \
+  "$(yq '.aliases[] | select(.name == "transcribe-default") | .backend + " " + .upstreamModel' "$V")" \
+  "transcription whisper-large-v3-turbo"
 # task_values <case> [<MODEL_PLANE_EMBEDDINGS> [<MODEL_PLANE_TRANSCRIPTION>]]: the slot's values in
-# the primary region with the alias transcribe-default (v-tasks-<case>.yaml) and the transcription
-# line (tb-<case>.yaml), as Flux substitutes them; a key not given is unset, so its default false
-# applies. transcribe-default's time-outs are above every alias of the slot, so an alias that is
-# skipped but still counted shows in the time-outs of the gateway.
+# the primary region (v-tasks-<case>.yaml), as Flux substitutes them; a key not given is unset, so
+# its default false applies. This test raises transcribe-default's time-outs above every alias of
+# the slot, so an alias that is skipped but still counted shows in the time-outs of the gateway.
 task_values() {
-  local e="${2:-}" t="${3:-}"
-  slot_values "$SLOT" false "$e" \
-    | yq '.aliases += [{"name": "transcribe-default", "backend": "transcription", "upstreamModel": "whisper-large-v3", "firstByteTimeoutSeconds": 1800, "requestTimeoutSeconds": 3600}]' - \
+  slot_values "$SLOT" false "${2:-}" "${3:-}" \
+    | yq '(.aliases[] | select(.name == "transcribe-default")) |= (.firstByteTimeoutSeconds = 1800 | .requestTimeoutSeconds = 3600)' - \
     > "$TMP/v-tasks-$1.yaml"
-  sed -e "s|\${MODEL_PLANE_TRANSCRIPTION:=false}|${t:-false}|g" "$TMP/task-backends.txt" > "$TMP/tb-$1.yaml"
-  ! grep -q '\${' "$TMP/v-tasks-$1.yaml" "$TMP/tb-$1.yaml" || die "the values of case $1 hold a substitution this test does not set"
+  ! grep -q '\${' "$TMP/v-tasks-$1.yaml" || die "the values of case $1 hold a substitution this test does not set"
 }
 task_values off
 task_values on true true
 task_values mixed true
 for c in off on mixed; do
-  if render model-gateway -f "$TMP/v-tasks-$c.yaml" -f "$TMP/tb-$c.yaml" > "$TMP/task-$c.yaml" 2> "$TMP/task-$c.err"; then
+  if render model-gateway -f "$TMP/v-tasks-$c.yaml" > "$TMP/task-$c.yaml" 2> "$TMP/task-$c.err"; then
     pass "task back ends $c: the render passes"
   else
     fail "task back ends $c: the render is refused: $(cat "$TMP/task-$c.err")"
@@ -543,7 +542,7 @@ is "rerank-default: owned_by rerank, through meter-rerank, the one format Rerank
   "$(custom_model rerank-default)" 'Custom rerank meter-rerank 8080 1 Rerank model="mmarco-mminilmv2-l12-h384-v1" model-gateway/llm'
 is "transcribe-default: provider OpenAI with meter-transcription as base URL, renamed, on the listener llm" \
   "$(doc "$T" AgentgatewayModel transcribe-default | yq '.spec.provider + " " + .spec.baseURL + " " + (.spec | has("custom") | tostring) + " " + .spec.policies.transformations[0].field + "=" + .spec.policies.transformations[0].expression + " " + (.spec.policies | has("finalTransformations") | tostring) + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].sectionName')" \
-  'OpenAI http://meter-transcription.model-gateway.svc.cluster.local:8080/v1 false model="whisper-large-v3" false model-gateway/llm'
+  'OpenAI http://meter-transcription.model-gateway.svc.cluster.local:8080/v1 false model="whisper-large-v3-turbo" false model-gateway/llm'
 doc "$T" AgentgatewayPolicy model-auth > "$TMP/task-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/task-auth.yaml"; then
   pass "the task models are behind the same token check and identity headers as the chat models: model-auth is unchanged"
@@ -556,7 +555,7 @@ is "one meter Service per enabled back end, the three task back ends among them"
 doc "$T" StatefulSet model-meter | yq '.spec.template.spec.containers[0].env[] | select(.name == "BACKENDS") | .value' | yq -p json -o json '.' > "$TMP/task-backends.json"
 is "BACKENDS maps the Host of each task back end's meter Service to its url" \
   "$(yq -p json -o yaml '. | to_entries | .[] | select(.value.backend == "embedding" or .value.backend == "rerank" or .value.backend == "transcription") | .key + " " + .value.backend + " " + .value.url' "$TMP/task-backends.json" | sort | tr '\n' ';')" \
-  "meter-embedding.model-gateway.svc.cluster.local embedding http://bge-bp-bge.model-serving.svc.cluster.local:7997;meter-rerank.model-gateway.svc.cluster.local rerank http://bge-bp-bge.model-serving.svc.cluster.local:7997;meter-transcription.model-gateway.svc.cluster.local transcription http://speech.model-serving.svc.cluster.local:8000;"
+  "meter-embedding.model-gateway.svc.cluster.local embedding http://bge-bp-bge.model-serving.svc.cluster.local:7997;meter-rerank.model-gateway.svc.cluster.local rerank http://bge-bp-bge.model-serving.svc.cluster.local:7997;meter-transcription.model-gateway.svc.cluster.local transcription http://speech-bp-speech.model-serving.svc.cluster.local:8000;"
 is "the meter dials the namespace and port of each task back end too, nothing else" \
   "$(doc "$T" CiliumNetworkPolicy model-meter | yq '.spec.egress[] | select(has("toEndpoints")) | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' | sort | tr '\n' ' ')" \
   "axon:3000 kube-system:53 model-gateway:8081 model-serving:7997 model-serving:7997 model-serving:8000 nats-system:4222 "

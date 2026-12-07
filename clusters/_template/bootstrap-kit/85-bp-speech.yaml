@@ -1,0 +1,86 @@
+# bp-speech — bootstrap-kit slot 85, transcription on CPU for the model plane
+# (chart platform/speech/chart, PRD-304; slot PRD-306). One speaches server
+# serves the chart's pinned Whisper model, under the name whisper-large-v3-turbo,
+# on port 8000 of the ClusterIP Service speech-bp-speech in namespace
+# model-serving. The one caller is the meter of the model gateway (slot 81,
+# back end transcription, alias transcribe-default); no route, never a node
+# port.
+#
+# The switch is the kit key MODEL_PLANE_TRANSCRIPTION of the region's
+# variables document ("true" or "false", default false), which a
+# sovereign-admin sets by commit (docs/contracts/c5-kit-keys-settable.txt).
+# Slot 81 reads the same key for its back end transcription, so the alias is
+# rendered only where this release serves. A value that is neither true nor
+# false is refused by the render of both releases ("bp-speech: enabled must be
+# true or false", "backends.transcription.enabled must be true or false").
+#
+# Every region installs it; the model plane runs in the primary region. home
+# renders "true" from SECONDARY_EDGE_SUSPEND, as in slot 42. Unless home and
+# enabled are both true the chart renders nothing.
+#
+# The weights: an init container fetches the hf:// model at its pinned
+# revision from the model hub at the first start, into the weights claim of
+# cache (10Gi of the Sovereign's default class), which keeps them across
+# restarts. The namespace's one policy is the allow file of slot 26
+# (allow/model-serving.yaml): the meter in on 8000, the kubelet's probes, DNS
+# and the model hub out. So the chart's own NetworkPolicy is off here, as in
+# slot 42: one writer of the namespace's rules.
+#
+# dependsOn: bp-bge (slot 42), whose release creates and owns the Namespace
+# model-serving in every region (this chart renders no Namespace), and
+# storage-ready (slot 15b) for the weights claim. Nothing waits for this
+# release.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-speech
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "85"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: speech
+spec:
+  interval: 15m
+  releaseName: speech
+  targetNamespace: model-serving
+  dependsOn:
+    - name: bp-bge
+      namespace: flux-system
+    - name: storage-ready
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-speech
+      version: 1.0.1
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  # The function test (the bundled sample transcribed) runs after each install
+  # and upgrade; its bound T is the chart default of 300 seconds, so the
+  # install, upgrade and test timeouts are 5m. Where the release serves
+  # nothing the chart renders no test.
+  install:
+    timeout: 5m
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 5m
+    remediation:
+      retries: 3
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 5m
+  values:
+    home: ${SECONDARY_EDGE_SUSPEND:=true}
+    enabled: ${MODEL_PLANE_TRANSCRIPTION:=false}
+    # The chart's server image, by the same digest, pulled through the Harbor
+    # proxy: the policy harbor-proxy-pull of the kit refuses any other source
+    # after the hand-over window.
+    image: harbor.openova.io/proxy-ghcr/speaches-ai/speaches:0.8.3-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
+    cache:
+      sizeGi: 10
+    networkPolicy:
+      enabled: false
