@@ -6,7 +6,7 @@
 #
 # The rules are Go tests of two packages below
 # products/catalyst/bootstrap/api/internal: cloudprofile (rules 1 to 4) and
-# providers/conformance (TestProviderPacks, rules 5 to 17). They read
+# providers/conformance (TestProviderPacks, rules 5 to 19). They read
 # infra/providers, or the directory in CLOUDPROFILE_PROVIDERS_DIR and
 # CONFORMANCE_PROVIDERS_DIR.
 #   1  Every infra/providers/<pack>/profile.yaml is valid against
@@ -48,6 +48,14 @@
 #  17  The output day2_facts is one object of literal keys holding every key
 #      the post-hand-over step requires of it (lifecycle.InfrastructureFactKeys,
 #      CLD-173), and is not sensitive.
+#  18  Every bootstrap unit pack.yaml lists in spec.bootstrapUnits is a module
+#      day2/<unit> with no backend and no sensitive output, whose tests plan it
+#      against a mocked provider, and whose every variable is a variable of
+#      the module with the same type and sensitive flag, or a key of the
+#      module's output day2_facts of type string (CLD-176).
+#  19  A module that declares provisioner_cidrs opens port 6443 to it in one
+#      place: in the bootstrap unit provisioner-access when pack.yaml lists
+#      it, and then never in the module; otherwise in the module.
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
 # OpenTofu and runs in the workflows catalyst-build, infra-hetzner-tofu,
 # infra-huawei-tofu and infra-local-tofu.
@@ -65,7 +73,7 @@ run_check() {
   (cd "$API" && go test -count=1 "${PKGS[@]}")
 }
 
-# run_on <dir>: the file rules (1 to 17) against a copy of infra/providers.
+# run_on <dir>: the file rules (1 to 19) against a copy of infra/providers.
 run_on() {
   (cd "$API" && CLOUDPROFILE_PROVIDERS_DIR="$1" CONFORMANCE_PROVIDERS_DIR="$1" go test -count=1 -run '^(TestPackFiles|TestContractFile|TestProviderPacks)$' "${PKGS[@]}") >/dev/null 2>&1
 }
@@ -86,6 +94,7 @@ self_test() {
       cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$d"/*.tftpl "$tmp/p/$n/"
       cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
       if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
+      if [ -d "$d/day2" ]; then cp -R "$d/day2" "$tmp/p/$n/day2"; fi
     done
   }
   expect() { # expect <pass|fail> <name>
@@ -233,6 +242,72 @@ self_test() {
   copy
   sed -i 's/^output "day2_facts" {$/&\n  sensitive = true/' "$tmp/p/$first/outputs.tf"
   expect fail "rule 17: a sensitive day2_facts fails"
+
+  # The pack that lists the bootstrap unit provisioner-access, and a pack
+  # whose module itself opens port 6443 to the provisioner.
+  local unitpack="" rulepack="" unit d n
+  copy
+  for d in "$tmp"/p/[!_]*/; do
+    n="$(basename "$d")"
+    if grep -q '^  bootstrapUnits: .*provisioner-access' "$d/pack.yaml"; then
+      unitpack="${unitpack:-$n}"
+    elif grep -q '^variable "provisioner_cidrs" {$' "$d/variables.tf"; then
+      rulepack="${rulepack:-$n}"
+    fi
+  done
+  unit="$tmp/p/$unitpack/day2/provisioner-access"
+  if [ -z "$unitpack" ] || [ -z "$rulepack" ]; then echo "FAIL rules 18 and 19: no pack lists provisioner-access ($unitpack) or opens the port itself ($rulepack)"; failed=1; fi
+
+  # The second entry passes rules 18 and 19 (its module is there); only the
+  # schema refuses it.
+  copy
+  sed -i 's/^\(  bootstrapUnits: \[\)provisioner-access\]$/\1provisioner-access, provisioner-access]/' "$tmp/p/$unitpack/pack.yaml"
+  expect fail "rule 1: a pack that lists a bootstrap unit twice fails"
+
+  copy
+  cp -R "$unit" "$tmp/p/$unitpack/day2/Provisioner_Access"
+  sed -i 's/^\(  bootstrapUnits: \[\)provisioner-access\]$/\1provisioner-access, Provisioner_Access]/' "$tmp/p/$unitpack/pack.yaml"
+  expect fail "rule 1: a bootstrap unit name that is not a lower-case name fails"
+
+  copy
+  rm -rf "$unit"
+  expect fail "rule 18: a listed bootstrap unit without its module fails"
+
+  copy
+  printf 'output "selftest" {\n  value     = "x"\n  sensitive = true\n}\n' >> "$unit/outputs.tf"
+  expect fail "rule 18: a bootstrap unit with a sensitive output fails"
+
+  copy
+  printf 'terraform {\n  backend "local" {}\n}\n' >> "$unit/versions.tf"
+  expect fail "rule 18: a bootstrap unit with a backend fails"
+
+  copy
+  printf 'variable "selftest_foreign" {\n  type = string\n}\n' >> "$unit/variables.tf"
+  expect fail "rule 18: a bootstrap unit variable the engine has no value for fails"
+
+  copy
+  sed -i '/^variable "provisioner_cidrs" {$/,/^}$/s/list(string)/set(string)/' "$unit/variables.tf"
+  expect fail "rule 18: a bootstrap unit variable of another type than the module's fails"
+
+  copy
+  sed -i '/^mock_provider /d' "$unit"/tests/*.tftest.hcl
+  expect fail "rule 18: a bootstrap unit whose tests mock no provider fails"
+
+  copy
+  sed -i '/^  bootstrapUnits:/d' "$tmp/p/$unitpack/pack.yaml"
+  expect fail "rule 19: a pack whose provisioner rule is in no unit and not in the module fails"
+
+  copy
+  sed -i 's/^\(  api_access_cidrs = distinct(concat(var\.admin_cidrs, \)/\1var.provisioner_cidrs, /' "$tmp/p/$unitpack/main.tf"
+  expect fail "rule 19: a module that opens port 6443 to the provisioner beside its unit fails"
+
+  copy
+  sed -i 's/^\(  port_range_m[a-z]*  *= \)6443$/\122/' "$unit/main.tf"
+  expect fail "rule 19: a listed provisioner-access unit that does not open port 6443 fails"
+
+  copy
+  sed -i 's/concat(var\.admin_cidrs, var\.provisioner_cidrs)/var.admin_cidrs/' "$tmp/p/$rulepack/main.tf"
+  expect fail "rule 19: a module without the provisioner rule and without the unit fails"
 
   [ "$failed" = 0 ] || { echo "provider-contract self-test: FAILED"; return 1; }
   echo "provider-contract self-test: ok"

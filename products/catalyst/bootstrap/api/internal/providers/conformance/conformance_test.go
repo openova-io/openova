@@ -957,6 +957,310 @@ func checkNeutralSubstitutes(want map[string]string, got, refs map[string][]stri
 	return problems
 }
 
+// ── Bootstrap units (rules 18 and 19, CLD-176) ─────────────────────────────
+
+const (
+	// provisionerAccessUnit is the bootstrap unit that holds the rule that
+	// lets var.provisioner_cidrs reach the Kubernetes API port.
+	provisionerAccessUnit = "provisioner-access"
+	// apiPort is the Kubernetes API port of the machines a module creates.
+	apiPort = 6443
+)
+
+// day2FactKeys returns the literal keys of the module's output day2_facts.
+func day2FactKeys(m *module) map[string]bool {
+	keys := map[string]bool{}
+	block, declared := m.outputs["day2_facts"]
+	if !declared {
+		return keys
+	}
+	attr, has := block.Body.Attributes["value"]
+	if !has {
+		return keys
+	}
+	obj, _ := attr.Expr.(*hclsyntax.ObjectConsExpr)
+	if obj == nil {
+		return keys
+	}
+	for _, item := range obj.Items {
+		if key, diags := item.KeyExpr.Value(nil); !diags.HasErrors() && key.Type() == cty.String && key.IsKnown() && !key.IsNull() {
+			keys[key.AsString()] = true
+		}
+	}
+	return keys
+}
+
+// variableType is the canonical type of a variable block.
+func variableType(block *hclsyntax.Block) (string, error) {
+	attr, has := block.Body.Attributes["type"]
+	if !has {
+		return "", errors.New("it has no type")
+	}
+	_, canonical, err := typeOf(attr.Expr)
+	return canonical, err
+}
+
+// checkBootstrapUnits (rule 18): every unit pack.yaml lists in
+// spec.bootstrapUnits is a module day2/<unit> that the provisioning engine
+// applies right after the bootstrap module with its own state and with values
+// it has: the unit declares no backend and no sensitive output, its tests plan
+// it against a mocked provider, and each of its variables is a variable of
+// the module with the same type and sensitive flag, or a key of the module's
+// output day2_facts of type string.
+func checkBootstrapUnits(pack *cloudprofile.Pack, m *module) ([]string, error) {
+	facts := day2FactKeys(m)
+	var problems []string
+	for _, name := range pack.Spec.BootstrapUnits {
+		dir := filepath.Join(m.dir, "day2", name)
+		unit, ok, err := parseModule(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			problems = append(problems, fmt.Sprintf("bootstrap unit %q: day2/%s holds no *.tf file", name, name))
+			continue
+		}
+		for _, body := range unit.bodies {
+			for _, b := range body.Blocks {
+				if b.Type != "terraform" {
+					continue
+				}
+				for _, inner := range b.Body.Blocks {
+					if inner.Type == "backend" || inner.Type == "cloud" {
+						problems = append(problems, fmt.Sprintf("bootstrap unit %q declares a %s block; the engine keeps the unit's state in its own folder", name, inner.Type))
+					}
+				}
+			}
+		}
+		for _, out := range sortedNames(unit.outputs) {
+			if sensitive, ok := literalBool(unit.outputs[out].Body, "sensitive"); sensitive || !ok {
+				problems = append(problems, fmt.Sprintf("bootstrap unit %q: the output %q is sensitive or not literally sensitive = false", name, out))
+			}
+		}
+		problems = append(problems, checkUnitTests(name, dir)...)
+		for _, v := range sortedNames(unit.variables) {
+			if p := unitVariableProblem(name, v, unit.variables[v], m.variables[v], facts); p != "" {
+				problems = append(problems, p)
+			}
+		}
+	}
+	return problems, nil
+}
+
+// unitVariableProblem judges the variable name of a bootstrap unit against
+// the module's variable of that name (nil when there is none) and the keys of
+// its day2_facts. It returns "" when the engine gives the variable its value.
+func unitVariableProblem(unit, name string, got, base *hclsyntax.Block, facts map[string]bool) string {
+	gotType, err := variableType(got)
+	if err != nil {
+		return fmt.Sprintf("bootstrap unit %q: variable %q: %v", unit, name, err)
+	}
+	switch {
+	case base != nil:
+		wantType, err := variableType(base)
+		if err != nil {
+			return fmt.Sprintf("bootstrap unit %q: the module's variable %q: %v", unit, name, err)
+		}
+		if gotType != wantType {
+			return fmt.Sprintf("bootstrap unit %q: variable %q has the type %s; the module's has %s", unit, name, gotType, wantType)
+		}
+		gotSensitive, ok1 := literalBool(got.Body, "sensitive")
+		wantSensitive, ok2 := literalBool(base.Body, "sensitive")
+		if !ok1 || !ok2 || gotSensitive != wantSensitive {
+			return fmt.Sprintf("bootstrap unit %q: variable %q has sensitive = %t; the module's has %t", unit, name, gotSensitive, wantSensitive)
+		}
+	case facts[name]:
+		if gotType != "string" {
+			return fmt.Sprintf("bootstrap unit %q: variable %q is the fact of that key of the output day2_facts, a string; it has the type %s", unit, name, gotType)
+		}
+	default:
+		return fmt.Sprintf("bootstrap unit %q declares the variable %q, which is neither a variable of the module nor a key of its output day2_facts: the engine has no value for it", unit, name)
+	}
+	return ""
+}
+
+// checkUnitTests: the unit's tests/*.tftest.hcl hold a mock_provider block and
+// a run with command = plan, so its tests reach no cloud.
+func checkUnitTests(unit, dir string) []string {
+	files, err := filepath.Glob(filepath.Join(dir, "tests", "*.tftest.hcl"))
+	if err != nil {
+		return []string{fmt.Sprintf("bootstrap unit %q: %v", unit, err)}
+	}
+	mocked, planned := false, false
+	for _, f := range files {
+		file, diags := hclsyntax.ParseConfig(mustRead(f), f, hcl.InitialPos)
+		if diags.HasErrors() {
+			return []string{fmt.Sprintf("bootstrap unit %q: %s", unit, diags.Error())}
+		}
+		body, isSyntax := file.Body.(*hclsyntax.Body)
+		if !isSyntax {
+			continue
+		}
+		for _, b := range body.Blocks {
+			switch b.Type {
+			case "mock_provider":
+				mocked = true
+			case "run":
+				if attr, has := b.Body.Attributes["command"]; has && hcl.ExprAsKeyword(attr.Expr) == "plan" {
+					planned = true
+				}
+			}
+		}
+	}
+	if !mocked || !planned {
+		return []string{fmt.Sprintf("bootstrap unit %q: tests/*.tftest.hcl hold no mock_provider block and run with command = plan (mock_provider %t, plan run %t)", unit, mocked, planned)}
+	}
+	return nil
+}
+
+// opensAPIPort tells whether a port attribute of body is the literal API port
+// or a literal range "low-high" that holds it.
+func opensAPIPort(body *hclsyntax.Body) bool {
+	for name, attr := range body.Attributes {
+		if !portAttributes[name] {
+			continue
+		}
+		val, diags := attr.Expr.Value(nil)
+		if diags.HasErrors() || !val.IsKnown() || val.IsNull() {
+			continue
+		}
+		text := ""
+		switch val.Type() {
+		case cty.Number:
+			text = val.AsBigFloat().Text('f', -1)
+		case cty.String:
+			text = val.AsString()
+		default:
+			continue
+		}
+		low, high, isRange := strings.Cut(text, "-")
+		lowPort, err := strconv.Atoi(strings.TrimSpace(low))
+		if err != nil {
+			continue
+		}
+		highPort := lowPort
+		if isRange {
+			if highPort, err = strconv.Atoi(strings.TrimSpace(high)); err != nil {
+				continue
+			}
+		}
+		if lowPort <= apiPort && apiPort <= highPort {
+			return true
+		}
+	}
+	return false
+}
+
+// readsVariable tells whether exprs read var.<name>, directly or through the
+// module's local values.
+func readsVariable(exprs []hclsyntax.Expression, locals map[string]hclsyntax.Expression, name string) bool {
+	seen := map[string]bool{}
+	for len(exprs) > 0 {
+		expr := exprs[0]
+		exprs = exprs[1:]
+		for _, traversal := range expr.Variables() {
+			if len(traversal) < 2 {
+				continue
+			}
+			step, isAttr := traversal[1].(hcl.TraverseAttr)
+			if !isAttr {
+				continue
+			}
+			switch traversal.RootName() {
+			case "var":
+				if step.Name == name {
+					return true
+				}
+			case "local":
+				if l, has := locals[step.Name]; has && !seen[step.Name] {
+					seen[step.Name] = true
+					exprs = append(exprs, l)
+				}
+			}
+		}
+	}
+	return false
+}
+
+// provisionerRuleOwners returns the resources of m that open the API port to
+// var.provisioner_cidrs: a block at any depth of the resource sets a port
+// attribute to the API port, and its attributes, or the for_each or count of
+// the blocks around it, read the variable.
+func provisionerRuleOwners(m *module) []string {
+	locals := map[string]hclsyntax.Expression{}
+	for _, body := range m.bodies {
+		for _, b := range body.Blocks {
+			if b.Type == "locals" {
+				for name, attr := range b.Body.Attributes {
+					locals[name] = attr.Expr
+				}
+			}
+		}
+	}
+	var walk func(body *hclsyntax.Body, around []hclsyntax.Expression) bool
+	walk = func(body *hclsyntax.Body, around []hclsyntax.Expression) bool {
+		around = slices.Clip(around)
+		for _, n := range []string{"for_each", "count"} {
+			if attr, has := body.Attributes[n]; has {
+				around = append(around, attr.Expr)
+			}
+		}
+		if opensAPIPort(body) {
+			exprs := slices.Clone(around)
+			for _, attr := range body.Attributes {
+				exprs = append(exprs, attr.Expr)
+			}
+			if readsVariable(exprs, locals, "provisioner_cidrs") {
+				return true
+			}
+		}
+		for _, b := range body.Blocks {
+			if walk(b.Body, around) {
+				return true
+			}
+		}
+		return false
+	}
+	var owners []string
+	for _, r := range m.resources {
+		if walk(r.Body, nil) {
+			owners = append(owners, r.Labels[0]+"."+r.Labels[1])
+		}
+	}
+	sort.Strings(owners)
+	return owners
+}
+
+// checkProvisionerAccess (rule 19): a module that declares provisioner_cidrs
+// opens the API port to it in exactly one place. When pack.yaml lists the
+// bootstrap unit provisioner-access, that unit holds the rule, with its own
+// state the hand-over can empty, and the module holds none; otherwise the
+// module holds it.
+func checkProvisionerAccess(pack *cloudprofile.Pack, m *module) ([]string, error) {
+	if _, declared := m.variables["provisioner_cidrs"]; !declared {
+		return nil, nil
+	}
+	base := provisionerRuleOwners(m)
+	if !slices.Contains(pack.Spec.BootstrapUnits, provisionerAccessUnit) {
+		if len(base) == 0 {
+			return []string{fmt.Sprintf("no resource of the module opens port %d to var.provisioner_cidrs, and pack.yaml lists no bootstrap unit %s", apiPort, provisionerAccessUnit)}, nil
+		}
+		return nil, nil
+	}
+	var problems []string
+	for _, r := range base {
+		problems = append(problems, fmt.Sprintf("resource %s of the module opens port %d to var.provisioner_cidrs; pack.yaml lists the bootstrap unit %s, which holds that rule", r, apiPort, provisionerAccessUnit))
+	}
+	unit, ok, err := parseModule(filepath.Join(m.dir, "day2", provisionerAccessUnit))
+	if err != nil {
+		return nil, err
+	}
+	if !ok || len(provisionerRuleOwners(unit)) == 0 {
+		problems = append(problems, fmt.Sprintf("pack.yaml lists the bootstrap unit %s, and no resource of day2/%s opens port %d to var.provisioner_cidrs", provisionerAccessUnit, provisionerAccessUnit, apiPort))
+	}
+	return problems, nil
+}
+
 // nullDefault reports whether a variable block's default is the literal null.
 func nullDefault(block *hclsyntax.Block) bool {
 	attr, has := block.Body.Attributes["default"]
@@ -1176,6 +1480,22 @@ func TestProviderPacks(t *testing.T) {
 					t.Fatal(err)
 				}
 				report(t, checkNeutralSubstitutes(want, got, refs, m.variables))
+			})
+			// Rules 18 and 19 (CLD-176): the bootstrap units of pack.yaml,
+			// and the one place that opens the API port to the provisioner.
+			t.Run("bootstrap units", func(t *testing.T) {
+				problems, err := checkBootstrapUnits(pack, m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				report(t, problems)
+			})
+			t.Run("provisioner access", func(t *testing.T) {
+				problems, err := checkProvisionerAccess(pack, m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				report(t, problems)
 			})
 		})
 	}

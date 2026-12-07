@@ -292,13 +292,17 @@ type Pack struct {
 	Spec       PackSpec `json:"spec"`
 }
 
-// PackSpec is the spec of a pack declaration.
+// PackSpec is the spec of a pack declaration. BootstrapUnits names the unit
+// modules under day2/ of the pack's module that the provisioning engine
+// applies right after the bootstrap module, in this order, each with its own
+// state (CLD-176).
 type PackSpec struct {
 	ContractVersion string         `json:"contractVersion"`
 	Module          string         `json:"module"`
 	Overlay         string         `json:"overlay"`
 	Adapter         string         `json:"adapter"`
 	Charts          []string       `json:"charts,omitempty"`
+	BootstrapUnits  []string       `json:"bootstrapUnits,omitempty"`
 	TofuProviders   []TofuProvider `json:"tofuProviders"`
 	LeakTokens      []string       `json:"leakTokens"`
 }

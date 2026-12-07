@@ -55,6 +55,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"sigs.k8s.io/yaml"
+
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -2367,6 +2371,12 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	if err := stageModule(modulePath, deployDir); err != nil {
 		return nil, fmt.Errorf("stage tofu module: %w", err)
 	}
+	// CLD-176: the pack's bootstrap units, read before any tofu command so a
+	// wrong pack declaration stops the prov before a cloud resource exists.
+	units, err := bootstrapUnits(modulePath)
+	if err != nil {
+		return nil, err
+	}
 
 	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
 	// in the working directory at apply time.
@@ -2521,6 +2531,12 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 				return nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
 			}
 		}
+	}
+
+	// CLD-176: the bootstrap units, right after the bootstrap module, each
+	// with its own state (applyBootstrapUnits).
+	if err := p.applyBootstrapUnits(ctx, modulePath, deployDir, units, emit); err != nil {
+		return nil, err
 	}
 
 	emit("tofu-output", "info", "Reading OpenTofu outputs")
@@ -2723,6 +2739,17 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		}
 	} else if err := writeTfvars(deployDir, req); err != nil {
 		return fmt.Errorf("write tfvars: %w", err)
+	}
+
+	// CLD-176: the bootstrap units go first, in reverse order, each from its
+	// own state; then the bootstrap module.
+	units, err := bootstrapUnits(modulePath)
+	if err != nil {
+		return err
+	}
+	if err := p.destroyBootstrapUnits(ctx, modulePath, deployDir, units, emit); err != nil {
+		// Don't remove the workdir — operator may want to inspect.
+		return err
 	}
 
 	emit("tofu-init", "info", "Re-initialising OpenTofu working directory for destroy")
@@ -3839,6 +3866,275 @@ func copyTfFiles(src, dst string) error {
 		}
 		if err := os.WriteFile(to, raw, 0o600); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// ── Bootstrap units (CLD-176) ─────────────────────────────────────────────
+//
+// A pack names its bootstrap units in pack.yaml, spec.bootstrapUnits
+// (infra/providers/_contract/pack.schema.json): unit modules under
+// day2/<unit> of the pack's module. Provision applies each, in the listed
+// order, right after the bootstrap module and its adapter's post-apply step;
+// Destroy destroys them in reverse order before the bootstrap module. A unit
+// runs in its own folder tofu-state/<unit> of the deployment's folder, so its
+// state is tofu-state/<unit>/terraform.tfstate there, never part of the
+// bootstrap state; the hand-over moves it beside the base state (SOV-437).
+//
+// A unit's variables file holds exactly the variables the unit declares,
+// each from the first source that has it: the facts of the bootstrap module
+// (its output day2_facts in the bootstrap state, each a string), then the
+// deployment's own variables file. A variable that no source holds and that
+// has no default stops the run before any tofu command of the unit.
+
+const (
+	// bootstrapUnitsDir is the folder of the deployment's folder that holds
+	// one folder per bootstrap unit, the unit's working folder and state.
+	bootstrapUnitsDir = "tofu-state"
+	// unitModulesDir is the folder of a pack's module that holds its units.
+	unitModulesDir = "day2"
+	// tfvarsFile is the variables file OpenTofu reads in a working folder.
+	tfvarsFile = "tofu.auto.tfvars.json"
+)
+
+// bootstrapUnitNameRE is the form of a unit name, as the pack schema's.
+var bootstrapUnitNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// bootstrapUnits reads spec.bootstrapUnits of <modulePath>/pack.yaml, in its
+// order. A module without pack.yaml has no unit. A name that is not a unit
+// name, a name given twice and a name without a module day2/<name> are
+// refused.
+func bootstrapUnits(modulePath string) ([]string, error) {
+	path := filepath.Join(modulePath, cloudprofile.PackFile)
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read pack declaration: %w", err)
+	}
+	var pack cloudprofile.Pack
+	if err := yaml.Unmarshal(raw, &pack); err != nil {
+		return nil, fmt.Errorf("parse pack declaration %s: %w", path, err)
+	}
+	seen := map[string]bool{}
+	for _, u := range pack.Spec.BootstrapUnits {
+		if !bootstrapUnitNameRE.MatchString(u) {
+			return nil, fmt.Errorf("pack declaration %s: bootstrap unit %q is not a unit name (lower-case letters, digits and hyphens)", path, u)
+		}
+		if seen[u] {
+			return nil, fmt.Errorf("pack declaration %s: bootstrap unit %q is listed twice", path, u)
+		}
+		seen[u] = true
+		if fi, err := os.Stat(filepath.Join(modulePath, unitModulesDir, u)); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("pack declaration %s: bootstrap unit %q has no module %s/%s", path, u, unitModulesDir, u)
+		}
+	}
+	return pack.Spec.BootstrapUnits, nil
+}
+
+// unitVariables returns the variables the module in dir declares, each
+// mapped to whether it has a default.
+func unitVariables(dir string) (map[string]bool, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.tf"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no .tf file in %s", dir)
+	}
+	vars := map[string]bool{}
+	for _, f := range files {
+		src, err := os.ReadFile(filepath.Clean(f))
+		if err != nil {
+			return nil, err
+		}
+		file, diags := hclsyntax.ParseConfig(src, f, hcl.InitialPos)
+		if diags.HasErrors() {
+			return nil, fmt.Errorf("parse %s: %s", f, diags.Error())
+		}
+		body, ok := file.Body.(*hclsyntax.Body)
+		if !ok {
+			return nil, fmt.Errorf("parse %s: not a native syntax body", f)
+		}
+		for _, b := range body.Blocks {
+			if b.Type != "variable" || len(b.Labels) != 1 {
+				continue
+			}
+			_, hasDefault := b.Body.Attributes["default"]
+			vars[b.Labels[0]] = hasDefault
+		}
+	}
+	return vars, nil
+}
+
+// stateFacts reads the output day2_facts of the bootstrap module from the
+// bootstrap state in deployDir, keeping empty values. No state, or a state
+// without that output, has no fact.
+func stateFacts(deployDir string) (map[string]json.RawMessage, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(deployDir, stateFile)))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]json.RawMessage{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the bootstrap state: %w", err)
+	}
+	var state struct {
+		Outputs map[string]struct {
+			Value json.RawMessage `json:"value"`
+		} `json:"outputs"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("parse the bootstrap state: %w", err)
+	}
+	var facts map[string]string
+	if out, ok := state.Outputs["day2_facts"]; ok && len(out.Value) > 0 {
+		if err := json.Unmarshal(out.Value, &facts); err != nil {
+			return nil, fmt.Errorf("the bootstrap output day2_facts is not a map of strings: %w", err)
+		}
+	}
+	values := make(map[string]json.RawMessage, len(facts))
+	for k, v := range facts {
+		enc, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		values[k] = enc
+	}
+	return values, nil
+}
+
+// tfvarsValues reads a variables file into its values. An absent file has
+// none.
+func tfvarsValues(path string) (map[string]json.RawMessage, error) {
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]json.RawMessage{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return values, nil
+}
+
+// prepareBootstrapUnit stages unit's module into its folder of deployDir and
+// writes the unit's variables file there from sources, in order (the first
+// source holding a variable gives its value). It returns the unit's folder.
+func prepareBootstrapUnit(modulePath, deployDir, unit string, sources ...map[string]json.RawMessage) (string, error) {
+	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
+	if err := os.MkdirAll(unitDir, 0o700); err != nil {
+		return "", fmt.Errorf("create the unit folder: %w", err)
+	}
+	if err := copyTfFiles(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
+		return "", fmt.Errorf("stage the unit module: %w", err)
+	}
+	vars, err := unitVariables(unitDir)
+	if err != nil {
+		return "", err
+	}
+	values := map[string]json.RawMessage{}
+	var missing []string
+	for name, hasDefault := range vars {
+		found := false
+		for _, src := range sources {
+			if v, ok := src[name]; ok {
+				values[name], found = v, true
+				break
+			}
+		}
+		if !found && !hasDefault {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return "", fmt.Errorf("no value for the variable(s) %s: neither a fact of the bootstrap module (output day2_facts) nor a value of the deployment's variables file", strings.Join(missing, ", "))
+	}
+	out, err := json.MarshalIndent(values, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(unitDir, tfvarsFile), out, 0o600); err != nil {
+		return "", fmt.Errorf("write the unit's variables: %w", err)
+	}
+	return unitDir, nil
+}
+
+// applyBootstrapUnits applies the bootstrap units in order, each with its
+// own state, after the bootstrap module.
+func (p *Provisioner) applyBootstrapUnits(ctx context.Context, modulePath, deployDir string, units []string, emit func(string, string, string)) error {
+	if len(units) == 0 {
+		return nil
+	}
+	facts, err := stateFacts(deployDir)
+	if err != nil {
+		return err
+	}
+	base, err := tfvarsValues(filepath.Join(deployDir, tfvarsFile))
+	if err != nil {
+		return err
+	}
+	for _, u := range units {
+		unitDir, err := prepareBootstrapUnit(modulePath, deployDir, u, facts, base)
+		if err != nil {
+			return fmt.Errorf("bootstrap unit %s: %w", u, err)
+		}
+		emit("tofu-apply", "info", "Applying bootstrap unit "+u+", with its own state "+bootstrapUnitsDir+"/"+u+"/"+stateFile)
+		if err := p.runTofuInitWithRetry(ctx, unitDir, emit); err != nil {
+			return fmt.Errorf("bootstrap unit %s: tofu init: %w", u, err)
+		}
+		if err := p.runTofu(ctx, unitDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); err != nil {
+			return fmt.Errorf("bootstrap unit %s: tofu plan: %w", u, err)
+		}
+		if err := p.runTofu(ctx, unitDir, []string{"apply", "-input=false", "-no-color", "-auto-approve", "tfplan"}, emit); err != nil {
+			return fmt.Errorf("bootstrap unit %s: tofu apply: %w", u, err)
+		}
+	}
+	return nil
+}
+
+// destroyBootstrapUnits destroys the bootstrap units in reverse order, before
+// the bootstrap module. A unit without a state (a workdir of a prov that
+// stopped before it, or of an older release) is skipped. The unit's
+// variables are written again before its destroy: the facts, then the
+// deployment's variables file as Destroy left it (so a credential renewed
+// there is used), then the unit's kept file.
+func (p *Provisioner) destroyBootstrapUnits(ctx context.Context, modulePath, deployDir string, units []string, emit func(string, string, string)) error {
+	for i := len(units) - 1; i >= 0; i-- {
+		u := units[i]
+		unitDir := filepath.Join(deployDir, bootstrapUnitsDir, u)
+		if _, err := os.Stat(filepath.Join(unitDir, stateFile)); errors.Is(err, os.ErrNotExist) {
+			emit("tofu-destroy", "info", "bootstrap unit "+u+" has no state — nothing to destroy")
+			continue
+		} else if err != nil {
+			return fmt.Errorf("bootstrap unit %s: %w", u, err)
+		}
+		facts, err := stateFacts(deployDir)
+		if err != nil {
+			return fmt.Errorf("bootstrap unit %s: %w", u, err)
+		}
+		base, err := tfvarsValues(filepath.Join(deployDir, tfvarsFile))
+		if err != nil {
+			return fmt.Errorf("bootstrap unit %s: %w", u, err)
+		}
+		kept, err := tfvarsValues(filepath.Join(unitDir, tfvarsFile))
+		if err != nil {
+			return fmt.Errorf("bootstrap unit %s: %w", u, err)
+		}
+		if _, err := prepareBootstrapUnit(modulePath, deployDir, u, facts, base, kept); err != nil {
+			return fmt.Errorf("bootstrap unit %s: %w", u, err)
+		}
+		emit("tofu-destroy", "info", "Destroying bootstrap unit "+u)
+		if err := p.runTofu(ctx, unitDir, []string{"init", "-input=false", "-no-color"}, emit); err != nil {
+			return fmt.Errorf("bootstrap unit %s: tofu init: %w", u, err)
+		}
+		if err := p.runTofu(ctx, unitDir, []string{"destroy", "-input=false", "-no-color", "-auto-approve"}, emit); err != nil {
+			return fmt.Errorf("bootstrap unit %s: tofu destroy: %w", u, err)
 		}
 	}
 	return nil

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-speech
 spec:
-  version: 1.0.0
+  version: 1.0.1
   card:
     title: Transcription
     summary: One CPU server for one speech-to-text model, reached only through the platform's model gateway.
