@@ -31484,7 +31484,7 @@ packages:
   - id: A1
     run: "cd core/services/gateway && go vet ./... && go test -count=1 ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestStreamRelaysTheOrganizationStream|TestStreamEndsWhenTheTokenExpires|TestStreamRefusals|TestStreamNeverLogsTheToken|TestStreamRelayIsBounded|TestRouteTable)$' .)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 6"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && go vet ./internal/orgstream/ ./cmd/api/ && out=\"$(NO_COLOR=1 go test -race -count=1 -v -run '^(TestRefusals|TestStreamCarriesOnlyTheOrganization|TestStreamDefaultsAndPings|TestKindsOf|TestRoutesGolden|TestBusEventsReachTheStreamOfTheirOrganization|TestBusDeclaresASilentServerLostWithin30s|TestBusSlowConsumerEndsTheOpenStreams|TestBusAdmitsNoStreamWhileNotLive|TestBusCountsAnEventThatNamesNoOrganization)$' ./internal/orgstream/ ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 10"
+    run: "cd products/catalyst/bootstrap/api && go vet ./internal/orgstream/ ./cmd/api/ && out=\"$(NO_COLOR=1 go test -race -count=1 -v -run '^(TestRefusals|TestStreamCarriesOnlyTheOrganization|TestStreamDefaultsAndPings|TestKindsOf|TestRoutesGolden|TestBusEventsReachTheStreamOfTheirOrganization|TestBusGoesLiveAtOnceWhenTheServerIsAlreadyUp|TestBusGoesLiveWhenTheServerComesUpAfterTheFirstAttempt|TestBusDeclaresASilentServerLostWithin30s|TestBusSlowConsumerEndsTheOpenStreams|TestBusAdmitsNoStreamWhileNotLive|TestBusCountsAnEventThatNamesNoOrganization)$' ./internal/orgstream/ ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 12"
   - id: A3
     run: "bash products/catalyst/chart/tests/gateway-org-stream-ingress.sh && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -timeout 40m -v -run '^TestNetworkPolicies_Ring3$' .)\" && n=\"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\")\" && test \"$n\" = 1"
   - id: A4
@@ -31500,7 +31500,7 @@ packages:
     files: 60
     lines: 3460
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: The Organization gateway serves GET /api/stream/organizations/{id}, the state stream of an Organization relayed from catalyst-api to a signed-in member, and the Organization console and the storefront read their state again on its changes instead of on four timers.
 - id: CTL-800
