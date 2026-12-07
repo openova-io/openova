@@ -370,12 +370,13 @@ checks:
 - id: AIP-G09
   title: A usage record lands with its Organization
   owner: AIP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A usage record lands with its Organization
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g09.go
   delivered_by: AIP-285
 - id: AIP-G10
   title: Judges are bounded
