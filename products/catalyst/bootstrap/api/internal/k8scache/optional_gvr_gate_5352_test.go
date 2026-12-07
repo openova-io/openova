@@ -209,7 +209,7 @@ func TestDefaultKinds_OptionalFlags(t *testing.T) {
 	}
 	wantOptional := []string{
 		"server.hcloud", "loadbalancer.hcloud", "network.hcloud", "volume.hcloud",
-		"ciliumendpointslice",
+		"ciliumendpointslice", "continuum",
 	}
 	for _, name := range wantOptional {
 		k, ok := byName[name]

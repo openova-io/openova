@@ -413,18 +413,22 @@ func (d Deps) vulnerabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next, "summary": summary})
 }
 
-// The views of route R14. The view continuity is added by CMP-113.
+// The views of route R14: the storage locations and the schedules of the
+// backup tool (CMP-111), and the Continuums with their groups (CMP-113).
 const (
-	viewLocations = "locations"
-	viewSchedules = "schedules"
+	viewLocations  = "locations"
+	viewSchedules  = "schedules"
+	viewContinuity = "continuity"
 )
 
-// R14 GET /resilience?view=locations|schedules (CMP-111): the storage
-// locations of the backup tool, or the backup schedules of rule B with
-// their runs and the subjects of the scope each covers, all read from the
-// cache and judged by rule B at the time of the request; and the summary
-// of the scope, whatever the view. Not paged: a Sovereign has a handful of
-// schedules and locations.
+// R14 GET /resilience?view=locations|schedules|continuity (CMP-111,
+// CMP-113): the storage locations of the backup tool; or the backup
+// schedules of rule B with their runs and the subjects of the scope each
+// covers, judged by rule B at the time of the request; or the Continuums
+// of the scope with the state their controller wrote, each judged by rule C
+// as check continuity-healthy judges it. All are read from the cache of the
+// scope's cluster; the summary of the scope comes whatever the view. Not
+// paged: a Sovereign has a handful of schedules, locations and Continuums.
 func (d Deps) resilience(w http.ResponseWriter, r *http.Request) {
 	t, q, sc, ok := d.read(w, r)
 	if !ok {
@@ -434,12 +438,12 @@ func (d Deps) resilience(w http.ResponseWriter, r *http.Request) {
 	if view == "" {
 		view = viewSchedules
 	}
-	if view != viewLocations && view != viewSchedules {
-		answer(w, badParameter{"view", "one of locations, schedules"})
+	if view != viewLocations && view != viewSchedules && view != viewContinuity {
+		answer(w, badParameter{"view", "one of locations, schedules, continuity"})
 		return
 	}
 	if t.Model.store == nil {
-		fail(w, http.StatusServiceUnavailable, "not-wired", "", "the read model has no cache to read the backup objects from")
+		fail(w, http.StatusServiceUnavailable, "not-wired", "", "the read model has no cache to read the backup and continuity objects from")
 		return
 	}
 	items, summary := sc.resilienceRows(storeSnapshot{store: t.Model.store, cluster: sc.cluster}, view, q.scope == ScopeSovereign, t.Model.now())
@@ -467,7 +471,117 @@ type resilienceSummary struct {
 	SchedulesFailing   int      `json:"schedulesFailing"`   // of those, the ones rule B fails: no success, a failed newest run, or too old (runs not read: not-measured, not counted)
 	Locations          int      `json:"locations"`          // storage locations of the backup tool
 	LocationsAvailable int      `json:"locationsAvailable"` // of those, the ones whose phase is Available
+	Continuums         int      `json:"continuums"`         // the Continuums of the view continuity
+	Groups             int      `json:"groups"`             // their transition groups (a Continuum with no group stated is a group of its own)
+	GroupsHealthy      int      `json:"groupsHealthy"`      // of those, the ones every member of which rule C passes
+	GroupsFailing      int      `json:"groupsFailing"`      // of those, the ones a member of which rule C fails
 	Unread             []string `json:"unread"`             // registry kinds the cache does not hold: their definition has not arrived
+	ContinuityUnread   []string `json:"continuityUnread"`   // the Continuum kind when the cache does not hold it; apart from unread, which counts only the backup tool
+}
+
+// continuityTransitionRow is the transition a Continuum's controller
+// reports: the outcome and the sentence of its group, and the move in
+// progress or last concluded when it keeps a record of one.
+type continuityTransitionRow struct {
+	ID        string `json:"id,omitempty"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
+	StartedAt string `json:"startedAt,omitempty"`
+	// LossMode is the boolean status.transition.lossMode the controller
+	// writes: the region of the old Primary was lost and the move promotes
+	// without a demotion token.
+	LossMode bool   `json:"lossMode"`
+	Outcome  string `json:"outcome,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+// continuityRow is one Continuum of the view continuity: what its spec
+// declares, what its controller wrote in its status, and rule C on it.
+type continuityRow struct {
+	Namespace            string                  `json:"namespace"`
+	Name                 string                  `json:"name"`
+	Application          string                  `json:"application"` // "<namespace>/<name>" of the Application it governs; "" when its ref names none
+	Group                string                  `json:"group"`       // status.transition.group; "<namespace>/<name>" when none is stated
+	Regions              []string                `json:"regions"`
+	PrimaryRegion        string                  `json:"primaryRegion"`        // the committed Primary; "" when none is committed
+	DesiredPrimaryRegion string                  `json:"desiredPrimaryRegion"` // status.desiredPrimaryRegion; spec.desiredPrimaryRegion only when the status names none
+	Phase                string                  `json:"phase"`
+	Converged            bool                    `json:"converged"` // status.converged; false when the status names no desired Primary
+	LeaseHolder          string                  `json:"leaseHolder"`
+	Transition           continuityTransitionRow `json:"transition"`
+	Result               string                  `json:"result"`
+	Message              string                  `json:"message"`
+}
+
+// continuityRows is the view continuity: the Continuums of the scope,
+// sorted by namespace and name, with the count of their groups. In the scope
+// of the Sovereign every Continuum is listed; in a narrower one only those
+// that govern an Application of a subject of the scope (the Application
+// subject itself, or a workload of the Application, in its namespace).
+func (sc scoped) continuityRows(snap evaluators.Snapshot, sovereign bool, sum *resilienceSummary) []continuityRow {
+	all, err := snap.List("continuum", labels.Everything())
+	if err != nil {
+		sum.ContinuityUnread = append(sum.ContinuityUnread, "continuum")
+		return []continuityRow{}
+	}
+	governs := func(ns, app string) bool {
+		for _, s := range sc.subjects {
+			if s.Key.Namespace == ns && (s.Key.Kind == "Application" && s.Key.Name == app || s.Application == app) {
+				return true
+			}
+		}
+		return false
+	}
+	rows := []continuityRow{}
+	for _, cr := range all {
+		ns, app, ok := evaluators.ContinuumApplication(cr)
+		if !sovereign && (!ok || !governs(ns, app)) {
+			continue
+		}
+		row := continuityRow{Namespace: cr.GetNamespace(), Name: cr.GetName(), Regions: []string{}}
+		if ok {
+			row.Application = ns + "/" + app
+		}
+		if regions, _, _ := unstructured.NestedStringSlice(cr.Object, "spec", "regions"); regions != nil {
+			row.Regions = regions
+		}
+		p := evaluators.ContinuumPrimaries(cr)
+		row.PrimaryRegion, row.DesiredPrimaryRegion, row.Converged = p.Committed, p.Desired, p.Converged
+		row.Phase, _, _ = unstructured.NestedString(cr.Object, "status", "phase")
+		row.LeaseHolder, _, _ = unstructured.NestedString(cr.Object, "status", "leaseHolder")
+		tr := &row.Transition
+		for field, into := range map[string]*string{"group": &row.Group, "id": &tr.ID, "from": &tr.From, "to": &tr.To,
+			"startedAt": &tr.StartedAt, "outcome": &tr.Outcome, "message": &tr.Message} {
+			*into, _, _ = unstructured.NestedString(cr.Object, "status", "transition", field)
+		}
+		tr.LossMode, _, _ = unstructured.NestedBool(cr.Object, "status", "transition", "lossMode")
+		if row.Group == "" {
+			row.Group = row.Namespace + "/" + row.Name
+		}
+		result, message := evaluators.ContinuityVerdict(cr)
+		row.Result, row.Message = string(result), message
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Namespace != rows[j].Namespace {
+			return rows[i].Namespace < rows[j].Namespace
+		}
+		return rows[i].Name < rows[j].Name
+	})
+	worst := map[string]string{}
+	for _, row := range rows {
+		sum.Continuums++
+		switch had, seen := worst[row.Group]; {
+		case !seen, row.Result == string(evaluators.ResultFail), row.Result == string(evaluators.ResultWarn) && had == string(evaluators.ResultPass):
+			worst[row.Group] = row.Result
+		}
+	}
+	for _, result := range worst {
+		sum.Groups++
+		sum.GroupsHealthy += one(result == string(evaluators.ResultPass))
+		sum.GroupsFailing += one(result == string(evaluators.ResultFail))
+	}
+	return rows
 }
 
 type backupRunRow struct {
@@ -516,10 +630,11 @@ func runRow(r *evaluators.BackupRun) *backupRunRow {
 }
 
 // resilienceRows is route R14: the rows of the view and the summary of the
-// scope. In the scope of the Sovereign every schedule is listed; in a
-// narrower one only those that cover a subject of the scope.
+// scope. In the scope of the Sovereign every schedule and every Continuum is
+// listed; in a narrower one only the schedules that cover a subject of the
+// scope and the Continuums that govern an Application of the scope.
 func (sc scoped) resilienceRows(snap evaluators.Snapshot, view string, sovereign bool, now time.Time) ([]any, resilienceSummary) {
-	sum := resilienceSummary{Unread: []string{}}
+	sum := resilienceSummary{Unread: []string{}, ContinuityUnread: []string{}}
 	declared, recent := -1, -1
 	for i, c := range sc.model.Checks {
 		switch c.ID {
@@ -609,6 +724,11 @@ func (sc scoped) resilienceRows(snap evaluators.Snapshot, view string, sovereign
 		sum.Locations++
 		sum.LocationsAvailable += one(row.Phase == "Available")
 		if view == viewLocations {
+			items = append(items, row)
+		}
+	}
+	for _, row := range sc.continuityRows(snap, sovereign, &sum) {
+		if view == viewContinuity {
 			items = append(items, row)
 		}
 	}

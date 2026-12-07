@@ -486,12 +486,16 @@ var DefaultKinds = []Kind{
 
 	// dr.openova.io/v1 Continuum — DR orchestration CR per
 	// EPIC-6 #1101 (Multi-cluster + Continuum DR). CRD shipped by
-	// products/catalyst/chart/crds/continuum.yaml; not registered in
-	// the kinds.go list before Wave 5.68 (#1094 acceptance #2 gap)
-	// so the k9s-on-web Cloud/list/continuum URL silently fell back
-	// to kind=pods. With this entry the operator can view + drill
-	// into Continuum CRs from console.<sov-fqdn>/cloud.
-	{Name: "continuum", GVR: schema.GroupVersionResource{Group: "dr.openova.io", Version: "v1", Resource: "continuums"}, Namespaced: true},
+	// bp-continuum (products/continuum/chart/crds/continuum.yaml), not
+	// by the catalyst chart, so a Sovereign without bp-continuum does
+	// not serve it: Optional (CMP-113), and a List of it there answers
+	// "not registered", which the continuity check and the Resilience
+	// tab name unread, never an empty list. Not registered in the
+	// kinds.go list before Wave 5.68 (#1094 acceptance #2 gap) so the
+	// k9s-on-web Cloud/list/continuum URL silently fell back to
+	// kind=pods. With this entry the operator can view + drill into
+	// Continuum CRs from console.<sov-fqdn>/cloud.
+	{Name: "continuum", GVR: schema.GroupVersionResource{Group: "dr.openova.io", Version: "v1", Resource: "continuums"}, Namespaced: true, Optional: true},
 
 	// dr.openova.io/v1 CNPGPair — paired CNPG Cluster orchestration
 	// (primary in regionA, replica in regionB) for #1094 acceptance #2

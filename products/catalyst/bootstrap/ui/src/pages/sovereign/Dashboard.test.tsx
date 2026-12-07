@@ -34,9 +34,12 @@ import { Dashboard } from './Dashboard'
 import { useWizardStore } from '@/entities/deployment/store'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 import type { TreemapData, TreemapDimension } from '@/lib/treemap.types'
+import { SELF_QUERY_KEY } from '@/shared/lib/sovereignSelf'
 
 interface RenderOpts {
   initialLayers?: readonly TreemapDimension[]
+  /** Fills the query client before the page renders, as another page of the console would have. */
+  seed?: (qc: QueryClient) => void
 }
 
 function renderDashboard(
@@ -92,6 +95,7 @@ function renderDashboard(
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   })
+  opts.seed?.(qc)
   const utils = render(
     <QueryClientProvider client={qc}>
       <RouterProvider router={router} />
@@ -457,5 +461,26 @@ describe('Dashboard — the region separation from the self answer', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByTestId('dashboard-region-separation')).toBeNull()
     expect(screen.queryByText(NOTICE)).toBeNull()
+  })
+
+  it('shows the answer the console already holds under the one self key, and asks the route nothing more', async () => {
+    // The Resilience tab or useResolvedDeploymentId has read the self route: the page shows that answer. A page
+    // with a key of its own asks again, and the route here would answer another separation.
+    const asked = answerSelf({ deploymentId: 'd-1', sovereignFQDN: 'alpha.example.org', regionSeparation: 'zone' })
+    renderDashboard('d-1', { items: [], total_count: 0 }, {
+      seed: (qc) => {
+        qc.setQueryDefaults(SELF_QUERY_KEY, { gcTime: Infinity })
+        qc.setQueryData(SELF_QUERY_KEY, {
+          deploymentId: 'd-1',
+          sovereignFQDN: 'alpha.example.org',
+          regionSeparation: 'none',
+          regionSeparationMessage: NOTICE,
+        })
+      },
+    })
+    expect((await screen.findByTestId('dashboard-region-separation-value')).textContent).toBe('none')
+    expect(screen.getByTestId('dashboard-region-separation-message').textContent).toBe(NOTICE)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(asked.filter((u) => u.endsWith('/v1/sovereign/self'))).toEqual([])
   })
 })

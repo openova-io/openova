@@ -1729,6 +1729,14 @@ const consolePostureHistoryRoute = createRoute({
   path: '/posture/history',
   component: () => <PostureLayout tab="history" />,
 })
+// CMP-113 — Resilience (S8): the storage locations and the backup schedules
+// (rule B), and the Continuums with rule C on each (route R14); it only
+// reads, and no control of it moves a Primary.
+const consolePostureResilienceRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/resilience',
+  component: () => <PostureLayout tab="resilience" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2416,6 +2424,7 @@ const routeTree = rootRoute.addChildren([
     consolePostureFrameworksRoute,
     consolePostureFrameworkRoute,
     consolePostureHistoryRoute,
+    consolePostureResilienceRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains

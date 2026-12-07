@@ -8,7 +8,8 @@
  *   and, for the tiles of the Overview: /vulnerabilities (summary), /resilience (summary),
  *   /decisions and /runtime (route R13, the runtime view of CMP-101; a Sovereign whose API
  *   does not serve it answers 404, and the tile reads "n/a" with that answer);
- *   R18 /clusters, the regions and their producers (CMP-150), for the Clusters tab and the header.
+ *   R18 /clusters, the regions and their producers (CMP-150), for the Clusters tab and the header;
+ *   R14 /resilience, the storage locations, the backup schedules and the Continuums (CMP-113), for the Resilience tab.
  *
  * Routes R1 to R4 sum every region of the Sovereign, or read the one region=
  * names; each answer lists the regions in view with the answer of their
@@ -324,6 +325,107 @@ export function useVulnSummary(sov: string, scope: Scope, region: string) {
 export function useResilienceSummary(sov: string, scope: Scope, region: string) {
   type Summary = { schedules: number; schedulesFailing: number; unread: string[] | null }
   return useRoute(sov, ['resilience', region], scope, async () => (await getJSON<{ summary: Summary }>(url(sov, '/resilience', scope ?? SOVEREIGN, region, { view: 'schedules' }))).summary, scope)
+}
+
+/** A run of a backup schedule on route R14: its name, its phase and when it finished (absent while it runs). */
+export interface ResilienceRun {
+  name: string
+  phase: string
+  finished?: string
+}
+
+/** A row of the view schedules of route R14: a schedule of the backup tool or of the database operator, judged by rule B. */
+export interface ResilienceSchedule {
+  engine: string
+  namespace: string
+  name: string
+  expression: string
+  paused: boolean
+  intervalSeconds: number
+  result: Result
+  message: string
+  lastSuccess: ResilienceRun | null
+  newestRun: ResilienceRun | null
+  /** The instant the schedule fails rule B without a new success; absent when it is not known. */
+  deadline?: string
+  /** The subjects of the scope the schedule covers. */
+  subjects: number
+}
+
+/** A row of the view locations of route R14: a storage location of the backup tool. */
+export interface ResilienceLocation {
+  namespace: string
+  name: string
+  provider: string
+  bucket: string
+  default: boolean
+  phase: string
+  lastValidated?: string
+}
+
+/** The transition a Continuum's controller reports: the move in progress or last concluded, and the outcome of its group. */
+export interface ContinuityTransition {
+  id?: string
+  from?: string
+  to?: string
+  startedAt?: string
+  /** true when the region of the old Primary was lost and the move promotes without a demotion token. */
+  lossMode?: boolean
+  outcome?: string
+  message?: string
+}
+
+/** A row of the view continuity of route R14: a Continuum, what its controller reports, and rule C on it (CMP-113). */
+export interface ContinuityRow {
+  namespace: string
+  name: string
+  /** "<namespace>/<name>" of the Application it governs; '' when it names none. */
+  application: string
+  /** Its transition group; "<namespace>/<name>" when none is stated. */
+  group: string
+  regions: string[]
+  /** The committed Primary; '' when none is committed. */
+  primaryRegion: string
+  desiredPrimaryRegion: string
+  phase: string
+  converged: boolean
+  leaseHolder: string
+  transition: ContinuityTransition
+  result: Result
+  message: string
+}
+
+/**
+ * The summary of route R14 over the scope; continuityUnread names the Continuum kind while the API does not hold it.
+ * The route always answers it as a list (empty when every kind is read); only an API that predates the Continuums
+ * leaves it out.
+ */
+export interface ResilienceSummary {
+  subjects: number
+  declared: number
+  recent: number
+  schedules: number
+  schedulesFailing: number
+  locations: number
+  locationsAvailable: number
+  continuums: number
+  groups: number
+  groupsHealthy: number
+  groupsFailing: number
+  unread: string[] | null
+  continuityUnread?: string[]
+}
+
+export type ResilienceView = 'locations' | 'schedules' | 'continuity'
+
+export interface ResilienceAnswer<R> {
+  items: R[]
+  summary: ResilienceSummary
+}
+
+/** R14: one view of the resilience of the scope, its rows and the summary (CMP-113). */
+export function useResilienceView<R>(sov: string, scope: Scope, region: string, view: ResilienceView) {
+  return useRoute(sov, ['resilience-view', region, view], scope, () => getJSON<ResilienceAnswer<R>>(url(sov, '/resilience', scope ?? SOVEREIGN, region, { view })), scope)
 }
 
 /** The decisions of the Sovereign (route R8, every decision once). */
