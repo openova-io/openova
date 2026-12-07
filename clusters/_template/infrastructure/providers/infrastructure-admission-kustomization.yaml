@@ -1,0 +1,28 @@
+# infrastructure-admission: the admission rule on the module address of a
+# namespaced Workspace (CLD-177, ../admission). Its own Kustomization: Flux
+# dry-runs and applies the objects of one Kustomization together, so a rule
+# applied with the canary and the Workspaces it judges is not in force when
+# they are admitted. infrastructure-config depends on this one; on the same
+# source, Flux counts it ready only once it has applied the same revision, and
+# wait makes it ready only once the policy and its binding are applied. It
+# substitutes GITOPS_REPO_URL from sovereign-variables, the address the rule
+# admits.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-admission
+  namespace: flux-system
+spec:
+  interval: 5m
+  retryInterval: 1m
+  path: ./clusters/_template/infrastructure/admission
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+  wait: true
+  timeout: 5m
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables
