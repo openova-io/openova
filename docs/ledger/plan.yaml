@@ -20027,6 +20027,7 @@ packages:
   - core/cmd/sovereign-ops/internal/releasebuild/layers.go
   - docs/generated/bootstrap-slots.md
   - docs/ledger/plan/found/SEC-292.md
+  - platform/grafana/chart/Chart.yaml
   - platform/grafana/chart/templates/database-static.yaml
   - platform/grafana/chart/templates/sso-mounted.yaml
   - platform/grafana/chart/tests/database-static-login.sh
@@ -20045,10 +20046,13 @@ packages:
   - platform/network-policies/chart/tests/shared-data-store-flow.sh
   - platform/postgres/chart/templates/_helpers.tpl
   - platform/postgres/chart/templates/cluster.yaml
+  - platform/postgres/chart/templates/database.yaml
   - platform/postgres/chart/templates/openbao-db-bind-job.yaml
   - platform/postgres/chart/templates/replica-hub-sentinel.yaml
   - platform/postgres/chart/templates/retire-gate.yaml
   - platform/postgres/chart/templates/role-secrets.yaml
+  - platform/postgres/chart/templates/tests/function-test.yaml
+  - platform/postgres/chart/tests/function-test-render.sh
   - platform/postgres/chart/tests/owner-roles-retired.sh
   - platform/postgres/chart/tests/retire-gate.sh
   - platform/postgres/chart/tests/retire-order.sh
@@ -20077,21 +20081,25 @@ packages:
     expect: "0 2"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=platform/secrets-lib/chart && out=\"$(bash \"$c/tests/db-cross-namespace.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  C[1-5] ')\" && test \"$n\" = 32 && bash \"$c/tests/db-regions.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-binder.sh\" \"$c\" > /dev/null"
+    run: "set -o pipefail; c=platform/secrets-lib/chart && out=\"$(bash \"$c/tests/db-cross-namespace.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  C[1-6] ')\" && test \"$n\" = 36 && bash \"$c/tests/db-regions.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-binder.sh\" \"$c\" > /dev/null"
   - id: A2
-    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && o1=\"$(bash \"$c/tests/owner-roles-retired.sh\" \"$c\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok    ')\" && test \"$n1\" = 17 && o2=\"$(bash \"$c/tests/retire-order.sh\" \"$c\")\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^ok   O[1-6] ')\" && test \"$n2\" = 20 && o3=\"$(bash \"$c/tests/retire-gate.sh\" \"$c\")\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok    ')\" && test \"$n3\" = 65 && bash \"$c/tests/role-passwords-store.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-engine-regions.sh\" \"$c\" > /dev/null"
+    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && o1=\"$(bash \"$c/tests/owner-roles-retired.sh\" \"$c\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok    ')\" && test \"$n1\" = 21 && o2=\"$(bash \"$c/tests/retire-order.sh\" \"$c\")\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^ok   O[1-6] ')\" && test \"$n2\" = 20 && o3=\"$(bash \"$c/tests/retire-gate.sh\" \"$c\")\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok    ')\" && test \"$n3\" = 69 && bash \"$c/tests/role-passwords-store.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-engine-regions.sh\" \"$c\" > /dev/null"
   - id: A3
-    run: "set -o pipefail; c=platform/keycloak/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/admin-password-mounted.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  M11 ')\" && test \"$n\" = 7 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'PASS: SEC-341 admin password mounted'"
+    run: "set -o pipefail; c=platform/keycloak/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/admin-password-mounted.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  M11 ')\" && test \"$n\" = 11 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'PASS: SEC-341 admin password mounted'"
   - id: A4
-    run: "set -o pipefail; c=platform/harbor/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 23 && bash \"$c/tests/roll-strategy.sh\" \"$c\" > /dev/null"
+    run: "set -o pipefail; c=platform/harbor/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 26 && bash \"$c/tests/roll-strategy.sh\" \"$c\" > /dev/null"
   - id: A5
-    run: "set -o pipefail; c=platform/grafana/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  [1-9] ')\" && test \"$n\" = 29 && bash \"$c/tests/sso-mounted-render.sh\" \"$c\" > /dev/null"
+    run: "set -o pipefail; c=platform/grafana/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  [0-9]+ ')\" && test \"$n\" = 35 && bash \"$c/tests/sso-mounted-render.sh\" \"$c\" > /dev/null"
   - id: A6
     run: "set -o pipefail; c=platform/powerdns-admin/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 27"
   - id: A7
-    run: "set -o pipefail; r=platform/reloader/chart && p=platform/network-policies/chart && bash scripts/helm-dep.sh build \"$r\" > /dev/null && bash scripts/helm-dep.sh build \"$p\" > /dev/null && o1=\"$(bash \"$r/tests/csi-integration.sh\" \"$r\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^ok   C[1-3] ')\" && test \"$n1\" = 3 && o2=\"$(bash \"$p/tests/shared-data-store-flow.sh\" \"$p\")\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^ok   F[1-4] ')\" && test \"$n2\" = 6"
+    run: "set -o pipefail; r=platform/reloader/chart && p=platform/network-policies/chart && bash scripts/helm-dep.sh build \"$r\" > /dev/null && bash scripts/helm-dep.sh build \"$p\" > /dev/null && o1=\"$(bash \"$r/tests/csi-integration.sh\" \"$r\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^ok   C[1-3] ')\" && test \"$n1\" = 3 && o2=\"$(bash \"$p/tests/shared-data-store-flow.sh\" \"$p\")\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^ok   F[1-5] ')\" && test \"$n2\" = 7"
   - id: A8
     run: "set -o pipefail; f=scripts/secret-guard-baselines/secret-object-register.yaml && test -f \"$f\" && n=\"$(grep -c -E '^  - id: (shared-pg-role-passwords|binding-[a-z-]+)$' \"$f\" || true)\" && test \"$n\" = 0 && bash scripts/check-secret-object-register.sh > /dev/null"
+  - id: A9
+    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/function-test-render.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 7 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'function-test-render: all cases passed'"
+  - id: A10
+    run: "set -o pipefail; c=platform/harbor/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    (own: the census|shared: the census|the names outside the entry)')\" && test \"$n\" = 3 && bash scripts/check-secret-object-register.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -20099,7 +20107,7 @@ packages:
     files: 55
     lines: 3500
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared database as static roles of the OpenBao database engine, which now serves a consumer of another namespace, each a member of its owner role and each reading its password as a file from its own region's store; once every consumer of a region runs that login, a retire gate turns the owner logins off, no managed role of bp-postgres names a passwordSecret, the role Secrets and their hub copies end, and the register entries shared-pg-role-passwords and binding-* are gone, while Gitea, PowerDNS, the Organization services and newapi keep their own databases and openova-flow has no chart.
 - id: SEC-300
