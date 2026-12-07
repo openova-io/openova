@@ -110,3 +110,11 @@ jobs:
         # (planned `.github/workflows/test-huawei-e2e.yaml` gated on a PR
         # label, mirroring the Hetzner sibling).
         run: tofu test
+
+      # CLD-174: the unit module day2/nodepool is its own root module.
+      - name: tofu validate and test of day2/nodepool (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/nodepool
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color

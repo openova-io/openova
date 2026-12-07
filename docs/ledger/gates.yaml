@@ -652,12 +652,13 @@ checks:
 - id: CLD-G04
   title: 'Node pool from Git: add, scale, remove'
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A node pool committed to Git becomes a Ready node, scales and is removed; also with public registries blocked
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g04.go
   implemented_by: CLD-174
   delivered_by: CLD-175
 - id: CLD-G05

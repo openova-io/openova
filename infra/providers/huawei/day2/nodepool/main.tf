@@ -1,0 +1,127 @@
+# One additional node pool of one region of the Huawei pack, the region of the
+# fact region_code. Every instance is named <name_prefix>-<pool_name>-<index>,
+# the prefix by which the wipe finds it, and joins with the pool's labels and
+# taints; nothing here touches the bootstrap workers. The known behaviours of
+# this cloud (contract C6) hold by construction: no public address, the
+# security group of the facts and no rule, exactly the image of the facts, the
+# cloud's own provider and one resource type, the instance.
+
+locals {
+  # The per-region facts; one that is not a JSON object decodes to no entry.
+  subnets = try(tomap(jsondecode(var.subnet_ids_json)), {})
+  groups  = try(tomap(jsondecode(var.security_group_ids_json)), {})
+  servers = try(tomap(jsondecode(var.k3s_server_url)), {})
+  entries = { for r in var.regions : r.code => r }
+
+  region_known = alltrue([for m in [local.subnets, local.groups, local.servers] : lookup(m, var.region_code, "") != ""]) && contains(keys(local.entries), var.region_code)
+
+  subnet = lookup(local.subnets, var.region_code, "")
+  group  = lookup(local.groups, var.region_code, "")
+  server = lookup(local.servers, var.region_code, "")
+
+  # Every entry of regions has the same cloud region (var.regions).
+  cloud_region = var.regions[0].cloud_region
+
+  # The zone given, else the region's zone of the bootstrap workers; the zone
+  # label: the zone given, else the region code, as on the bootstrap workers.
+  availability_zone = var.zone != "" ? var.zone : try(local.entries[var.region_code].availability_zone, "")
+  zone_label        = var.zone != "" ? var.zone : var.region_code
+
+  names = [for i in range(var.replicas) : "${var.name_prefix}-${var.pool_name}-${i}"]
+
+  # The pool's labels, then those this module sets (and node_labels may not
+  # name); the provider and region labels are those of the bootstrap workers.
+  labels = merge(var.node_labels, {
+    "catalyst.openova.io/provider"  = "huawei"
+    "openova.io/region"             = "hw-${var.region_code}-rtz-prod"
+    "catalyst.openova.io/role"      = "worker"
+    "catalyst.openova.io/pool"      = var.pool_name
+    "topology.kubernetes.io/region" = var.region_code
+    "topology.kubernetes.io/zone"   = local.zone_label
+  })
+  label_args = [for k in sort(keys(local.labels)) : "${k}=${local.labels[k]}"]
+  taint_args = [for t in var.node_taints : t.value == "" ? "${t.key}:${t.effect}" : "${t.key}=${t.value}:${t.effect}"]
+
+  # The node registry file /etc/rancher/k3s/registries.yaml: the rule below
+  # is a copy of the bootstrap module's (../../main.tf, SOV-132), so a node of
+  # a pool pulls as a bootstrap worker does; the test
+  # node_registry_rule_is_the_bootstrap_modules fails when the two differ.
+  node_registry_local       = "https://${var.variables["LOCAL_REGISTRY_HOST"]}"
+  node_registry_origin_on   = var.variables["SOVEREIGN_CONSUME"] == "origin"
+  node_registry_projects    = jsondecode(var.variables["REGISTRY_PROXY_PROJECTS_JSON"])
+  node_registry_origin_host = "${var.variables["ORIGIN_REGISTRY_SCHEME"]}://${var.variables["ORIGIN_REGISTRY_HOST"]}"
+  node_registry_origin = {
+    for n, p in local.node_registry_projects : n => coalesce(lookup(jsondecode(var.variables["ORIGIN_PROXY_ENDPOINTS_JSON"]), n, ""), local.node_registry_origin_host)
+  }
+  # #4049: the rewrite of ghcr.io routes the PRIVATE catalyst images
+  # (openova-io/openova/*) to the hosted project openova-io and every other
+  # ghcr image to proxy-ghcr. containerd renders the rewrite map into
+  # hosts.toml and applies it in Go map order, not list order, so the two
+  # rules must be mutually exclusive: RE2 has no negative lookahead, so the
+  # catch-all is anchored to NOT match the openova-io/openova/ prefix by a
+  # first-mismatch alternation (hw182, 2026-06-22).
+  node_registry_hosted_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  registry_mirror_yaml_huawei = jsonencode({
+    mirrors = merge(
+      { for n, p in local.node_registry_projects : n => merge(
+        { endpoint = concat([local.node_registry_local], local.node_registry_origin_on ? [local.node_registry_origin[n]] : []) },
+        { for k, r in { rewrite = lookup(local.node_registry_hosted_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => r if p != "" || contains(keys(local.node_registry_hosted_rewrites), n) },
+      ) },
+      { (var.variables["LOCAL_REGISTRY_HOST"]) = { endpoint = [local.node_registry_local] } },
+      { for h in [var.variables["ORIGIN_REGISTRY_HOST"]] : h => { endpoint = [local.node_registry_local, local.node_registry_origin_host] } if local.node_registry_origin_on && !contains(keys(local.node_registry_projects), h) },
+      { "*" = { endpoint = [local.node_registry_local] } },
+    )
+    configs = {
+      for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
+      h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
+    }
+  })
+
+  # Comment lines are dropped, as for the bootstrap workers.
+  user_data = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
+    k3s_version                = var.k3s_version
+    k3s_token                  = var.k3s_token
+    server_url                 = local.server
+    enable_unattended_upgrades = var.enable_unattended_upgrades
+    enable_fail2ban            = var.enable_fail2ban
+    registry_mirror_yaml       = local.registry_mirror_yaml_huawei
+    node_labels                = local.label_args
+    node_taints                = local.taint_args
+  }), "/(?m)^[ ]*#( |$).*\n/", "")
+}
+
+resource "huaweicloud_compute_instance" "node" {
+  count = var.replicas
+
+  name              = local.names[count.index]
+  image_id          = var.image_ref
+  flavor_id         = var.flavor
+  availability_zone = local.availability_zone
+
+  # The region's security group of the facts; this module writes no rule.
+  security_group_ids = [local.group]
+
+  network {
+    uuid = local.subnet
+    # As on the bootstrap workers: pod addresses cross the cloud network.
+    source_dest_check = false
+  }
+
+  key_pair = var.keypair_name != "" ? var.keypair_name : null
+
+  user_data = local.user_data
+
+  system_disk_type = "SSD"
+  system_disk_size = 40
+
+  lifecycle {
+    # The cloud reads tags and metadata back changed; boot data never
+    # replaces a node (labels and taints are set at join).
+    ignore_changes = [tags, metadata, user_data]
+  }
+}
