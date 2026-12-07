@@ -1006,7 +1006,7 @@ checks:
   state: not-built
   runs_in: [cloud]
   destructive: false
-  needs: []
+  needs: [multi-region]
   proof: running
   asserts: Continuity equals the Continuum object
   delivered_by: CMP-113
