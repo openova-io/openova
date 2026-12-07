@@ -1394,8 +1394,8 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	//       ARCHITECTURAL FAULT — `finalStatus=="failed"` makes the
 	//       OutcomeReady terminal block below skip `fireHandover`, so
 	//       `HandoverFiredAt` stays nil and the ENTIRE post-handover
-	//       producer chain (spine Applications, adoption-apply, policy-flip,
-	//       ClusterMesh) is permanently inert, with NO level-triggered heal
+	//       producer chain (spine Applications, adoption-apply, ClusterMesh)
+	//       is permanently inert, with NO level-triggered heal
 	//       (`runConvergedLateRescue` + `shouldStartupSpineReconcile` both
 	//       gate on `HandoverFiredAt != nil`). A single-region-up
 	//       multi-region prov could never enroll even its degraded spine.
@@ -1632,21 +1632,6 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// the watchers as soon as markPhase1Done returns.
 		h.runHandoverJobSweep(dep)
 
-		// Wave 5.90 phase 2b (#2441): post-handover flip of bp-kyverno-
-		// policies bootstrapMode from true (fresh-prov default — every
-		// ClusterPolicy renders Audit) → false (canonical per-policy
-		// action restored; 6 policies upgrade to Enforce target state).
-		// Without this hook, every Sovereign stays at Audit forever
-		// because the chart-side default never gets flipped.
-		//
-		// Background goroutine so the Phase-1 terminate path's own SSE
-		// event ordering is not blocked by the 30s per-request REST
-		// timeout. Failures log + emit SSE warn but don't fail the
-		// handover (Audit-stuck is non-catastrophic; operators can
-		// manually patch per #2441 fallback). See post_handover_policy_
-		// enforce.go for the full helper.
-		h.spawnPostHandoverHook(func() { h.runPostHandoverPolicyEnforceFlip(dep) })
-
 		// #4212 (Path B of #4018; un-gates #4002): carry the real-id
 		// Observe-first CloudAdoption claims from the deploy workdir's
 		// terraform.tfstate onto the Sovereign cluster, so Crossplane
@@ -1711,9 +1696,9 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// cluster level with 0/0 mesh forever. Kick the level-trigger
 		// for timeouts too: its first attempts may fail while the
 		// cluster catches up (warn-and-retry is the loop's design) and
-		// it converges exactly when the env does. Handover, the job
-		// sweep, and the policy flip stay ready-only — this rescues
-		// the TOPOLOGY, not the lifecycle.
+		// it converges exactly when the env does. Handover and the job
+		// sweep stay ready-only — this rescues the TOPOLOGY, not the
+		// lifecycle.
 		//
 		// #6040 folds OutcomeFailed into the SAME arm. A component-census
 		// failure means Phase 1 ran and WATCHED every component to a terminal

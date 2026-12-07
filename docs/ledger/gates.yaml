@@ -1088,12 +1088,13 @@ checks:
 - id: CMP-G26
   title: After hand-over the audit window is closed by the hand-over variable in every region
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: After hand-over the audit window is closed by the hand-over variable in every region
+  implementation: tests/acceptance/sovereign/internal/suite/check_policy_window.go
   delivered_by: CMP-076
 - id: CMP-G27
   title: The efficiency value of a workload equals its recomputation; no data is not measured

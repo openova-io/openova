@@ -88,7 +88,7 @@ func TestMarkPhase1Done_ActiveHotStandby_AbsentStandby_PrimaryReady_FiresHandove
 		t.Errorf("Error unexpectedly set on a ready (degraded) deployment: %q", dep.Error)
 	}
 	// The whole point of #4486: the handover MUST fire so the post-handover
-	// producer chain (spine apps, adoption, policy-flip) is reachable.
+	// producer chain (spine apps, adoption) is reachable.
 	if dep.Result.HandoverFiredAt == nil {
 		t.Errorf("HandoverFiredAt was NOT set — the post-handover chain is latched inert (the #4486 fault)")
 	}
