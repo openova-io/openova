@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T11:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T11:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 4m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T11:41 | [#9958](https://github.com/openova-io/openova/pull/9958) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:28 | [#9957](https://github.com/openova-io/openova/pull/9957) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:04 | [#9954](https://github.com/openova-io/openova/pull/9954) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:26 | [#9952](https://github.com/openova-io/openova/pull/9952) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T04:19 | [#9918](https://github.com/openova-io/openova/pull/9918) | #8835 | fix(catalog): the speech chart is published, so it leaves th |
 | 2026-12-07T03:26 | [#9917](https://github.com/openova-io/openova/pull/9917) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:07 | [#9916](https://github.com/openova-io/openova/pull/9916) | #7087 | docs(ledger): plan update |
-| 2026-12-07T03:26 | [#9915](https://github.com/openova-io/openova/pull/9915) | #9914 | feat(providers): unit module nodepool for the local and Huaw |
 
 ---
 
