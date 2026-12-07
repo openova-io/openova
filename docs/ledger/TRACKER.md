@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T16:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T16:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T16:40 | [#9979](https://github.com/openova-io/openova/pull/9979) | #9968 | test(release): the release train switches transcription on a |
 | 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
@@ -314,6 +315,7 @@ flowchart LR
 | 2026-12-07T14:52 | [#9970](https://github.com/openova-io/openova/pull/9970) | #7087 | docs(ledger): plan update |
 | 2026-12-07T14:45 | [#9969](https://github.com/openova-io/openova/pull/9969) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:56 | [#9967](https://github.com/openova-io/openova/pull/9967) | #7087 | docs(ledger): plan update |
+| 2026-12-07T16:43 | [#9966](https://github.com/openova-io/openova/pull/9966) | #9963 | refactor(compliance): delete the enforce patch of the parent |
 | 2026-12-07T13:39 | [#9965](https://github.com/openova-io/openova/pull/9965) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:35 | [#9964](https://github.com/openova-io/openova/pull/9964) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:30 | [#9962](https://github.com/openova-io/openova/pull/9962) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T08:55 | [#9942](https://github.com/openova-io/openova/pull/9942) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:47 | [#9940](https://github.com/openova-io/openova/pull/9940) | #7087 | docs(ledger): plan update |
 | 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
-| 2026-12-07T08:05 | [#9938](https://github.com/openova-io/openova/pull/9938) | #9937 | test(acceptance): a usage record lands in the billing engine |
-| 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
 
 ---
 
