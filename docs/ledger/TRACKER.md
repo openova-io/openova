@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T09:00:05Z` |
+| Last refreshed | `2026-12-07T09:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
 | [#9547](https://github.com/openova-io/openova/issues/9547) | FND-209 The ruler evaluates every declared objective | Other |
 | [#9552](https://github.com/openova-io/openova/issues/9552) | CTL-176 Remove lookup from the platform Application templates | Other |
 | [#9557](https://github.com/openova-io/openova/issues/9557) | SEC-290 Database engine: mount, binder, static and dynamic roles | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9937](https://github.com/openova-io/openova/issues/9937) | AIP-285 A usage record lands in the billing engine | Other |
 | [#9941](https://github.com/openova-io/openova/issues/9941) | INF-220 Unit module day2/virtualmachine for the reference and local packs | Other |
 | [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
+| [#9948](https://github.com/openova-io/openova/issues/9948) | CLD-175 NodePool definition with its two Compositions | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T09:14 | [#9949](https://github.com/openova-io/openova/pull/9949) | #7087 | docs(ledger): plan update |
+| 2026-12-07T09:08 | [#9947](https://github.com/openova-io/openova/pull/9947) | #7087 | docs(ledger): plan update |
+| 2026-12-07T09:01 | [#9945](https://github.com/openova-io/openova/pull/9945) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:55 | [#9942](https://github.com/openova-io/openova/pull/9942) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:47 | [#9940](https://github.com/openova-io/openova/pull/9940) | #7087 | docs(ledger): plan update |
 | 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-07T01:51 | [#9908](https://github.com/openova-io/openova/pull/9908) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:09 | [#9907](https://github.com/openova-io/openova/pull/9907) | #9905 | feat(provisioner): the bootstrap unit provisioner-access hol |
 | 2026-12-07T00:55 | [#9906](https://github.com/openova-io/openova/pull/9906) | #7087 | docs(ledger): plan update |
-| 2026-12-07T00:50 | [#9904](https://github.com/openova-io/openova/pull/9904) | #7087 | docs(ledger): plan update |
-| 2026-12-07T00:44 | [#9903](https://github.com/openova-io/openova/pull/9903) | #7087 | docs(ledger): plan update |
-| 2026-12-07T00:26 | [#9902](https://github.com/openova-io/openova/pull/9902) | #7087 | docs(ledger): plan update |
 
 ---
 
