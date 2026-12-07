@@ -253,7 +253,7 @@ async function installMocks(page: Page): Promise<MockState> {
   )
 
   // /api/provisioning/start — kicks off provisioning. We then advance state
-  // for subsequent /api/provisioning/tenant/:id polls (steps 12-15).
+  // for subsequent /api/provisioning/tenant/:id reads (steps 12-15).
   await page.route('**/api/provisioning/start', (route) => {
     state.provisionStatus = 'running'
     route.fulfill({
@@ -268,8 +268,9 @@ async function installMocks(page: Page): Promise<MockState> {
     })
   })
 
-  // /api/provisioning/tenant/:id — polled by CheckoutStep.pollProvisioning.
-  // We return whatever state.* currently holds; the test advances it.
+  // /api/provisioning/tenant/:id — read by the /launching page's stage
+  // timeline (LaunchingStep.readStatus). We return whatever state.* currently
+  // holds; the test advances it.
   await page.route('**/api/provisioning/tenant/**', (route) =>
     route.fulfill({
       status: 200,
@@ -537,9 +538,9 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
   test('12-15 mocked status transitions (createTenant → createCheckout → startProvisioning → redirect)', async ({ page }) => {
     // The journey's "status transitions" in the current marketplace are the
     // API chain that fires after clicking Purchase, NOT a per-step
-    // status-polling UI (the pollProvisioning function exists in
-    // CheckoutStep.svelte but is wired only to the order_id-return path,
-    // which redirects immediately on success — see #1627). We assert the
+    // status UI on the checkout page (CheckoutStep.svelte hands off to the
+    // console on success — see #1627 — and its uncalled pollProvisioning was
+    // deleted by CTL-710; the stage timeline lives on /launching). We assert the
     // API contract by intercepting each endpoint and confirming it was
     // hit in the right order.
     const hits: string[] = []

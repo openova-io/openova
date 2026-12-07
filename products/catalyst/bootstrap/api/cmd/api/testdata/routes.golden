@@ -57,6 +57,7 @@ GET /api/v1/fleet/treemap handler.(*Handler).HandleFleetTreemap-fm 2
 GET /api/v1/flows/{deploymentId}/snapshot handler.(*Handler).HandleFlowSnapshot-fm 2
 GET /api/v1/flows/{deploymentId}/stream handler.(*Handler).HandleFlowStream-fm 2
 GET /api/v1/handover/public-key handler.(*Handler).GetHandoverPublicKey-fm 2
+GET /api/v1/internal/organizations/{id}/stream orgstream.(*Route).HandleStream-fm 1
 GET /api/v1/ops/incidents *opsproxy.Proxy 2
 GET /api/v1/ops/incidents/{id} *opsproxy.Proxy 2
 GET /api/v1/ops/judgements *opsproxy.Proxy 2

@@ -261,6 +261,9 @@ var n164Edges = []n164Edge{
 	{from: "org-services/app=org-provisioning", to: "entity:remote-node", port: 443},
 	// CTL-205: the provisioning service creates an Organization on catalyst-api.
 	{from: "org-services/app=org-provisioning", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	// CTL-710: the Organization gateway relays the state stream of an
+	// Organization from catalyst-api.
+	{from: "org-services/app=org-gateway", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164EgressOnly are flows of the ring whose receiving side a policy of the
@@ -1329,6 +1332,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		{"platform/powerdns/chart/templates/dnsdist.yaml", "app.kubernetes.io/name: dnsdist", "the dnsdist pods"},
 		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "        catalyst.openova.io/component: zone-bootstrap", "the pods of the zone-bootstrap Job"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
+		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy"},
 		{"products/catalyst/chart/templates/api-deployment.yaml", "        app.kubernetes.io/name: catalyst-api", "the pods of catalyst-api"},
 		{"platform/k8s-ws-proxy/chart/templates/_helpers.tpl", "app.kubernetes.io/instance: {{ .Release.Name }}", "the pods of the exec proxy"},
@@ -1695,6 +1699,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		"org-services-to-bus":          "org-services nats-system/nats-jetstream:4222 allow",
 		"org-services-to-api":          "org-services default/kubernetes:443 allow",
 		"provisioning-to-catalyst-api": "org-services catalyst-system/catalyst-api:8080 allow",
+		"org-gateway-to-catalyst-api":  "org-services catalyst-system/catalyst-api:8080 allow",
 		"org-services-to-catalyst-api": "org-services catalyst-system/catalyst-api:8080 deny",
 		"reflector-to-api":             "reflector default/kubernetes:443 allow",
 		"default-to-dns-api":           "default powerdns/powerdns:8081 deny",

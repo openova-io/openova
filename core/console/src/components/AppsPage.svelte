@@ -5,7 +5,8 @@
     type User, type Org, type CatalogApp, type Provision, type ProvisionStep,
     type AppRuntimeStatus,
   } from '../lib/api';
-  import { path } from '../lib/config';
+  import { API_BASE, path } from '../lib/config';
+  import { latest, openOrgStream } from '../lib/orgStream';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import DataInstances from './DataInstances.svelte';
   import { type DataInstance } from '../lib/dataInstances';
@@ -15,7 +16,6 @@
   let catalog = $state<CatalogApp[]>([]);
   let provision = $state<Provision | null>(null);
   let provLoading = $state(true);
-  let provPollTimer: ReturnType<typeof setInterval> | null = null;
   let activeOrg = $state<Org | null>(null);
   let query = $state('');
   let tab = $state<'installed' | 'catalog'>('installed');
@@ -26,7 +26,6 @@
   // *purchased*; this tells us whether it actually serves. Without it the card
   // badges INSTALLED over a 503 and offers an Open button onto a dead endpoint.
   let appStatuses = $state<Record<string, AppRuntimeStatus>>({});
-  let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 
   // Add/Remove modal state
   let modal = $state<null | {
@@ -63,12 +62,10 @@
         // app-detail, and jobs so they can't drift. #64
         store = getAppStateStore(picked.id);
         const dispose = store.subscribe();
-        loadProvision(picked.id);
         return () => dispose();
       }
       provLoading = false;
     }).catch(() => { provLoading = false; });
-    return () => { if (provPollTimer) clearInterval(provPollTimer); };
   });
 
   // Mirror the shared store's org record into activeOrg so the existing
@@ -82,26 +79,44 @@
     }
   });
 
-  // Poll live runtime state (#5451). Deliberately independent of the provision
-  // poller: an app can stop serving long after provisioning reports completed —
-  // that is exactly the hw290 case, where every deploy step said completed and
-  // all four workloads had zero endpoints.
+  // Live runtime state (#5451) and the initial-provision record, read again
+  // when the state stream of the Organization says that the Organization, an
+  // Application, a HelmRelease or a pod of it changed (CTL-710): no timer
+  // while the stream is connected, a read every 60 seconds while it is not
+  // (lib/orgStream.ts). The runtime state is read on every change, whatever
+  // the provision says: an app can stop serving long after provisioning
+  // reports completed — that is exactly the hw290 case, where every deploy
+  // step said completed and all four workloads had zero endpoints.
+  //
+  // Keyed on the id, not on the record: the effect above reassigns activeOrg
+  // on every store update, and that must not reopen the stream. The first
+  // read is the one of the ready frame (or of the stream failing first), so
+  // the page does not read by itself; each read is numbered (latest), so a
+  // late answer never overwrites a newer one.
+  const STREAM_KINDS = ['organization', 'application', 'helmrelease', 'pod'];
+  const activeOrgId = $derived(activeOrg?.id ?? null);
   $effect(() => {
-    const orgId = activeOrg?.id;
+    const orgId = activeOrgId;
     if (!orgId) return;
-    const refresh = () => {
-      // Never surface the failure as "healthy": on error we leave the previous
-      // map in place rather than clearing it to {} (which would silently read
-      // as "no evidence of trouble" for every card).
-      getAppStatuses(orgId).then(m => { appStatuses = m; }).catch(() => {});
-    };
-    refresh();
-    if (statusPollTimer) clearInterval(statusPollTimer);
-    statusPollTimer = setInterval(refresh, 15000);
-    return () => {
-      if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
-    };
+    return openOrgStream({
+      apiBase: API_BASE,
+      orgId,
+      kinds: STREAM_KINDS,
+      token: () => localStorage.getItem('org-token'),
+      onChange: () => {
+        readStatuses(orgId);
+        refreshProvision(orgId);
+      },
+    });
   });
+
+  // Never surface a failed read as "healthy": the previous map stays rather
+  // than {}, which would read as "no evidence of trouble" for every card.
+  const statusRead = latest();
+  function readStatuses(orgId: string) {
+    const current = statusRead();
+    getAppStatuses(orgId).then(m => { if (current()) appStatuses = m; }).catch(() => {});
+  }
 
   // Affirmative evidence that a workload is NOT serving. Returns false when we
   // have no evidence either way ("unknown", or no row at all) — this downgrades
@@ -134,30 +149,24 @@
     return `This application is not currently serving traffic (${st.pod_status}, ${st.ready_replicas}/${st.total_replicas} ready).`;
   }
 
+  const provisionRead = latest();
   function loadProvision(orgId: string) {
+    const current = provisionRead();
     getProvisionStatus(orgId)
-      .then(p => {
-        provision = p;
-        provLoading = false;
-        if (p.status === 'provisioning' && !provPollTimer) startProvPolling(orgId);
-      })
-      .catch(() => { provision = null; provLoading = false; });
+      .then(p => { if (current()) { provision = p; provLoading = false; } })
+      .catch(() => { if (current()) { provision = null; provLoading = false; } });
   }
 
   // Initial-provision status is a separate backend model (one row per Org,
-  // the "first-run" flow) from the day-2 jobs the shared store tracks. Keep
-  // a small focused poller for it so the setup banner remains accurate
-  // without widening the store's surface.
-  function startProvPolling(orgId: string) {
-    if (provPollTimer) clearInterval(provPollTimer);
-    provPollTimer = setInterval(() => {
-      getProvisionStatus(orgId).then(p => {
-        provision = p;
-        if (p.status === 'completed' || p.status === 'failed') {
-          if (provPollTimer) { clearInterval(provPollTimer); provPollTimer = null; }
-        }
-      }).catch(() => {});
-    }, 3000);
+  // the "first-run" flow) from the day-2 jobs the shared store tracks. The
+  // stream's changes re-read it until it is completed or failed, so the setup
+  // banner stays accurate without widening the store's surface; a failed
+  // read keeps the last record.
+  function refreshProvision(orgId: string) {
+    if (provision?.status === 'completed' || provision?.status === 'failed') return;
+    const current = provisionRead();
+    getProvisionStatus(orgId).then(p => { if (current()) provision = p; }).catch(() => {})
+      .finally(() => { if (current()) provLoading = false; });
   }
 
   type AppState = 'installing' | 'uninstalling' | 'pending' | 'installed' | 'unavailable' | 'failed' | 'not-installed';

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, getProvisionByTenant, checkSlug, getPlans, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, type User, type Provision, type Plan, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getPlans, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, type User, type Plan, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
@@ -58,7 +58,6 @@
   // Null until the send call answers; codeExpiryNotice falls back then.
   let codeExpiresInSec = $state<number | null>(null);
   let checkoutLoading = $state(false);
-  let provision = $state<Provision | null>(null);
   let provisionError = $state('');
   let tenantId = $state('');
   let orgName = $state(cart.orgName || '');
@@ -498,39 +497,6 @@
     }
   }
 
-  function pollProvisioning(tid: string) {
-    const poll = setInterval(async () => {
-      try {
-        const p = await getProvisionByTenant(tid);
-        provision = p;
-        if (p.status === 'completed' || p.status === 'failed') {
-          clearInterval(poll);
-          checkoutLoading = false;
-          localStorage.removeItem('org-checkout-tenant');
-        }
-      } catch {
-        // Provisioning not started yet — show waiting state
-        if (!provision) {
-          provision = {
-            id: '',
-            tenant_id: tid,
-            status: 'pending',
-            steps: [{ name: 'Waiting for provisioning to start...', status: 'running' }],
-          };
-        }
-      }
-    }, 2000);
-
-    // Timeout after 2 minutes
-    setTimeout(() => {
-      clearInterval(poll);
-      if (provision?.status !== 'completed') {
-        checkoutLoading = false;
-        if (provision) provision.status = 'completed';
-      }
-    }, 120000);
-  }
-
   // #1010 — Google sign-in removed. Email + PIN only. The `/auth/callback`
   // route is preserved as a passive redirect to /checkout in case any
   // stale Google-issued redirect URI fires.
@@ -550,8 +516,6 @@
     <p class="mt-2 text-[var(--color-text-dim)]">
       {#if !user}
         Sign in to complete your order
-      {:else if provision}
-        Setting up your Organization...
       {:else}
         Review and launch your Organization
       {/if}
@@ -559,68 +523,8 @@
   </div>
 
   <div class="mx-auto max-w-lg">
-    <!-- Provisioning Progress -->
-    {#if provision}
-      <div class="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-8">
-        <div class="mb-6 text-center">
-          {#if provision.status === 'completed'}
-            <div class="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-success)]/20">
-              <svg class="h-8 w-8 text-[var(--color-success)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
-              </svg>
-            </div>
-            <h2 class="text-xl font-bold text-[var(--color-text-strong)]">Your Organization is ready!</h2>
-            <p class="mt-1 text-sm text-[var(--color-text-dim)]">You'll receive a welcome email shortly.</p>
-          {:else if provision.status === 'failed'}
-            <div class="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-danger)]/20">
-              <svg class="h-8 w-8 text-[var(--color-danger)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
-              </svg>
-            </div>
-            <h2 class="text-lg font-semibold text-[var(--color-danger)]">Provisioning failed</h2>
-            <p class="mt-1 text-sm text-[var(--color-text-dim)]">Please contact support.</p>
-          {:else}
-            <div class="mx-auto mb-3 h-12 w-12 animate-spin rounded-full border-3 border-[var(--color-accent)] border-t-transparent"></div>
-            <h2 class="text-lg font-semibold text-[var(--color-text-strong)]">Setting up your Organization</h2>
-          {/if}
-        </div>
-        <div class="flex flex-col gap-3">
-          {#each provision.steps as step}
-            <div class="flex items-center gap-3">
-              {#if step.status === 'completed'}
-                <div class="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-success)]">
-                  <svg class="h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
-                  </svg>
-                </div>
-              {:else if step.status === 'running'}
-                <div class="h-6 w-6 animate-spin rounded-full border-2 border-[var(--color-accent)] border-t-transparent"></div>
-              {:else}
-                <div class="h-6 w-6 rounded-full border border-[var(--color-border)]"></div>
-              {/if}
-              <span class="text-sm {step.status === 'completed' ? 'text-[var(--color-text)]' : step.status === 'running' ? 'text-[var(--color-accent)] font-medium' : 'text-[var(--color-text-dimmer)]'}">{step.name}</span>
-            </div>
-          {/each}
-        </div>
-        {#if provision.status === 'completed'}
-          <a
-            href={consoleLaunchHref(
-              localStorage.getItem('org-token') || '',
-              localStorage.getItem('org-refresh-token') || '',
-              { slug: (typeof localStorage !== 'undefined' ? localStorage.getItem('org-active-org-slug') : null) || undefined },
-            )}
-            class="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-success)] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-success)]/90 no-underline"
-          >
-            Go to Console
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/>
-            </svg>
-          </a>
-        {/if}
-      </div>
-
     <!-- Auth Section -->
-    {:else if !user}
+    {#if !user}
       <div class="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-8">
         <h2 class="mb-6 text-center text-lg font-semibold text-[var(--color-text-strong)]">Sign in to continue</h2>
 

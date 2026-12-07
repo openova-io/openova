@@ -201,6 +201,13 @@
 # allow-org-services; a plain pod of org-services is dropped by the
 # baseline-default-deny of catalyst-system, which no rule for it opens.
   {"name": "provisioning-to-catalyst-api", "from": {"namespace": "org-services", "labels": {"app": "org-provisioning"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
+# CTL-710: the Organization gateway relays the state stream of an Organization
+# (GET /api/v1/internal/organizations/{id}/stream). A dial Pod with its label
+# app=org-gateway is admitted by baseline-allow-gateway-org-stream of
+# bp-catalyst-platform and by the pods entries of allow-catalyst-system and
+# allow-org-services; a plain pod of org-services stays denied (the row
+# org-services-to-catalyst-api).
+  {"name": "org-gateway-to-catalyst-api", "from": {"namespace": "org-services", "labels": {"app": "org-gateway"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
   {"name": "org-services-to-catalyst-api", "from": {"namespace": "org-services"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "deny"},
   {"name": "keycloak-to-gateway", "from": {"namespace": "keycloak"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
   {"name": "oidc-gate-to-gateway", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},

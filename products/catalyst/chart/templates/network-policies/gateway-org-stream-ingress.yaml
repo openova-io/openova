@@ -1,0 +1,72 @@
+{{- /*
+CiliumNetworkPolicy — catalyst-api ingress for the Organization gateway's
+relay of the state stream of an Organization (CTL-710).
+
+WHAT THIS ADMITS
+───────────────────────────────────────────────────────────────────────────
+The Organization gateway (Deployment `gateway` of namespace org-services, pod
+label `app: org-gateway`, templates/org-services/gateway.yaml) serves
+GET /api/stream/organizations/{id} to the Organization console and the
+storefront by relaying the in-cluster stream:
+
+  http://catalyst-api.catalyst-system.svc.cluster.local:8080
+      /api/v1/internal/organizations/{id}/stream
+
+authenticated with its projected ServiceAccount token (TokenReview on the API
+side). `baseline-default-deny` of baseline-catalyst-system.yaml, this file's
+sibling, selects every pod of catalyst-system, and its ingress list does not
+name org-services (org-services is in its EGRESS list only), so without this
+policy every stream times out at the catalyst-system ingress hook and the
+two front ends stay on their 60-second fallback.
+
+WHY A SEPARATE POLICY
+───────────────────────────────────────────────────────────────────────────
+The same reason as provisioning-org-create-ingress.yaml: the blanket ingress
+rule carries no `toPorts`, and the stream needs ONE workload (the gateway
+pods, never the whole org-services namespace) reaching ONE workload
+(catalyst-api) on ONE port (8080). Cilium admits the union of every policy
+that selects an endpoint, so this is purely additive;
+`tests/gateway-org-stream-ingress.sh` asserts the selector, the peer and the
+port.
+
+CLUSTERMESH
+───────────────────────────────────────────────────────────────────────────
+bp-catalyst-platform runs both ends in region A (G2 #2574); the cluster key is
+still named, the idiom of the siblings, so the rule keeps matching a source of
+the peer region.
+*/}}
+{{- if .Values.security.baselineCnp.enabled }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: baseline-allow-gateway-org-stream
+  namespace: catalyst-system
+  labels:
+    openova.io/managed-by: catalyst-baseline
+    openova.io/policy-tier: baseline
+    catalyst.openova.io/component: gateway-org-stream-cnp
+  annotations:
+    policies.openova.io/title: Catalyst-API Organization-Stream Ingress From The Organization Gateway
+    policies.openova.io/description: |
+      Admits the Organization gateway's pods of namespace org-services, and no
+      other pod of it, to catalyst-api's Service port only, for the
+      ServiceAccount-authenticated state stream of an Organization
+      (GET /api/v1/internal/organizations/{id}/stream, CTL-710).
+spec:
+  description: "org-services/app=org-gateway -> catalyst-api:8080 — state stream of an Organization (CTL-710)."
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: catalyst-api
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: org-services
+            k8s:app: org-gateway
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+{{- end }}

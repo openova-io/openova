@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -16,6 +17,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 )
@@ -42,6 +44,10 @@ type routeDeps struct {
 	// orgIntake serves the internal create route of the storefront
 	// (internal/orgintake, CTL-205). buildRouter makes it.
 	orgIntake *orgintake.Route
+	// orgStream serves the internal state stream of one Organization, read
+	// by the Organization gateway (internal/orgstream, CTL-710). buildRouter
+	// makes it.
+	orgStream *orgstream.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -58,6 +64,9 @@ func buildRouter(d routeDeps) chi.Router {
 	d.providers = providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster))
 	d.modelKeys = modelkeys.New(log, os.Getenv("CATALYST_OPENBAO_ADDR"), (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)
 	d.orgIntake = orgintake.New(log, jobauth.InCluster, orgIntakeIntent.deps, h.InstallInitialApplications, os.Getenv)
+	streamBus := orgstream.NewBus() // one bus subscription per process (CTL-710)
+	streamBus.Start(log, strings.TrimSpace(os.Getenv("CATALYST_NATS_URL")))
+	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
