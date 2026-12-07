@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T07:30:10Z` |
+| Last refreshed | `2026-12-07T07:45:11Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9533](https://github.com/openova-io/openova/issues/9533) | NET-127 Mesh and encryption evidence without exec | Other |
 | [#9535](https://github.com/openova-io/openova/issues/9535) | NET-161 Audit run and flow report | Other |
 | [#9537](https://github.com/openova-io/openova/issues/9537) | CTL-126 One robot per Organization as committer | Other |
 | [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9923](https://github.com/openova-io/openova/issues/9923) | CMP-131 Daily snapshot, history route and screen; the unread history bucket goes | Other |
 | [#9926](https://github.com/openova-io/openova/issues/9926) | SOV-331 The planted pool-domain credential leaves a child Sovereign | Other |
 | [#9934](https://github.com/openova-io/openova/issues/9934) | CLD-177 Admission rule on the module address of a Workspace | Other |
+| [#9937](https://github.com/openova-io/openova/issues/9937) | AIP-285 A usage record lands in the billing engine | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
+| 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:03 | [#9932](https://github.com/openova-io/openova/pull/9932) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:58 | [#9931](https://github.com/openova-io/openova/pull/9931) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T00:11 | [#9901](https://github.com/openova-io/openova/pull/9901) | #7087 | docs(ledger): plan update |
 | 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
 | 2026-12-07T01:41 | [#9898](https://github.com/openova-io/openova/pull/9898) | fix(speech): the chart's documents name the kit key that rea |  |
-| 2026-12-06T22:08 | [#9896](https://github.com/openova-io/openova/pull/9896) | #7087 | docs(ledger): plan update |
-| 2026-12-06T23:56 | [#9895](https://github.com/openova-io/openova/pull/9895) | #9889 | refactor(compliance): delete the old compliance pages and th |
 
 ---
 
