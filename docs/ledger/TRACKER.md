@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T14:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-07T15:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9558](https://github.com/openova-io/openova/issues/9558) | SOV-330 The pool-domain manager is used only when a parent allocates a child | Other |
 | [#9562](https://github.com/openova-io/openova/issues/9562) | NET-162 Allow rules and enforcement, ring 1 (observability and scanners) | Other |
 | [#9568](https://github.com/openova-io/openova/issues/9568) | NET-132 Mesh authentication mode cluster | Other |
 | [#9574](https://github.com/openova-io/openova/issues/9574) | NET-324 First boot on a managed cluster: the platform installs and owns Cilium | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9953](https://github.com/openova-io/openova/issues/9953) | BSS-201 Collector interface and registry; the existing collector behind it | Other |
 | [#9963](https://github.com/openova-io/openova/issues/9963) | CMP-076 Delete the parent's enforce patch | Other |
 | [#9968](https://github.com/openova-io/openova/issues/9968) | PRD-307 The release train switches transcription on and declares model-transcrip | Other |
+| [#9971](https://github.com/openova-io/openova/issues/9971) | BSS-133 The engine books request counts and audio seconds | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T14:52 | [#9970](https://github.com/openova-io/openova/pull/9970) | #7087 | docs(ledger): plan update |
+| 2026-12-07T14:45 | [#9969](https://github.com/openova-io/openova/pull/9969) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:56 | [#9967](https://github.com/openova-io/openova/pull/9967) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:39 | [#9965](https://github.com/openova-io/openova/pull/9965) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:35 | [#9964](https://github.com/openova-io/openova/pull/9964) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:03 | [#9932](https://github.com/openova-io/openova/pull/9932) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:58 | [#9931](https://github.com/openova-io/openova/pull/9931) | #7087 | docs(ledger): plan update |
-| 2026-12-07T05:36 | [#9930](https://github.com/openova-io/openova/pull/9930) | #7087 | docs(ledger): plan update |
-| 2026-12-07T05:29 | [#9929](https://github.com/openova-io/openova/pull/9929) | #7087 | docs(ledger): plan update |
 
 ---
 
