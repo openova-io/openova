@@ -12649,7 +12649,7 @@ packages:
   due: null
   budget:
     files: 120
-    lines: 6500
+    lines: 6800
   repeatable: false
   ticket_rev: 2
   dropped: false
@@ -12775,7 +12775,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-160, SOV-230, SOV-240]
-  after: [FND-011, FND-095, FND-203, CLD-143, CLD-173, SOV-020, SOV-137, SOV-175, SOV-231, SOV-241, SOV-242, SOV-340, SOV-343, SOV-344, SOV-410, SOV-430, SOV-521, SOV-522, SOV-523, SOV-760, NET-040, NET-080, SVC-040, SVC-041, CTL-346, CTL-347, CTL-801]
+  after: [FND-011, FND-095, FND-182, FND-203, CLD-023, CLD-131, CLD-132, CLD-133, CLD-143, CLD-144, CLD-171, CLD-173, SOV-020, SOV-132, SOV-136, SOV-137, SOV-142, SOV-144, SOV-149, SOV-151, SOV-152, SOV-175, SOV-231, SOV-241, SOV-242, SOV-340, SOV-342, SOV-343, SOV-344, SOV-410, SOV-430, SOV-521, SOV-522, SOV-523, SOV-760, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, NET-020, NET-040, NET-071, NET-080, NET-110, NET-131, NET-132, NET-185, SVC-040, SVC-041, SVC-100, SVC-130, SVC-220, CTL-346, CTL-347, CTL-801, AIP-201, INF-060]
   touches:
   - platform/self-sovereign-cutover/chart/values.yaml
   - platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
@@ -12796,6 +12796,10 @@ packages:
   - scripts/check-cutover-version-floor.py
   - products/catalyst/bootstrap/api/internal/handler/cutover_chart_floor.go
   - docs/ledger/deleted-paths.txt
+  - clusters/_template/bootstrap-kit/60-bp-vcluster-helmrepo.yaml
+  - platform/bp-vcluster-helmrepo/chart/**
+  - infra/providers/_shared/cloudinit-control-plane.tftpl
+  - core/cmd/sovereign-ops/internal/releasebuild/**
   resources: []
   flips: []
   implements: []
