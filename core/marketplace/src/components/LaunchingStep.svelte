@@ -38,6 +38,7 @@
   // restriction in the way at all.
 
   import { API_BASE } from '../lib/config';
+  import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
   import type { ProvisionStep } from '../lib/api';
 
@@ -48,7 +49,7 @@
   // #3860 / UAT row 86 — live provisioning-stage timeline.
   //
   // While this interstitial waits for the per-Org console HOST to become
-  // reachable (the console-ready probe below), it ALSO polls the provisioning
+  // reachable (the console-ready probe below), it ALSO reads the provisioning
   // service for the backend workflow's per-stage status and renders it, so the
   // customer watches named stages advance (Creating Organization → Committing
   // manifests → Provisioning vCluster → Deploying <app> → TLS → Health)
@@ -60,8 +61,11 @@
   // the full timeout.
   let stages = $state<ProvisionStep[]>([]);
   let provisionStatus = $state<string>('');
-  const STATUS_POLL_MS = 2000;
-  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+  // CTL-710 — the status is read again when the state stream of the
+  // Organization says that the Organization, an Application, a HelmRelease or
+  // a pod of it changed, not every 2 seconds (lib/orgStream.ts).
+  const STREAM_KINDS = ['organization', 'application', 'helmrelease', 'pod'];
+  let closeStream: (() => void) | null = null;
   let orgId: string | null = null;
 
   const failedStage = $derived(stages.find((s) => s.status === 'failed') ?? null);
@@ -174,17 +178,23 @@
     }
   }
 
-  // Poll the provisioning service for the backend workflow's per-stage status
-  // (#3860). Tolerant like probeReady: a 404 (the provision row not created
-  // yet) or any network/parse error is swallowed and retried — we keep the
-  // last-known stages and keep polling. Contract (store.Provision):
+  // Read the provisioning service for the backend workflow's per-stage status
+  // (#3860): on the ready frame of the state stream of the Organization (or
+  // its failing first), on each change it reports (CTL-710), and every 60
+  // seconds while it is not connected. Each read is numbered (latest): a late
+  // answer never overwrites a newer one. Tolerant like probeReady: a 404 (the
+  // provision row not created yet) or any network/parse error is swallowed —
+  // we keep the last-known stages and read again on the next change. Contract
+  // (store.Provision):
   //   status ∈ pending | provisioning | completed | failed
   //   steps[].status ∈ pending | running | completed | failed
   // A terminal `failed` stops the wait and surfaces which stage broke;
   // `completed` does NOT forward here — the console host's DNS/TLS/HTTPRoute
   // can still be landing, so forwarding stays gated on the readiness probe.
-  async function pollStatusOnce(id: string) {
+  const statusRead = latest();
+  async function readStatus(id: string) {
     if (cancelled || terminated) return;
+    const current = statusRead();
     try {
       const res = await fetch(
         `${API_BASE}/provisioning/tenant/${encodeURIComponent(id)}`,
@@ -194,6 +204,7 @@
         const data = (await res.json().catch(() => null)) as
           | { status?: string; steps?: ProvisionStep[] }
           | null;
+        if (!current()) return;
         if (data && Array.isArray(data.steps)) stages = data.steps;
         if (data && typeof data.status === 'string') provisionStatus = data.status;
         if (data?.status === 'failed') {
@@ -204,10 +215,20 @@
         }
       }
     } catch {
-      // Swallow — keep last-known stages and retry on the next tick.
+      // Swallow — keep last-known stages and read again on the next change.
     }
-    if (cancelled || terminated) return;
-    statusTimer = setTimeout(() => pollStatusOnce(id), STATUS_POLL_MS);
+  }
+
+  // The stream's token: the session the storefront holds, else the one this
+  // page was handed for the console handover (the same session token).
+  function streamToken(p: LaunchParams): string | null {
+    try {
+      const stored = (localStorage.getItem('org-token') || '').trim();
+      if (stored) return stored;
+    } catch {
+      // Storage blocked — fall through to the handed token.
+    }
+    return p.token || null;
   }
 
   function forward(p: LaunchParams) {
@@ -229,7 +250,7 @@
       return;
     }
     const ready = await probeReady(p.host);
-    // A terminal provisioning failure (surfaced by pollStatusOnce) wins over a
+    // A terminal provisioning failure (surfaced by readStatus) wins over a
     // late host-ready — never forward into a dead provision.
     if (cancelled || terminated) return;
     if (ready) {
@@ -245,7 +266,7 @@
   function cleanup() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
-    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (closeStream) { closeStream(); closeStream = null; }
   }
 
   function start() {
@@ -262,9 +283,19 @@
     orgId = resolveOrgId();
     tickTimer = setInterval(() => { elapsedMs = Date.now() - startedAt; }, 1000);
     pollOnce(p);
-    // Kick off the provisioning-stage timeline poll in parallel with the
-    // host-readiness probe. Only when we know which Org to poll.
-    if (orgId) pollStatusOnce(orgId);
+    // Read the provisioning-stage timeline in parallel with the host-readiness
+    // probe, and again on each change of the Organization. Only when we know
+    // which Org to read.
+    if (orgId) {
+      const id = orgId;
+      closeStream = openOrgStream({
+        apiBase: API_BASE,
+        orgId: id,
+        kinds: STREAM_KINDS,
+        token: () => streamToken(p),
+        onChange: () => { void readStatus(id); },
+      });
+    }
   }
 
   function retry() {
@@ -319,8 +350,8 @@
     {:else if phase === 'failed'}
       <!-- Terminal backend failure (#3860). Show WHICH stage failed and STOP —
            never a premature success, never an indefinite spinner on a dead
-           provision. Forwarding is suppressed (pollOnce/pollStatusOnce bail on
-           phase==='failed'). -->
+           provision. Forwarding is suppressed (pollOnce/readStatus bail on
+           terminated, and the stream is closed). -->
       <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-danger)]/15">
         <svg class="h-7 w-7 text-[var(--color-danger)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>

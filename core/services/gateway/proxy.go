@@ -121,12 +121,17 @@ func (ph *ProxyHandler) validateJWT(r *http.Request) (jwt.MapClaims, error) {
 		return nil, jwt.ErrSignatureInvalid
 	}
 
-	tokenStr := strings.TrimPrefix(auth, "Bearer ")
+	return verifyJWT(ph.jwtSecret, strings.TrimPrefix(auth, "Bearer "))
+}
+
+// verifyJWT checks a token signed with secret by an HMAC method and returns
+// its claims.
+func verifyJWT(secret []byte, tokenStr string) (jwt.MapClaims, error) {
 	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, jwt.ErrSignatureInvalid
 		}
-		return ph.jwtSecret, nil
+		return secret, nil
 	})
 	if err != nil || !token.Valid {
 		return nil, jwt.ErrSignatureInvalid
