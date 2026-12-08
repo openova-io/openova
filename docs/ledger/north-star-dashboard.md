@@ -20,12 +20,12 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 
 **Dates, and what each depends on.**
 
-- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 78 a day, which ends about **20 Dec** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
+- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 75 a day, which ends about **21 Dec** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
 - **The new mothership on Hetzner can host new projects the standard way: likely 20 Nov 12:00 UTC** (earliest 16 Nov 02:00, could slip to 25 Nov). Depends on a Hetzner API token with raised project limits (neither exists today); a candidate that reaches a green gate on hw307 first (likely 17 Nov 12:00, could slip to 19 Nov); and how many Hetzner-only defects appear, as the Hetzner pack has not been installed since 22 May.
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 22:30 UTC on 8 Dec):
+**Today in five lines** (the 24 hours to 23:00 UTC on 8 Dec):
 
 1. **Fires:** none in the last 24 hours.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
@@ -37,7 +37,7 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 22:30 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 23:00 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
@@ -887,7 +887,7 @@ hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov
 
 ## Right now
 
-Measured from GitHub at 22:30 UTC on 8 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 23:00 UTC on 8 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
@@ -919,9 +919,9 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | **Work left** | **908 points**. Not yet merged, of 3,452 points in the plan; 2,544 merged. |
 | **Tasks not yet merged** | **264**. Of 1,094 tasks in the plan; 830 merged. |
 | **Scope growth** | **+39% in 26 days**. +965 points since the start, from 2,487 to 3,452; 267 tasks added, +722 points; 16 dropped, -50 points; 127 open tasks re-sized, +293 points; 34 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,443 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 8 Dec 22:30 UTC; not merged: 264 tasks, 908 points; merged, not deployed: 220 tasks, 852 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
-| **Projected end** | **20 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
-| **Velocity, last 3 days** | **78 points a day**. 235 points (55 tasks) merged in the last 72 hours. |
+| **Not yet validated on the environment** | **3,443 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 8 Dec 23:00 UTC; not merged: 264 tasks, 908 points; merged, not deployed: 220 tasks, 852 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
+| **Projected end** | **21 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
+| **Velocity, last 3 days** | **75 points a day**. 225 points (53 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
 | **Not yet merged, by size** | **19 XS, 112 S, 133 M**. XS: 19 tasks, 19 points; S: 112 tasks, 224 points; M: 133 tasks, 665 points. |
 
@@ -954,7 +954,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 5 Dec | 3,398 | 1,069 | 0 | 19 | 81 | 0 | +15 |
 | 6 Dec | 3,445 | 979 | 0 | 31 | 137 | 0 | +47 |
 | 7 Dec | 3,452 | 908 | 0 | 20 | 78 | 0 | +7 |
-| 8 Dec, to 22:30 | 3,452 | 908 | 0 | 0 | 0 | 0 | +0 |
+| 8 Dec, to 23:00 | 3,452 | 908 | 0 | 0 | 0 | 0 | +0 |
 
 <details><summary>Rises of the scope by 10 points or more: 34 (the dots on the grey line)</summary>
 
@@ -1032,14 +1032,14 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 6 Dec | 24 | 31 | 137 | 4.090 | 27,877 | 131.9 | 29.9 |
 | 7 Dec | 24 | 20 | 78 | 3.748 | 34,188 | 187.4 | 48.1 |
 | 8 Dec, so far | 23 | 0 | 0 | 0.006 | 8 | none merged | none merged |
-| Average of the last 72 hours | 72 | 55 | 78 a day |  |  |  |  |
+| Average of the last 72 hours | 72 | 53 | 75 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
 How it is measured. Scope is the published plan on main as it stood at each of its 701 commits so far, the last at 7 Dec 22:00 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 22:30 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 22:30 UTC on 8 December.
+Read from git and the gate records on main at 23:00 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 23:00 UTC on 8 December.
 
 | | Tasks |
 |---|---|
