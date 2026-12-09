@@ -27561,7 +27561,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [CTL-240, SVC-040, SVC-160, SVC-190]
-  after: [FND-011, FND-096, FND-099, FND-102, FND-193, CLD-114, SOV-035, SEC-216, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, SVC-170, SVC-185, SVC-260, SVC-360, CTL-160, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, BSS-141, BSS-201, AIP-115, AIP-141, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-103, ACC-104, ACC-121, PRD-208]
+  after: [FND-011, FND-096, FND-099, FND-102, FND-193, CLD-114, SOV-035, SEC-216, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, SVC-170, SVC-185, SVC-260, SVC-360, CTL-160, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, BSS-141, BSS-201, AIP-115, AIP-141, AIP-203, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-103, ACC-104, ACC-121, PRD-208]
   touches:
   - products/catalyst/chart/crds/blueprint.yaml
   - .github/workflows/preflight-blueprint-crd-cel.yaml
@@ -39416,7 +39416,9 @@ packages:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - docs/generated/components.md
+  - docs/generated/custom-resources.md
   - scripts/check-agent-plane.py
+  - scripts/network-guards-exceptions.tsv
   resources: []
   flips: []
   implements: [AIP-G08]
@@ -39432,9 +39434,9 @@ packages:
   - id: A3
     run: "python3 scripts/generate-catalog.py --check && python3 scripts/generators/components.py --check && a=\"$(grep -c -x -F '  name: bp-kagent' platform/kagent/blueprint.yaml)\" && b=\"$(grep -c -x -F '  name: bp-kagent' products/catalyst/chart/templates/catalog-seed/blueprints.yaml)\" && c=\"$(grep -c -x -F '      \"id\": \"bp-kagent\",' products/catalyst/bootstrap/api/internal/catalog/blueprints.json)\" && d=\"$(grep -c -x -F '    \"id\": \"bp-kagent\",' products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts)\" && e=\"$(grep -c -x -F '| platform/kagent | bp-kagent | bp-kagent | unlisted | - |' docs/generated/components.md)\" && test \"$a$b$c$d$e\" = 11111"
   - id: A4
-    run: "out=\"$(helm template org platform/kagent/chart --namespace acme)\" && test \"$(grep -c -x -F 'kind: RemoteMCPServer' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: ModelConfig' <<<\"$out\")\" = 3 && test \"$(grep -c -x -F 'kind: Agent' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: Harness' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: WorkerPool' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F '      watchNamespaces:' <<<\"$out\")\" = 1 && test \"$(grep -c -F 'tokenPassthrough: true' <<<\"$out\")\" = 4 && test \"$(grep -c -x -F -e 'kind: Secret' -e 'kind: CustomResourceDefinition' <<<\"$out\")\" = 0 && test \"$(grep -c -F -e secretKeyRef -e apiKeySecret -e ExternalSecret -e nodePort -e NodePort -e LoadBalancer -e password <<<\"$out\")\" = 0"
+    run: "bash scripts/helm-dep.sh build platform/kagent/chart > /dev/null && out=\"$(helm template org platform/kagent/chart --namespace acme)\" && test \"$(grep -c -x -F 'kind: RemoteMCPServer' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: ModelConfig' <<<\"$out\")\" = 3 && test \"$(grep -c -x -F 'kind: Agent' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: Harness' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: WorkerPool' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F '      watchNamespaces:' <<<\"$out\")\" = 1 && test \"$(grep -c -F 'tokenPassthrough: true' <<<\"$out\")\" = 4 && test \"$(grep -c -x -F -e 'kind: Secret' -e 'kind: CustomResourceDefinition' <<<\"$out\")\" = 0 && test \"$(grep -c -F -e secretKeyRef -e apiKeySecret -e ExternalSecret -e nodePort -e NodePort -e LoadBalancer -e password <<<\"$out\")\" = 0"
   - id: A5
-    run: "out=\"$(helm template substrate-crds platform/kagent/chart --namespace ate-system --set cluster=true --set clusterSubstrate=false)\" && test \"$(grep -c -x -F 'kind: CustomResourceDefinition' <<<\"$out\")\" = 11 && test \"$(grep -c -x -F '    helm.sh/resource-policy: keep' <<<\"$out\")\" = 11 && (cd platform/kagent/chart/files/crds && sha256sum --quiet --strict -c SHA256SUMS) && test \"$(wc -l < platform/kagent/chart/files/crds/SHA256SUMS)\" = 11 && test \"$(grep -c -x -F -e 'KAGENT_CRDS_VERSION=\"1.0.1\"' -e 'SUBSTRATE_CRDS_VERSION=\"1.0.0\"' platform/kagent/chart/scripts/regenerate.sh)\" = 2"
+    run: "bash scripts/helm-dep.sh build platform/kagent/chart > /dev/null && out=\"$(helm template substrate-crds platform/kagent/chart --namespace ate-system --set cluster=true --set clusterSubstrate=false)\" && test \"$(grep -c -x -F 'kind: CustomResourceDefinition' <<<\"$out\")\" = 11 && test \"$(grep -c -x -F '    helm.sh/resource-policy: keep' <<<\"$out\")\" = 11 && (cd platform/kagent/chart/files/crds && sha256sum --quiet --strict -c SHA256SUMS) && test \"$(wc -l < platform/kagent/chart/files/crds/SHA256SUMS)\" = 11 && test \"$(grep -c -x -F -e 'KAGENT_CRDS_VERSION=\"1.0.1\"' -e 'SUBSTRATE_CRDS_VERSION=\"1.0.0\"' platform/kagent/chart/scripts/regenerate.sh)\" = 2"
   - id: A6
     run: "bash platform/kagent/chart/tests/render.sh platform/kagent/chart && q='[select(.kind == \"CiliumNetworkPolicy\" and .metadata.name == \"kagent-controller\")] | .[0] | [.spec.ingress[].fromEndpoints[] | ((select(has(\"matchLabels\")) | .matchLabels | to_entries | .[] | .key + \"=\" + .value), (select(has(\"matchExpressions\")) | .matchExpressions[] | .key + \" \" + .operator))] | join(\",\")' && out=\"$(helm template org platform/kagent/chart --namespace acme)\" && a=\"$(yq ea -N \"$q\" <<<\"$out\")\" && test \"$a\" = \"k8s:io.kubernetes.pod.namespace=acme,k8s:ate.dev/worker-pool Exists\" && out=\"$(helm template org platform/kagent/chart --namespace acme --set auth.trustedProxy.namespace=proxy --set auth.trustedProxy.podLabels.app=verifier)\" && b=\"$(yq ea -N \"$q\" <<<\"$out\")\" && test \"$b\" = \"k8s:io.kubernetes.pod.namespace=proxy,k8s:app=verifier,k8s:io.kubernetes.pod.namespace=acme,k8s:ate.dev/worker-pool Exists\" && test \"$(grep -c -F \"Inside one Organization a worker that runs that Organization's agent code can state any user of that Organization to that Organization's own controller; it never crosses Organizations (one controller per Organization, a namespaced fence); separating users inside an Organization needs a verifier in front of the workers' calls and is ruled with the next story of the area (AIP-204).\" platform/kagent/README.md)\" = 1"
   rollback: revert
@@ -39444,7 +39446,7 @@ packages:
     files: 60
     lines: 7700
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: 'The chart bp-kagent in two modes, like bp-model-gateway: with cluster true it renders the kagent CRDs and the agent substrate charts with the values of spike AIP-031 (one bootstrap owner, no Organization entry); with cluster false, for one Organization, it renders the kagent controller from its own templates, its database URLs in a ConfigMap and Pod Certificates as the credential, watchNamespaces set to the Organization, the Harness and WorkerPool, one ModelConfig per alias and the RemoteMCPServer of the platform''s tool server with token pass-through, the agent conformance-probe, and the callers and egress policies; it renders no Secret, ExternalSecret, secretKeyRef or apiKeySecret; its Blueprint file and the catalogue name it; gate check AIP-G08 is entered as expected-fail.'
 - id: AIP-204
@@ -44367,7 +44369,7 @@ packages:
   size: M
   lane: CONTRACTS
   depends_on: [MIG-126, MIG-151, MIG-156]
-  after: [FND-011, FND-099, CLD-107, SOV-760, CTL-180, CTL-190, CTL-205, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, CMP-131, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-103, ACC-104, ACC-109, ACC-121]
+  after: [FND-011, FND-099, CLD-107, SOV-760, CTL-180, CTL-190, CTL-205, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, CMP-131, BSS-040, BSS-202, AIP-120, AIP-160, AIP-203, AIP-227, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-103, ACC-104, ACC-109, ACC-121]
   touches:
   - products/vm-migration/api/v1alpha1/migrationwave_types.go
   - products/vm-migration/api/v1alpha1/migration_types.go
