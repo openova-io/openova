@@ -34985,19 +34985,19 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/api && out=\"$(mktemp)\" && go test -count=1 -v ./internal/compliance/... > \"$out\" && test \"$(grep -c -E '^--- PASS: TestOrg' \"$out\")\" = 9 && test \"$(grep -c '^[A-Z]* /api/v1/org/compliance' cmd/api/testdata/routes.golden)\" = 16 && test \"$(grep -c 'path: \"/api/v1/org/compliance/' ../../../../docs/contracts/C9-mutating-routes.yaml)\" = 2 && go test -count=1 -run '^(TestRoutesGolden|TestMutatingRoutesContract)$' ./cmd/api/ > /dev/null"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(mktemp)\" && go test -count=1 -v ./internal/compliance/... > \"$out\" && test \"$(grep -c -E '^--- PASS: TestOrg' \"$out\")\" = 11 && test \"$(grep -c '^[A-Z]* /api/v1/org/compliance' cmd/api/testdata/routes.golden)\" = 16 && test \"$(grep -c 'path: \"/api/v1/org/compliance/' ../../../../docs/contracts/C9-mutating-routes.yaml)\" = 2 && go test -count=1 -run '^(TestRoutesGolden|TestMutatingRoutesContract)$' ./cmd/api/ > /dev/null"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && out=\"$(mktemp)\" && go test -count=1 -v ./internal/handler/ > \"$out\" && test \"$(grep -c -x -E -- '--- PASS: TestOrgComplianceRoutes_AreOnTheOrgAllowlist \\([0-9.]+s\\)' \"$out\")\" = 1"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(mktemp)\" && go test -count=1 -v ./internal/handler/ > \"$out\" && test \"$(grep -c -x -E -- '--- PASS: (TestOrgComplianceRoutes_AreOnTheOrgAllowlist|TestOrgScopeForRequest_SessionMustEqualHost|TestOrgScope_EveryCallerRefusesAnotherOrganization|TestOrgScopeGuard_SovereignAdminKeepsItsReach) \\([0-9.]+s\\)' \"$out\")\" = 4"
   - id: A3
     run: "test \"$(awk '/^- id: CMP-G23$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_org_posture\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2 && cd tests/acceptance/sovereign && out=\"$(mktemp)\" && go test -count=1 -v ./internal/suite/ ./internal/session/ > \"$out\" && test \"$(grep -c -E '^--- PASS: (TestOrgPostureCheck|TestBusiestOrganization|TestMintOrganizationSession) ' \"$out\")\" = 3"
   - id: A4
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture src/lib/useLiveQuery.test.tsx src/pages/sovereign/SovereignSidebar.orgscope.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/orghub\\.test\\.tsx > ' \"$out\")\" = 10 && test \"$(grep -c -E '^ *✓ src/lib/useLiveQuery\\.test\\.tsx > ' \"$out\")\" = 16"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture src/lib/useLiveQuery.test.tsx src/pages/sovereign/SovereignSidebar.orgscope.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/orghub\\.test\\.tsx > ' \"$out\")\" = 13 && test \"$(grep -c -E '^ *✓ src/lib/useLiveQuery\\.test\\.tsx > ' \"$out\")\" = 16"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The compliance API answers the reads, the stream and the decisions of the posture under /api/v1/org/compliance for the Organization of the session only: without a scope a read answers for the whole Organization, a scope outside it answers 403 forbidden-scope, the stream sends the changes of that Organization only, and the decisions are listed, requested and withdrawn inside it only. The posture hub opened by an Organization session reads these routes, hides what is the Sovereign''s, and gate check CMP-G23 is built and expected-fail.'
 - id: CMP-150
@@ -45472,6 +45472,7 @@ packages:
   after: []
   touches:
   - core/controllers/access/cmd/main.go
+  - core/controllers/access/cmd/main_test.go
   - core/controllers/access/internal/broker/pages.go
   - core/controllers/access/internal/broker/recordings.go
   - core/controllers/access/internal/broker/recordings_test.go
@@ -45493,9 +45494,9 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/events/\nNO_COLOR=1 go test -count=1 -v -run '^(TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestEnvelope)$' ./access/internal/broker/ ./access/internal/events/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestEnvelope) ' \"$d/out\")\" || true; test \"$n\" = 5\nn=1; n=\"$(grep -c -E '^--- FAIL' \"$d/out\")\" || true; test \"$n\" = 0\ngo vet ./access/...\nNO_COLOR=1 go test -count=1 ./access/..."
+    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/events/\nCI=1 NO_COLOR=1 go test -count=1 -v -run '^(TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestReplay_InABrowser|TestEnvelope)$' ./access/internal/broker/ ./access/internal/events/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestReplay_InABrowser|TestEnvelope) ' \"$d/out\")\" || true; test \"$n\" = 6\nn=1; n=\"$(grep -c -E '^--- FAIL' \"$d/out\")\" || true; test \"$n\" = 0\ngo vet ./access/...\nCI=1 NO_COLOR=1 go test -count=1 ./access/..."
   - id: A2
-    run: "d=\"$(mktemp -d)\"\ngrep -A10 -x -F -- '- id: ACC-G02' docs/ledger/gates.yaml > \"$d/g\"\nn=0; n=\"$(grep -c -x -E '  state: required|  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-replay|  delivered_by: ACC-112' \"$d/g\")\" || true; test \"$n\" = 3\ngrep -q -F \"test('ACC-G02 \" products/catalyst/bootstrap/ui/e2e/gate/access-replay/acc-g02.spec.ts\ngrep -q -x -F '  - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}' docs/contracts/C3-event-subjects.yaml\npython3 scripts/check-event-subjects.py > \"$d/events\" 2>&1\nprintf 'Work-Package: ACC-112\\n' > \"$d/body\"\npython3 scripts/acceptance-gate.py validate --base origin/main --body-file \"$d/body\""
+    run: "d=\"$(mktemp -d)\"\ngrep -A10 -x -F -- '- id: ACC-G02' docs/ledger/gates.yaml > \"$d/g\"\nn=0; n=\"$(grep -c -x -E '  state: expected-fail|  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-replay|  delivered_by: ACC-112' \"$d/g\")\" || true; test \"$n\" = 3\ngrep -q -F \"test('ACC-G02 \" products/catalyst/bootstrap/ui/e2e/gate/access-replay/acc-g02.spec.ts\ngrep -q -x -F '  - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}' docs/contracts/C3-event-subjects.yaml\npython3 scripts/check-event-subjects.py > \"$d/events\" 2>&1\nprintf 'Work-Package: ACC-112\\n' > \"$d/body\"\npython3 scripts/acceptance-gate.py validate --base origin/main --body-file \"$d/body\""
   rollback: revert
   adr: null
   due: null
@@ -45503,7 +45504,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A reviewer replays a sealed recording in the broker's player page, only after the whole recording verifies against its signed manifest, never one of their own session, and each read of a stream is an event sent before its first byte.
 - id: ACC-113
