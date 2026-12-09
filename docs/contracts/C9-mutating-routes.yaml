@@ -284,6 +284,7 @@ routes:
   - {component: chargeback, method: PATCH, path: "/api/v1/sources/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/sources/{id}/credential", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/sources/{id}/purge-excluded", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: chargeback, method: POST, path: "/api/v1/sources/{id}/usage/import", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/sources/{id}/verify", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/statements/run", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/statements/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}

@@ -14,8 +14,8 @@ import (
 // client talks to a running chargeback as the operator, through the same
 // public API a person uses. Everything the API can do is done here so the
 // product's own validation, auditing and upsert semantics apply; only the
-// usage ledger (which has no endpoint — the collectors write it) goes to the
-// store directly.
+// usage ledger (which no endpoint writes as the showcase needs it — the
+// collectors write it) goes to the store directly.
 type client struct {
 	base   string
 	header string // TRUSTED_FORWARD_AUTH_HEADER name
@@ -419,32 +419,4 @@ func (c *client) monthlyCostOfSource(customerID, sourceID string, from, to time.
 		}
 	}
 	return res, nil
-}
-
-// importUsageCSV offers one month's records to a source's CSV import
-// endpoint. The endpoint belongs to the target model (`file` sources import
-// their own usage); where it does not exist the caller writes the ledger
-// through the store instead, which is what the collectors do.
-func (c *client) importUsageCSV(sourceID string, csv []byte) error {
-	req, err := http.NewRequest("POST", c.base+"/api/v1/sources/"+sourceID+"/usage/import", bytes.NewReader(csv))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "text/csv")
-	if c.email != "" && c.header != "" {
-		req.Header.Set(c.header, c.email)
-	}
-	if c.cookie != "" {
-		req.AddCookie(&http.Cookie{Name: "cb_session", Value: c.cookie})
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &errStatus{Code: resp.StatusCode, Method: "POST", Path: "/api/v1/sources/" + sourceID + "/usage/import", Body: string(raw)}
-	}
-	return nil
 }

@@ -580,12 +580,13 @@ checks:
 - id: BSS-G11
   title: Bill file import
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Bill file import
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_bill_file.go
   delivered_by: BSS-202
 - id: BSS-G12
   title: Usage statement accepted
