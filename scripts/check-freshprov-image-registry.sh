@@ -236,6 +236,11 @@ fail() { echo "FAIL: $1" >&2; EXIT=1; }
 # registered repository registers the repositories the chart names (in a
 # private copy of the repository list) and builds once more.
 RENDER_STATUS_FILE="${RENDER_STATUS_FILE:-$(mktemp)}"
+# The cluster both renders describe (NET-310): the Kubernetes of a Sovereign (k3s
+# v1.35.10+k3s1, infra/providers/*/variables.tf; Helm 3.16 assumes v1.31, below the
+# kubeVersion of bp-gateway-api) and the seven kinds bp-cilium needs served at
+# gateway.networking.k8s.io/v1, which bp-gateway-api installs before it.
+RENDER_CLUSTER=(--kube-version v1.35.10 --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy")
 render_status() { cat "$RENDER_STATUS_FILE" 2>/dev/null; }
 dep_build() { ( cd "$1" && HELM_DEP_TIMEOUT="${DEP_TIMEOUT:-120s}" "${SELF_ROOT}/scripts/helm-dep.sh" build >/dev/null 2>&1 ); }
 # add_dep_repos <dir>: one definition, shared with the release workflow's dependency build.
@@ -275,10 +280,10 @@ render_chart() {
   fi
   if [ "$#" -ge 4 ]; then
     out="$(cd "$dir" && timeout "${RENDER_TIMEOUT:-45s}" helm template "$2" . --namespace "$3" -f "$4" \
-      --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 --skip-schema-validation 2>"${RENDER_STATUS_FILE}.err")" || rc=$?
+      --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 "${RENDER_CLUSTER[@]}" --skip-schema-validation 2>"${RENDER_STATUS_FILE}.err")" || rc=$?
     if [ "$rc" -ne 0 ]; then printf 'fail' > "$RENDER_STATUS_FILE"; return 0; fi
   else
-    out="$( (cd "$dir" && timeout "${RENDER_TIMEOUT:-45s}" helm template guard . 2>/dev/null) || true )"
+    out="$( (cd "$dir" && timeout "${RENDER_TIMEOUT:-45s}" helm template guard . "${RENDER_CLUSTER[@]}" 2>/dev/null) || true )"
   fi
   [ -n "$out" ] || printf 'empty' > "$RENDER_STATUS_FILE"
   printf '%s' "$out"

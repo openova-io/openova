@@ -8,7 +8,7 @@
 # admission contract on a disposable kind cluster ahead of Phase 8a.
 #
 # What this validates:
-#   1. Cilium 1.19.3 (the platform/cilium/chart pin) with `gatewayAPI.enabled=true` registers the `cilium`
+#   1. Cilium 1.20.4 (the platform/cilium/chart pin) with `gatewayAPI.enabled=true` registers the `cilium`
 #      GatewayClass and reports it Accepted.
 #   2. The per-Sovereign Gateway shape from
 #      `clusters/_template/bootstrap-kit/01-cilium.yaml` (HTTP listener)
@@ -85,31 +85,37 @@ jobs:
           EOF
       - name: Set up kind cluster (no kindnet, kube-proxy disabled)
         uses: helm/kind-action@v1
+        # The minor of the kit's k3s (k3s_version, infra/providers/*/variables.tf): 1.35,
+        # as in preflight-bootstrap-kit.yaml. kind v0.24.0 brought Kubernetes 1.31,
+        # whose API server rejects the CEL of the v1.6.1 definitions (bp-gateway-api
+        # Chart.yaml, kubeVersion ">=1.32.0-0").
         with:
-          version: v0.24.0
+          version: v0.33.0
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
           cluster_name: preflight-c
           # Disable default CNI + kube-proxy so Cilium can take over both
           # roles (matches the Sovereign k3s shape: --flannel-backend=none
           # + --disable-kube-proxy in cloud-init).
           config: ${{ runner.temp }}/kind-preflight-c.yaml
 
-      - name: Install Gateway API CRDs (v1.3.0 experimental — what a live Sovereign runs with Cilium 1.19.3)
+      - name: Install Gateway API CRDs (v1.6.1 experimental — what a live Sovereign runs with Cilium 1.20.4; server-side, the HTTPRoute CRD is over the client-side annotation limit)
         run: |
-          kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.3.0/experimental-install.yaml
+          kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml
           kubectl wait --for=condition=Established --timeout=60s \
             crd/gateways.gateway.networking.k8s.io \
             crd/httproutes.gateway.networking.k8s.io \
             crd/gatewayclasses.gateway.networking.k8s.io \
             crd/referencegrants.gateway.networking.k8s.io \
             crd/grpcroutes.gateway.networking.k8s.io \
-            crd/tlsroutes.gateway.networking.k8s.io
+            crd/tlsroutes.gateway.networking.k8s.io \
+            crd/backendtlspolicies.gateway.networking.k8s.io
 
       - name: Install Cilium with Gateway API enabled
         run: |
           helm repo add cilium https://helm.cilium.io/
           helm repo update
           helm install cilium cilium/cilium \
-            --version 1.19.3 \
+            --version 1.20.4 \
             --namespace kube-system \
             --set kubeProxyReplacement=true \
             --set k8sServiceHost=preflight-c-control-plane \

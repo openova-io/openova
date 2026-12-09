@@ -261,9 +261,12 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	if err := os.WriteFile(vfile, values, 0o600); err != nil {
 		return r, err
 	}
-	// The flags of the kit render, scripts/check-freshprov-image-registry.sh render_chart.
+	// The flags of the kit render, scripts/check-freshprov-image-registry.sh render_chart
+	// (its RENDER_CLUSTER: the Kubernetes of a Sovereign and the seven Gateway API kinds
+	// bp-cilium needs at v1, NET-310).
 	text, err := e.cmd(nil, dir, nil, "helm", "template", name, ".", "--namespace", r.target, "-f", vfile,
-		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2", "--skip-schema-validation")
+		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
+		"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy", "--skip-schema-validation")
 	if err != nil {
 		return r, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
 	}

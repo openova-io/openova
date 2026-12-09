@@ -45,11 +45,17 @@ func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, 
 	}
 }
 
+// gatewayV1 is served before bp-cilium installs (bp-gateway-api installs it first), and the
+// Cilium 1.20 chart refuses to render without these seven kinds (templates/gateway-api-kinds-required.yaml).
+const gatewayV1 = "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway," +
+	"gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute," +
+	"gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
+
 // helmTemplate renders a chart folder with helm template, with the values
-// file when it is not empty.
+// file when it is not empty, on a cluster that serves gatewayV1.
 func helmTemplate(bin string) func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
 	return func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
-		args := []string{"template", release, dir, "--namespace", namespace, "--include-crds"}
+		args := []string{"template", release, dir, "--namespace", namespace, "--include-crds", "--api-versions", gatewayV1}
 		if values != "" {
 			args = append(args, "--values", values)
 		}

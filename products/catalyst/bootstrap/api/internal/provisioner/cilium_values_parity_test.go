@@ -48,6 +48,7 @@
 package provisioner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -400,9 +401,68 @@ func TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin(t *testing.T) {
 		t.Fatalf("could not extract the cilium dependency version pin from platform/cilium/chart/Chart.yaml")
 	}
 
-	want := "helm upgrade --install cilium cilium/cilium --version " + pin
-	if !strings.Contains(tpl, want) {
-		t.Errorf("cloud-init bootstrap install must pin the SAME cilium version as the bp-cilium chart dependency (%q). Drift = an unsupported in-place multi-minor CNI upgrade mid-Phase-1 on every fresh prov (#4706).", pin)
+	// Node start-up data may stay one minor behind the chart: first boot installs
+	// that release and Flux moves it to the pin through the kit (Cilium 1.20.4 over
+	// the 1.19.3 of first boot). Cilium upgrades one minor at a time, so the
+	// bootstrap pin is the chart's pin or the minor just below it: never newer,
+	// never two minors behind.
+	const prefix = "helm upgrade --install cilium cilium/cilium --version "
+	i := strings.Index(tpl, prefix)
+	if i < 0 {
+		t.Fatalf("cloud-init has no %q", prefix)
+	}
+	boot := strings.Fields(tpl[i+len(prefix):])[0]
+	ok, err := bootWithinOneMinor(boot, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Errorf("cloud-init bootstrap installs cilium %s and the bp-cilium chart pins %s: the bootstrap must pin the chart's version or the minor just below it. Drift beyond that = an unsupported in-place multi-minor CNI upgrade mid-Phase-1 on every fresh prov", boot, pin)
+	}
+}
+
+// bootWithinOneMinor is the rule of TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin:
+// the Cilium of first boot (boot) is the chart's pin, or the minor just below it in the
+// same major.
+func bootWithinOneMinor(boot, pin string) (bool, error) {
+	var bMaj, bMin, bPatch, pMaj, pMin, pPatch int
+	if _, err := fmt.Sscanf(boot, "%d.%d.%d", &bMaj, &bMin, &bPatch); err != nil {
+		return false, fmt.Errorf("bootstrap cilium version %q: %w", boot, err)
+	}
+	if _, err := fmt.Sscanf(pin, "%d.%d.%d", &pMaj, &pMin, &pPatch); err != nil {
+		return false, fmt.Errorf("chart cilium pin %q: %w", pin, err)
+	}
+	return boot == pin || (bMaj == pMaj && bMin == pMin-1), nil
+}
+
+// TestCiliumValuesParity_BootWithinOneMinorRule holds the rule itself, so a looser
+// or stricter rule fails here even while the tree's two versions still pass it.
+func TestCiliumValuesParity_BootWithinOneMinorRule(t *testing.T) {
+	cases := []struct {
+		name, boot, pin string
+		want            bool
+	}{
+		{"equal", "1.20.4", "1.20.4", true},
+		{"one minor behind", "1.19.3", "1.20.4", true},
+		{"one minor behind, newer patch", "1.19.9", "1.20.0", true},
+		{"two minors behind", "1.18.6", "1.20.4", false},
+		{"three minors behind", "1.17.0", "1.20.4", false},
+		{"one minor newer", "1.21.0", "1.20.4", false},
+		{"same minor, newer patch", "1.20.5", "1.20.4", false},
+		{"other major, minor just below", "0.19.3", "1.20.4", false},
+		{"other major, same minor", "2.20.4", "1.20.4", false},
+	}
+	for _, c := range cases {
+		got, err := bootWithinOneMinor(c.boot, c.pin)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: boot %s, pin %s: got %v, want %v", c.name, c.boot, c.pin, got, c.want)
+		}
+	}
+	if _, err := bootWithinOneMinor("1.20", "1.20.4"); err == nil {
+		t.Errorf("a version without a patch must be refused")
 	}
 }
 
