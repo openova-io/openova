@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T23:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-09T23:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T23:40 | [#10091](https://github.com/openova-io/openova/pull/10091) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:15 | [#10088](https://github.com/openova-io/openova/pull/10088) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:11 | [#10087](https://github.com/openova-io/openova/pull/10087) | #7087 | docs(ledger): plan update |
 | 2026-12-09T22:54 | [#10086](https://github.com/openova-io/openova/pull/10086) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-09T15:11 | [#10055](https://github.com/openova-io/openova/pull/10055) | #7087 | docs(ledger): plan update |
 | 2026-12-09T15:41 | [#10054](https://github.com/openova-io/openova/pull/10054) | #10022 | fix: repair the generated intent schemas after the AccessTar |
 | 2026-12-09T14:31 | [#10053](https://github.com/openova-io/openova/pull/10053) | #7087 | docs(ledger): plan update |
-| 2026-12-09T13:40 | [#10052](https://github.com/openova-io/openova/pull/10052) | #7087 | docs(ledger): plan update |
 
 ---
 
