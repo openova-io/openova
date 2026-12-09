@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T02:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-09T02:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -316,6 +316,7 @@ flowchart LR
 | 2026-12-07T20:33 | [#9995](https://github.com/openova-io/openova/pull/9995) | fix(ci): the integration job gets a time limit with margin f |  |
 | 2026-12-07T21:56 | [#9993](https://github.com/openova-io/openova/pull/9993) | #7087 | docs(ledger): plan update |
 | 2026-12-07T21:56 | [#9992](https://github.com/openova-io/openova/pull/9992) | #7087 | docs(ledger): plan update |
+| 2026-12-09T02:01 | [#9991](https://github.com/openova-io/openova/pull/9991) | #9987 | feat(chart): switch stage policy of the intent lock to deny  |
 | 2026-12-07T18:46 | [#9989](https://github.com/openova-io/openova/pull/9989) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:42 | [#9986](https://github.com/openova-io/openova/pull/9986) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:34 | [#9985](https://github.com/openova-io/openova/pull/9985) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T13:39 | [#9965](https://github.com/openova-io/openova/pull/9965) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:35 | [#9964](https://github.com/openova-io/openova/pull/9964) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:30 | [#9962](https://github.com/openova-io/openova/pull/9962) | #7087 | docs(ledger): plan update |
-| 2026-12-07T12:47 | [#9961](https://github.com/openova-io/openova/pull/9961) | #7087 | docs(ledger): plan update |
 
 ---
 
