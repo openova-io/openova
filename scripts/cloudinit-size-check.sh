@@ -471,6 +471,8 @@ fixture_worker_huawei() {
     region                     = "me-east-215-a"
     enable_unattended_upgrades = true
     enable_fail2ban            = true
+    node_role                  = "edge"
+    node_taint                 = "catalyst.openova.io/edge=true:NoSchedule"
 HCL
   printf '    registry_mirror_yaml       = file("%s")\n' "${WORKER_REGISTRY_FILE}"
 }
