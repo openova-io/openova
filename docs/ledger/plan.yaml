@@ -36597,7 +36597,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-122, CTL-331]
-  after: [FND-088, FND-204, CLD-107, SVC-040, CTL-195, CTL-710, CMP-101, BSS-111, BSS-113, BSS-131, BSS-132, BSS-141, BSS-201, BSS-202, AIP-111, ACC-103, ACC-107, ACC-111]
+  after: [FND-088, FND-204, CLD-107, SVC-040, CTL-195, CTL-710, CMP-101, BSS-111, BSS-113, BSS-131, BSS-132, BSS-141, BSS-201, BSS-202, AIP-111, ACC-103, ACC-107, ACC-111, ACC-112]
   touches:
   - core/services/billing/store/store.go
   - core/services/billing/handlers/outbox_relay.go
@@ -43862,7 +43862,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-123, CTL-300, CTL-320]
-  after: [CTL-045, FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, BSS-132, AIP-111, ACC-103, ACC-107, ACC-111]
+  after: [CTL-045, FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, BSS-132, AIP-111, ACC-103, ACC-107, ACC-111, ACC-112]
   touches:
   - products/vm-migration/internal/hooks/**
   - products/vm-migration/internal/events/**
@@ -45415,29 +45415,41 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-111]
-  after: [FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, BSS-132, AIP-111]
+  after: []
   touches:
-  - core/controllers/access/internal/broker/recordings.go
-  - core/controllers/access/web/src/player.ts
-  - core/controllers/access/web/replay.html
+  - core/controllers/access/cmd/main.go
   - core/controllers/access/internal/broker/pages.go
+  - core/controllers/access/internal/broker/recordings.go
+  - core/controllers/access/internal/broker/recordings_test.go
+  - core/controllers/access/internal/broker/server.go
+  - core/controllers/access/internal/events/events.go
+  - core/controllers/access/internal/events/events_test.go
+  - core/controllers/access/web/player.js
+  - core/controllers/access/web/replay.html
+  - core/controllers/access/web/web.go
   - docs/contracts/C3-event-subjects.yaml
-  - products/catalyst/bootstrap/ui/e2e/gate/access/acc-g02.spec.ts
   - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/ui/e2e/gate/access-replay/acc-g02.spec.ts
   resources: []
   flips: [ACC-G02]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'recordings' core/controllers/access/internal/broker/server.go"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/events/\nNO_COLOR=1 go test -count=1 -v -run '^(TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestEnvelope)$' ./access/internal/broker/ ./access/internal/events/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestEnvelope) ' \"$d/out\")\" || true; test \"$n\" = 5\nn=1; n=\"$(grep -c -E '^--- FAIL' \"$d/out\")\" || true; test \"$n\" = 0\ngo vet ./access/...\nNO_COLOR=1 go test -count=1 ./access/..."
+  - id: A2
+    run: "d=\"$(mktemp -d)\"\ngrep -A10 -x -F -- '- id: ACC-G02' docs/ledger/gates.yaml > \"$d/g\"\nn=0; n=\"$(grep -c -x -E '  state: required|  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-replay|  delivered_by: ACC-112' \"$d/g\")\" || true; test \"$n\" = 3\ngrep -q -F \"test('ACC-G02 \" products/catalyst/bootstrap/ui/e2e/gate/access-replay/acc-g02.spec.ts\ngrep -q -x -F '  - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}' docs/contracts/C3-event-subjects.yaml\npython3 scripts/check-event-subjects.py > \"$d/events\" 2>&1\nprintf 'Work-Package: ACC-112\\n' > \"$d/body\"\npython3 scripts/acceptance-gate.py validate --base origin/main --body-file \"$d/body\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Recordings routes with reviewer rule, own-session rule, write-ahead replay event and verification before the first byte; player page.
+  delivers: A reviewer replays a sealed recording in the broker's player page, only after the whole recording verifies against its signed manifest, never one of their own session, and each read of a stream is an event sent before its first byte.
 - id: ACC-113
   title: The sign-in probe no longer expects the removed remote-access web page
   area: ACC
