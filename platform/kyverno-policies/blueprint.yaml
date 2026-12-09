@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-kyverno-policies
 spec:
-  version: 1.0.87
+  version: 1.0.88
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
