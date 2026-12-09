@@ -193,3 +193,47 @@ func TestEvaluatorSetJudgesStabilityCertificateDelivery(t *testing.T) {
 		}
 	}
 }
+
+// continuums is a snapshot of a cluster that holds only the Continuums.
+type continuums []*unstructured.Unstructured
+
+func (c continuums) List(kind string, _ labels.Selector) ([]*unstructured.Unstructured, error) {
+	if kind != "continuum" {
+		return nil, nil
+	}
+	return c, nil
+}
+
+// TestEvaluatorSetJudgesContinuity: the wired set holds continuity-healthy
+// (CMP-113), and its row reaches the read model on the Application the
+// Continuum governs, with the Continuum as the evidence: a Degraded
+// Continuum fails continuity-healthy on the Application acme/shop.
+func TestEvaluatorSetJudgesContinuity(t *testing.T) {
+	app := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps.openova.io/v1", "kind": "Application",
+		"metadata": map[string]any{"namespace": "acme", "name": "shop"}}}
+	cr := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "dr.openova.io/v1", "kind": "Continuum",
+		"metadata": map[string]any{"namespace": "acme", "name": "shop"},
+		"spec":     map[string]any{"applicationRef": "acme/shop"},
+		"status":   map[string]any{"phase": "Degraded", "converged": false}}}
+	r := compliance.NewCacheResolver(nil)
+	var fs []compliance.Finding
+	for _, e := range evaluatorSet(evaluators.Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}) {
+		if !slices.Contains(e.Kinds(), "application") {
+			continue
+		}
+		for _, row := range e.Evaluate(context.Background(), continuums{cr}, app) {
+			ev, err := syntheticEvent("c", row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fs = append(fs, adapters.Evaluator{}.Apply(ev, r)...)
+		}
+	}
+	want := compliance.SubjectKey{Cluster: "c", Namespace: "acme", Kind: "Application", Name: "shop"}
+	evidence := compliance.ObjectRef{APIVersion: "dr.openova.io/v1", Kind: "Continuum", Namespace: "acme", Name: "shop"}
+	if len(fs) != 1 || fs[0].Check != evaluators.CheckContinuityHealthy || fs[0].Result != compliance.Fail ||
+		fs[0].Subject != want || fs[0].Evidence != evidence {
+		t.Errorf("an Application over a Degraded Continuum gave the findings %+v, want one fail of %s on %v with the evidence %v",
+			fs, evaluators.CheckContinuityHealthy, want, evidence)
+	}
+}

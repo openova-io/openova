@@ -75,10 +75,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, Link } from '@tanstack/react-router'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
+import { SELF_QUERY_KEY, fetchSovereignSelf, type SovereignSelf } from '@/shared/lib/sovereignSelf'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { sovereignPathOrDeployments } from '@/shared/lib/sovereignPaths'
 import { useQuery } from '@tanstack/react-query'
-import { API_BASE } from '@/shared/config/urls'
 
 import { PortalShell } from './PortalShell'
 import { useDeploymentEvents } from './useDeploymentEvents'
@@ -157,27 +157,6 @@ interface CellHoverInfo {
   depth: number
 }
 
-/** What the page reads of GET /api/v1/sovereign/self: status.regionSeparation
- *  of the Sovereign object of its own cluster and the message of its
- *  condition RegionSeparation (NET-213). The route leaves out what the
- *  object does not hold. */
-interface SelfSeparation {
-  regionSeparation?: unknown
-  regionSeparationMessage?: unknown
-}
-
-/** One answer of GET /api/v1/sovereign/self, under the query key that
- *  useResolvedDeploymentId uses, so the page reads the answer the console
- *  already holds. A Sovereign route that answers 404 (the mothership) or
- *  fails gives null. */
-const SELF_QUERY_KEY = ['sovereign', 'self'] as const
-
-async function fetchSelf(): Promise<SelfSeparation | null> {
-  const res = await fetch(`${API_BASE}/v1/sovereign/self`, { credentials: 'include' })
-  if (!res.ok) return null
-  return (await res.json()) as SelfSeparation
-}
-
 function text(v: unknown): string {
   return typeof v === 'string' ? v : ''
 }
@@ -234,10 +213,11 @@ export function Dashboard({
   const isReady = (snapshot?.status ?? '').trim().toLowerCase() === 'ready'
 
   // NET-213 — the region separation of this Sovereign, as its own self
-  // route answers it. Nothing is shown when the answer carries neither.
-  const selfQuery = useQuery<SelfSeparation | null>({
+  // route answers it, from the one answer of the self route the console
+  // holds. Nothing is shown when the answer carries neither.
+  const selfQuery = useQuery<SovereignSelf | null>({
     queryKey: SELF_QUERY_KEY,
-    queryFn: fetchSelf,
+    queryFn: fetchSovereignSelf,
     staleTime: Infinity,
     retry: false,
   })

@@ -1003,12 +1003,13 @@ checks:
 - id: CMP-G18
   title: Continuity equals the Continuum object
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: [multi-region]
   proof: running
   asserts: Continuity equals the Continuum object
+  implementation: tests/acceptance/sovereign/internal/suite/check_continuity.go
   delivered_by: CMP-113
 - id: CMP-G19
   title: A crash-looping seed fails the stability check

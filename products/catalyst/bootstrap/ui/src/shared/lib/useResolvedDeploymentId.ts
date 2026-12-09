@@ -1,14 +1,7 @@
 import { useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { API_BASE } from '@/shared/config/urls'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
-
-interface SovereignSelf {
-  deploymentId: string
-  sovereignFQDN: string
-}
-
-const SELF_QUERY_KEY = ['sovereign', 'self'] as const
+import { SELF_QUERY_KEY, fetchSovereignSelf, type SovereignSelf } from '@/shared/lib/sovereignSelf'
 
 /**
  * useResolvedDeploymentId — resolves the active deployment id from either
@@ -54,14 +47,7 @@ export function useResolvedDeploymentId(): {
   const enabled = isSovereign || !params.deploymentId
   const q = useQuery<SovereignSelf | null>({
     queryKey: SELF_QUERY_KEY,
-    queryFn: async () => {
-      const res = await fetch(`${API_BASE}/v1/sovereign/self`, {
-        credentials: 'include',
-      })
-      if (res.status === 404) return null
-      if (!res.ok) return null
-      return (await res.json()) as SovereignSelf
-    },
+    queryFn: fetchSovereignSelf,
     enabled,
     staleTime: Infinity,
     retry: false,

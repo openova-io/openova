@@ -401,6 +401,26 @@ checks:
     remediation: >-
       Make the schedule's runs succeed again: read the newest run's logs and
       the state of its storage location, then let the next run complete.
+  # continuity (resilience; CMP-113, rule C: one finding per Application a
+  # Continuum governs, from the status the continuum controller writes on it,
+  # judged by the API's evaluator)
+  - id: continuity-healthy
+    title: Continuity groups are healthy and converged
+    source: evaluator
+    axis: resilience
+    severity: high
+    ownerSide: organization
+    description: >-
+      The Continuum that governs the Application states the phase Healthy and
+      is converged: every region file names the desired Primary. It fails when
+      the phase is Degraded or Failed. While the phase is Pending,
+      Transitioning or Unknown, or Healthy and not yet converged, or not yet
+      stated, the result is a warning. An Application no Continuum governs is
+      not applicable.
+    remediation: >-
+      Read the Continuum's phase, its transition message and its conditions,
+      fix the region, the database member or the release they name, and let
+      the continuum controller converge the group on its desired Primary.
   # stability, certificates, delivery (CMP-114: one finding per Pod, rolled up
   # to its workload, per Certificate and per HelmRelease or Kustomization,
   # judged by the API's evaluator from the status of the object)

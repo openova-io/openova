@@ -26,19 +26,21 @@ func wiredEvaluators(cfg Config) []Evaluator {
 		OnPods(NewHPAEvaluator(cfg)), OnPods(NewOTelEvaluator(cfg)), OnPods(NewHubbleEvaluator(cfg)),
 		OnPods(NewHarborEvaluator(cfg)), OnPods(NewFluxEvaluator(cfg)), NewBackupEvaluator(cfg),
 		OnPods(NewStabilityEvaluator(cfg)), NewCertificateEvaluator(cfg), NewGitOpsEvaluator(cfg),
+		NewContinuityEvaluator(cfg),
 	}
 }
 
-// floodScene is one cluster with five subjects: the Pod acme/web-abc, the
+// floodScene is one cluster with six subjects: the Pod acme/web-abc, the
 // Deployment acme/web that mounts no claim, the StatefulSet acme/db that the
 // Velero schedule daily covers, with the run daily-1 ten hours ago, the
-// Certificate acme/web-tls, Ready and valid for 60 days, and the HelmRelease
-// flux-system/web, Ready.
+// Certificate acme/web-tls, Ready and valid for 60 days, the HelmRelease
+// flux-system/web, Ready, and the Application acme/shop that the Continuum
+// continuum/shop governs, Healthy and converged.
 type floodScene struct {
 	cfg                       Config
 	snap                      *fakeSnapshot
 	pod, dep, sts, sched, run *unstructured.Unstructured
-	cert, rel                 *unstructured.Unstructured
+	cert, rel, app, cr        *unstructured.Unstructured
 	events                    chan Event
 	rec                       *recorder
 	stop                      func()
@@ -66,10 +68,13 @@ func startFloodScene(t *testing.T, now func() time.Time, opts ...func(*Config)) 
 	s.cert = obj("cert-manager.io/v1", "Certificate", "acme", "web-tls", nil, nil,
 		ready("True", "Ready", "", map[string]any{"notAfter": backupNow.Add(60 * 24 * time.Hour).Format(time.RFC3339)}))
 	s.rel = obj("helm.toolkit.fluxcd.io/v2", "HelmRelease", "flux-system", "web", nil, nil, ready("True", "UpgradeSucceeded", "", nil))
+	s.app = application("acme", "shop")
+	s.cr = continuum("continuum", "shop", "acme/shop", continuumStatus("Healthy", true, "promoted"))
 	s.snap = &fakeSnapshot{by: map[string][]*unstructured.Unstructured{
 		"pod": {s.pod}, "deployment": {s.dep}, "statefulset": {s.sts}, "cnpgcluster": {},
 		"veleroschedule": {s.sched}, "velerobackup": {s.run}, "cnpgscheduledbackup": {}, "cnpgbackup": {},
 		"horizontalpodautoscaler": {}, "replicaset": {}, "certificate": {s.cert}, "helmrelease": {s.rel}, "kustomization": {},
+		"application": {s.app}, "continuum": {s.cr},
 	}}
 	s.rec = &recorder{}
 	s.events = make(chan Event) // unbuffered: a send returns once the engine took it, so the event before it is handled
@@ -78,22 +83,28 @@ func startFloodScene(t *testing.T, now func() time.Time, opts ...func(*Config)) 
 	s.settle()
 	start := s.rec.Snapshot()
 	s.startRows = len(start)
+	shop := 0
 	for _, e := range start {
 		switch e.report.Resource.Name {
 		case "web-abc":
 			s.podPolicies = append(s.podPolicies, e.report.Policy)
 		case "db":
 			s.stsPolicies = append(s.stsPolicies, e.report.Policy)
+		case "shop":
+			if e.report.Policy == CheckContinuityHealthy && e.report.Result == ResultPass {
+				shop++
+			}
 		}
 		if e.report.Resource.Name == "db" && e.report.Policy == CheckBackupRecent {
 			s.deadline = e.report.NextChange.Time
 		}
 	}
 	// The first judgement: six rows of the Pod, two of each backup subject,
-	// one of the Certificate and one of the HelmRelease.
-	if s.startRows != 12 || len(s.podPolicies) != 6 || len(s.stsPolicies) != 2 || s.deadline.IsZero() {
-		t.Fatalf("first judgement: %d rows (Pod %v, StatefulSet %v, deadline %v), want 12: 6 of the Pod, 2 of the Deployment, 2 of the StatefulSet with a deadline, 1 of the Certificate, 1 of the HelmRelease: %s",
-			s.startRows, s.podPolicies, s.stsPolicies, s.deadline, describe(start))
+	// one of the Certificate, one of the HelmRelease and the one
+	// continuity-healthy pass of the Application.
+	if s.startRows != 13 || len(s.podPolicies) != 6 || len(s.stsPolicies) != 2 || s.deadline.IsZero() || shop != 1 {
+		t.Fatalf("first judgement: %d rows (Pod %v, StatefulSet %v, deadline %v, %d continuity-healthy pass of shop), want 13: 6 of the Pod, 2 of the Deployment, 2 of the StatefulSet with a deadline, 1 of the Certificate, 1 of the HelmRelease, 1 pass of the Application shop: %s",
+			s.startRows, s.podPolicies, s.stsPolicies, s.deadline, shop, describe(start))
 	}
 	return s
 }
@@ -107,7 +118,8 @@ func (s *floodScene) settle() {
 }
 
 // statusOnly returns event i of a stream of status-only updates: of every
-// subject, of the schedule and of the run. No verdict depends on them.
+// subject, of the schedule, of the run and of the Continuum. No verdict
+// depends on them.
 func (s *floodScene) statusOnly(i int) []Event {
 	with := func(o *unstructured.Unstructured, value int64, field ...string) *unstructured.Unstructured {
 		c := o.DeepCopy()
@@ -123,6 +135,8 @@ func (s *floodScene) statusOnly(i int) []Event {
 		{Cluster: "alpha", Kind: "velerobackup", Object: with(s.run, n, "progress", "itemsBackedUp")},
 		{Cluster: "alpha", Kind: "certificate", Object: with(s.cert, n, "revision")},
 		{Cluster: "alpha", Kind: "helmrelease", Object: with(s.rel, n, "observedGeneration")},
+		{Cluster: "alpha", Kind: "application", Object: with(s.app, n, "observedGeneration")},
+		{Cluster: "alpha", Kind: "continuum", Object: with(s.cr, n, "observedGeneration")},
 	}
 }
 
@@ -165,8 +179,8 @@ func TestEngine_StatusOnlyEventsPublishNoRow(t *testing.T) {
 	const n = 100
 	s.flood(n)
 	if got := s.since(); len(got) != 0 {
-		t.Fatalf("%d status-only events over 5 subjects, a schedule and a run published %d rows after the first judgement, want 0: %s",
-			7*n, len(got), describe(got))
+		t.Fatalf("%d status-only events over 6 subjects, a schedule, a run and a Continuum published %d rows after the first judgement, want 0: %s",
+			9*n, len(got), describe(got))
 	}
 }
 

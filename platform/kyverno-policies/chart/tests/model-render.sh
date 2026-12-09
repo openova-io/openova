@@ -7,7 +7,7 @@
 #
 #   1  the template renders exactly one document: apiVersion
 #      compliance.openova.io/v1alpha1, kind ComplianceModel, name default;
-#   2  spec.checks holds 32 checks, the list of model/checks.yaml verbatim and
+#   2  spec.checks holds 33 checks, the list of model/checks.yaml verbatim and
 #      in its order; every other field of spec but exemptions and frameworks is
 #      model/model.yaml verbatim;
 #   3  spec.exemptions names the 20 exempt namespaces of values.yaml, each with
@@ -24,7 +24,7 @@
 #   6  the model names exactly the kyverno checks whose policy the same render installs
 #      (CMP-042, check CMP-G03): in one full render, the ids of the checks of
 #      source kyverno in spec.checks (the two of source trivy-vulnerability,
-#      CMP-091, the five of source evaluator, CMP-111 and CMP-114, and the four of the
+#      CMP-091, the six of source evaluator, CMP-111, CMP-113 and CMP-114, and the four of the
 #      sources trivy-configaudit, trivy-exposedsecret and trivy-rbac, CMP-092,
 #      have no policy)
 #      are the names of the validating policies (every
@@ -34,7 +34,7 @@
 #      forbid-local-path-storage in the model), for the values of the local
 #      provider pack's kit (clusters/_template/providers/local/kit/
 #      policy-values.yaml, which turns forbidLocalPath off: the check is not in
-#      the model, the other 31 are those of model/checks.yaml verbatim and in
+#      the model, the other 32 are those of model/checks.yaml verbatim and in
 #      order), and with each check's values block turned off alone (--set
 #      compliancePolicies.<valuesKey>.enabled=false: the check leaves both, and
 #      every framework);
@@ -120,7 +120,7 @@ assert_model() {
   expect "1 one document" "$(grep -c '^kind:' "$out" || true)" "1"
   expect "1 apiVersion, kind and name" "$(yq '.apiVersion + " " + .kind + " " + .metadata.name' "$out")" \
     "compliance.openova.io/v1alpha1 ComplianceModel default"
-  expect "2 32 checks" "$(yq '.spec.checks | length' "$out")" "32"
+  expect "2 33 checks" "$(yq '.spec.checks | length' "$out")" "33"
   got="$(yq -o=json -I=0 '.spec.checks | sort_keys(..)' "$out")"
   want="$(yq -o=json -I=0 '.checks | sort_keys(..)' "$chart/model/checks.yaml")"
   [ "$got" = "$want" ] && echo "$TAG PASS 2 the checks are model/checks.yaml verbatim" ||

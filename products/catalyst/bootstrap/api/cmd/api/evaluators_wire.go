@@ -131,6 +131,7 @@ func evaluatorSet(cfg evaluators.Config) []evaluators.Evaluator {
 		evaluators.OnPods(evaluators.NewStabilityEvaluator(cfg)), // stable-7d, CMP-114
 		evaluators.NewCertificateEvaluator(cfg),                  // certificate-valid, CMP-114
 		evaluators.NewGitOpsEvaluator(cfg),                       // gitops-in-sync, CMP-114
+		evaluators.NewContinuityEvaluator(cfg),                   // continuity-healthy, CMP-113
 	}
 }
 
