@@ -12264,6 +12264,7 @@ packages:
   depends_on: [SOV-180, SOV-134]
   after: []
   touches:
+  - core/controllers/organization/internal/gitops/plan_quota_plus_platform_stack_test.go
   - docs/ledger/plan/found/SOV-182.md
   - products/catalyst/bootstrap/api/internal/handler/auth.go
   - products/catalyst/bootstrap/api/internal/handler/auth_handover.go
@@ -12305,7 +12306,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: 'The API reads the parent''s issuer from ORIGIN_PARENT_FQDN, the chart base of the catalog from REGISTRY_HOST and REGISTRY_PATH_CHARTS, and the mail relay of an Organization''s realm from MAIL_MODE relay, MAIL_RELAY_HOST and MAIL_RELAY_PORT, at run time from the variables document; a document that does not exist keeps the compiled values; a present document is judged whole against one table of required keys and allowed values, and a document that cannot be read or is invalid is never taken for absent: the last good answer stands, and without one the API fails closed (only its own issuer, a 503 from the catalog, no Organization overlay written or committed); the PIN mail links the console the Sovereign signs as; the literal count of the API drops from 18 to 17.'
 - id: SOV-183
