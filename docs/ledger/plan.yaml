@@ -34848,7 +34848,7 @@ packages:
     files: 60
     lines: 9300
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: Route R17 of the compliance API writes the posture of a Sovereign as an OSCAL 1.1.2 component-definition or as the assessment-results document of one framework, live or of a dated snapshot, with the counts of route R15 and the same bytes for two equal requests, validated against the NIST schemas pinned in the repository by the guard check-oscal-export; the framework detail of the posture hub saves the assessment results as served, and gate check CMP-G25 is built and expected-fail.
 - id: CMP-131
