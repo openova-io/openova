@@ -51,10 +51,12 @@ type g04World struct {
 	base        []cldG04Node // the nodes of the bootstrap pool
 	noConfigMap string       // a ConfigMap the region does not have
 
-	// The definition nodepools.compose.openova.io and its Composition.
+	// The definition <contract>s.compose.openova.io and its Composition.
+	contract    string              // the contract: nodepool, or virtualmachine for gate check INF-G03
+	images      map[string]any      // the document of ConfigMap catalyst-infra/machine-images
 	defaultComp string              // the default Composition the definition names
 	compPack    string              // the pack whose Composition is installed, "" for the provider's
-	revision    string              // GITOPS_REVISION of sovereign-release, which the Kustomization provider-pack substitutes
+	revision    string              // the GITOPS_REVISION the Kustomization provider-pack substitutes
 	raw         bool                // the Composition is installed as committed: no variable substituted
 	comp        func(o kube.Object) // a change of the installed Composition
 	collide     bool                // a Workspace of every name exists before the walk
@@ -105,7 +107,7 @@ type g04Commit struct {
 func newG04World(t *testing.T, provider string) *g04World {
 	return &g04World{t: t, provider: provider, lag: 2, files: map[string]g04File{}, answers: map[string][]string{},
 		vars:        map[string]string{"PROVIDER": provider, "SOVEREIGN_FQDN": "t42.omani.works"},
-		defaultComp: "nodepool-native", revision: "v0.1.7",
+		contract: "nodepool", defaultComp: "nodepool-native", revision: "v0.1.7",
 		folder: "./clusters/t42.omani.works/regions/me-east-215-a",
 		facts:  map[string]any{"region_code": "mea", "sovereign_fqdn": "t42.omani.works", "deployment_id": "d1"},
 		inputs: map[string]any{"default_worker_flavor": "s7n.large.4", "regions": []any{
@@ -167,7 +169,7 @@ func (w *g04World) kubectl(r kube.Region, ctx context.Context, stdin io.Reader, 
 		return w.configMap(configMap[2], configMap[1])
 	case joined == "get kustomizations.kustomize.toolkit.fluxcd.io sovereign-region -n flux-system -o json":
 		return g04JSON(w.t, map[string]any{"spec": map[string]any{"path": w.folder}}), nil
-	case joined == "get compositeresourcedefinitions.apiextensions.crossplane.io nodepools.compose.openova.io -o json":
+	case joined == "get compositeresourcedefinitions.apiextensions.crossplane.io "+w.contract+"s.compose.openova.io -o json":
 		spec := map[string]any{"group": "compose.openova.io"}
 		if w.defaultComp != "" {
 			spec["defaultCompositionRef"] = map[string]any{"name": w.defaultComp}
@@ -205,11 +207,8 @@ func (w *g04World) configMap(ns, name string) ([]byte, error) {
 	switch ns + "/" + name {
 	case "flux-system/sovereign-variables":
 		data = w.vars
-	case "flux-system/sovereign-release": // gate check INF-G03 reads it
-		data = map[string]string{}
-		if w.revision != "" {
-			data["GITOPS_REVISION"] = w.revision
-		}
+	case "catalyst-infra/machine-images": // gate check INF-G03 reads it
+		data = map[string]string{"machine-images.auto.tfvars.json": string(g04JSON(w.t, w.images))}
 	case "catalyst-infra/infrastructure-facts":
 		data = map[string]string{"facts.auto.tfvars.json": string(g04JSON(w.t, w.facts))}
 	case "catalyst-infra/sovereign-base-inputs":
@@ -225,7 +224,7 @@ func (w *g04World) configMap(ns, name string) ([]byte, error) {
 // provider-pack substitutes. A pack of this test without a Composition of its
 // own gets the local one with its module path.
 func (w *g04World) composition(r kube.Region, name string) ([]byte, error) {
-	if name != "nodepool-native" {
+	if name != w.contract+"-native" {
 		return nil, fmt.Errorf(`[%s] kubectl get %s %s -o json: exit status 1: Error from server (NotFound): %s %q not found`, r.ID, cldG04Compositions, name, cldG04Compositions, name)
 	}
 	pack := cmp.Or(w.compPack, w.provider)
@@ -233,7 +232,7 @@ func (w *g04World) composition(r kube.Region, name string) ([]byte, error) {
 	if pack != "huawei" && pack != "local" {
 		src = "local"
 	}
-	b, err := os.ReadFile(filepath.Clean(filepath.Join(cldG04Repo, "clusters", "_template", "providers", src, "compositions", "nodepool-native.yaml")))
+	b, err := os.ReadFile(filepath.Clean(filepath.Join(cldG04Repo, "clusters", "_template", "providers", src, "compositions", w.contract+"-native.yaml")))
 	if err != nil {
 		w.t.Errorf("the Composition of the pack %s: %v", src, err)
 		return nil, err

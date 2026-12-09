@@ -1,7 +1,8 @@
 # The inputs of the unit module virtualmachine of the Huawei pack, by source:
 # the machine's values (spec.forProvider.vars), the image catalogue (ConfigMap
 # catalyst-infra/machine-images), the facts, and the bootstrap module's secret
-# inputs (the cloud credential) and inputs. Only the credential is sensitive.
+# inputs (the cloud credential) and inputs. The credential and the start-up
+# data user_data (from the Secret the machine names) are sensitive.
 # A key no variable declares is ignored with a warning. The checks that span
 # variables (the image, the region, the zone) are preconditions of the server.
 
@@ -130,6 +131,7 @@ variable "user_data" {
   description = "First-boot configuration of the server (cloud-config). Empty: none. A change after creation is not applied: the server keeps the configuration it booted with."
   default     = ""
   nullable    = false
+  sensitive   = true
 }
 
 variable "implementation" {

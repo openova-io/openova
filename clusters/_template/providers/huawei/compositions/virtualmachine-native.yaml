@@ -1,0 +1,204 @@
+# Composition virtualmachine-native of the Huawei pack (contract C6, sections
+# Compositions and selection, Workspace object and Inputs; INF-230): a
+# VirtualMachine (platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml)
+# becomes one unit Workspace of the module
+# infra/providers/huawei/day2/virtualmachine, named as the machine in the
+# machine's namespace, external name <namespace>-<name>. The overlay of the
+# pack lists this file; the Flux Kustomization provider-pack substitutes
+# GITOPS_REPO_URL and GITOPS_REVISION.
+#
+# The machine's fields go in spec.forProvider.vars, in the module's order:
+# the data disks and the ingress rules as JSON, which OpenTofu reads as HCL
+# for the module's list variables (the definition's patterns keep `$`, `%`,
+# `{` and `\` out of every value of both). The module names a disk's size
+# size_gib, so the JSON of the data disks has the key sizeGiB replaced; a
+# disk name cannot hold that text. The implementation is native, the key of
+# refs in the image catalogue. The variable files are the module's, in its
+# order: the image catalogue (ConfigMap machine-images of the machine's
+# namespace, schema infra/providers/_contract/machine-images.schema.json),
+# the facts, the bootstrap module's secret inputs (the cloud credential) and
+# inputs. When the machine names spec.userDataSecretRef, the value of that
+# key of that Secret of the machine's own namespace, raw cloud-config, is the
+# one environment variable TF_VAR_user_data of the Workspace (env[0] by
+# secretKeyRef): never an inline variable, never a variable file, so the
+# Secret sets user_data and nothing else (an environment variable is
+# OpenTofu's lowest precedence: every composed variable wins over it); no
+# reference, no environment entry. The machine's outputs cloud_id, provider_id, private_address and
+# power_state become status.cloudId, status.providerId, status.privateAddress
+# and status.powerState. Deleting the VirtualMachine deletes the Workspace,
+# which destroys the server and its data disks.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: virtualmachine-native
+  labels:
+    compose.openova.io/contract: virtualmachine
+    compose.openova.io/implementation: native
+spec:
+  compositeTypeRef:
+    apiVersion: compose.openova.io/v1alpha1
+    kind: VirtualMachine
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: workspace
+            base:
+              apiVersion: opentofu.m.upbound.io/v1beta1
+              kind: Workspace
+              metadata:
+                labels:
+                  compose.openova.io/workspace-class: unit
+              spec:
+                providerConfigRef:
+                  kind: ClusterProviderConfig
+                  name: cloud
+                forProvider:
+                  source: Remote
+                  module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/virtualmachine?ref=${GITOPS_REVISION}
+                  vars:
+                    - key: machine_name
+                      value: ""
+                    - key: machine_namespace
+                      value: ""
+                    - key: flavor
+                      value: ""
+                    - key: image
+                      value: ""
+                    - key: stateless
+                      value: "false"
+                    - key: power_state
+                      value: Running
+                    - key: zone
+                      value: ""
+                    - key: root_disk_gib
+                      value: ""
+                    - key: data_disks
+                      value: "[]"
+                    - key: private_address
+                      value: ""
+                    - key: ingress
+                      value: "[]"
+                    - key: implementation
+                      value: native
+                  varFiles:
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: machine-images
+                        key: machine-images.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: infrastructure-facts
+                        key: facts.auto.tfvars.json
+                    - source: SecretKey
+                      format: JSON
+                      secretKeyRef:
+                        name: sovereign-base-secret-inputs
+                        key: secret.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: sovereign-base-inputs
+                        key: inputs.auto.tfvars.json
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: metadata.namespace
+                    - fromFieldPath: metadata.name
+                  strategy: string
+                  string:
+                    fmt: "%s-%s"
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.vars[0].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.namespace
+                toFieldPath: spec.forProvider.vars[1].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.flavor
+                toFieldPath: spec.forProvider.vars[2].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.image
+                toFieldPath: spec.forProvider.vars[3].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.stateless
+                toFieldPath: spec.forProvider.vars[4].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.powerState
+                toFieldPath: spec.forProvider.vars[5].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.zone
+                toFieldPath: spec.forProvider.vars[6].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.rootDisk.sizeGiB
+                toFieldPath: spec.forProvider.vars[7].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.dataDisks
+                toFieldPath: spec.forProvider.vars[8].value
+                transforms:
+                  - type: string
+                    string:
+                      type: Convert
+                      convert: ToJson
+                  - type: string
+                    string:
+                      type: Replace
+                      replace:
+                        search: '"sizeGiB":'
+                        replace: '"size_gib":'
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.privateAddress
+                toFieldPath: spec.forProvider.vars[9].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.ingress
+                toFieldPath: spec.forProvider.vars[10].value
+                transforms:
+                  - type: string
+                    string:
+                      type: Convert
+                      convert: ToJson
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.userDataSecretRef
+                toFieldPath: spec.forProvider.env[0].secretKeyRef
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.userDataSecretRef.name
+                toFieldPath: spec.forProvider.env[0].name
+                transforms:
+                  - type: match
+                    match:
+                      patterns:
+                        - type: regexp
+                          regexp: '.+'
+                          result: TF_VAR_user_data
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.cloud_id
+                toFieldPath: status.cloudId
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.provider_id
+                toFieldPath: status.providerId
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.private_address
+                toFieldPath: status.privateAddress
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.power_state
+                toFieldPath: status.powerState

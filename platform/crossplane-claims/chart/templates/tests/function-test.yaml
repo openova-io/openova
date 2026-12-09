@@ -24,7 +24,8 @@ functionTest.image overrides it.
 */ -}}
 {{- $files := list
   "xrds/cloudadoption.yaml"
-  "xrds/nodepool.yaml" }}
+  "xrds/nodepool.yaml"
+  "xrds/virtualmachine.yaml" }}
 {{- $names := list }}
 {{- range $file := $files }}
 {{- range $doc := splitList "\n---" (include (printf "%s/%s" $.Template.BasePath $file) $) }}

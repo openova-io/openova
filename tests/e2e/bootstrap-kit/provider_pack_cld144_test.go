@@ -192,8 +192,8 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"hetzner": {"HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"Composition <nil>/nodepool-native", "HelmRelease flux-system/bp-huawei-evs-csi"},
-		"local":   {"Composition <nil>/nodepool-native"},
+		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)

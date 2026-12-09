@@ -229,6 +229,11 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
+      - name: Install OpenTofu (the start-up data test of INF-G03 runs it)
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_version: 1.11.6
+          tofu_wrapper: false
       - name: go vet + test (proves each assertion helper can FAIL)
         working-directory: tests/acceptance/sovereign
         run: |

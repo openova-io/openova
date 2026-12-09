@@ -41,7 +41,7 @@ awk 'f { sub(/^ *value: "/, ""); sub(/"$/, ""); print; exit } /^ *- name: XRDS$/
   | tr ' ' '\n' | sed '/^$/d' | sort > "$TMP/got.txt"
 [ -s "$TMP/want.txt" ] || fail "the default render holds no CompositeResourceDefinition"
 diff "$TMP/want.txt" "$TMP/got.txt" > "$TMP/names.diff" || { cat "$TMP/names.diff" >&2; fail "the test does not read exactly the CompositeResourceDefinitions of the default render"; }
-grep -q -F 'value: "xcloudadoptions.compose.openova.io nodepools.compose.openova.io"' "$TMP/default-test.yaml" || fail "the test does not read xcloudadoptions.compose.openova.io and nodepools.compose.openova.io"
+grep -q -F 'value: "xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io"' "$TMP/default-test.yaml" || fail "the test does not read xcloudadoptions.compose.openova.io, nodepools.compose.openova.io and virtualmachines.compose.openova.io"
 grep -q -F 'resources: ["compositeresourcedefinitions"]' "$TMP/default-test.yaml" || fail "the test ClusterRole does not name compositeresourcedefinitions"
 grep -q -F 'verbs: ["get"]' "$TMP/default-test.yaml" || fail "the test ClusterRole grants more than get"
 grep -q -F 'name: crossplane-system-crossplane-claims-function-test' "$TMP/default-test.yaml" || fail "the cluster-wide names do not carry the namespace"

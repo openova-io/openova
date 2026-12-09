@@ -1,0 +1,30 @@
+# A virtual machine of the Huawei pack, the shape the chart of
+# bp-virtual-machine renders in its Application's namespace (contract C6,
+# sections Compositions and selection and Single writer; INF-230). The writer
+# fills __NAME__ (machine name), __FLAVOR__, __IMAGE__ (a key of the image
+# catalogue, ConfigMap machine-images of the namespace) and __ZONE__ (empty:
+# the region's zone). The Composition virtualmachine-native of the pack
+# (clusters/_template/providers/huawei/compositions/virtualmachine-native.yaml)
+# makes it the unit Workspace of the module day2/virtualmachine, whose
+# variable files carry the image catalogue, the facts, the cloud credential
+# and the bootstrap inputs.
+#
+# image changes only on a stateless machine; no disk shrinks; zone and
+# network.privateAddress are fixed at creation; flavor, powerState, ingress
+# and the list of data disks may change. Deleting it destroys the server and
+# its data disks.
+apiVersion: compose.openova.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  flavor: "__FLAVOR__"
+  image: "__IMAGE__"
+  zone: "__ZONE__"
+  rootDisk:
+    sizeGiB: 40
+  dataDisks: []
+  network:
+    privateAddress: ""
+    ingress: []
