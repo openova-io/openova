@@ -36924,6 +36924,9 @@ packages:
   - products/chargeback/internal/collector/focusfile/plugin.go
   - products/chargeback/internal/collector/focusfile/testdata/focus-1.0.csv
   - products/chargeback/internal/collector/focusfile/testdata/focus-1.2.csv
+  - products/chargeback/internal/store/usage.go
+  - products/chargeback/internal/store/usage_import_integration_test.go
+  - products/chargeback/internal/store/usage_test.go
   - tests/acceptance/sovereign/internal/suite/check_bss_bill_file.go
   - tests/acceptance/sovereign/internal/suite/check_bss_bill_file_test.go
   - tests/acceptance/sovereign/internal/suite/testdata/focus-1.0.csv
@@ -36936,7 +36939,7 @@ packages:
     expect: "absent 0"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd products/chargeback && go vet ./... && test -z \"$(gofmt -l internal/collector/focusfile internal/api/usage_import.go internal/api/usage_import_test.go internal/api/usage_import_integration_test.go internal/api/server.go cmd/chargeback/main.go cmd/seed-history)\" && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestImportFixtures|TestFixturesAreWellFormed|TestImportRefusesAWholeFile|TestImportReadErrors|TestImportWithOnlyRequiredColumns|TestImportShortRow|TestImportHeaderForms|TestChargeCategoryFilter|TestRowRules|TestRowsOfOneKey|TestImportStoreAnswers|TestClass|TestParseQuantity|TestFormatMicros|TestParseTime|TestPluginContract|TestAuthorizationUsageImportRefusals)$' ./internal/collector/focusfile ./internal/api | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 17"
+    run: "set -o pipefail; cd products/chargeback && go vet ./... && test -z \"$(gofmt -l internal/collector/focusfile internal/api/usage_import.go internal/api/usage_import_test.go internal/api/usage_import_integration_test.go internal/api/server.go internal/store/usage.go internal/store/usage_test.go internal/store/usage_import_integration_test.go cmd/chargeback/main.go cmd/seed-history)\" && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestImportFixtures|TestFixturesAreWellFormed|TestImportRefusesAWholeFile|TestImportReadErrors|TestImportWithOnlyRequiredColumns|TestImportShortRow|TestImportHeaderForms|TestChargeCategoryFilter|TestRowRules|TestRowsOfOneKey|TestCorrection|TestImportStoreAnswers|TestClass|TestParseQuantity|TestFormatMicros|TestParseTime|TestPluginContract|TestAuthorizationUsageImportRefusals|TestDedupeUsageKeepsTheLastRecordPerKey|TestDedupeUsageSortsByKey)$' ./internal/collector/focusfile ./internal/api ./internal/store | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 20"
   - id: A2
     run: "set -o pipefail; cd tests/acceptance/sovereign && go vet ./internal/suite && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestBillFileCheck|TestBillFileSameQuantity|TestBillFileCheckNeedsARegion|TestBillFileIsTheChargebackFixture|TestBillFileLedgerIsTheFile)$' ./internal/suite | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 5"
   - id: A3
@@ -36948,7 +36951,7 @@ packages:
     files: 60
     lines: 3500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A sovereign-admin imports a FOCUS bill file into a customer's file source, and its usage rows become the ledger rows the bill is priced from.
 - id: BSS-203
