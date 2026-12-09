@@ -1,0 +1,353 @@
+package broker
+
+// This file is the ingest of a recording on port 8081 (ACC-111): a session
+// pod's agent puts each chunk of each stream, in order, and the controller,
+// the only holder of the bucket's key, stores it locked and chained to the
+// one before it. The pod never holds a storage credential.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+)
+
+// The largest chunk the ingest takes, and the header of its SHA-256.
+const (
+	MaxChunk     = 4 << 20
+	HeaderDigest = "X-Chunk-SHA256"
+)
+
+// Ingest keeps, for each session, what each of its streams stored last
+// (read back from the store after a restart) and since when its chunks fail
+// to be stored, and wakes the session reconciler at most once per Every so it
+// writes the progress into the status.
+type Ingest struct {
+	Store recording.Store
+	Wake  chan<- event.GenericEvent
+	Every time.Duration
+	Now   func() time.Time
+
+	mu sync.Mutex
+	m  map[types.UID]*recState
+}
+
+type recState struct {
+	session      *accessv1.AccessSession // name and namespace, for a wake-up
+	closed       bool
+	failingSince time.Time
+	woke         time.Time
+	timer        *time.Timer
+	streams      map[string]*streamState
+}
+
+// streamState is what a stream stored last. Its lock is held while one chunk
+// of the stream is checked and stored, so the chunks of a stream are stored
+// one at a time and in order.
+type streamState struct {
+	mu          sync.Mutex
+	loaded      bool
+	seq         int
+	prev, chain [32]byte
+	bytes       int64
+}
+
+// Progress is a session's recording as the ingest stored it.
+type Progress struct {
+	Streams      []accessv1.RecordingStream
+	FailingSince time.Time
+}
+
+func (x *Ingest) now() time.Time {
+	if x.Now != nil {
+		return x.Now()
+	}
+	return time.Now()
+}
+
+// state gives the stream's state.
+func (x *Ingest) state(s *accessv1.AccessSession, stream string) *streamState {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.m == nil {
+		x.m = map[types.UID]*recState{}
+	}
+	r := x.m[s.UID]
+	if r == nil {
+		r = &recState{session: &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: s.Name, UID: s.UID}},
+			streams: map[string]*streamState{}}
+		x.m[s.UID] = r
+	}
+	if r.streams[stream] == nil {
+		r.streams[stream] = &streamState{}
+	}
+	return r.streams[stream]
+}
+
+func (x *Ingest) isClosed(uid types.UID) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.m[uid] != nil && x.m[uid].closed
+}
+
+// stored records the outcome of a put: a failure starts the failing time
+// unless it runs already, a success ends it. Either wakes the reconciler, a
+// failure at once, progress at most once per Every.
+func (x *Ingest) stored(uid types.UID, err error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	r, now := x.m[uid], x.now()
+	if r == nil {
+		return // forgotten: the session is final
+	}
+	if failing := err != nil; failing == r.failingSince.IsZero() {
+		r.failingSince = time.Time{}
+		if failing {
+			r.failingSince = now
+		}
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		x.send(r, now)
+		return
+	}
+	if r.timer != nil {
+		return // a wake-up is due already
+	}
+	if wait := r.woke.Add(x.Every).Sub(now); wait > 0 {
+		r.timer = time.AfterFunc(wait, func() { x.wake(uid) })
+		return
+	}
+	x.send(r, now)
+}
+
+func (x *Ingest) wake(uid types.UID) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if r := x.m[uid]; r != nil {
+		x.send(r, x.now())
+	}
+}
+
+// send wakes the reconciler; a full queue drops the wake-up, and the
+// reconciler reads the progress at its next pass all the same.
+func (x *Ingest) send(r *recState, now time.Time) {
+	r.woke, r.timer = now, nil
+	if r.session == nil {
+		return // closed before any chunk came: nothing to report
+	}
+	select {
+	case x.Wake <- event.GenericEvent{Object: r.session}:
+	default:
+	}
+}
+
+// Get gives the progress of a session's recording, its streams by name.
+func (x *Ingest) Get(uid types.UID) Progress {
+	x.mu.Lock()
+	r := x.m[uid]
+	if r == nil {
+		x.mu.Unlock()
+		return Progress{}
+	}
+	p, streams := Progress{FailingSince: r.failingSince}, map[string]*streamState{}
+	for name, st := range r.streams {
+		streams[name] = st
+	}
+	x.mu.Unlock()
+	for name, st := range streams {
+		st.mu.Lock()
+		if st.seq > 0 {
+			p.Streams = append(p.Streams, accessv1.RecordingStream{Name: name, Chunks: int64(st.seq), Bytes: st.bytes, Chain: hex.EncodeToString(st.chain[:])})
+		}
+		st.mu.Unlock()
+	}
+	sort.Slice(p.Streams, func(i, j int) bool { return p.Streams[i].Name < p.Streams[j].Name })
+	return p
+}
+
+// Close takes no more chunks of the session and returns once the chunks
+// being stored are stored, so the seal that follows lists every chunk: a put
+// reads the closed mark only once it holds its stream's lock, and Close takes
+// each stream's lock after it sets the mark.
+func (x *Ingest) Close(uid types.UID) {
+	x.mu.Lock()
+	if x.m == nil {
+		x.m = map[types.UID]*recState{}
+	}
+	if x.m[uid] == nil {
+		x.m[uid] = &recState{streams: map[string]*streamState{}}
+	}
+	r := x.m[uid]
+	r.closed = true
+	streams := make([]*streamState, 0, len(r.streams))
+	for _, st := range r.streams {
+		streams = append(streams, st)
+	}
+	x.mu.Unlock()
+	for _, st := range streams { // the lock waits for the put that holds it
+		st.mu.Lock()
+		st.mu.Unlock() //nolint:staticcheck // the lock is taken only to wait
+	}
+}
+
+// Forget drops what is kept of a session that is final.
+func (x *Ingest) Forget(uid types.UID) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if r := x.m[uid]; r != nil && r.timer != nil {
+		r.timer.Stop()
+	}
+	delete(x.m, uid)
+}
+
+// load reads the stream's last chunk back from the store: its sequence, the
+// chain value it carries and the one before it, and the stream's bytes.
+func (x *Ingest) load(ctx context.Context, st *streamState, uid types.UID, prefix, stream string) error {
+	objs, err := x.Store.List(ctx, prefix+stream+"/")
+	if err != nil {
+		return err
+	}
+	st.seq, st.bytes, st.prev, st.chain = 0, 0, [32]byte{}, recording.Seed(string(uid), stream)
+	for i, o := range objs {
+		if o.Key != recording.ChunkKey(prefix, stream, i+1) {
+			return fmt.Errorf("stream %s: the key %s is where chunk %d belongs", stream, o.Key, i+1)
+		}
+		st.seq, st.bytes = i+1, st.bytes+o.Size
+	}
+	if st.seq > 0 {
+		body, meta, err := x.Store.Get(ctx, objs[st.seq-1].Key, objs[st.seq-1].VersionID)
+		if err != nil {
+			return err
+		}
+		_ = body.Close()
+		chain, err1 := hex.DecodeString(meta["chain"])
+		prev, err2 := hex.DecodeString(meta["prev"])
+		if err := errors.Join(err1, err2); err != nil || len(chain) != 32 || len(prev) != 32 {
+			return fmt.Errorf("stream %s: chunk %d carries no chain value", stream, st.seq)
+		}
+		st.chain, st.prev = [32]byte(chain), [32]byte(prev)
+	}
+	st.loaded = true
+	return nil
+}
+
+var (
+	chunkRoute = regexp.MustCompile(`^streams/([^/]+)/chunks/([^/]+)$`)
+	hexDigest  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// chunk answers PUT /internal/v1/sessions/{uid}/streams/{stream}/chunks/{seq}:
+// 204 once the chunk is stored, or when it is the chunk stored last, sent
+// again; 409 for a chunk out of order or whose bytes are not its digest; 503
+// while the store does not take it, so the agent tries again.
+func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, stream, rawSeq string) {
+	seq, err := strconv.Atoi(rawSeq)
+	switch {
+	case r.Method != http.MethodPut:
+		fail(w, http.StatusMethodNotAllowed, "method-not-allowed", "PUT only")
+		return
+	case !recording.ValidStream(stream):
+		fail(w, http.StatusBadRequest, "bad-stream", "a stream is screen-<n>, typescript-<n> or typescript-timing-<n>")
+		return
+	case err != nil || seq < 1 || seq > 99999999 || strconv.Itoa(seq) != rawSeq:
+		fail(w, http.StatusBadRequest, "bad-seq", "the sequence of a chunk is a decimal from 1")
+		return
+	case h.Ingest == nil:
+		fail(w, http.StatusServiceUnavailable, "store-unavailable", "the controller has no recording store")
+		return
+	}
+	s, podIP, err := h.find(r.Context(), uid)
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	switch {
+	case err != nil:
+		fail(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return
+	case s == nil:
+		fail(w, http.StatusNotFound, "not-found", "no session has this UID")
+		return
+	case podIP == "":
+		fail(w, http.StatusServiceUnavailable, "not-started", "the session's pod has no address yet")
+		return
+	case host != podIP:
+		fail(w, http.StatusForbidden, "address-mismatch", "the caller is not the session's pod")
+		return
+	case s.Status.Recording == nil || s.Status.Recording.Prefix == "":
+		fail(w, http.StatusConflict, "no-recording", "the session keeps no recording")
+		return
+	case s.Status.Recording.State != accessv1.RecordingStreaming || s.Status.Recording.SealedAt != nil:
+		fail(w, http.StatusConflict, "recording-closed", "the session's recording is sealed or failed and takes no more chunks")
+		return
+	}
+	want := r.Header.Get(HeaderDigest)
+	if !hexDigest.MatchString(want) {
+		fail(w, http.StatusBadRequest, "bad-digest", HeaderDigest+" is the chunk's SHA-256 in lower-case hex")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxChunk))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		fail(w, http.StatusRequestEntityTooLarge, "too-large", fmt.Sprintf("a chunk is at most %d bytes", MaxChunk))
+		return
+	case err != nil:
+		fail(w, http.StatusBadRequest, "bad-body", err.Error())
+		return
+	}
+	digest := sha256.Sum256(body)
+	if hex.EncodeToString(digest[:]) != want {
+		fail(w, http.StatusConflict, "digest-mismatch", "the chunk's bytes are not the digest "+HeaderDigest+" names")
+		return
+	}
+	st := h.Ingest.state(s, stream)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	prefix := s.Status.Recording.Prefix
+	if h.Ingest.isClosed(uid) { // read under the stream's lock, which Close takes after the mark
+		fail(w, http.StatusConflict, "recording-closed", "the session's recording is sealed or failed and takes no more chunks")
+		return
+	}
+	if !st.loaded {
+		if err := h.Ingest.load(r.Context(), st, uid, prefix, stream); err != nil {
+			h.Ingest.stored(uid, err)
+			fail(w, http.StatusServiceUnavailable, "store-unavailable", "the recording store could not be read: "+err.Error())
+			return
+		}
+	}
+	switch {
+	case seq == st.seq && recording.Next(st.prev, digest) == st.chain:
+		w.WriteHeader(http.StatusNoContent) // the chunk stored last, sent again: its answer was lost
+		return
+	case seq != st.seq+1:
+		fail(w, http.StatusConflict, "out-of-order", fmt.Sprintf("stream %s takes chunk %d next, not %d", stream, st.seq+1, seq))
+		return
+	}
+	days, _ := s.Retention()
+	next := recording.Next(st.chain, digest)
+	err = h.Ingest.Store.Put(r.Context(), recording.ChunkKey(prefix, stream, seq), body,
+		map[string]string{"chain": hex.EncodeToString(next[:]), "prev": hex.EncodeToString(st.chain[:])},
+		s.CreationTimestamp.Add(time.Duration(days+1)*24*time.Hour))
+	h.Ingest.stored(uid, err)
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, "store-unavailable", "the chunk was not stored: "+err.Error())
+		return
+	}
+	st.seq, st.prev, st.chain, st.bytes = seq, st.chain, next, st.bytes+int64(len(body))
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -70,6 +70,7 @@ func (b *Broker) open(w http.ResponseWriter, r *http.Request) {
 	s := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Annotations: map[string]string{AnnotationOpening: openingID}},
 		Spec: accessv1.AccessSessionSpec{TargetRef: accessv1.LocalRef{Name: t.Name}, Subject: accessv1.Subject{Email: id.Email},
 			NotAfter: metav1.NewTime(o.notAfter.UTC().Truncate(time.Second)), Controls: t.SessionControls(o.reason != ""), ClientAddress: id.Address}}
+	s.Spec.RetentionDays, s.Spec.ReviewerGroups = t.Retention()
 	if o.grant != "" {
 		s.Spec.GrantRef = &accessv1.LocalRef{Name: o.grant}
 	} else {

@@ -720,6 +720,12 @@ slots:
       # vcluster:mgmt + hostBridge:); the route + CNPG Cluster are HOST-rendered
       # (the OIDC client secret is a chart-managed lookup Secret that stays
       # in-vCluster). The runtime edge gates on the vc-mgmt Secret Ready first.
+      # ACC-111: the recordings bucket's binding, written to OpenBao by slot
+      # 63 and mounted by the CSI driver (slot 15b), and the OpenBao role that
+      # signs each manifest. No edge to bp-object-bucket: it is in the ring
+      # operations (G8 of scripts/check-service-model.py).
+      - bp-openbao
+      - bp-secrets-store-csi
     wave: present
 
   # ---- Slot 53 — bp-netbird WireGuard zero-trust mesh + remote-access overlay.

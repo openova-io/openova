@@ -5,16 +5,23 @@
 //
 // Port 8080 serves /healthz and /metrics on every copy, and /readyz and the
 // broker's routes (internal/broker, ACC-107), which the gate reaches on the leader.
-// Port 8081 takes the reports of the session agents (internal/broker).
+// Port 8081 takes the reports of the session agents and the chunks of their
+// recordings (internal/broker). The subcommand verify checks one recording
+// (internal/recording, ACC-111), through OpenBao or with a file of the transit
+// key's public keys; probe-locks tries to delete its versions.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -40,6 +47,8 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/controller"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
+	"github.com/openova-io/openova/core/controllers/access/internal/openbao"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 	"github.com/openova-io/openova/core/controllers/access/web"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 )
@@ -73,6 +82,12 @@ func (h httpServer) Start(ctx context.Context) error {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "verify" {
+		os.Exit(verify(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "probe-locks" {
+		os.Exit(probeLocks(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+	}
 	var (
 		httpAddr, fqdn, region, natsURL, sessionNS, denied string
 		internalAddr, recordingLimit, proxyCAFile          string
@@ -98,6 +113,8 @@ func main() {
 	flag.StringVar(&tok.Issuer, "token-issuer", "", "The issuer of the gate's ID token, https://auth.<sovereign FQDN>/realms/<realm>.")
 	flag.StringVar(&tok.Audience, "token-audience", "", "The audience of the gate's ID token: the gate's client id.")
 	flag.StringVar(&tok.KeysURL, "token-keys-url", "", "The realm's key document, which signs the gate's ID token.")
+	rec := &recordingFlags{}
+	rec.bind(flag.CommandLine)
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -124,9 +141,9 @@ func main() {
 		DeniedNamespaces: deniedList}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	fatal((&controller.GrantReconciler{Client: mgr.GetClient(), Events: pub, Source: source, Now: time.Now}).SetupWithManager(mgr),
 		"set up the grant reconciler", 1)
-	sessions, err := setupSessions(mgr, sessionNS, internalAddr, recordingLimit, proxyCAFile, ttlDays, os.Getenv)
+	sessions, err := setupSessions(mgr, sessionNS, internalAddr, recordingLimit, proxyCAFile, ttlDays, rec, os.Getenv)
 	fatal(err, "set up the session reconciler", 1)
-	sessions.Events, sessions.Source = pub, source
+	sessions.Events, sessions.Source, sessions.Sovereign, sessions.Region = pub, source, fqdn, region
 	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, breakGlassGroup, maxPerGrant, idleMinutes, tok)
 	fatal(err, "set up the broker", 1)
 	fatal(mgr.Add(httpServer{srv: &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}}), "add the HTTP server", 1)
@@ -159,23 +176,190 @@ func newManager(cfg *rest.Config, leaderElect bool, sessionNS string) (ctrl.Mana
 	})
 }
 
-// setupSessions adds the internal port and the session reconciler (ACC-104),
-// which it returns.
-func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, proxyCAFile string, ttlDays int, getenv func(string) string) (*controller.SessionReconciler, error) {
+// setupSessions adds the internal port, with the ingest of the recordings,
+// and the session reconciler (ACC-104, ACC-111), which it returns. Without
+// the recording store and the signer it fails: no session runs unrecorded.
+func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, proxyCAFile string, ttlDays int, rec *recordingFlags, getenv func(string) string) (*controller.SessionReconciler, error) {
 	limit, err := resource.ParseQuantity(recordingLimit)
 	if err != nil || ttlDays < 7 || ttlDays > 365 {
 		return nil, fmt.Errorf("--recording-volume-size-limit %q or --session-object-ttl-days %d is not valid: %v", recordingLimit, ttlDays, err)
 	}
+	store, signer, err := rec.open()
+	if err != nil {
+		return nil, err
+	}
 	signals := broker.NewSignals()
-	if err := mgr.Add(broker.Server{Addr: internalAddr, Handler: &broker.Internal{Reader: mgr.GetClient(), Signals: signals, Wait: 10 * time.Second}}); err != nil {
+	ingest := &broker.Ingest{Store: store, Wake: signals.Wake, Every: 5 * time.Second, Now: time.Now}
+	if err := mgr.Add(broker.Server{Addr: internalAddr, Handler: &broker.Internal{Reader: mgr.GetClient(), Signals: signals, Wait: 10 * time.Second, Ingest: ingest}}); err != nil {
 		return nil, err
 	}
 	env := kinds.Env{AccessNamespace: sessionNS, ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: limit,
 		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT")},
 		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
 	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals,
-		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now}
+		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion}
 	return r, r.SetupWithManager(mgr)
+}
+
+// recordingFlags name the recording store (ACC-111): the directory of the
+// bucket's binding files, mounted from OpenBao, never a Secret; and the
+// controller's own OpenBao login, by which the transit key signs and
+// verifies the manifests.
+type recordingFlags struct {
+	bindingDir, openbaoAddr, openbaoRole, tokenFile, transitKey string
+	keyVersion                                                  int
+}
+
+func (c *recordingFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&c.bindingDir, "recording-binding-dir", "/bindings/recordings", "Directory of the recording bucket's binding files, mounted from OpenBao.")
+	fs.StringVar(&c.openbaoAddr, "openbao-address", "", "Address of OpenBao, http(s)://host:port.")
+	fs.StringVar(&c.openbaoRole, "openbao-role", "access-binder", "The controller's Kubernetes auth role in OpenBao.")
+	fs.StringVar(&c.tokenFile, "openbao-token-file", "/var/run/secrets/openbao/token", "The projected service-account token of audience openbao.")
+	fs.StringVar(&c.transitKey, "transit-key", "access-recordings", "The transit key that signs and verifies the manifests.")
+	fs.IntVar(&c.keyVersion, "transit-key-version", 1, "The version of the transit key that signs the manifests; each manifest names it.")
+}
+
+// open gives the recording store and the signer of the manifests; each flag
+// is required.
+func (c *recordingFlags) open() (recording.S3, openbao.Transit, error) {
+	u, err := url.Parse(c.openbaoAddr)
+	if c.bindingDir == "" || c.openbaoRole == "" || c.tokenFile == "" || c.transitKey == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return recording.S3{}, openbao.Transit{}, fmt.Errorf("--recording-binding-dir %q, --openbao-address %q (an http or https address), --openbao-role %q, --openbao-token-file %q and --transit-key %q "+
+			"are each needed: the store the recordings are put in and the key their manifests are signed with", c.bindingDir, c.openbaoAddr, c.openbaoRole, c.tokenFile, c.transitKey)
+	}
+	if c.keyVersion < 1 {
+		return recording.S3{}, openbao.Transit{}, fmt.Errorf("--transit-key-version %d is not a version of the transit key: the versions count from 1", c.keyVersion)
+	}
+	return recording.S3{Dir: c.bindingDir}, openbao.Transit{Client: &openbao.Client{Addr: c.openbaoAddr, Role: c.openbaoRole, TokenFile: c.tokenFile}, Key: c.transitKey, Version: c.keyVersion}, nil
+}
+
+// verifier gives the store and what checks the signature of a manifest: the
+// public keys of the transit key read from keyFile, without OpenBao, so a
+// party that cannot sign judges a recording; without keyFile, OpenBao's
+// transit verify.
+func (c *recordingFlags) verifier(keyFile string) (recording.Store, recording.Verifier, error) {
+	if keyFile == "" {
+		st, t, err := c.open()
+		return st, t, err
+	}
+	b, err := os.ReadFile(filepath.Clean(keyFile))
+	if err != nil {
+		return nil, nil, fmt.Errorf("--public-key-file: %v", err)
+	}
+	keys, err := recording.ParsePublicKeys(b)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--public-key-file %s: %v", keyFile, err)
+	}
+	if c.bindingDir == "" {
+		return nil, nil, errors.New("--recording-binding-dir is needed: the store the recordings are read from")
+	}
+	return recording.S3{Dir: c.bindingDir}, keys, nil
+}
+
+// verdict is the one JSON line of the subcommand verify.
+type verdict struct {
+	Prefix   string              `json:"prefix"`
+	Verdict  string              `json:"verdict"` // valid, integrity-failed or not-checked
+	Detail   string              `json:"detail,omitempty"`
+	Manifest *recording.Manifest `json:"manifest,omitempty"`
+}
+
+// verify is `access-controller verify --prefix <prefix>`, run in the
+// controller's pod with its flags: it checks one recording with the
+// controller's binding and transit key, prints one verdict, and ends 0 when
+// the recording is whole, 1 when it is not, and 2 when it was not checked.
+// With --public-key-file it checks the signature with the public keys of the
+// transit key in that file, without OpenBao, so it needs only the binding
+// that reads the store: an auditor who cannot sign judges the recording.
+func verify(ctx context.Context, args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	prefix := fs.String("prefix", "", "The recording, as the session's status.recording.prefix names it: org/<slug>/yyyy/mm/dd/<session uid>/ or platform/yyyy/mm/dd/<session uid>/.")
+	keyFile := fs.String("public-key-file", "", "The answer of bao read -format=json transit/keys/<key>: the signature is checked with the public keys it holds, without OpenBao; without the flag, by OpenBao's transit verify.")
+	rec := &recordingFlags{}
+	rec.bind(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	store, signer, err := rec.verifier(*keyFile)
+	if err == nil && !recording.ValidPrefix(*prefix) {
+		err = fmt.Errorf("--prefix %q is not the prefix of one session's recording", *prefix)
+	}
+	if err != nil {
+		return report(out, verdict{Prefix: *prefix, Verdict: "not-checked", Detail: err.Error()}, 2)
+	}
+	return check(ctx, store, signer, *prefix, out)
+}
+
+// check verifies the recording under prefix and reports it: valid, with its
+// manifest; integrity-failed, with what is broken; or not-checked, when the
+// store or OpenBao did not answer.
+func check(ctx context.Context, st recording.Store, v recording.Verifier, prefix string, out io.Writer) int {
+	m, err := recording.Verify(ctx, st, v, prefix)
+	var broken *recording.IntegrityError
+	switch {
+	case errors.As(err, &broken):
+		return report(out, verdict{Prefix: prefix, Verdict: "integrity-failed", Detail: broken.Detail}, 1)
+	case err != nil:
+		return report(out, verdict{Prefix: prefix, Verdict: "not-checked", Detail: err.Error()}, 2)
+	}
+	return report(out, verdict{Prefix: prefix, Verdict: "valid", Manifest: m}, 0)
+}
+
+func report(out io.Writer, v verdict, code int) int {
+	b, _ := json.Marshal(v)
+	_, _ = fmt.Fprintf(out, "%s\n", b)
+	return code
+}
+
+// probeLocks is `access-controller probe-locks --prefix <prefix>`, run like
+// verify by the gate ACC-G06: with the controller's own binding it tries to
+// delete every version of one recording, delete markers too.
+func probeLocks(ctx context.Context, args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("probe-locks", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	prefix := fs.String("prefix", "", "The recording, as the session's status.recording.prefix names it.")
+	rec := &recordingFlags{}
+	rec.bind(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	store, _, err := rec.open()
+	if err == nil && !recording.ValidPrefix(*prefix) {
+		err = fmt.Errorf("--prefix %q is not the prefix of one session's recording", *prefix)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2
+	}
+	return tryDeletes(ctx, store, *prefix, out, errOut)
+}
+
+// versionStore is what probe-locks needs of the store; recording.S3 has it.
+type versionStore interface {
+	ListVersions(ctx context.Context, prefix string) ([]recording.Object, error)
+	Delete(ctx context.Context, key, versionID string) error
+}
+
+// tryDeletes prints one line per version, `refused <key> <version>: <error>`
+// or `deleted <key> <version>`, the key after the prefix. It ends 0 when every
+// delete was refused, 1 when one was not, and 2 when there was nothing to try.
+func tryDeletes(ctx context.Context, st versionStore, prefix string, out, errOut io.Writer) int {
+	all, err := st.ListVersions(ctx, prefix)
+	if err != nil || len(all) == 0 {
+		_, _ = fmt.Fprintf(errOut, "the versions under %s: %d, %v\n", prefix, len(all), err)
+		return 2
+	}
+	code := 0
+	for _, o := range all {
+		if err := st.Delete(ctx, o.Key, o.VersionID); err != nil {
+			_, _ = fmt.Fprintf(out, "refused %s %s: %v\n", strings.TrimPrefix(o.Key, prefix), o.VersionID, err)
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "deleted %s %s\n", strings.TrimPrefix(o.Key, prefix), o.VersionID)
+		code = 1
+	}
+	return code
 }
 
 // ready runs on the leader: it hands the broker every session of the informer

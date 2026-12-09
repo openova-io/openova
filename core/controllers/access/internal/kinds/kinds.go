@@ -29,6 +29,13 @@ const (
 	MountDir          = "/var/run/secrets/openova"
 )
 
+// The chunks of a recording: at most ChunkBytes, sent once ChunkSeconds have
+// passed since their first byte; the ingest takes chunks of up to 4 MiB.
+const (
+	ChunkBytes   = 1 << 20
+	ChunkSeconds = 5
+)
+
 // Env is what a kind needs from the controller.
 type Env struct {
 	AccessNamespace string            // the controller's namespace, guacamole
@@ -105,7 +112,10 @@ func Rule(namespace, key, value, port string) EgressRule {
 
 // Config is the agent's configuration, the pod annotation
 // access.openova.io/config (schema openova.io/access-session-config/v1). It
-// holds no secret. Recording is off (chunkBytes 0) until ACC-111.
+// holds no secret. Every session is recorded: the agent cuts each stream into
+// chunks of at most ChunkBytes, or of what ChunkSeconds gathered, and puts
+// them to the controller (ACC-111); it never sees chunkBytes 0, which would
+// switch the recording off.
 type Config struct {
 	Schema       string                   `json:"schema"`
 	SessionUID   string                   `json:"sessionUID"`
@@ -164,7 +174,8 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 		return nil, errors.New("the images of guacd and the agent are not set (ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT)")
 	}
 	cfg, _ := json.Marshal(Config{Schema: "openova.io/access-session-config/v1", SessionUID: string(s.UID), Kind: kind, Subject: s.Spec.Subject.Email,
-		Protocol: p.Protocol, Params: p.Params, ParamFiles: p.ParamFiles, Controls: s.Spec.Controls, Terminal: p.Terminal, Ingest: env.Ingest})
+		Protocol: p.Protocol, Params: p.Params, ParamFiles: p.ParamFiles, Controls: s.Spec.Controls, Terminal: p.Terminal, Ingest: env.Ingest,
+		ChunkBytes: ChunkBytes, ChunkSeconds: ChunkSeconds})
 	no, yes, user, grace := false, true, int64(10001), int64(20)
 	deadline := int64(s.Spec.NotAfter.Sub(now).Seconds()) + 60
 	hardened := &corev1.SecurityContext{AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/broker"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 )
 
 // SessionFinalizer holds a session until its pod, mount class and policy are
@@ -57,7 +59,26 @@ type SessionReconciler struct {
 	// Events takes session_closed before a session is recorded Closed (ACC-107).
 	Events events.Sender
 	Source string
+
+	// Ingest takes the chunks of the recordings on the internal port, Store
+	// keeps them, and Signer signs the manifest that seals a recording with
+	// version KeyVersion of the transit key and checks a signature found in the
+	// store (ACC-111). Sovereign and Region name where it was made, in the
+	// manifest.
+	Ingest            *broker.Ingest
+	Store             recording.Store
+	Signer            recording.SignVerifier
+	KeyVersion        int
+	Sovereign, Region string
 }
+
+// recordingGrace is how long the store may refuse a session's chunks before
+// the session ends recording-failed; the agent gives up after the same time.
+// sealRetry is the wait before a seal the store refused is tried again.
+const (
+	recordingGrace = 30 * time.Second
+	sealRetry      = 30 * time.Second
+)
 
 // Reconcile moves a session through Pending, Starting, Active, Closing and
 // Closed, or Failed when it never started.
@@ -96,6 +117,9 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	final := s.Status.Phase == accessv1.PhaseClosed || s.Status.Phase == accessv1.PhaseFailed
 	r.Signals.Applied(s.UID, sig, final)
+	if final {
+		r.Ingest.Forget(s.UID)
+	}
 	if final && controllerutil.RemoveFinalizer(&s, SessionFinalizer) {
 		err = r.Update(ctx, &s)
 	}
@@ -127,9 +151,23 @@ func (r *SessionReconciler) start(ctx context.Context, s *accessv1.AccessSession
 	// The pod the session enters is chosen once and stored before any object
 	// exists, so a retry builds the same objects: never a mount class for one
 	// pod beside a session pod for another. A stale read of the session fails
-	// this write, and nothing is created.
-	if s.Status.TargetPod == nil {
-		s.Status.TargetPod = &accessv1.TargetPod{Name: host.Name, Container: host.Container}
+	// this write, and nothing is created. The place of the recording is stored
+	// with it, so the ingest knows it before the agent sends its first chunk.
+	if s.Status.TargetPod == nil || s.Status.Recording == nil {
+		if s.Status.Recording == nil {
+			prefix, why, err := r.prefix(ctx, s)
+			if err != nil || why != "" {
+				if err == nil {
+					log.FromContext(ctx).Info("the session cannot start", "session", client.ObjectKeyFromObject(s), "why", why)
+					end(s, accessv1.EndStartFailed, now)
+				}
+				return err
+			}
+			s.Status.Recording = &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix}
+		}
+		if s.Status.TargetPod == nil {
+			s.Status.TargetPod = &accessv1.TargetPod{Name: host.Name, Container: host.Container}
+		}
 		if err := r.Status().Update(ctx, s); err != nil {
 			return err
 		}
@@ -149,6 +187,25 @@ func (r *SessionReconciler) start(ctx context.Context, s *accessv1.AccessSession
 	}
 	s.Status.Phase, s.Status.PodRef = accessv1.PhaseStarting, &accessv1.PodRef{Namespace: pod.Namespace, Name: pod.Name}
 	return nil
+}
+
+// organizationLabel is the label the organization controller puts on each
+// namespace of an Organization, its value the Organization's slug.
+const organizationLabel = "openova.io/organization"
+
+// prefix is the place of the session's recording: under the Organization its
+// namespace is labelled with, else under platform; why is the reason, a
+// sentence, it has none.
+func (r *SessionReconciler) prefix(ctx context.Context, s *accessv1.AccessSession) (string, string, error) {
+	var ns corev1.Namespace
+	if err := r.Reader.Get(ctx, types.NamespacedName{Name: s.Namespace}, &ns); client.IgnoreNotFound(err) != nil {
+		return "", "", err
+	}
+	p, err := recording.Prefix(ns.Labels[organizationLabel], s.CreationTimestamp.Time, string(s.UID))
+	if err != nil {
+		return "", "the recording has no place: " + err.Error(), nil
+	}
+	return p, "", nil
 }
 
 // plan builds the kind's plan for the pod the session enters; why is the
@@ -284,6 +341,11 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 	case s.Spec.GrantRef == nil && !t.BreakGlassAllowed():
 		target = accessv1.EndBreakGlassWithdrawn
 	}
+	p, wait := r.progress(s, now), s.Spec.NotAfter.Sub(now)
+	failing := s.Status.Recording != nil && !p.FailingSince.IsZero()
+	if failing {
+		wait = min(wait, p.FailingSince.Add(recordingGrace).Sub(now))
+	}
 	switch {
 	case sig.Closed:
 		end(s, sig.Reason, now)
@@ -293,6 +355,8 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 		end(s, grant, now)
 	case target != "":
 		end(s, target, now)
+	case failing && wait <= 0:
+		end(s, accessv1.EndRecordingFailed, now)
 	case gone:
 		end(s, accessv1.EndPodFailed, now)
 	case sig.Ready && s.Status.Phase == accessv1.PhaseStarting:
@@ -307,7 +371,37 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 	if sig.Connections > s.Status.Connections { // the broker reports each tunnel it opened
 		s.Status.Connections = sig.Connections
 	}
-	return s.Spec.NotAfter.Sub(now), nil
+	return max(wait, 0), nil
+}
+
+// progress writes what the ingest stored of the session's recording into its
+// status, and whether the store takes its chunks. Before the first chunk, and
+// after a restart until the next one, the status keeps what it says; after a
+// restart the ingest knows only the streams it stored since, so each stream
+// it reports replaces the one of its name and the others stay.
+func (r *SessionReconciler) progress(s *accessv1.AccessSession, now time.Time) broker.Progress {
+	p, rec := r.Ingest.Get(s.UID), s.Status.Recording
+	if rec == nil {
+		return p
+	}
+	for _, st := range p.Streams {
+		if i := slices.IndexFunc(rec.Streams, func(o accessv1.RecordingStream) bool { return o.Name == st.Name }); i >= 0 {
+			rec.Streams[i] = st
+		} else {
+			rec.Streams = append(rec.Streams, st)
+		}
+	}
+	slices.SortFunc(rec.Streams, func(a, b accessv1.RecordingStream) int { return strings.Compare(a.Name, b.Name) })
+	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionTrue, Reason: "ChunksStored",
+		Message: "the store took every chunk sent so far", LastTransitionTime: metav1.NewTime(now)}
+	switch {
+	case !p.FailingSince.IsZero():
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, "StoreFailing", "the store has refused the recording's chunks since "+events.Time(p.FailingSince)
+	case len(p.Streams) == 0:
+		return p
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, c)
+	return p
 }
 
 // getGrant reads the session's grant; a break-glass session's stand-in stays
@@ -321,7 +415,8 @@ func (r *SessionReconciler) getGrant(ctx context.Context, s *accessv1.AccessSess
 }
 
 // close removes the pod first; once it is gone, the mount class, then the
-// policy; then the session is Closed, or Failed when it never started.
+// policy; then it seals the recording; then the session is Closed, or Failed
+// when it never started.
 func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession, now time.Time) (time.Duration, error) {
 	key := types.NamespacedName{Namespace: r.Env.AccessNamespace, Name: kinds.Name(s)}
 	if s.Status.PodRef != nil {
@@ -357,11 +452,14 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 			return 0, fmt.Errorf("session %s: %s %s is not gone yet (%v)", client.ObjectKeyFromObject(s), o.GetKind(), key, err)
 		}
 	}
+	if done, retry, err := r.seal(ctx, s, now); !done || err != nil {
+		return retry, err // the session stays Closing until its recording is sealed
+	}
 	if err := r.sendClosed(ctx, s); err != nil {
 		return 0, err // the session stays Closing until its closing record is acknowledged
 	}
 	s.Status.Phase = accessv1.PhaseClosed
-	if s.Status.EndReason == accessv1.EndStartFailed {
+	if c := meta.FindStatusCondition(s.Status.Conditions, accessv1.ConditionRecordingHealthy); s.Status.EndReason == accessv1.EndStartFailed || (c != nil && c.Reason == "Tampered") {
 		s.Status.Phase = accessv1.PhaseFailed
 	}
 	return r.TTL, nil
@@ -371,23 +469,143 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 // is the session's UID and end reason, so a retry, by this leader or the next
 // after a restart, sends the same id and the stream drops the copy.
 func (r *SessionReconciler) sendClosed(ctx context.Context, s *accessv1.AccessSession) error {
-	started := ""
+	started, digest := "", ""
 	if s.Status.StartedAt != nil {
 		started = events.Time(s.Status.StartedAt.Time)
 	}
-	ce, err := events.Envelope(events.SubjectSessionClosed, r.Source, events.SessionClosed{OpeningID: s.Annotations[broker.AnnotationOpening],
+	if s.Status.Recording != nil && s.Status.Recording.State == accessv1.RecordingSealed {
+		digest = s.Status.Recording.ManifestSHA256 // a digest recorded for a seal that failed names no sealed manifest
+	}
+	return r.send(ctx, s, events.SubjectSessionClosed, s.Status.EndReason, events.SessionClosed{OpeningID: s.Annotations[broker.AnnotationOpening],
 		SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name, Subject: s.Spec.Subject.Email, StartedAt: started,
-		EndedAt: events.Time(s.Status.EndedAt.Time), EndReason: s.Status.EndReason})
+		EndedAt: events.Time(s.Status.EndedAt.Time), EndReason: s.Status.EndReason, ManifestSHA256: digest})
+}
+
+// send sends one subject of the session, its envelope id the session's UID
+// and suffix, and waits for the acknowledgement.
+func (r *SessionReconciler) send(ctx context.Context, s *accessv1.AccessSession, subject, suffix string, data any) error {
+	ce, err := events.Envelope(subject, r.Source, data)
 	if err != nil {
 		return err
 	}
-	ce.ID = string(s.UID) + "/" + s.Status.EndReason
+	ce.ID = string(s.UID) + "/" + suffix
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 	if err := r.Events.SendCloudEvent(sendCtx, ce); err != nil {
-		return fmt.Errorf("session %s: send session_closed: %w", client.ObjectKeyFromObject(s), err)
+		return fmt.Errorf("session %s: send %s: %w", client.ObjectKeyFromObject(s), subject, err)
 	}
 	return nil
+}
+
+// seal ends a streaming recording once the session pod is gone. Its first
+// pass records the instant of the seal, which refuses every later chunk, on
+// this leader and the next. The next pass waits for the chunks being stored,
+// writes the manifest and its signature, each locked until that instant plus
+// the retention, and sends recording_sealed; only then is the recording
+// recorded sealed. The digest of the manifest built is recorded in the status
+// in a pass that writes nothing to the store, and the manifest is written only
+// in a later pass that read it back, so a manifest in the store whose digest
+// is not the recorded one was put there by someone else. A seal cut short is
+// done again to the same manifest. A store that refuses the seal is tried
+// again after sealRetry; a recording the store holds broken is recorded
+// failed, and the session closes without it; a tampered one (a manifest or a
+// signature the seal did not write) fails the session, and nothing is signed.
+func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession, now time.Time) (bool, time.Duration, error) {
+	rec := s.Status.Recording
+	if rec == nil || rec.State != accessv1.RecordingStreaming {
+		return true, 0, nil
+	}
+	if rec.SealedAt == nil {
+		at := metav1.NewTime(now)
+		rec.SealedAt = &at
+		return false, 0, nil // the write of the instant wakes the next pass
+	}
+	// No chunk is taken from here on: Close refuses every later put, on a cache
+	// that has not seen SealedAt yet too, and waits for the puts in flight, so
+	// the streams Seal lists are the whole recording.
+	r.Ingest.Close(s.UID)
+	days, groups := s.Retention()
+	until := rec.SealedAt.Add(time.Duration(days) * 24 * time.Hour).UTC()
+	m, err := r.manifest(ctx, s, groups)
+	if err != nil {
+		return false, 0, err
+	}
+	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, &m, until)
+	if errors.Is(err, recording.ErrUnrecorded) {
+		rec.ManifestSHA256 = recording.Digest(b)
+		return false, 0, nil // the write of the digest wakes the pass that writes the manifest
+	}
+	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(now)}
+	var broken *recording.IntegrityError
+	switch {
+	case errors.As(err, &broken) && broken.Tampered:
+		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "Tampered", "the recording is tampered and nothing is signed: "+err.Error()
+		meta.SetStatusCondition(&s.Status.Conditions, c)
+		return true, 0, nil
+	case errors.As(err, &broken):
+		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "IntegrityFailed", "the recording cannot be sealed: "+err.Error()
+		meta.SetStatusCondition(&s.Status.Conditions, c)
+		return true, 0, nil
+	case err != nil:
+		c.Reason, c.Message = "SealFailing", fmt.Sprintf("the recording is not sealed yet, tried again in %s: %v", sealRetry, err)
+		meta.SetStatusCondition(&s.Status.Conditions, c)
+		return false, sealRetry, nil
+	}
+	digest := recording.Digest(b)
+	if err := r.send(ctx, s, events.SubjectRecordingSealed, "sealed", events.RecordingSealed{OpeningID: s.Annotations[broker.AnnotationOpening],
+		SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name, Prefix: rec.Prefix, ManifestSHA256: digest, Signature: signature,
+		SealedAt: events.Time(rec.SealedAt.Time), RetainUntil: events.Time(until)}); err != nil {
+		return false, 0, err
+	}
+	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, nil
+	rec.RetainUntil = &metav1.Time{Time: until}
+	for _, st := range m.Streams {
+		rec.Streams = append(rec.Streams, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain})
+	}
+	c.Status, c.Reason, c.Message = metav1.ConditionTrue, "Sealed", "the recording is sealed and its manifest signed"
+	meta.SetStatusCondition(&s.Status.Conditions, c)
+	return true, 0, nil
+}
+
+// manifest says what the session was, as the seal writes it. The target's
+// kind and display name are empty when the target was deleted, the grant's
+// approvals when the grant was.
+func (r *SessionReconciler) manifest(ctx context.Context, s *accessv1.AccessSession, groups []string) (recording.Manifest, error) {
+	m := recording.Manifest{SessionUID: string(s.UID), Namespace: s.Namespace, Organization: recording.Organization(s.Status.Recording.Prefix),
+		Session: s.Name, Target: recording.Target{Name: s.Spec.TargetRef.Name}, Approvals: []recording.Approval{}, Subject: s.Spec.Subject.Email,
+		Account: s.Spec.Account, CredentialID: s.Status.CredentialID, ClientAddress: s.Spec.ClientAddress, EndReason: s.Status.EndReason,
+		Controls:       recording.Controls{Keystrokes: s.Spec.Controls.Keystrokes, ClipboardCopy: s.Spec.Controls.ClipboardCopy, ClipboardPaste: s.Spec.Controls.ClipboardPaste},
+		ReviewerGroups: groups, Sovereign: r.Sovereign, Region: r.Region, CreatedAt: events.Time(s.CreationTimestamp.Time), KeyVersion: r.KeyVersion}
+	if s.Status.StartedAt != nil {
+		m.StartedAt = events.Time(s.Status.StartedAt.Time)
+	}
+	if s.Status.EndedAt != nil {
+		m.EndedAt = events.Time(s.Status.EndedAt.Time)
+	}
+	if s.Spec.BreakGlass != nil {
+		m.BreakGlassReason = s.Spec.BreakGlass.Reason
+	}
+	var t accessv1.AccessTarget
+	switch err := r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.TargetRef.Name}, &t); {
+	case err == nil:
+		m.Target.Kind, m.Target.DisplayName = t.Spec.Kind, t.Spec.DisplayName
+	case !apierrors.IsNotFound(err):
+		return m, err
+	}
+	if s.Spec.GrantRef == nil {
+		return m, nil
+	}
+	m.Grant = s.Spec.GrantRef.Name
+	var g accessv1.AccessGrant
+	switch err := r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: m.Grant}, &g); {
+	case err == nil:
+		for _, a := range g.Spec.Approvals {
+			m.Approvals = append(m.Approvals, recording.Approval{By: a.By, At: events.Time(a.At.Time)})
+		}
+	case !apierrors.IsNotFound(err):
+		return m, err
+	}
+	return m, nil
 }
 
 // expire deletes a Closed or Failed session once it is older than the TTL.

@@ -124,8 +124,8 @@ func TestPodShape(t *testing.T) {
 	}
 	var cfg map[string]any // the twelve fields the agent requires, and no other
 	_ = json.Unmarshal([]byte(pod.Annotations[AnnotationConfig]), &cfg)
-	if len(cfg) != 12 || cfg["schema"] != "openova.io/access-session-config/v1" || cfg["protocol"] != "kubernetes" || cfg["chunkSeconds"] != 0.0 ||
-		cfg["sessionUID"] != string(session.UID) || cfg["chunkBytes"] != 0.0 || cfg["ingest"] != env.Ingest {
+	if len(cfg) != 12 || cfg["schema"] != "openova.io/access-session-config/v1" || cfg["protocol"] != "kubernetes" || cfg["chunkSeconds"] != 5.0 ||
+		cfg["sessionUID"] != string(session.UID) || cfg["chunkBytes"] != 1048576.0 || cfg["ingest"] != env.Ingest {
 		t.Fatalf("the agent configuration is %v", cfg)
 	}
 	env2 := env

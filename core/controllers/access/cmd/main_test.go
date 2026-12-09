@@ -1,11 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -17,15 +25,19 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/broker"
+	"github.com/openova-io/openova/core/controllers/access/internal/openbao"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording/recordingtest"
 )
 
 // TestSetupSessions_StartsTheReconcilerAndTheInternalPort starts the manager
-// main makes, with setupSessions, against an API server that answers only
-// discovery: the manager starts the session reconciler, and the internal port
-// accepts connections.
+// main makes, with setupSessions, against an API server that answers
+// discovery and empty lists: the manager starts the session reconciler, and
+// the internal port takes the chunks of the recordings.
 func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	var mu sync.Mutex
 	logs := []string{}
@@ -41,7 +53,21 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	docs := map[string]string{"/api": `{"kind":"APIVersions","versions":["v1"]}`, "/api/v1": res("v1", "Pod"),
 		"/apis":                            `{"kind":"APIGroupList","groups":[{"name":"access.openova.io","versions":[` + gv + `],"preferredVersion":` + gv + `}]}`,
 		"/apis/access.openova.io/v1alpha1": res("access.openova.io/v1alpha1", "AccessTarget AccessGrant AccessSession")}
+	lists := map[string]string{"/api/v1/pods": `"v1","kind":"PodList"`}
+	for _, k := range []string{"AccessTarget", "AccessGrant", "AccessSession"} {
+		lists["/apis/access.openova.io/v1alpha1/"+strings.ToLower(k)+"s"] = `"access.openova.io/v1alpha1","kind":"` + k + `List"`
+	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if typ, ok := lists[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("watch") == "true" {
+				w.(http.Flusher).Flush()
+				<-r.Context().Done() // a watch that sees no change
+				return
+			}
+			_, _ = w.Write([]byte(`{"apiVersion":` + typ + `,"metadata":{"resourceVersion":"1"},"items":[]}`))
+			return
+		}
 		if d, ok := docs[r.URL.Path]; ok {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(d))
@@ -61,12 +87,28 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	none := func(string) string { return "" }
-	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 400, none); err == nil {
+	// The recording flags as the chart sets them: the address alone, the rest
+	// by their defaults.
+	rec, fs := &recordingFlags{}, flag.NewFlagSet("t", flag.ContinueOnError)
+	rec.bind(fs)
+	if err := fs.Parse([]string{"--openbao-address", "http://openbao.openbao.svc.cluster.local:8200"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 400, rec, none); err == nil {
 		t.Fatal("a session object lifetime of 400 days was accepted")
 	}
-	r, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 30, none)
+	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 30, &recordingFlags{bindingDir: "/b", openbaoRole: "r", tokenFile: "/t", transitKey: "k"}, none); err == nil ||
+		!strings.Contains(err.Error(), "are each needed: the store the recordings are put in") {
+		t.Fatalf("setupSessions without OpenBao's address: %v", err)
+	}
+	r, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 30, rec, none)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s, ok := r.Signer.(openbao.Transit); !ok || s.Key != "access-recordings" || s.Version != 1 || r.KeyVersion != 1 || s.Client.Addr != "http://openbao.openbao.svc.cluster.local:8200" || s.Client.Role != "access-binder" ||
+		s.Client.TokenFile != "/var/run/secrets/openbao/token" || r.Store != (recording.S3{Dir: "/bindings/recordings"}) ||
+		r.Ingest == nil || r.Ingest.Store != r.Store || r.Ingest.Wake != (chan<- event.GenericEvent)(r.Signals.Wake) || r.Ingest.Every != 5*time.Second {
+		t.Fatalf("the reconciler signs with %+v, names key version %d, stores in %+v, ingests with %+v", r.Signer, r.KeyVersion, r.Store, r.Ingest)
 	}
 	// setupBroker (ACC-107) refuses each value out of its range; /readyz waits
 	// for the lease; every other path goes through the broker.
@@ -116,11 +158,23 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 			_ = c.Close()
 		}
 		if err == nil && started() {
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the manager did not start the session reconciler (%v), or the internal port %s refused: %v", started(), internal, err)
 		}
+	}
+	// The internal port has the ingest: a chunk of a session it does not know
+	// is refused by the session's UID, not for want of a store.
+	req, _ := http.NewRequest(http.MethodPut, "http://"+internal+"/internal/v1/sessions/5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11/streams/screen-0/chunks/1", strings.NewReader("x"))
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), `"error":"not-found"`) {
+		t.Fatalf("a chunk of an unknown session: %d %s", resp.StatusCode, body)
 	}
 }
 
@@ -151,5 +205,145 @@ func TestReady_FeedsTheBrokerThenAnswers(t *testing.T) {
 	mu.Unlock()
 	if cancel(); <-stopped != nil || rd.ok.Load() {
 		t.Fatal("after the lease ready is still true, or Start failed")
+	}
+}
+
+// TestVerify: the subcommand verify prints one verdict and ends 0 for a whole
+// recording, 1 for a broken one and 2 for one it could not check. The chain
+// values are those of chain_test.go, computed with sha256sum.
+func TestVerify(t *testing.T) {
+	const uid = "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11"
+	const prefix = "org/acme/2026/11/20/" + uid + "/"
+	const seed, c1, c2 = "0e8a0b908b39d5328d0695a948508badd86994e9882f3301d9435b7dd5921717",
+		"da4a0b5fbede34b74a4510ce62f0a4ea6a13fef01b0daca6bafa98a9854305c6", "a5df03b4ccc0cfdc7eac2a8cfe44c8ec886e73039144f5ddcc5664f9295a3840"
+	ctx, until := context.Background(), time.Date(2027, 11, 20, 15, 0, 0, 0, time.UTC)
+	sealed := func() (*recordingtest.Store, *recordingtest.Signer) {
+		st, signer := &recordingtest.Store{}, recordingtest.NewSigner()
+		for _, c := range [][3]string{{"00000001", "hello ", seed + c1}, {"00000002", "world", c1 + c2}} {
+			if err := st.Put(ctx, prefix+"typescript-0/"+c[0]+".chunk", []byte(c[1]), map[string]string{"prev": c[2][:64], "chain": c[2][64:]}, until); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m := recording.Manifest{SessionUID: uid, Namespace: "acme", Organization: "acme", Session: "s-1", CreatedAt: "2026-11-20T09:00:00Z", KeyVersion: 1}
+		b, _, err := recording.Seal(ctx, st, signer, prefix, "", &m, until)
+		if !errors.Is(err, recording.ErrUnrecorded) {
+			t.Fatal(err)
+		}
+		m = recording.Manifest{SessionUID: uid, Namespace: "acme", Organization: "acme", Session: "s-1", CreatedAt: "2026-11-20T09:00:00Z", KeyVersion: 1}
+		if _, _, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), &m, until); err != nil {
+			t.Fatal(err)
+		}
+		return st, signer
+	}
+	run := func(st recording.Store, v recording.Verifier) (int, verdict) {
+		var out bytes.Buffer
+		code, got := check(ctx, st, v, prefix, &out), verdict{}
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || strings.Count(out.String(), "\n") != 1 {
+			t.Fatalf("the verdict is not one JSON line: %q", out.String())
+		}
+		return code, got
+	}
+
+	st, signer := sealed()
+	code, v := run(st, signer)
+	if code != 0 || v.Verdict != "valid" || v.Prefix != prefix || v.Detail != "" || v.Manifest == nil || v.Manifest.SessionUID != uid ||
+		len(v.Manifest.Streams) != 1 || v.Manifest.Streams[0] != (recording.Stream{Name: "typescript-0", Format: "typescript", Chunks: 2, Bytes: 11, Chain: c2}) {
+		t.Errorf("a whole recording: %d %+v", code, v)
+	}
+	if code, v := run(st, recording.PublicKeys{1: signer.Key.Public().(ed25519.PublicKey)}); code != 0 || v.Verdict != "valid" || v.Manifest == nil {
+		t.Errorf("a whole recording by the public key alone: %d %+v", code, v)
+	}
+	st.Rewrite(prefix+"typescript-0/00000002.chunk", 0, []byte("w0rld"), nil)
+	want := "the chunk " + prefix + "typescript-0/00000002.chunk carries chain \"" + c2 + "\" after \"" + c1 + "\", its bytes give "
+	if code, v := run(st, signer); code != 1 || v.Verdict != "integrity-failed" || !strings.HasPrefix(v.Detail, want) || v.Manifest != nil {
+		t.Errorf("a chunk rewritten: %d %+v", code, v)
+	}
+	st, signer = sealed()
+	signer.Fail = errors.New("transit/verify/access-recordings: connection refused")
+	if code, v := run(st, signer); code != 2 || v.Verdict != "not-checked" || v.Detail != "transit/verify/access-recordings: connection refused" {
+		t.Errorf("OpenBao not answering: %d %+v", code, v)
+	}
+	st.Fail = errors.New("dial tcp: connection refused")
+	if code, v := run(st, recordingtest.NewSigner()); code != 2 || v.Verdict != "not-checked" || v.Detail != "dial tcp: connection refused" {
+		t.Errorf("the store not answering: %d %+v", code, v)
+	}
+
+	// The flags: each refusal is not-checked, with its reason.
+	dir := t.TempDir()
+	bao := []string{"--openbao-address", "http://openbao.openbao.svc.cluster.local:8200", "--recording-binding-dir", dir}
+	keys := t.TempDir() + "/access-recordings.json"
+	pub := base64.StdEncoding.EncodeToString(recordingtest.NewSigner().Key.Public().(ed25519.PublicKey))
+	if err := os.WriteFile(keys, []byte(`{"data":{"type":"ed25519","derived":false,"keys":{"1":{"public_key":"`+pub+`"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--prefix", prefix}, `--openbao-address "" (an http or https address)`},
+		{append([]string{"--prefix", "org/acme/"}, bao...), `--prefix "org/acme/" is not the prefix of one session's recording`},
+		{append([]string{"--prefix", prefix}, bao...), "the recording store's binding has no endpoint in " + dir},
+		{append([]string{"--prefix", prefix, "--transit-key-version", "0"}, bao...), "--transit-key-version 0 is not a version"},
+		{[]string{"--prefix", prefix, "--public-key-file", keys, "--recording-binding-dir", dir}, "the recording store's binding has no endpoint in " + dir},
+		{[]string{"--prefix", prefix, "--public-key-file", dir + "/none.json"}, "--public-key-file: "},
+		{[]string{"--prefix", prefix, "--public-key-file", keys, "--recording-binding-dir", ""}, "--recording-binding-dir is needed"},
+	} {
+		var out bytes.Buffer
+		got := verdict{}
+		code := verify(ctx, c.args, &out, io.Discard)
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || code != 2 || got.Verdict != "not-checked" || !strings.Contains(got.Detail, c.want) {
+			t.Errorf("verify %v: %d %q, want not-checked with %q", c.args, code, out.String(), c.want)
+		}
+	}
+	var out bytes.Buffer
+	if code := verify(ctx, []string{"--session", uid}, &out, io.Discard); code != 2 || out.Len() != 0 {
+		t.Errorf("an unknown flag: %d %q", code, out.String())
+	}
+}
+
+// versions is a bucket whose versions in open can be deleted; the rest are locked.
+type versions struct {
+	all  []recording.Object
+	open map[string]bool
+	err  error
+	gone []string
+}
+
+func (v *versions) ListVersions(context.Context, string) ([]recording.Object, error) {
+	return v.all, v.err
+}
+func (v *versions) Delete(_ context.Context, key, id string) error {
+	if !v.open[id] {
+		return errors.New("Access Denied")
+	}
+	v.gone = append(v.gone, key+"@"+id)
+	return nil
+}
+
+// TestProbeLocks: probe-locks tries every version, says of each whether its
+// delete was refused, and ends 0 only when all were; with nothing listed it
+// ends 2, so an empty or unreachable bucket never passes.
+func TestProbeLocks(t *testing.T) {
+	const p = "platform/2026/11/20/5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11/"
+	all := []recording.Object{{Key: p + "manifest.json", VersionID: "m1"}, {Key: p + "typescript-0/00000001.chunk", VersionID: "c1"}, {Key: p + "typescript-0/00000001.chunk", VersionID: "c0"}}
+	for _, c := range []struct {
+		v    *versions
+		code int
+		out  string
+	}{
+		{&versions{all: all}, 0, "refused manifest.json m1: Access Denied\nrefused typescript-0/00000001.chunk c1: Access Denied\nrefused typescript-0/00000001.chunk c0: Access Denied\n"},
+		{&versions{all: all, open: map[string]bool{"c0": true}}, 1, "refused manifest.json m1: Access Denied\nrefused typescript-0/00000001.chunk c1: Access Denied\ndeleted typescript-0/00000001.chunk c0\n"},
+		{&versions{}, 2, ""},
+		{&versions{all: all, err: errors.New("dial tcp: connection refused")}, 2, ""},
+	} {
+		var out bytes.Buffer
+		if code := tryDeletes(context.Background(), c.v, p, &out, io.Discard); code != c.code || out.String() != c.out || len(c.v.gone) != strings.Count(c.out, "deleted ") {
+			t.Errorf("%+v: %d %q, deleted %v; want %d %q", c.v, code, out.String(), c.v.gone, c.code, c.out)
+		}
+	}
+	var errOut bytes.Buffer
+	if code := probeLocks(context.Background(), []string{"--prefix", "org/acme/", "--openbao-address", "http://openbao:8200"}, io.Discard, &errOut); code != 2 ||
+		!strings.Contains(errOut.String(), `--prefix "org/acme/" is not the prefix of one session's recording`) {
+		t.Errorf("a bad prefix: %d %q", code, errOut.String())
 	}
 }

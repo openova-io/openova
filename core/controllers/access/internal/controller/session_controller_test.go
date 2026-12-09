@@ -5,11 +5,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"net/http/httptest"
@@ -26,6 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,6 +45,8 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/broker"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording/recordingtest"
 )
 
 var (
@@ -66,7 +72,9 @@ type sessRig struct {
 	now                 time.Time
 	creates, deletes    []string
 	failCreate, hideGet string
-	ev                  *sender // session_closed (ACC-107)
+	ev                  *sender              // session_closed (ACC-107)
+	st                  *recordingtest.Store // the recordings (ACC-111)
+	signer              *recordingtest.Signer
 }
 
 func kindOf(o client.Object) string {
@@ -86,7 +94,7 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 		s.AddKnownTypeWithName(gv.WithKind(kind), &unstructured.Unstructured{})
 		s.AddKnownTypeWithName(gv.WithKind(kind+"List"), &unstructured.UnstructuredList{})
 	}
-	g := &sessRig{now: t0, ev: &sender{}}
+	g := &sessRig{now: t0, ev: &sender{}, st: &recordingtest.Store{}, signer: recordingtest.NewSigner()}
 	g.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
 		WithStatusSubresource(&accessv1.AccessSession{}, &accessv1.AccessGrant{}, &accessv1.AccessTarget{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -118,8 +126,12 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 	}
 	g.r = &SessionReconciler{Client: g.c, Reader: reader, Signals: broker.NewSignals(), TTL: 30 * 24 * time.Hour, Now: func() time.Time { return g.now }, ProxyCAFile: ca,
 		Events: g.ev, Source: "access-controller/t1.omani.works/region-a",
+		Store: g.st, Signer: g.signer, KeyVersion: 1, Sovereign: "t1.omani.works", Region: "region-a",
 		Env: kinds.Env{AccessNamespace: "guacamole", ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: resource.MustParse("2Gi"),
 			Images: map[string]string{"guacd": "r/guacd@sha256:aa", "agent": "r/agent@sha256:bb"}, Ingest: "http://access-controller.guacamole.svc.cluster.local:8081"}}
+	// An hour between wake-ups: no wake-up timer fires within a test, as the
+	// test clock is read without a lock; the tests reconcile by hand.
+	g.r.Ingest = &broker.Ingest{Store: g.st, Wake: g.r.Signals.Wake, Every: time.Hour, Now: func() time.Time { return g.now }}
 	return g
 }
 
@@ -167,7 +179,7 @@ func objects(targetReady, podReady bool) (*accessv1.AccessTarget, *accessv1.Acce
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-7d9f", Namespace: "acme", Labels: map[string]string{"app": "api"}},
 		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}},
 		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: map[bool]corev1.ConditionStatus{true: "True", false: "False"}[podReady]}}}}
-	s := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Name: "s-1", Namespace: "acme", UID: "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11"},
+	s := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Name: "s-1", Namespace: "acme", UID: "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11", CreationTimestamp: metav1.NewTime(t0)},
 		Spec: accessv1.AccessSessionSpec{TargetRef: accessv1.LocalRef{Name: "shell"}, GrantRef: &accessv1.LocalRef{Name: "g"},
 			Subject: accessv1.Subject{Email: subject}, NotAfter: metav1.NewTime(t0.Add(30 * time.Minute))}}
 	return t, g, pod, s
@@ -340,11 +352,12 @@ func TestSessionStart_PolicyBeforeMountClassBeforePod(t *testing.T) {
 	}
 }
 
-// started is a rig with a Starting session whose pod runs at 10.0.0.7.
-func started(t *testing.T) *sessRig {
+// started is a rig with a Starting session whose pod runs at 10.0.0.7, and
+// the extra objects.
+func started(t *testing.T, extra ...client.Object) *sessRig {
 	t.Helper()
 	tg, g, pod, s := objects(true, true)
-	rig := newSessRig(t, tg, g, pod, s)
+	rig := newSessRig(t, append([]client.Object{tg, g, pod, s}, extra...)...)
 	rig.reconcile(t)
 	rig.update(t, &corev1.Pod{}, podKey, func(o client.Object) {
 		p := o.(*corev1.Pod)
@@ -448,7 +461,9 @@ func TestSessionEnd_Conditions(t *testing.T) {
 // TestSessionClose_PodFirstPolicyLast: a deleted session removes its pod
 // first; while the pod still ends nothing else is removed; after 20 seconds
 // the pod is deleted at once; once it is gone the mount class goes, then the
-// policy, and the session is released.
+// policy, and the instant of the seal is recorded; the next pass records the
+// digest of the manifest it built, the one after seals the recording, and the
+// session is released.
 func TestSessionClose_PodFirstPolicyLast(t *testing.T) {
 	ctx := context.Background()
 	rig := started(t)
@@ -471,9 +486,12 @@ func TestSessionClose_PodFirstPolicyLast(t *testing.T) {
 	rig.reconcile(t)
 	rig.update(t, &corev1.Pod{}, podKey, func(o client.Object) { o.SetFinalizers(nil) })
 	rig.reconcile(t)
-	if !slices.Equal(rig.deletes, []string{"Pod", "Pod at once", "SecretProviderClass", "CiliumNetworkPolicy"}) || len(rig.exists()) != 0 {
-		t.Fatalf("after the pod: deleted %v, holds %v", rig.deletes, rig.exists())
+	if rec := rig.session(t).Status.Recording; !slices.Equal(rig.deletes, []string{"Pod", "Pod at once", "SecretProviderClass", "CiliumNetworkPolicy"}) ||
+		len(rig.exists()) != 0 || rec == nil || rec.SealedAt == nil || !rec.SealedAt.Time.Equal(rig.now) {
+		t.Fatalf("after the pod: deleted %v, holds %v, recording %+v", rig.deletes, rig.exists(), rec)
 	}
+	rig.reconcile(t) // the write of the instant of the seal wakes it: the digest of the manifest
+	rig.reconcile(t) // the write of the digest wakes it: the seal
 	if err := rig.c.Get(ctx, sessKey, &accessv1.AccessSession{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the closed session was not released: %v", err)
 	}
@@ -493,6 +511,8 @@ func TestSessionClose_DeletedHalfway(t *testing.T) {
 	}
 	rig.reconcile(t)
 	rig.reconcile(t)
+	rig.reconcile(t) // the digest of the manifest of a recording of no chunks
+	rig.reconcile(t) // its seal
 	if err := rig.c.Get(context.Background(), sessKey, &accessv1.AccessSession{}); len(rig.exists()) != 0 || !apierrors.IsNotFound(err) {
 		t.Fatalf("the deleted session left %v, and is released: %v", rig.exists(), err)
 	}
@@ -582,7 +602,9 @@ func (g *sessRig) closing(t *testing.T) *accessv1.AccessSession {
 }
 
 // TestSessionClosed_EveryEnding: each cause of an end puts the session in
-// Closing; it is Closed (Failed) only once session_closed was acknowledged.
+// Closing; it is Closed (Failed) only once session_closed was acknowledged,
+// after recording_sealed for a session that started, its digest that of the
+// manifest the store holds.
 func TestSessionClosed_EveryEnding(t *testing.T) {
 	ctx := context.Background()
 	report := func(reason string) func(*sessRig) {
@@ -629,40 +651,73 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 		rig.ev.fail = nil
 		s = rig.closing(t)
 		want, started := map[bool]string{true: accessv1.PhaseFailed, false: accessv1.PhaseClosed}[cases[reason] == nil], map[bool]string{false: "2026-11-20T14:00:00Z"}[cases[reason] == nil]
-		data := map[string]string{}
-		if len(rig.ev.got) == 1 {
-			_ = json.Unmarshal(rig.ev.got[0].Data, &data)
+		sent, wantSent, data := []string{}, []string{"io.openova." + events.SubjectRecordingSealed, "io.openova." + events.SubjectSessionClosed}, map[string]string{}
+		for _, ce := range rig.ev.got {
+			sent = append(sent, ce.Type)
+			_ = json.Unmarshal(ce.Data, &data) // the last: session_closed
 		}
-		if s.Status.Phase != want || len(rig.ev.got) != 1 || rig.ev.got[0].Type != "io.openova."+events.SubjectSessionClosed || data["openingID"] != "01JOPEN" ||
+		digest := rig.manifestDigest("platform/2026/11/20/" + sessUID + "/") // the namespace is of no Organization
+		if cases[reason] == nil {                                            // never started: nothing recorded, nothing sealed
+			wantSent = wantSent[1:]
+		}
+		if s.Status.Phase != want || !slices.Equal(sent, wantSent) || (digest == "") != (cases[reason] == nil) || data["manifestSHA256"] != digest || data["openingID"] != "01JOPEN" ||
 			data["sessionUID"] != string(s.UID) || data["session"] != "s-1" || data["namespace"] != "acme" || data["subject"] != subject ||
 			data["endReason"] != reason || data["startedAt"] != started || data["endedAt"] != events.Time(s.Status.EndedAt.Time) {
-			t.Errorf("%s: %q, sent %d, session_closed %v", reason, s.Status.Phase, len(rig.ev.got), data)
+			t.Errorf("%s: %q, sent %v, the stored manifest %q, session_closed %v", reason, s.Status.Phase, sent, digest, data)
+		}
+		if cases[reason] == nil {
+			continue
+		}
+		// The manifest names what still exists at the seal: a deleted target by
+		// its name alone, a deleted grant without its approvals.
+		var m recording.Manifest
+		if err := json.Unmarshal(rig.st.Versions("platform/2026/11/20/" + sessUID + "/" + recording.ManifestKey)[0].Body, &m); err != nil {
+			t.Fatalf("%s: %v", reason, err)
+		}
+		tgt, grantName, approvals := recording.Target{Name: "shell", Kind: accessv1.KindPod}, "g", 1
+		switch reason {
+		case accessv1.EndTargetDeleted:
+			tgt.Kind = ""
+		case "grant-deleted":
+			approvals = 0
+		case accessv1.EndBreakGlassWithdrawn:
+			grantName, approvals = "", 0
+		}
+		if m.Target != tgt || m.Grant != grantName || len(m.Approvals) != approvals || m.EndReason != reason || m.SessionUID != sessUID {
+			t.Errorf("%s: the manifest names %+v, grant %q, approvals %v, reason %q", reason, m.Target, m.Grant, m.Approvals, m.EndReason)
 		}
 	}
 }
 
 // TestSessionClosed_RetrySendsTheSameID: a retry after a failed Closed write,
 // by the same leader or by the next one after a restart between the
-// acknowledgement and the write, sends the same envelope id (the session's UID
-// and reason), so the stream keeps one closing record.
+// acknowledgement and the write, sends the same envelope ids (the session's UID
+// and "sealed", the session's UID and reason), so the stream keeps one seal
+// and one closing record; the seal done again sends the same digest and
+// signature.
 func TestSessionClosed_RetrySendsTheSameID(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		rig := started(t)
 		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
 		rig.reconcile(t)
 		rig.r.Client = interceptor.NewClient(rig.c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
-			if s, ok := o.(*accessv1.AccessSession); ok && s.Status.Phase == accessv1.PhaseClosed && len(rig.ev.got) < 2 {
+			if s, ok := o.(*accessv1.AccessSession); ok && s.Status.Phase == accessv1.PhaseClosed && len(rig.ev.got) < 4 {
 				if restart { // the next leader: a reconciler of its own, nothing in memory
 					next := *rig.r
-					next.Signals, rig.r = broker.NewSignals(), &next
+					next.Signals = broker.NewSignals()
+					next.Ingest, rig.r = &broker.Ingest{Store: rig.st, Wake: next.Signals.Wake, Every: time.Hour, Now: next.Now}, &next
 				}
 				return errors.New("conflict")
 			}
 			return c.SubResource(sub).Update(ctx, o, opts...)
 		}})
-		if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosed || len(rig.ev.got) != 2 || rig.ev.got[0].ID != rig.ev.got[1].ID ||
-			rig.ev.got[0].ID != "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11/user" {
-			t.Fatalf("restart %v: phase %q, sent %d, ids %v", restart, s.Status.Phase, len(rig.ev.got), rig.ev.got)
+		s, ids := rig.closing(t), []string{}
+		for _, ce := range rig.ev.got {
+			ids = append(ids, ce.ID)
+		}
+		if want := []string{sessUID + "/sealed", sessUID + "/user", sessUID + "/sealed", sessUID + "/user"}; s.Status.Phase != accessv1.PhaseClosed || !slices.Equal(ids, want) ||
+			string(rig.ev.got[0].Data) != string(rig.ev.got[2].Data) || string(rig.ev.got[1].Data) != string(rig.ev.got[3].Data) {
+			t.Fatalf("restart %v: phase %q, ids %v, want %v", restart, s.Status.Phase, ids, want)
 		}
 	}
 }
@@ -687,5 +742,506 @@ func TestSessionBreakGlass(t *testing.T) {
 				t.Fatalf("a break-glass session: %+v", rig.session(t).Status)
 			}
 		}
+	}
+}
+
+const sessUID = "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11"
+
+// acmeNS is the namespace of the Organization acme.
+func acmeNS() *corev1.Namespace {
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: map[string]string{"openova.io/organization": "acme"}}}
+}
+
+// active is a started rig whose agent reported ready at t0+1m.
+func active(t *testing.T, extra ...client.Object) *sessRig {
+	t.Helper()
+	rig := started(t, extra...)
+	rig.now = t0.Add(time.Minute)
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID = true, "1a:2b" })
+	rig.reconcile(t)
+	return rig
+}
+
+// put sends one chunk of a stream from the session pod's address, as its
+// agent does; the code of the answer.
+func (g *sessRig) put(stream string, seq int, body string) int {
+	return g.putVia(g.c, stream, seq, body)
+}
+
+// putVia sends the chunk to an internal port that reads the sessions from
+// reader, as one on a cache behind the API server does.
+func (g *sessRig) putVia(reader client.Reader, stream string, seq int, body string) int {
+	h := &broker.Internal{Reader: reader, Signals: g.r.Signals, Wait: time.Second, Ingest: g.r.Ingest}
+	sum := sha256.Sum256([]byte(body))
+	req := httptest.NewRequest("PUT", fmt.Sprintf("/internal/v1/sessions/%s/streams/%s/chunks/%d", sessUID, stream, seq), strings.NewReader(body))
+	req.Header.Set(broker.HeaderDigest, hex.EncodeToString(sum[:]))
+	req.RemoteAddr = "10.0.0.7:41000"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// manifestDigest is the SHA-256 of the manifest the store holds under prefix,
+// empty when it holds none.
+func (g *sessRig) manifestDigest(prefix string) string {
+	v := g.st.Versions(prefix + recording.ManifestKey)
+	if len(v) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(v[0].Body)
+	return hex.EncodeToString(sum[:])
+}
+
+// healthy is the session's condition RecordingHealthy, empty when it has none.
+func (g *sessRig) healthy(t *testing.T) metav1.Condition {
+	if c := meta.FindStatusCondition(g.session(t).Status.Conditions, accessv1.ConditionRecordingHealthy); c != nil {
+		return *c
+	}
+	return metav1.Condition{}
+}
+
+// chainOf is a stream's chain value after its chunks, computed here as the
+// format says: SHA-256 of the label, the session's UID and the stream, then
+// for each chunk SHA-256 of the value before and the chunk's SHA-256.
+func chainOf(stream string, chunks ...string) string {
+	c := sha256.Sum256([]byte("openova-access-recording-v1\n" + sessUID + "\n" + stream))
+	for _, b := range chunks {
+		d := sha256.Sum256([]byte(b))
+		c = sha256.Sum256(append(c[:], d[:]...))
+	}
+	return hex.EncodeToString(c[:])
+}
+
+// TestSessionRecording_Place: the place of a session's recording is recorded
+// with the pod it enters, before its first object: under the Organization its
+// namespace is labelled with, else under platform. A label that is no slug
+// ends the session start-failed with nothing created; a namespace that cannot
+// be read stops the start with nothing recorded or created. A session whose
+// pod the previous controller recorded without a place gets one.
+func TestSessionRecording_Place(t *testing.T) {
+	ns := func(labels map[string]string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: labels}}
+	}
+	org, platform := "org/acme/2026/11/20/"+sessUID+"/", "platform/2026/11/20/"+sessUID+"/"
+	for _, c := range []struct {
+		name                         string
+		ns                           *corev1.Namespace
+		readFails, recorded, refused bool
+		prefix, why                  string
+		created                      []string
+	}{
+		{"an Organization's namespace", acmeNS(), false, false, false, org, "", all3},
+		{"a namespace of no Organization", ns(map[string]string{"team": "payments"}), false, false, false, platform, "", all3},
+		{"no namespace object", nil, false, false, false, platform, "", all3},
+		{"a label that is no slug", ns(map[string]string{"openova.io/organization": "Acme_Corp"}), false, false, false, "",
+			`the recording has no place: the organization \"Acme_Corp\" is not a slug`, []string{}},
+		{"the namespace cannot be read", acmeNS(), true, false, false, "", "", []string{}},
+		{"the pod was recorded by the previous controller", acmeNS(), false, true, false, org, "", all3},
+		{"the pod is refused", acmeNS(), false, false, true, org, "", all3[:2]},
+	} {
+		tg, g, pod, s := objects(true, true)
+		if c.recorded {
+			s.Status.TargetPod = &accessv1.TargetPod{Name: "api-7d9f", Container: "main"}
+		}
+		objs := []client.Object{tg, g, pod, s}
+		if c.ns != nil {
+			objs = append(objs, c.ns)
+		}
+		rig := newSessRig(t, objs...)
+		if c.readFails {
+			rig.r.Reader = interceptor.NewClient(rig.c, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+				if _, isNS := o.(*corev1.Namespace); isNS {
+					return errors.New("the API server timed out")
+				}
+				return cl.Get(ctx, key, o, opts...)
+			}})
+		}
+		if c.refused {
+			rig.failCreate = "Pod"
+		}
+		logged := []string{}
+		ctx := log.IntoContext(context.Background(), funcr.New(func(_, args string) { logged = append(logged, args) }, funcr.Options{}))
+		_, err := rig.r.Reconcile(ctx, ctrl.Request{NamespacedName: sessKey})
+		st, creates := rig.session(t).Status, append([]string{}, rig.creates...)
+		prefix := ""
+		if st.Recording != nil && st.Recording.State == accessv1.RecordingStreaming {
+			prefix = st.Recording.Prefix
+		}
+		phase, reason, fails := map[bool]string{true: accessv1.PhaseStarting}[c.why == "" && c.prefix != "" && !c.refused], "", c.readFails || c.refused
+		if c.why != "" {
+			phase, reason = accessv1.PhaseClosing, accessv1.EndStartFailed
+		}
+		refusedLog := slices.ContainsFunc(logged, func(l string) bool { return strings.Contains(l, `"why"="`+c.why+`"`) })
+		if prefix != c.prefix || (err != nil) != fails || st.Phase != phase || st.EndReason != reason || !slices.Equal(creates, c.created) || refusedLog != (c.why != "") ||
+			(c.prefix != "") != (st.TargetPod != nil) {
+			t.Errorf("%s: recorded %q, error %v, phase %q, reason %q, created %v, target pod %v, logged %v", c.name, prefix, err, st.Phase, st.EndReason, creates, st.TargetPod, logged)
+		}
+	}
+}
+
+// TestSessionRecording_SealedOnClose: the chunks the agent sends are stored
+// and their progress written into the status. Once the session pod is gone,
+// the first pass of the seal records its instant, and from then on the ingest
+// refuses every chunk; the next pass writes the manifest of what was stored
+// and its signature, each locked until that instant plus the retention, sends
+// recording_sealed, records the seal, and closes the session with the
+// manifest's digest. The recording verifies.
+func TestSessionRecording_SealedOnClose(t *testing.T) {
+	ctx, prefix := context.Background(), "org/acme/2026/11/20/"+sessUID+"/"
+	rig := active(t, acmeNS())
+	rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) {
+		s := o.(*accessv1.AccessSession)
+		s.Annotations = map[string]string{broker.AnnotationOpening: "01JOPEN"}
+		s.Spec.ClientAddress, s.Spec.RetentionDays, s.Spec.ReviewerGroups = "203.0.113.24", 30, []string{"acme-auditors"}
+		s.Spec.Controls = accessv1.SessionControls{Keystrokes: true, ClipboardPaste: true}
+	})
+	rig.update(t, &accessv1.AccessTarget{}, types.NamespacedName{Namespace: "acme", Name: "shell"}, func(o client.Object) {
+		o.(*accessv1.AccessTarget).Spec.DisplayName = "API shell"
+	})
+	chunks := map[string][]string{"typescript-0": {"$ ls\r\n", "README.md\r\n"}, "typescript-timing-0": {"0.250000 6\n0.500000 11\n"}}
+	for _, stream := range []string{"typescript-0", "typescript-timing-0"} {
+		for i, b := range chunks[stream] {
+			if code := rig.put(stream, i+1, b); code != 204 {
+				t.Fatalf("chunk %d of %s: %d", i+1, stream, code)
+			}
+		}
+	}
+	rig.now = t0.Add(2 * time.Minute)
+	rig.reconcile(t)
+	streams := []accessv1.RecordingStream{{Name: "typescript-0", Chunks: 2, Bytes: 17, Chain: chainOf("typescript-0", chunks["typescript-0"]...)},
+		{Name: "typescript-timing-0", Chunks: 1, Bytes: 23, Chain: chainOf("typescript-timing-0", chunks["typescript-timing-0"]...)}}
+	if rec := rig.session(t).Status.Recording; rec == nil || !reflect.DeepEqual(rec.Streams, streams) || rig.healthy(t).Reason != "ChunksStored" {
+		t.Fatalf("the progress: %+v, %+v", rec, rig.healthy(t))
+	}
+
+	rig.now = t0.Add(5 * time.Minute)
+	stale := rig.session(t).DeepCopy() // the session as a cache that has not seen the seal reads it
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	for range 3 {
+		if rec := rig.session(t).Status.Recording; rec.SealedAt != nil {
+			break
+		}
+		rig.reconcile(t)
+	}
+	rec := rig.session(t).Status.Recording
+	if rec.SealedAt == nil || !rec.SealedAt.Time.Equal(t0.Add(5*time.Minute)) || rec.State != accessv1.RecordingStreaming || len(rig.ev.got) != 0 ||
+		len(rig.st.Versions(prefix+recording.ManifestKey)) != 0 || rig.session(t).Status.Phase != accessv1.PhaseClosing {
+		t.Fatalf("the first pass of the seal: %+v, sent %d", rec, len(rig.ev.got))
+	}
+	if code := rig.put("typescript-0", 3, "exit\r\n"); code != 409 || len(rig.st.Versions(prefix+"typescript-0/00000003.chunk")) != 0 {
+		t.Fatalf("a chunk after the instant of the seal: %d", code)
+	}
+
+	// The second pass records the digest of the manifest it built and writes
+	// nothing to the store; from it on the ingest takes no chunk, not even one
+	// let in by a cache that has not seen the instant of the seal.
+	rig.now = t0.Add(5*time.Minute + time.Second)
+	rig.reconcile(t)
+	if rec := rig.session(t).Status.Recording; len(rec.ManifestSHA256) != 64 || rec.State != accessv1.RecordingStreaming || len(rig.ev.got) != 0 ||
+		len(rig.st.Versions(prefix+recording.ManifestKey)) != 0 || rig.session(t).Status.Phase != accessv1.PhaseClosing {
+		t.Fatalf("the second pass of the seal: %+v, sent %d", rec, len(rig.ev.got))
+	}
+	stale.Status.PodIP = "10.0.0.7"
+	behind := interceptor.NewClient(rig.c, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if l, ok := list.(*accessv1.AccessSessionList); ok {
+			l.Items = []accessv1.AccessSession{*stale}
+			return nil
+		}
+		return c.List(ctx, list, opts...)
+	}})
+	if code := rig.putVia(behind, "typescript-0", 3, "exit\r\n"); code != 409 || len(rig.st.Versions(prefix+"typescript-0/00000003.chunk")) != 0 {
+		t.Fatalf("a chunk let in by a cache behind the seal: %d", code)
+	}
+
+	rig.now = t0.Add(5*time.Minute + 2*time.Second)
+	rig.reconcile(t)
+	s := rig.session(t)
+	mv, sv := rig.st.Versions(prefix+recording.ManifestKey), rig.st.Versions(prefix+recording.SignatureKey)
+	if s.Status.Phase != accessv1.PhaseClosed || len(mv) != 1 || len(sv) != 1 {
+		t.Fatalf("the seal: phase %q, manifests %d, signatures %d", s.Status.Phase, len(mv), len(sv))
+	}
+	sum := sha256.Sum256(mv[0].Body)
+	digest, signature := hex.EncodeToString(sum[:]), strings.TrimSuffix(string(sv[0].Body), "\n")
+	if ok, err := rig.signer.Verify(ctx, mv[0].Body, signature); !ok || err != nil {
+		t.Errorf("the stored signature does not verify the stored manifest: %v", err)
+	}
+	var m recording.Manifest
+	if err := json.Unmarshal(mv[0].Body, &m); err != nil {
+		t.Fatal(err)
+	}
+	want := recording.Manifest{Schema: "openova.io/access-recording/v1", SessionUID: sessUID, Namespace: "acme", Organization: "acme", Session: "s-1",
+		Target: recording.Target{Name: "shell", Kind: "pod", DisplayName: "API shell"}, Grant: "g", Approvals: []recording.Approval{{By: approver, At: "2026-11-20T13:58:00Z"}},
+		Subject: subject, CredentialID: "1a:2b", ClientAddress: "203.0.113.24", StartedAt: "2026-11-20T14:01:00Z", EndedAt: "2026-11-20T14:05:00Z", EndReason: "user",
+		Controls: recording.Controls{Keystrokes: true, ClipboardPaste: true}, ReviewerGroups: []string{"acme-auditors"}, RetainUntil: "2026-12-20T14:05:00Z",
+		Sovereign: "t1.omani.works", Region: "region-a", CreatedAt: "2026-11-20T14:00:00Z", KeyVersion: 1, Streams: []recording.Stream{
+			{Name: "typescript-0", Format: "typescript", Chunks: 2, Bytes: 17, Chain: streams[0].Chain},
+			{Name: "typescript-timing-0", Format: "typescript-timing", Chunks: 1, Bytes: 23, Chain: streams[1].Chain}}}
+	if !reflect.DeepEqual(m, want) {
+		t.Errorf("the manifest\n got %+v\nwant %+v", m, want)
+	}
+
+	sent := []string{}
+	for _, ce := range rig.ev.got {
+		sent = append(sent, ce.Type+" "+ce.ID)
+	}
+	if want := []string{"io.openova." + events.SubjectRecordingSealed + " " + sessUID + "/sealed", "io.openova." + events.SubjectSessionClosed + " " + sessUID + "/user"}; !slices.Equal(sent, want) {
+		t.Fatalf("sent %v, want %v", sent, want)
+	}
+	var sealed, closed map[string]any
+	_ = json.Unmarshal(rig.ev.got[0].Data, &sealed)
+	_ = json.Unmarshal(rig.ev.got[1].Data, &closed)
+	if want := map[string]any{"openingID": "01JOPEN", "sessionUID": sessUID, "namespace": "acme", "session": "s-1", "prefix": prefix, "manifestSHA256": digest,
+		"signature": signature, "sealedAt": "2026-11-20T14:05:00Z", "retainUntil": "2026-12-20T14:05:00Z"}; !reflect.DeepEqual(sealed, want) {
+		t.Errorf("recording_sealed\n got %v\nwant %v", sealed, want)
+	}
+	if closed["manifestSHA256"] != digest {
+		t.Errorf("session_closed carries %v, not the stored manifest's digest %s", closed["manifestSHA256"], digest)
+	}
+	r := s.Status.Recording
+	if r.State != accessv1.RecordingSealed || r.ManifestSHA256 != digest || r.RetainUntil == nil || !r.RetainUntil.Time.Equal(time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC)) ||
+		!reflect.DeepEqual(r.Streams, streams) || rig.healthy(t).Reason != "Sealed" || rig.healthy(t).Status != metav1.ConditionTrue {
+		t.Errorf("the sealed status: %+v, %+v", r, rig.healthy(t))
+	}
+
+	chunkLock, sealLock := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC)
+	locks := map[string]time.Time{"typescript-0/00000001.chunk": chunkLock, "typescript-0/00000002.chunk": chunkLock, "typescript-timing-0/00000001.chunk": chunkLock,
+		recording.ManifestKey: sealLock, recording.SignatureKey: sealLock}
+	keys := rig.st.Keys()
+	for _, k := range keys {
+		if v := rig.st.Versions(k); len(v) != 1 || !v[0].RetainUntil.Equal(locks[strings.TrimPrefix(k, prefix)]) {
+			t.Errorf("%s: locked until %v, want %v", k, v[0].RetainUntil, locks[strings.TrimPrefix(k, prefix)])
+		}
+	}
+	if len(keys) != len(locks) {
+		t.Errorf("the store holds %v", keys)
+	}
+	if got, err := recording.Verify(ctx, rig.st, rig.signer, prefix); err != nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("verify: %v, %+v", err, got)
+	}
+	if p := rig.r.Ingest.Get(sessUID); len(p.Streams) != 0 {
+		t.Errorf("the ingest keeps a Closed session: %+v", p)
+	}
+}
+
+// TestSessionRecording_TamperedManifest: a manifest in the store that the seal
+// did not write, here one naming another person, is not signed, planted before
+// the close or after the seal recorded the digest of the manifest it built: the
+// recording is recorded failed, the session fails, and session_closed names no
+// manifest.
+func TestSessionRecording_TamperedManifest(t *testing.T) {
+	ctx, prefix := context.Background(), "org/acme/2026/11/20/"+sessUID+"/"
+	planted, err := json.Marshal(recording.Manifest{Schema: "openova.io/access-recording/v1", SessionUID: sessUID, Namespace: "acme", Organization: "acme", Session: "s-1",
+		Subject: "mallory@example.org", CreatedAt: "2026-11-20T14:00:00Z", KeyVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, afterDigest := range []bool{false, true} {
+		rig := active(t, acmeNS())
+		if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+			t.Fatalf("a chunk: %d", code)
+		}
+		rig.now = t0.Add(5 * time.Minute)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+		for i := 0; afterDigest && i < 6 && rig.session(t).Status.Recording.ManifestSHA256 == ""; i++ {
+			rig.now = rig.now.Add(closeWait)
+			rig.reconcile(t)
+		}
+		if rec := rig.session(t).Status.Recording; afterDigest && (len(rec.ManifestSHA256) != 64 || len(rig.st.Versions(prefix+recording.ManifestKey)) != 0) {
+			t.Fatalf("the digest is not recorded before the manifest is written: %+v", rec)
+		}
+		if err := rig.st.Put(ctx, prefix+recording.ManifestKey, planted, nil, t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		s := rig.closing(t)
+		if rec := s.Status.Recording; s.Status.Phase != accessv1.PhaseFailed || rig.healthy(t).Reason != "Tampered" || rec == nil || rec.State != accessv1.RecordingFailed {
+			t.Fatalf("a manifest planted, after the digest %t: phase %q, %+v, %+v", afterDigest, s.Status.Phase, rec, rig.healthy(t))
+		}
+		if sigs, ms := len(rig.st.Versions(prefix+recording.SignatureKey)), len(rig.st.Versions(prefix+recording.ManifestKey)); sigs != 0 || ms != 1 {
+			t.Errorf("after the digest %t, the seal wrote: %d signatures, %d manifests", afterDigest, sigs, ms)
+		}
+		sent := []string{}
+		for _, ce := range rig.ev.got {
+			sent = append(sent, ce.Type)
+		}
+		if want := []string{"io.openova." + events.SubjectSessionClosed}; !slices.Equal(sent, want) {
+			t.Fatalf("after the digest %t, sent %v, want %v", afterDigest, sent, want)
+		}
+		var closed map[string]any
+		if err := json.Unmarshal(rig.ev.got[0].Data, &closed); err != nil {
+			t.Fatal(err)
+		}
+		if d, _ := closed["manifestSHA256"].(string); d != "" {
+			t.Errorf("after the digest %t, session_closed names the manifest %s", afterDigest, d)
+		}
+	}
+}
+
+// TestSessionRecording_ProgressAfterRestart: a new controller's ingest knows
+// only the streams stored since it started; the status keeps the others as
+// the previous one wrote them, and the stream that went on is counted on.
+func TestSessionRecording_ProgressAfterRestart(t *testing.T) {
+	rig := active(t, acmeNS())
+	for _, c := range []struct {
+		stream string
+		seq    int
+		body   string
+	}{{"typescript-0", 1, "$ ls\r\n"}, {"typescript-0", 2, "README.md\r\n"}, {"typescript-timing-0", 1, "0.250000 6\n"}} {
+		if code := rig.put(c.stream, c.seq, c.body); code != 204 {
+			t.Fatalf("chunk %d of %s: %d", c.seq, c.stream, code)
+		}
+	}
+	rig.reconcile(t)
+	rig.r.Ingest = &broker.Ingest{Store: rig.st, Wake: rig.r.Signals.Wake, Every: time.Hour, Now: func() time.Time { return rig.now }}
+	if code := rig.put("typescript-0", 3, "exit\r\n"); code != 204 {
+		t.Fatalf("chunk 3 after the restart: %d", code)
+	}
+	rig.now = t0.Add(2 * time.Minute)
+	rig.reconcile(t)
+	want := []accessv1.RecordingStream{{Name: "typescript-0", Chunks: 3, Bytes: 23, Chain: chainOf("typescript-0", "$ ls\r\n", "README.md\r\n", "exit\r\n")},
+		{Name: "typescript-timing-0", Chunks: 1, Bytes: 11, Chain: chainOf("typescript-timing-0", "0.250000 6\n")}}
+	if rec := rig.session(t).Status.Recording; rec == nil || !reflect.DeepEqual(rec.Streams, want) {
+		t.Errorf("the progress after the restart: %+v, want %+v", rec, want)
+	}
+}
+
+// TestSessionRecording_StoreFailing: while the store refuses a session's
+// chunks the session says so, since when, and stays; when the store takes one
+// again within 30 seconds the session says that and stays; refused 30 seconds
+// without a break, the session ends recording-failed.
+func TestSessionRecording_StoreFailing(t *testing.T) {
+	for _, recovers := range []bool{false, true} {
+		rig := active(t, acmeNS())
+		rig.now = t0.Add(2 * time.Minute)
+		rig.st.Fail = errors.New("connection refused")
+		if code := rig.put("screen-0", 1, "4.size,1.0,4.1024,3.768;"); code != 503 {
+			t.Fatalf("a chunk the store refuses: %d", code)
+		}
+		res := rig.reconcile(t)
+		failing := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, Reason: "StoreFailing",
+			Message: "the store has refused the recording's chunks since 2026-11-20T14:02:00Z"}
+		if c := rig.healthy(t); c.Status != failing.Status || c.Reason != failing.Reason || c.Message != failing.Message || res.RequeueAfter != 30*time.Second ||
+			rig.session(t).Status.Phase != accessv1.PhaseActive {
+			t.Fatalf("recovers %v, refused: %+v, requeue %v, phase %q", recovers, c, res.RequeueAfter, rig.session(t).Status.Phase)
+		}
+		rig.now = t0.Add(2*time.Minute + 29*time.Second)
+		if res := rig.reconcile(t); res.RequeueAfter != time.Second || rig.session(t).Status.Phase != accessv1.PhaseActive {
+			t.Fatalf("recovers %v, 29 seconds refused: requeue %v, phase %q", recovers, res.RequeueAfter, rig.session(t).Status.Phase)
+		}
+		if recovers {
+			rig.st.Fail = nil
+			if code := rig.put("screen-0", 1, "4.size,1.0,4.1024,3.768;"); code != 204 {
+				t.Fatalf("the chunk taken again: %d", code)
+			}
+		}
+		rig.now = t0.Add(2*time.Minute + 30*time.Second)
+		rig.reconcile(t)
+		st, c := rig.session(t).Status, rig.healthy(t)
+		want := map[bool][3]string{false: {accessv1.PhaseClosing, accessv1.EndRecordingFailed, "StoreFailing"}, true: {accessv1.PhaseActive, "", "ChunksStored"}}[recovers]
+		if got := [3]string{st.Phase, st.EndReason, c.Reason}; got != want {
+			t.Errorf("recovers %v, 30 seconds on: phase %q, reason %q, condition %+v; want %v", recovers, st.Phase, st.EndReason, c, want)
+		}
+	}
+}
+
+// TestSessionRecording_CloseEveryCombination: the close of a session for each
+// state of its recording (none, streaming, sealed, failed), each store (takes
+// the seal, unavailable, holds the recording broken: a chunk gone) and each
+// answer of the stream (acknowledges, refuses). Only a streaming recording is
+// sealed; a store that is unavailable keeps the session Closing to try again,
+// a broken recording is recorded failed and the session closes without a
+// digest; nothing is recorded before its record is acknowledged.
+func TestSessionRecording_CloseEveryCombination(t *testing.T) {
+	prefix, earlier := "org/acme/2026/11/20/"+sessUID+"/", strings.Repeat("ab", 32)
+	type want struct {
+		phase, state, condition, digest string
+		sent                            []string
+		manifest                        bool
+	}
+	closedOnly, both, none := []string{"session_closed"}, []string{"recording_sealed", "session_closed"}, []string{}
+	cells := map[string]want{
+		"none/ok/ack": {accessv1.PhaseClosed, "none", "ChunksStored", "", closedOnly, false}, "none/ok/refuse": {accessv1.PhaseClosing, "none", "ChunksStored", "", none, false},
+		"none/unavailable/ack": {accessv1.PhaseClosed, "none", "ChunksStored", "", closedOnly, false}, "none/unavailable/refuse": {accessv1.PhaseClosing, "none", "ChunksStored", "", none, false},
+		"none/broken/ack": {accessv1.PhaseClosed, "none", "ChunksStored", "", closedOnly, false}, "none/broken/refuse": {accessv1.PhaseClosing, "none", "ChunksStored", "", none, false},
+		"sealed/ok/ack": {accessv1.PhaseClosed, "sealed", "ChunksStored", earlier, closedOnly, false}, "sealed/ok/refuse": {accessv1.PhaseClosing, "sealed", "ChunksStored", "", none, false},
+		"sealed/unavailable/ack": {accessv1.PhaseClosed, "sealed", "ChunksStored", earlier, closedOnly, false}, "sealed/unavailable/refuse": {accessv1.PhaseClosing, "sealed", "ChunksStored", "", none, false},
+		"sealed/broken/ack": {accessv1.PhaseClosed, "sealed", "ChunksStored", earlier, closedOnly, false}, "sealed/broken/refuse": {accessv1.PhaseClosing, "sealed", "ChunksStored", "", none, false},
+		"failed/ok/ack": {accessv1.PhaseClosed, "failed", "ChunksStored", "", closedOnly, false}, "failed/ok/refuse": {accessv1.PhaseClosing, "failed", "ChunksStored", "", none, false},
+		"failed/unavailable/ack": {accessv1.PhaseClosed, "failed", "ChunksStored", "", closedOnly, false}, "failed/unavailable/refuse": {accessv1.PhaseClosing, "failed", "ChunksStored", "", none, false},
+		"failed/broken/ack": {accessv1.PhaseClosed, "failed", "ChunksStored", "", closedOnly, false}, "failed/broken/refuse": {accessv1.PhaseClosing, "failed", "ChunksStored", "", none, false},
+		"streaming/ok/ack":             {accessv1.PhaseClosed, "sealed", "Sealed", "stored", both, true},
+		"streaming/ok/refuse":          {accessv1.PhaseClosing, "streaming", "ChunksStored", "", none, true},
+		"streaming/unavailable/ack":    {accessv1.PhaseClosing, "streaming", "SealFailing", "", none, false},
+		"streaming/unavailable/refuse": {accessv1.PhaseClosing, "streaming", "SealFailing", "", none, false},
+		"streaming/broken/ack":         {accessv1.PhaseClosed, "failed", "IntegrityFailed", "", closedOnly, false},
+		"streaming/broken/refuse":      {accessv1.PhaseClosing, "streaming", "ChunksStored", "", none, false},
+	}
+	n := 0
+	for _, state := range []string{"none", "streaming", "sealed", "failed"} {
+		for _, store := range []string{"ok", "unavailable", "broken"} {
+			for _, ack := range []string{"ack", "refuse"} {
+				cell := state + "/" + store + "/" + ack
+				w, known := cells[cell]
+				if !known {
+					t.Fatalf("%s: no expectation", cell)
+				}
+				n++
+				rig := active(t, acmeNS())
+				for i, b := range []string{"hello", "world"} {
+					if code := rig.put("typescript-0", i+1, b); code != 204 {
+						t.Fatalf("%s: chunk %d: %d", cell, i+1, code)
+					}
+				}
+				rig.now = t0.Add(3 * time.Minute)
+				rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+				rig.reconcile(t)
+				rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) {
+					rec := o.(*accessv1.AccessSession).Status.Recording
+					switch state {
+					case "none":
+						o.(*accessv1.AccessSession).Status.Recording = nil
+					case "sealed":
+						rec.State, rec.ManifestSHA256 = accessv1.RecordingSealed, earlier
+					case "failed":
+						rec.State = accessv1.RecordingFailed
+					}
+				})
+				switch store {
+				case "unavailable":
+					rig.st.Fail = errors.New("connection refused")
+				case "broken":
+					rig.st.Remove(prefix + "typescript-0/00000001.chunk")
+				}
+				if ack == "refuse" {
+					rig.ev.fail = errors.New("no ack")
+				}
+				s := rig.closing(t)
+				got := want{phase: s.Status.Phase, state: "none", condition: rig.healthy(t).Reason, sent: []string{}, manifest: len(rig.st.Versions(prefix+recording.ManifestKey)) > 0}
+				if rec := s.Status.Recording; rec != nil {
+					got.state = rec.State
+				}
+				for _, ce := range rig.ev.got {
+					got.sent = append(got.sent, strings.TrimSuffix(strings.TrimPrefix(ce.Type, "io.openova.catalyst.access."), ".v1"))
+					data := map[string]string{}
+					_ = json.Unmarshal(ce.Data, &data)
+					got.digest = data["manifestSHA256"]
+				}
+				if w.digest == "stored" {
+					if w.digest = rig.manifestDigest(prefix); w.digest == "" {
+						t.Errorf("%s: the store holds no manifest", cell)
+					}
+				}
+				if !reflect.DeepEqual(got, w) {
+					t.Errorf("%s:\n got %+v\nwant %+v", cell, got, w)
+				}
+				if w.condition == "SealFailing" {
+					if res := rig.reconcile(t); res.RequeueAfter != sealRetry {
+						t.Errorf("%s: a seal the store refused is tried again after %v", cell, res.RequeueAfter)
+					}
+				}
+			}
+		}
+	}
+	if n != len(cells) {
+		t.Errorf("%d cells walked, %d expected", n, len(cells))
 	}
 }

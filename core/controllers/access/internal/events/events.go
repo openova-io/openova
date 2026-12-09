@@ -102,7 +102,7 @@ type SessionOpened struct {
 
 // SessionClosed is the data of SubjectSessionClosed. SessionUID and Session
 // are empty when the session could not be created; StartedAt when it never
-// became Active; ManifestSHA256 until recordings are sealed (ACC-111).
+// became Active; ManifestSHA256 when no recording was sealed.
 type SessionClosed struct {
 	OpeningID      string `json:"openingID"`
 	SessionUID     string `json:"sessionUID"`
@@ -123,4 +123,24 @@ type BreakGlassUsed struct {
 	Subject       string `json:"subject"`
 	Reason        string `json:"reason"`
 	ClientAddress string `json:"clientAddress"`
+}
+
+// SubjectRecordingSealed: a session's recording is sealed (ACC-111). The
+// reconciler sends it, acknowledged, before it records the seal, and before
+// session_closed, which carries the same digest.
+const SubjectRecordingSealed = "catalyst.access.recording_sealed.v1"
+
+// RecordingSealed is the data of SubjectRecordingSealed: where the recording
+// is, the SHA-256 of its manifest, the manifest's transit signature, and
+// until when the store keeps it locked.
+type RecordingSealed struct {
+	OpeningID      string `json:"openingID"`
+	SessionUID     string `json:"sessionUID"`
+	Namespace      string `json:"namespace"`
+	Session        string `json:"session"`
+	Prefix         string `json:"prefix"`
+	ManifestSHA256 string `json:"manifestSHA256"`
+	Signature      string `json:"signature"`
+	SealedAt       string `json:"sealedAt"`
+	RetainUntil    string `json:"retainUntil"`
 }

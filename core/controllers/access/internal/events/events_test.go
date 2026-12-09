@@ -38,6 +38,12 @@ func TestEnvelope(t *testing.T) {
 			EndedAt: Time(at), EndReason: "idle"},
 			`{"openingID":"01J","sessionUID":"u","namespace":"acme","session":"s-1","subject":"jane.roe@example.org","startedAt":"",` +
 				`"endedAt":"2026-11-20T14:00:00Z","endReason":"idle","manifestSHA256":""}`},
+		SubjectRecordingSealed: {RecordingSealed{OpeningID: "01J", SessionUID: "u", Namespace: "acme", Session: "s-1", Prefix: "org/acme/2026/11/20/u/",
+			ManifestSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", Signature: "vault:v1:AAAA", SealedAt: Time(at),
+			RetainUntil: Time(at.AddDate(0, 0, 365))},
+			`{"openingID":"01J","sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/",` +
+				`"manifestSHA256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","signature":"vault:v1:AAAA",` +
+				`"sealedAt":"2026-11-20T14:00:00Z","retainUntil":"2027-11-20T14:00:00Z"}`},
 		SubjectBreakGlassUsed: {BreakGlassUsed{OpeningID: "01J", Namespace: "acme", Target: "shell", Subject: "jane.roe@example.org",
 			Reason: "the database is down", ClientAddress: "203.0.113.24"},
 			`{"openingID":"01J","namespace":"acme","target":"shell","subject":"jane.roe@example.org","reason":"the database is down","clientAddress":"203.0.113.24"}`},

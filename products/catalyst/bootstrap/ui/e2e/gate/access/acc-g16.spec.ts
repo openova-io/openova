@@ -15,7 +15,7 @@ test('ACC-G16 A pod session under a grant: opened from the browser after the not
   const ns = `acc-g16-${run}`
   const me = (await (await page.request.get(consoleURL('/api/v1/whoami'))).json()) as { email?: string }
   expect(me.email, 'the run user has an address').toMatch(/@/)
-  const fx = fixtures(ns, (me.email ?? '').toLowerCase(), IMAGE, new Date())
+  const fx = fixtures('g16', ns, (me.email ?? '').toLowerCase(), IMAGE, new Date())
   await kubectl(REGION, ['create', 'namespace', ns])
   try {
     await apply(REGION, [fx.pod], false)

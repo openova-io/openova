@@ -2,7 +2,8 @@
 The access controller's rights, where it runs: read the targets and grants and
 write only their status (desired state comes from Git, decision A6); write the
 sessions (ACC-104); read pods everywhere; get and create service accounts (the
-session's, read past the cache); in its own namespace alone, the lease of its
+session's, read past the cache); get namespaces (the Organization a
+recording is kept under, ACC-111); in its own namespace alone, the lease of its
 leader election and the pod, mount class and policy of each session.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
@@ -42,6 +43,11 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
+  # ACC-111: a session's namespace is read past the cache for its label
+  # openova.io/organization, the Organization its recording is kept under.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

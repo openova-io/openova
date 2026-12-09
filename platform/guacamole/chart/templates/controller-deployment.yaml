@@ -4,7 +4,10 @@ bp-guacamole.controllerRendered names (decision A21). Port 8080 serves /healthz 
 /metrics (and /readyz and the broker's routes, ACC-107), port 8081 the internal routes of the session agents (ACC-104); the
 image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT name the
 images of the session pods it builds, each set once CI has written its digest.
-It mounts the exec proxy's own authority, a public certificate, for them.
+It mounts the exec proxy's own authority, a public certificate, for them;
+the recordings bucket's binding as files (templates/recording-credential.yaml,
+ACC-111); and a token of audience openbao, by which it logs in to OpenBao as
+access.recording.openbaoRole to sign and verify the manifests.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
 {{- $a := .Values.access }}
@@ -65,6 +68,12 @@ spec:
             - {{ printf "--token-audience=%s" $a.signOn.audience | quote }}
             - {{ printf "--token-keys-url=%s" (ternary (printf "%s/protocol/openid-connect/certs" $iss) "" (ne $iss "")) | quote }}
             - --leader-elect=true
+            # The recordings (ACC-111): the binding files, and the login that signs the manifests.
+            - --recording-binding-dir=/bindings/recordings
+            - {{ printf "--openbao-address=%s" $a.recording.openbaoAddress | quote }}
+            - {{ printf "--openbao-role=%s" $a.recording.openbaoRole | quote }}
+            - --openbao-token-file=/var/run/secrets/openbao/token
+            - {{ printf "--transit-key=%s" $a.recording.transitKey | quote }}
           {{- if or $img.guacd.digest $img.agent.digest }}
           env:
             {{- if $img.guacd.digest }}
@@ -107,6 +116,12 @@ spec:
             - name: proxy-ca
               mountPath: /etc/access/proxy-ca
               readOnly: true
+            - name: recordings
+              mountPath: /bindings/recordings
+              readOnly: true
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
       volumes:
         # The exec proxy's own authority (ACC-104), which session pods verify
         # its server certificate with: the key ca.crt alone, a public
@@ -121,4 +136,20 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        # The recordings bucket's binding (ACC-111): files, never a Secret.
+        - name: recordings
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: access-recordings
+        # The controller's own login to OpenBao (role access.recording.openbaoRole):
+        # a token of audience openbao, ten minutes long, renewed by the kubelet.
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
 {{- end }}

@@ -1,7 +1,8 @@
 /**
- * e2e/gate/access/helpers.ts — what the specification of gate check ACC-G16 shares (ACC-107): apply a
- * fixture (as the Flux account, the one writer of targets and grants) and read an object as JSON. Each
- * helper fails with kubectl's own message; none turns a missing object into an answer.
+ * e2e/gate/access/helpers.ts — what the specifications of gate checks ACC-G16 (ACC-107) and ACC-G06 (ACC-111,
+ * folder e2e/gate/access-recording) share: apply a fixture (as the Flux account, the one writer of targets and
+ * grants) and read an object as JSON. Each helper fails with kubectl's own message; none turns a missing object
+ * into an answer.
  */
 
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -12,7 +13,17 @@ import { regionKubectl, type Region } from '../fixtures.ts'
 /** As much of an object as the specification reads. */
 export interface Obj {
   metadata?: { uid?: string }
-  status?: { phase?: string; endReason?: string; conditions?: Array<{ type?: string; status?: string }> }
+  status?: { phase?: string; endReason?: string; conditions?: Array<{ type?: string; status?: string }>; recording?: Recording }
+}
+
+/** AccessSession status.recording (ACC-111). */
+export interface Recording {
+  state?: string
+  prefix?: string
+  streams?: Array<{ name: string; chunks: number; bytes: number; chain: string }>
+  manifestSHA256?: string
+  sealedAt?: string
+  retainUntil?: string
 }
 
 /** kubectl in a region; throws with kubectl's message on a non-zero exit. */
@@ -37,23 +48,24 @@ export async function read(region: Region, kind: string, name: string, ns: strin
   return JSON.parse(r.stdout) as Obj
 }
 
-/** The fixtures: the pod a session enters (a writable /tmp), a target of kind pod that selects it, and a
- * grant of the person, approved by another. */
-export function fixtures(ns: string, subject: string, image: string, now: Date) {
+/** The fixtures of gate check ACC-<CHECK> (check: g16 or g06): the pod a session enters (a writable /tmp), a
+ * target of kind pod that selects it, and a grant of the person, approved by another. */
+export function fixtures(check: string, ns: string, subject: string, image: string, now: Date) {
+  const id = `ACC-${check.toUpperCase()}`
   const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString().replace(/\.\d+Z$/, 'Z')
-  const meta = (name: string) => ({ name, namespace: ns, labels: { 'app.kubernetes.io/name': 'acc-g16' } })
+  const meta = (name: string) => ({ name, namespace: ns, labels: { 'app.kubernetes.io/name': `acc-${check}` } })
   const hardened = { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } }
   return {
-    pod: { apiVersion: 'v1', kind: 'Pod', metadata: meta('acc-g16'), spec: {
+    pod: { apiVersion: 'v1', kind: 'Pod', metadata: meta(`acc-${check}`), spec: {
       automountServiceAccountToken: false, securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: 'RuntimeDefault' } },
       containers: [{ name: 'main', image, command: ['sleep', '1200'], securityContext: hardened, volumeMounts: [{ name: 'tmp', mountPath: '/tmp' }],
         resources: { requests: { cpu: '10m', memory: '16Mi' }, limits: { memory: '64Mi' } } }],
       volumes: [{ name: 'tmp', emptyDir: {} }] } },
-    target: { apiVersion: 'access.openova.io/v1alpha1', kind: 'AccessTarget', metadata: meta('g16-shell'), spec: {
-      kind: 'pod', displayName: 'Gate check ACC-G16', pod: { selector: { 'app.kubernetes.io/name': 'acc-g16' } },
+    target: { apiVersion: 'access.openova.io/v1alpha1', kind: 'AccessTarget', metadata: meta(`${check}-shell`), spec: {
+      kind: 'pod', displayName: `Gate check ${id}`, pod: { selector: { 'app.kubernetes.io/name': `acc-${check}` } },
       policy: { approval: { required: true, count: 1 }, maxDuration: '1h' } } },
-    grant: { apiVersion: 'access.openova.io/v1alpha1', kind: 'AccessGrant', metadata: meta('g16'), spec: {
-      targetRef: { name: 'g16-shell' }, subject: { email: subject }, reason: 'Gate check ACC-G16, a pod session from the browser',
-      window: { notBefore: at(-1), notAfter: at(30) }, approvals: [{ by: 'acc-g16-approver@example.org', at: at(-1) }] } },
+    grant: { apiVersion: 'access.openova.io/v1alpha1', kind: 'AccessGrant', metadata: meta(check), spec: {
+      targetRef: { name: `${check}-shell` }, subject: { email: subject }, reason: `Gate check ${id}, a pod session from the browser`,
+      window: { notBefore: at(-1), notAfter: at(30) }, approvals: [{ by: `acc-${check}-approver@example.org`, at: at(-1) }] } },
   }
 }
