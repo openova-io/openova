@@ -9,7 +9,7 @@
     "infrastructure": "audit",
     "machine-ops": "audit",
     "organizations": "audit",
-    "policy": "audit",
+    "policy": "deny",
     "topology": "audit"
   }
 }

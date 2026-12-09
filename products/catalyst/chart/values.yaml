@@ -2926,7 +2926,7 @@ intentLock:
     organizations: audit
     access: audit
     environments: audit
-    policy: audit
+    policy: deny
     blueprints: deny
     topology: audit
     flux: audit
