@@ -29681,7 +29681,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-205]
-  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-168, CLD-175, SOV-035, SOV-180, SOV-182, SOV-183, SOV-240, SOV-242, SOV-322, SOV-331, SOV-340, SOV-430, SEC-071, SEC-214, SEC-234, SEC-242, NET-071, NET-081, NET-196, NET-224, SVC-040, SVC-185, SVC-200, SVC-205, SVC-260, SVC-261, CTL-020, CTL-038, CTL-040, CTL-045, CTL-150, CTL-182, CTL-190, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-141, BSS-201, AIP-040, AIP-041, AIP-111, AIP-120, AIP-156, AIP-157, AIP-158, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, PRD-030, PRD-201, PRD-203, PRD-501, PRD-508]
+  after: [FND-024, FND-062, FND-063, FND-095, FND-096, FND-191, FND-192, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-121, CLD-124, CLD-144, CLD-168, CLD-175, SOV-035, SOV-180, SOV-181, SOV-182, SOV-183, SOV-240, SOV-242, SOV-322, SOV-331, SOV-340, SOV-430, SOV-760, SEC-071, SEC-104, SEC-105, SEC-214, SEC-234, SEC-242, SEC-255, NET-040, NET-041, NET-071, NET-081, NET-196, NET-221, NET-223, NET-224, SVC-020, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-090, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-280, SVC-360, CTL-020, CTL-038, CTL-039, CTL-040, CTL-045, CTL-150, CTL-182, CTL-190, CTL-195, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-330, CTL-331, CTL-340, CTL-345, CTL-346, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, BSS-040, BSS-050, BSS-101, BSS-102, BSS-107, BSS-113, BSS-141, BSS-201, BSS-202, AIP-040, AIP-041, AIP-070, AIP-111, AIP-120, AIP-156, AIP-157, AIP-158, AIP-160, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, INF-160, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-304, PRD-501, PRD-508]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/organization_gitops.go
   - organization_provisioning.go
@@ -29692,6 +29692,99 @@ packages:
   - core/services/provisioning/github/**
   - scripts/baselines/*.json
   - docs/ledger/deleted-paths.txt
+  - .github/workflows/build-organization-controller.yaml
+  - core/controllers/organization/internal/gitops/plan_quota_plus_platform_stack_test.go
+  - core/services/provisioning/gitguard/gitguard.go
+  - core/services/provisioning/gitguard/gitguard_test.go
+  - core/services/provisioning/github/client.go
+  - core/services/provisioning/github/client_cas_5234_test.go
+  - core/services/provisioning/github/client_contents_test.go
+  - core/services/provisioning/github/client_getref_test.go
+  - core/services/provisioning/github/client_hotloop_5305_test.go
+  - core/services/provisioning/github/client_pushoutofdate_5387_test.go
+  - core/services/provisioning/github/client_reflock_test.go
+  - core/services/provisioning/github/client_treeish_4384_test.go
+  - core/services/provisioning/gitops/agenity_anthropic_parity_6372_test.go
+  - core/services/provisioning/gitops/agenity_hr_6352_test.go
+  - core/services/provisioning/gitops/agenity_hr_never_stalls_test.go
+  - core/services/provisioning/gitops/agenity_mcp_bearer_parity_test.go
+  - core/services/provisioning/gitops/app_httproute_3376_test.go
+  - core/services/provisioning/gitops/appconfigs_test.go
+  - core/services/provisioning/gitops/apps.go
+  - core/services/provisioning/gitops/apps_image_pinned_5397_test.go
+  - core/services/provisioning/gitops/apps_into_vcluster_4297_test.go
+  - core/services/provisioning/gitops/apps_uptime_kuma_oom_5410_test.go
+  - core/services/provisioning/gitops/cutover_aware_5527.go
+  - core/services/provisioning/gitops/cutover_aware_5527_test.go
+  - core/services/provisioning/gitops/cutover_aware_vcluster_5439.go
+  - core/services/provisioning/gitops/cutover_aware_vcluster_5439_test.go
+  - core/services/provisioning/gitops/every_plan_vcluster_test.go
+  - core/services/provisioning/gitops/funnel_db_admission_test.go
+  - core/services/provisioning/gitops/gitops.go
+  - core/services/provisioning/gitops/gitops_postgres_subpath_5445_test.go
+  - core/services/provisioning/gitops/helmrelease_app_dependency_closure_test.go
+  - core/services/provisioning/gitops/helmrelease_apps.go
+  - core/services/provisioning/gitops/helmrelease_apps_pin_seed_drift_test.go
+  - core/services/provisioning/gitops/helmrelease_apps_test.go
+  - core/services/provisioning/gitops/host_native_app_route_4993_test.go
+  - core/services/provisioning/gitops/listmonk_test.go
+  - core/services/provisioning/gitops/newapi_hr_installable_5987_test.go
+  - core/services/provisioning/gitops/newapi_plan_quota_fit_row232_test.go
+  - core/services/provisioning/gitops/newapi_pod_quota_arithmetic_6324_test.go
+  - core/services/provisioning/gitops/openclaw_secret_producer_6114_test.go
+  - core/services/provisioning/gitops/org_secrets_injected_sec214_test.go
+  - core/services/provisioning/gitops/parent_kustomization_test.go
+  - core/services/provisioning/gitops/perorg_apps_tree.go
+  - core/services/provisioning/gitops/perorg_apps_tree_test.go
+  - core/services/provisioning/gitops/perorg_apps_tree_unresolved_id_5910_test.go
+  - core/services/provisioning/gitops/perorg_default_apps_install_and_answer_test.go
+  - core/services/provisioning/gitops/perorg_hr_app_host_routing_5423_test.go
+  - core/services/provisioning/gitops/perorg_sourceref_namespace_6367_test.go
+  - core/services/provisioning/gitops/pool_tld_per_org_6242_test.go
+  - core/services/provisioning/gitops/proxy_image_test.go
+  - core/services/provisioning/gitops/qos_split_test.go
+  - core/services/provisioning/gitops/rbac_test.go
+  - core/services/provisioning/gitops/render_admission_image_pinned_5450_test.go
+  - core/services/provisioning/gitops/secret_literal_ratchet_test.go
+  - core/services/provisioning/gitops/sovereign_variables.go
+  - core/services/provisioning/gitops/sovereign_variables_test.go
+  - core/services/provisioning/gitops/testdata/secret-literal-baseline.txt
+  - core/services/provisioning/gitops/workstream_a_single_boundary_test.go
+  - core/services/provisioning/handlers/app_pod_match_4297_test.go
+  - core/services/provisioning/handlers/consumer.go
+  - core/services/provisioning/handlers/consumer_parent_prune_test.go
+  - core/services/provisioning/handlers/customer_facing_copy.go
+  - core/services/provisioning/handlers/day2_application_test.go
+  - core/services/provisioning/handlers/day2_gitea_race_retry_4404_test.go
+  - core/services/provisioning/handlers/handlers.go
+  - core/services/provisioning/handlers/org_app_pod_placement_test.go
+  - core/services/provisioning/handlers/org_parentdomain_4421_test.go
+  - core/services/provisioning/handlers/organization_api.go
+  - core/services/provisioning/handlers/organization_api_test.go
+  - core/services/provisioning/handlers/pending_install_reconciler.go
+  - core/services/provisioning/handlers/pending_install_reconciler_4404_test.go
+  - core/services/provisioning/handlers/pending_installs.go
+  - core/services/provisioning/handlers/perorg_cart_install_4384_test.go
+  - core/services/provisioning/handlers/perorg_commit_cas_5234_test.go
+  - core/services/provisioning/handlers/perorg_commit_gate.go
+  - core/services/provisioning/handlers/perorg_commit_race_5387_test.go
+  - core/services/provisioning/handlers/pod_truth_matcher_5993_test.go
+  - core/services/provisioning/handlers/pod_truth_reconciler.go
+  - core/services/provisioning/handlers/provision_commit_fail.go
+  - core/services/provisioning/handlers/provision_timeline_honest_5646_test.go
+  - core/services/provisioning/main.go
+  - docs/contracts/C9-mutating-routes.yaml
+  - products/catalyst/bootstrap/api/cmd/api/routes.go
+  - products/catalyst/bootstrap/api/cmd/api/routes_internal.go
+  - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
+  - products/catalyst/bootstrap/api/internal/handler/org_intake_internal_test.go
+  - products/catalyst/bootstrap/api/internal/handler/org_intake_remove.go
+  - products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go
+  - products/catalyst/bootstrap/api/internal/handler/orgtenant_newapi_pod_quota_arithmetic_6324_test.go
+  - products/catalyst/bootstrap/api/internal/orgintake/applications_route.go
+  - products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go
+  - products/catalyst/bootstrap/api/internal/orgintake/orgintake.go
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -29701,7 +29794,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 110
+    lines: 6000
   repeatable: false
   ticket_rev: 0
   dropped: false
