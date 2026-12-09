@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recording replay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0f172a; color: #e2e8f0; font: 14px system-ui, sans-serif; }
+  header { display: flex; gap: 1.5em; align-items: center; height: 2.5em; padding: 0 1em; background: #1e293b; }
+  #display { position: absolute; top: 2.5em; left: 0; right: 0; bottom: 0; overflow: auto; }
+  #seek { flex: 1; } button, select { font: inherit; } [hidden] { display: none !important; }
+</style>
+<script src="/connect/guacamole-common-js/all.min.js" defer></script>
+<script src="/connect/player.js" defer></script>
+</head>
+<body>
+<header>
+  <span id="state">loading</span>
+  <select id="stream" hidden></select>
+  <button id="play" disabled>Play</button>
+  <input type="range" id="seek" min="0" max="0" value="0" disabled>
+  <span id="time"></span>
+</header>
+<div id="display"></div>
+</body>
+</html>

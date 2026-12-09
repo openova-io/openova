@@ -7,7 +7,8 @@ package web
 
 import "embed"
 
-// Files are the page, its script and the library.
+// Files are the pages, their scripts and the library: index.html and client.js
+// the client of a session, replay.html and player.js the player of a recording (ACC-112).
 //
-//go:embed index.html client.js guacamole-common-js guacamole-common-js.sha256
+//go:embed index.html client.js replay.html player.js guacamole-common-js guacamole-common-js.sha256
 var Files embed.FS

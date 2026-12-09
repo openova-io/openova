@@ -410,7 +410,8 @@ func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, grou
 	}
 	b := &broker.Broker{Reader: mgr.GetAPIReader(), Client: mgr.GetClient(), Events: r.Events, Source: r.Source, Signals: r.Signals, Tokens: tok, Origin: origin,
 		BreakGlassGroup: group, MaxPerGrant: maxPerGrant, Idle: time.Duration(idleMinutes) * time.Minute, Now: time.Now,
-		After: func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }, DialAgent: broker.DialAgent, Page: broker.Page(web.Files)}
+		After: func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }, DialAgent: broker.DialAgent, Page: broker.Page(web.Files),
+		Store: r.Store, Verifier: r.Signer}
 	rd := &ready{cache: mgr.GetCache(), changed: b.Changed}
 	if err := mgr.Add(rd); err != nil {
 		return nil, err
