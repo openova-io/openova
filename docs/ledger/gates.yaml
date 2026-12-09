@@ -62,12 +62,13 @@ checks:
 - id: ACC-G06
   title: Recording stored, sealed, immutable
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Recording stored, sealed, immutable
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-recording
   delivered_by: ACC-111
 - id: ACC-G07
   title: SSH certificate session

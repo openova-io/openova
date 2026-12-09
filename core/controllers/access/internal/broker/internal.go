@@ -1,5 +1,6 @@
 // Package broker serves the HTTP routes of the access controller (ADR-0033).
-// This file is port 8081, where a session pod's agent reports ready and closed.
+// This file is port 8081, where a session pod's agent reports ready and closed
+// and puts the chunks of its recording (ingest.go).
 // Who may call: a report names a session by UID and is taken only from the
 // address of that session's own pod (status.podIP, else the pod status.podRef
 // names), read from the TCP peer, never a header; any other caller gets 403.
@@ -105,12 +106,18 @@ type Internal struct {
 	Reader  client.Reader // the manager's cache: sessions and session pods
 	Signals *Signals
 	Wait    time.Duration
+	Ingest  *Ingest // the chunks of the recordings (ingest.go)
 }
 
-// ServeHTTP answers POST /internal/v1/sessions/{uid}/ready and .../closed.
+// ServeHTTP answers POST /internal/v1/sessions/{uid}/ready and .../closed,
+// and PUT .../streams/{stream}/chunks/{seq}.
 func (h *Internal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/internal/v1/sessions/")
 	uid, route, _ := strings.Cut(rest, "/")
+	if m := chunkRoute.FindStringSubmatch(route); ok && uid != "" && m != nil {
+		h.chunk(w, r, types.UID(uid), m[1], m[2])
+		return
+	}
 	if !ok || uid == "" || (route != "ready" && route != "closed") {
 		fail(w, http.StatusNotFound, "not-found", "no such route")
 		return

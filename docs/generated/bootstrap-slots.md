@@ -77,7 +77,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
-| 52 | 52-bp-guacamole.yaml | bp-guacamole | guacamole | guacamole | bp-guacamole | bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg | - | same |
+| 52 | 52-bp-guacamole.yaml | bp-guacamole | guacamole | guacamole | bp-guacamole | bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg, bp-openbao, bp-secrets-store-csi | - | same |
 | 55 | 55-bp-hcloud-ccm-source.yaml | (none) | - | - | - | - | - | - |
 | 55a | 55a-bp-hcloud-csi-source.yaml | (none) | - | - | - | - | - | - |
 | 55b | 55b-bp-huawei-evs-csi-source.yaml | (none) | - | - | - | - | - | - |

@@ -115,6 +115,22 @@ access:
   nats:
     # The stream CATALYST_ORG of bp-nats-jetstream.
     url: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+  # The recordings (ACC-111). binding is the version of the recordings
+  # bucket's binding (contract object-storage v1) in the release namespace:
+  # the SecretProviderClass access-recordings mounts the six keys of
+  # mounted/data/<release namespace>/shared/<binding>, the binding.path of
+  # the Context guacamole of kit slot 63, as files at /bindings/recordings
+  # of the controller alone, through OpenBao role workload, with no Secret
+  # object. A binding not of the form binding-recordings/e<N> fails the
+  # render. The controller signs each manifest with transitKey, logged in
+  # to openbaoAddress as openbaoRole with a projected token of audience
+  # openbao. Without the address, role or key the controller does not
+  # start: no session runs unrecorded.
+  recording:
+    binding: binding-recordings/e1
+    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+    openbaoRole: access-binder
+    transitKey: access-recordings
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips
 # bootstrapOwned.enabled=true so templates/application-cr.yaml renders the

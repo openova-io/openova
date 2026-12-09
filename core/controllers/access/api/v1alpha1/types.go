@@ -72,10 +72,20 @@ type TargetPolicy struct {
 	BreakGlass BreakGlassPolicy `json:"breakGlass,omitempty"`
 }
 
-// RecordingPolicy says whether key strokes are recorded (default false).
+// RecordingPolicy says whether key strokes are recorded (default false), how
+// many days a recording is kept locked (default 365) and which groups review
+// it (default sovereign-admins).
 type RecordingPolicy struct {
-	Keystrokes bool `json:"keystrokes,omitempty"`
+	Keystrokes     bool     `json:"keystrokes,omitempty"`
+	RetentionDays  int32    `json:"retentionDays,omitempty"`
+	ReviewerGroups []string `json:"reviewerGroups,omitempty"`
 }
+
+// The defaults of RecordingPolicy, as the definition's schema writes them.
+const DefaultRetentionDays = 365
+
+// DefaultReviewerGroups are the reviewers of a recording whose target names none.
+func DefaultReviewerGroups() []string { return []string{"sovereign-admins"} }
 
 // ControlsPolicy says whether text may be copied out of (default false) or
 // pasted into (default true) a session.
@@ -172,6 +182,19 @@ func (t *AccessTarget) SessionControls(breakGlass bool) SessionControls {
 	p := t.Spec.Policy.Controls
 	return SessionControls{Keystrokes: breakGlass || t.Spec.Policy.Recording.Keystrokes,
 		ClipboardCopy: p.ClipboardCopy != nil && *p.ClipboardCopy, ClipboardPaste: p.ClipboardPaste == nil || *p.ClipboardPaste}
+}
+
+// Retention is the days a session's recording is kept and the groups that
+// review it, by the definition's defaults; the broker copies them into a session.
+func (t *AccessTarget) Retention() (int32, []string) {
+	days, groups := t.Spec.Policy.Recording.RetentionDays, slices.Clone(t.Spec.Policy.Recording.ReviewerGroups)
+	if days == 0 {
+		days = DefaultRetentionDays
+	}
+	if len(groups) == 0 {
+		groups = DefaultReviewerGroups()
+	}
+	return days, groups
 }
 
 // BreakGlassAllowed reports whether a session may open on the target without a grant.
@@ -280,6 +303,7 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 			*b = &v
 		}
 	}
+	out.Spec.Policy.Recording.ReviewerGroups = slices.Clone(in.Spec.Policy.Recording.ReviewerGroups)
 	out.Status.Conditions = slices.Clone(in.Status.Conditions)
 }
 
@@ -370,6 +394,8 @@ const (
 	EndOperator       = "operator"
 	EndStartFailed    = "start-failed"
 	EndPodFailed      = "pod-failed"
+	// EndRecordingFailed: the store refused the session's chunks too long.
+	EndRecordingFailed = "recording-failed"
 
 	EndTargetDeleted, EndBreakGlassWithdrawn, EndNotInGrant = "target-deleted", "break-glass-withdrawn", "not-in-grant"
 
@@ -403,6 +429,48 @@ type AccessSessionSpec struct {
 	BreakGlass *BreakGlass `json:"breakGlass,omitempty"`
 	// ClientAddress is the browser's address as the gate passed it (ACC-107).
 	ClientAddress string `json:"clientAddress,omitempty"`
+	// RetentionDays and ReviewerGroups are the target's, copied by the broker
+	// at creation (ACC-111); a session of an older broker has neither.
+	RetentionDays  int32    `json:"retentionDays,omitempty"`
+	ReviewerGroups []string `json:"reviewerGroups,omitempty"`
+}
+
+// Retention is the days the session's recording is kept and the groups that
+// review it: the copied values, else the definition's defaults.
+func (s *AccessSession) Retention() (int32, []string) {
+	t := AccessTarget{Spec: AccessTargetSpec{Policy: TargetPolicy{Recording: RecordingPolicy{RetentionDays: s.Spec.RetentionDays, ReviewerGroups: s.Spec.ReviewerGroups}}}}
+	return t.Retention()
+}
+
+// The states of a session's recording, and the condition that says whether
+// its chunks are being stored.
+const (
+	RecordingStreaming        = "streaming"
+	RecordingSealed           = "sealed"
+	RecordingFailed           = "failed"
+	ConditionRecordingHealthy = "RecordingHealthy"
+)
+
+// RecordingStatus is where a session's recording is kept and how far it got (ACC-111).
+type RecordingStatus struct {
+	State   string            `json:"state"`
+	Prefix  string            `json:"prefix,omitempty"`
+	Streams []RecordingStream `json:"streams,omitempty"`
+	// ManifestSHA256 is recorded before the manifest is written to the store,
+	// so a seal that resumes signs only the manifest it built; it names a sealed
+	// manifest only once State is sealed.
+	ManifestSHA256 string       `json:"manifestSHA256,omitempty"`
+	SealedAt       *metav1.Time `json:"sealedAt,omitempty"`
+	RetainUntil    *metav1.Time `json:"retainUntil,omitempty"`
+}
+
+// RecordingStream is one stream of a recording: its chunks, their bytes and
+// the chain value of the last chunk stored, in hex.
+type RecordingStream struct {
+	Name   string `json:"name"`
+	Chunks int64  `json:"chunks"`
+	Bytes  int64  `json:"bytes"`
+	Chain  string `json:"chain"`
 }
 
 // BreakGlass is the stated reason of a session opened without a grant.
@@ -442,6 +510,7 @@ type AccessSessionStatus struct {
 	EndReason    string             `json:"endReason,omitempty"`
 	Connections  int32              `json:"connections,omitempty"`
 	Conditions   []metav1.Condition `json:"conditions,omitempty"`
+	Recording    *RecordingStatus   `json:"recording,omitempty"`
 }
 
 // AccessSessionList is a list of sessions.
@@ -481,6 +550,12 @@ func (in *AccessSession) DeepCopyInto(out *AccessSession) {
 	}
 	out.Status.StartedAt, out.Status.EndedAt = in.Status.StartedAt.DeepCopy(), in.Status.EndedAt.DeepCopy()
 	out.Status.Conditions = slices.Clone(in.Status.Conditions)
+	out.Spec.ReviewerGroups = slices.Clone(in.Spec.ReviewerGroups)
+	if r := in.Status.Recording; r != nil {
+		c := *r
+		c.Streams, c.SealedAt, c.RetainUntil = slices.Clone(r.Streams), r.SealedAt.DeepCopy(), r.RetainUntil.DeepCopy()
+		out.Status.Recording = &c
+	}
 }
 
 // DeepCopy returns a copy of the session.

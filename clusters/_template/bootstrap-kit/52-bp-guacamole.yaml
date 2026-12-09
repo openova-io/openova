@@ -10,9 +10,17 @@
 # Catalyst-curated values: platform/guacamole/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 #
-# dependsOn (unchanged by ACC-102; scripts/expected-bootstrap-deps.yaml
-# holds the same list): bp-cilium, bp-cert-manager, bp-keycloak,
-# bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg.
+# dependsOn (scripts/expected-bootstrap-deps.yaml holds the same list):
+# bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy,
+# bp-cnpg; and, for the recordings (ACC-111), bp-openbao (the controller's
+# role that signs the manifests, and the store of the recordings bucket's
+# binding) and bp-secrets-store-csi (the driver that mounts the binding,
+# tools/guards/cmd/kit-spc-depends). bp-object-bucket (slot 63), which makes
+# the bucket and writes the binding, is not a dependency: it is in the ring
+# operations, and a release depends only on the rings foundation and
+# provider and its own (G8 of scripts/check-service-model.py). The
+# controller reaches the bucket through the binding alone, and its mount
+# waits until slot 63 has written it.
 #
 # The CI workflow .github/workflows/build-bp-guacamole.yaml mirrors the
 # upstream guacd image to GHCR, bumps Chart.yaml and dispatches
@@ -70,6 +78,12 @@ spec:
     # permission store. ACC-102 removed that Cluster; the edge stays because
     # the dependency list does not change in this package.
     - name: bp-cnpg
+      namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
+    # ACC-111: the recordings. The binding slot 63 writes to OpenBao, mounted
+    # by the driver of slot 15b, and the role of OpenBao that signs each manifest.
+    - name: bp-openbao
+      namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
+    - name: bp-secrets-store-csi
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   chart:
     spec:

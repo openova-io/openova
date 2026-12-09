@@ -67,6 +67,9 @@ spec:
                 # ACC-107: written by the broker, put in its events.
                 breakGlass: {type: object, required: [reason], properties: {reason: {type: string, minLength: 10, maxLength: 500}}, description: Set on a session opened without a grant by a member of the break-glass group.}
                 clientAddress: {type: string, default: "", maxLength: 45, description: The browser's address, the first entry of X-Forwarded-For as the gate passes it.}
+                # ACC-111: copied from the target by the broker; a session of an older broker has neither (365 days, sovereign-admins).
+                retentionDays: {type: integer, format: int32, minimum: 1, maximum: 3650, description: The days each object of the recording stays locked.}
+                reviewerGroups: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}, description: The groups that review the recording.}
             status:
               type: object
               properties:
@@ -91,12 +94,33 @@ spec:
                   type: string
                   enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant]
                 connections: {type: integer, minimum: 0}
+                # ACC-111: where the recording is kept and how far it got; the manifest's digest once sealed.
+                recording:
+                  type: object
+                  required: [state]
+                  properties:
+                    state: {type: string, enum: [streaming, sealed, failed]}
+                    prefix: {type: string, maxLength: 160, description: 'The key prefix of the recording in the bucket, org/<slug>/ or platform/, then the date and the UID.'}
+                    streams:
+                      type: array
+                      description: Three streams at most for each connection of the session, by name.
+                      items:
+                        type: object
+                        required: [name, chunks, bytes, chain]
+                        properties:
+                          name: {type: string, maxLength: 32}
+                          chunks: {type: integer, format: int64, minimum: 0}
+                          bytes: {type: integer, format: int64, minimum: 0}
+                          chain: {type: string, maxLength: 64, description: The chain value of the last chunk stored, in hex.}
+                    manifestSHA256: {type: string, maxLength: 64}
+                    sealedAt: {type: string, format: date-time}
+                    retainUntil: {type: string, format: date-time}
                 conditions:
                   type: array
                   maxItems: 8
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
-                  description: PodReady and CredentialIssued.
+                  description: PodReady, CredentialIssued and RecordingHealthy.
                   items:
                     type: object
                     required: [type, status, lastTransitionTime, reason, message]

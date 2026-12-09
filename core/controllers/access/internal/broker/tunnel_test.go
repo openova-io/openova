@@ -38,6 +38,9 @@ func TestOpen_WriteAhead(t *testing.T) {
 	} {
 		tg, yes := target(true), true
 		tg.Spec.Policy.Controls.ClipboardCopy = &yes
+		if c.glass { // a target that names its retention; the others take the defaults
+			tg.Spec.Policy.Recording.RetentionDays, tg.Spec.Policy.Recording.ReviewerGroups = 90, []string{"auditors"}
+		}
 		g := newRig(t, tg, grant("g", jane, accessv1.PhaseActive))
 		g.ev.fail[c.failSend] = errors.New("no ack")
 		if c.failCreate {
@@ -62,7 +65,9 @@ func TestOpen_WriteAhead(t *testing.T) {
 		s, op, end := list.Items[0], g.ev.data(events.SubjectSessionOpened)[0], map[bool]time.Duration{false: 30 * time.Minute, true: time.Hour}[c.glass]
 		if s.Spec.Controls != (accessv1.SessionControls{Keystrokes: c.glass, ClipboardCopy: true, ClipboardPaste: true}) || s.Annotations[AnnotationOpening] != op["@id"] ||
 			op["openingID"] != op["@id"] || s.Spec.ClientAddress != "203.0.113.24" || op["clientAddress"] != "203.0.113.24" || !s.Spec.NotAfter.Time.Equal(t0.Add(end)) ||
-			op["notAfter"] != events.Time(t0.Add(end)) || op["breakGlass"] != c.glass || op["subject"] != jane || op["target"] != "shell" {
+			op["notAfter"] != events.Time(t0.Add(end)) || op["breakGlass"] != c.glass || op["subject"] != jane || op["target"] != "shell" ||
+			s.Spec.RetentionDays != map[bool]int32{false: 365, true: 90}[c.glass] ||
+			!slices.Equal(s.Spec.ReviewerGroups, map[bool][]string{false: {"sovereign-admins"}, true: {"auditors"}}[c.glass]) {
 			t.Errorf("%s: session %+v, opened %v", c.name, s.Spec, op)
 		}
 		if bg := g.ev.data(events.SubjectBreakGlassUsed); c.glass && (s.Spec.GrantRef != nil || s.Spec.BreakGlass == nil || s.Spec.BreakGlass.Reason != "the database is down" ||

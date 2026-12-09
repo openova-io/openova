@@ -39,7 +39,8 @@ base=(
 )
 CONTROLLER="$(printf '%s\n' "ClusterRole /bp-guacamole-access-controller" "ClusterRoleBinding /bp-guacamole-access-controller" \
   "Deployment guacamole/access-controller" "Role guacamole/access-controller-leader-election" \
-  "RoleBinding guacamole/access-controller-leader-election" "ServiceAccount guacamole/access-controller")"
+  "RoleBinding guacamole/access-controller-leader-election" "ServiceAccount guacamole/access-controller" \
+  "SecretProviderClass guacamole/access-recordings")"
 ALWAYS="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmissionPolicy /access-kinds-writers" \
   "ValidatingAdmissionPolicyBinding /access-kinds-writers" "CiliumClusterwideNetworkPolicy /access-session-base" \
   "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods")"

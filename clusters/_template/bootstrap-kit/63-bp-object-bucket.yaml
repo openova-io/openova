@@ -14,7 +14,8 @@
 # module mounts the binding at the entry's binding.path. Each region's Job
 # makes the bucket in that region's SeaweedFS and writes the binding to that
 # region's OpenBao. The entries: the evidence bucket of bp-machine-operations
-# (slot 64, INF-160).
+# (slot 64, INF-160); the recordings bucket of bp-guacamole (slot 52,
+# ACC-111), versioned, as each object of a recording is locked.
 #
 # Ring operations, not foundation: the chart ships no function test, and
 # check SVC-G06 judges every HelmRelease of the foundation ring by its
@@ -73,3 +74,11 @@ spec:
         consumer: {blueprint: bp-machine-operations, application: machine-operations, namespace: machine-ops, mode: shared}
         binding:
           path: mounted/data/machine-ops/shared/binding-evidence/e1
+      - name: guacamole
+        capability: object-storage
+        contract: v1
+        alias: recordings
+        consumer: {blueprint: bp-guacamole, application: guacamole, namespace: guacamole, mode: shared}
+        binding:
+          path: mounted/data/guacamole/shared/binding-recordings/e1
+        versioning: true

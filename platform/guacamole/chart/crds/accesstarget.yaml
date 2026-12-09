@@ -83,7 +83,14 @@ spec:
                         - rule: duration(self) >= duration('5m') && duration(self) <= duration('12h')
                           message: spec.policy.maxDuration must be from 5m to 12h
                     # ACC-107: the broker copies these three into every session of the target.
-                    recording: {type: object, default: {}, properties: {keystrokes: {type: boolean, default: false, description: Whether key strokes are recorded; a break-glass session always records them.}}}
+                    recording:
+                      type: object
+                      default: {}
+                      properties:
+                        keystrokes: {type: boolean, default: false, description: Whether key strokes are recorded; a break-glass session always records them.}
+                        # ACC-111: every object of a session's recording is locked in compliance mode for these days.
+                        retentionDays: {type: integer, format: int32, minimum: 1, maximum: 3650, default: 365, description: The days each object of a recording stays locked; none can be deleted before.}
+                        reviewerGroups: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}, description: 'The groups that review the recordings of the target, written into each signed manifest; none named means sovereign-admins.'}
                     controls: {type: object, default: {}, properties: {clipboardCopy: {type: boolean, default: false, description: Whether text may be copied out of a session.}, clipboardPaste: {type: boolean, default: true, description: Whether text may be pasted into a session.}}}
                     breakGlass: {type: object, default: {}, properties: {allowed: {type: boolean, default: true, description: Whether a member of the break-glass group may open a session without a grant.}}}
             status:

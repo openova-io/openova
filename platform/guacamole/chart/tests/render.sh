@@ -13,10 +13,11 @@
 #      the images of the session pods (ACC-106) as ACCESS_IMAGE_GUACD and
 #      ACCESS_IMAGE_AGENT, each once its digest is set, moved the same way;
 #      the exec proxy's authority: the key ca.crt alone of its mirrored Secret;
+#      the recordings (ACC-111): the binding's files and the OpenBao token;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
 #   5. the ClusterRole reads the targets and grants, writes their status and the
-#      sessions, and reads pods; it creates and deletes none of a session's
-#      objects: only the namespaced Role does;
+#      sessions, and reads pods and namespaces; it creates and deletes none of
+#      a session's objects: only the namespaced Role does;
 #   6. the writer lock names Flux and the controller, and its binding denies;
 #   7. access.enabled=false renders only the Application;
 #   8. the top-level keys of values.yaml, and the access values of slot 52;
@@ -33,6 +34,10 @@
 #      core/cmd/cert-manager-dynadot-webhook/accesssessionpods.
 #  11. slot 13c through the oidc-gate chart and its post-render patch (kubectl kustomize, as Flux): only
 #      oidc-gate-guacamole passes the bearer and refreshes, below its client's token life (ACC-107).
+#  12. the recordings bucket's binding (ACC-111): the mount class mounts the
+#      six keys of the binding slot 63 writes for namespace guacamole, through
+#      role workload, with no Secret; a binding of another form, or no OpenBao
+#      address, fails the render.
 # Usage: bash tests/render.sh. Needs helm, yq and kubectl (CI: the versions of
 # .github/workflows/blueprint-release.yaml).
 
@@ -89,6 +94,7 @@ same "the objects of the values of slot 52" "$(objects "$TMP/slot-render.yaml")"
   "Application guacamole/guacamole" "CiliumClusterwideNetworkPolicy /access-session-base" "ClusterRole /bp-guacamole-access-controller" \
   "ClusterRoleBinding /bp-guacamole-access-controller" "Deployment guacamole/access-controller" \
   "Role guacamole/access-controller-leader-election" "RoleBinding guacamole/access-controller-leader-election" \
+  "SecretProviderClass guacamole/access-recordings" \
   "Service guacamole/access-controller" "ServiceAccount guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
   "ValidatingAdmissionPolicyBinding /access-kinds-writers" "ValidatingAdmissionPolicyBinding /access-session-pods")"
@@ -106,15 +112,27 @@ same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address
   '"--session-object-ttl-days=30","--recording-volume-size-limit=2Gi","--proxy-ca-file=/etc/access/proxy-ca/ca.crt",' \
   '"--max-concurrent-per-grant=2","--idle-timeout-minutes=15","--break-glass-group=sovereign-admins",' \
   '"--token-issuer=https://auth.t1.omani.works/realms/sovereign","--token-audience=guacamole-gate",' \
-  '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true"]')"
+  '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true",' \
+  '"--recording-binding-dir=/bindings/recordings","--openbao-address=http://openbao.openbao.svc.cluster.local:8200",' \
+  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings"]')"
+render "$TMP/recording.yaml" --set access.recording.openbaoAddress=https://bao.example:8200 --set access.recording.openbaoRole=binder-b \
+  --set access.recording.transitKey=key-b
+same "the recording flags" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(openbao-address|openbao-role|transit-key)"))' "$TMP/recording.yaml")" \
+  "$(printf '%s\n' --openbao-address=https://bao.example:8200 --openbao-role=binder-b --transit-key=key-b)"
 render "$TMP/broker.yaml" --set access.session.maxConcurrentPerGrant=5 --set access.session.idleTimeoutMinutes=60 --set access.breakGlass.group=ops-break-glass
 same "the broker's flags" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(max-concurrent|idle|break-glass)"))' "$TMP/broker.yaml")" \
   "$(printf '%s\n' --max-concurrent-per-grant=5 --idle-timeout-minutes=60 --break-glass-group=ops-break-glass)"
 # The exec proxy's own authority: the key ca.crt alone of the Secret
 # bp-k8s-ws-proxy mirrors here, never its tls.key, at the file the flag names.
-same "the volumes" "$(pod '.volumes')" \
-  '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-client-tls","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}}]'
-same "the mounts" "$(pod '.containers[0].volumeMounts')" '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true}]'
+# The recordings: the binding's files by the mount class access-recordings at
+# the flag's directory, and a token of audience openbao at the flag's file.
+same "the volumes" "$(pod '.volumes')" "$(printf '%s' \
+  '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-client-tls","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
+  '{"name":"recordings","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-recordings"}}},' \
+  '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}}]')"
+same "the mounts" "$(pod '.containers[0].volumeMounts')" "$(printf '%s' \
+  '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true},{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},' \
+  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true}]')"
 same "the replicas" "$(yq '.spec.replicas' "$TMP/deploy.yaml")" "1"
 same "the update strategy" "$(yq -o=json -I=0 '.spec.strategy' "$TMP/deploy.yaml")" '{"type":"Recreate"}'
 same "the service account" "$(pod '.serviceAccountName')" '"access-controller"'
@@ -177,7 +195,7 @@ echo "PASS: the digest latest fails the render"
 same "the rules of the ClusterRole" "$(yq -N 'select(.kind == "ClusterRole") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
   "$(printf '%s\n' "access.openova.io|accesstargets,accessgrants|get,list,watch" \
     "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "|serviceaccounts|get,create" \
-    "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch")"
+    "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch" "|namespaces|get")"
 same "the rules of the ClusterRole that create or delete a session's pod, mount class or policy" \
   "$(yq -N 'select(.kind == "ClusterRole") | .rules[] | (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml" |
     { grep -E '(^|,)(pods|secretproviderclasses|ciliumnetworkpolicies)[,|]' || true; } | { grep -c -E '\|(.*,)?(create|delete|\*)(,|$)' || true; })" "0"
@@ -218,7 +236,9 @@ same "the files of crds/" "$(cd "$chart_dir/crds" && ls | LC_ALL=C sort | tr '\n
 same "the definitions" "$(yq -N '.metadata.name + " " + .spec.scope + " " + .spec.versions[0].name' "$chart_dir"/crds/*.yaml)" \
   "$(printf '%s\n' "accessgrants.access.openova.io Namespaced v1alpha1" "accesssessions.access.openova.io Namespaced v1alpha1" "accesstargets.access.openova.io Namespaced v1alpha1")"
 same "the session status the controller writes" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | keys | join(",")' "$chart_dir/crds/accesssession.yaml")" \
-  "phase,targetPod,podRef,podIP,credentialID,startedAt,endedAt,endReason,connections,conditions"
+  "phase,targetPod,podRef,podIP,credentialID,startedAt,endedAt,endReason,connections,recording,conditions"
+same "the recording states of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.recording.properties.state.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
+  "$(grep -E '^\s+Recording[A-Z][a-z]+ +=' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z]*"' | tr -d '"' | paste -sd, -)"
 same "the end reasons of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.endReason.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
   "$(grep -A2 '^var EndReasons' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z-]*"' | tr -d '"' | paste -sd, -)"
 
@@ -288,5 +308,31 @@ refresh="$(yq -N 'select(.metadata.name == "oidc-gate-guacamole") | .spec.templa
 life="$(yq -N 'select(.metadata.name == "oidc-gate-guacamole-sso-registration") | .data["client.json"] | from_json | .attributes["access.token.lifespan"]' "$TMP/gate.yaml")"
 [ $(($(sed -e 's/h/*3600+/g; s/m/*60+/g; s/s/+/g; s/+$//' <<< "$refresh"))) -lt "$life" ] || fail "--cookie-refresh=$refresh is not below the token's life, $life seconds"
 echo "PASS: --cookie-refresh=$refresh is below the token's life, $life seconds"
+
+# 12. The recordings bucket's binding (ACC-111).
+yq 'select(.kind == "SecretProviderClass" and .metadata.name == "access-recordings")' "$TMP/slot-render.yaml" > "$TMP/spc.yaml"
+same "the mount class of the recordings, but its objects" "$(yq -N -o=json -I=0 '.spec | del(.parameters.objects)' "$TMP/spc.yaml")" \
+  '{"provider":"openbao","parameters":{"openbaoAddress":"http://openbao.openbao.svc.cluster.local:8200","roleName":"workload","audience":"openbao"}}'
+# The path slot 63 writes the binding to, for the Context of namespace guacamole.
+bucket_path="$(yq -N 'select(.kind == "HelmRelease") | .spec.values.buckets[] | select(.consumer.namespace == "guacamole") | .binding.path' \
+  "$repo_root/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml")"
+same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/data/guacamole/shared/binding-recordings/e1"
+same "the files the mount class mounts" "$(yq -N '.spec.parameters.objects | from_yaml | .[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/spc.yaml")" \
+  "$(for k in endpoint region bucket path-style access-key-id secret-access-key; do echo "$k $bucket_path $k"; done)"
+render "$TMP/binding-e2.yaml" --set access.recording.binding=binding-recordings/e2
+same "the paths with the binding's version e2" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e2.yaml" | LC_ALL=C sort -u)" \
+  "mounted/data/guacamole/shared/binding-recordings/e2"
+for bad in binding-evidence/e1 binding-recordings/e0 binding-recordings/e1/x ../binding-recordings/e1 ""; do
+  if render "$TMP/bad-binding.yaml" --set "access.recording.binding=$bad" 2> "$TMP/bad-binding.err"; then
+    fail "the binding [$bad] rendered"
+  fi
+  grep -qF "access.recording.binding \"$bad\" is not binding-recordings/e<N>" "$TMP/bad-binding.err" || fail "the binding [$bad] failed for another reason: $(cat "$TMP/bad-binding.err")"
+  echo "PASS: the binding [$bad] fails the render"
+done
+if render "$TMP/no-bao.yaml" --set access.recording.openbaoAddress= 2> "$TMP/no-bao.err"; then
+  fail "no OpenBao address rendered"
+fi
+grep -qF 'access.recording.openbaoAddress is empty' "$TMP/no-bao.err" || fail "no OpenBao address failed for another reason: $(cat "$TMP/no-bao.err")"
+echo "PASS: no OpenBao address fails the render"
 
 echo "All render tests passed."
