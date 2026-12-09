@@ -27439,7 +27439,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'Capability postgres, contract v1: bp-postgres provides it in-cluster, each capability Context of its databases gets its own database and login role, a bind Job writes the contract keys to the binding path of the consumer in OpenBao, the capability probe checks them with a TLS round trip, and gate check SVC-G04 gets its journey check.'
 - id: SVC-330
