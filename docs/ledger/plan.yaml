@@ -40362,7 +40362,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 75
+    lines: 3300
   repeatable: false
   ticket_rev: 1
   dropped: false
