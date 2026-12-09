@@ -1,0 +1,122 @@
+{{- include "model-gateway.validate" . }}
+{{- /*
+model-meter-upstream-key, primary region only, when the back end upstream is
+on (AIP-321): stores the virtual key that the parent Sovereign's model gateway
+issued for this Sovereign at OpenBao path
+mounted/data/<namespace>/sa/model-meter/upstream-key/e1, the path the meter's
+SecretProviderClass model-meter-upstream reads (meter.yaml).
+
+The parent hands the key down at provisioning in the bootstrap Secret
+flux-system/model-upstream-key (clusters/_template/bootstrap-secrets), which
+reflector copies into this namespace and nowhere else. The Job runs the meter
+image's subcommand upstream-key (core/services/model-meter/upstream_key.go),
+which signs in to OpenBao as role producer-model-upstream-key with the token of
+the ServiceAccount model-meter-upstream-key (audience openbao) and may create
+and update that one path and read nothing (the producer of
+platform/openbao/chart/values.yaml). No shell, no Secret written.
+
+A Helm hook before install and before every upgrade, so the key is stored
+before the meter StatefulSet is made or rolled: until it is, the meter's CSI
+mount fails and no meter Pod starts. A hook because the template of a Job is
+immutable: a plain Job would fail every upgrade that bumps the meter digest.
+Until reflector has copied the Secret the hook Pod waits for its volume; when
+the copy never comes, the release fails at its time-out with the Pod's event
+naming the Secret. The Pod carries its own name, so no Service of this chart
+selects it, and no CiliumNetworkPolicy of this chart selects it either.
+kyverno flux-managed does not judge a Helm hook (exclude-helm-hooks).
+*/ -}}
+{{- if and .Values.backends.upstream.enabled (not .Values.crdsAndController) (not .Values.secondary) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-meter-upstream-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter-upstream-key" "ctx" .) | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-meter-upstream-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter-upstream-key" "ctx" .) | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        {{- include "model-gateway.labels" (dict "name" "model-meter-upstream-key" "ctx" .) | nindent 8 }}
+    spec:
+      serviceAccountName: model-meter-upstream-key
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: upstream-key
+          image: "{{ .Values.meter.image.repository }}@{{ .Values.meter.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          args: [upstream-key]
+          env:
+            - name: UPSTREAM_KEY_FILE
+              value: /var/run/secrets/model-upstream-key/key
+            - name: OPENBAO_ADDR
+              value: {{ .Values.openbao.address | quote }}
+            - name: OPENBAO_ROLE
+              value: producer-model-upstream-key
+            - name: OPENBAO_TOKEN_FILE
+              value: /var/run/secrets/openbao/token
+            - name: OPENBAO_PATH
+              value: {{ printf "%s/sa/model-meter/upstream-key/e1" .Release.Namespace | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: upstream-key
+              mountPath: /var/run/secrets/model-upstream-key
+              readOnly: true
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+      volumes:
+        - name: upstream-key
+          secret:
+            secretName: model-upstream-key
+            items:
+              - key: key
+                path: key
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 3600
+                  path: token
+{{- end }}

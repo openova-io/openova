@@ -72,7 +72,7 @@ def worst_case(c, limit):
         # The longest the module's validation allows: access key 64, secret key 128 characters.
         "object_storage_access_key": c.filler("obs-ak", 64, c.ALNUM),
         "object_storage_secret_key": c.filler("obs-sk", 128, c.ALNUM),
-        "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM),
+        "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM), "model_upstream_key": c.filler("model-key", c.TOKENS["model_key"], c.UPPER_ALNUM),
         "object_storage_bucket_name": "catalyst-" + slug + "-" + c.DEPLOYMENT_ID[:8],
         "handover_jwt_public_key": c.HANDOVER_JWK,
         "provider_api_cidrs": c.PROVIDER_API_CIDRS,

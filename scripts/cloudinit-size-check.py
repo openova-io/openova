@@ -115,7 +115,7 @@ TOKENS = {
     # Harbor robot secret: 32 characters.
     "harbor": 32,
     # PowerDNS API key: randAlphaNum 32 (platform/powerdns/chart api-credentials-secret.yaml).
-    "powerdns": 32,
+    "powerdns": 32, "model_key": 44,  # model_key: the child's model virtual key, ovk_ and 40 base32 characters (modelkeys.NewKey)
 }
 # handover_jwt_public_key: the RSA-2048 public JWK that handoverjwt.PublicJWK
 # marshals (kty, use, alg, n, e; n is 256 bytes, 342 base64url characters): 399 characters.
@@ -150,7 +150,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
              + "==\n-----END PUBLIC KEY-----\n").encode()).decode(),
         "RELEASE_CHANNEL": "candidate",
         "ORIGIN_PARENT_FQDN": parent_fqdn,
-        "ORIGIN_PARENT_API_URL": api_url,
+        "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true",  # models.<parent FQDN>: kit slot 81
         "DNS_MODE": "upstream-managed",
         "MAIL_MODE": "local",
         "K3S_VERSION": "v1.35.10+k3s1",

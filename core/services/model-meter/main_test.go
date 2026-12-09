@@ -21,7 +21,7 @@ func TestVersionPrintsTheVersion(t *testing.T) {
 
 func TestUnknownSubcommandExits2(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := run([]string{"proxy"}, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "use serve, stub or version") {
+	if code := run([]string{"proxy"}, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "use serve, stub, upstream-key or version") {
 		t.Fatalf("unknown: code %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 }

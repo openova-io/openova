@@ -135,6 +135,13 @@ variable "harbor_robot_token" {
   sensitive   = true
 }
 
+variable "model_upstream_key" {
+  type        = string
+  description = "The virtual key the parent issued for this Sovereign on its model gateway; empty when the Sovereign does not use the parent's model gateway."
+  default     = ""
+  sensitive   = true
+}
+
 variable "powerdns_api_key" {
   type        = string
   description = "DNS API key."
@@ -275,6 +282,9 @@ variable "zone_delegated" {
   default     = false
 }
 
+# variables — the variables document of this region (contract C5). The keys
+# ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM are optional here:
+# an absent key keeps the back end upstream of the model gateway off.
 variable "variables" {
   type        = map(string)
   description = "The variables document of this region (contract C5): every key of docs/contracts/c5-upstream-variables.schema.json, and the kit keys that the create request sets (kitKeys, SOV-761). HANDOVER_AUTO ('true' or 'false') decides whether the Sovereign starts the hand-over flip by itself."

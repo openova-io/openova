@@ -647,6 +647,7 @@ spec:
                   - harbor
                   - keycloak
                   - kube-system
+                  - model-gateway
                   - newapi
                   - oidc-gate
                   - openbao
@@ -671,6 +672,7 @@ spec:
                   - harbor
                   - keycloak
                   - kube-system
+                  - model-gateway
                   - newapi
                   - oidc-gate
                   - openbao
@@ -709,6 +711,7 @@ spec:
                   - harbor
                   - keycloak
                   - kube-system
+                  - model-gateway
                   - newapi
                   - oidc-gate
                   - openbao

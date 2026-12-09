@@ -31,6 +31,8 @@ data:
   RELEASE_SYNC_SCHEDULE: '0 3 * * *'
   ORIGIN_PARENT_FQDN: parent.example.net
   ORIGIN_PARENT_API_URL: https://console.parent.example.net/sovereign
+  ORIGIN_PARENT_MODEL_URL: https://models.parent.example.net
+  ORIGIN_PARENT_MODEL_UPSTREAM: 'true'
   DNS_MODE: delegated
   DNS_UPSTREAM_API_URL: ''
   MAIL_MODE: local

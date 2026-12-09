@@ -193,6 +193,13 @@ components:
                                    # tofu-state). Without this carve-out every tofu run of the
                                    # pod times out, the adoption Workspaces' too
                                    # (tests/openbao-crossplane-ingress.sh).
+      - model-gateway              # AIP-321: on a Sovereign that uses its parent's model
+                                   # gateway, the Job model-meter-upstream-key of kit slot 81
+                                   # (bp-model-gateway) writes the virtual key the parent
+                                   # issued at openbao.openbao.svc:8200 (auth role
+                                   # producer-model-upstream-key). Without this carve-out the
+                                   # key is never written, the meter's CSI mount fails and
+                                   # the meter never starts.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values

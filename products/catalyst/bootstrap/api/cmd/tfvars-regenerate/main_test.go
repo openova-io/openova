@@ -33,6 +33,7 @@ func pinEnv(t *testing.T) {
 	t.Setenv("CATALYST_GITOPS_BRANCH", "main")
 	t.Setenv("CATALYST_EGRESS_CIDRS", "198.51.100.10/32")
 	t.Setenv("CATALYST_DEFAULT_ADMIN_CIDRS", "203.0.113.0/24")
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.parent.example.org")
 }
 
 // request is a deployment request with every optional field set, the
@@ -58,8 +59,9 @@ func request(provider string) provisioner.Request {
 		SSHPublicKey:  "ssh-ed25519 AAAAregeneratetestkey owner@example.com",
 		DynadotAPIKey: "test-dynadot-key", DynadotAPISecret: "test-dynadot-secret",
 		GHCRPullToken: "test-ghcr-pull-token", HarborRobotToken: "test-harbor-robot-token",
-		PowerDNSAPIKey: "test-powerdns-api-key",
-		DeploymentID:   "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
+		PowerDNSAPIKey:   "test-powerdns-api-key",
+		ModelUpstreamKey: "ovk_TESTMODELUPSTREAMKEYAAAAAAAAAAAAAAAAAAAA",
+		DeploymentID:     "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
 		HandoverJWTPublicKey:   `{"kty":"RSA","n":"dGVzdA","e":"AQAB"}`,
 		ObjectStorageAccessKey: "test-object-storage-access-key", ObjectStorageSecretKey: "test-object-storage-secret-key",
 		ObjectStorageBucket: "rg-bucket", BcpTopology: "active-active",
@@ -160,7 +162,7 @@ func TestCredentialKeys(t *testing.T) {
 	pinEnv(t)
 	common := []string{"dynadot_key", "dynadot_secret", "powerdns_api_key", "ghcr_pull_token", "harbor_robot_token",
 		"kubeconfig_bearer_token", "handover_jwt_public_key",
-		"object_storage_access_key", "object_storage_secret_key"}
+		"object_storage_access_key", "object_storage_secret_key", "model_upstream_key"}
 	for provider, own := range map[string][]string{
 		"huawei":  {"huawei_access_key", "huawei_secret_key", "huawei_project_id", "huawei_region"},
 		"hetzner": {"hcloud_token", "hcloud_project_id"},

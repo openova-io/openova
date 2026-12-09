@@ -28,6 +28,7 @@ var credentialFields = map[string]string{
 	"HandoverJWTPublicKey":   "key material of the engine's hand-over signer, stamped server-side and rotated with it: the applied key is the kept file's",
 	"ObjectStorageAccessKey": "the Object Storage access key",
 	"ObjectStorageSecretKey": "the Object Storage secret key",
+	"ModelUpstreamKey":       "the virtual key of the parent's model gateway issued for the child",
 }
 
 // notSetByRequest names the fields that request() cannot set, each with its

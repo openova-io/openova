@@ -28,7 +28,10 @@
 //     ORIGIN_REGISTRY_HOST.
 //  3. MAIL_MODE relay requires non-empty MAIL_RELAY_HOST, MAIL_FROM and
 //     MAIL_RELAY_SECRET.
-//  4. DNS_MODE upstream-managed requires a non-empty DNS_UPSTREAM_API_URL.
+//  4. DNS_MODE upstream-managed requires a non-empty DNS_UPSTREAM_API_URL,
+//     and ORIGIN_PARENT_MODEL_UPSTREAM true requires a non-empty
+//     ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_FQDN: a service of the
+//     parent is switched on only with its address.
 //  5. No key holds a secret value: no key name ends in _KEY, _TOKEN,
 //     _PASSWORD or _SECRET_VALUE, except the names in SecretNameExceptions.
 //  6. HANDOVER_HOLD_SECONDS is between 30 and 3600.
@@ -128,6 +131,8 @@ type Variables struct {
 	ReleaseAuto                                                                                bool
 	ReleaseSyncSchedule                                                                        string
 	ParentFQDN, ParentAPIURL                                                                   string
+	ParentModelURL                                                                             string
+	ParentModelUpstream                                                                        bool
 	DNSMode, DNSUpstreamAPIURL                                                                 string
 	MailMode, MailRelayHost, MailRelayPort, MailFrom, MailRelaySecret                          string
 	K3sVersion, K3sUpgradeConcurrency                                                          string
@@ -174,6 +179,8 @@ var fields = []field{
 	{key: "RELEASE_SYNC_SCHEDULE", str: func(v *Variables) *string { return &v.ReleaseSyncSchedule }},
 	{key: "ORIGIN_PARENT_FQDN", str: func(v *Variables) *string { return &v.ParentFQDN }},
 	{key: "ORIGIN_PARENT_API_URL", str: func(v *Variables) *string { return &v.ParentAPIURL }},
+	{key: "ORIGIN_PARENT_MODEL_URL", str: func(v *Variables) *string { return &v.ParentModelURL }},
+	{key: "ORIGIN_PARENT_MODEL_UPSTREAM", flag: func(v *Variables) *bool { return &v.ParentModelUpstream }},
 	{key: "DNS_MODE", str: func(v *Variables) *string { return &v.DNSMode }},
 	{key: "DNS_UPSTREAM_API_URL", str: func(v *Variables) *string { return &v.DNSUpstreamAPIURL }},
 	{key: "MAIL_MODE", str: func(v *Variables) *string { return &v.MailMode }},
@@ -452,6 +459,9 @@ func (v Variables) Validate(ownFQDN string) []error {
 	if v.DNSMode == "upstream-managed" && v.DNSUpstreamAPIURL == "" {
 		errs = append(errs, fmt.Errorf("rule 4: DNS_MODE is upstream-managed, so DNS_UPSTREAM_API_URL must not be empty"))
 	}
+	if v.ParentModelUpstream && (v.ParentModelURL == "" || v.ParentFQDN == "") {
+		errs = append(errs, fmt.Errorf("rule 4: ORIGIN_PARENT_MODEL_UPSTREAM is true, so ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_FQDN must not be empty; they are %q and %q", v.ParentModelURL, v.ParentFQDN))
+	}
 	if v.HandoverHoldSeconds < 30 || v.HandoverHoldSeconds > 3600 {
 		errs = append(errs, fmt.Errorf("rule 6: HANDOVER_HOLD_SECONDS is %d; it must be between 30 and 3600", v.HandoverHoldSeconds))
 	}
@@ -461,6 +471,7 @@ func (v Variables) Validate(ownFQDN string) []error {
 			{"ORIGIN_REGISTRY_HOST", v.OriginRegistryHost},
 			{"ORIGIN_PARENT_FQDN", v.ParentFQDN},
 			{"ORIGIN_PARENT_API_URL", v.ParentAPIURL},
+			{"ORIGIN_PARENT_MODEL_URL", v.ParentModelURL},
 		}
 		names := make([]string, 0, len(v.OriginProxyEndpoints))
 		for n := range v.OriginProxyEndpoints {

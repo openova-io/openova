@@ -10,12 +10,17 @@
 package provisioner
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
@@ -985,4 +990,328 @@ func TestAddVariablesIfMissing(t *testing.T) {
 			t.Errorf("a variables value that is not an object was accepted")
 		}
 	})
+}
+
+// AIP-321: the two model keys of a child's variables document, every cell of
+// the table of modelUpstream: an address that is not https://<host> is
+// refused with a sentence that names it, whatever the key.
+func TestModelUpstream(t *testing.T) {
+	const address = "https://models.t31.omani.works"
+	cases := []struct {
+		address, key string
+		wantURL      string
+		wantOn       bool
+		refused      bool
+	}{
+		{address: "", key: "", wantURL: "", wantOn: false},
+		{address: "", key: "ovk_k", wantURL: "", wantOn: false},
+		{address: address, key: "", wantURL: address, wantOn: false},
+		{address: address, key: "ovk_k", wantURL: address, wantOn: true},
+		{address: "http://models.t31.omani.works", key: "ovk_k", refused: true},
+		{address: "https://models.t31.omani.works:8443", key: "ovk_k", refused: true},
+		{address: "https://models.t31.omani.works/v1", key: "", refused: true},
+		{address: "https://Models.t31.omani.works", key: "ovk_k", refused: true},
+		{address: "https://localhost", key: "ovk_k", refused: true},
+	}
+	for _, tc := range cases {
+		url, on, err := modelUpstream(tc.address, tc.key)
+		if tc.refused {
+			if err == nil || !strings.Contains(err.Error(), "CATALYST_MODEL_GATEWAY_URL is \""+tc.address+"\"") {
+				t.Errorf("(%q, %q): error %v, want the refusal that names the address", tc.address, tc.key, err)
+			}
+			if url != "" || on {
+				t.Errorf("(%q, %q): a refusal returned %q, %v", tc.address, tc.key, url, on)
+			}
+			continue
+		}
+		if err != nil || url != tc.wantURL || on != tc.wantOn {
+			t.Errorf("(%q, %q) = %q, %v, %v; want %q, %v", tc.address, tc.key, url, on, err, tc.wantURL, tc.wantOn)
+		}
+	}
+}
+
+// AIP-321: writeTfvars hands the key down as model_upstream_key and the
+// document names the parent's model gateway, on only with a key; with no
+// published gateway both stay off, and an address that is not https://<host>
+// writes no file.
+func TestWriteTfvars_ModelUpstream(t *testing.T) {
+	const address = "https://models.openova.io"
+	cases := []struct {
+		name, env, key  string
+		wantURL, wantOn string
+		refused         bool
+	}{
+		{name: "no gateway", env: "", key: "", wantURL: "", wantOn: "false"},
+		{name: "gateway, no key", env: address, key: "", wantURL: address, wantOn: "false"},
+		{name: "gateway and key", env: address, key: "ovk_childkey", wantURL: address, wantOn: "true"},
+		{name: "invalid gateway", env: "https://models.openova.io/v1", key: "ovk_childkey", refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", tc.env)
+			dir := t.TempDir()
+			req := Request{SovereignFQDN: "t31.omani.works", OrgName: "T", OrgEmail: "ops@omani.works", ModelUpstreamKey: tc.key,
+				Provider: "hetzner", Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"}, Region: "fsn1", WorkerCount: 2}
+			err := writeTfvars(dir, req)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "variables document: CATALYST_MODEL_GATEWAY_URL is") {
+					t.Fatalf("writeTfvars: error %v, want the refusal of the address", err)
+				}
+				if _, serr := os.Stat(filepath.Join(dir, "tofu.auto.tfvars.json")); !os.IsNotExist(serr) {
+					t.Errorf("a refused address left a variables file: %v", serr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("writeTfvars: %v", err)
+			}
+			raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "tofu.auto.tfvars.json")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parsed struct {
+				Key       *string           `json:"model_upstream_key"`
+				Variables map[string]string `json:"variables"`
+			}
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Key == nil || *parsed.Key != tc.key {
+				t.Errorf("model_upstream_key = %v, want %q", parsed.Key, tc.key)
+			}
+			checkVariablesDocument(t, tc.name, parsed.Variables, req.SovereignFQDN)
+			if got := parsed.Variables["ORIGIN_PARENT_MODEL_URL"]; got != tc.wantURL {
+				t.Errorf("ORIGIN_PARENT_MODEL_URL = %q, want %q", got, tc.wantURL)
+			}
+			if got := parsed.Variables["ORIGIN_PARENT_MODEL_UPSTREAM"]; got != tc.wantOn {
+				t.Errorf("ORIGIN_PARENT_MODEL_UPSTREAM = %q, want %q", got, tc.wantOn)
+			}
+			if strings.Contains(string(raw), "ovk_") && tc.key == "" {
+				t.Errorf("a file of a child with no key holds a virtual key")
+			}
+		})
+	}
+}
+
+// keepModelKeys restores the registered issuer, revoker and checker and
+// forgets the keys runs took, when t ends.
+func keepModelKeys(t *testing.T) {
+	issue, revoke, check := modelKeyIssuer.Load(), modelKeyRevoker.Load(), modelKeyChecker.Load()
+	forget := func() {
+		modelKeyMemo.Range(func(k, _ any) bool { modelKeyMemo.Delete(k); return true })
+	}
+	forget()
+	t.Cleanup(func() {
+		modelKeyIssuer.Store(issue)
+		modelKeyRevoker.Store(revoke)
+		modelKeyChecker.Store(check)
+		forget()
+	})
+}
+
+// AIP-321: the key of a provisioning: none without a published gateway (the
+// issuer is not called); the key an earlier attempt kept, when the checker
+// finds it registered, else a new one; else the registered issuer's, asked
+// with the child's FQDN and deployment id; and an error sentence for no
+// issuer, an issuer registered as nil, a failing issuer, an empty key, no
+// checker, a failing checker, a kept value that is not a string, an
+// unreadable kept file and an invalid address.
+func TestModelUpstreamKey(t *testing.T) {
+	keepModelKeys(t)
+	const address = "https://models.openova.io"
+	req := Request{SovereignFQDN: "t31.omani.works", DeploymentID: "0123456789abcdef"}
+	type call struct{ fqdn, id string }
+	cases := []struct {
+		name, env, kept string
+		noIssuer        bool
+		nilIssuer       bool
+		noChecker       bool
+		issued          string
+		issueErr        error
+		registered      bool
+		checkErr        error
+		want            string
+		wantCalls       int
+		wantChecks      int
+		wantErr         string
+	}{
+		{name: "no gateway", env: "", issued: "ovk_new", want: "", wantCalls: 0},
+		{name: "issued", env: address, issued: "ovk_new", want: "ovk_new", wantCalls: 1},
+		{name: "kept", env: address, kept: `{"model_upstream_key":"ovk_kept"}`, issued: "ovk_new", registered: true, want: "ovk_kept", wantCalls: 0, wantChecks: 1},
+		{name: "kept revoked or unknown", env: address, kept: `{"model_upstream_key":"ovk_kept"}`, issued: "ovk_new", want: "ovk_new", wantCalls: 1, wantChecks: 1},
+		{name: "kept and no checker", env: address, kept: `{"model_upstream_key":"ovk_kept"}`, noChecker: true, issued: "ovk_new", wantErr: "the model gateway of this Sovereign is published at https://models.openova.io, but no checker of its virtual keys is registered, so the kept key of t31.omani.works cannot be validated"},
+		{name: "kept and the check fails", env: address, kept: `{"model_upstream_key":"ovk_kept"}`, checkErr: errors.New("registry unreadable"), issued: "ovk_new", wantChecks: 1, wantErr: "check the kept virtual key of the model gateway at https://models.openova.io for t31.omani.works: registry unreadable"},
+		{name: "kept empty", env: address, kept: `{"model_upstream_key":""}`, issued: "ovk_new", want: "ovk_new", wantCalls: 1},
+		{name: "kept file without the key", env: address, kept: `{"harbor_robot_token":"x"}`, issued: "ovk_new", want: "ovk_new", wantCalls: 1},
+		{name: "no issuer", env: address, noIssuer: true, wantErr: "the model gateway of this Sovereign is published at https://models.openova.io, but no issuer of its virtual keys is registered, so t31.omani.works cannot be given a key"},
+		{name: "issuer registered as nil", env: address, nilIssuer: true, wantErr: "the model gateway of this Sovereign is published at https://models.openova.io, but no issuer of its virtual keys is registered, so t31.omani.works cannot be given a key"},
+		{name: "issuer fails", env: address, issueErr: errors.New("registry moved"), wantCalls: 1, wantErr: "issue a virtual key of the model gateway at https://models.openova.io for t31.omani.works: registry moved"},
+		{name: "empty key", env: address, issued: " ", wantCalls: 1, wantErr: "the issuer of the model gateway at https://models.openova.io returned an empty virtual key for t31.omani.works"},
+		{name: "kept not a string", env: address, kept: `{"model_upstream_key":7}`, wantErr: "the variables file of an earlier attempt of t31.omani.works holds a model_upstream_key that is not a string"},
+		{name: "kept file unreadable", env: address, kept: `{`, wantErr: "read the variables file of an earlier attempt of t31.omani.works"},
+		{name: "invalid gateway", env: "http://models.openova.io", issued: "ovk_new", wantErr: "CATALYST_MODEL_GATEWAY_URL is \"http://models.openova.io\""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			keepModelKeys(t)
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", tc.env)
+			dir := t.TempDir()
+			if tc.kept != "" {
+				if err := os.WriteFile(filepath.Join(dir, "tofu.auto.tfvars.json"), []byte(tc.kept), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls []call
+			checks := 0
+			if tc.noChecker {
+				modelKeyChecker.Store(nil)
+			} else {
+				SetModelKeyChecker(func(_ context.Context, fqdn, id, key string) (bool, error) {
+					checks++
+					if fqdn != "t31.omani.works" || id != "0123456789abcdef" || key != "ovk_kept" {
+						t.Errorf("the checker was asked for %s %s %s, want the child's FQDN, deployment id and kept key", fqdn, id, key)
+					}
+					return tc.registered, tc.checkErr
+				})
+			}
+			switch {
+			case tc.noIssuer:
+				modelKeyIssuer.Store(nil)
+			case tc.nilIssuer:
+				SetModelKeyIssuer(nil)
+			default:
+				SetModelKeyIssuer(func(_ context.Context, fqdn, id string) (string, error) {
+					calls = append(calls, call{fqdn, id})
+					return tc.issued, tc.issueErr
+				})
+			}
+			key, err := modelUpstreamKey(context.Background(), dir, req)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error %v, want %q", err, tc.wantErr)
+				}
+				if key != "" {
+					t.Errorf("an error returned the key %q", key)
+				}
+			} else if err != nil || key != tc.want {
+				t.Fatalf("= %q, %v; want %q", key, err, tc.want)
+			}
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("the issuer was called %d times, want %d", len(calls), tc.wantCalls)
+			}
+			if checks != tc.wantChecks {
+				t.Fatalf("the checker was called %d times, want %d", checks, tc.wantChecks)
+			}
+			for _, c := range calls {
+				if c != (call{"t31.omani.works", "0123456789abcdef"}) {
+					t.Errorf("the issuer was asked for %+v, want the child's FQDN and deployment id", c)
+				}
+			}
+		})
+	}
+}
+
+// AIP-321: the memo and the lock of a child's key are one per Sovereign and
+// deployment, whatever the case of the FQDN and with or without its trailing dot.
+func TestModelKeyIDNormalisesTheFQDN(t *testing.T) {
+	a := modelKeyID(Request{SovereignFQDN: "T43.omani.works.", DeploymentID: "d"})
+	b := modelKeyID(Request{SovereignFQDN: "t43.omani.works", DeploymentID: "d"})
+	if a != b {
+		t.Fatalf("modelKeyID gives %q and %q for one Sovereign, want one id", a, b)
+	}
+}
+
+// AIP-321: runs of one deployment at once, none with a variables file yet,
+// take one key: the issuer is called once and every run returns its key.
+func TestModelUpstreamKeyConcurrent(t *testing.T) {
+	keepModelKeys(t)
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.openova.io")
+	req := Request{SovereignFQDN: "t31.omani.works", DeploymentID: "0123456789abcdef"}
+	var mu sync.Mutex
+	registered, issued := "", 0
+	SetModelKeyIssuer(func(context.Context, string, string) (string, error) {
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		issued++
+		registered = fmt.Sprintf("ovk_%d", issued)
+		return registered, nil
+	})
+	SetModelKeyChecker(func(_ context.Context, _, _, key string) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return key == registered, nil
+	})
+	const runs = 8
+	keys := make([]string, runs)
+	var wg sync.WaitGroup
+	for i := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key, err := modelUpstreamKey(context.Background(), t.TempDir(), req)
+			if err != nil {
+				t.Error(err)
+			}
+			keys[i] = key
+		}()
+	}
+	wg.Wait()
+	if issued != 1 {
+		t.Fatalf("the issuer was called %d times, want once", issued)
+	}
+	for i, k := range keys {
+		if k != registered {
+			t.Errorf("run %d took %q, want the one registered key %q", i, k, registered)
+		}
+	}
+}
+
+// AIP-321: RevokeModelKey asks the revoker for the child's FQDN and
+// deployment id and forgets the key the runs took, so the next run issues a
+// new key; it does nothing without a published gateway; no revoker and a
+// failing revoker are errors. Destroy revokes before it destroys anything,
+// and a failed revoke fails the Destroy.
+func TestRevokeModelKey(t *testing.T) {
+	keepModelKeys(t)
+	req := Request{SovereignFQDN: "t31.omani.works", DeploymentID: "0123456789abcdef"}
+	var revoked []string
+	var revokeErr error
+	SetModelKeyRevoker(func(_ context.Context, fqdn, id string) error {
+		revoked = append(revoked, fqdn+" "+id)
+		return revokeErr
+	})
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
+	if err := RevokeModelKey(context.Background(), req); err != nil || len(revoked) != 0 {
+		t.Fatalf("without a published gateway: %v, revoker called %d times; want nil and none", err, len(revoked))
+	}
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.openova.io")
+	modelKeyMemo.Store(modelKeyID(req), "ovk_old")
+	if err := RevokeModelKey(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(revoked) != 1 || revoked[0] != "t31.omani.works 0123456789abcdef" {
+		t.Fatalf("revoked %v, want the child's FQDN and deployment id once", revoked)
+	}
+	SetModelKeyChecker(func(context.Context, string, string, string) (bool, error) { return true, nil })
+	SetModelKeyIssuer(func(context.Context, string, string) (string, error) { return "ovk_new", nil })
+	if key, err := modelUpstreamKey(context.Background(), t.TempDir(), req); err != nil || key != "ovk_new" {
+		t.Fatalf("after the revoke a run took %q, %v; want a new key", key, err)
+	}
+
+	revokeErr = errors.New("registry moved")
+	work := t.TempDir()
+	err := (&Provisioner{WorkDir: work}).Destroy(context.Background(), req, make(chan Event, 256))
+	if err == nil || !strings.Contains(err.Error(), "revoke the virtual key of the model gateway at https://models.openova.io for t31.omani.works: registry moved") {
+		t.Fatalf("Destroy with a failing revoker = %v, want the revoke error", err)
+	}
+	revokeErr = nil
+	if err := (&Provisioner{WorkDir: work}).Destroy(context.Background(), req, make(chan Event, 256)); err != nil || len(revoked) != 3 {
+		t.Fatalf("Destroy = %v with %d revokes, want nil and a revoke per Destroy", err, len(revoked))
+	}
+
+	modelKeyRevoker.Store(nil)
+	if err := RevokeModelKey(context.Background(), req); err == nil || !strings.Contains(err.Error(), "no revoker of its virtual keys is registered, so the key of t31.omani.works cannot be revoked") {
+		t.Fatalf("no revoker = %v, want the error sentence", err)
+	}
 }

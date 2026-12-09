@@ -257,6 +257,7 @@ locals {
     enable_fail2ban            = var.enable_fail2ban
     powerdns_api_key           = var.powerdns_api_key
     harbor_robot_token         = var.harbor_robot_token
+    model_upstream_key         = var.model_upstream_key
 
     # Front doors: the control-plane machine's own address.
     load_balancer_ipv4         = local.control_plane_ip[local.region_keys[0]]
