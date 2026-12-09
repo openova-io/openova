@@ -47862,7 +47862,7 @@ packages:
   due: null
   budget:
     files: 30
-    lines: 2400
+    lines: 2700
   repeatable: false
   ticket_rev: 2
   dropped: false
