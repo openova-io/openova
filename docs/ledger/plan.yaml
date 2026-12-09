@@ -45506,7 +45506,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: A reviewer replays a sealed recording in the broker's player page, only after the whole recording verifies against its signed manifest, never one of their own session, and each read of a stream is an event sent before its first byte.
 - id: ACC-113
