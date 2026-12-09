@@ -45237,6 +45237,8 @@ packages:
   - core/controllers/access/internal/recording/chain_test.go
   - core/controllers/access/internal/recording/manifest.go
   - core/controllers/access/internal/recording/manifest_test.go
+  - core/controllers/access/internal/recording/publickey.go
+  - core/controllers/access/internal/recording/publickey_test.go
   - core/controllers/access/internal/recording/recordingtest/store.go
   - core/controllers/access/internal/recording/store.go
   - core/controllers/access/internal/recording/store_test.go
@@ -45269,9 +45271,9 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/recording/...\nNO_COLOR=1 go test -count=1 -v -run '^(TestChain|TestStreams|TestPrefix|TestManifestBytes|TestS3Put|TestS3List|TestS3Get|TestS3Binding|TestSeal|TestSealResumes|TestSealRefuses|TestVerify|TestVerifyCopy|TestVerifyOtherKey|TestVerifySignedManifest|TestVerifyErrors)$' ./access/internal/recording/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestChain|TestStreams|TestPrefix|TestManifestBytes|TestS3Put|TestS3List|TestS3Get|TestS3Binding|TestSeal|TestSealResumes|TestSealRefuses|TestVerify|TestVerifyCopy|TestVerifyOtherKey|TestVerifySignedManifest|TestVerifyErrors) ' \"$d/out\")\" || true; test \"$n\" = 16"
+    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/recording/...\nNO_COLOR=1 go test -count=1 -v -run '^(TestChain|TestStreams|TestPrefix|TestManifestBytes|TestPublicKeysKnownAnswer|TestParsePublicKeys|TestVerifyPublicKeyFile|TestS3Put|TestS3List|TestS3Get|TestS3Binding|TestSeal|TestSealResumes|TestSealTampered|TestSealRefuses|TestVerify|TestVerifyCopy|TestVerifyOtherKey|TestVerifySignedManifest|TestVerifyErrors)$' ./access/internal/recording/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestChain|TestStreams|TestPrefix|TestManifestBytes|TestPublicKeysKnownAnswer|TestParsePublicKeys|TestVerifyPublicKeyFile|TestS3Put|TestS3List|TestS3Get|TestS3Binding|TestSeal|TestSealResumes|TestSealTampered|TestSealRefuses|TestVerify|TestVerifyCopy|TestVerifyOtherKey|TestVerifySignedManifest|TestVerifyErrors) ' \"$d/out\")\" || true; test \"$n\" = 20"
   - id: A2
-    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/controller/\nNO_COLOR=1 go test -count=1 -v -run '^(TestChunk_Routes|TestChunk_Stored|TestChunk_StoredGap|TestChunk_Wake|TestChunk_SecondWriter|TestChunk_CloseWaitsForThePut|TestChunk_ClosedWhileTheChunkCame|TestSessionRecording_Place|TestSessionRecording_SealedOnClose|TestSessionRecording_ProgressAfterRestart|TestSessionRecording_StoreFailing|TestSessionRecording_CloseEveryCombination)$' ./access/internal/broker/ ./access/internal/controller/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestChunk_Routes|TestChunk_Stored|TestChunk_StoredGap|TestChunk_Wake|TestChunk_SecondWriter|TestChunk_CloseWaitsForThePut|TestChunk_ClosedWhileTheChunkCame|TestSessionRecording_Place|TestSessionRecording_SealedOnClose|TestSessionRecording_ProgressAfterRestart|TestSessionRecording_StoreFailing|TestSessionRecording_CloseEveryCombination) ' \"$d/out\")\" || true; test \"$n\" = 12"
+    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/controller/\nNO_COLOR=1 go test -count=1 -v -run '^(TestChunk_Routes|TestChunk_Stored|TestChunk_StoredGap|TestChunk_Wake|TestChunk_SecondWriter|TestChunk_CloseWaitsForThePut|TestChunk_ClosedWhileTheChunkCame|TestSessionRecording_Place|TestSessionRecording_SealedOnClose|TestSessionRecording_TamperedManifest|TestSessionRecording_ProgressAfterRestart|TestSessionRecording_StoreFailing|TestSessionRecording_CloseEveryCombination)$' ./access/internal/broker/ ./access/internal/controller/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestChunk_Routes|TestChunk_Stored|TestChunk_StoredGap|TestChunk_Wake|TestChunk_SecondWriter|TestChunk_CloseWaitsForThePut|TestChunk_ClosedWhileTheChunkCame|TestSessionRecording_Place|TestSessionRecording_SealedOnClose|TestSessionRecording_TamperedManifest|TestSessionRecording_ProgressAfterRestart|TestSessionRecording_StoreFailing|TestSessionRecording_CloseEveryCombination) ' \"$d/out\")\" || true; test \"$n\" = 13"
   - id: A3
     run: "d=\"$(mktemp -d)\"\ncd core/controllers\nNO_COLOR=1 go test -count=1 -v -run '^(TestVerify|TestProbeLocks|TestTransit|TestTransitLogin)$' ./access/cmd/ ./access/internal/openbao/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestVerify|TestProbeLocks|TestTransit|TestTransitLogin) ' \"$d/out\")\" || true; test \"$n\" = 4\ngo vet ./access/...\nNO_COLOR=1 go test -count=1 ./access/..."
   - id: A4
@@ -45287,9 +45289,9 @@ packages:
     files: 60
     lines: 4800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: Recordings bucket and its credential obtained through the object-storage capability binding and mounted, never a Secret; chunk ingest with order and digest rules; per-stream hash chain; manifest signed through transit; verify subcommand; recording_sealed event; sessions can no longer run unrecorded.
+  delivers: Recordings bucket and its credential obtained through the object-storage capability binding and mounted, never a Secret; chunk ingest with order and digest rules; per-stream hash chain; manifest signed through transit; verify subcommand, also with the transit key's public key file; recording_sealed event; sessions can no longer run unrecorded.
 - id: ACC-112
   title: Playback, the player page and the integrity checks
   area: ACC
