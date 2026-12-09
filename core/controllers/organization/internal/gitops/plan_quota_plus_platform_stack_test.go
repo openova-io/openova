@@ -217,17 +217,19 @@ func goRawString(t *testing.T, src, marker string) string {
 }
 
 var (
-	tmplMarkerRe = regexp.MustCompile(`\{\{-?[^}]*-?\}\}`)
-	fmtVerbRe    = regexp.MustCompile(`%[sdvq]`)
+	tmplMarkerRe      = regexp.MustCompile(`\{\{-?[^}]*-?\}\}`)
+	fmtVerbRe         = regexp.MustCompile(`%[sdvq]`)
+	tmplControlLineRe = regexp.MustCompile(`(?m)^[ \t]*\{\{-?\s*(?:if|else|end|with|range)\b[^}]*\}\}[ \t]*\n`)
 )
 
 // helmReleaseValues parses the HelmRelease document out of a rendered (or
-// still-templated) multi-document YAML string and returns spec.values. Template
-// markers and fmt verbs are replaced by a scalar so the YAML parses; they never
-// occur inside the resources blocks this file reads.
+// still-templated) multi-document YAML string and returns spec.values. A line
+// that holds only a control action (if, else, end, with, range) is dropped
+// first; the other template markers and fmt verbs are replaced by a scalar so
+// the YAML parses; they never occur inside the resources blocks this file reads.
 func helmReleaseValues(t *testing.T, doc string) map[string]any {
 	t.Helper()
-	neutral := fmtVerbRe.ReplaceAllString(tmplMarkerRe.ReplaceAllString(doc, "x"), "x")
+	neutral := fmtVerbRe.ReplaceAllString(tmplMarkerRe.ReplaceAllString(tmplControlLineRe.ReplaceAllString(doc, ""), "x"), "x")
 	var hr string
 	for _, d := range strings.Split(neutral, "\n---\n") {
 		if strings.Contains(d, "kind: HelmRelease") {
@@ -250,6 +252,27 @@ func helmReleaseValues(t *testing.T, doc string) map[string]any {
 		t.Fatal("vacuity: HelmRelease has no spec.values")
 	}
 	return obj.Spec.Values
+}
+
+// TestHelmReleaseValues_DropsControlActionLines: a line holding only a control
+// action (if, else, end, with, range), at column 0 or indented, with or
+// without trim markers, is dropped, so a guarded block still parses; a marker
+// inside a value line still reads as the scalar x.
+func TestHelmReleaseValues_DropsControlActionLines(t *testing.T) {
+	const head = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nspec:\n  values:\n    smtp:\n"
+	for _, tc := range []struct{ name, body string }{
+		{"if and end at column 0, as in orgTenantBPKeycloak", "{{- if .RealmSMTP.Host}}\n      host: {{.RealmSMTP.Host}}\n{{- end}}\n      from: noreply@{{.Subdomain}}\n"},
+		{"if, else and end indented without trim", "      {{ if .A }}\n      host: {{.A}}\n      {{ else }}\n      port: {{.B}}\n      {{ end }}\n      from: noreply@%s\n"},
+		{"with and a trimmed end", "  {{- with .A}}\n      host: {{.}}\n  {{- end -}}\n      from: {{.B}}\n"},
+		{"range", "{{- range .Hosts}}\n      host: {{.}}\n{{- end}}\n      from: {{.B}}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			smtp, ok := helmReleaseValues(t, head+tc.body)["smtp"].(map[string]any)
+			if !ok || smtp["host"] != "x" || smtp["from"] == nil {
+				t.Fatalf("smtp = %#v; want host x and from", smtp)
+			}
+		})
+	}
 }
 
 // yamlFile parses a repo-root-relative YAML file into a map.

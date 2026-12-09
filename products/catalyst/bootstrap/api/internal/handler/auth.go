@@ -754,12 +754,11 @@ func sendPinEmailDefault(to, pin string) error {
 }
 
 // pinEmailLoginURL returns the console login URL the PIN email body
-// should direct the operator to. Chroot mode (SOVEREIGN_FQDN env set)
-// sends tenant users to THEIR Sovereign — `https://console.<fqdn>/login`
-// — so the PIN they're about to copy actually unlocks the tenant
-// workspace they signed up for. Mothership mode (SOVEREIGN_FQDN unset)
-// keeps the historical `https://console.openova.io/sovereign/login`
-// target because that's where operator sign-in lands on Catalyst-Zero.
+// should direct the operator to, on the console origin of
+// handoverjwt.OwnIssuer(): chroot mode (SOVEREIGN_FQDN set) sends tenant users
+// to THEIR Sovereign, `https://console.<fqdn>/login`, where the PIN unlocks the
+// workspace they signed up for; mothership mode (SOVEREIGN_FQDN unset) keeps
+// `/sovereign/login`, operator sign-in on Catalyst-Zero.
 //
 // TBD-A68 (#1994, 2026-05-19): pre-fix the URL was hardcoded to
 // `console.openova.io/sovereign/login` regardless of which deployment
@@ -767,10 +766,10 @@ func sendPinEmailDefault(to, pin string) error {
 // straight back to the mothership login form and made PIN sign-in a
 // dead end on franchised Sovereigns.
 func pinEmailLoginURL() string {
-	if fqdn := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")); fqdn != "" {
-		return "https://console." + fqdn + "/login"
+	if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != "" {
+		return handoverjwt.OwnIssuer() + "/login"
 	}
-	return "https://console.openova.io/sovereign/login"
+	return handoverjwt.OwnIssuer() + "/sovereign/login"
 }
 
 // pinEmailPlainText is the text/plain alternative — terse, copy-friendly,

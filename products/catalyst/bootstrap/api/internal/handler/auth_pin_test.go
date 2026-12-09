@@ -781,11 +781,25 @@ func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 		}
 	})
 
+	t.Run("chroot mode writes the host as a console origin", func(t *testing.T) {
+		t.Setenv("SOVEREIGN_FQDN", "T38.Omani.Works.")
+		if got, want := pinEmailLoginURL(), "https://console.t38.omani.works/login"; got != want {
+			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+		}
+	})
+
 	t.Run("mothership mode keeps openova.io target", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "")
 		got := pinEmailLoginURL()
 		want := "https://console.openova.io/sovereign/login"
 		if got != want {
+			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+		}
+	})
+
+	t.Run("a blank SOVEREIGN_FQDN is mothership mode", func(t *testing.T) {
+		t.Setenv("SOVEREIGN_FQDN", "  ")
+		if got, want := pinEmailLoginURL(), "https://console.openova.io/sovereign/login"; got != want {
 			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
 		}
 	})
