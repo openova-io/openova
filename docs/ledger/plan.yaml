@@ -33411,7 +33411,7 @@ packages:
   - id: A3
     run: "bash scripts/helm-dep.sh build products/catalyst/chart >/dev/null && r=\"$(helm template a3 products/catalyst/chart --show-only templates/clusterrole-cutover-driver.yaml)\" && v=\"$(yq -o=json -I=0 'select(.kind == \"ClusterRole\") | [.rules[] | select((.apiGroups | any_c(test(\"^(catalyst[.]openova[.]io|[*])$\"))) and (.resources | any_c(test(\"^(environmentpolicies|[*])$\")))) | .verbs[]] | sort | unique' <<<\"$r\")\" && test \"$v\" = '[\"get\",\"list\",\"watch\"]'"
   - id: A4
-    run: "test -s tests/acceptance/sovereign/internal/suite/testdata/environmentpolicies.catalyst.openova.io.json && out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^(TestCtlLockCheck|TestCtlLockSample|TestCtlLockSamplesValid)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestCtlLockCheck|TestCtlLockSample|TestCtlLockSamplesValid) ' <<<\"$out\")\" = 3 && test \"$(grep -c -F -e '\"the lock refuses the sample\": {' -e '\"the sample is created\": {' -e '\"the schema refuses the sample\": {' -e '\"a live object is copied\": {' -e '\"no region serves the kind\": {' -e '\"no object to copy and no sample\": {' tests/acceptance/sovereign/internal/suite/check_ctl_lock_test.go)\" = 6"
+    run: "test -s tests/acceptance/sovereign/internal/suite/testdata/environmentpolicies.catalyst.openova.io.json && out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^(TestCtlLockCheck|TestCtlLockSample|TestCtlLockSamplesValid)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestCtlLockCheck|TestCtlLockSample|TestCtlLockSamplesValid) ' <<<\"$out\")\" = 3 && test \"$(grep -c -F -e '\"the lock refuses the sample\": {' -e '\"the sample is created\": {' -e '\"the schema refuses the sample\": {' -e '\"a live object is copied\": {' -e '\"no region serves the kind\": {' -e '\"no object to copy and no sample\": {' -e \"\\\"the message without the policy's name\\\": {\" -e \"\\\"the policy's name without the message\\\": {\" tests/acceptance/sovereign/internal/suite/check_ctl_lock_test.go)\" = 8"
   rollback: revert
   adr: null
   due: null
@@ -33419,7 +33419,7 @@ packages:
     files: 15
     lines: 600
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Stage policy of the intent lock renders at deny with its baseline line at deny, the API's ClusterRole as rendered grants only read verbs on EnvironmentPolicies, and the gate check of the lock judges a kind at deny that has no live object by creating the sample the suite keeps of it.
 - id: CMP-075
