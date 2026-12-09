@@ -36114,24 +36114,20 @@ packages:
   - products/chargeback/internal/offerpub/import.go
   - products/chargeback/internal/offerpub/import_test.go
   - products/chargeback/internal/rating/run.go
-  - products/chargeback/internal/store/collections.go
   - products/chargeback/internal/store/commitment_internal_test.go
   - products/chargeback/internal/store/committedoffer_integration_test.go
-  - products/chargeback/internal/store/contracts.go
   - products/chargeback/internal/store/cost.go
   - products/chargeback/internal/store/defaultoffer.go
   - products/chargeback/internal/store/estimates.go
   - products/chargeback/internal/store/events.go
   - products/chargeback/internal/store/export_defaultoffer_test.go
   - products/chargeback/internal/store/invoicing.go
+  - products/chargeback/internal/store/ledgerexport.go
   - products/chargeback/internal/store/offerwait_integration_test.go
   - products/chargeback/internal/store/packages.go
-  - products/chargeback/internal/store/partners.go
   - products/chargeback/internal/store/paygbook.go
   - products/chargeback/internal/store/planbook.go
   - products/chargeback/internal/store/planslug_test.go
-  - products/chargeback/internal/store/pricebooks.go
-  - products/chargeback/internal/store/selfservice.go
   - products/chargeback/internal/store/statements.go
   - scripts/baselines/bss.json
   - scripts/baselines/polling.json
@@ -36144,11 +36140,13 @@ packages:
     expect: "absent 0"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd products/chargeback && go vet ./... && test -z \"$(gofmt -l cmd/chargeback/main.go cmd/chargeback/committedoffer_test.go internal/offerpub/import.go internal/offerpub/import_test.go internal/offerpub/document.go internal/adapter/openova internal/rating/run.go internal/store/defaultoffer.go internal/store/events.go internal/store/planbook.go internal/store/packages.go internal/store/cost.go internal/store/statements.go internal/store/paygbook.go internal/store/collections.go internal/store/contracts.go internal/store/estimates.go internal/store/invoicing.go internal/store/partners.go internal/store/pricebooks.go internal/store/selfservice.go internal/store/planslug_test.go internal/store/committedoffer_integration_test.go internal/store/offerwait_integration_test.go internal/store/commitment_internal_test.go internal/store/export_defaultoffer_test.go internal/api/customers.go internal/api/crud_integration_test.go internal/api/offerwait_integration_test.go internal/api/packages_integration_test.go internal/api/packages_test.go internal/api/public_calculator_test.go)\" && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestCommittedFrom|TestOfferOf_TheDefaultBookReadsBackAsTheDefaultOffer|TestOfferOf_APriceTheDocumentChangedWins|TestOfferOf_AnAddonTheDefaultOfferDoesNotKnow|TestOfferOf_DropsWhatTheEngineCannotHold|TestOfferOf_Refuses|TestHashOf|TestReadCommittedOffer|TestReadCommittedOfferWithinRetries|TestOfferWatchObserve|TestOfferWatchCheckOpen|TestOfferWatchRunMarksWhatTheClusterHolds|TestValidPlanSlug|TestPlanName)$' ./internal/offerpub ./internal/adapter/openova ./internal/store | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 14"
+    run: "set -o pipefail; cd products/chargeback && go vet ./... && test -z \"$(gofmt -l cmd/chargeback/main.go cmd/chargeback/committedoffer_test.go internal/offerpub/import.go internal/offerpub/import_test.go internal/offerpub/document.go internal/adapter/openova internal/rating/run.go internal/store/defaultoffer.go internal/store/events.go internal/store/planbook.go internal/store/packages.go internal/store/cost.go internal/store/statements.go internal/store/paygbook.go internal/store/estimates.go internal/store/invoicing.go internal/store/ledgerexport.go internal/store/planslug_test.go internal/store/committedoffer_integration_test.go internal/store/offerwait_integration_test.go internal/store/commitment_internal_test.go internal/store/export_defaultoffer_test.go internal/api/customers.go internal/api/crud_integration_test.go internal/api/offerwait_integration_test.go internal/api/packages_integration_test.go internal/api/packages_test.go internal/api/public_calculator_test.go)\" && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestCommittedFrom|TestOfferOf_TheDefaultBookReadsBackAsTheDefaultOffer|TestOfferOf_APriceTheDocumentChangedWins|TestOfferOf_AnAddonTheDefaultOfferDoesNotKnow|TestOfferOf_DropsWhatTheEngineCannotHold|TestOfferOf_Refuses|TestHashOf|TestReadCommittedOffer|TestReadCommittedOfferWithinRetries|TestOfferWatchObserve|TestOfferWatchCheckOpen|TestOfferWatchRunMarksWhatTheClusterHolds|TestValidPlanSlug|TestPlanName)$' ./internal/offerpub ./internal/adapter/openova ./internal/store | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 14"
   - id: A2
     run: "test \"$(grep -c -F 'resourceNames: [\"commerce-offer\"]' products/chargeback/chart/templates/rbac.yaml)\" = 1 && test \"$(grep -c -F 'verbs: [\"get\", \"list\", \"watch\"]' products/chargeback/chart/templates/rbac.yaml)\" = 3 && test \"$(grep -c -F -e '-committed-offer' products/chargeback/chart/templates/rbac.yaml)\" = 3 && test \"$(grep -c -x -F 'kind: Role' products/chargeback/chart/templates/rbac.yaml)\" = 1"
   - id: A3
     run: "test \"$(grep -c -F 'catalogPlan' products/chargeback/internal/store/planbook.go)\" = 0 && test \"$(grep -c -F 'PlanShape' products/chargeback/internal/offerpub/document.go)\" = 0 && test \"$(grep -c -F '\"engine_plan_shape_callers\": 3' scripts/baselines/bss.json)\" = 1"
+  - id: A4
+    run: "set -o pipefail; cd products/chargeback/internal && a=\"$(cat rating/run.go store/statements.go store/invoicing.go store/estimates.go store/ledgerexport.go store/paygbook.go | grep -c -F 'RefuseWhileWaiting(ctx); err != nil {')\" && test \"$a\" = 13 && ! grep -q -F 'RefuseWhileWaiting' store/collections.go store/collections_helpers.go store/contracts.go store/selfservice.go store/pricebooks.go store/partners.go store/discounts.go store/currency.go store/tax.go store/budgets.go store/commitment.go commercial/*.go settle/*.go adapter/openova/*.go spendlimit/*.go"
   rollback: revert
   adr: null
   due: null
@@ -36156,7 +36154,7 @@ packages:
     files: 60
     lines: 4200
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: An engine that starts without packages adopts the offer the cluster has committed instead of writing its default offer, the engine records when the cluster holds the version it published and reports one left open, and no plan list or plan shape is restated in the engine's code.
 - id: BSS-108
