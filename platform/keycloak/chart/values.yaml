@@ -697,6 +697,25 @@ keycloak:
     registry: harbor.openova.io
     repository: proxy-dockerhub/bitnamilegacy/keycloak
     tag: 26.3.3-debian-12-r0
+  # ─── Open banking (kit key KEYCLOAK_OPEN_BANKING, slot 09) ───────────────
+  # true: an init container copies /providers/fapi-consent.jar from the image
+  # below into Keycloak's providers folder (templates/fapi-init-container.yaml)
+  # and the ConfigMap realm-profile-open-banking carries the client profiles,
+  # the client policy and the browser flow with the consent step as data
+  # (templates/fapi-realm-profile.yaml). The organization controller applies
+  # that profile to an Organization's realm whose Organization carries the
+  # annotation orgs.openova.io/realm-profile: open-banking; no realm is
+  # changed by the chart. false: the render is byte-identical to a chart
+  # without this block (tests/fapi-open-banking.sh). The block sits under
+  # `keycloak:` because the init container lives in the subchart's
+  # StatefulSet, which reads only this block. The image is built by
+  # .github/workflows/build-keycloak-fapi.yaml; the tag is its short commit.
+  fapi:
+    enabled: false
+    image:
+      registry: ghcr.io
+      repository: openova-io/openova/keycloak-fapi-consent
+      tag: "8247482"
   # Pod-template label so the keycloak StatefulSet satisfies kyverno baseline
   # `cilium-l7-mtls` (Enforce) — the catalyst-network controller attaches the
   # Pod to the L7 mTLS mesh via this label. `common.labels.matchLabels` PICKS

@@ -1,0 +1,72 @@
+{{- /*
+The open-banking provider archive in Keycloak's providers folder (keycloak.fapi).
+
+The subchart's StatefulSet renders its init containers from the define
+"keycloak.defaultInitContainers.prepareWriteDirs" (charts/keycloak-25.2.0.tgz,
+templates/_init_containers.tpl). Helm parses a parent chart's templates after
+its subcharts', so the define below replaces the subchart's. Its first part is
+the subchart's define, character for character; tests/fapi-open-banking.sh
+compares the two and fails when a subchart bump changes the original.
+
+keycloak.fapi.enabled true appends one init container after prepare-write-dirs.
+It copies /providers/fapi-consent.jar from the keycloak-fapi-consent image into
+the empty-dir path that the Keycloak container mounts as
+/opt/bitnami/keycloak/providers, so Keycloak builds the provider in at start.
+It runs with the security context and resources of prepare-write-dirs, the
+user that created that folder. The command is exec form: the image carries
+the archive and cp, no script. keycloak.fapi.enabled false renders the
+subchart's container list unchanged. With
+defaultInitContainers.prepareWriteDirs.enabled false the subchart includes
+neither container.
+*/ -}}
+{{- define "keycloak.defaultInitContainers.prepareWriteDirs" -}}
+- name: prepare-write-dirs
+  image: {{ template "keycloak.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  {{- if .Values.defaultInitContainers.prepareWriteDirs.containerSecurityContext.enabled }}
+  securityContext: {{- include "common.compatibility.renderSecurityContext" (dict "secContext" .Values.defaultInitContainers.prepareWriteDirs.containerSecurityContext "context" .) | nindent 4 }}
+  {{- end }}
+  {{- if .Values.defaultInitContainers.prepareWriteDirs.resources }}
+  resources: {{- toYaml .Values.defaultInitContainers.prepareWriteDirs.resources | nindent 4 }}
+  {{- else if ne .Values.defaultInitContainers.prepareWriteDirs.resourcesPreset "none" }}
+  resources: {{- include "common.resources.preset" (dict "type" .Values.defaultInitContainers.prepareWriteDirs.resourcesPreset) | nindent 4 }}
+  {{- end }}
+  command:
+    - /bin/bash
+  args:
+    - -ec
+    - |
+      . /opt/bitnami/scripts/liblog.sh
+
+      info "Copying writable dirs to empty dir"
+      # In order to not break the application functionality we need to make some
+      # directories writable, so we need to copy it to an empty dir volume
+      cp -r --preserve=mode,timestamps /opt/bitnami/keycloak/lib/quarkus /emptydir/app-quarkus-dir
+      cp -r --preserve=mode,timestamps /opt/bitnami/keycloak/data /emptydir/app-data-dir
+      cp -r --preserve=mode,timestamps /opt/bitnami/keycloak/providers /emptydir/app-providers-dir
+      cp -r --preserve=mode,timestamps /opt/bitnami/keycloak/themes /emptydir/app-themes-dir
+      info "Copy operation completed"
+  volumeMounts:
+   - name: empty-dir
+     mountPath: /emptydir
+{{- if (.Values.fapi).enabled }}
+- name: fapi-consent-provider
+  image: {{ include "common.images.image" (dict "imageRoot" .Values.fapi.image "global" .Values.global) }}
+  imagePullPolicy: IfNotPresent
+  {{- if .Values.defaultInitContainers.prepareWriteDirs.containerSecurityContext.enabled }}
+  securityContext: {{- include "common.compatibility.renderSecurityContext" (dict "secContext" .Values.defaultInitContainers.prepareWriteDirs.containerSecurityContext "context" .) | nindent 4 }}
+  {{- end }}
+  {{- if .Values.defaultInitContainers.prepareWriteDirs.resources }}
+  resources: {{- toYaml .Values.defaultInitContainers.prepareWriteDirs.resources | nindent 4 }}
+  {{- else if ne .Values.defaultInitContainers.prepareWriteDirs.resourcesPreset "none" }}
+  resources: {{- include "common.resources.preset" (dict "type" .Values.defaultInitContainers.prepareWriteDirs.resourcesPreset) | nindent 4 }}
+  {{- end }}
+  command:
+    - cp
+    - /providers/fapi-consent.jar
+    - /emptydir/app-providers-dir/fapi-consent.jar
+  volumeMounts:
+    - name: empty-dir
+      mountPath: /emptydir
+{{- end }}
+{{- end -}}
