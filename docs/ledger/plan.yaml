@@ -436,7 +436,7 @@ epics:
 - id: MIG-100
   title: Hermetic engine
   wave: W3
-  packages: [MIG-101, MIG-102, MIG-111, MIG-112, MIG-113, MIG-124, MIG-114, MIG-121, MIG-120, MIG-128, MIG-122, MIG-123, MIG-129, MIG-125, MIG-126, MIG-127]
+  packages: [MIG-101, MIG-102, MIG-111, MIG-112, MIG-113, MIG-114, MIG-121, MIG-124, MIG-128, MIG-120, MIG-122, MIG-123, MIG-129, MIG-125, MIG-126, MIG-127]
 - id: MIG-130
   title: Landing on the reference cloud
   wave: W3
@@ -10209,9 +10209,25 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-175, FND-032, SVC-270]
-  after: [CLD-107]
+  after: [FND-011, CLD-068, CLD-092, CLD-107, CLD-143, CLD-163, CLD-176, SOV-410, SEC-010, SEC-080, SEC-163, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-250, SEC-254, SEC-259, SEC-290, SEC-291, SEC-310, SEC-344, SVC-100, SVC-136, SVC-139, CTL-126, CTL-172, CTL-176, CMP-086, CMP-095, AIP-270, INF-160, INF-410, ACC-105, PRD-512]
   touches:
   - tests/acceptance/sovereign/internal/suite/check_cld_g18*.go
+  - infra/providers/huawei/day2/objectbucket/**
+  - clusters/_template/providers/huawei/compositions/objectbucket-native.yaml
+  - clusters/_template/providers/huawei/kustomization.yaml
+  - clusters/_template/providers/local/compositions/objectbucket-native.yaml
+  - clusters/_template/providers/local/kustomization.yaml
+  - infra/providers/huawei/profile.yaml
+  - infra/providers/huawei/pack.yaml
+  - infra/providers/local/profile.yaml
+  - infra/providers/local/pack.yaml
+  - infra/providers/huawei/tofu-providers.txt
+  - infra/providers/huawei/.terraform.lock.hcl
+  - clusters/_template/infrastructure/providers/base/provider-opentofu.yaml
+  - platform/openbao/chart/values.yaml
+  - platform/openbao/chart/tests/**
+  - platform/crossplane-claims/chart/**
+  - docs/generated/providers.md
   resources: []
   flips: [CLD-G18]
   implements: []
@@ -10221,7 +10237,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 4000
   repeatable: false
   ticket_rev: 0
   dropped: false
