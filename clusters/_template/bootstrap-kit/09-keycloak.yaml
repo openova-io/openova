@@ -523,6 +523,12 @@ spec:
         # its CSI integration on. One replica: Keycloak is down for the roll.
         bp-keycloak.openova.io/database: "own-cluster-${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}"
         secretproviderclass.reloader.stakater.com/reload: keycloak-admin
+      # Open banking: true adds the consent provider archive to Keycloak and
+      # renders the ConfigMap realm-profile-open-banking, which the
+      # organization controller applies to the realm of an Organization that
+      # asks for it. false renders the chart as without the block.
+      fapi:
+        enabled: ${KEYCLOAK_OPEN_BANKING:=false}
       postgresql:
         enabled: ${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
       externalDatabase:

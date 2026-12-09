@@ -105,8 +105,10 @@ type Reconciler struct {
 	// PodReader is the UNCACHED reader the #7067 classless platform credit lists the
 	// Organization namespace's pods with (platform_scope_gate.go) —
 	// mgr.GetAPIReader() in production, so no cluster-wide pod informer is
-	// started (the controller may read pods only per Org namespace). Nil =
-	// the cached Client (tests).
+	// started (the controller may read pods only per Org namespace). It also
+	// reads the realm profile ConfigMap (per_org_realm.go), which the
+	// controller may get by name in one namespace, never list. Nil = the
+	// cached Client (tests).
 	PodReader client.Reader
 
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
@@ -138,11 +140,12 @@ type Reconciler struct {
 	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
 	// (#3084 Part 2). When true, Reconcile find-or-creates a realm named
 	// after the Org slug (alongside the always-on Sovereign-realm group)
-	// and the finalizer tears it down on Org delete. Defaults to true in
-	// production (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED, which
-	// is unset == enabled, consistent with the always-on group path); the
-	// unit-test Reconciler leaves it false unless a test opts in. When
-	// false the controller surfaces status.perOrgRealm.state=Disabled.
+	// and the finalizer tears it down on Org delete. Defaults to false
+	// (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED with
+	// envBoolDefaultFalse: unset == disabled); the unit-test Reconciler
+	// leaves it false unless a test opts in. When false the controller
+	// surfaces status.perOrgRealm.state=Disabled, and an Organization that
+	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
 
 	// GiteaClient is the Gitea Admin client.
@@ -701,6 +704,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return fail("PerOrgRealmFailed", realmStatus.LastError)
 	}
 
+	// 1c. The realm profile the Organization's registration asks for
+	// (RealmProfileAnnotation): this controller is the one writer of the
+	// realm's realm-level settings, and applies the profile on every
+	// reconcile so drift is corrected. No annotation, no step and no
+	// condition.
+	profileCond, profileAsked, profileFailure := r.reconcileRealmProfile(ctx, &org, realmStatus.RealmName)
+	if profileFailure != "" {
+		return fail("RealmProfileFailed", profileFailure)
+	}
+
 	// 2. Gitea Org.
 	gOrg, err := r.GiteaClient.EnsureOrg(ctx,
 		org.Spec.Slug,
@@ -1074,7 +1087,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Repos: []string{repoName},
 		},
 		IacBootstrap: iacStatus,
-		Conditions: withSuspendedCondition([]orgapi.Condition{
+		Conditions: withSuspendedCondition(withRealmProfileCondition([]orgapi.Condition{
 			readyCond,
 			idpCond,
 			mappersCond,
@@ -1083,7 +1096,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			dnsCond,
 			idCond,
 			tlsCond,
-		}, &org),
+		}, profileCond, profileAsked), &org),
 		ObservedGeneration: org.Generation,
 	}
 	if err := r.patchStatus(ctx, &org, desired); err != nil {

@@ -1,0 +1,85 @@
+{{- /*
+The open-banking realm profile, as data (keycloak.fapi).
+
+This ConfigMap changes no realm. The organization controller
+(core/controllers/organization) reads it when an Organization carries the
+annotation orgs.openova.io/realm-profile: open-banking, and applies it to that
+Organization's realm on every reconcile, correcting drift:
+
+  client-profiles.json  the realm's client profiles. "open-banking" enforces
+                        PKCE with S256 on its clients (pushed authorisation
+                        requests).
+  client-policies.json  the realm's client policies. "open-banking" applies
+                        the global profile fapi-1-advanced and the realm
+                        profile above to every client that holds the client
+                        role open-banking-third-party.
+  browser-flow.json     the browser flow, bound as the realm's browser flow:
+                        identify the customer (cookie, or user name and
+                        password), then the consent step fapi-consent of the
+                        provider archive that fapi-init-container.yaml copies
+                        in. A step names an authenticator or a sub-flow with
+                        its own steps.
+
+The organization controller reads this ConfigMap by name through a Role in
+this namespace (products/catalyst/chart/templates/controllers/
+organization-controller-realm-profile-role.yaml); the name is fixed.
+*/ -}}
+{{- if .Values.keycloak.fapi.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: realm-profile-open-banking
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-keycloak
+    catalyst.openova.io/component: realm-profile
+data:
+  client-profiles.json: |
+    {
+      "profiles": [
+        {
+          "name": "open-banking",
+          "description": "PKCE with S256 for pushed authorisation requests",
+          "executors": [
+            {"executor": "pkce-enforcer", "configuration": {"auto-configure": "true"}}
+          ]
+        }
+      ]
+    }
+  client-policies.json: |
+    {
+      "policies": [
+        {
+          "name": "open-banking",
+          "description": "FAPI 1.0 Advanced for the clients of third parties",
+          "enabled": true,
+          "conditions": [
+            {"condition": "client-roles", "configuration": {"roles": ["open-banking-third-party"]}}
+          ],
+          "profiles": ["fapi-1-advanced", "open-banking"]
+        }
+      ]
+    }
+  browser-flow.json: |
+    {
+      "alias": "fapi browser",
+      "description": "Identify the customer, then the consent step",
+      "steps": [
+        {
+          "flow": "fapi identify",
+          "requirement": "REQUIRED",
+          "steps": [
+            {"authenticator": "auth-cookie", "requirement": "ALTERNATIVE"},
+            {
+              "flow": "fapi forms",
+              "requirement": "ALTERNATIVE",
+              "steps": [
+                {"authenticator": "auth-username-password-form", "requirement": "REQUIRED"}
+              ]
+            }
+          ]
+        },
+        {"authenticator": "fapi-consent", "requirement": "REQUIRED"}
+      ]
+    }
+{{- end }}

@@ -74,6 +74,25 @@ type fakeKeycloak struct {
 	consoleRegisterCalls   int
 	consoleDeregisterCalls int
 	consoleRegisterErr     error // when set, RegisterOrgConsoleRedirectURI returns it
+
+	// Realm profile surface: the profile last applied per realm.
+	profileApplyCalls int
+	profiles          map[string]RealmProfile
+	profileApplyErr   error // when set, ApplyRealmProfile returns it
+}
+
+func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.profileApplyCalls++
+	if f.profileApplyErr != nil {
+		return f.profileApplyErr
+	}
+	if f.profiles == nil {
+		f.profiles = map[string]RealmProfile{}
+	}
+	f.profiles[realm] = p
+	return nil
 }
 
 func (f *fakeKeycloak) EnsureRealm(ctx context.Context, slug string) (string, error) {

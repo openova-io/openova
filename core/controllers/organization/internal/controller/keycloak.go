@@ -33,6 +33,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -104,6 +105,12 @@ type KeycloakClient interface {
 	// is deleted so dead callbacks do not accumulate on the shared client.
 	// Absent-as-success (a missing callback / absent client returns nil).
 	DeregisterOrgConsoleRedirectURI(ctx context.Context, slug, poolTLD string) error
+
+	// ApplyRealmProfile gives the realm the client profiles, the client
+	// policies and the browser flow of a realm profile, and binds that flow as
+	// the realm's browser flow. A realm that already holds them takes no write;
+	// one that differs is corrected (per_org_realm.go reads the profile).
+	ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error
 }
 
 // catalystUIClientID is the OIDC clientId of the public PKCE SPA client the
@@ -1117,4 +1124,432 @@ func mapperDrift(existing, desired KCIdentityProviderMapper) bool {
 		}
 	}
 	return false
+}
+
+// RealmProfile is a named set of realm-level settings: the client profiles,
+// the client policies and the browser flow an Organization's realm is given
+// when its registration asks for the profile (per_org_realm.go reads it from
+// the ConfigMap realm-profile-<name> that the Keycloak chart renders).
+type RealmProfile struct {
+	Name           string
+	ClientProfiles []KCClientProfile
+	ClientPolicies []KCClientPolicy
+	BrowserFlow    KCFlow
+}
+
+// KCClientProfile is one client profile of the realm: executors, each with
+// its configuration.
+type KCClientProfile struct {
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	Executors   []KCPolicyComponent `json:"executors"`
+}
+
+// KCClientPolicy is one client policy of the realm: the clients its
+// conditions select get the named client profiles (global or the realm's).
+type KCClientPolicy struct {
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	Enabled     bool                `json:"enabled"`
+	Conditions  []KCPolicyComponent `json:"conditions"`
+	Profiles    []string            `json:"profiles"`
+}
+
+// KCPolicyComponent is an executor of a client profile or a condition of a
+// client policy, with its configuration.
+type KCPolicyComponent struct {
+	Executor      string         `json:"executor,omitempty"`
+	Condition     string         `json:"condition,omitempty"`
+	Configuration map[string]any `json:"configuration,omitempty"`
+}
+
+// KCFlow is a top-level authentication flow of the realm.
+type KCFlow struct {
+	Alias       string       `json:"alias"`
+	Description string       `json:"description,omitempty"`
+	Steps       []KCFlowStep `json:"steps"`
+}
+
+// KCFlowStep is one step of a flow: an authenticator, or a sub-flow with
+// steps of its own.
+type KCFlowStep struct {
+	Flow          string       `json:"flow,omitempty"`
+	Authenticator string       `json:"authenticator,omitempty"`
+	Requirement   string       `json:"requirement"`
+	Steps         []KCFlowStep `json:"steps,omitempty"`
+}
+
+// ApplyRealmProfile gives the realm the profile's client profiles, then its
+// client policies (which name those profiles), then its browser flow, bound
+// as the realm's browser flow. Each part is read first and written only when
+// it differs.
+func (k *LiveKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
+	if realm == "" {
+		return errors.New("keycloak.ApplyRealmProfile: empty realm")
+	}
+	tok, err := k.serviceAccountToken(ctx)
+	if err != nil {
+		return fmt.Errorf("keycloak.ApplyRealmProfile: %w", err)
+	}
+	base := url.PathEscape(realm)
+	if err := k.syncPolicyList(ctx, tok, base+"/client-policies/profiles", "profiles", p.ClientProfiles); err != nil {
+		return err
+	}
+	if err := k.syncPolicyList(ctx, tok, base+"/client-policies/policies", "policies", p.ClientPolicies); err != nil {
+		return err
+	}
+	return k.syncBrowserFlow(ctx, tok, base, p.BrowserFlow)
+}
+
+// adminDo sends one Admin REST request to /admin/realms/<path> with the JSON
+// of in as its body (nil sends none) and returns the answer's body. An answer
+// outside 2xx is an error naming the method, the path and the status.
+func (k *LiveKeycloak) adminDo(ctx context.Context, tok, method, path string, in any) ([]byte, error) {
+	var payload io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return nil, fmt.Errorf("keycloak: encode %s %s: %w", method, path, err)
+		}
+		payload = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, k.addr+"/admin/realms/"+path, payload)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := k.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("keycloak: %s %s: %w", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("keycloak: %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(body), 256))
+	}
+	return body, nil
+}
+
+// syncPolicyList reads the realm's list under key at path and, when it does
+// not hold the desired list, replaces it with {key: desired}.
+func (k *LiveKeycloak) syncPolicyList(ctx context.Context, tok, path, key string, desired any) error {
+	body, err := k.adminDo(ctx, tok, http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	var observed map[string]any
+	if err := json.Unmarshal(body, &observed); err != nil {
+		return fmt.Errorf("keycloak: decode %s: %w", path, err)
+	}
+	b, err := json.Marshal(desired)
+	if err != nil {
+		return fmt.Errorf("keycloak: encode %s: %w", key, err)
+	}
+	var want any
+	if err := json.Unmarshal(b, &want); err != nil {
+		return fmt.Errorf("keycloak: encode %s: %w", key, err)
+	}
+	if covers(want, observed[key]) {
+		return nil
+	}
+	_, err = k.adminDo(ctx, tok, http.MethodPut, path, map[string]any{key: desired})
+	return err
+}
+
+// covers reports whether observed holds every value desired declares: an
+// object key by key (a key the desired value does not name, which Keycloak
+// may add, is not compared), a list item by item and of the same length, a
+// scalar by its text (a configuration true that Keycloak keeps as "true" is
+// the same value), a null only by a null.
+func covers(desired, observed any) bool {
+	switch d := desired.(type) {
+	case map[string]any:
+		o, ok := observed.(map[string]any)
+		if !ok {
+			return false
+		}
+		for key, v := range d {
+			ov, present := o[key]
+			if !present || !covers(v, ov) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		o, ok := observed.([]any)
+		if !ok || len(o) != len(d) {
+			return false
+		}
+		for i := range d {
+			if !covers(d[i], o[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		switch observed.(type) {
+		case map[string]any, []any:
+			return false
+		case nil:
+			// A null Keycloak answers covers no declared value, even one
+			// whose text is "<nil>".
+			return desired == nil
+		}
+		return desired != nil && fmt.Sprint(desired) == fmt.Sprint(observed)
+	}
+}
+
+// flowEntry is one step of a flow in depth-first order: the form both the
+// desired flow and Keycloak's list of a flow's executions flatten to.
+type flowEntry struct {
+	level       int
+	name        string
+	flow        bool
+	requirement string
+}
+
+// flattenFlow lists the steps depth first, a sub-flow before its own steps.
+func flattenFlow(steps []KCFlowStep, level int, out []flowEntry) []flowEntry {
+	for _, s := range steps {
+		if s.Flow != "" {
+			out = append(out, flowEntry{level: level, name: s.Flow, flow: true, requirement: s.Requirement})
+			out = flattenFlow(s.Steps, level+1, out)
+			continue
+		}
+		out = append(out, flowEntry{level: level, name: s.Authenticator, requirement: s.Requirement})
+	}
+	return out
+}
+
+// observedFlow flattens Keycloak's list of a flow's executions (already depth
+// first): a sub-flow by its alias (displayName), an authenticator by its
+// provider id.
+func observedFlow(execs []map[string]any) []flowEntry {
+	out := make([]flowEntry, 0, len(execs))
+	for _, e := range execs {
+		isFlow, _ := e["authenticationFlow"].(bool)
+		level, _ := e["level"].(float64)
+		name, _ := e["providerId"].(string)
+		if isFlow {
+			name, _ = e["displayName"].(string)
+		}
+		requirement, _ := e["requirement"].(string)
+		out = append(out, flowEntry{level: int(level), name: name, flow: isFlow, requirement: requirement})
+	}
+	return out
+}
+
+// flowSlots are the two names the profile's browser flow can stand under: as
+// the profile declares it, and with every flow alias followed by " 2" (the
+// top-level flow's and each sub-flow's, since Keycloak keeps a flow alias
+// unique in the realm). A flow is replaced by building its successor in the
+// other slot, so the flow in force stays whole until the switch.
+func flowSlots(f KCFlow) [2]KCFlow {
+	return [2]KCFlow{f, {Alias: f.Alias + " 2", Description: f.Description, Steps: renameSubFlows(f.Steps, " 2")}}
+}
+
+// renameSubFlows returns the steps with the alias of each sub-flow, at every
+// depth, followed by suffix.
+func renameSubFlows(steps []KCFlowStep, suffix string) []KCFlowStep {
+	out := make([]KCFlowStep, len(steps))
+	for i, s := range steps {
+		if s.Flow != "" {
+			s.Flow += suffix
+			s.Steps = renameSubFlows(s.Steps, suffix)
+		}
+		out[i] = s
+	}
+	return out
+}
+
+// syncBrowserFlow binds as the realm's browser flow a flow that holds exactly
+// the desired steps, and never leaves the realm bound to a flow that lacks
+// them while one that holds them exists. The flow in force is not changed in
+// place: its replacement is built complete in the other slot and read back,
+// the realm is switched to it in one call, and only then is the old flow
+// deleted (Keycloak refuses to delete the flow a realm is bound to). A
+// failure before the switch leaves the flow in force bound, the built-in
+// flow on a realm that never held the profile; a failure after it leaves the
+// replacement bound and the old flow to the next reconcile.
+func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f KCFlow) error {
+	flows := base + "/authentication/flows"
+	slots := flowSlots(f)
+	ids, err := k.topLevelFlowIDs(ctx, tok, flows)
+	if err != nil {
+		return err
+	}
+	body, err := k.adminDo(ctx, tok, http.MethodGet, base, nil)
+	if err != nil {
+		return err
+	}
+	var realm struct {
+		BrowserFlow string `json:"browserFlow"`
+	}
+	if err := json.Unmarshal(body, &realm); err != nil {
+		return fmt.Errorf("keycloak: decode realm %s: %w", base, err)
+	}
+	bound := slices.IndexFunc(slots[:], func(s KCFlow) bool { return s.Alias == realm.BrowserFlow })
+	if bound >= 0 && ids[slots[bound].Alias] != "" {
+		whole, err := k.flowHolds(ctx, tok, flows, slots[bound])
+		if err != nil {
+			return err
+		}
+		if whole {
+			// The other slot is left from a switch whose delete failed.
+			return k.deleteFlowID(ctx, tok, flows, ids[slots[1-bound].Alias])
+		}
+	}
+	// The slot not bound is rebuilt unless one already holds the flow whole.
+	target := 0
+	if bound == 0 {
+		target = 1
+	}
+	reuse := false
+	for i, s := range slots {
+		if i == bound || ids[s.Alias] == "" {
+			continue
+		}
+		whole, err := k.flowHolds(ctx, tok, flows, s)
+		if err != nil {
+			return err
+		}
+		if whole {
+			target, reuse = i, true
+			break
+		}
+	}
+	if !reuse {
+		// Not bound: a flow left half built, or an older profile's.
+		if err := k.deleteFlowID(ctx, tok, flows, ids[slots[target].Alias]); err != nil {
+			return err
+		}
+		if err := k.createFlow(ctx, tok, flows, slots[target]); err != nil {
+			return err
+		}
+	}
+	if _, err := k.adminDo(ctx, tok, http.MethodPut, base, map[string]string{"browserFlow": slots[target].Alias}); err != nil {
+		return err
+	}
+	return k.deleteFlowID(ctx, tok, flows, ids[slots[1-target].Alias])
+}
+
+// topLevelFlowIDs returns the ids of the realm's top-level flows by alias.
+// Keycloak lists only top-level flows here.
+func (k *LiveKeycloak) topLevelFlowIDs(ctx context.Context, tok, flows string) (map[string]string, error) {
+	body, err := k.adminDo(ctx, tok, http.MethodGet, flows, nil)
+	if err != nil {
+		return nil, err
+	}
+	var list []struct {
+		ID    string `json:"id"`
+		Alias string `json:"alias"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("keycloak: decode %s: %w", flows, err)
+	}
+	ids := make(map[string]string, len(list))
+	for _, fl := range list {
+		ids[fl.Alias] = fl.ID
+	}
+	return ids, nil
+}
+
+// deleteFlowID deletes the top-level flow id with its sub-flows; "" names no
+// flow and sends nothing.
+func (k *LiveKeycloak) deleteFlowID(ctx context.Context, tok, flows, id string) error {
+	if id == "" {
+		return nil
+	}
+	_, err := k.adminDo(ctx, tok, http.MethodDelete, flows+"/"+url.PathEscape(id), nil)
+	return err
+}
+
+// flowHolds reports whether the top-level flow f.Alias holds exactly f's
+// steps: each at its level, a sub-flow as a sub-flow, with its requirement.
+func (k *LiveKeycloak) flowHolds(ctx context.Context, tok, flows string, f KCFlow) (bool, error) {
+	execs, err := k.flowExecutions(ctx, tok, flows+"/"+url.PathEscape(f.Alias)+"/executions")
+	if err != nil {
+		return false, err
+	}
+	return slices.Equal(observedFlow(execs), flattenFlow(f.Steps, 0, nil)), nil
+}
+
+// flowExecutions returns a flow's executions as Keycloak answers them, each
+// kept whole so it can be sent back with only its requirement changed.
+func (k *LiveKeycloak) flowExecutions(ctx context.Context, tok, execPath string) ([]map[string]any, error) {
+	body, err := k.adminDo(ctx, tok, http.MethodGet, execPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	var execs []map[string]any
+	if err := json.Unmarshal(body, &execs); err != nil {
+		return nil, fmt.Errorf("keycloak: decode %s: %w", execPath, err)
+	}
+	return execs, nil
+}
+
+// createFlow creates the top-level flow, adds its steps depth first, sets
+// each step's requirement, then reads the flow back: it returns nil only
+// when the flow holds exactly the desired steps. Keycloak adds every step
+// DISABLED, and each is updated by sending back the execution it answers
+// with, so the position Keycloak gave the step is kept.
+func (k *LiveKeycloak) createFlow(ctx context.Context, tok, flows string, f KCFlow) error {
+	execPath := flows + "/" + url.PathEscape(f.Alias) + "/executions"
+	want := flattenFlow(f.Steps, 0, nil)
+	top := map[string]any{"alias": f.Alias, "description": f.Description, "providerId": "basic-flow", "topLevel": true, "builtIn": false}
+	if _, err := k.adminDo(ctx, tok, http.MethodPost, flows, top); err != nil {
+		return err
+	}
+	if err := k.addFlowSteps(ctx, tok, flows, f.Alias, f.Steps); err != nil {
+		return err
+	}
+	execs, err := k.flowExecutions(ctx, tok, execPath)
+	if err != nil {
+		return err
+	}
+	if len(execs) != len(want) {
+		return fmt.Errorf("keycloak: flow %q holds %d steps after it was built, the profile has %d", f.Alias, len(execs), len(want))
+	}
+	for i, e := range execs {
+		if e["requirement"] == want[i].requirement {
+			continue
+		}
+		e["requirement"] = want[i].requirement
+		if _, err := k.adminDo(ctx, tok, http.MethodPut, execPath, e); err != nil {
+			return err
+		}
+	}
+	whole, err := k.flowHolds(ctx, tok, flows, f)
+	if err != nil {
+		return err
+	}
+	if !whole {
+		return fmt.Errorf("keycloak: flow %q does not hold the profile's steps after it was built", f.Alias)
+	}
+	return nil
+}
+
+// addFlowSteps adds the steps to the flow parent in order, each sub-flow
+// followed by its own steps.
+func (k *LiveKeycloak) addFlowSteps(ctx context.Context, tok, flows, parent string, steps []KCFlowStep) error {
+	for _, s := range steps {
+		path := flows + "/" + url.PathEscape(parent) + "/executions/execution"
+		var body any = map[string]string{"provider": s.Authenticator}
+		if s.Flow != "" {
+			path = flows + "/" + url.PathEscape(parent) + "/executions/flow"
+			body = map[string]string{"alias": s.Flow, "type": "basic-flow", "provider": "registration-page-form", "description": ""}
+		}
+		if _, err := k.adminDo(ctx, tok, http.MethodPost, path, body); err != nil {
+			return err
+		}
+		if s.Flow != "" {
+			if err := k.addFlowSteps(ctx, tok, flows, s.Flow, s.Steps); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
