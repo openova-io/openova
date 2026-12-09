@@ -36114,6 +36114,7 @@ packages:
   - products/chargeback/internal/store/defaultoffer.go
   - products/chargeback/internal/store/events.go
   - products/chargeback/internal/store/export_defaultoffer_test.go
+  - products/chargeback/internal/store/offerwait_integration_test.go
   - products/chargeback/internal/store/packages.go
   - products/chargeback/internal/store/planbook.go
   - products/chargeback/internal/store/planslug_test.go
@@ -36140,7 +36141,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: An engine that starts without packages adopts the offer the cluster has committed instead of writing its default offer, the engine records when the cluster holds the version it published and reports one left open, and no plan list or plan shape is restated in the engine's code.
 - id: BSS-108
