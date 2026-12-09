@@ -7,8 +7,8 @@ name: Build capability-probe
 # action, then the promote job pins the new tag in the chart and dispatches blueprint-release.
 #
 # On every event the tests run against a real S3 server (SeaweedFS 4.22, the kit's version, with
-# TLS from a private CA: testdata/s3-server.sh), and the built image itself must pass the probe
-# against it before anything is pushed.
+# TLS from a private CA: testdata/s3-server.sh) and the binder's SQL against a real PostgreSQL,
+# and the built image itself must pass the probe against the S3 server before anything is pushed.
 
 on:
   push:
@@ -20,6 +20,8 @@ on:
     paths:
       - 'core/cmd/capability-probe/**'
       - '.github/workflows/build-capability-probe.yaml'
+      # The binder's keys are checked against the objects this chart mounts (bind_test.go).
+      - 'platform/capability-probe/chart/templates/_helpers.tpl'
   workflow_dispatch:
 
 env:
@@ -27,6 +29,7 @@ env:
   IMAGE: ghcr.io/openova-io/openova/capability-probe
   CHART_VALUES: platform/capability-probe/chart/values.yaml
   CHART_YAML: platform/capability-probe/chart/Chart.yaml
+  POSTGRES_VALUES: platform/postgres/chart/values.yaml
 
 jobs:
   build:
@@ -58,9 +61,54 @@ jobs:
           sh core/cmd/capability-probe/testdata/s3-server.sh start "$RUNNER_TEMP/s3" 8333 > "$RUNNER_TEMP/s3.env"
           cat "$RUNNER_TEMP/s3.env" >> "$GITHUB_ENV"
 
-      - name: Unit tests and the S3 tests
+      # The binder's SQL (state, apply, remove) runs in a real PostgreSQL: the platform's image,
+      # tag 16, pinned by digest and started as cortex-ci.yaml starts it, trusting user postgres,
+      # and waited for with the container's own pg_isready. The job's own image carries no psql
+      # client (the project's runner has none), so the psql the test runs, with the flags the
+      # binder's exec uses, is the container's own, run with docker exec -i as
+      # intent-lock-apiserver.yaml runs kubectl: a psql first on PATH that passes the arguments,
+      # stdin, stdout, stderr, the exit code and PGHOST, PGPORT and PGCONNECT_TIMEOUT through.
+      # Every client runs in the container, so PostgreSQL listens on 127.0.0.1:5432 of the
+      # container's own network, whatever the runner's network and ports.
+      - name: Start the PostgreSQL the binder tests run against
+        env:
+          PG_IMAGE: ghcr.io/cloudnative-pg/postgresql@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$PG_IMAGE"
+          bin="$(docker run --rm --entrypoint bash "$PG_IMAGE" -c 'ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1')"
+          cid="$(docker run -d --entrypoint bash "$PG_IMAGE" -c \
+            'set -e; bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
+             "$bin/initdb" -D /tmp/pgdata -U postgres --auth=trust --encoding=UTF8 --no-locale >/dev/null
+             exec "$bin/postgres" -D /tmp/pgdata -c listen_addresses=127.0.0.1 -c port=5432 -c unix_socket_directories=/tmp')"
+          echo "PROBE_TEST_PG_CONTAINER=$cid" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/pg-client"
+          printf '#!/bin/sh\nexec docker exec -i -e PGHOST="${PGHOST:-127.0.0.1}" -e PGPORT="${PGPORT:-5432}" -e PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}" %s %s/psql "$@"\n' \
+            "$cid" "$bin" > "$RUNNER_TEMP/pg-client/psql"
+          chmod +x "$RUNNER_TEMP/pg-client/psql"
+          for _ in $(seq 1 60); do
+            if docker exec "$cid" "$bin/pg_isready" -h 127.0.0.1 -p 5432 -q; then
+              PGHOST=127.0.0.1 PGPORT=5432 "$RUNNER_TEMP/pg-client/psql" -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres -t -A \
+                -c 'SELECT pg_catalog.version()'
+              echo "$RUNNER_TEMP/pg-client" >> "$GITHUB_PATH"
+              echo "PROBE_TEST_PG_ADDR=127.0.0.1:5432" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$cid" 2>&1 | tail -50
+          echo "::error::PostgreSQL did not become ready"
+          exit 1
+
+      - name: Unit tests, the S3 tests and the PostgreSQL tests
         working-directory: core/cmd/capability-probe
         run: go test -count=1 -race ./...
+
+      # The PostgreSQL container is removed with its volume, also after a failed step: on a
+      # self-hosted runner it would outlive the job.
+      - name: Remove the PostgreSQL the binder tests ran against
+        if: always()
+        run: if [ -n "${PROBE_TEST_PG_CONTAINER:-}" ]; then docker rm -f -v "$PROBE_TEST_PG_CONTAINER" > /dev/null; fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -153,6 +201,20 @@ jobs:
           yq eval -i ".image.tag = \"${SHA_SHORT}\"" "${CHART_VALUES}"
           yq eval '.image' "${CHART_VALUES}"
 
+      # bp-postgres runs the same image as the binder of its capability Contexts (bind, remove).
+      # The pin is one line marked capability-probe pin; a marker that is not found exactly once
+      # fails the job instead of pushing nothing. The chart version of bp-postgres is not bumped
+      # here: its lockstep sites move with its next release.
+      - name: Pin the image tag in the binder of bp-postgres
+        env:
+          SHA_SHORT: ${{ needs.build.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          test "$(grep -c '^    tag: "[0-9a-f]\{0,40\}"  # capability-probe pin$' "${POSTGRES_VALUES}")" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{0,40\}\"  # capability-probe pin\$/    tag: \"${SHA_SHORT}\"  # capability-probe pin/" "${POSTGRES_VALUES}"
+          grep -x "    tag: \"${SHA_SHORT}\"  # capability-probe pin" "${POSTGRES_VALUES}"
+          test "$(yq eval '.capabilityBinding.image.tag' "${POSTGRES_VALUES}")" = "${SHA_SHORT}"
+
       - name: Bump Chart.yaml patch version
         run: |
           set -euo pipefail
@@ -170,7 +232,8 @@ jobs:
           paths: |
             ${{ env.CHART_VALUES }}
             ${{ env.CHART_YAML }}
-          commit-message: "deploy: bump bp-capability-probe to image ${{ needs.build.outputs.sha_short }} chart ${{ env.CHART_NEW_VERSION }}"
+            ${{ env.POSTGRES_VALUES }}
+          commit-message: "deploy: bump bp-capability-probe to image ${{ needs.build.outputs.sha_short }} chart ${{ env.CHART_NEW_VERSION }}, pin it in the binder of bp-postgres"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       # A commit pushed with GITHUB_TOKEN starts no workflow, so blueprint-release is dispatched.

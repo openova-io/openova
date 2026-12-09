@@ -117,7 +117,7 @@ Cluster, which is exactly the render `renderReplicaHalf` does NOT cover.
        role-secrets.yaml then writes none of them; the reap above stays. */ -}}
 {{- $ctx := . }}
 {{- $expected := dict }}
-{{- range (ternary list .Values.databases (eq (include "bp-postgres.rolesRetired" .) "true")) }}
+{{- range (ternary list (include "bp-postgres.legacyDatabases" . | fromJsonArray) (eq (include "bp-postgres.rolesRetired" .) "true")) }}
 {{- $db := . }}
 {{- $_ := set $expected (include "bp-postgres.roleSecretName" (dict "ctx" $ctx "db" $db)) true }}
 {{- if and $db.reflect $db.reflect.secretName }}

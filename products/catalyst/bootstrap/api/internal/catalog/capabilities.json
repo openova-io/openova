@@ -92,6 +92,83 @@
           "implementation": "in-cluster"
         }
       ]
+    },
+    {
+      "name": "postgres",
+      "title": "PostgreSQL database",
+      "defaultImplementation": "bp-postgres",
+      "compositeKind": "PostgresDatabase",
+      "contracts": [
+        {
+          "version": "v1",
+          "status": "current",
+          "keys": [
+            {
+              "name": "type",
+              "required": true,
+              "secret": false,
+              "description": "Constant postgresql."
+            },
+            {
+              "name": "provider",
+              "required": true,
+              "secret": false,
+              "description": "Name of the implementation Blueprint, for example bp-postgres."
+            },
+            {
+              "name": "host",
+              "required": true,
+              "secret": false,
+              "description": "Host name of the read-write endpoint, reachable from every region the consumer runs in. For the in-cluster implementation a service name of the cluster (*.svc.cluster.local)."
+            },
+            {
+              "name": "port",
+              "required": true,
+              "secret": false,
+              "description": "TCP port of the read-write endpoint, for example 5432."
+            },
+            {
+              "name": "database",
+              "required": true,
+              "secret": false,
+              "description": "Database name; the role below owns it."
+            },
+            {
+              "name": "username",
+              "required": true,
+              "secret": false,
+              "description": "Login role scoped to this database only."
+            },
+            {
+              "name": "password",
+              "required": true,
+              "secret": true,
+              "description": "Password of that role."
+            },
+            {
+              "name": "sslmode",
+              "required": true,
+              "secret": false,
+              "description": "require, verify-ca or verify-full. The server always speaks TLS; verify-ca and verify-full need ca.crt."
+            },
+            {
+              "name": "ca.crt",
+              "required": false,
+              "secret": false,
+              "description": "PEM bundle of the server certificate's issuer; present and not empty when sslmode is verify-ca or verify-full."
+            }
+          ],
+          "contextFields": [],
+          "probe": "postgres-v1"
+        }
+      ],
+      "providers": [
+        {
+          "blueprint": "bp-postgres",
+          "contract": "v1",
+          "implementation": "in-cluster"
+        }
+      ]
     }
   ]
 }

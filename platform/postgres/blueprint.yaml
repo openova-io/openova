@@ -121,6 +121,13 @@ spec:
   visibility: listed
   class: data-service
   lifecycle: experimental
+  # Implements capability postgres, contract v1 (platform/_capabilities/postgres.yaml): a
+  # databases[] entry that carries `capability: postgres` gets its own database and login role,
+  # and its contract keys are written to the binding path in OpenBao (ADR-0020, S7).
+  provides:
+    - capability: postgres
+      contract: v1
+      implementation: in-cluster
   # ── Shareability + Contexts (#3370) ─────────────────────────────────
   # shareable: instances of this Blueprint support multi-application
   # reuse — one instance serves many consumer applications, each through

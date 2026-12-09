@@ -155,7 +155,7 @@ spec:
   # ClusterMesh-global `-mesh` Service), then the replica streams WAL
   # continuously over the same connection. database+owner MUST match the
   # primary's bootstrap.initdb (the FIRST binding, or neutral `app`).
-  {{- $first := first .Values.databases }}
+  {{- $first := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}
   {{- $bootDb := (default (dict) $first).name | default "app" }}
   {{- $bootOwner := (default (dict) $first).owner | default "app" }}
   bootstrap:

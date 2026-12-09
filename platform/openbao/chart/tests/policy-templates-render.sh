@@ -73,6 +73,12 @@
 #       empty segment among them), one listed twice, one on the state key or
 #       its config, a list without engines.transit; each fails the render and
 #       names the fault.
+#   T11 the binding Jobs of bp-postgres (SVC-320): policy postgres-binding,
+#       exactly create and update on mounted/data/<caller's namespace>/
+#       shared/binding-* and read and delete on its metadata, nothing else
+#       (no read of a value); role postgres-binding (service accounts
+#       postgres-binding and *-postgres-binding of any namespace, audience
+#       openbao, 15m / 1h); both also with engines.db null.
 #
 # Vacuity: the checker must fail on a render whose eso-ns policy may read
 # below mounted/, and on one whose workload role lost its audience; the
@@ -114,6 +120,7 @@ want_policy() {  # $1 name $2 key name -> the exact text the chart must render
     workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" ;;
     workload-nodb-pki) want_policy workload-nodb "$2"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
+    postgres-binding) printf 'path "mounted/data/%s/shared/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/shared/binding-*" {\n  capabilities = ["read", "delete"]\n}\n' "$NS" "$NS" ;;
     eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
     tofu-state) printf 'path "transit/datakey/plaintext/%s" {\n  capabilities = ["update"]\n}\npath "transit/decrypt/%s" {\n  capabilities = ["update"]\n}\n' "$2" "$2" ;;
     tofu-state-backup) printf 'path "transit/backup/%s" {\n  capabilities = ["read"]\n}\n' "$2" ;;
@@ -121,7 +128,7 @@ want_policy() {  # $1 name $2 key name -> the exact text the chart must render
     sovereign-admin) printf 'path "secret/metadata/*" {\n  capabilities = ["read", "list"]\n}\npath "mounted/metadata/*" {\n  capabilities = ["read", "list"]\n}\npath "sys/mounts" {\n  capabilities = ["read"]\n}\npath "sys/auth" {\n  capabilities = ["read"]\n}\npath "sys/policies/acl/*" {\n  capabilities = ["read", "list"]\n}\npath "sys/leases/lookup/*" {\n  capabilities = ["read", "list", "sudo"]\n}\npath "sys/leases/revoke/*" {\n  capabilities = ["update"]\n}\n' ;;
   esac
 }
-NEW_POLICIES="workload eso-ns tofu-state tofu-state-backup tofu-state-mint sovereign-admin db-binder"
+NEW_POLICIES="workload eso-ns tofu-state tofu-state-backup tofu-state-mint sovereign-admin db-binder postgres-binding"
 
 # check <directory> <key name>: prints one line per fault of T1 to T4.
 check() {
@@ -159,6 +166,8 @@ check() {
     || echo "T3 role tofu-state-mint $(payload "$r" auth.kubernetes.role.tofu-state-mint.json)"
   [ "$(payload "$r" auth.kubernetes.role.db-binder.json)" = '{"audience":"openbao","bound_service_account_names":["openbao-db-binder","*-openbao-db-binder"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["db-binder"],"ttl":"15m"}' ] \
     || echo "T8 role db-binder $(payload "$r" auth.kubernetes.role.db-binder.json)"
+  [ "$(payload "$r" auth.kubernetes.role.postgres-binding.json)" = '{"audience":"openbao","bound_service_account_names":["postgres-binding","*-postgres-binding"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["postgres-binding"],"ttl":"15m"}' ] \
+    || echo "T11 role postgres-binding $(payload "$r" auth.kubernetes.role.postgres-binding.json)"
   # T4
   [ "$(payload "$r" "transit.keys.$key.json")" = '{"allow_plaintext_backup":true,"exportable":true,"type":"aes256-gcm96"}' ] || echo "T4 key $key $(payload "$r" "transit.keys.$key.json")"
   [ "$(payload "$r" "transit.keys.$key.config.json")" = '{"allow_plaintext_backup":true,"deletion_allowed":false,"exportable":true}' ] || echo "T4 key config $(payload "$r" "transit.keys.$key.config.json")"
@@ -174,7 +183,7 @@ check() {
 
 render "$TMP/default.yaml"; extract "$TMP/default.yaml" "$TMP/d"
 check "$TMP/d" tofu-state > "$TMP/t.txt"
-if [ ! -s "$TMP/t.txt" ]; then pass "T1-T4, T8 mounts, the seven policies, the generic roles, role db-binder, the state key and token role tofu-state"
+if [ ! -s "$TMP/t.txt" ]; then pass "T1-T4, T8, T11 mounts, the eight policies, the generic roles, roles db-binder and postgres-binding, the state key and token role tofu-state"
 else fail "T1-T4 $(tr '\n' ';' < "$TMP/t.txt")"; fi
 
 # T3: the identities of stateKey
@@ -230,6 +239,12 @@ if [ ! -e "$TMP/ndb/sys.mounts.db.json" ] && ! grep -q -F 'sys/mounts/db' "$TMP/
   && policy "$TMP/ndb" workload > "$TMP/got-nodb.hcl" && cmp -s "$TMP/want-nodb.hcl" "$TMP/got-nodb.hcl"; then
   pass "T8 engines.db null: no db/ mount or grant, no policy or role db-binder, workload reads mounted/ only"
 else fail "T8 engines.db null: $(tr '\n' ' ' < "$TMP/ndb/manifest" | grep -o 'sys/mounts/db' || true) workload $(policy "$TMP/ndb" workload | tr '\n' ' ')"; fi
+want_policy postgres-binding tofu-state > "$TMP/want-pgb.hcl"
+if policy "$TMP/ndb" postgres-binding > "$TMP/got-pgb.hcl" && [ -s "$TMP/got-pgb.hcl" ] && cmp -s "$TMP/want-pgb.hcl" "$TMP/got-pgb.hcl" \
+  && [ "$(payload "$TMP/ndb" auth.kubernetes.role.postgres-binding.json)" = "$(payload "$TMP/d" auth.kubernetes.role.postgres-binding.json)" ] \
+  && [ -n "$(payload "$TMP/d" auth.kubernetes.role.postgres-binding.json)" ]; then
+  pass "T11 engines.db null: policy and role postgres-binding unchanged (the binding Jobs need no db/ engine)"
+else fail "T11 engines.db null: policy $(tr '\n' ' ' < "$TMP/got-pgb.hcl") role $(payload "$TMP/ndb" auth.kubernetes.role.postgres-binding.json)"; fi
 
 # Vacuity: the same checker on two copies of the default state, each with one fault
 cp -r "$TMP/d" "$TMP/m1"
@@ -246,6 +261,12 @@ sed -i 's|db/config/{{identity|db/config/*{{identity|' "$TMP/m3/sys.policies.acl
 check "$TMP/m3" tofu-state > "$TMP/v3.txt"
 if grep -q 'T8 role db-binder' "$TMP/v3.txt" && grep -q 'T2 policy db-binder differs' "$TMP/v3.txt"; then pass "vacuity: a db-binder role of any service account and a policy beyond the caller's namespace are caught"
 else fail "vacuity: a widened db-binder role or policy passed: $(tr '\n' ';' < "$TMP/v3.txt")"; fi
+cp -r "$TMP/d" "$TMP/m3b"
+sed -i 's|"postgres-binding","\*-postgres-binding"|"*"|' "$TMP/m3b/auth.kubernetes.role.postgres-binding.json"
+sed -i 's|\[\\"create\\", \\"update\\"\]|[\\"create\\", \\"update\\", \\"read\\"]|' "$TMP/m3b/sys.policies.acl.postgres-binding.json"
+check "$TMP/m3b" tofu-state > "$TMP/v3b.txt"
+if grep -q 'T11 role postgres-binding' "$TMP/v3b.txt" && grep -q 'T2 policy postgres-binding differs' "$TMP/v3b.txt"; then pass "vacuity: a postgres-binding role of any service account and a policy that may read a binding are caught"
+else fail "vacuity: a widened postgres-binding role or policy passed: $(tr '\n' ';' < "$TMP/v3b.txt")"; fi
 
 # T9 and T10 (PRD-512)
 R_PARTNER="{\"allow_any_name\":false,\"allow_bare_domains\":false,\"allow_glob_domains\":false,\"allow_ip_sans\":false,\"allow_localhost\":false,\"allow_subdomains\":false,\"allow_wildcard_certificates\":false,\"allowed_domains\":[],\"allowed_uri_sans\":[\"urn:openova:partner-client:$NS:$SA\"],\"allowed_uri_sans_template\":true,\"client_flag\":true,\"cn_validations\":[\"email\",\"hostname\"],\"enforce_hostnames\":false,\"key_type\":\"any\",\"max_ttl\":\"8760h\",\"no_store\":false,\"require_cn\":false,\"server_flag\":false}"

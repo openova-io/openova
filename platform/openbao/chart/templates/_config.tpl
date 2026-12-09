@@ -208,6 +208,20 @@ path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.regions/*" {
 }
 {{ end -}}
 
+{{- /* SVC-320 — the binding Jobs of bp-postgres (platform/postgres, capability
+postgres v1): each writes the contract keys of a Context to the binding of a
+consumer in its own namespace, and reads and deletes that binding's metadata
+(the version it writes against, the removal of a Context). Never reads a
+value back; no other namespace's binding. */ -}}
+{{- define "openbao.policy.postgres-binding" -}}
+path "mounted/data/{{ .ns }}/shared/binding-*" {
+  capabilities = ["create", "update"]
+}
+path "mounted/metadata/{{ .ns }}/shared/binding-*" {
+  capabilities = ["read", "delete"]
+}
+{{ end -}}
+
 {{- /* INF-160 — the readers of the evidence binding of bp-machine-operations
 (kit slot 64): the runner Jobs, role machine-runner, and the operations
 controller, role machine-controller. Each reads that one binding path and
@@ -754,7 +768,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "access-session" "access-session-platform" "access-binder") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -860,6 +874,11 @@ glob like the birth role's; the policy names the namespace, never the account. *
 {{- if $db -}}
 {{- $roles = append $roles (dict "name" "db-binder" "sa" (list "openbao-db-binder" "*-openbao-db-binder") "ns" "*" "policies" (list "db-binder") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
+{{- /* SVC-320: the binding Jobs of bp-postgres in any namespace. The service
+account is <release>-postgres-binding (one per release, so several releases
+share a namespace), matched as a glob like db-binder's; the policy names the
+caller's namespace, never the account. */ -}}
+{{- $roles = append $roles (dict "name" "postgres-binding" "sa" (list "postgres-binding" "*-postgres-binding") "ns" "*" "policies" (list "postgres-binding") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 
 {{- $ops := list
   (dict "kind" "write" "path" "sys/policies/acl/openbao-config-admin" "payload" (dict "policy" (include "openbao.configAdminPolicy" $)))
