@@ -37,4 +37,4 @@ spec:
   bootstrap: {userDataLimitBytes: 32768}
   identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
-  day2: {contracts: []}
+  day2: {contracts: [virtualmachine]}

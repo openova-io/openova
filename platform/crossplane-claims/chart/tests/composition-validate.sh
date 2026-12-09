@@ -3,11 +3,12 @@
 #
 # This is the chart-level lint+template+kubectl-dry-run pass that runs
 # against every render of bp-crossplane-claims' templates/xrds +
-# templates/compositions + templates/crds directory tree. The two XRDs are the
-# cloud-agnostic XCloudAdoption adoption seam and NodePool (contract C6,
-# CLD-175), and the default render ships one Composition,
-# opentofu-cloud-adoption: the NodePool Compositions are the provider
-# overlay's (clusters/_template/providers/<pack>/compositions/). CLD-023 deleted the six
+# templates/compositions + templates/crds directory tree. The three XRDs are
+# the cloud-agnostic XCloudAdoption adoption seam, NodePool (contract C6,
+# CLD-175) and VirtualMachine (contract C6, INF-230), and the default render
+# ships one Composition, opentofu-cloud-adoption: the NodePool and
+# VirtualMachine Compositions are the provider overlay's
+# (clusters/_template/providers/<pack>/compositions/). CLD-023 deleted the six
 # Hetzner-only day-2 kinds (RegionClaim, ClusterClaim, NodePoolClaim,
 # LoadBalancerClaim, PeeringClaim, NodeActionClaim), their Compositions and
 # their fixtures; Case 3e proves that none of them renders.
@@ -23,10 +24,11 @@
 #
 # Verifies, in order:
 #   1. `helm template` renders without error (no Go-template breakage).
-#   2. The render contains exactly 2 XRDs (XCloudAdoption, NodePool) —
-#      UserAccess is NO LONGER an XRD.
+#   2. The render contains exactly 3 XRDs (XCloudAdoption, NodePool,
+#      VirtualMachine) — UserAccess is NO LONGER an XRD.
 #   2b. NodePool's default Composition is defaults.nodepool, and a value
 #      that is empty or not a DNS label refuses the render with a sentence.
+#   2c. The same for VirtualMachine and defaults.virtualmachine.
 #   3. The render contains the 1 expected default Composition by name,
 #      AND no useraccess Composition renders (removed Refs #4773).
 #   3e. None of the six deleted day-2 kinds renders (CLD-023).
@@ -73,18 +75,18 @@ helm template smoke-cp . --skip-tests > "$TMP/render.yaml" 2> "$TMP/render.err" 
 }
 echo "  PASS"
 
-echo "[composition-validate] Case 2: render contains 2 XRDs"
+echo "[composition-validate] Case 2: render contains 3 XRDs"
 # The cloud-agnostic XCloudAdoption (the OpenTofu→Crossplane adoption seam,
-# ADR-0011 / #4002) and NodePool (contract C6, CLD-175). UserAccess is NO
-# LONGER an XRD — it is a plain CRD (Refs #4773) so it never spawns an
-# XUserAccess composite.
+# ADR-0011 / #4002), NodePool (contract C6, CLD-175) and VirtualMachine
+# (contract C6, INF-230). UserAccess is NO LONGER an XRD — it is a plain CRD
+# (Refs #4773) so it never spawns an XUserAccess composite.
 XRD_COUNT="$(grep -c '^kind: CompositeResourceDefinition$' "$TMP/render.yaml" || true)"
-if [ "$XRD_COUNT" -ne 2 ]; then
-  echo "FAIL: expected 2 XRDs, found $XRD_COUNT" >&2
+if [ "$XRD_COUNT" -ne 3 ]; then
+  echo "FAIL: expected 3 XRDs, found $XRD_COUNT" >&2
   grep -E '^(kind|  name): ' "$TMP/render.yaml" | head -40 >&2
   exit 1
 fi
-for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io; do
+for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io; do
   if ! grep -q "^  name: $name$" "$TMP/render.yaml"; then
     echo "FAIL: XRD $name not found in render" >&2
     exit 1
@@ -122,6 +124,36 @@ for bad in '' 'Nodepool_Native'; do
   fi
 done
 echo "  PASS (default nodepool-native, overridable, empty and non-DNS refused)"
+
+echo "[composition-validate] Case 2c: VirtualMachine's default Composition is defaults.virtualmachine"
+# Contract C6, as Case 2b: virtualmachine-native unless a Sovereign sets another.
+vm_default() {
+  helm template smoke-cp . --skip-tests --show-only templates/xrds/virtualmachine.yaml "$@" \
+    | yq '.spec.defaultCompositionRef.name'
+}
+got="$(vm_default)"
+if [ "$got" != "virtualmachine-native" ]; then
+  echo "FAIL: VirtualMachine's default Composition is '$got', expected virtualmachine-native" >&2
+  exit 1
+fi
+got="$(vm_default --set defaults.virtualmachine=virtualmachine-other)"
+if [ "$got" != "virtualmachine-other" ]; then
+  echo "FAIL: defaults.virtualmachine=virtualmachine-other renders the default Composition '$got'" >&2
+  exit 1
+fi
+for bad in '' 'Virtualmachine_Native'; do
+  if helm template smoke-cp . --skip-tests --show-only templates/xrds/virtualmachine.yaml \
+       --set-string "defaults.virtualmachine=$bad" > "$TMP/vm-bad.out" 2> "$TMP/vm-bad.err"; then
+    echo "FAIL: defaults.virtualmachine='$bad' rendered; it must refuse the render" >&2
+    exit 1
+  fi
+  if ! grep -q "it must name the default Composition of VirtualMachine" "$TMP/vm-bad.err"; then
+    echo "FAIL: defaults.virtualmachine='$bad' failed without the sentence:" >&2
+    cat "$TMP/vm-bad.err" >&2
+    exit 1
+  fi
+done
+echo "  PASS (default virtualmachine-native, overridable, empty and non-DNS refused)"
 
 echo "[composition-validate] Case 3: render contains the 1 expected default Composition"
 # Explicit-name check (qa-loop iter-16 Fix #89, post PR #1309).
@@ -227,14 +259,15 @@ fi
 echo "  PASS (no Kyverno policy)"
 
 echo "[composition-validate] Case 4: every expected CR kind is present"
-# CloudAdoption is the XRD claim kind; NodePool is a namespaced composite
-# kind of contract C6; UserAccess is a plain CRD kind (Refs #4773). The grep
-# asserts the kind string is present in the render regardless of which
-# resource declares it.
+# CloudAdoption is the XRD claim kind; NodePool and VirtualMachine are
+# namespaced composite kinds of contract C6; UserAccess is a plain CRD kind
+# (Refs #4773). The grep asserts the kind string is present in the render
+# regardless of which resource declares it.
 EXPECTED_KINDS=(
   UserAccess
   CloudAdoption
   NodePool
+  VirtualMachine
 )
 for kind in "${EXPECTED_KINDS[@]}"; do
   if ! grep -q "kind: $kind$" "$TMP/render.yaml"; then

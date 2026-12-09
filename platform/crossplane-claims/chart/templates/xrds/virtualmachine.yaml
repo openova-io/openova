@@ -1,0 +1,211 @@
+# Definition VirtualMachine: one virtual machine that is not a node, in the
+# region whose cluster holds it (contract C6, docs/contracts/c6-crossplane-conventions.md,
+# sections Definitions, Compositions and selection, and Single writer; the
+# decision record is docs/adr/0031-infrastructure-plane.md, decisions I3, I4
+# and I6). The region is not a field: a machine belongs to the region of the
+# cluster its resource lives in.
+#
+# Each pack's provider overlay installs that pack's Composition,
+# clusters/_template/providers/<pack>/compositions/virtualmachine-native.yaml,
+# so a region holds one of the two; it composes one unit Workspace named as
+# the machine, external name <namespace>-<name>, of the pack's module
+# day2/virtualmachine. The image is a key of the image catalogue, ConfigMap
+# machine-images of the machine's namespace (key
+# machine-images.auto.tfvars.json, schema
+# infra/providers/_contract/machine-images.schema.json), not a kind; the disks
+# are inline.
+#
+# The four rules below that compare a change with the stored machine are the
+# ones the module cannot keep by itself:
+#   1. image changes only on a stateless machine (stateless true before and
+#      after): a new image replaces the machine and its system disk;
+#   2. no disk shrinks: rootDisk.sizeGiB and the sizeGiB of each data disk,
+#      matched by name, only grow;
+#   3. zone is fixed at creation;
+#   4. network.privateAddress is fixed at creation.
+# flavor (a resize), powerState, ingress, the list of data disks and
+# stateless may change. The API server enforces every rule at admission: the
+# server-side dry run of the Flux Kustomization that applies the machine's
+# folder refuses a machine that breaks one.
+{{- $default := dig "virtualmachine" "" (.Values.defaults | default dict) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
+{{- fail (printf "defaults.virtualmachine is %q: it must name the default Composition of VirtualMachine, such as virtualmachine-native" ($default | toString)) }}
+{{- end }}
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: virtualmachines.compose.openova.io
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: virtualmachine
+spec:
+  group: compose.openova.io
+  names:
+    kind: VirtualMachine
+    plural: virtualmachines
+  scope: Namespaced
+  defaultCompositionRef:
+    name: {{ $default }}
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: FLAVOR
+          type: string
+          jsonPath: .spec.flavor
+        - name: IMAGE
+          type: string
+          jsonPath: .spec.image
+        - name: POWER
+          type: string
+          jsonPath: .spec.powerState
+        - name: ADDRESS
+          type: string
+          jsonPath: .status.privateAddress
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: One virtual machine that is not a node, in the region whose cluster holds it.
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 63
+            spec:
+              type: object
+              required: [flavor, image, rootDisk]
+              x-kubernetes-validations:
+                - rule: self.image == oldSelf.image || (self.stateless && oldSelf.stateless)
+                  message: image changes only on a stateless machine; a new image replaces the machine and its system disk. Set stateless to true first, or add a new machine.
+                - rule: self.rootDisk.sizeGiB >= oldSelf.rootDisk.sizeGiB && oldSelf.dataDisks.all(o, self.dataDisks.all(d, d.name != o.name || d.sizeGiB >= o.sizeGiB))
+                  message: a disk never shrinks; rootDisk.sizeGiB and the sizeGiB of each data disk only grow.
+              properties:
+                flavor:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]+([.][a-z0-9]+)*$'
+                  description: Flavor of the machine, one the pack's module accepts. A change resizes the machine.
+                image:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+                  description: Key of the image catalogue, ConfigMap machine-images of the machine's namespace, whose entry names the image the machine boots. Changes only when stateless is true before and after.
+                stateless:
+                  type: boolean
+                  default: false
+                  description: Whether the machine may be destroyed and recreated from a new image. Its data disks are kept; its system disk is not.
+                powerState:
+                  type: string
+                  default: Running
+                  enum: [Running, Stopped]
+                  description: Running or Stopped. A change starts or stops the machine.
+                zone:
+                  type: string
+                  default: ""
+                  maxLength: 63
+                  pattern: '^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$'
+                  description: Availability zone of the machine and its data disks. Empty is the zone of the region. Fixed at creation.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: zone is fixed at creation; a machine and its disks keep their zone. Add a new machine and remove this one.
+                rootDisk:
+                  type: object
+                  required: [sizeGiB]
+                  description: The system disk of the machine.
+                  properties:
+                    sizeGiB:
+                      type: integer
+                      minimum: 1
+                      maximum: 1024
+                      description: Size of the system disk in GiB, at least the image's minimum disk size. Only grows.
+                dataDisks:
+                  type: array
+                  default: []
+                  maxItems: 23
+                  description: Data disks of the machine, attached in list order and kept when the machine is replaced; one disk per name. A disk removed from the list is deleted.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, sizeGiB]
+                    properties:
+                      name:
+                        type: string
+                        maxLength: 15
+                        pattern: '^[a-z][a-z0-9-]*$'
+                        description: Name of the disk, 1 to 15 lower-case letters, digits and dashes, starting with a letter.
+                      sizeGiB:
+                        type: integer
+                        minimum: 10
+                        maximum: 32768
+                        description: Size of the disk in GiB. Only grows.
+                network:
+                  type: object
+                  default: {}
+                  description: The machine's place in the region's subnet and the inbound rules of its own security group.
+                  properties:
+                    privateAddress:
+                      type: string
+                      default: ""
+                      pattern: '^(((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?$'
+                      description: IPv4 address of the machine in the region's subnet. Empty is an address the cloud assigns. Fixed at creation.
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: network.privateAddress is fixed at creation; a machine keeps its address. Add a new machine and remove this one.
+                    ingress:
+                      type: array
+                      default: []
+                      maxItems: 64
+                      description: Inbound rules of the machine's own security group; the region's nodes also reach TCP 22, and nothing else gets in.
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [protocol, port, from]
+                      items:
+                        type: object
+                        required: [protocol, port, from]
+                        properties:
+                          protocol:
+                            type: string
+                            enum: [tcp, udp]
+                            description: tcp or udp.
+                          port:
+                            type: integer
+                            minimum: 1
+                            maximum: 65535
+                            description: One port.
+                          from:
+                            type: string
+                            pattern: '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$'
+                            description: One IPv4 CIDR the rule lets in, such as 10.20.0.0/16.
+                userDataSecretRef:
+                  type: object
+                  required: [name, key]
+                  description: Optional. The first-boot configuration (cloud-config) of the machine, from a Secret of the machine's own namespace whose key holds the raw cloud-config, handed to the Workspace as the one environment variable TF_VAR_user_data; the Secret sets user_data and nothing else, and the reference has no namespace field. None is no start-up data. A change after creation is not applied; the machine keeps the configuration it booted with.
+                  properties:
+                    name:
+                      type: string
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                      description: The name of the Secret, in the machine's namespace.
+                    key:
+                      type: string
+                      maxLength: 253
+                      pattern: '^[-._a-zA-Z0-9]+$'
+                      description: The key of the Secret whose value is the raw cloud-config.
+            status:
+              type: object
+              properties:
+                cloudId:
+                  type: string
+                  description: Identifier of the machine in the cloud, the module's output cloud_id.
+                providerId:
+                  type: string
+                  description: The pack's name and the machine's identifier in the cloud, <pack>:<cloud identifier>, the module's output provider_id.
+                privateAddress:
+                  type: string
+                  description: The machine's IPv4 address in the region's subnet, the module's output private_address.
+                powerState:
+                  type: string
+                  description: The power state the cloud reports, the module's output power_state.

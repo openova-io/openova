@@ -581,15 +581,22 @@ func setPath(t *testing.T, where string, o map[string]any, path []any, v any) {
 }
 
 // transform applies the transforms that the kit's Compositions use, as
-// function-patch-and-transform does; any other fails the test.
+// function-patch-and-transform does: convert to string, the string conversion
+// ToJson, and the string Replace of every occurrence of a non-empty text in a
+// string; any other fails the test.
 func transform(t *testing.T, where string, v any, ts []any) any {
 	t.Helper()
 	for _, tr := range ts {
 		m, _ := tr.(map[string]any)
 		toString := reflect.DeepEqual(m, map[string]any{"type": "convert", "convert": map[string]any{"toType": "string"}})
 		toJSON := reflect.DeepEqual(m, map[string]any{"type": "string", "string": map[string]any{"type": "Convert", "convert": "ToJson"}})
+		search, _, _ := unstructured.NestedString(m, "string", "replace", "search")
+		with, _, _ := unstructured.NestedString(m, "string", "replace", "replace")
+		replace := search != "" && reflect.DeepEqual(m, map[string]any{"type": "string", "string": map[string]any{"type": "Replace", "replace": map[string]any{"search": search, "replace": with}}})
 		if s, ok := v.(string); toString && ok {
 			v = s
+		} else if s, ok := v.(string); replace && ok {
+			v = strings.ReplaceAll(s, search, with)
 		} else if toString || toJSON {
 			b, err := json.Marshal(v) // a number or a boolean as its text, as the convert does
 			if err != nil {
@@ -752,7 +759,7 @@ func TestKit(t *testing.T) {
 		{"the kit's canary with its marker changed", create(edited(canary, changedMarker)), false},
 	}
 	paths, _ := filepath.Glob(filepath.Join(packs, "*", "workspaces", "*.yaml")) // the pattern is valid; seen counts the files
-	sample := []string{"__NAME__", "np-a1b2", "__FLAVOR__", "s6.large.2", "__REPLICAS__", "2", "__ZONE__", "zone-a"}
+	sample := []string{"__NAME__", "np-a1b2", "__FLAVOR__", "s6.large.2", "__REPLICAS__", "2", "__ZONE__", "zone-a", "__IMAGE__", "ubuntu-24"}
 	fill := strings.NewReplacer(append([]string{"${GITOPS_REPO_URL}", u, "${GITOPS_REVISION}", revision}, sample...)...)
 	seen := map[bool]int{} // by "is the base"
 	substituted := func(name string, o *unstructured.Unstructured) {

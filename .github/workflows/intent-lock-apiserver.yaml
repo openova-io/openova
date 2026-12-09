@@ -11,9 +11,11 @@
 # NodePool and nothing else of its spec. The NodePool's CRD comes from the
 # definition of bp-crossplane-claims, whose own API-server test runs first,
 # before the lock is installed: the API server judges each rule of the
-# definition. The tests reach
-# the API server with the kubectl inside the container. No port is published
-# and no Service is created.
+# definition. The test of the definition VirtualMachine
+# (tests/e2e/bootstrap-kit, TestVirtualMachineRules) runs next, also before
+# the lock: the API server judges each row of its refusal table. The tests
+# reach the API server with the kubectl inside the container. No port is
+# published and no Service is created.
 name: intent-lock-apiserver
 
 on:
@@ -27,6 +29,9 @@ on:
       - 'platform/crossplane-claims/chart/values.yaml'
       - 'platform/crossplane-claims/chart/tests/xrd-crd.yq'
       - 'platform/crossplane-claims/chart/tests/nodepool-apiserver.sh'
+      - 'platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml'
+      - 'platform/crossplane-claims/chart/tests/virtualmachine-rules.yaml'
+      - 'tests/e2e/bootstrap-kit/virtualmachine_rules_inf230_test.go'
       - '.github/workflows/intent-lock-apiserver.yaml'
       - 'scripts/helm-dep.sh'
   workflow_dispatch:
@@ -49,6 +54,11 @@ jobs:
         uses: azure/setup-helm@v4
         with:
           version: v3.16.3
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/e2e/bootstrap-kit/go.mod
+          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
 
       - name: Install yq
         run: |
@@ -76,6 +86,12 @@ jobs:
         env:
           KUBECTL: docker exec -i lock-k3s kubectl
         run: bash platform/crossplane-claims/chart/tests/nodepool-apiserver.sh platform/crossplane-claims/chart --apiserver
+
+      - name: The VirtualMachine definition on the API server
+        working-directory: tests/e2e/bootstrap-kit
+        env:
+          KUBECTL: docker exec -i lock-k3s kubectl
+        run: go test -count=1 -run '^TestVirtualMachineRules$' .
 
       - name: The chart test of the lock, render and API server
         env:

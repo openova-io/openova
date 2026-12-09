@@ -67,20 +67,13 @@ const (
 	// cldG04Address is what the Git address and the revision of a module
 	// source may hold.
 	cldG04Address = `[A-Za-z0-9._:/@+=,~-]+`
-	// cldG04RepoURL is the default of GITOPS_REPO_URL (contract C5,
-	// docs/contracts/c5-upstream-variables.schema.json); gate check INF-G03
-	// reads it.
-	cldG04RepoURL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
 )
 
 var (
 	cldG04Pack   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	cldG04FQDN   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	cldG04Folder = regexp.MustCompile(`^\./clusters/([^/]+)/regions/([a-z0-9]([a-z0-9-]*[a-z0-9])?)$`)
-	// cldG04Safe is a whole value of cldG04Address, as gate check INF-G03
-	// writes it unquoted into a module address; cldG04FlavorForm is what the
-	// quoted flavor may hold.
-	cldG04Safe       = regexp.MustCompile(`^` + cldG04Address + `$`)
+	// cldG04FlavorForm is what the quoted flavor may hold.
 	cldG04FlavorForm = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	cldG04Left       = regexp.MustCompile(`__[A-Z_]+__|\$\{[^}]*\}`)
 	// cldG04NoAnswer is the error curl prints when no answer of the Git host
@@ -230,7 +223,7 @@ func (c cldG04Check) inputs(ctx context.Context, root string, region kube.Region
 	if p.flavor, err = cldG04WorkerFlavor(inputs, p.regionCode); err != nil {
 		return p, err
 	}
-	p.composition, p.module, err = c.module(ctx, region, p.provider)
+	p.composition, p.module, err = c.module(ctx, region, p.provider, cldG04Pools, "NodePool", "day2/nodepool", "pool's")
 	ev["composition"], ev["module"] = p.composition, p.module
 	if err != nil {
 		return p, err
@@ -293,27 +286,30 @@ func cldG04WorkerFlavor(inputs map[string]any, code string) (string, error) {
 	return "", fmt.Errorf("the regions of the bootstrap inputs have no entry with the code %s of the facts", code)
 }
 
-// module is the Composition a pool of the template runs and the module it
-// gives the pool's Workspace. The template selects no Composition, so the
-// default of the definition nodepools.compose.openova.io applies. That
-// Composition must compose NodePools and make one Workspace, of the module
-// day2/nodepool of the pack at a revision: the Kustomization provider-pack
-// substitutes GITOPS_REPO_URL and GITOPS_REVISION in it.
-func (c cldG04Check) module(ctx context.Context, region kube.Region, provider string) (string, string, error) {
-	xrd, err := c.object(ctx, region, "get", cldG04XRDs, cldG04Pools, "-o", "json")
+// module is the Composition an object of a template runs and the module it
+// gives the object's Workspace. The template selects no Composition, so the
+// default of the definition (here nodepools.compose.openova.io, for gate
+// check INF-G03 virtualmachines.compose.openova.io) applies. That
+// Composition must compose the kind of the definition and make one
+// Workspace, of the module contract (day2/nodepool, day2/virtualmachine) of
+// the pack at a revision: the Kustomization provider-pack substitutes
+// GITOPS_REPO_URL and GITOPS_REVISION in it. noun names the Workspace in an
+// error ("pool's").
+func (c cldG04Check) module(ctx context.Context, region kube.Region, provider, definition, kind, contract, noun string) (string, string, error) {
+	xrd, err := c.object(ctx, region, "get", cldG04XRDs, definition, "-o", "json")
 	if err != nil {
 		return "", "", err
 	}
 	name := xrd.Str("spec", "defaultCompositionRef", "name")
 	if name == "" {
-		return "", "", fmt.Errorf("the definition %s names no default Composition", cldG04Pools)
+		return "", "", fmt.Errorf("the definition %s names no default Composition", definition)
 	}
 	comp, err := c.object(ctx, region, "get", cldG04Compositions, name, "-o", "json")
 	if err != nil {
 		return name, "", err
 	}
-	if api, kind := comp.Str("spec", "compositeTypeRef", "apiVersion"), comp.Str("spec", "compositeTypeRef", "kind"); api != cldG04API || kind != "NodePool" {
-		return name, "", fmt.Errorf("the Composition %s, the default of %s, composes %q of %q, not NodePool of %s", name, cldG04Pools, kind, api, cldG04API)
+	if api, got := comp.Str("spec", "compositeTypeRef", "apiVersion"), comp.Str("spec", "compositeTypeRef", "kind"); api != cldG04API || got != kind {
+		return name, "", fmt.Errorf("the Composition %s, the default of %s, composes %q of %q, not %s of %s", name, definition, got, api, kind, cldG04API)
 	}
 	modules := []string{}
 	for _, step := range comp.Objects("spec", "pipeline") {
@@ -327,9 +323,9 @@ func (c cldG04Check) module(ctx context.Context, region kube.Region, provider st
 	if len(modules) != 1 {
 		return name, "", fmt.Errorf("the Composition %s makes %d Workspaces, modules %q; want one", name, len(modules), modules)
 	}
-	want := regexp.MustCompile(`^git::` + cldG04Address + `//infra/providers/` + regexp.QuoteMeta(provider) + `/day2/nodepool\?ref=` + cldG04Address + `$`)
+	want := regexp.MustCompile(`^git::` + cldG04Address + `//infra/providers/` + regexp.QuoteMeta(provider) + `/` + regexp.QuoteMeta(contract) + `\?ref=` + cldG04Address + `$`)
 	if !want.MatchString(modules[0]) {
-		return name, modules[0], fmt.Errorf("the Composition %s gives the pool's Workspace the module %q, want git::<Git address>//infra/providers/%s/day2/nodepool?ref=<revision>", name, modules[0], provider)
+		return name, modules[0], fmt.Errorf("the Composition %s gives the %s Workspace the module %q, want git::<Git address>//infra/providers/%s/%s?ref=<revision>", name, noun, modules[0], provider, contract)
 	}
 	return name, modules[0], nil
 }

@@ -2972,4 +2972,4 @@ intentLock:
     # field alone.
     infrastructure:
       - apiGroup: compose.openova.io
-        resources: [nodepools]
+        resources: [nodepools, virtualmachines]

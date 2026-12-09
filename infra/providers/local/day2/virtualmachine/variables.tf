@@ -1,7 +1,8 @@
 # The inputs of the unit module virtualmachine of the local pack, by source:
 # the machine's values (spec.forProvider.vars), the image catalogue (ConfigMap
 # catalyst-infra/machine-images), the facts and the bootstrap module's inputs
-# (the container engine asks for no credential). A key no variable declares
+# (the container engine asks for no credential); the start-up data user_data
+# is sensitive. A key no variable declares
 # is ignored with a warning. The machine's values are those of every pack,
 # with the same rules; the fields this pack does not honour are listed in
 # the file UNSUPPORTED. The checks that span variables (the image, the
@@ -132,6 +133,7 @@ variable "user_data" {
   description = "First-boot configuration of the machine (cloud-config), read by cloud-init from the NoCloud seed. Empty: an empty cloud-config. A change is applied only when the machine is next replaced (an image or power change)."
   default     = ""
   nullable    = false
+  sensitive   = true
 }
 
 variable "implementation" {

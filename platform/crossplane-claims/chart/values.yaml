@@ -8,11 +8,13 @@ catalystBlueprint:
 # The default Composition of each definition of contract C6
 # (docs/contracts/c6-crossplane-conventions.md, section Compositions and
 # selection): defaults.<contract> is spec.defaultCompositionRef of the
-# definition. nodepool names the Composition every provider overlay installs
-# (clusters/_template/providers/<pack>/compositions/nodepool-native.yaml). A
-# value that is empty or not a DNS label refuses the render with a sentence.
+# definition. nodepool and virtualmachine name the Composition every provider
+# overlay installs (clusters/_template/providers/<pack>/compositions/nodepool-native.yaml
+# and virtualmachine-native.yaml). A value that is empty or not a DNS label
+# refuses the render with a sentence.
 defaults:
   nodepool: nodepool-native
+  virtualmachine: virtualmachine-native
 
 # The cloud API of the installation, read by the adoption Composition
 # (templates/compositions/cloudadoption.yaml): every endpoint of its huawei

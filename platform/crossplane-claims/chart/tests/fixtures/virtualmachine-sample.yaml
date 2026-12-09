@@ -1,0 +1,28 @@
+# VirtualMachine sample fixture (contract C6, INF-230): one stateful machine
+# with a data disk, a fixed address and one inbound rule, as the chart of
+# bp-virtual-machine renders it in its Application's namespace. The image is a
+# key of the image catalogue, ConfigMap machine-images of that namespace.
+apiVersion: compose.openova.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: build-1
+  namespace: catalyst-infra
+  labels:
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    catalyst.openova.io/change-id: sample-0001
+spec:
+  flavor: s6.large.2
+  image: ubuntu-24.04
+  zone: ""
+  rootDisk:
+    sizeGiB: 40
+  dataDisks:
+    - name: data
+      sizeGiB: 100
+  network:
+    privateAddress: 10.20.0.40
+    ingress:
+      - protocol: tcp
+        port: 443
+        from: 10.20.0.0/16
