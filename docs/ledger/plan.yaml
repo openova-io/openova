@@ -47854,9 +47854,9 @@ packages:
   - id: A1
     run: "set -o pipefail; c=platform/keycloak/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/fapi-open-banking.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^\\[fapi\\] Case [1-6]: ')\" && e=\"$(printf '%s\\n' \"$out\" | grep -c -x -F 'fapi-open-banking: PASS')\" && test \"$n/$e\" = 6/1"
   - id: A2
-    run: "set -o pipefail; c=products/catalyst/chart && out=\"$(bash \"$c/tests/org-realm-profile-rbac.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^\\[org-realm-profile-rbac\\] Case [1-4]: ')\" && e=\"$(printf '%s\\n' \"$out\" | grep -c -x -F 'org-realm-profile-rbac: PASS')\" && test \"$n/$e\" = 4/1"
+    run: "set -o pipefail; c=products/catalyst/chart && out=\"$(bash \"$c/tests/org-realm-profile-rbac.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^\\[org-realm-profile-rbac\\] Case [1-5]: ')\" && e=\"$(printf '%s\\n' \"$out\" | grep -c -x -F 'org-realm-profile-rbac: PASS')\" && test \"$n/$e\" = 5/1"
   - id: A3
-    run: "set -o pipefail; cd core/controllers && out=\"$(go test -count=1 -v ./organization/...)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestApplyRealmProfile_FreshRealmThenSteadyState|TestApplyRealmProfile_CorrectsDrift|TestApplyRealmProfile_KeycloakRefuses|TestApplyRealmProfile_FlowBuiltShort|TestApplyRealmProfile_EmptyRealm|TestCovers|TestParseRealmProfile_ChartProfile|TestParseRealmProfile|TestLoadRealmProfile|TestLoadRealmProfile_ReadsThroughThePodReader|TestReconcile_RealmProfile_NotAsked|TestReconcile_RealmProfile_Applied|TestReconcile_RealmProfile_RealmsDisabled|TestReconcile_RealmProfile_Failures) ')\" && test \"$n\" = 14"
+    run: "set -o pipefail; cd core/controllers && out=\"$(go test -count=1 -v ./organization/...)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestApplyRealmProfile_FreshRealmThenSteadyState|TestApplyRealmProfile_CorrectsDrift|TestApplyRealmProfile_KeycloakRefuses|TestApplyRealmProfile_FlowBuiltShort|TestApplyRealmProfile_RequirementNotKept|TestApplyRealmProfile_NoWindowWithoutTheConsentStep|TestApplyRealmProfile_EmptyRealm|TestCovers|TestParseRealmProfile_ChartProfile|TestParseRealmProfile|TestLoadRealmProfile|TestLoadRealmProfile_ReadsThroughThePodReader|TestReconcile_RealmProfile_NotAsked|TestReconcile_RealmProfile_Applied|TestReconcile_RealmProfile_RealmsDisabled|TestReconcile_RealmProfile_Failures) ')\" && test \"$n\" = 16"
   rollback: revert
   adr: null
   due: null
@@ -47864,7 +47864,7 @@ packages:
     files: 30
     lines: 2400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Keycloak chart renders the open-banking realm profile as data behind one kit key that is off by default, and the organization controller, the one writer, applies that profile to an Organization's realm when the Organization asks for it and corrects drift on every reconcile.
 - id: PRD-512
