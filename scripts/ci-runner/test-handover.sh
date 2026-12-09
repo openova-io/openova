@@ -1,14 +1,17 @@
 #!/bin/sh
 # test-handover.sh: a waiting light workflow moves to a freer machine, and the install of a run
 # starts after the run's light workflows have queued (queue.sh, with a scratch queue folder, a
-# stand-in for docker, and stand-ins for pick-light.sh and light-remote.sh). Three cases:
+# stand-in for docker, and stand-ins for pick-light.sh and light-remote.sh). Four cases:
 #   moves   a light workflow waits behind another; pick-light.sh first answers this machine, then
 #           another: it hands itself to light-remote.sh exactly once, and, run here again as
 #           light-remote.sh does when that machine does not answer, never again;
 #   stays   a light workflow that was admitted and runs never hands itself over;
 #   order   the install of a run asks first, its two light workflows 3 and 6 seconds later: the
-#           install starts after both.
-# Prints each case; exits 1 when one fails. Takes about 40 seconds. Run it on a machine of the
+#           install starts after both;
+#   beyond  a run of three light workflows, two at a time (xargs -P 2, more than OWNCI_PARALLEL):
+#           its xargs is ended while two run, as relight.sh does, so the third never queues; the
+#           install, which asked first, waits until the run marks the rest (queued_all), then starts.
+# Prints each case; exits 1 when one fails. Takes about 55 seconds. Run it on a machine of the
 # runner (it needs flock and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -110,6 +113,32 @@ if [ "$got" != "a.yaml b.yaml install.yaml " ]; then
 else
   pass order
 fi
+rm -rf "$QD"
+
+# beyond
+setup 0
+printf 'a.yaml\nb.yaml\nc.yaml\n' > "$QD/run/light-workflows.txt"
+timeout 60 sh "$0" ask "$QD" host install.yaml 1.0 0 > "$QD/out.txt" 2>&1 &
+inst=$!
+sleep 2
+# shellcheck disable=SC2016 # the script of sh -c expands its own arguments
+xargs -P 2 -L 1 sh -c 'exec sh "$0" ask "$1" light "$2" 1.0 0 14' "$me" "$QD" < "$QD/run/light-workflows.txt" >> "$QD/out.txt" 2>&1 &
+xp=$!
+sleep 4
+kill -TERM "$xp"
+sleep 6
+if grep -q ' install.yaml$' "$QD/admitted.log" 2> /dev/null; then
+  fail beyond "the install started before the run marked the workflow it never started"
+else
+  (. "$here/queue.sh" && queued_all "$QD/run")
+  wait "$inst"
+  got="$(awk '{print $3}' "$QD/admitted.log" 2> /dev/null | tr '\n' ' ')"
+  case "$got" in
+    "a.yaml b.yaml install.yaml " | "b.yaml a.yaml install.yaml ") pass beyond ;;
+    *) fail beyond "the starts were: $got" ;;
+  esac
+fi
+sleep 8 # (the two orphaned light workflows end)
 rm -rf "$QD"
 
 [ "$rc" -eq 0 ] && echo "test-handover: all passed" || echo "test-handover: FAILED"

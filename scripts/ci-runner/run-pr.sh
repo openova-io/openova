@@ -236,7 +236,8 @@ awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") 
 # The install waits in the machine's queue until every light workflow of this run has queued
 # (queue.sh, room: the marks in $run/queued); a light workflow that waits on a busy machine may
 # move to a freer one (queue.sh, move_on). The mark of a light workflow is made again when it
-# ends, so that one which never reached a queue cannot hold the install.
+# ends, and every light workflow is marked once the run's xargs has ended (below), so that one
+# which never reached a queue cannot hold the install.
 (
   n=0
   while read -r wf; do
@@ -274,6 +275,10 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   : > "$run/queued/${wf%.y*ml}"
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" || true
+# A light workflow the xargs has not started by now never queues here: relight.sh ends the xargs,
+# and with more light workflows than OWNCI_PARALLEL the last ones start only as others end.
+# Without its mark the install of this run would wait for ever (queue.sh, room, queued_all).
+(. "$here/queue.sh" && queued_all "$run") || log "the light workflows could not be marked queued"
 
 # 5. ci-gate, from the light workflows alone (ruling 275: the install is judged on main after
 # merges, it is no gate for a merge): success when every other status of the head but the

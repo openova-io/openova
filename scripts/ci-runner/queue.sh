@@ -140,6 +140,17 @@ move_on() {
   exec sh "$here/light-remote.sh" "$run" "$wf" "$port" "$target"
 }
 
+# queued_all <run folder>: marks every light workflow of the run queued. run-pr.sh calls it when
+# its xargs has ended: a workflow not started by then never queues here (relight.sh ends the
+# xargs; beyond OWNCI_PARALLEL the last ones start only as others end), and room would keep
+# the install of the run out for ever.
+queued_all() {
+  mkdir -p "$1/queued"
+  while read -r qw; do
+    [ -z "$qw" ] || : > "$1/queued/${qw%.y*ml}"
+  done < "$1/light-workflows.txt"
+}
+
 # wait_turn waits until this workflow is admitted, then removes its ticket. A light workflow
 # marks itself queued in its run first (room, the install of the run). At each notice
 # (OWNCI_WAIT_NOTICE, 300 seconds) it says it waits and may move to another machine (move_on).

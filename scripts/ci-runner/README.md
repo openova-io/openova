@@ -41,7 +41,8 @@ on the machine itself, one at a time.
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
 install starts only when no light workflow waits there, and only when every light workflow of
 its own run has queued, here or on another machine (a mark `queued/<workflow>` in the run
-folder): light first, though `run-pr.sh` starts the install first. Up to 14 light workflows run on
+folder; every one once the run's xargs has ended, since a workflow it never started, as when
+`relight.sh` ends it, never queues here): light first, though `run-pr.sh` starts the install first. Up to 14 light workflows run on
 a machine without an install, 6 beside one. A light workflow that `run-pr.sh` started on its own
 machine and that still waits in that machine's queue asks `pick-light.sh` again at each of its
 waiting notices (`OWNCI_WAIT_NOTICE`, 300 seconds): when another machine has more room, it gives
