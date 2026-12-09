@@ -19,11 +19,13 @@ import type { PostureTab } from './state'
 
 // The helpers below repeat those of the other screens' test files: a module under src/pages that only tests
 // import is an orphan to src/pages/orphaned-page-components.test.ts.
-type Answer = { status: number; body?: unknown } | 'pending'
+type Answer = { status: number; body?: unknown; raw?: string } | 'pending'
 type Routes = Record<string, Answer | ((u: URL) => Answer)>
 
 vi.mock('@/shared/lib/useResolvedDeploymentId', () => ({ useResolvedDeploymentId: () => ({ deploymentId: 'd1', isLoading: false }) }))
-vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }) }))
+/** The console scope of the session: the Sovereign's hub unless a test puts the hub of an Organization (CMP-141) in place. */
+const consoleScope = vi.hoisted(() => ({ orgScoped: false }))
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: consoleScope.orgScoped, org: consoleScope.orgScoped ? 'acme' : null, loading: false }) }))
 
 /** The two sessions of /whoami as the API answers them: an Organization user's (the API forces its tier) and a sovereign-admin's. */
 const ORG_USER: Answer = { status: 200, body: { email: 'olga@acme.test', tier: 'org-admin', orgScoped: true } }
@@ -96,19 +98,20 @@ function routes(extra: Routes = {}): Routes {
   }
 }
 
-/** Puts a fetch in place that answers the paths of routes (after /api/v1/sovereigns/d1), records every URL asked for, and answers 404 with no body for any other. */
+/** Puts a fetch in place that answers the paths of routes (after /api/v1/sovereigns/d1, or /api/v1/org on the hub of an Organization), records every URL asked for, and answers 404 with no body for any other. */
 function serve(rs: Routes): string[] {
   const out: string[] = []
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const u = new URL(String(input instanceof Request ? input.url : input), 'http://console.test')
     out.push(u.pathname + u.search)
-    const key = u.pathname.replace(/^.*\/v1\/sovereigns\/d1/, '')
+    const key = u.pathname.replace(/^.*\/v1\/(?:sovereigns\/d1|org)(?=\/compliance\/)/, '')
     const r = rs[key] ?? (key.startsWith('/compliance/frameworks/') ? rs['/compliance/frameworks/*'] : undefined)
     const a = typeof r === 'function' ? r(u) : (r ?? { status: 404 })
     if (a === 'pending') return new Promise<Response>(() => {})
-    return new Response(a.body === undefined ? '404 page not found' : JSON.stringify(a.body), {
+    const json = a.body !== undefined || a.raw !== undefined
+    return new Response(a.raw ?? (a.body === undefined ? '404 page not found' : JSON.stringify(a.body)), {
       status: a.status,
-      headers: { 'Content-Type': a.body === undefined ? 'text/plain' : 'application/json' },
+      headers: { 'Content-Type': json ? 'application/json' : 'text/plain' },
     })
   })
   return out
@@ -120,17 +123,18 @@ const TABS: Array<[string, PostureTab]> = [
   ['/posture/frameworks/$fid', 'frameworks'],
 ]
 
-function renderHub(entry: string) {
+/** keep: the client keeps a read for the session of the test, as the console's does, so a view read before is shown at once. */
+function renderHub(entry: string, keep = false) {
   const root = createRootRoute({ component: () => <Outlet /> })
   const rs = TABS.map(([path, tab]) => createRoute({ getParentRoute: () => root, path, component: () => <PostureLayout tab={tab} /> }))
   const router = createRouter({ routeTree: root.addChildren(rs), history: createMemoryHistory({ initialEntries: [entry] }) })
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: keep ? Infinity : 0 } } })
   render(
     <QueryClientProvider client={qc}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
-  return { search: () => new URLSearchParams(router.state.location.searchStr), path: () => router.state.location.pathname }
+  return { search: () => new URLSearchParams(router.state.location.searchStr), path: () => router.state.location.pathname, nav: (to: string) => router.history.push(to) }
 }
 
 const text = (id: string) => screen.getByTestId(id).textContent
@@ -158,6 +162,7 @@ const controlCells = () =>
 const rowOf = (key: string) => screen.getAllByTestId('posture-fw-controls-row').find((r) => r.getAttribute('data-key') === key) as HTMLElement
 
 beforeEach(() => {
+  consoleScope.orgScoped = false
   session = ORG_USER
   asked = serve(routes())
 })
@@ -375,6 +380,140 @@ describe('posture hub — Frameworks (S9)', () => {
     renderHub('/posture/frameworks')
     await waitFor(() => expect(text('posture-fw-unknown')).toBe('Not known: the cluster the frameworks route reads is not read — The route answered HTTP 500 internal: boom.'))
     expect(screen.queryByTestId('posture-fw-cluster')).toBeNull()
+  })
+
+  describe('the OSCAL export of a framework (route R17)', () => {
+    // The bytes the route writes, with a key order and spacing no re-serialisation keeps: the file must be them.
+    const OSCAL = '{"assessment-results": {"uuid":"0b5b2f2e-6f4b-5d55-9b8a-1f7d1c3f2a10" ,"metadata":{"title":"x"}}}\n'
+    let saved: Array<{ name: string; text: Promise<string>; type: string }>
+    let revoked: string[]
+    beforeEach(() => {
+      saved = []
+      revoked = []
+      let blob: Blob | undefined
+      vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+        createObjectURL: (b: Blob) => ((blob = b), 'blob:oscal'),
+        revokeObjectURL: (u: string) => void revoked.push(u),
+      }))
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        if (blob) saved.push({ name: this.download, text: blob.text(), type: blob.type })
+      })
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    const oscal = (a: Answer | ((u: URL) => Answer)) => routes({ '/compliance/export/oscal': a })
+    const exportAsked = () => asked.filter((a) => a.includes('/export/oscal'))
+    const exportIt = async () => fireEvent.click(await screen.findByTestId('posture-fw-oscal'))
+
+    it("saves the document the route writes, byte for byte, as the scope's assessment results of the framework", async () => {
+      asked = serve(oscal({ status: 200, raw: OSCAL }))
+      renderHub('/posture/frameworks/iso-27001-2022')
+      expect((await screen.findByTestId('posture-fw-oscal')).textContent).toBe('Export as OSCAL assessment results')
+      await exportIt()
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect(exportAsked()).toEqual(['/api/v1/sovereigns/d1/compliance/export/oscal?document=assessment-results&framework=iso-27001-2022'])
+      expect(saved[0].name).toBe('assessment-results-iso-27001-2022.json')
+      expect(saved[0].type).toBe('application/json')
+      expect(await saved[0].text).toBe(OSCAL)
+      expect(revoked).toEqual(['blob:oscal'])
+      expect(screen.queryByTestId('posture-fw-oscal-error')).toBeNull()
+    })
+
+    // One row per view: the session, the path and the filter decide the query the export asks with, the same R15 was asked.
+    it.each([
+      ['an Organization session, the Sovereign', ORG_USER, '/posture/frameworks/iso-27001-2022', 'document=assessment-results&framework=iso-27001-2022'],
+      ["a sovereign-admin's session asks with the drafts", ADMIN, '/posture/frameworks/nist-csf-2', 'document=assessment-results&framework=nist-csf-2&drafts=true'],
+      ['an Organization filter', ORG_USER, '/posture/frameworks/iso-27001-2022?org=acme', 'scope=organization&scopeId=acme&document=assessment-results&framework=iso-27001-2022'],
+      ["a sovereign-admin's session and a filter", ADMIN, '/posture/frameworks/soc2?org=acme', 'scope=organization&scopeId=acme&document=assessment-results&framework=soc2&drafts=true'],
+      ['a benchmark at the scope of the Sovereign', ORG_USER, '/posture/frameworks/pss', 'document=assessment-results&framework=pss'],
+    ])('%s', async (_, who, entry, query) => {
+      session = who
+      asked = serve(oscal({ status: 200, body: { 'assessment-results': {} } }))
+      renderHub(entry)
+      await exportIt()
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect(exportAsked()).toEqual([`/api/v1/sovereigns/d1/compliance/export/oscal?${query}`])
+    })
+
+    it.each([
+      ['an error the route names', { status: 503, body: { error: 'not-wired', detail: 'the Sovereign FQDN is not set' } }, 'The OSCAL export of iso-27001-2022 failed. The route answered HTTP 503 not-wired: the Sovereign FQDN is not set.'],
+      ['a snapshot the route does not have', { status: 404, body: { error: 'snapshot-not-found', detail: 'no snapshot of the date 2026-01-01' } }, 'The OSCAL export of iso-27001-2022 failed. The route answered HTTP 404 snapshot-not-found: no snapshot of the date 2026-01-01.'],
+      ['an API that does not serve the route', { status: 404 }, 'The OSCAL export of iso-27001-2022 failed. The API of this Sovereign does not serve this view.'],
+    ])('%s: says why and saves nothing', async (_, a, sentence) => {
+      serve(oscal(a as Answer))
+      renderHub('/posture/frameworks/iso-27001-2022')
+      await exportIt()
+      await waitFor(() => expect(text('posture-fw-oscal-error')).toBe(sentence))
+      expect(saved).toEqual([])
+      expect(text('posture-fw-oscal')).toBe('Export as OSCAL assessment results')
+    })
+
+    it('a browser that cannot save a file says so', async () => {
+      // A subclass inherits the statics of the URL in place: the browser without object URLs has the name and no function.
+      vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: undefined }))
+      serve(oscal({ status: 200, body: { 'assessment-results': {} } }))
+      renderHub('/posture/frameworks/iso-27001-2022')
+      await exportIt()
+      await waitFor(() => expect(text('posture-fw-oscal-error')).toBe('The OSCAL export of iso-27001-2022 was read, but this browser cannot save a file.'))
+      expect(saved).toEqual([])
+    })
+
+    it('while the export is read the button is off and says so; a second click asks nothing', async () => {
+      asked = serve(oscal('pending'))
+      renderHub('/posture/frameworks/iso-27001-2022')
+      await exportIt()
+      await waitFor(() => expect(text('posture-fw-oscal')).toBe('Exporting the OSCAL assessment results…'))
+      expect((screen.getByTestId('posture-fw-oscal') as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByTestId('posture-fw-oscal'))
+      expect(exportAsked()).toHaveLength(1)
+    })
+
+    it('a sentence of a failed export does not outlive its view: a scope shown at once from the cache shows none', async () => {
+      asked = serve(oscal((u) => (u.searchParams.get('scope') ? { status: 200, body: { 'assessment-results': {} } } : { status: 503, body: { error: 'not-wired', detail: 'the Sovereign FQDN is not set' } })))
+      const h = renderHub('/posture/frameworks/iso-27001-2022', true)
+      await screen.findByTestId('posture-fw-oscal')
+      h.nav('/posture/frameworks/iso-27001-2022?org=acme')
+      await waitFor(() => expect(asked).toContain('/api/v1/sovereigns/d1/compliance/frameworks/iso-27001-2022?scope=organization&scopeId=acme'))
+      await screen.findByTestId('posture-fw-oscal')
+      // The filter bar and the framework render in one commit: its value says which view the button belongs to.
+      const org = () => (screen.getByTestId('posture-filter-org') as HTMLSelectElement).value
+      await waitFor(() => expect(org()).toBe('acme'))
+      h.nav('/posture/frameworks/iso-27001-2022')
+      await waitFor(() => expect(org()).toBe(''))
+      await exportIt()
+      await waitFor(() => expect(text('posture-fw-oscal-error')).toContain('HTTP 503 not-wired'))
+      expect(exportAsked()).toEqual(['/api/v1/sovereigns/d1/compliance/export/oscal?document=assessment-results&framework=iso-27001-2022'])
+      h.nav('/posture/frameworks/iso-27001-2022?org=acme')
+      await waitFor(() => expect(org()).toBe('acme'))
+      expect(screen.queryByTestId('posture-fw-oscal-error')).toBeNull()
+      expect(screen.getByTestId('posture-fw-oscal')).toBeTruthy()
+    })
+
+    it('no export while the framework is not read, when its read fails or the region is another cluster', async () => {
+      serve(routes({ '/compliance/frameworks/*': 'pending' }))
+      renderHub('/posture/frameworks/iso-27001-2022')
+      await waitFor(() => expect(text('posture-fw-loading')).toBe('Reading the framework iso-27001-2022…'))
+      expect(screen.queryByTestId('posture-fw-oscal')).toBeNull()
+      cleanup()
+      serve(routes())
+      renderHub('/posture/frameworks/nist-csf-2')
+      await waitFor(() => expect(screen.getByTestId('posture-error')).toBeTruthy())
+      expect(screen.queryByTestId('posture-fw-oscal')).toBeNull()
+      cleanup()
+      renderHub('/posture/frameworks/iso-27001-2022?region=c2')
+      await waitFor(() => expect(screen.getByTestId('posture-fw-unknown')).toBeTruthy())
+      expect(screen.queryByTestId('posture-fw-oscal')).toBeNull()
+    })
+
+    it('no export on the hub of an Organization: no route of the Organization serves R17 (CMP-141)', async () => {
+      consoleScope.orgScoped = true
+      asked = serve(oscal({ status: 200, body: { 'assessment-results': {} } }))
+      renderHub('/posture/frameworks/iso-27001-2022')
+      await waitFor(() => expect(text('posture-fw-title')).toBe('ISO/IEC 27001:2022'))
+      expect(asked.filter((a) => a.startsWith('/api/v1/org/compliance/frameworks/iso-27001-2022'))).toHaveLength(1)
+      expect(screen.queryByTestId('posture-fw-oscal')).toBeNull()
+      expect(exportAsked()).toEqual([])
+    })
   })
 
   it('is reached from the tab bar; the back button and the tab return from a framework to the list', async () => {

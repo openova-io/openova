@@ -1,0 +1,228 @@
+{
+  "assessment-results": {
+    "uuid": "29c3b381-4c46-5a0a-a6c1-5f5459af1114",
+    "metadata": {
+      "title": "Assessment of Native on the Sovereign s.example.test",
+      "last-modified": "2026-12-07T09:30:00Z",
+      "version": "1.0.0",
+      "oscal-version": "1.1.2",
+      "props": [
+        {
+          "name": "sovereign",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "s.example.test"
+        },
+        {
+          "name": "cluster",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "c"
+        },
+        {
+          "name": "scope",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "sovereign"
+        }
+      ]
+    },
+    "import-ap": {
+      "href": "/api/v1/sovereigns/s1/compliance/frameworks/nat",
+      "remarks": "The platform publishes no OSCAL assessment plan: the framework route of the compliance API is the plan, the controls it lists judged as it judges them."
+    },
+    "results": [
+      {
+        "uuid": "afb003f4-03f4-559a-b594-f7dba473a493",
+        "title": "Assessment of Native at 2026-12-07T09:30:00Z",
+        "description": "The controls of Native judged on the findings of the scope sovereign of the cluster c, as the framework route judges them.",
+        "start": "2026-12-07T09:30:00Z",
+        "end": "2026-12-07T09:30:00Z",
+        "props": [
+          {
+            "name": "framework",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "nat"
+          },
+          {
+            "name": "framework-type",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "native"
+          },
+          {
+            "name": "framework-status",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "reviewed"
+          },
+          {
+            "name": "controls-pass",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "3"
+          },
+          {
+            "name": "controls-fail",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "1"
+          },
+          {
+            "name": "controls-not-measured",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "0"
+          },
+          {
+            "name": "controls-not-assessed",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "2"
+          },
+          {
+            "name": "score",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "75"
+          },
+          {
+            "name": "coverage",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "100"
+          }
+        ],
+        "reviewed-controls": {
+          "control-selections": [
+            {
+              "include-controls": [
+                {
+                  "control-id": "_5.1.1"
+                },
+                {
+                  "control-id": "_5.2.1"
+                },
+                {
+                  "control-id": "_5.7.1"
+                },
+                {
+                  "control-id": "_10.1"
+                }
+              ]
+            }
+          ]
+        },
+        "observations": [
+          {
+            "uuid": "c92144e1-a0ee-5b5c-b532-ce5e4c790696",
+            "title": "Benchmark report bench",
+            "description": "The scanner's benchmark report bench of the cluster c, which gives each control its result.",
+            "props": [
+              {
+                "name": "report",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "bench"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "collected": "2026-12-07T09:30:00Z"
+          }
+        ],
+        "findings": [
+          {
+            "uuid": "e0251045-2687-5a42-afef-cf3066e3ddae",
+            "title": "5.1.1 Roles",
+            "description": "The control passes: the scanner's benchmark report bench gives it the result pass.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "5.1.1"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "_5.1.1",
+              "status": {
+                "state": "satisfied",
+                "reason": "pass"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "c92144e1-a0ee-5b5c-b532-ce5e4c790696"
+              }
+            ]
+          },
+          {
+            "uuid": "0a8a4778-e47e-56f4-8181-bb7f75f8e02b",
+            "title": "5.2.1 Privileged",
+            "description": "The control fails: the scanner's benchmark report bench gives it the result fail.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "5.2.1"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "_5.2.1",
+              "status": {
+                "state": "not-satisfied",
+                "reason": "fail"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "c92144e1-a0ee-5b5c-b532-ce5e4c790696"
+              }
+            ]
+          },
+          {
+            "uuid": "166f6b93-7aaf-56c6-a4a3-aab85d382007",
+            "title": "5.7.1 Namespaces",
+            "description": "The control passes: the scanner's benchmark report bench gives it the result pass.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "5.7.1"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "_5.7.1",
+              "status": {
+                "state": "satisfied",
+                "reason": "pass"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "c92144e1-a0ee-5b5c-b532-ce5e4c790696"
+              }
+            ]
+          },
+          {
+            "uuid": "9fe0816e-93b6-5ea3-bff6-11bf3cdf2847",
+            "title": "10.1 Not under 1.",
+            "description": "The control passes: the scanner's benchmark report bench gives it the result pass.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "10.1"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "_10.1",
+              "status": {
+                "state": "satisfied",
+                "reason": "pass"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "c92144e1-a0ee-5b5c-b532-ce5e4c790696"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

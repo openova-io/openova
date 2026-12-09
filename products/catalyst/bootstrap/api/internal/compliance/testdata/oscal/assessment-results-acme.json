@@ -1,0 +1,320 @@
+{
+  "assessment-results": {
+    "uuid": "d35b8682-680a-50d3-85cf-ef2734a58d3e",
+    "metadata": {
+      "title": "Assessment of Mapped on the Sovereign s.example.test",
+      "last-modified": "2026-12-07T09:30:00Z",
+      "version": "1.0.0",
+      "oscal-version": "1.1.2",
+      "props": [
+        {
+          "name": "sovereign",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "s.example.test"
+        },
+        {
+          "name": "cluster",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "c"
+        },
+        {
+          "name": "scope",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "organization"
+        },
+        {
+          "name": "scope-id",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "acme"
+        }
+      ]
+    },
+    "import-ap": {
+      "href": "/api/v1/sovereigns/s1/compliance/frameworks/fw",
+      "remarks": "The platform publishes no OSCAL assessment plan: the framework route of the compliance API is the plan, the controls it lists judged as it judges them."
+    },
+    "results": [
+      {
+        "uuid": "46fe3cf6-a64a-5031-9f33-e4cfd9737d8b",
+        "title": "Assessment of Mapped at 2026-12-07T09:30:00Z",
+        "description": "The controls of Mapped judged on the findings of the scope organization acme of the cluster c, as the framework route judges them.",
+        "start": "2026-12-07T09:30:00Z",
+        "end": "2026-12-07T09:30:00Z",
+        "props": [
+          {
+            "name": "framework",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "fw"
+          },
+          {
+            "name": "framework-type",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "mapped"
+          },
+          {
+            "name": "framework-status",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "reviewed"
+          },
+          {
+            "name": "controls-pass",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "2"
+          },
+          {
+            "name": "controls-fail",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "1"
+          },
+          {
+            "name": "controls-not-measured",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "1"
+          },
+          {
+            "name": "controls-not-assessed",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "6"
+          },
+          {
+            "name": "score",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "66"
+          },
+          {
+            "name": "coverage",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "75"
+          }
+        ],
+        "reviewed-controls": {
+          "control-selections": [
+            {
+              "include-controls": [
+                {
+                  "control-id": "C-1"
+                },
+                {
+                  "control-id": "C-2"
+                },
+                {
+                  "control-id": "C-3"
+                },
+                {
+                  "control-id": "C-4"
+                }
+              ]
+            }
+          ]
+        },
+        "observations": [
+          {
+            "uuid": "6bae5a4e-a085-5ab4-b274-3954bfdf4024",
+            "title": "replicas",
+            "description": "The results of the check replicas over the subjects of the scope organization acme: 0 pass, 1 fail or warn, 1 not measured.",
+            "props": [
+              {
+                "name": "Rule_Id",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "replicas"
+              },
+              {
+                "name": "pass",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "0"
+              },
+              {
+                "name": "fail",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "1"
+              },
+              {
+                "name": "not-measured",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "1"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "collected": "2026-12-07T09:30:00Z"
+          },
+          {
+            "uuid": "8895daf8-e542-56d0-ab3c-28619cd47615",
+            "title": "probes",
+            "description": "The results of the check probes over the subjects of the scope organization acme: 2 pass, 0 fail or warn, 0 not measured.",
+            "props": [
+              {
+                "name": "Rule_Id",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "probes"
+              },
+              {
+                "name": "pass",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "2"
+              },
+              {
+                "name": "fail",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "0"
+              },
+              {
+                "name": "not-measured",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "0"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "collected": "2026-12-07T09:30:00Z"
+          },
+          {
+            "uuid": "058e508f-b80a-548d-8106-3383ba9db313",
+            "title": "requests",
+            "description": "The results of the check requests over the subjects of the scope organization acme: 1 pass, 0 fail or warn, 1 not measured.",
+            "props": [
+              {
+                "name": "Rule_Id",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "requests"
+              },
+              {
+                "name": "pass",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "1"
+              },
+              {
+                "name": "fail",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "0"
+              },
+              {
+                "name": "not-measured",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "1"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "collected": "2026-12-07T09:30:00Z"
+          },
+          {
+            "uuid": "7e0a3ae6-6e72-570c-93ab-885eeac76a59",
+            "title": "hpa",
+            "description": "The results of the check hpa over the subjects of the scope organization acme: 0 pass, 0 fail or warn, 2 not measured.",
+            "props": [
+              {
+                "name": "Rule_Id",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "hpa"
+              },
+              {
+                "name": "pass",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "0"
+              },
+              {
+                "name": "fail",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "0"
+              },
+              {
+                "name": "not-measured",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "2"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "collected": "2026-12-07T09:30:00Z"
+          }
+        ],
+        "findings": [
+          {
+            "uuid": "08062022-8a4b-5ea9-9b15-f55415182073",
+            "title": "C-1 Replicas",
+            "description": "The control fails: the checks replicas have fail or warn results in the scope organization acme.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "C-1"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "C-1",
+              "status": {
+                "state": "not-satisfied",
+                "reason": "fail"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "6bae5a4e-a085-5ab4-b274-3954bfdf4024"
+              }
+            ]
+          },
+          {
+            "uuid": "5c0d5108-ddd9-587f-b962-4ea211d5badd",
+            "title": "C-2 Probes",
+            "description": "The control passes: every check it names has results in the scope organization acme and none fails.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "C-2"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "C-2",
+              "status": {
+                "state": "satisfied",
+                "reason": "pass"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "8895daf8-e542-56d0-ab3c-28619cd47615"
+              },
+              {
+                "observation-uuid": "058e508f-b80a-548d-8106-3383ba9db313"
+              }
+            ]
+          },
+          {
+            "uuid": "b1b0e36c-f7c1-5a82-9d38-4925245cad97",
+            "title": "C-4 Health",
+            "description": "The control passes: every check it names has results in the scope organization acme and none fails.",
+            "props": [
+              {
+                "name": "label",
+                "ns": "https://openova.io/ns/oscal/catalyst",
+                "value": "C-4"
+              }
+            ],
+            "target": {
+              "type": "objective-id",
+              "target-id": "C-4",
+              "status": {
+                "state": "satisfied",
+                "reason": "pass"
+              }
+            },
+            "related-observations": [
+              {
+                "observation-uuid": "8895daf8-e542-56d0-ab3c-28619cd47615"
+              }
+            ]
+          }
+        ],
+        "remarks": "Not measured, no finding: C-3."
+      }
+    ]
+  }
+}

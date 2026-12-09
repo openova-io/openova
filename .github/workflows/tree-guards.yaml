@@ -600,6 +600,12 @@ jobs:
       - name: 'check-commerce-offer | The default offer validates against the commerce offer schema and carries its own content hash'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/check-commerce-offer
+      - name: 'check-oscal-export | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/check-oscal-export
+      - name: 'check-oscal-export | The OSCAL documents of the compliance export validate against the pinned NIST OSCAL 1.1.2 schemas'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/check-oscal-export
       - name: 'release-key-resign | Tests of release-key-resign.yaml, a workflow started by hand that runs on no pull request: its refusals, its matrix, its last check and its wiring (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/release-key-resign

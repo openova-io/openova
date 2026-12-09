@@ -78,9 +78,9 @@ type Deps struct {
 	Org func(r *http.Request) (string, bool)
 }
 
-// Register registers the read routes R1 to R5, R12 to R16, R18 and the stream
-// R19 under BaseSovereign, and R20, which commits the posture snapshot of the
-// day (snapshot.go). No other writes.
+// Register registers the read routes R1 to R5, R12 to R16, the OSCAL export
+// R17 (oscal.go), R18 and the stream R19 under BaseSovereign, and R20, which
+// commits the posture snapshot of the day (snapshot.go). No other writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
 	r.Get(BaseSovereign+"/checks", d.checks)
@@ -94,6 +94,7 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/frameworks/{fid}", d.framework)
 	r.Get(BaseSovereign+"/clusters", d.clusters)
 	r.Get(BaseSovereign+"/history", d.history)
+	r.Get(BaseSovereign+"/export/oscal", d.oscal)
 	r.Post(BaseSovereign+"/snapshot", d.snapshot)
 	r.Get(BaseSovereign+"/stream", d.stream)
 }
@@ -507,7 +508,7 @@ type continuityTransitionRow struct {
 	// without a demotion token.
 	LossMode bool   `json:"lossMode"`
 	Outcome  string `json:"outcome,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 // continuityRow is one Continuum of the view continuity: what its spec
