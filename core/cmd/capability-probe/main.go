@@ -7,11 +7,13 @@
 //	capability-probe --probe <name> --binding-dir <dir> --keys-only   only check the keys (readiness)
 //	capability-probe --idle                               wait until the pod is stopped (the idle consumer
 //	                                                      of bp-capability-probe)
+//	capability-probe bind|remove --context <c> ...        the provider side of contract postgres v1 for
+//	                                                      bp-postgres: write or delete one binding (bind.go)
 //
 // Exit 0 with one line "PROBE pass <probe> <what was done>". Exit 1 with one line
-// "PROBE fail <probe> <reason>" otherwise. The probe never prints a credential (the access key id
-// and the secret access key); its lines may name the other keys' values (type, endpoint, bucket,
-// path-style, provider).
+// "PROBE fail <probe> <reason>" otherwise. The probe never prints a credential (the access key id,
+// the secret access key, a password); its lines may name the other keys' values (type, endpoint,
+// bucket, path-style, provider, host, port, database, username, sslmode).
 package main
 
 import (
@@ -33,6 +35,7 @@ type probeFunc func(ctx context.Context, dir string, keysOnly bool) (string, err
 // probes is the set of probe names a contract file may name in spec.contracts[].probe.
 var probes = map[string]probeFunc{
 	"object-storage-v1": objectStorageV1,
+	"postgres-v1":       postgresV1,
 }
 
 // probeTimeout bounds one probe run; the function test of a chart has 300 seconds in all.
@@ -46,6 +49,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) int {
+	if len(args) > 0 && (args[0] == "bind" || args[0] == "remove") {
+		return runBinding(ctx, args[0], args[1:], out)
+	}
 	fs := flag.NewFlagSet("capability-probe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	name := fs.String("probe", "", "name of the probe, as in spec.contracts[].probe of the contract file")

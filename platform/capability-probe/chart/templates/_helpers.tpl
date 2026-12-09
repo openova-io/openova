@@ -6,6 +6,7 @@ probe name of spec.contracts[].probe and its keys, in the order of the contract 
 {{- define "capabilityProbe.contracts" -}}
 {{- toJson (dict
   "object-storage/v1" (dict "probe" "object-storage-v1" "keys" (list "type" "provider" "endpoint" "region" "bucket" "path-style" "access-key-id" "secret-access-key" "ca.crt"))
+  "postgres/v1" (dict "probe" "postgres-v1" "keys" (list "type" "provider" "host" "port" "database" "username" "password" "sslmode" "ca.crt"))
 ) }}
 {{- end }}
 

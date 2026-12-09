@@ -145,9 +145,9 @@ is PUBLIC's). The same entry before and after the owners retire; it owns no
 database, so the retire gate never counts its sessions.
 */}}
 {{- define "bp-postgres.functionTestRole" -}}
-{{- if and (.Values.databaseCredentials | default dict).functionTest .Values.databases (not (include "bp-postgres.preFlipSecondary" .)) -}}
+{{- if and (.Values.databaseCredentials | default dict).functionTest (include "bp-postgres.legacyDatabases" . | fromJsonArray) (not (include "bp-postgres.preFlipSecondary" .)) -}}
 {{- if ne (include "bp-postgres.namespace" .) .Release.Namespace }}{{ fail (printf "bp-postgres: databaseCredentials.functionTest needs the instance in the release's namespace %s, not %s: the test reads its role in the database's own namespace" .Release.Namespace (include "bp-postgres.namespace" .)) }}{{ end -}}
-{{- dict "serviceAccount" (printf "%s-function-test" .Release.Name) "database" (index .Values.databases 0).name "role" "function_test" | toJson -}}
+{{- dict "serviceAccount" (printf "%s-function-test" .Release.Name) "database" (index (include "bp-postgres.legacyDatabases" . | fromJsonArray) 0).name "role" "function_test" | toJson -}}
 {{- end -}}
 {{- end -}}
 
@@ -720,7 +720,7 @@ in cluster.yaml name it in bootstrap.pg_basebackup.secret so that a promotion
 can never mint a second, random credential for the same role.
 */}}
 {{- define "bp-postgres.primaryAppSecretName" -}}
-{{- $first := first (.Values.databases | default list) -}}
+{{- $first := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
 {{- if $first -}}
 {{- include "bp-postgres.roleSecretName" (dict "ctx" . "db" $first) -}}
 {{- else -}}
@@ -840,7 +840,7 @@ promotionToken: {{ $tok | quote }}
      forward stream); the `-replica` entry carries none (its server chain is
      signed by the replica's own CA — the hw278 lesson). */ -}}
 {{- define "bp-postgres.contractExternalClusters" -}}
-{{- $first := first (.Values.databases | default list) -}}
+{{- $first := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
 {{- $db := (default (dict) $first).name | default "app" -}}
 {{- $inst := include "bp-postgres.instanceName" . -}}
 - name: {{ $inst }}
@@ -942,3 +942,212 @@ backup:
         name: {{ $secret | quote }}
         key: s3-region
 {{- end -}}
+
+{{- /*
+═══════════════════════════════════════════════════════════════════════════
+SVC-320 — capability Contexts of contract postgres v1
+(platform/_capabilities/postgres.yaml). An entry of .Values.databases that
+carries `capability` is a Context the install API wrote for a consumer:
+  {name, capability: postgres, contract: v1, alias,
+   consumer: {blueprint, application, namespace, mode},
+   binding: {path: mounted/data/<namespace>/shared/binding-<alias>/e<N>}}
+Every other entry is a database of the chart's own (ADR-0010) and keeps its
+meaning: bp-postgres.legacyDatabases lists those, and every template that
+reads name, owner, passwordSecret or reflect reads that list.
+═══════════════════════════════════════════════════════════════════════════
+*/ -}}
+{{- define "bp-postgres.legacyDatabases" -}}
+{{- $out := list -}}
+{{- range (.Values.databases | default list) -}}
+{{- if not (and (kindIs "map" .) (hasKey . "capability")) -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.capabilityContexts: the checked Contexts as a JSON list. Each
+element: key (<namespace>/<name>/<alias>), name, alias, namespace, path,
+role (the login role, which is also the database's name) and resource (the
+name of its Database CR). The render fails on an entry that is not a Context
+of postgres v1, on a consumer outside the instance's namespace (the binding
+Job writes from there, and OpenBao names the caller's namespace in the path
+it may write), on a binding path that is not the consumer's own, on a Context
+listed twice, on two Contexts of one alias (their consumers would share one
+binding path, and each bind would overwrite the other's keys) and on a role that is a database or owner of a database of the
+chart's own. The role is the entry name and a digest of the key, so two
+consumers of one name never share a database; a name that would start with
+a digit or pg_ gets the prefix c_.
+*/ -}}
+{{- define "bp-postgres.capabilityContexts" -}}
+{{- $out := list -}}
+{{- $seen := dict -}}
+{{- $bound := dict -}}
+{{- $dns := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" -}}
+{{- $ns := include "bp-postgres.namespace" . -}}
+{{- $inst := include "bp-postgres.instanceName" . -}}
+{{- $taken := dict -}}
+{{- range (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
+{{- if kindIs "map" . }}{{ $_ := set $taken (toString .name) true }}{{ $_ := set $taken (toString .owner) true }}{{ end -}}
+{{- end -}}
+{{- range $i, $e := (.Values.databases | default list) -}}
+{{- if and (kindIs "map" $e) (hasKey $e "capability") -}}
+{{- $at := printf "bp-postgres: databases[%d]" $i -}}
+{{- $name := toString ($e.name | default "") -}}
+{{- if not (regexMatch $dns $name) }}{{ fail (printf "%s: name %q is not an Application name" $at $name) }}{{ end -}}
+{{- if ne (toString ($e.capability | default "")) "postgres" }}{{ fail (printf "%s: capability %q, want postgres" $at (toString ($e.capability | default ""))) }}{{ end -}}
+{{- if ne (toString ($e.contract | default "")) "v1" }}{{ fail (printf "%s: contract %q, want v1" $at (toString ($e.contract | default ""))) }}{{ end -}}
+{{- $alias := toString ($e.alias | default "") -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,30}$" $alias) }}{{ fail (printf "%s: alias %q is not an alias" $at $alias) }}{{ end -}}
+{{- $consumer := $e.consumer | default dict -}}
+{{- if not (kindIs "map" $consumer) }}{{ fail (printf "%s: consumer is not a map" $at) }}{{ end -}}
+{{- $cns := toString ($consumer.namespace | default "") -}}
+{{- if ne $cns $ns }}{{ fail (printf "%s: consumer.namespace %q is not %s, the namespace of the instance: the binding Job writes the consumer's binding from there" $at $cns $ns) }}{{ end -}}
+{{- $binding := $e.binding | default dict -}}
+{{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end -}}
+{{- $path := toString ($binding.path | default "") -}}
+{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-%s/e[1-9][0-9]{0,8}$" $ns $alias) $path) -}}
+{{- fail (printf "%s: binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>" $at $path $ns $alias) -}}
+{{- end -}}
+{{- $key := printf "%s/%s/%s" $ns $name $alias -}}
+{{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end -}}
+{{- $_ := set $seen $key true -}}
+{{- $base := printf "mounted/data/%s/shared/binding-%s" $ns $alias -}}
+{{- if hasKey $bound $base }}{{ fail (printf "%s: the Context %s is bound to %s, the binding of the Context %s: two consumers of one binding path read each other's credentials" $at $key $base (get $bound $base)) }}{{ end -}}
+{{- $_ := set $bound $base $key -}}
+{{- $role := printf "%s_%s" (trunc 52 $name | trimSuffix "-" | replace "-" "_") (sha256sum $key | trunc 8) -}}
+{{- if regexMatch "^([0-9]|pg_)" $role }}{{ $role = printf "c_%s" $role }}{{ end -}}
+{{- if hasKey $taken $role }}{{ fail (printf "%s: role and database %s of the Context %s is a database or owner of databases[] already" $at $role $key) }}{{ end -}}
+{{- $_ := set $taken $role true -}}
+{{- $resource := printf "%s-%s" (printf "%s-%s" $inst $name | trunc 54 | trimSuffix "-") (sha256sum $key | trunc 8) -}}
+{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "role" $role "resource" $resource) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- /* The write host of the Context keys: the same three shapes as the
+consumer host of templates/role-secrets.yaml (the region-local -rw, or the
+ClusterMesh-global write alias wherever the render emits one). */ -}}
+{{- define "bp-postgres.capabilityHost" -}}
+{{- $ns := include "bp-postgres.namespace" . -}}
+{{- if or (eq (include "bp-postgres.activeHotStandby" .) "true") (eq (include "bp-postgres.meshGlobalServices" .) "true") -}}
+{{- printf "%s.%s.svc.cluster.local" (include "bp-postgres.writeServiceName" .) $ns -}}
+{{- else -}}
+{{- printf "%s-rw.%s.svc.cluster.local" (include "bp-postgres.instanceName" .) $ns -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "bp-postgres.bindingServiceAccount" -}}
+{{- printf "%s-postgres-binding" (trunc 46 .Release.Name | trimSuffix "-") -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.capabilityJob: the Job of one Context, which runs
+`capability-probe bind` or `capability-probe remove` (core/cmd/capability-probe,
+bind.go). Arguments: root (the chart context), ctx (an element of
+bp-postgres.capabilityContexts), mode (bind or remove), name, hook (a Helm
+hook or empty). Two projected tokens: one of audience openbao for the OpenBao
+login of role postgres-binding (platform/openbao), one for the Kubernetes API,
+through which the Job finds the primary and runs psql in it.
+*/ -}}
+{{- define "bp-postgres.capabilityJob" -}}
+{{- $root := .root -}}
+{{- $ctx := .ctx -}}
+{{- $b := $root.Values.capabilityBinding -}}
+{{- $inst := include "bp-postgres.instanceName" $root -}}
+{{- $ns := include "bp-postgres.namespace" $root -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: postgres-binding-{{ .mode }}
+    catalyst.openova.io/context-database: {{ $ctx.role | quote }}
+  {{- with .hook }}
+  annotations:
+    helm.sh/hook: {{ . }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  {{- end }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "bp-postgres.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: postgres-binding-{{ .mode }}
+        catalyst.openova.io/context-database: {{ $ctx.role | quote }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "bp-postgres.bindingServiceAccount" $root }}
+      automountServiceAccountToken: false
+      {{- with $b.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: binding
+          image: {{ printf "%s:%s" $b.image.repository (toString $b.image.tag) | quote }}
+          imagePullPolicy: {{ $b.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - {{ .mode }}
+            - --context={{ $ctx.key }}
+            - --binding-path={{ $ctx.path }}
+            - --cluster={{ $inst }}
+            - --namespace={{ $ns }}
+            - --database={{ $ctx.role }}
+            - --role={{ $ctx.role }}
+            {{- if eq .mode "bind" }}
+            - --host={{ include "bp-postgres.capabilityHost" $root }}
+            - --port=5432
+            - --sslmode=require
+            - --provider=bp-postgres
+            {{- end }}
+            - --openbao-addr={{ $b.openbao.addr | trimSuffix "/" }}
+            - --openbao-auth-path={{ $b.openbao.kubernetesAuthPath }}
+            - --openbao-role={{ $b.openbao.role }}
+            - --wait={{ $b.wait }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml $b.resources | nindent 12 }}
+          volumeMounts:
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+            - name: kube-api
+              mountPath: /var/run/secrets/kube
+              readOnly: true
+      volumes:
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+{{- end }}

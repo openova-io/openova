@@ -2582,12 +2582,13 @@ checks:
 - id: SVC-G04
   title: PostgreSQL binding journey
   owner: SVC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: PostgreSQL binding journey
+  implementation: tests/acceptance/sovereign/internal/suite/check_svc_postgres.go
   delivered_by: SVC-320
 - id: SVC-G05
   title: PostgreSQL swap

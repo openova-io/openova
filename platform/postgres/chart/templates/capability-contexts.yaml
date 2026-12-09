@@ -1,0 +1,128 @@
+{{- /*
+SVC-320 — the capability Contexts of contract postgres v1
+(platform/_capabilities/postgres.yaml, ADR-0020 S7).
+
+Each Context of .Values.databases (bp-postgres.capabilityContexts) gets its
+login role (cluster.yaml, managed roles, no passwordSecret) and its database
+(database.yaml), and here one Job that runs `capability-probe bind`
+(core/cmd/capability-probe): it logs in to OpenBao as role postgres-binding,
+which may write only the shared bindings of its own namespace, sets the role's
+password through psql in the primary and writes the contract keys (type,
+provider, host, port, database, username, password, sslmode, and ca.crt empty:
+the consumer mounts every key, an empty file stands for an absent key) to the
+Context's binding path. No Kubernetes Secret holds them.
+
+The bind Job is not a hook, and a Job's pod template cannot change. Its name is
+a digest of the Context and of the whole Job as rendered (labels with the chart
+and app version, image, arguments, resources), so any change of the rendered
+Job, a new chart version included, renders a new name: Helm deletes the old Job
+and creates the new one instead of patching it. The binder keeps a binding whose
+keys and password still match, so the new run changes nothing. Only the writer
+renders the Jobs: the region the contract names primary, never a replica half
+nor a demoted primary.
+
+ConfigMap <release>-contexts lists the Contexts of the revision, one key per
+Database resource. On an upgrade the chart reads that list as the cluster
+holds it (lookup): a Context in it that is gone from .Values.databases gets a
+pre-upgrade Job that runs `capability-probe remove`, which deletes the binding
+and takes the role's password; the role and the database are kept
+(databaseReclaimPolicy retain). A failed removal fails the upgrade before the
+list changes, so the next attempt renders it again. A member that is not the
+writer keeps a removed Context listed, so the removal waits for the writer.
+helm template has no cluster: it renders no removal.
+*/ -}}
+{{- if ne (toString .Values.enabled) "false" }}
+{{- $contexts := include "bp-postgres.capabilityContexts" . | fromJsonArray }}
+{{- $contract := eq (include "bp-postgres.contractActive" .) "true" }}
+{{- $writer := and (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) (not (include "bp-postgres.primaryDemoted" .)) (or (not $contract) (eq (include "bp-postgres.contractIsPrimary" .) "true")) }}
+{{- $b := .Values.capabilityBinding | default dict }}
+{{- if and $contexts (not (toString (dig "image" "tag" "" $b))) }}
+{{- fail "bp-postgres: databases[] lists capability Contexts but capabilityBinding.image.tag is empty: the capability-probe build pins it" }}
+{{- end }}
+{{- $ns := include "bp-postgres.namespace" . }}
+{{- $release := trunc 30 .Release.Name | trimSuffix "-" }}
+{{- $settings := toJson (dict "binding" $b "instance" (include "bp-postgres.instanceName" .) "namespace" $ns "host" (include "bp-postgres.capabilityHost" .)) }}
+{{- $listed := dict }}
+{{- range $c := $contexts }}
+{{- $_ := set $listed $c.resource (toJson $c) }}
+{{- if $writer }}
+{{- $job := include "bp-postgres.capabilityJob" (dict "root" $ "ctx" $c "mode" "bind" "hook" "" "name" "binding") }}
+---
+{{ include "bp-postgres.capabilityJob" (dict "root" $ "ctx" $c "mode" "bind" "hook" ""
+  "name" (printf "%s-bind-%s" (trunc 25 $release | trimSuffix "-") (sha256sum (printf "%s|%s" (toJson $c) $job) | trunc 16))) }}
+{{- end }}
+{{- end }}
+{{- $previous := lookup "v1" "ConfigMap" $ns (printf "%s-contexts" .Release.Name) }}
+{{- range $resource, $raw := ($previous.data | default dict) }}
+{{- if not (hasKey $listed $resource) }}
+{{- $old := fromJson $raw }}
+{{- $pathRe := printf "^mounted/data/%s/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]{0,8}$" $ns }}
+{{- if or (ne (toString $old.resource) $resource) (ne (toString $old.namespace) $ns) (not $old.key) (not (regexMatch $pathRe (toString $old.path))) (not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" (toString $old.role))) }}
+{{- fail (printf "bp-postgres: ConfigMap %s-contexts holds a Context %s that is not a Context of this chart" $.Release.Name $resource) }}
+{{- end }}
+{{- if $writer }}
+---
+{{ include "bp-postgres.capabilityJob" (dict "root" $ "ctx" $old "mode" "remove" "hook" "pre-upgrade"
+  "name" (printf "%s-rm-%s" (trunc 27 $release | trimSuffix "-") (sha256sum (printf "%s|%s" $raw $settings) | trunc 16))) }}
+{{- else }}
+{{- $_ := set $listed $resource $raw }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $listed }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-contexts
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+data:
+  {{- range $resource, $raw := $listed }}
+  {{ $resource }}: {{ $raw | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "bp-postgres.bindingServiceAccount" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# The binder finds the primary of the instance (pods get/list) and runs psql
+# in it (pods/exec), in the instance's namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "bp-postgres.bindingServiceAccount" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "bp-postgres.bindingServiceAccount" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "bp-postgres.bindingServiceAccount" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "bp-postgres.bindingServiceAccount" . }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- end }}

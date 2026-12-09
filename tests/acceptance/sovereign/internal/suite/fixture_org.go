@@ -140,6 +140,13 @@ func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 // (nil: the chart's defaults), in the first Environment of the Organization
 // org, singleton in the first region, and waits until it is Ready.
 func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any) error {
+	return InstallBlueprintBacked(ctx, cc, org, blueprint, name, values, nil)
+}
+
+// InstallBlueprintBacked is InstallBlueprint with the backing elements of the
+// request: one per capability the Application binds (capability, alias, mode
+// create or reuse, and the instance a reuse names). Nil sends no backing key.
+func InstallBlueprintBacked(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error {
 	if err := fixtureRefuse(cc, org); err != nil {
 		return err
 	}
@@ -172,6 +179,9 @@ func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, nam
 	}
 	body := map[string]any{"blueprint": blueprint, "org": org, "environment": env, "name": name, "topology": "singleton",
 		"placement": map[string]any{"regions": []string{cc.Regions[0].ID}}, "values": values}
+	if backing != nil {
+		body["backing"] = backing
+	}
 	res, err := cc.API.Do(ctx, http.MethodPost, "/catalyst/v1/apps/instances", body)
 	if err != nil {
 		return err

@@ -507,7 +507,57 @@ continuum:
 #       # (e.g. [GF_DATABASE_PASSWORD]) — written from the same value as
 #       # the role Secret, so aliases never drift.
 #       passwordAliases: []
+#
+# SVC-320 — a capability Context of contract postgres v1
+# (platform/_capabilities/postgres.yaml) is an entry that carries
+# `capability`; the install API writes it for a consumer that names the
+# capability postgres:
+#   - name: shop              # the consumer Application
+#     capability: postgres
+#     contract: v1
+#     alias: database         # the consumer's binding alias
+#     consumer:
+#       blueprint: bp-shop
+#       application: shop
+#       namespace: <the instance's namespace>  # the binding Job writes from there
+#       mode: shared
+#     binding:
+#       path: mounted/data/<namespace>/shared/binding-database/e1
+# It gets its own login role and database (both named after the entry and a
+# digest of <namespace>/<name>/<alias>), and the Job of
+# templates/capability-contexts.yaml writes the contract keys to the binding
+# path in OpenBao; no Kubernetes Secret holds them, so a Context takes no
+# owner, passwordSecret nor reflect.
 databases: []
+
+# ── Capability binding (SVC-320) ────────────────────────────────────────
+# The Job that writes the keys of each capability Context of databases[]
+# (templates/capability-contexts.yaml): `capability-probe bind` of
+# core/cmd/capability-probe. image.tag is pinned by the capability-probe
+# build (.github/workflows/build-capability-probe.yaml); the render fails
+# while databases[] lists a Context and the tag is empty.
+capabilityBinding:
+  image:
+    repository: ghcr.io/openova-io/openova/capability-probe
+    # Pinned by the promote job of build-capability-probe.yaml, by this marker.
+    tag: ""  # capability-probe pin
+    pullPolicy: IfNotPresent
+  imagePullSecrets:
+    - name: ghcr-pull
+  openbao:
+    addr: http://openbao.openbao.svc.cluster.local:8200
+    kubernetesAuthPath: kubernetes
+    # The OpenBao role of platform/openbao (_config.tpl): it may write only the
+    # shared bindings of the caller's namespace.
+    role: postgres-binding
+  # How long the binder waits for the role and the database to exist.
+  wait: 8m
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 64Mi
 
 # ── Role passwords (SEC-231) ────────────────────────────────────────────
 # The password of each binding owner is born in OpenBao through

@@ -252,6 +252,10 @@ spec:
     contract: v1
     alias: objects
     optional: true
+  - capability: postgres
+    contract: v1
+    alias: database
+    optional: true
   manifests:
     chart: bp-capability-probe
   source:
@@ -2940,6 +2944,10 @@ spec:
   visibility: listed
   class: data-service
   lifecycle: experimental
+  provides:
+  - capability: postgres
+    contract: v1
+    implementation: in-cluster
   shareable: true
   contextSchema:
     kind: db

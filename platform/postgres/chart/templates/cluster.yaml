@@ -106,7 +106,7 @@ spec:
   {{- end }}
 
 {{- if $demoted }}
-  {{- $bootFirst := first .Values.databases }}
+  {{- $bootFirst := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}
   {{- $rejoinDb := (default (dict) $bootFirst).name | default "app" }}
   {{- $rejoinOwner := (default (dict) $bootFirst).owner | default "app" }}
   # ── #6149 REJOIN shape — replica cluster of region-B ──────────────
@@ -192,7 +192,7 @@ spec:
       provisioned declaratively via Database CRs (database.yaml). When no
       bindings are declared, fall back to a neutral `app` database.
       */ -}}
-      {{- $first := first .Values.databases }}
+      {{- $first := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}
       database: {{ (default (dict) $first).name | default "app" | quote }}
       owner: {{ (default (dict) $first).owner | default "app" | quote }}
       {{- /*
@@ -350,13 +350,18 @@ spec:
        internal/management/controller/roles/roles.go 85-89). */ -}}
   {{- $dbStatic := (include "bp-postgres.staticRoles" . | fromJson).static }}
   {{- $retired := include "bp-postgres.rolesRetired" . }}
-  {{- $mgdRoles := and (or .Values.databases $dbStatic) (not $demoted) $writer }}
+  {{- /* SVC-320: the login role of each capability Context (bp-postgres.capabilityContexts):
+       no passwordSecret, the binding Job (capability-contexts.yaml) sets the
+       password and writes it to the Context's binding path. */ -}}
+  {{- $legacy := (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}
+  {{- $capCtx := include "bp-postgres.capabilityContexts" . | fromJsonArray }}
+  {{- $mgdRoles := and (or $legacy $dbStatic $capCtx) (not $demoted) $writer }}
   {{- if or $mgdRoles $meshSvc }}
   managed:
     {{- if $mgdRoles }}
     roles:
       {{- $seenOwners := dict }}
-      {{- range .Values.databases }}
+      {{- range $legacy }}
       {{- if not (hasKey $seenOwners .owner) }}
       {{- $_ := set $seenOwners .owner true }}
       - name: {{ .owner | quote }}
@@ -377,6 +382,11 @@ spec:
         {{- with .setRole }}
         inRoles: [{{ . | quote }}]
         {{- end }}
+      {{- end }}
+      {{- range $capCtx }}
+      - name: {{ .role | quote }}
+        ensure: present
+        login: true
       {{- end }}
     {{- end }}
     {{- if $meshSvc }}

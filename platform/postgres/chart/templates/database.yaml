@@ -35,7 +35,7 @@ goes back to false.
 {{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) (not (include "bp-postgres.primaryDemoted" .)) }}
 {{- $ctx := . }}
 {{- $test := include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
-{{- range .Values.databases }}
+{{- range (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
@@ -75,5 +75,25 @@ spec:
     - name: function_test
       owner: function_test
   {{- end }}
+{{- end }}
+{{- /* SVC-320: the database of each capability Context, owned by its login
+     role (cluster.yaml); both are named by bp-postgres.capabilityContexts. */ -}}
+{{- range (include "bp-postgres.capabilityContexts" $ctx | fromJsonArray) }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ .resource }}
+  namespace: {{ .namespace }}
+  labels:
+    {{- include "bp-postgres.labels" $ctx | nindent 4 }}
+    catalyst.openova.io/binding-database: {{ .role | quote }}
+    catalyst.openova.io/context-alias: {{ .alias | quote }}
+spec:
+  cluster:
+    name: {{ include "bp-postgres.instanceName" $ctx }}
+  name: {{ .role | quote }}
+  owner: {{ .role | quote }}
+  databaseReclaimPolicy: retain
 {{- end }}
 {{- end }}
