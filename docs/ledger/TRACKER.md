@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T10:30:11Z` |
+| Last refreshed | `2026-12-09T10:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T10:44 | [#10044](https://github.com/openova-io/openova/pull/10044) | #7087 | docs(ledger): plan update |
+| 2026-12-09T10:37 | [#10043](https://github.com/openova-io/openova/pull/10043) | #7087 | docs(ledger): plan update |
+| 2026-12-09T10:32 | [#10042](https://github.com/openova-io/openova/pull/10042) | #7087 | docs(ledger): plan update |
 | 2026-12-09T10:25 | [#10041](https://github.com/openova-io/openova/pull/10041) | #7087 | docs(ledger): plan update |
 | 2026-12-09T10:14 | [#10040](https://github.com/openova-io/openova/pull/10040) | #7087 | docs(ledger): plan update |
 | 2026-12-09T09:27 | [#10038](https://github.com/openova-io/openova/pull/10038) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-09T01:36 | [#10004](https://github.com/openova-io/openova/pull/10004) | #7087 | docs(ledger): plan update |
 | 2026-12-09T01:02 | [#10003](https://github.com/openova-io/openova/pull/10003) | #7087 | docs(ledger): plan update |
 | 2026-12-09T01:00 | [#10002](https://github.com/openova-io/openova/pull/10002) | #7087 | docs(ledger): plan update |
-| 2026-12-09T00:42 | [#10001](https://github.com/openova-io/openova/pull/10001) | #7087 | docs(ledger): plan update |
-| 2026-12-09T07:03 | [#10000](https://github.com/openova-io/openova/pull/10000) | #9997 | feat(keycloak): open-banking realm profile as chart data, ap |
-| 2026-12-07T22:01 | [#9998](https://github.com/openova-io/openova/pull/9998) | #7087 | docs(ledger): plan update |
 
 ---
 
