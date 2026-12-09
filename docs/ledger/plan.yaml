@@ -41733,6 +41733,7 @@ packages:
   depends_on: [CLD-175, INF-220]
   after: [CLD-075, FND-011]
   touches:
+  - .github/workflows/foundation-gate.yaml
   - .github/workflows/intent-lock-apiserver.yaml
   - clusters/_template/providers/huawei/compositions/virtualmachine-native.yaml
   - clusters/_template/providers/huawei/kustomization.yaml
@@ -41773,7 +41774,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./internal/suite/ && go test -count=1 ./internal/suite/ > /dev/null && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestINFG03' ./internal/suite/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestINFG03(Registered|Walk|State|Image|Render|Composition|Free|NoCheckout|NoPublicAddress|Instance|Engine|NoRegion|Remove) \\(')\" && test \"$n\" = 13"
+    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./internal/suite/ && go test -count=1 ./internal/suite/ > /dev/null && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestINFG03' ./internal/suite/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestINFG03(Registered|Walk|State|Image|Render|Composition|Free|NoCheckout|NoPublicAddress|Instance|Engine|NoRegion|Remove|StartUpData) \\(')\" && test \"$n\" = 14"
   - id: A2
     run: "set -o pipefail && c=platform/crossplane-claims/chart && bash \"$c/tests/composition-validate.sh\" > /dev/null && bash \"$c/tests/function-test-render.sh\" > /dev/null && out=\"$(cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^TestVirtualMachineRules$' .)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: TestVirtualMachineRules ')\" && test \"$n\" = 1"
   - id: A3
@@ -41789,7 +41790,7 @@ packages:
     files: 60
     lines: 3900
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: A virtual machine is a VirtualMachine object of bp-crossplane-claims, judged by the API server on create and on change, which each pack's Composition makes the unit Workspace of its module day2/virtualmachine; the pack templates become VirtualMachine objects, the machine-image catalogue has its schema, the intent lock covers virtualmachines, and gate check INF-G03 walks a VirtualMachine, left expected-fail.
 - id: INF-240
