@@ -4618,7 +4618,7 @@ packages:
   size: M
   lane: RAILS
   depends_on: [FND-141, FND-017]
-  after: [FND-062, FND-027, FND-029, FND-018, FND-019, FND-024, FND-025, FND-046, FND-130, NET-310, SVC-150, SVC-160, SVC-161]
+  after: [FND-062, FND-027, FND-029, FND-018, FND-019, FND-024, FND-025, FND-046, FND-130, NET-310, SVC-150, SVC-160, SVC-161, AIP-321]
   touches:
   - .github/actions/deploy-bump/action.yaml
   - .github/workflows/chart-auto-bump.yaml
@@ -40314,6 +40314,8 @@ packages:
   depends_on: [AIP-141, AIP-320]
   after: [FND-011]
   touches:
+  - .github/workflows/blueprint-release.yaml
+  - .github/workflows/chart-tests-pr.yaml
   - clusters/_template/bootstrap-kit/01-cilium.yaml
   - clusters/_template/bootstrap-kit/81-bp-model-gateway.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
@@ -40324,6 +40326,8 @@ packages:
   - core/controllers/pkg/upstream/upstream_test.go
   - core/services/model-meter/main.go
   - core/services/model-meter/main_test.go
+  - core/services/model-meter/meter/meter.go
+  - core/services/model-meter/meter/meter_test.go
   - core/services/model-meter/upstream_key.go
   - core/services/model-meter/upstream_key_test.go
   - docs/contracts/c5-upstream-variables.schema.json
@@ -40360,6 +40364,8 @@ packages:
   - platform/sovereign-tls-vars/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main_test.go
   - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/record_test.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe_model_key_aip321_test.go
   - products/catalyst/bootstrap/api/internal/modelkeys/issue.go
   - products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go
   - products/catalyst/bootstrap/api/internal/modelkeys/modelkeys_test.go
@@ -40384,11 +40390,11 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "out=\"$(cd core/services/model-meter && go vet ./... && go test -count=1 ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestStoreUpstreamKeyWritesTheKeyAtThePathTheMeterMounts|TestStoreUpstreamKeyRefusals|TestUpstreamKeySubcommand)$' .)\" && test \"$(grep -c -E '^--- PASS: (TestStoreUpstreamKeyWritesTheKeyAtThePathTheMeterMounts|TestStoreUpstreamKeyRefusals|TestUpstreamKeySubcommand) ' <<<\"$out\")\" = 3"
+    run: "out=\"$(cd core/services/model-meter && go vet ./... && go test -count=1 ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestStoreUpstreamKeyWritesTheKeyAtThePathTheMeterMounts|TestStoreUpstreamKeyRefusals|TestUpstreamKeySubcommand|TestChildUsageIsNoOrganizationEvent)$' . ./meter/)\" && test \"$(grep -c -E '^--- PASS: (TestStoreUpstreamKeyWritesTheKeyAtThePathTheMeterMounts|TestStoreUpstreamKeyRefusals|TestUpstreamKeySubcommand|TestChildUsageIsNoOrganizationEvent) ' <<<\"$out\")\" = 4"
   - id: A2
     run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/modelkeys/... && go test -count=1 ./internal/modelkeys/... && NO_COLOR=1 go test -count=1 -v -run '^(TestChildNames|TestIssue|TestIssueRefusals|TestRevokeAndCheck|TestChildRegistryNotTheChilds|TestTenantNamedLikeAChild|TestRoutesRefuseAChildsOrganization)$' ./internal/modelkeys/)\" && test \"$(grep -c -E '^--- PASS: (TestChildNames|TestIssue|TestIssueRefusals|TestRevokeAndCheck|TestChildRegistryNotTheChilds|TestTenantNamedLikeAChild|TestRoutesRefuseAChildsOrganization) ' <<<\"$out\")\" = 7"
   - id: A3
-    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/provisioner/... ./cmd/tfvars-regenerate/... && go test -count=1 ./internal/provisioner/... ./cmd/tfvars-regenerate/... && NO_COLOR=1 go test -count=1 -v -run '^(TestModelUpstream|TestWriteTfvars_ModelUpstream|TestModelUpstreamKey|TestModelUpstreamKeyConcurrent|TestRevokeModelKey)$' ./internal/provisioner/)\" && test \"$(grep -c -E '^--- PASS: (TestModelUpstream|TestWriteTfvars_ModelUpstream|TestModelUpstreamKey|TestModelUpstreamKeyConcurrent|TestRevokeModelKey) ' <<<\"$out\")\" = 5"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/provisioner/... ./cmd/tfvars-regenerate/... && go test -count=1 ./internal/provisioner/... ./cmd/tfvars-regenerate/... && NO_COLOR=1 go test -count=1 -v -run '^(TestModelUpstream|TestWriteTfvars_ModelUpstream|TestModelUpstreamKey|TestModelUpstreamKeyConcurrent|TestRevokeModelKey|TestModelKeyIDNormalisesTheFQDN)$' ./internal/provisioner/)\" && test \"$(grep -c -E '^--- PASS: (TestModelUpstream|TestWriteTfvars_ModelUpstream|TestModelUpstreamKey|TestModelUpstreamKeyConcurrent|TestRevokeModelKey|TestModelKeyIDNormalisesTheFQDN) ' <<<\"$out\")\" = 6"
   - id: A4
     run: "out=\"$(cd core/controllers && go vet ./pkg/upstream/... && go test -count=1 ./pkg/upstream/... && NO_COLOR=1 go test -count=1 -v -run '^TestParentModelUpstreamRule$' ./pkg/upstream/)\" && test \"$(grep -c -E '^--- PASS: TestParentModelUpstreamRule ' <<<\"$out\")\" = 1"
   - id: A5
@@ -40405,6 +40411,10 @@ packages:
     run: "out=\"$(cd tests/e2e/bootstrap-kit && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^TestBootstrapSeed' .)\" && test \"$(grep -c -E '^--- PASS: TestBootstrapSeed' <<<\"$out\")\" = 7"
   - id: A11
     run: "s=\"$(yq '.checks[] | select(.id == \"AIP-G05\") | .state' docs/ledger/gates.yaml)\" && test \"$s\" = required"
+  - id: A12
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/handler/ && NO_COLOR=1 go test -count=1 -v -run 'Wipe' ./internal/handler/)\" && test \"$(grep -c -E '^--- PASS: TestWipeRevokesTheModelKey ' <<<\"$out\")\" = 1"
+  - id: A13
+    run: "out=\"$(CI=true AGENTGATEWAY_BIN=/nonexistent bash platform/model-gateway/chart/tests/credential-proxy.sh 2>&1 || true)\" && grep -q -F 'FAIL: credential-proxy: no agentgateway binary in CI' <<<\"$out\" && test \"$(grep -l -F 'AGENTGATEWAY_BIN=$RUNNER_TEMP/agentgateway' .github/workflows/chart-tests-pr.yaml .github/workflows/blueprint-release.yaml | wc -l)\" = 2"
   rollback: revert
   adr: null
   due: null
@@ -40412,9 +40422,9 @@ packages:
     files: 75
     lines: 3300
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: 'A Sovereign that holds no model sign-in reaches the model gateway of its parent end to end. (1) At provisioning the parent issues a virtual key for the child and hands it down through the same copy path as the registry credential, and the child stores it in its own OpenBao at mounted/data/model-gateway/sa/model-meter/upstream-key/e1, the path the meter mounts. (2) The parent publishes its model gateway to its children by a route on its gateway, off by default, to a listener of its own that admits a key issued to a child and nothing else: an agent token of the parent and the key of an ordinary Organization are refused there. (3) The variables document carries the parent''s model endpoint beside ORIGIN_PARENT_FQDN, and kit slot 81 switches the back end upstream on with that endpoint for a child that holds no sign-in and depends on the secrets-store driver (slot 15b). (4) Gate check AIP-G05 is made required. (5) A child''s key is held under an Organization name no tenant Organization can have, refused when another holds that name; a destroy of the child''s deployment revokes the key, a key kept from an earlier run is reused only while the parent holds it valid, and two runs of one deployment at once give one key.'
+  delivers: 'A Sovereign that holds no model sign-in reaches the model gateway of its parent end to end. (1) At provisioning the parent issues a virtual key for the child and hands it down through the same copy path as the registry credential, and the child stores it in its own OpenBao at mounted/data/model-gateway/sa/model-meter/upstream-key/e1, the path the meter mounts. (2) The parent publishes its model gateway to its children by a route on its gateway, off by default, to a listener of its own that admits a key issued to a child and nothing else: an agent token of the parent and the key of an ordinary Organization are refused there. (3) The variables document carries the parent''s model endpoint beside ORIGIN_PARENT_FQDN, and kit slot 81 switches the back end upstream on with that endpoint for a child that holds no sign-in and depends on the secrets-store driver (slot 15b). (4) Gate check AIP-G05 is made required. (5) A child''s key is held under an Organization name no tenant Organization can have, refused when another holds that name; a destroy or a wipe of the child''s deployment revokes the key (a failed revoke is stated in the wipe''s outcome), a key kept from an earlier run is reused only while the parent holds it valid, and two runs of one deployment at once give one key. (6) A request a child''s key admitted publishes no Organization usage event; its usage stays readable per child in the meter''s metrics. (7) CI runs the policy test with agentgateway v1.7.0 pinned by digest and fails without it.'
 - id: INF-010
   title: Guard for the machine plane
   area: INF
