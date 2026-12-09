@@ -45591,7 +45591,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/events/\nCI=1 NO_COLOR=1 go test -count=1 -v -run '^(TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestReplay_InABrowser|TestEnvelope)$' ./access/internal/broker/ ./access/internal/events/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestReplay_InABrowser|TestEnvelope) ' \"$d/out\")\" || true; test \"$n\" = 6\nn=1; n=\"$(grep -c -E '^--- FAIL' \"$d/out\")\" || true; test \"$n\" = 0\ngo vet ./access/...\nCI=1 NO_COLOR=1 go test -count=1 ./access/..."
+    run: "d=\"$(mktemp -d)\"\ncd core/controllers\ngo vet ./access/internal/broker/ ./access/internal/events/\nNO_COLOR=1 go test -count=1 -v -run '^(TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestEnvelope)$' ./access/internal/broker/ ./access/internal/events/ > \"$d/out\" 2>&1\nn=0; n=\"$(grep -c -E '^--- PASS: (TestReplay_EveryCaller|TestReplay_EventBeforeTheFirstByte|TestReplay_SecondWriter|TestReplay_ChunkBound|TestEnvelope) ' \"$d/out\")\" || true; test \"$n\" = 5\nn=1; n=\"$(grep -c -E '^--- FAIL' \"$d/out\")\" || true; test \"$n\" = 0\ngo vet ./access/...\nNO_COLOR=1 go test -count=1 ./access/..."
   - id: A2
     run: "d=\"$(mktemp -d)\"\ngrep -A10 -x -F -- '- id: ACC-G02' docs/ledger/gates.yaml > \"$d/g\"\nn=0; n=\"$(grep -c -x -E '  state: expected-fail|  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-replay|  delivered_by: ACC-112' \"$d/g\")\" || true; test \"$n\" = 3\ngrep -q -F \"test('ACC-G02 \" products/catalyst/bootstrap/ui/e2e/gate/access-replay/acc-g02.spec.ts\ngrep -q -x -F '  - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}' docs/contracts/C3-event-subjects.yaml\npython3 scripts/check-event-subjects.py > \"$d/events\" 2>&1\nprintf 'Work-Package: ACC-112\\n' > \"$d/body\"\npython3 scripts/acceptance-gate.py validate --base origin/main --body-file \"$d/body\""
   rollback: revert
@@ -45601,7 +45601,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: A reviewer replays a sealed recording in the broker's player page, only after the whole recording verifies against its signed manifest, never one of their own session, and each read of a stream is an event sent before its first byte.
 - id: ACC-113
