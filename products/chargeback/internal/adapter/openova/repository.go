@@ -66,6 +66,14 @@ type Repository interface {
 	// package (spec.commerce.prepaidAmount), credited on its first
 	// statement (DESIGN.md §22.11).
 	SetSourcePrepaid(ctx context.Context, sourceID string, amount store.Decimal) error
+	// MarkOfferCommitted records that the cluster holds the published offer
+	// of this version and content hash (committed_at); marked reports whether
+	// this call set it.
+	MarkOfferCommitted(ctx context.Context, version int64, hash string) (marked bool, err error)
+	// OfferNotCommitted returns the newest published version when the
+	// cluster has not received it and it is at least age old: the
+	// publication whose outcome is still open.
+	OfferNotCommitted(ctx context.Context, age time.Duration) (version int64, createdAt time.Time, ok bool, err error)
 }
 
 var _ Repository = (*store.Store)(nil)

@@ -11,6 +11,8 @@
 #      exposure until the planned oauth2-proxy sidecar Wave lands.
 
 set -euo pipefail
+# The seven kinds templates/gateway-api-kinds-required.yaml refuses to render without.
+GWAPI_V1_KINDS="gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
 chart_dir="$(cd "$(dirname "$0")/.." && pwd)"
 helm="${HELM_BIN:-helm}"
@@ -18,6 +20,7 @@ helm="${HELM_BIN:-helm}"
 "$helm" dependency build "$chart_dir" >/dev/null 2>&1 || true
 
 base_args=(
+  --api-versions "$GWAPI_V1_KINDS"
   --set catalystOverlay.hubbleUI.enabled=true
   --set catalystOverlay.hubbleUI.sovereignFQDN=smoke.example.com
   --set cilium.clustermesh.apiserver.service.lbIpam.enabled=false

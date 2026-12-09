@@ -477,8 +477,13 @@ func TestReadOrgCommerce(t *testing.T) {
 	if f.PlanSlug != "s" || f.PlanFromPackage {
 		t.Fatalf("plan = %q from package %v, want spec.planSlug s", f.PlanSlug, f.PlanFromPackage)
 	}
-	// Not a package: flexi has none, an unknown plan is none, a non-plan SKU is none.
-	for _, sku := range []string{"plan.flexi", "plan.platinum", "addon.backup", ""} {
+	// A package the sovereign-admin made is a plan: the engine holds no list.
+	f, _ = readOrg(orgUnstructured("custom", func(spec map[string]any) { delete(spec, "planSlug"); withCommerce("plan.platinum", nil, nil)(spec) }))
+	if f.PlanSlug != "platinum" || !f.PlanFromPackage {
+		t.Fatalf("plan = %q from package %v, want platinum from the package", f.PlanSlug, f.PlanFromPackage)
+	}
+	// Not a package: flexi has none, a SKU off the package pattern is none, a non-plan SKU is none.
+	for _, sku := range []string{"plan.flexi", "plan.x l!", "plan.-x", "addon.backup", ""} {
 		f, _ = readOrg(orgUnstructured("odd", func(spec map[string]any) { withCommerce(sku, nil, nil)(spec) }))
 		if f.PlanSlug != "s" || f.PlanFromPackage {
 			t.Fatalf("packageSKU %q alone → plan %q from package %v, want the default s", sku, f.PlanSlug, f.PlanFromPackage)

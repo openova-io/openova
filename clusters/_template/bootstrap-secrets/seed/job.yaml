@@ -33,6 +33,13 @@
 # through files in memory (emptyDir medium Memory), into kubectl create
 # --from-env-file or a merge patch read from a file (stringData, so the seed
 # stores each value as that text), never through a command line.
+#
+# MODEL_UPSTREAM_KEY (the Secret model-upstream-key) has no line in
+# SEED_ENTRIES: its value is empty on every Sovereign that does not use its
+# parent's model gateway, and on a Sovereign installed before it joined the
+# seed, so the builder would fail on it. First boot alone writes it; a seed
+# that lacks it renders the key empty, which the model gateway refuses only
+# when its back end upstream is on (that Sovereign was provisioned with it).
 apiVersion: v1
 kind: ConfigMap
 metadata:

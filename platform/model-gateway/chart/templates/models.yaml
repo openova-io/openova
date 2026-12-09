@@ -36,6 +36,12 @@ spec:
       kind: Gateway
       name: model-gateway
       sectionName: llm
+{{- if $.Values.publish.enabled }}
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+      sectionName: children
+{{- end }}
 {{- if eq .backend "transcription" }}
   provider: OpenAI
   baseURL: http://meter-{{ .backend }}.{{ $.Release.Namespace }}.svc.cluster.local:8080/v1

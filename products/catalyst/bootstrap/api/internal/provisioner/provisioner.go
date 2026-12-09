@@ -786,6 +786,15 @@ type Request struct {
 	// during otech24). json:"-" — never accepted from the wizard payload.
 	HarborRobotToken string `json:"-"`
 
+	// ModelUpstreamKey — the virtual key this Sovereign's model gateway
+	// issued for the new one (AIP-321), set by Provision before
+	// writeTfvars when CATALYST_MODEL_GATEWAY_URL names the gateway
+	// (parentModelURL). cloud-init seeds it as Secret
+	// flux-system/model-upstream-key, which the child's slot 81 stores
+	// in its own OpenBao for the meter's upstream back end. json:"-" —
+	// never accepted from the wizard payload.
+	ModelUpstreamKey string `json:"-"`
+
 	// PowerDNSAPIKey — contabo PowerDNS API key (PR #681 followup).
 	// The Sovereign-side bp-cert-manager-powerdns-webhook calls
 	// pdns.openova.io to write DNS-01 challenge TXT records into
@@ -2342,6 +2351,12 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		return nil, err
 	}
 
+	// AIP-321: the virtual key of this Sovereign's model gateway for the new
+	// one, before the variables file that hands it down is written.
+	if req.ModelUpstreamKey, err = modelUpstreamKey(ctx, deployDir, req); err != nil {
+		return nil, err
+	}
+
 	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
 	// in the working directory at apply time.
 	// Mode minted: from the child request, refused if they hold an account value.
@@ -2638,6 +2653,14 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		case events <- Event{Time: time.Now().UTC().Format(time.RFC3339), Phase: phase, Level: level, Message: msg}:
 		default:
 		}
+	}
+
+	// The child's virtual key of this Sovereign's model gateway ends with it
+	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
+	// wipe can be run again.
+	if err := RevokeModelKey(ctx, req); err != nil {
+		emit("tofu-destroy", "error", err.Error())
+		return err
 	}
 
 	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
@@ -3350,6 +3373,11 @@ func writeTfvars(deployDir string, req Request) error {
 		// through to anonymous Harbor pulls.
 		"harbor_robot_token": req.HarborRobotToken,
 
+		// The virtual key of the parent's model gateway (AIP-321), empty
+		// when the parent publishes no gateway. cloud-init seeds it as
+		// Secret flux-system/model-upstream-key.
+		"model_upstream_key": req.ModelUpstreamKey,
+
 		// Cloud-init kubeconfig postback (issue #183, Option D). The
 		// catalyst-api stamps deployment_id + kubeconfig_bearer_token
 		// onto the Request before writeTfvars is called: deployment_id
@@ -3556,6 +3584,11 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	}
 	v := upstream.Served(parentFQDN, own)
 	v.ParentAPIURL = strings.TrimSpace(apiURL)
+	// AIP-321: the parent's model gateway, switched on with the key issued for
+	// this child (modelUpstream).
+	if v.ParentModelURL, v.ParentModelUpstream, err = modelUpstream(parentModelURL(), req.ModelUpstreamKey); err != nil {
+		return nil, fmt.Errorf("variables document: %w", err)
+	}
 	v.HandoverAuto = req.FireCutoverOnHandover == nil || *req.FireCutoverOnHandover
 	v.LocalRegistryHost = "registry." + strings.ToLower(strings.TrimSpace(req.SovereignFQDN))
 	v.K3sVersion = moduleK3sVersion
@@ -4899,4 +4932,191 @@ func DeriveClusterMeshID(req Request) int {
 // document names it as its parent's API address.
 func parentAPIURL() string {
 	return env("CATALYST_API_PUBLIC_URL", "https://console.openova.io/sovereign")
+}
+
+// parentModelURL is the address of this Sovereign's model gateway as its
+// children reach it, https://<host> of the route the gateway publishes
+// (bp-model-gateway publish.hostname, AIP-321). Empty, the default and the
+// mothership's value, means the parent publishes no gateway: a child gets no
+// key and keeps its upstream back end off.
+func parentModelURL() string {
+	return strings.TrimSpace(os.Getenv("CATALYST_MODEL_GATEWAY_URL"))
+}
+
+// modelGatewayAddress is the form of the address of a published model
+// gateway: https://<host>, no port, no path. It is the pattern of
+// ORIGIN_PARENT_MODEL_URL in contract C5 and of backends.upstream.url in
+// bp-model-gateway.
+var modelGatewayAddress = regexp.MustCompile(`^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
+
+// modelUpstream decides the two model keys of a child's variables document
+// (AIP-321) from the address of this Sovereign's published model gateway and
+// the virtual key issued for the child:
+//
+//	address  key   ORIGIN_PARENT_MODEL_URL  ORIGIN_PARENT_MODEL_UPSTREAM
+//	empty    any   empty                    false (nothing to reach)
+//	invalid  any   refused
+//	valid    empty the address              false (no key to sign in with)
+//	valid    set   the address              true
+func modelUpstream(address, key string) (string, bool, error) {
+	if address == "" {
+		return "", false, nil
+	}
+	if !modelGatewayAddress.MatchString(address) {
+		return "", false, fmt.Errorf("CATALYST_MODEL_GATEWAY_URL is %q; it must be https://<host> with no port and no path, the address of the route the model gateway publishes", address)
+	}
+	return address, key != "", nil
+}
+
+// ModelKeyIssuer issues a virtual key of this Sovereign's model gateway for
+// the new Sovereign childFQDN of deployment deploymentID and returns it
+// (AIP-321). Package modelkeys registers the one the engine runs with.
+type ModelKeyIssuer func(ctx context.Context, childFQDN, deploymentID string) (string, error)
+
+// modelKeyIssuer is the registered ModelKeyIssuer. It is atomic: Provision
+// reads it on a provisioning goroutine while the engine's start sets it.
+var modelKeyIssuer atomic.Pointer[ModelKeyIssuer]
+
+// SetModelKeyIssuer registers issue as the issuer Provision calls.
+func SetModelKeyIssuer(issue ModelKeyIssuer) { modelKeyIssuer.Store(&issue) }
+
+// ModelKeyRevoker revokes the virtual key of this Sovereign's model gateway
+// that the Sovereign childFQDN of deployment deploymentID was given; a key
+// that is not registered is already revoked (AIP-321).
+type ModelKeyRevoker func(ctx context.Context, childFQDN, deploymentID string) error
+
+// ModelKeyChecker reports whether key is the registered virtual key of the
+// Sovereign childFQDN of deployment deploymentID (AIP-321).
+type ModelKeyChecker func(ctx context.Context, childFQDN, deploymentID, key string) (bool, error)
+
+var (
+	// modelKeyRevoker and modelKeyChecker are registered as modelKeyIssuer is.
+	modelKeyRevoker atomic.Pointer[ModelKeyRevoker]
+	modelKeyChecker atomic.Pointer[ModelKeyChecker]
+	// modelKeyLocks holds a *sync.Mutex per deployment (modelKeyID): two runs
+	// of one deployment take its key one after the other.
+	modelKeyLocks sync.Map
+	// modelKeyMemo holds the key a run of a deployment took, until its
+	// variables file holds it: a second run of the deployment reuses it after
+	// a check, so one key results. RevokeModelKey forgets it.
+	modelKeyMemo sync.Map
+)
+
+// SetModelKeyRevoker registers revoke as the revoker RevokeModelKey calls.
+func SetModelKeyRevoker(revoke ModelKeyRevoker) { modelKeyRevoker.Store(&revoke) }
+
+// SetModelKeyChecker registers check as the checker of a kept key.
+func SetModelKeyChecker(check ModelKeyChecker) { modelKeyChecker.Store(&check) }
+
+// modelKeyID names the key of the Sovereign of req in modelKeyLocks and modelKeyMemo.
+func modelKeyID(req Request) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.SovereignFQDN), ".")) + "/" + strings.ToLower(strings.TrimSpace(req.DeploymentID))
+}
+
+// lockModelKey takes the lock of the key of the Sovereign of req and returns its release.
+func lockModelKey(req Request) func() {
+	m, _ := modelKeyLocks.LoadOrStore(modelKeyID(req), &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// RevokeModelKey ends the virtual key of this Sovereign's model gateway that
+// the Sovereign of req was given: the key ends with the child. Destroy calls
+// it before it destroys anything and fails when it fails; the wipe of a
+// deployment (handler/wipe.go) calls it before its provider's wipe (WipeThrough), or through
+// Destroy on its fallback, and states a failed revoke in the wipe's outcome. It
+// does nothing when the gateway is not published (no key was issued); a key
+// that is not registered is already revoked. A child that is handed over keeps
+// its key: hand-over does not call it.
+func RevokeModelKey(ctx context.Context, req Request) error {
+	address := parentModelURL()
+	if address == "" {
+		return nil
+	}
+	defer lockModelKey(req)()
+	revoke := modelKeyRevoker.Load()
+	if revoke == nil || *revoke == nil {
+		return fmt.Errorf("the model gateway of this Sovereign is published at %s, but no revoker of its virtual keys is registered, so the key of %s cannot be revoked", address, req.SovereignFQDN)
+	}
+	if err := (*revoke)(ctx, req.SovereignFQDN, req.DeploymentID); err != nil {
+		return fmt.Errorf("revoke the virtual key of the model gateway at %s for %s: %w", address, req.SovereignFQDN, err)
+	}
+	modelKeyMemo.Delete(modelKeyID(req))
+	return nil
+}
+
+// WipeThrough is the provider path of the wipe of a deployment (handler/wipe.go):
+// it revokes the virtual key of this Sovereign's model gateway that the Sovereign
+// of req was given (RevokeModelKey), as Destroy does on the fallback, then runs
+// the wipe of cp. A failed revoke does not stop the wipe: emit states it in an
+// error event naming the Sovereign, and the returned error states it, so the
+// wipe's outcome holds it (the wipe completes with errors).
+func WipeThrough(ctx context.Context, cp providers.CloudProvider, spec providers.WipeSpec, req Request, emit func(phase, level, msg string), progress func(msg string)) (*providers.WipeResult, error) {
+	var revoked error
+	if err := RevokeModelKey(ctx, req); err != nil {
+		emit("wipe", "error", "the virtual key of "+req.SovereignFQDN+" at this Sovereign's model gateway was NOT revoked and stays valid there: "+err.Error())
+		revoked = fmt.Errorf("model key revoke: %w", err)
+	}
+	res, err := cp.Wipe(ctx, spec, progress)
+	return res, errors.Join(err, revoked)
+}
+
+// modelUpstreamKey returns the virtual key of this Sovereign's model gateway
+// for the Sovereign of req: none when the gateway is not published
+// (parentModelURL is empty), else the key an earlier attempt of the same
+// deployment wrote into the variables file of deployDir or an earlier run
+// took (modelKeyMemo), when the registered checker finds it registered, else
+// a key the registered issuer issues now. A kept key is reused because a new
+// one would change the first-boot data of the servers of the earlier attempt;
+// a kept key that was revoked or replaced is not. Two runs of one deployment
+// take its key one after the other (lockModelKey).
+func modelUpstreamKey(ctx context.Context, deployDir string, req Request) (string, error) {
+	address := parentModelURL()
+	if _, _, err := modelUpstream(address, ""); err != nil || address == "" {
+		return "", err
+	}
+	defer lockModelKey(req)()
+	kept, err := tfvarsValues(filepath.Join(deployDir, "tofu.auto.tfvars.json"))
+	if err != nil {
+		return "", fmt.Errorf("read the variables file of an earlier attempt of %s: %w", req.SovereignFQDN, err)
+	}
+	var key string
+	if raw, ok := kept["model_upstream_key"]; ok {
+		if err := json.Unmarshal(raw, &key); err != nil {
+			return "", fmt.Errorf("the variables file of an earlier attempt of %s holds a model_upstream_key that is not a string: %w", req.SovereignFQDN, err)
+		}
+	}
+	if key == "" {
+		if m, ok := modelKeyMemo.Load(modelKeyID(req)); ok {
+			key = m.(string)
+		}
+	}
+	if key != "" {
+		check := modelKeyChecker.Load()
+		if check == nil || *check == nil {
+			return "", fmt.Errorf("the model gateway of this Sovereign is published at %s, but no checker of its virtual keys is registered, so the kept key of %s cannot be validated", address, req.SovereignFQDN)
+		}
+		ok, err := (*check)(ctx, req.SovereignFQDN, req.DeploymentID, key)
+		if err != nil {
+			return "", fmt.Errorf("check the kept virtual key of the model gateway at %s for %s: %w", address, req.SovereignFQDN, err)
+		}
+		if ok {
+			modelKeyMemo.Store(modelKeyID(req), key)
+			return key, nil
+		}
+	}
+	issue := modelKeyIssuer.Load()
+	if issue == nil || *issue == nil {
+		return "", fmt.Errorf("the model gateway of this Sovereign is published at %s, but no issuer of its virtual keys is registered, so %s cannot be given a key", address, req.SovereignFQDN)
+	}
+	key, err = (*issue)(ctx, req.SovereignFQDN, req.DeploymentID)
+	if err != nil {
+		return "", fmt.Errorf("issue a virtual key of the model gateway at %s for %s: %w", address, req.SovereignFQDN, err)
+	}
+	if strings.TrimSpace(key) == "" {
+		return "", fmt.Errorf("the issuer of the model gateway at %s returned an empty virtual key for %s", address, req.SovereignFQDN)
+	}
+	modelKeyMemo.Store(modelKeyID(req), key)
+	return key, nil
 }

@@ -54,14 +54,21 @@ backends:
   upstream:
     # The model gateway of the parent Sovereign (AIP-320), for a Sovereign that
     # holds no model sign-in of its own: url is https://<host> of the parent's
-    # gateway, port 443, required when enabled. The meter sends each request
-    # there with a virtual key the parent issued for this Sovereign, which the
-    # Secrets Store CSI driver mounts from OpenBao path
+    # gateway (its publish.hostname), port 443, required when enabled. The
+    # meter sends each request there with the virtual key the parent issued for
+    # this Sovereign at provisioning, which the Job model-meter-upstream-key
+    # stores at OpenBao path
     # mounted/data/<namespace>/sa/model-meter/upstream-key/e1, key "key", and
-    # with no x-openova- header. Off by default, so no shipped default lets a
-    # sign-in of one party serve another: a child switches it on by an explicit
-    # value in its own slot 81, and names the parent's alias as upstreamModel
-    # of each alias it sends there.
+    # the Secrets Store CSI driver mounts into the meter; it sends no
+    # x-openova- header. Off by default, so no shipped default lets a sign-in of
+    # one party serve another: slot 81 switches it on from the variables
+    # document (ORIGIN_PARENT_MODEL_UPSTREAM, ORIGIN_PARENT_MODEL_URL) for a
+    # child the parent issued a key for. While it is on, every alias of the
+    # back end simulation is served by upstream under its own name, the alias
+    # of the parent's gateway (model-gateway.servedAliases); an alias may also
+    # name upstream itself, with the parent's alias as upstreamModel. Needs a
+    # build of the meter that has the back end and the subcommand upstream-key:
+    # an older meter.image.digest is refused.
     url: ""
     enabled: false
   embedding:
@@ -118,6 +125,19 @@ meter:
   image:
     repository: ghcr.io/openova-io/openova/services-model-meter
     digest: sha256:23698cf723447ff5b147b7e0d2c5ec7036327e8ac212b1895df2c42f55142662
+
+# Publishes the gateway to this Sovereign's children (AIP-321): an HTTPRoute
+# model-gateway on the shared Gateway kube-system/cilium-gateway sends
+# https://<hostname>/ to the gateway's Service model-gateway, port 8080, served
+# directly by the shared Gateway, never by a node port. The gateway's policy
+# model-auth stands in front: a request without an agent token of this
+# Sovereign or a virtual key this Sovereign registered is answered 401. Off by
+# default; primary region only. hostname is models.<sovereign-fqdn>, required
+# when enabled: a child's slot 81 reaches https://<hostname> as its back end
+# upstream.
+publish:
+  enabled: false
+  hostname: ""
 
 # The OpenBao the Secrets Store CSI driver (kit slot 15b) reads the virtual key
 # of the back end upstream from, as bp-axon reads its credential. Read only

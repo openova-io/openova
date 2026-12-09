@@ -494,7 +494,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.88
+  version: 0.1.89
   card:
     title: Chargeback
     summary: Usage ledger, rating and monthly statements for your Organizations and external cloud projects — collect allocation-hours, rate them against a price book, issue statements.
@@ -516,7 +516,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-chargeback
-    version: 0.1.88
+    version: 0.1.89
   topology:
     supported: [singleton]
     defaults:
@@ -557,7 +557,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.4.28
+  version: 1.4.29
   card:
     title: Cilium
     summary: Unified CNI + Service Mesh (eBPF). mTLS via WireGuard, Hubble observability, Gateway API.
@@ -575,7 +575,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cilium
-    version: 1.4.28
+    version: 1.4.29
   topology:
     supported: [singleton]
     defaults:
@@ -1202,7 +1202,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.3.2
+  version: 1.3.3
   card:
     title: Gateway API
     summary: Kubernetes Gateway API CRDs (GatewayClass/Gateway/HTTPRoute) — the north-south traffic contract every Sovereign endpoint is exposed through via Cilium.
@@ -1220,7 +1220,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-gateway-api
-    version: 1.3.2
+    version: 1.3.3
   topology:
     supported: [singleton]
     defaults:
@@ -1470,6 +1470,12 @@ spec:
     launchDefault: true
     ssoEnabled: true
     ssoInitPath: /guacamole/
+  consoleUI:
+    sidebarEntry: false
+    sidebarLabel: Access
+    sidebarRoute: /access
+    sidebarOrder: 48
+    sidebarIcon: M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5zM12 15v2
   sso:
     realm: sovereign
     protocolMapper: oidc
@@ -1666,6 +1672,48 @@ spec:
     realm: sovereign
     protocolMapper: oidc
     silentLogin: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-kagent
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Agent Runtime
+    summary: The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.
+    description: kagent 1.0.1 on the Agent Substrate 1.0.0. Once per cluster, in ate-system, the kagent and Substrate definitions and the shared Substrate, with one bootstrap owner, the platform's own principal. Once per Organization, in its namespace, a kagent controller that watches that namespace only, takes its database credential from Pod Certificates, runs its agents in a gVisor WorkerPool, reaches the models by the model gateway's aliases and the tools by the platform's tool server, each with the caller's own token, and serves A2A on port 8083 inside the cluster to the callers it names. ClusterIP only; the Organization release renders no Secret object.
+    license: Apache-2.0
+    tags: [ai, agent-plane, agents, a2a]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-kagent
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-kagent
+    version: 0.1.0
+  depends:
+  - blueprint: bp-postgres
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+  multiInstance:
+    enabled: false
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

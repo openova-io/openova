@@ -26,6 +26,8 @@
 #   CHART_DIR defaults to the parent directory of this script.
 
 set -euo pipefail
+# The seven kinds templates/gateway-api-kinds-required.yaml refuses to render without.
+GWAPI_V1_KINDS="gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 TMP="$(mktemp -d)"
@@ -46,7 +48,7 @@ fi
 
 # ── Case 1: default render must NOT contain monitoring.coreos.com ────────
 echo "[observability-toggle] Case 1: default render produces no ServiceMonitor"
-helm template smoke-cilium . > "$TMP/default.yaml"
+helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" > "$TMP/default.yaml"
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-cilium contains monitoring.coreos.com references." >&2
   echo "      docs/BLUEPRINT-AUTHORING.md §11.2 forbids this — observability toggles must default false." >&2
@@ -62,7 +64,7 @@ echo "  PASS"
 
 # ── Case 2: opt-in render with toggle=true must succeed ─────────────────
 echo "[observability-toggle] Case 2: opt-in (serviceMonitor.enabled=true) renders cleanly"
-if ! helm template smoke-cilium . \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" \
     --set cilium.prometheus.enabled=true \
     --set cilium.prometheus.serviceMonitor.enabled=true \
     --set cilium.prometheus.serviceMonitor.trustCRDsExist=true \
@@ -79,7 +81,7 @@ echo "  PASS"
 
 # ── Case 3: opt-in to all three observability toggles must succeed ──────
 echo "[observability-toggle] Case 3: explicit serviceMonitor.enabled=false renders cleanly"
-if ! helm template smoke-cilium . \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" \
     --set cilium.prometheus.enabled=false \
     --set cilium.prometheus.serviceMonitor.enabled=false \
     > "$TMP/off.yaml" 2> "$TMP/off.err"; then
@@ -124,7 +126,7 @@ echo "  PASS"
 #   (b) sovereignFQDN auto-derives hubble.<sovereignFQDN>
 #   (c) enabled-but-no-hostname renders nothing (gateway would NACK)
 echo "[observability-toggle] Case 5a: explicit hostname renders HTTPRoute"
-if ! helm template smoke-cilium . \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" \
     --set catalystOverlay.hubbleUI.enabled=true \
     --set catalystOverlay.hubbleUI.hostname=hubble.example.test \
     > "$TMP/hubble-explicit.yaml" 2> "$TMP/hubble-explicit.err"; then
@@ -151,7 +153,7 @@ fi
 echo "  PASS"
 
 echo "[observability-toggle] Case 5b: sovereignFQDN auto-derives hubble.<sovereignFQDN>"
-if ! helm template smoke-cilium . \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" \
     --set catalystOverlay.hubbleUI.enabled=true \
     --set catalystOverlay.hubbleUI.sovereignFQDN=omantel.biz \
     > "$TMP/hubble-derived.yaml" 2> "$TMP/hubble-derived.err"; then
@@ -167,7 +169,7 @@ fi
 echo "  PASS"
 
 echo "[observability-toggle] Case 5c: enabled=true with empty hostname AND empty sovereignFQDN renders no HTTPRoute"
-if ! helm template smoke-cilium . \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" \
     --set catalystOverlay.hubbleUI.enabled=true \
     > "$TMP/hubble-empty.yaml" 2> "$TMP/hubble-empty.err"; then
   echo "FAIL: enabled-but-empty render failed:" >&2

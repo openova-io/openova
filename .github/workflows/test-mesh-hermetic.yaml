@@ -1,29 +1,39 @@
 # test-mesh-hermetic.yaml - the hermetic two-cluster mesh test, on the local provider pack.
 #
 # scripts/local-pack.sh brings the local provider pack up on the runner with two regions, as in
-# conformance-local.yaml. tests/hermetic/mesh/mesh-test.sh then lays the mesh layer over the
-# Cilium of both regions (clustermesh.config, KVStoreMesh, the certificates of the mesh API server
-# from the cert-manager ClusterIssuer sovereign-mesh-ca) and runs three cases:
+# conformance-local.yaml, with the Cilium and Gateway API charts of the tree (--changed).
+# tests/hermetic/mesh/mesh-test.sh then lays the mesh layer over the Cilium of both regions
+# (clustermesh.config, KVStoreMesh, the certificates of the mesh API server from the cert-manager
+# ClusterIssuer sovereign-mesh-ca) and runs five cases:
 #   A  one self-signed authority, the same key pair in both clusters, tls.authMode migration;
+#   D  the first cluster on the published bp-cilium the bootstrap kit pins, the second on the
+#      chart of the tree: a mesh of mixed minors;
+#   E  the first cluster on the chart of the tree again, upgraded by Flux alone: both on the
+#      tree's minor, then the Gateway API checks (the definitions stored as v1, the safe-upgrades
+#      policy owned by its release and refusing a v1.3.0 definition, the Gateway Programmed,
+#      Cilium moved only after bp-gateway-api was Ready, the tree's bp-cilium refusing the old
+#      definitions);
 #   B  one root, an intermediate per cluster, tls.authMode migration;
 #   C  the shape of B when B passed, else of A, with tls.authMode cluster.
-# Each case checks the mesh in both clusters, a global Service answered across both ways, a
+# Cases A, B and C check the mesh in both clusters, a global Service answered across both ways, a
 # 5-minute pause of the second cluster during which the first still serves its local backends,
 # and the reconnect after the pause with exactly the restarts the platform makes (none, or one of
-# KVStoreMesh after a freeze longer than its lock lease). The job summary states PASS or FAIL
-# for each case. The job fails when case A fails; B and C are reported and do not fail it. The
-# case files and the summary are uploaded as the artifact mesh-hermetic; on a failure the
-# evidence of every machine is uploaded as local-pack-evidence. Nothing publishes a port and
-# nothing uses a node port.
+# KVStoreMesh after a freeze longer than its lock lease). Cases D and E check the Cilium version
+# of every agent, operator and mesh API server container, the mesh in both clusters and the
+# global Service across both ways. The job summary states PASS or FAIL for each case. The job
+# fails when case A, D or E fails; B and C are reported and do not fail it. The case files and the
+# summary are uploaded as the artifact mesh-hermetic; on a failure the evidence of every machine
+# is uploaded as local-pack-evidence. Nothing publishes a port and nothing uses a node port.
 #
-# Triggers: a pull request or a push to main that changes the Cilium Blueprint, the test, the
-# pack script or this workflow; workflow_dispatch runs it on any branch.
+# Triggers: a pull request or a push to main that changes the Cilium or Gateway API Blueprint, the
+# test, the pack script or this workflow; workflow_dispatch runs it on any branch.
 name: test-mesh-hermetic
 
 on:
   pull_request:
     paths:
       - 'platform/cilium/**'
+      - 'platform/gateway-api/**'
       - 'tests/hermetic/mesh/**'
       - 'scripts/local-pack.sh'
       - '.github/workflows/test-mesh-hermetic.yaml'
@@ -31,6 +41,7 @@ on:
     branches: [main]
     paths:
       - 'platform/cilium/**'
+      - 'platform/gateway-api/**'
       - 'tests/hermetic/mesh/**'
       - 'scripts/local-pack.sh'
       - '.github/workflows/test-mesh-hermetic.yaml'
@@ -50,8 +61,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
+      # The head commit, not the merge with the base: Up installs the charts of the tree only from
+      # the commit under test (--commit), and refuses a tree whose HEAD is another commit.
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Free disk (toolchains this job does not use)
         run: |
@@ -69,7 +84,7 @@ jobs:
         with:
           version: v1.31.4
 
-      - name: Install Go (the pack mints its session with the suite's program)
+      - name: Install Go (the pack mints its session with the suite's program; the mesh test builds meshjudge)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tests/acceptance/sovereign/go.mod
@@ -97,18 +112,33 @@ jobs:
       - name: Self-test of the pack script
         run: bash scripts/local-pack.sh --self-test
 
+      - name: Tests of meshjudge (the judgements of the mesh test)
+        working-directory: tests/hermetic/mesh/meshjudge
+        run: go test -count=1 ./...
+
       - name: Self-test of the mesh test
         run: bash tests/hermetic/mesh/mesh-test.sh --self-test
 
+      # Up packages the Cilium and Gateway API charts of the tree into the registry of the run (helm).
+      - name: Install Helm (the charts of the tree)
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      # The releases bp-cilium and bp-gateway-api come from the tree at the commit (--changed), so the
+      # cases run the Cilium of this change; case D moves the first region back to the published chart.
       - name: Up (two regions)
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: bash scripts/local-pack.sh up --regions 2 --branch "$BRANCH" --commit "$COMMIT"
+        run: |
+          set -euo pipefail
+          printf '%s\n' platform/cilium/chart/Chart.yaml platform/gateway-api/chart/Chart.yaml > "$RUNNER_TEMP/changed-paths.txt"
+          bash scripts/local-pack.sh up --regions 2 --branch "$BRANCH" --commit "$COMMIT" --changed "$RUNNER_TEMP/changed-paths.txt"
 
-      - name: Mesh cases A, B and C
+      - name: Mesh cases A to E
         id: mesh
         run: bash tests/hermetic/mesh/mesh-test.sh run
 

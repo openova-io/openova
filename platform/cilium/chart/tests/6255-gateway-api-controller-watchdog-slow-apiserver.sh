@@ -7,7 +7,9 @@
 # controller, and gives up after a HARDCODED 30 seconds (upstream cilium v1.19.3
 # `operator/pkg/gateway-api/cell.go:135`). On expiry it returns
 # `{Enabled:false}, nil` — a NIL error — so the operator stays alive and healthy
-# with the controller permanently disabled, and nothing re-invokes it.
+# with the controller permanently disabled, and nothing re-invokes it. In the
+# bundled v1.20.4 the bound is `cell.go:95` and a transient error returns an
+# error instead of `Enabled:false`; the `cell.go` line numbers below are v1.19.3.
 #
 # On hw296 (2026-08-13) region B's own apiserver was `connection refused` at
 # operator boot; `Invoked duration=30.024306733s` and the controller never
@@ -59,6 +61,10 @@
 #      away. Verdicts must be UNKNOWN and ZERO restarts may be issued.
 #      Restarting the operator during an outage re-runs the very race.
 #
+#   G  DEFINITIONS BELOW v1 — the definitions are Established but not served
+#      at v1 (Gateway API v1.3.0). Cilium 1.20 cannot run its controller on
+#      them, so the wait goes on and no restart is issued (NET-310).
+#
 #   F  RENDER BINDING — the rendered ConfigMap's `watchdog.sh` must byte-match
 #      chart/files/gateway-api-controller-watchdog.sh (so cases A-E exercise the
 #      bytes that actually reach the Pod), the Deployment must mount it, and the
@@ -69,6 +75,8 @@ set -uo pipefail
 chart_dir="$(cd "$(dirname "$0")/.." && pwd)"
 helm="${HELM_BIN:-helm}"
 script_src="${chart_dir}/files/gateway-api-controller-watchdog.sh"
+# The seven kinds templates/gateway-api-kinds-required.yaml refuses to render without.
+gwapi_v1_kinds="gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
 # Deliberately LONGER than the 30s ceiling at cell.go:135 — that gap IS the
 # proof. Shortening this below 31 makes case A pass on a bounded implementation
@@ -162,7 +170,11 @@ case "$args" in
     ;;
   *"get crd"*)
     # Established only once the CRDs are installed, which is what up_at models.
-    echo "True"
+    # crd_out holds "<Established> <v1 declared> <v1 served>" (cases G and G2): a probe of
+    # .served gets "<Established>/<served>", any other probe "<Established>/<declared>".
+    est=True decl=v1 srv=true
+    [ ! -f "$S/crd_out" ] || read -r est decl srv < "$S/crd_out"
+    case "$*" in *".served}"*) echo "$est/$srv" ;; *) echo "$est/$decl" ;; esac
     exit 0
     ;;
   *"get gatewayclass"*)
@@ -268,6 +280,20 @@ echo "#6255 gateway-api-controller-watchdog — slow-apiserver guard"
 echo "  apiserver-down window: ${DOWN_SECONDS}s (cell.go:135 gives up at 30s)"
 echo "=============================================================="
 
+# ── KINDS — the watchdog waits for exactly the seven kinds the render refuses without ──
+echo
+echo "KINDS — REQUIRED_CRDS names the seven kinds of templates/gateway-api-kinds-required.yaml"
+tmpl_crds="$(sed -n 's/.*range \$kind := list \(.*\) -}}.*/\1/p' "${chart_dir}/templates/gateway-api-kinds-required.yaml" \
+  | tr -d '"' | tr ' ' '\n' | sed '/^$/d' | tr 'A-Z' 'a-z' \
+  | sed -e 's/\([^aeiou]\)y$/\1ie/' -e 's/s$/se/' -e 's/$/s.gateway.networking.k8s.io/' | sort | tr '\n' ' ')"
+wd_crds="$(sed -n 's/^REQUIRED_CRDS="\${WATCHDOG_REQUIRED_CRDS:-\(.*\)}"$/\1/p' "$script_src" \
+  | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')"
+if [ "$(printf '%s' "$tmpl_crds" | wc -w)" -eq 7 ] && [ "$wd_crds" = "$tmpl_crds" ]; then
+  pass "the watchdog requires the seven kinds the render requires: $wd_crds"
+else
+  fail "the watchdog requires [$wd_crds], the render requires [$tmpl_crds]; both must be the same seven"
+fi
+
 # ── CASE A — SLOW APISERVER (the reproduction) ───────────────────────────────
 echo
 echo "CASE A — apiserver refused for ${DOWN_SECONDS}s, CRDs appear late, controller never started"
@@ -327,7 +353,7 @@ fi
 # ── CASE B1 — VACUITY: no watchdog at all (main's world) ─────────────────────
 echo
 echo "CASE B1 — VACUITY: the component disabled renders no script; case A's outcome must NOT be reachable"
-disabled_render="$("$helm" template smoke "$chart_dir" \
+disabled_render="$("$helm" template smoke "$chart_dir" --api-versions "$gwapi_v1_kinds" \
   --set catalystOverlay.gatewayApiWatchdog.enabled=false 2>/dev/null \
   | grep -c 'gateway-api-controller-watchdog' || true)"
 if [ "${disabled_render:-0}" -eq 0 ]; then
@@ -477,11 +503,57 @@ else
   fail "restarted the operator $(restarts_of "$state_e") time(s) during an apiserver outage"
 fi
 
+# ── CASE G — DEFINITIONS ESTABLISHED BELOW v1 (NET-310) ─────────────────────
+echo
+echo "CASE G — the definitions are Established but not served at v1 (Gateway API v1.3.0); must keep waiting, never restart"
+state_g="$(new_state g)"
+: >"$state_g/up_at"
+echo "True" >"$state_g/crd_out"
+printf '%s' "$gwc_no_status" >"$state_g/gwc"
+printf '%s' "$gw_dead"       >"$state_g/gw"
+start_watchdog g "$script_src" "$state_g"
+wait_for_log 'crd-wait attempt=3 state=missing' 15 || true
+log_g="$RUN_LOG"
+stop_watchdog
+
+if grep -q 'crd-wait attempt=3 state=missing' "$log_g" 2>/dev/null \
+   && ! grep -q 'crd-wait satisfied' "$log_g" 2>/dev/null; then
+  pass "definitions without v1 read as missing; the wait goes on"
+else
+  fail "definitions without v1 satisfied the wait: $(grep -m1 'crd-wait' "$log_g" 2>/dev/null)"
+fi
+if [ "$(restarts_of "$state_g")" -eq 0 ] && ! grep -q 'verdict=' "$log_g" 2>/dev/null; then
+  pass "no verdict and no restart while Cilium 1.20 cannot run its controller"
+else
+  fail "restarted the operator $(restarts_of "$state_g") time(s) into definitions it cannot use"
+fi
+
+# ── CASE G2 — v1 DECLARED BUT NOT SERVED (NET-310) ──────────────────────────
+echo
+echo "CASE G2 — the definitions declare v1 but do not serve it; must keep waiting, never restart"
+state_g2="$(new_state g2)"
+: >"$state_g2/up_at"
+echo "True v1 false" >"$state_g2/crd_out"
+printf '%s' "$gwc_no_status" >"$state_g2/gwc"
+printf '%s' "$gw_dead"       >"$state_g2/gw"
+start_watchdog g2 "$script_src" "$state_g2"
+wait_for_log 'crd-wait attempt=3 state=missing' 15 || true
+log_g2="$RUN_LOG"
+stop_watchdog
+
+if grep -q 'crd-wait attempt=3 state=missing' "$log_g2" 2>/dev/null \
+   && ! grep -q 'crd-wait satisfied' "$log_g2" 2>/dev/null \
+   && [ "$(restarts_of "$state_g2")" -eq 0 ]; then
+  pass "a v1 declared but not served reads as missing; no restart"
+else
+  fail "a v1 declared but not served satisfied the wait or restarted the operator: $(grep -m1 'crd-wait' "$log_g2" 2>/dev/null)"
+fi
+
 # ── CASE F — RENDER BINDING ─────────────────────────────────────────────────
 echo
 echo "CASE F — the tested script is the shipped script, and the RBAC to restart the operator exists"
 render="$work/render.yaml"
-"$helm" template smoke "$chart_dir" --show-only templates/gateway-api-controller-watchdog.yaml >"$render" 2>/dev/null
+"$helm" template smoke "$chart_dir" --api-versions "$gwapi_v1_kinds" --show-only templates/gateway-api-controller-watchdog.yaml >"$render" 2>/dev/null
 
 # Extract the ConfigMap's watchdog.sh by PARSING the render, not by scraping
 # its lines.

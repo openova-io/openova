@@ -195,6 +195,9 @@ func oldBootstrapSecrets() []liveSecret {
 // state back end of the provider pod (CLD-171, register entry
 // state-backend-bucket). The first boot before SEC-181 wrote none. The
 // pool-domain manager's login is not among them (SOV-331): nothing renders it.
+// Last comes flux-system/model-upstream-key (AIP-321), which no first boot
+// before it wrote: rendered from a seed without its key, it holds the key
+// empty, copied into namespace model-gateway alone.
 func upgradedBootstrapSecrets() []liveSecret {
 	var out []liveSecret
 	for _, s := range oldBootstrapSecrets() {
@@ -206,7 +209,8 @@ func upgradedBootstrapSecrets() []liveSecret {
 		}
 		out = append(out, s)
 	}
-	return out
+	return append(out, liveSecret{ns: "flux-system", name: "model-upstream-key", typ: "Opaque",
+		annotations: reflection("model-gateway"), data: map[string]string{"key": ""}})
 }
 
 // poolLoginID is the Secret of the pool-domain manager's login that the
@@ -524,14 +528,29 @@ func (k fluxKustomization) seedSource() (substituteRef, bool) {
 type renderedSecret struct {
 	liveSecret
 	problems []string
+	// refs are the names the manifest references, sorted.
+	refs []string
 }
 
 var fluxReference = regexp.MustCompile(`\$\{([^}]*)\}`)
 
+// firstBootRenderedSeedKeys are the keys of bootstrap-seed.env that the seed
+// holds only on a Sovereign whose first boot wrote them, and that a manifest
+// under clusters/_template/bootstrap-secrets renders all the same, each by the
+// one entry named here, whose value is exactly ${NAME}. No bootstrap Secret of
+// an older Sovereign holds their value, so the builder cannot add them; that
+// entry renders empty where the seed lacks the key or holds it empty, and its
+// consumer must accept that. MODEL_UPSTREAM_KEY is the virtual key the parent
+// Sovereign issued for this one on its model gateway (AIP-321): empty on a
+// Sovereign that does not use its parent's model gateway, and refused by
+// bp-model-gateway only when its back end upstream is on.
+var firstBootRenderedSeedKeys = map[string]string{"MODEL_UPSTREAM_KEY": "flux-system/model-upstream-key data.key"}
+
 // renderBootstrapSecrets substitutes the manifests from vars as Flux does: in
 // the text of each document, ${NAME} becomes the value, the empty text when
 // vars has no NAME. A problem is an empty value, a "${" left in a value, a
-// reference vars does not hold, or a data value that is not base64.
+// reference vars does not hold, or a data value that is not base64; the entry
+// of a key of firstBootRenderedSeedKeys alone may render empty.
 func renderBootstrapSecrets(t *testing.T, root string, vars map[string]string) []renderedSecret {
 	t.Helper()
 	dir := filepath.Join(root, seedSecretsDir)
@@ -548,17 +567,23 @@ func renderBootstrapSecrets(t *testing.T, root string, vars map[string]string) [
 				continue
 			}
 			var rs renderedSecret
-			unresolved := map[string]bool{}
+			unresolved, mayBeEmpty := map[string]bool{}, map[string]bool{}
+			id := fmt.Sprint(dig(before, "metadata", "namespace")) + "/" + fmt.Sprint(dig(before, "metadata", "name"))
 			for _, field := range []string{"data", "stringData"} {
 				for k, v := range asMap(before[field]) {
+					if m := fluxReference.FindStringSubmatch(fmt.Sprint(v)); m != nil && m[0] == fmt.Sprint(v) {
+						mayBeEmpty[field+"."+k] = firstBootRenderedSeedKeys[m[1]] == id+" "+field+"."+k
+					}
 					for _, m := range fluxReference.FindAllStringSubmatch(fmt.Sprint(v), -1) {
-						if _, ok := vars[m[1]]; !ok {
+						rs.refs = append(rs.refs, m[1])
+						if _, ok := vars[m[1]]; !ok && !mayBeEmpty[field+"."+k] {
 							rs.problems = append(rs.problems, fmt.Sprintf("%s document %d %s.%s: ${%s} is not a key of the seed", r, i, field, k, m[1]))
 							unresolved[field+"."+k] = true
 						}
 					}
 				}
 			}
+			sort.Strings(rs.refs)
 			substituted := fluxReference.ReplaceAllStringFunc(text, func(m string) string { return vars[m[2:len(m)-1]] })
 			var after map[string]any
 			if err := yaml.Unmarshal([]byte(substituted), &after); err != nil {
@@ -573,6 +598,10 @@ func renderBootstrapSecrets(t *testing.T, root string, vars map[string]string) [
 			for field, encoded := range map[string]bool{"data": true, "stringData": false} {
 				for k, v := range asMap(after[field]) {
 					s, _ := v.(string)
+					if s == "" && mayBeEmpty[field+"."+k] {
+						rs.data[k] = s
+						continue
+					}
 					if s == "" || unresolved[field+"."+k] || strings.Contains(s, "${") {
 						rs.problems = append(rs.problems, fmt.Sprintf("%s %s.%s renders %q", rs.id(), field, k, s))
 					}
@@ -854,10 +883,10 @@ func TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue(t *testing.T) {
 	seed := builtSeed(t, root)
 	built := sortedKeys(seed)
 	if fb := withoutFirstBootOnly(firstBootSeedKeys(t, root)); !reflect.DeepEqual(built, fb) {
-		t.Errorf("the builder writes the keys %v, first boot writes %v (without the first-boot-only keys %v)", built, fb, firstBootOnlySeedKeys)
+		t.Errorf("the builder writes the keys %v, first boot writes %v (without the first-boot-only keys %v and %v)", built, fb, firstBootOnlySeedKeys, sortedKeys(firstBootRenderedSeedKeys))
 	}
-	if refs := manifestReferences(t, root); !reflect.DeepEqual(built, refs) {
-		t.Errorf("the builder writes the keys %v, the manifests read %v", built, refs)
+	if refs := withoutFirstBootOnly(manifestReferences(t, root)); !reflect.DeepEqual(built, refs) {
+		t.Errorf("the builder writes the keys %v, the manifests read %v (without the first-boot keys they render %v)", built, refs, sortedKeys(firstBootRenderedSeedKeys))
 	}
 	for _, r := range renderBootstrapSecrets(t, root, seed) {
 		for _, p := range r.problems {
@@ -933,15 +962,13 @@ func firstBootSeedKeys(t *testing.T, root string) []string {
 	return out
 }
 
-// manifestReferences are the names the four manifests reference.
+// manifestReferences are the names the manifests of seedSecretsDir reference.
 func manifestReferences(t *testing.T, root string) []string {
 	t.Helper()
 	seen := map[string]string{}
 	for _, r := range renderBootstrapSecrets(t, root, map[string]string{}) {
-		for _, p := range r.problems {
-			if m := regexp.MustCompile(`\$\{([A-Z0-9_]+)\} is not a key`).FindStringSubmatch(p); m != nil {
-				seen[m[1]] = ""
-			}
+		for _, n := range r.refs {
+			seen[n] = ""
 		}
 	}
 	return sortedKeys(seen)
@@ -1002,14 +1029,27 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 		t.Errorf("rendered from the built seed: %s", d)
 	}
 	// Against the Secrets as first boot wrote them, the differences are the
-	// pool-domain manager's login, no longer rendered (SOV-331), and the
-	// annotations gained by flux-system/object-storage: no other value is lost
-	// and no other Secret changes.
-	if d := compareWithOld(old, rendered); len(d) != 3 ||
-		d[0] != fmt.Sprintf("%d Secrets rendered, want %d", len(old)-1, len(old)) ||
-		d[1] != poolLoginID+" is not rendered" ||
-		!strings.HasPrefix(d[2], "flux-system/object-storage reflector annotations ") {
+	// pool-domain manager's login, no longer rendered (SOV-331), the
+	// annotations gained by flux-system/object-storage and the one new Secret,
+	// flux-system/model-upstream-key (AIP-321): no other value is lost and no
+	// other Secret changes.
+	if d := compareWithOld(old, rendered); len(d) != 2 ||
+		d[0] != poolLoginID+" is not rendered" ||
+		!strings.HasPrefix(d[1], "flux-system/object-storage reflector annotations ") {
 		t.Errorf("against the Secrets first boot wrote, want only %s not rendered and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, d)
+	}
+	oldIDs := map[string]bool{}
+	for _, o := range old {
+		oldIDs[o.id()] = true
+	}
+	var added []string
+	for _, r := range rendered {
+		if !oldIDs[r.id()] {
+			added = append(added, r.id())
+		}
+	}
+	if !reflect.DeepEqual(added, []string{"flux-system/model-upstream-key"}) {
+		t.Errorf("the Secrets rendered beside those first boot wrote are %v, want only flux-system/model-upstream-key", added)
 	}
 	for _, r := range rendered {
 		f.put(t, r.ns, r.name, r.data)
@@ -1419,10 +1459,12 @@ var firstBootOnlySeedKeys = []string{"KEYCLOAK_CLIENT_SECRET_SALT"}
 // bp-catalyst-platform derives two of them again, so both must read it.
 var seedSaltReaders = []string{"clusters/_template/bootstrap-kit/09-keycloak.yaml", "clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"}
 
+// withoutFirstBootOnly drops the keys only first boot writes into the seed:
+// those of firstBootOnlySeedKeys and of firstBootRenderedSeedKeys.
 func withoutFirstBootOnly(keys []string) []string {
 	var out []string
 	for _, k := range keys {
-		if !slicesContain(firstBootOnlySeedKeys, k) {
+		if _, rendered := firstBootRenderedSeedKeys[k]; !rendered && !slicesContain(firstBootOnlySeedKeys, k) {
 			out = append(out, k)
 		}
 	}
@@ -1531,5 +1573,128 @@ func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
 		if len(problems(broken)) == 0 {
 			t.Errorf("the check passes %s in %s", c.what, f)
 		}
+	}
+}
+
+// TestBootstrapSeedFirstBootRenderedKeysMayRenderEmpty (AIP-321): a key of
+// firstBootRenderedSeedKeys is in the first-boot seed file, is read by a
+// manifest and is written by no builder entry. Its one entry renders empty
+// from a seed that lacks the key or holds it empty, and the key's value from a
+// seed that holds it, with no problem either way; every other Secret renders
+// as before. The tolerance covers that one entry alone: the same reference
+// under stringData, under another key, in another Secret or inside a longer
+// value, and a value that is not base64, are each a problem.
+func TestBootstrapSeedFirstBootRenderedKeysMayRenderEmpty(t *testing.T) {
+	root := repoRoot(t)
+	firstBoot := firstBootSeedKeys(t, root)
+	seed := builtSeed(t, root)
+	built := sortedKeys(seed)
+	refs := manifestReferences(t, root)
+	for _, k := range sortedKeys(firstBootRenderedSeedKeys) {
+		if !slicesContain(firstBoot, k) {
+			t.Errorf("%s: first boot does not write %s into bootstrap-seed.env", seedTemplate, k)
+		}
+		if slicesContain(built, k) {
+			t.Errorf("%s: the builder writes %s, which no bootstrap Secret of an older Sovereign holds", seedJobFile, k)
+		}
+		if !slicesContain(refs, k) {
+			t.Errorf("%s: no manifest renders ${%s}", seedSecretsDir, k)
+		}
+	}
+
+	const id, virtualKey = "flux-system/model-upstream-key", "ovk_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH"
+	with := func(v string) map[string]string {
+		out := map[string]string{"MODEL_UPSTREAM_KEY": v}
+		for k, s := range seed {
+			out[k] = s
+		}
+		return out
+	}
+	render := func(r string, vars map[string]string) (string, []string) {
+		var value string
+		var problems []string
+		n := 0
+		for _, s := range renderBootstrapSecrets(t, r, vars) {
+			problems = append(problems, s.problems...)
+			if s.id() == id {
+				value, n = s.data["key"], n+1
+			}
+		}
+		if n != 1 {
+			problems = append(problems, fmt.Sprintf("%s is rendered %d times, want 1", id, n))
+		}
+		return value, problems
+	}
+	for _, c := range []struct {
+		what, want string
+		vars       map[string]string
+	}{
+		{"a seed without the key", "", seed},
+		{"a seed that holds the key empty", "", with("")},
+		{"a seed that holds the key", virtualKey, with(base64.StdEncoding.EncodeToString([]byte(virtualKey)))},
+	} {
+		if got, p := render(root, c.vars); got != c.want || len(p) != 0 {
+			t.Errorf("rendered from %s, %s data.key is %q with the problems %q; want %q and none", c.what, id, got, p, c.want)
+		}
+	}
+
+	// The check can fail: each edit below must be a problem.
+	copyRoot := func(edit func(name, text string) string) string {
+		dst := t.TempDir()
+		src := filepath.Join(root, seedSecretsDir)
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dst, seedSecretsDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		changed := 0
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(src, e.Name())) //nolint:gosec // a file of this repository
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := edit(e.Name(), string(b))
+			if text != string(b) {
+				changed++
+			}
+			if err := os.WriteFile(filepath.Join(dst, seedSecretsDir, e.Name()), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if changed != 1 {
+			t.Fatalf("the edit changed %d files, want 1", changed)
+		}
+		return dst
+	}
+	replace := func(file, old, repl string) func(name, text string) string {
+		return func(name, text string) string {
+			if name != file {
+				return text
+			}
+			return strings.Replace(text, old, repl, 1)
+		}
+	}
+	const entry = "data:\n  key: \"${MODEL_UPSTREAM_KEY}\"\n"
+	mutants := []struct {
+		what string
+		edit func(name, text string) string
+	}{
+		{"the reference under stringData", replace("model-upstream-key.yaml", entry, "stringData:\n  key: \"${MODEL_UPSTREAM_KEY}\"\n")},
+		{"the reference under another key", replace("model-upstream-key.yaml", entry, "data:\n  token: \"${MODEL_UPSTREAM_KEY}\"\n")},
+		{"the reference inside a longer value", replace("model-upstream-key.yaml", entry, "data:\n  key: \"x${MODEL_UPSTREAM_KEY}\"\n")},
+		{"the reference in another Secret", replace("harbor-robot-token.yaml", "  token: \"${HARBOR_ROBOT_TOKEN}\"\n", "  token: \"${HARBOR_ROBOT_TOKEN}\"\n  upstream: \"${MODEL_UPSTREAM_KEY}\"\n")},
+	}
+	for _, m := range mutants {
+		if _, p := render(copyRoot(m.edit), seed); len(p) == 0 {
+			t.Errorf("%s renders from a seed without the key with no problem", m.what)
+		}
+	}
+	if _, p := render(root, with("not base64 text!")); len(p) == 0 {
+		t.Error("a seed value of MODEL_UPSTREAM_KEY that is not base64 renders with no problem")
 	}
 }

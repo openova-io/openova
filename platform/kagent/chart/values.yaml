@@ -1,0 +1,175 @@
+# Which part of the agent runtime this release installs. One chart, two kinds of
+# release (as bp-model-gateway):
+#   true   once per cluster, in ate-system: the kagent and Substrate CRDs
+#          (clusterCRDs), the shared Substrate (clusterSubstrate) and the
+#          Substrate's node agent (clusterAtelet), with the values below, those
+#          of lab AIP-031 (docs/ledger/plan/spikes/AIP-031.md). No Organization
+#          has an entry there. The three parts are three releases, substrate-crds,
+#          substrate-atelet and substrate (Chart.yaml). clusterCRDs (read by
+#          templates/crds.yaml) and clusterSubstrate (the condition of the
+#          Substrate's chart) are not in this file; each defaults to cluster;
+#          either set while cluster is false fails the render.
+#   false  once per Organization, in the Organization's namespace: the kagent
+#          controller from this chart's own templates, which watches that
+#          namespace only, its Harness and WorkerPool, the ModelConfigs of the
+#          model aliases, the RemoteMCPServer of the platform's tool server, the
+#          agent conformance-probe and the network fence. It renders no Secret.
+# The default is false: that render needs no value of a Sovereign. A boolean.
+cluster: false
+
+# The release substrate-atelet (cluster true, clusterCRDs and clusterSubstrate
+# false): the Substrate's node agent alone, which shares named templates with
+# the substrate chart (Chart.yaml). Helm enables a dependency whose condition has
+# no value, so the default is here. A boolean, true only with cluster true.
+clusterAtelet: false
+
+# ---------------------------------------------------------------------------
+# The Organization release (cluster false). The Organization is the release
+# namespace.
+# ---------------------------------------------------------------------------
+
+# The mode of the controller's API (upstream config.server.auth.mode):
+# trusted-proxy (the default) or insecure. insecure, the mode spike AIP-030
+# measured, also admits the Pods of ate-system to port 8083 (the fence).
+# trustedProxy names the verifier, {namespace, podLabels}: in trusted-proxy mode
+# the controller believes the bearer without checking its signature, so port
+# 8083 admits a user-facing caller only from that selector; none is named by
+# default, and then no user-facing caller is admitted (fail closed).
+auth:
+  mode: trusted-proxy
+  trustedProxy: {}
+
+# The kagent controller, by digest (lab AIP-030 measured 1.0.1).
+controller:
+  image:
+    repository: harbor.openova.io/proxy-ghcr/kagent-dev/kagent/controller
+    digest: sha256:5d1c898971de419384144894c5406faaf88bcb34fdfd7698d071e9a757136318
+
+# The images the controller runs an agent's harness from, by digest: the
+# controller refuses a harness image without one.
+harnessImages:
+  kagent:
+    repository: harbor.openova.io/proxy-ghcr/kagent-dev/kagent/golang-adk
+    digest: sha256:d3b1151d39c529a6f921a58a995ff699963012001d2e5075f69bf613abebc24d
+  claude:
+    repository: harbor.openova.io/proxy-ghcr/kagent-dev/kagent/claude-harness
+    digest: sha256:111d28bc8552469b028d91ecd2352c9d44811aba07be12b1e6868db7948f904e
+  codex:
+    repository: harbor.openova.io/proxy-ghcr/kagent-dev/kagent/codex-harness
+    digest: sha256:6885f229b4ee70c9babf37f89ef5d93438eab049875e5bc129799fef6e4cfd19
+
+# The controller's database. The URLs are in the ConfigMap kagent-database and
+# carry no password: the credential is a Pod Certificate per database user
+# (signer postgres.podcert.ate.dev/identity), kagent_owner_user and
+# kagent_readwrite_user. service is the read-write Service; namespace "" is the
+# Organization's namespace.
+database:
+  service: postgres-rw
+  namespace: ""
+  port: 5432
+  name: kagent
+
+# The platform's model gateway (bp-model-gateway), the base URL of its
+# OpenAI-compatible API, of the form
+# http://<service>.<namespace>.svc.cluster.local:<port>/<path>.
+modelGateway:
+  url: http://model-gateway.model-gateway.svc.cluster.local:8080/v1
+
+# The model aliases an agent may name: one ModelConfig each, of the same name,
+# which passes the caller's token to the gateway. 1 to 16 names of
+# ^[a-z][a-z0-9-]{0,30}[a-z0-9]$.
+aliases:
+  - agent-default
+  - agent-fast
+  - conformance-echo
+
+# The platform's tool server (bp-openova-mcp): the RemoteMCPServer openova-mcp,
+# which passes the caller's token. url is of the form
+# http://<service>.<namespace>.svc.cluster.local:<port>/<path>; podLabels are
+# the labels of its Pods, which the controller's egress admits on that port.
+toolServer:
+  url: http://openova-mcp-bp-openova-mcp.catalyst-system.svc.cluster.local:8080/mcp
+  podLabels:
+    app.kubernetes.io/instance: openova-mcp
+
+# Other Pods allowed to call the controller on port 8083, each {namespace,
+# podLabels}; none by default: whoever needs the port lists itself. A caller can
+# state any user to the controller in trusted-proxy mode, as auth.trustedProxy
+# can. The workers of this namespace are always admitted, the Pods of ate-system
+# only with auth.mode insecure.
+callers: []
+
+# The WorkerPool kagent-default the Harness runs its workers in (gVisor).
+workerPool:
+  replicas: 1
+  image:
+    repository: harbor.openova.io/proxy-ghcr/kagent-dev/substrate/ateworker-gvisor
+    digest: sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+
+# The agent conformance-probe (gate check AIP-G08): its model alias, one of
+# aliases, and its one tool, list_applications of the tool server.
+conformanceProbe:
+  alias: conformance-echo
+
+# The CiliumNetworkPolicies of the controller and of the workers.
+networkPolicy:
+  enabled: true
+
+# ---------------------------------------------------------------------------
+# The cluster release (cluster true): the values of the upstream charts.
+# ---------------------------------------------------------------------------
+
+substrate:
+  createNamespace: false
+  image:
+    registry: harbor.openova.io
+    repository: proxy-ghcr/kagent-dev/substrate
+    tag: ""
+  images:
+    rustfs: harbor.openova.io/proxy-dockerhub/rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+    awsCli: harbor.openova.io/proxy-dockerhub/amazon/aws-cli:2.38.5@sha256:c8156a0e74e13929a42d7e60f0d4e14e7d28d980cd21822505d4bff80e5460c1
+    agentgateway: harbor.openova.io/proxy-ghcr/agentgateway/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    busybox: harbor.openova.io/proxy-dockerhub/library/busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+  # The node agent is the release substrate-atelet of this chart, as upstream
+  # installs it; the substrate chart's own copy stays off.
+  atelet:
+    enabled: false
+  ateApi:
+    authorization:
+      # One principal, a platform component's own Pod Certificate identity;
+      # never an Organization's controller (lab AIP-031 finding 2). An
+      # Organization's controller is granted editor on its own atespace.
+      bootstrapOwners:
+        - spiffe://cluster.local/ns/catalyst-system/sa/substrate-admin
+  atenetRouter:
+    # Filled per Organization by the install of the runtime, not here.
+    ingressAllowedSPIFFEIDs: []
+  credentialProvider:
+    namespacePolicies: []
+
+substrate-atelet:
+  # The release of the Substrate, whose plain names the node agent uses.
+  substrateReleaseName: substrate
+  # The Substrate's object store (rustfs in ate-system), as upstream: the access
+  # key is read from the Secret kagent-rustfs-credentials, which the install of
+  # the runtime creates; this chart renders no Secret.
+  objectStore:
+    backend: s3
+    endpoint: http://rustfs.ate-system.svc:9000
+    region: us-east-1
+    pathStyle: true
+    credentialsSecret: kagent-rustfs-credentials
+  image:
+    registry: harbor.openova.io
+    repository: proxy-ghcr/kagent-dev/substrate
+    tag: ""
+
+substrate-podcert:
+  createNamespace: false
+  postgresClientNamespace: ate-system
+  postgresClientServiceAccount: ate-api-server
+  postgresClients: []
+  image:
+    registry: harbor.openova.io
+    repository: proxy-ghcr/kagent-dev/substrate
+    tag: ""

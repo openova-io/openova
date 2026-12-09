@@ -178,12 +178,13 @@ checks:
 - id: ACC-G17
   title: 'Console: request, approve, connect'
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: 'Console: request, approve, connect'
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-122
 - id: ACC-G18
   title: Review action is gated; dispositions
@@ -325,7 +326,7 @@ checks:
 - id: AIP-G05
   title: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
   owner: AIP
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
@@ -360,12 +361,13 @@ checks:
 - id: AIP-G08
   title: An agent calls a platform tool
   owner: AIP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: An agent calls a platform tool
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g08.go
   implemented_by: AIP-203
   delivered_by: AIP-204
 - id: AIP-G09

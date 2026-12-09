@@ -330,6 +330,11 @@ else
   # suppress the fallback (air-gapped); charts then fail as before.
   HELM_TIMEOUT="${HELM_TIMEOUT:-30s}"
   DEP_TIMEOUT="${DEP_TIMEOUT:-120s}"
+  # Every chart render describes the cluster of a Sovereign (NET-310): its
+  # Kubernetes (k3s v1.35.10+k3s1, infra/providers/*/variables.tf; Helm 3.16
+  # assumes v1.31, below the kubeVersion of bp-gateway-api) and the seven kinds
+  # bp-cilium needs served at gateway.networking.k8s.io/v1.
+  HELM_CLUSTER=(--kube-version v1.35.10 --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy")
   VENDORED_ON_DEMAND=0
   # A chart that renders nothing at its defaults ON PURPOSE (a kit slot or an
   # overlay switches it on) is not skipped. It carries RENDER_VALUES_FILE, the
@@ -339,7 +344,7 @@ else
   # render.
   RENDER_VALUES_FILE="ci/nodeport-render-values.yaml"
   render_switched_on() {
-    timeout "${HELM_TIMEOUT}" helm template "$(basename "$1")" "$1" \
+    timeout "${HELM_TIMEOUT}" helm template "$(basename "$1")" "$1" "${HELM_CLUSTER[@]}" \
       --include-crds -f "$1/${RENDER_VALUES_FILE}" 2>/dev/null || true
   }
   rendered_nodeports() {
@@ -380,18 +385,18 @@ else
       echo "SKIP: ${chart} is a library chart (rendered via its consumers)."
       continue
     fi
-    rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+    rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>/dev/null || true)"
     # A vendored upstream chart beside a missing file:// library (SEC-221):
     # package the library offline and render again, before any fetch.
     if [ -z "${rendered}" ] && pack_missing_libs "${chart}"; then
-      rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+      rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>/dev/null || true)"
     fi
 
     # Missing-dependency recovery. Narrow on purpose: a chart that fails for
     # ANY other reason (a fail-loud values guard, a template bug) must still
     # reach the ratchet below rather than being masked by a network round-trip.
     if [ -z "${rendered}" ] && [ "${NO_NETWORK:-0}" != "1" ]; then
-      why="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>&1 || true)"
+      why="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>&1 || true)"
       if printf '%s' "${why}" | grep -q 'missing in charts/ directory'; then
         # Capture stderr rather than discarding it. Swallowing it once already
         # cost a CI round-trip: the runner reported only the downstream "missing
@@ -433,7 +438,7 @@ else
         # every attempt named in its output. No second loop around it.
         depout="$(HELM_DEP_TIMEOUT="${DEP_TIMEOUT}" "${HELM_DEP}" update "${chart}" 2>&1)" || deprc=$?
         if [ "${deprc}" -eq 0 ]; then
-          rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+          rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>/dev/null || true)"
           if [ -n "${rendered}" ]; then
             VENDORED_ON_DEMAND=$((VENDORED_ON_DEMAND + 1))
           else
@@ -466,7 +471,7 @@ else
         # offending chart and exited, with the same rc=1 a complete run gives,
         # so the truncation was invisible: every remaining chart went unscanned
         # while the check looked like an ordinary failure.
-        timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>&1 | head -3 >&2 || true
+        timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>&1 | head -3 >&2 || true
       fi
       continue
     fi

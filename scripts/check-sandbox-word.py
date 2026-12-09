@@ -24,9 +24,10 @@ count
   ignore. A tracked file that was deleted in the checkout is not read. The name of a file
   does not count, only its content. The allow-lists of the secret guards
   (scripts/secret-guard-baselines/*.txt, not in a deeper folder) are not read either: each
-  of their lines is the name of a file. The count must not be higher than the number in
-  docs/ledger/sandbox-word-baseline.txt. A count below that number passes, and the output
-  names the number the baseline can be lowered to.
+  of their lines is the name of a file. Nor are the files UPSTREAM_NAMES names, by exact path
+  only (never their folder or another path): they hold upstream's own names. The count must
+  not be higher than the number in docs/ledger/sandbox-word-baseline.txt. A count below that
+  number passes, and the output names the number the baseline can be lowered to.
 
 base (only with --base <commit>)
   The number in docs/ledger/sandbox-word-baseline.txt must not be higher than the number in
@@ -45,6 +46,9 @@ BASELINE = "docs/ledger/sandbox-word-baseline.txt"
 EXCLUDED = "docs"
 # The allow-lists of the secret guards: each line names a file, and a name does not count.
 NAME_LISTS = "scripts/secret-guard-baselines/*.txt"
+# Not counted, by exact path only (never a folder): the vendored definitions and the manifest fields that must hold upstream's names.
+UPSTREAM_NAMES = dict.fromkeys(["platform/kagent/chart/files/crds/" + f for f in ("SHA256SUMS", "api.kagent.dev_sandboxtemplates.yaml", "ate.dev_sandboxconfigs.yaml", "ate.dev_workerpools.yaml")]
+                               + ["platform/kagent/chart/templates/%s.yaml" % f for f in ("configmap", "harness", "rbac")], "upstream kind names of kagent 1.0.1 and substrate 1.0.0")
 
 
 class Unreadable(Exception):
@@ -79,7 +83,7 @@ def counted(root):
     code, out = git(root, "grep", "-l", "-z", "-i", "-F", "--untracked", "-e", WORD, "--", ".", ":(exclude)%s" % EXCLUDED, ":(exclude,glob)%s" % NAME_LISTS, ok=(0, 1))
     if code == 1:
         return []
-    return sorted(p for p in out.decode("utf-8", "surrogateescape").split("\0") if p)
+    return sorted(p for p in out.decode("utf-8", "surrogateescape").split("\0") if p and p not in UPSTREAM_NAMES)
 
 
 def check(root, base):
@@ -93,10 +97,8 @@ def check(root, base):
     if len(files) < allowed:
         summary += "; it can be lowered to %d" % len(files)
     if base is not None:
-        _, commit = git(root, "rev-parse", "--verify", "--quiet", base + "^{commit}")
-        commit = commit.decode("utf-8").strip()
-        _, listed = git(root, "ls-tree", commit, "--", BASELINE)
-        if listed.strip():
+        commit = git(root, "rev-parse", "--verify", "--quiet", base + "^{commit}")[1].decode("utf-8").strip()
+        if git(root, "ls-tree", commit, "--", BASELINE)[1].strip():
             _, text = git(root, "show", "%s:%s" % (commit, BASELINE))
             before = parse(text.decode("utf-8", "replace"), "%s at %s" % (BASELINE, base))
             if allowed > before:
@@ -125,9 +127,8 @@ def run(root, base, say=print):
 # ------------------------------------------------------------------------------------------------ self-test
 def self_test():
     """Builds small repositories in a temporary folder and shows that every rule can fail and can pass."""
-    env = dict((k, v) for k, v in os.environ.items() if not k.startswith("GIT_"))
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_AUTHOR_NAME="self-test", GIT_AUTHOR_EMAIL="self-test@example.invalid",
-               GIT_COMMITTER_NAME="self-test", GIT_COMMITTER_EMAIL="self-test@example.invalid")
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_AUTHOR_NAME="self-test",
+               GIT_AUTHOR_EMAIL="self-test@example.invalid", GIT_COMMITTER_NAME="self-test", GIT_COMMITTER_EMAIL="self-test@example.invalid")
     passed, failed = [], []
 
     def sh(root, *args):
@@ -170,15 +171,9 @@ def self_test():
         r = repo(tmp, "c2", two)
         write(r, "new/file.md", "SandBox\n")
         case("count: a new file that is not tracked yet is counted and fails", r, 1, "3 files outside docs/")
-        r = repo(tmp, "c3", two)
-        write(r, "x/docs/a.md", "sandbox\n")
-        commit(r)
+        r = repo(tmp, "c3", dict(two, **{"x/docs/a.md": "sandbox\n"}))
         case("count: a folder named docs below the root is counted and fails", r, 1, "3 files outside docs/")
-        r = repo(tmp, "c4", two)
-        write(r, "docs/a.md", "sandbox\n")
-        write(r, "docs/deep/b.txt", "sandbox\n")
-        write(r, "sandbox/name-only.txt", "the word is only in the path\n")
-        commit(r)
+        r = repo(tmp, "c4", dict(two, **{"docs/a.md": "sandbox\n", "docs/deep/b.txt": "sandbox\n", "sandbox/name-only.txt": "the word is only in the path\n"}))
         case("count: files under docs/ and a word only in a file name are not counted", r, 0, "2 files outside docs/")
         r = repo(tmp, "c5", dict(two, **{".gitignore": "build/\n"}))
         write(r, "build/out.txt", "sandbox\n")
@@ -197,6 +192,9 @@ def self_test():
         case("count: an allow-list of the secret guards names files and is not counted", r, 0, "2 files outside docs/")
         r = repo(tmp, "c9", dict(two, **{"scripts/secret-guard-baselines/register.yaml": "sandbox\n", "scripts/secret-guard-baselines/deep/x.txt": "sandbox\n"}))
         case("count: other files of that folder are counted and fail", r, 1, "4 files outside docs/")
+        wide = dict.fromkeys(["platform/kagent/chart/files/crds/other.yaml", "platform/kagent/chart/templates/other.yaml", "platform/kagent/chart/templates/rbac.yaml.bak", "x/platform/kagent/chart/templates/rbac.yaml"], "sandbox\n")
+        r = repo(tmp, "u1", dict(two, **dict.fromkeys(UPSTREAM_NAMES, "kind: SandboxTemplate\n"), **wide))
+        case("count: only the exact paths of UPSTREAM_NAMES are not counted, never a file beside one or a path that holds one", r, 1, "6 files outside docs/ hold the word sandbox; the baseline is 2")
         # base
         r = repo(tmp, "b1", two)
         sh(r, "git", "tag", "before")
@@ -230,10 +228,8 @@ def self_test():
 def main(argv):
     if argv == ["--self-test"]:
         return self_test()
-    base = None
-    if len(argv) == 2 and argv[0] == "--base" and argv[1]:
-        base = argv[1]
-    elif argv:
+    base = argv[1] if len(argv) == 2 and argv[0] == "--base" and argv[1] else None
+    if argv and base is None:
         print("usage: python3 scripts/check-sandbox-word.py [--base <commit>] | --self-test", file=sys.stderr)
         return 2
     try:

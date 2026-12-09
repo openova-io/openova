@@ -149,6 +149,7 @@ fixture_cp_common() {
     ghcr_pull_token                   = "ghp_TESTtokenTESTtokenTESTtoken0001"
     ghcr_pull_auth_b64                = "b3Blbm92YS1ib3Q6Z2hwX1RFU1Q="
     harbor_robot_token                = "harborTESTrobotTESTtoken0001"
+    model_upstream_key                = "modelTESTupstreamkey0001"
     handover_jwt_public_key           = "{\"kty\":\"RSA\",\"n\":\"test-modulus\",\"e\":\"AQAB\"}"
     powerdns_api_key                  = "pdnsTESTapikey0001"
     keycloak_client_secret_salt       = "keycloakTESTsalt0001"

@@ -5,15 +5,52 @@
 # clusters. This script lays the mesh layer over the Cilium of both, as values of the HelmRelease
 # flux-system/bp-cilium: clustermesh.config with the peer from the module output network_registry,
 # KVStoreMesh, and the certificates of the mesh API server from the cert-manager ClusterIssuer
-# sovereign-mesh-ca. It runs three cases:
+# sovereign-mesh-ca. It runs five cases:
 #
 #   A  one self-signed authority; the same key pair backs sovereign-mesh-ca in both clusters;
 #      tls.authMode migration.
+#   D  the authority and mode of A, with one region on the published charts and one on the tree's:
+#      the first region's bp-cilium goes to the chart the kit pins (the row of bp-cilium in the
+#      pack's kit-plan.tsv, published, whatever minor it bundles), the second stays on the charts of
+#      the tree. Only bp-cilium moves: bp-gateway-api cannot go back, as its own policy refuses
+#      older definitions.
+#   E  the authority and mode of A, both regions on the tree's charts again: the first region's
+#      bp-cilium goes back to the chart it had before D, by Flux alone.
 #   B  one root; sovereign-mesh-ca of each cluster is its own intermediate signed by that root;
 #      tls.authMode migration.
 #   C  the shape of B when B passed, else the shape of A, with tls.authMode cluster in both.
+# They run in the order A, D, E, B, C. D and E keep the authority, the layer and the test
+# Deployments that A left, and assert, in this order, and stop at the first that fails:
+#   chart         the first region's bp-cilium is Ready at the generation that carries the chart of
+#                 the case (the patch also asks Flux for a forced upgrade, as the chart version of
+#                 the tree may equal the published one);
+#   rollout       the Cilium agents, cilium-operator and clustermesh-apiserver of the first region
+#                 have rolled out;
+#   versions      every running Cilium agent, cilium-operator and clustermesh-apiserver container
+#                 of each region runs an image of the minor the case expects for that region (the
+#                 tree's for a region on the tree's charts, any one minor for the published chart),
+#                 and each region runs all three (meshjudge versions);
+#   mesh          every Cilium agent of each cluster reports the peer cluster ready, within 10
+#                 minutes, with no restart by the test;
+#   global        the global Services answer across both ways.
+# E then asserts, in both regions unless said otherwise:
+#   stored        the seven Gateway API definitions Cilium needs store v1 (meshjudge stored);
+#   owned         the ValidatingAdmissionPolicy safe-upgrades.gateway.networking.k8s.io and its
+#                 binding belong to the release of HelmRelease bp-gateway-api and carry no keep
+#                 annotation (meshjudge owned);
+#   denied        a server-side dry run that writes a definition back unchanged is admitted, and the
+#                 same with the bundle version v1.3.0 is denied by that policy;
+#   operator-log  the log of the Cilium operator is not empty and has no "Required GatewayAPI
+#                 resources are not found";
+#   gateway       the Gateway kube-system/cilium-gateway is Programmed (meshjudge programmed);
+#   order         the first ReplicaSet of the operator on the tree's minor was created after
+#                 HelmRelease bp-gateway-api first deployed (meshjudge order), first region;
+#   refusal       the tree's bp-cilium, rendered as if the cluster served the v1 kinds of Gateway API
+#                 v1.3.0 only, is refused with its sentence.
+# E runs whenever A passed, whatever D found, so that the first region goes back to the tree's
+# charts before B and C.
 #
-# Each case asserts, in this order, and stops at the first of the first six that fails:
+# A, B and C each assert, in this order, and stop at the first of the first six that fails:
 #   issuer        sovereign-mesh-ca is Ready in both clusters;
 #   layer         bp-cilium is Ready at the generation that carries the layer, in both clusters;
 #   certificates  the four Certificates of the mesh API server are Ready, name sovereign-mesh-ca,
@@ -45,16 +82,17 @@
 #   bash tests/hermetic/mesh/mesh-test.sh --self-test
 #
 # run reads LOCAL_PACK_DIR (the env file and the kubeconfigs that up writes, and the state of the
-# module) and writes under MESH_TEST_DIR (default LOCAL_PACK_DIR/mesh-hermetic): case-A.txt,
-# case-B.txt and case-C.txt (one line per assertion) and summary.md (one row per case, also
+# module) and writes under MESH_TEST_DIR (default LOCAL_PACK_DIR/mesh-hermetic): case-A.txt to
+# case-E.txt (one line per assertion) and summary.md (one row per case, also
 # appended to GITHUB_STEP_SUMMARY when that is set). Before the first case it suspends, in each
 # cluster, every Flux Kustomization that applies bp-cilium, directly or through the one that applies
 # it, the outermost first, so that the kit does not take the layer back, and deletes the Secret kube-system/cilium-clustermesh that up wrote, which the chart writes
 # from then on. The authority keys are made with openssl in a folder of mode 700 under
-# MESH_TEST_DIR and removed when run ends. When case A fails, B and C are not run.
-# Exit codes: 0 case A passed (B and C are reported, whatever their result); 1 case A failed or the
-# run could not start; 2 wrong usage. run needs bash, jq, openssl, kubectl, tofu and docker;
-# --self-test needs bash and jq only. Nothing here creates a Service of type NodePort or
+# MESH_TEST_DIR and removed when run ends. When case A fails, no other case is run.
+# Exit codes: 0 cases A, D and E passed (B and C are reported, whatever their result); 1 case A, D
+# or E failed or the run could not start; 2 wrong usage. run needs bash, jq, openssl, kubectl, tofu,
+# docker, helm and go; --self-test needs bash, jq and go. What D and E judge is built from
+# tests/hermetic/mesh/meshjudge (Go) into MESH_TEST_DIR. Nothing here creates a Service of type NodePort or
 # uses a node port, and the peers come from the values of the chart, never from the connect
 # command of the Cilium command-line tool.
 set -euo pipefail
@@ -76,15 +114,17 @@ CERT_LIMIT=300
 ROLL_LIMIT=600
 MESH_LIMIT=600
 DIAL_LIMIT=180
-# The lease of the leader lock that KVStoreMesh holds on the etcd beside it: Cilium 1.19.3,
-# pkg/defaults/defaults.go:318 (LockLeaseTTL = 25 * time.Second; no flag, no chart value). A
+# The lease of the leader lock that KVStoreMesh holds on the etcd beside it: Cilium 1.20.4,
+# pkg/defaults/defaults.go:326 (LockLeaseTTL = 25 * time.Second; no flag, no chart value). A
 # process frozen longer than that finds the lease gone when it wakes, and KVStoreMesh stops on
-# purpose (clustermesh-apiserver/kvstoremesh/root.go:100-102) with exit code 255 and this line.
+# purpose (clustermesh-apiserver/kvstoremesh/root.go:98-100) with exit code 255 and this line.
 LOCK_LEASE=25
 LEASE_LOST='level=fatal msg="Leader election lost"'
 # What a Cilium agent says of its peer clusters: "<cluster name>=<true|false>;" per peer, the read
 # of scripts/local-pack.sh.
 MESH_STATUS='jsonpath={range .cluster-mesh.clusters[*]}{.name}={.ready};{end}'
+# The judge of the run's readings (tests/hermetic/mesh/meshjudge), built by run and --self-test.
+MJ=
 
 log() { echo "[mesh-test $(date -u +%H:%M:%S)] $*"; }
 die() { echo "mesh-test: $*" >&2; exit 1; }
@@ -351,6 +391,18 @@ hr_judge() {
       (if $c.status == "True" and $gen != null and $c.observedGeneration == $gen then empty else "" | halt_error(1) end)'
 }
 
+# chart_patch <chart spec as JSON> <stamp>: stdin is the HelmRelease as JSON. Prints the JSON patch
+# that sets spec.chart.spec to the given one and asks Flux for a forced upgrade: the annotations
+# reconcile.fluxcd.io/requestedAt and forceAt both set to the stamp, the other annotations kept.
+# Flux upgrades a release only when the chart version or the values changed, or when these two
+# annotations are equal and new; the chart of the tree and the published one share a version.
+chart_patch() {
+  jq -c --argjson spec "$1" --arg s "$2" '
+    [{op: "replace", path: "/spec/chart/spec", value: $spec},
+     {op: "add", path: "/metadata/annotations",
+      value: ((.metadata.annotations // {}) + {"reconcile.fluxcd.io/requestedAt": $s, "reconcile.fluxcd.io/forceAt": $s})}]'
+}
+
 # flux_owners: stdin is `kubectl get helmreleases,kustomizations -A -o json` of a cluster (a List).
 # Prints "<namespace> <name>" of every Flux Kustomization that applies HelmRelease
 # flux-system/bp-cilium, directly or through the Kustomization that applies it, the outermost first.
@@ -408,10 +460,11 @@ verdict() {
   fi
 }
 
-# summary <out dir>: stdout the summary table of the cases A, B and C; exit 0 when case A passed.
+# summary <out dir>: stdout the summary table of the cases A, D, E, B and C; exit 0 when the cases A,
+# D and E passed.
 summary() {
-  local d=$1 c f x shape mode res why authority ok=1 rows=() head=()
-  for c in A B C; do
+  local d=$1 c f x shape mode res why authority passed=0 rows=() head=()
+  for c in A D E B C; do
     f="$d/case-$c.txt"
     shape='' mode=- head=()
     if [ -f "$f" ] && [ -r "$f" ]; then read -r -a head < "$f" || true; fi
@@ -433,7 +486,7 @@ summary() {
       res=FAIL
       if grep -q '^FAIL ' "$f"; then why=$(grep -m 1 '^FAIL ' "$f" | cut -c6-); else why="the case stopped before its end"; fi
     fi
-    if [ "$c" = A ] && [ "$res" = PASS ]; then ok=0; fi
+    case $c$res in AP*|DP*|EP*) passed=$((passed + 1)) ;; esac
     case $shape in
       A) authority="one self-signed authority, the same key pair in both clusters" ;;
       B) authority="one root, an intermediate per cluster" ;;
@@ -447,8 +500,8 @@ summary() {
   echo "|---|---|---|---|---|"
   printf '%s\n' "${rows[@]}"
   echo
-  echo "Case A must pass. Case B decides whether each region may hold its own intermediate under one root."
-  return "$ok"
+  echo "Case A must pass, and so must D (one region on the kit's published bp-cilium, the other on the tree's charts) and E (both on the tree's charts again after an upgrade by Flux alone). Case B decides whether each region may hold its own intermediate under one root."
+  [ "$passed" = 3 ]
 }
 
 # --- commands -------------------------------------------------------------------------------
@@ -609,9 +662,35 @@ resume_paused() {
   : > "$OUT/paused.txt"
 }
 
+# layer_write <region code> <peer> <peer ip> <peer port> <auth mode> [kubectl flag]...: the
+# layer's patch of HelmRelease bp-cilium; kubectl's answer in admit-<code>.txt.
+layer_write() {
+  local code=$1 peer=$2 pip=$3 pport=$4 mode=$5
+  shift 5
+  layer_patch "$peer" "$pip" "$pport" "$mode" \
+    | kr "$code" -n flux-system patch helmrelease bp-cilium --type merge --patch-file /dev/stdin "$@" > "$OUT/admit-$code.txt" 2>&1
+}
+
+# write_layer <auth mode>: the layer written in both regions. Kyverno's fail-closed policy judges
+# the patch, and its webhook has no endpoints until its pods are Ready again after case B froze
+# region B: each write waits, at most HR_LIMIT seconds, until the same patch as a server-side dry
+# run is admitted, and logs the wait.
+write_layer() {
+  local mode=$1 code own peer pip pport t
+  for code in "$REGION_A" "$REGION_B"; do
+    read -r own peer pip pport <<< "$(mesh_names "$code" <<< "$REGISTRY")"
+    t=$(date +%s)
+    wait_for "$HR_LIMIT" layer_write "$code" "$peer" "$pip" "$pport" "$mode" --dry-run=server \
+      || fail layer "$code: the mesh layer is not admitted within ${HR_LIMIT}s: $(tr '\n' ';' < "$OUT/admit-$code.txt")"
+    log "case $CASE: $code admitted the layer of $own after $(( $(date +%s) - t ))s"
+    layer_write "$code" "$peer" "$pip" "$pport" "$mode" \
+      || fail layer "$code: the mesh layer was not written into HelmRelease bp-cilium: $(tr '\n' ';' < "$OUT/admit-$code.txt")"
+  done
+}
+
 # run_case <case> <shape A|B> <auth mode>: one case, written to CASE_FILE. Runs in a subshell.
 run_case() {
-  local c=$1 shape=$2 mode=$3 d code own peer pip pport t snap ms at m expected fld ip want pod out
+  local c=$1 shape=$2 mode=$3 d code own t snap ms at m expected fld ip want pod out
   d="$KEYS/$c"
   mkdir -p "$d"
   make_ca "$d" "$shape" || fail issuer "openssl could not make the authority"
@@ -626,12 +705,7 @@ run_case() {
   done
   pass issuer "$ISSUER Ready in $REGION_A and $REGION_B"
 
-  for code in "$REGION_A" "$REGION_B"; do
-    read -r own peer pip pport <<< "$(mesh_names "$code" <<< "$REGISTRY")"
-    layer_patch "$peer" "$pip" "$pport" "$mode" \
-      | kr "$code" -n flux-system patch helmrelease bp-cilium --type merge --patch-file /dev/stdin > /dev/null \
-      || fail layer "$code: the mesh layer was not written into HelmRelease bp-cilium"
-  done
+  write_layer "$mode"
   for code in "$REGION_A" "$REGION_B"; do
     wait_for "$HR_LIMIT" hr_ready "$code" || fail layer "$code: $(cat "$OUT/hr-$code.txt" 2> /dev/null)"
   done
@@ -748,9 +822,121 @@ run_case() {
   rec END
 }
 
-# case_run <case> <shape> <auth mode>: run_case in a subshell; the paused machines resume after it
-# whatever happened.
+# versions_ok <region code>=[<minor>]...: the Cilium images of each named region (meshjudge images)
+# judged by meshjudge versions. Writes what it saw to versions.txt. A region whose pods cannot be
+# read gives no line, which meshjudge reports as a region with no running container.
+versions_ok() {
+  local a code pods
+  for a in "$@"; do
+    code=${a%%=*}
+    pods=$(kr "$code" -n kube-system get pods -o json 2> /dev/null) || pods='{}'
+    "$MJ" images <<< "$pods" | sed "s|^|$code |"
+  done | "$MJ" versions "$@" > "$OUT/versions.txt"
+}
+
+# gateway_ok <region code>: the Gateway that bp-cilium writes is Programmed. Writes gateway-<code>.txt.
+gateway_ok() { kr "$1" -n kube-system get gateway cilium-gateway -o json 2> /dev/null | "$MJ" programmed > "$OUT/gateway-$1.txt"; }
+
+# gateway_checks <tree minor>: what case E proves in both regions after the upgrade by Flux alone,
+# each assertion recorded on its own. Runs inside run_minor.
+gateway_checks() {
+  local minor=$1 code hr crd out pkg rc rc2
+  local -a pkgs
+  for code in "$REGION_A" "$REGION_B"; do
+    if out=$(kr "$code" get crd -o json | "$MJ" stored); then pass stored "$code: $(tr '\n' ';' <<< "$out")"; else miss stored "$code: $(tr '\n' ';' <<< "$out")"; fi
+    hr="$OUT/hr-gateway-api-$code.json"
+    kr "$code" -n flux-system get helmrelease bp-gateway-api -o json > "$hr" || miss owned "$code: HelmRelease bp-gateway-api could not be read"
+    if out=$(kr "$code" get validatingadmissionpolicy,validatingadmissionpolicybinding safe-upgrades.gateway.networking.k8s.io -o json | "$MJ" owned "$hr"); then
+      pass owned "$code: $(tr '\n' ';' <<< "$out")"
+    else
+      miss owned "$code: $(tr '\n' ';' <<< "$out")"
+    fi
+    # The definition as stored, written back unchanged (admitted) and as v1.3.0 (refused by the
+    # policy); both dry runs. The shell only reads, each read's exit code kept; meshjudge judges.
+    # A client-side apply's last-applied annotation is dropped: replace writes it again, and
+    # HTTPRoute's is over the API's 262144-byte limit, so the answer would not be the policy's.
+    crd=$(kr "$code" get crd httproutes.gateway.networking.k8s.io -o json | jq -c 'del(.status, .metadata.resourceVersion, .metadata.managedFields, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"])') || crd=''
+    rc=0
+    kr "$code" replace --dry-run=server -f - <<< "$crd" > "$OUT/denied-stored-$code.txt" 2>&1 || rc=$?
+    rc2=0
+    jq -c '.metadata.annotations["gateway.networking.k8s.io/bundle-version"] = "v1.3.0"' <<< "$crd" \
+      | kr "$code" replace --dry-run=server -f - > "$OUT/denied-v130-$code.txt" 2>&1 || rc2=$?
+    if out=$("$MJ" denied "$rc" "$OUT/denied-stored-$code.txt" "$rc2" "$OUT/denied-v130-$code.txt"); then pass denied "$code: $out"; else miss denied "$code: $out"; fi
+    # The operator's log; the read's errors go to their own file, and a failed read fails.
+    rc=0
+    kr "$code" -n kube-system logs -l io.cilium/app=operator --tail=-1 --prefix > "$OUT/operator-$code.log" 2> "$OUT/operator-$code.err" || rc=$?
+    if out=$("$MJ" operator-log "$rc" "$OUT/operator-$code.log" "$OUT/operator-$code.err"); then pass operator-log "$code: $out"; else miss operator-log "$code: $out"; fi
+    if wait_for "$HR_LIMIT" gateway_ok "$code"; then pass gateway "$code: $(cat "$OUT/gateway-$code.txt")"; else miss gateway "$code: $(cat "$OUT/gateway-$code.txt" 2> /dev/null)"; fi
+    if out=$(kr "$code" -n kube-system get replicasets -l io.cilium/app=operator -o json | "$MJ" order "$minor" "$hr"); then
+      pass order "$code: $out"
+    else
+      miss order "$code: $out"
+    fi
+  done
+  # The tree's bp-cilium against the kinds Gateway API v1.3.0 serves: the render is refused.
+  pkgs=("$DIR"/tree-pkg/bp-cilium-[0-9]*.tgz)
+  pkg=${pkgs[0]}
+  rc=0
+  helm template cilium "$pkg" --namespace kube-system --api-versions gateway.networking.k8s.io/v1/GatewayClass \
+    --api-versions gateway.networking.k8s.io/v1/Gateway --api-versions gateway.networking.k8s.io/v1/HTTPRoute \
+    --api-versions gateway.networking.k8s.io/v1/GRPCRoute --api-versions gateway.networking.k8s.io/v1beta1/ReferenceGrant \
+    > /dev/null 2> "$OUT/refusal.txt" || rc=$?
+  if out=$("$MJ" refusal "$pkg" "$rc" "$OUT/refusal.txt"); then pass refusal "$out"; else miss refusal "$out"; fi
+}
+
+# run_minor <case D|E> <shape> <auth mode>: one case of the Cilium minors, written to CASE_FILE. The
+# shape and the mode are those that case A left; nothing of them is written again. Runs in a subshell.
+run_minor() {
+  local c=$1 saved="$OUT/chart-$REGION_A.json" spec m t ms out
+  local -a minors
+  if [ "$c" = D ]; then
+    kr "$REGION_A" -n flux-system get helmrelease bp-cilium -o json | jq -c -e '.spec.chart.spec | objects' > "$saved" \
+      || fail chart "$REGION_A: the chart of HelmRelease bp-cilium could not be read"
+  else
+    [ -s "$saved" ] || fail chart "no chart of $REGION_A was saved before case D"
+  fi
+  # D: the kit's published chart in region A; E: the saved chart of the tree again (meshjudge plan).
+  out=$("$MJ" plan "$c" "$DIR/kit-plan.tsv" "$saved" "$ROOT/platform/cilium/chart/Chart.yaml" "$REGION_A" "$REGION_B" 2>&1) \
+    || fail chart "$out"
+  spec=$(sed -n 1p <<< "$out")
+  read -r -a minors <<< "$(sed -n 2p <<< "$out")"
+  kr "$REGION_A" -n flux-system get helmrelease bp-cilium -o json | chart_patch "$spec" "$(date +%s)" \
+    | kr "$REGION_A" -n flux-system patch helmrelease bp-cilium --type json --patch-file /dev/stdin > /dev/null \
+    || fail chart "$REGION_A: the chart $spec was not written into HelmRelease bp-cilium"
+  wait_for "$HR_LIMIT" hr_ready "$REGION_A" || fail chart "$REGION_A: $(cat "$OUT/hr-$REGION_A.txt" 2> /dev/null)"
+  pass chart "$REGION_A: bp-cilium Ready with the chart $(jq -r '"\(.chart) \(.version) of \(.sourceRef.namespace)/\(.sourceRef.name)"' <<< "$spec"): $(cat "$OUT/hr-$REGION_A.txt")"
+
+  for m in daemonset/cilium deployment/cilium-operator deployment/clustermesh-apiserver; do
+    kr "$REGION_A" -n kube-system rollout status "$m" --timeout="${ROLL_LIMIT}s" > /dev/null \
+      || fail rollout "$REGION_A: $m did not roll out within ${ROLL_LIMIT}s"
+  done
+  pass rollout "$REGION_A: cilium, cilium-operator and clustermesh-apiserver rolled out"
+
+  # A pod of the old minor may still be stopping after the rollout: wait until only the new run.
+  wait_for "$ROLL_LIMIT" versions_ok "${minors[@]}" || fail versions "$(tr '\n' ';' < "$OUT/versions.txt" 2> /dev/null)"
+  pass versions "$(grep ' on Cilium ' "$OUT/versions.txt" | tr '\n' ';')"
+  rec "INFO $(grep ' on Cilium ' "$OUT/versions.txt" | sed 's/ (.*//' | paste -s -d ';' - | sed 's/;/; /g')"
+
+  t=$(date +%s)
+  wait_for "$MESH_LIMIT" mesh_ready || fail mesh "not ready within ${MESH_LIMIT}s: $(tr '\n' ';' < "$OUT/mesh.txt")"
+  ms=$(( $(date +%s) - t ))
+  pass mesh "every agent reports the peer ready, ${ms}s after the rollout"
+  rec "INFO mesh ready in ${ms}s"
+
+  workloads || fail global "the test Deployments did not become available"
+  if ! { across "$REGION_A" solo-2 "$REGION_B" > "$OUT/across.txt" && across "$REGION_B" solo-1 "$REGION_A" >> "$OUT/across.txt"; }; then
+    fail global "$(tr '\n' ';' < "$OUT/across.txt")"
+  fi
+  pass global "$(tr '\n' ';' < "$OUT/across.txt")"
+  if [ "$c" = E ]; then gateway_checks "${minors[0]#*=}"; fi
+  rec END
+}
+
+# case_run <function> <case> <shape> <auth mode>: the function (run_case or run_minor) in a subshell;
+# the paused machines resume after it whatever happened.
 case_run() {
+  local fn=$1
+  shift
   local f="$OUT/case-$1.txt" rc
   echo "case $1 shape=$2 mode=$3" > "$f"
   log "case $1: authority of shape $2, tls.authMode $3"
@@ -759,7 +945,7 @@ case_run() {
     set -e
     CASE=$1
     CASE_FILE=$f
-    run_case "$@"
+    "$fn" "$@"
   )
   rc=$?
   set -e
@@ -768,13 +954,34 @@ case_run() {
   log "case $1: $(verdict "$f")"
 }
 
+# run_cases: the cases in their order, A D E B C. D, E and B run only after A passed (they reuse
+# its authority); E runs whatever D gave (it moves the tree's chart back into place); C takes the
+# authority of B when B passed, else that of A. A case that does not run gets the file "case <c>
+# shape=<shape> mode=<mode>" and "NOT RUN", which summary reads.
+run_cases() {
+  local shape
+  case_run run_case A A migration
+  if [ "$(verdict "$OUT/case-A.txt")" = PASS ]; then
+    case_run run_minor D A migration
+    case_run run_minor E A migration
+    case_run run_case B B migration
+    if [ "$(verdict "$OUT/case-B.txt")" = PASS ]; then shape=B; else shape=A; fi
+    case_run run_case C "$shape" cluster
+  else
+    printf 'case D shape=A mode=migration\nNOT RUN\n' > "$OUT/case-D.txt"
+    printf 'case E shape=A mode=migration\nNOT RUN\n' > "$OUT/case-E.txt"
+    printf 'case B shape=B mode=migration\nNOT RUN\n' > "$OUT/case-B.txt"
+    printf 'case C shape=- mode=cluster\nNOT RUN\n' > "$OUT/case-C.txt"
+  fi
+}
+
 cmd_run() {
-  local c rc=0 shape
+  local c rc=0
   [ -f "$DIR/env" ] || die "no env file $DIR/env: run scripts/local-pack.sh up --regions 2 first"
   # shellcheck disable=SC1091
   . "$DIR/env"
   if [ -z "${REGION_A:-}" ] || [ -z "${REGION_B:-}" ]; then die "the env file of the pack names no second region"; fi
-  for c in jq openssl kubectl tofu docker; do command -v "$c" > /dev/null || die "$c is not installed"; done
+  for c in jq openssl kubectl tofu docker helm go; do command -v "$c" > /dev/null || die "$c is not installed"; done
   REGISTRY=$(TF_DATA_DIR="$DIR/tofu-data" tofu -chdir="$ROOT/infra/providers/local" output -no-color \
     -state="$DIR/terraform.tfstate" -raw network_registry) || die "the module output network_registry could not be read"
   declare -g -A PEER=()
@@ -782,20 +989,14 @@ cmd_run() {
     PEER[$c]=$(mesh_names "$c" <<< "$REGISTRY" | cut -d' ' -f2) || die "the network registry has no mesh entry for $c"
   done
   mkdir -p "$OUT"
-  rm -f "$OUT"/case-*.txt "$OUT"/pods-*.txt "$OUT/summary.md"
+  rm -f "$OUT"/case-*.txt "$OUT"/pods-*.txt "$OUT"/chart-*.json "$OUT/summary.md"
+  (cd "$ROOT/tests/hermetic/mesh/meshjudge" && go build -o "$OUT/meshjudge" .) || die "meshjudge could not be built"
+  MJ="$OUT/meshjudge"
   (umask 077 && mkdir -p "$KEYS")
   : > "$OUT/paused.txt"
   trap 'resume_paused; rm -rf "$KEYS"' EXIT
   for c in "$REGION_A" "$REGION_B"; do prepare "$c"; done
-  case_run A A migration
-  if [ "$(verdict "$OUT/case-A.txt")" = PASS ]; then
-    case_run B B migration
-    if [ "$(verdict "$OUT/case-B.txt")" = PASS ]; then shape=B; else shape=A; fi
-    case_run C "$shape" cluster
-  else
-    printf 'case B shape=B mode=migration\nNOT RUN\n' > "$OUT/case-B.txt"
-    printf 'case C shape=- mode=cluster\nNOT RUN\n' > "$OUT/case-C.txt"
-  fi
+  run_cases
   summary "$OUT" > "$OUT/summary.md" || rc=$?
   cat "$OUT/summary.md"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
@@ -812,6 +1013,9 @@ self_test() {
   SELF_TEST_DIR=$(mktemp -d)
   trap 'rm -rf "$SELF_TEST_DIR"' EXIT
   t=$SELF_TEST_DIR
+  # The judge the run builds, built the same way; its own tests are meshjudge/main_test.go.
+  (cd "$ROOT/tests/hermetic/mesh/meshjudge" && go build -o "$t/meshjudge" .) || { echo "FAIL meshjudge does not build"; return 1; }
+  MJ="$t/meshjudge"
   # check <name> <expected exit code> <expected text or empty> <command>...
   check() {
     local name=$1 want=$2 text=$3 rc=0
@@ -994,8 +1198,250 @@ self_test() {
   check "certificates: a missing Secret fails" 1 "clustermesh-apiserver-local-cert: Ready=True issuer=sovereign-mesh-ca ca.crt=0 other" \
     eval 'cert_files sovereign-mesh-ca True "$t/root.crt" clustermesh-apiserver-local-cert && cert_judge "$t/certs.json" "$t/secrets.json" "$t/root.crt"'
 
-  mkdir -p "$t/s1" "$t/s2" "$t/s3"
+  # pod_list <agent image> <operator image> <apiserver image>: `kubectl get pods -n kube-system -o
+  # json` with a running pod of each role, an agent being deleted and one pending (both of Cilium
+  # 1.18), and coredns.
+  pod_list() {
+    jq -n -c --arg ag "$1" --arg op "$2" --arg ap "$3" '
+      def pod($name; $labels; $phase; $ctrs): {metadata: {namespace: "kube-system", name: $name, labels: $labels},
+        spec: {containers: [$ctrs[] | {name: .[0], image: .[1]}]}, status: {phase: $phase}};
+      {apiVersion: "v1", kind: "List", items: [
+        pod("cilium-a1"; {"k8s-app": "cilium"}; "Running"; [["cilium-agent", $ag], ["sidecar", "busybox:1.36"]]),
+        (pod("cilium-a0"; {"k8s-app": "cilium"}; "Running"; [["cilium-agent", "quay.io/cilium/cilium:v1.18.0"]])
+          | .metadata.deletionTimestamp = "2026-12-01T00:00:00Z"),
+        pod("cilium-a2"; {"k8s-app": "cilium"}; "Pending"; [["cilium-agent", "quay.io/cilium/cilium:v1.18.0"]]),
+        pod("cilium-operator-o1"; {"io.cilium/app": "operator", name: "cilium-operator"}; "Running"; [["cilium-operator", $op]]),
+        pod("clustermesh-apiserver-m1"; {"k8s-app": "clustermesh-apiserver"}; "Running";
+          [["etcd", "quay.io/cilium/cilium-etcd:v3.6.5"], ["apiserver", $ap], ["kvstoremesh", $ap]]),
+        pod("coredns-c1"; {"k8s-app": "kube-dns"}; "Running"; [["coredns", "registry.k8s.io/coredns/coredns:v1.20.0"]])]}'
+  }
+  local p119 p120 dig='@sha256:0123456789abcdef'
+  p119=$(pod_list "quay.io/cilium/cilium:v1.19.3$dig" "quay.io/cilium/operator-generic:v1.19.3$dig" "quay.io/cilium/clustermesh-apiserver:v1.19.3$dig")
+  p120=$(pod_list "registry.local:5000/cilium/cilium:v1.20.4$dig" "quay.io/cilium/operator-generic:v1.20.4" "quay.io/cilium/clustermesh-apiserver:v1.20.4")
+  check "images: the Cilium containers of the running pods that are not being deleted" 0 "" eval '[ "$("$MJ" images <<< "$p120" | tr "\n" ,)" = "agent kube-system/cilium-a1 cilium-agent registry.local:5000/cilium/cilium:v1.20.4$dig,apiserver kube-system/clustermesh-apiserver-m1 apiserver quay.io/cilium/clustermesh-apiserver:v1.20.4,apiserver kube-system/clustermesh-apiserver-m1 kvstoremesh quay.io/cilium/clustermesh-apiserver:v1.20.4,operator kube-system/cilium-operator-o1 cilium-operator quay.io/cilium/operator-generic:v1.20.4," ]'
+  check "images: no pod gives no line" 0 "" eval '[ -z "$("$MJ" images <<< "{}")" ]'
+
+  # both <code>=<pods> <code>=<pods>: meshjudge images of two regions, the region code in front.
+  both() { "$MJ" images <<< "${1#*=}" | sed "s|^|${1%%=*} |"; "$MJ" images <<< "${2#*=}" | sed "s|^|${2%%=*} |"; }
+  check "versions: one region on each minor" 0 "a on Cilium 1.19.3 (1.19 expected)" eval 'both "a=$p119" "b=$p120" | "$MJ" versions a=1.19 b=1.20'
+  check "versions: the region on the new minor" 0 "b on Cilium 1.20.4 (1.20 expected)" eval 'both "a=$p119" "b=$p120" | "$MJ" versions a=1.19 b=1.20'
+  check "versions: both regions on the new minor" 0 "a on Cilium 1.20.4 (1.20 expected)" eval 'both "a=$p120" "b=$p120" | "$MJ" versions a=1.20 b=1.20'
+  check "versions: the minors the other way round fail" 1 "a kube-system/cilium-a1 cilium-agent: Cilium 1.19.3, expected 1.20" \
+    eval 'both "a=$p119" "b=$p120" | "$MJ" versions a=1.20 b=1.19'
+  check "versions: a region still on the old minor fails" 1 "a kube-system/clustermesh-apiserver-m1 kvstoremesh: Cilium 1.19.3, expected 1.20" \
+    eval 'both "a=$p119" "b=$p120" | "$MJ" versions a=1.20 b=1.20'
+  check "versions: an operator left on the old minor fails" 1 "b kube-system/cilium-operator-o1 cilium-operator: Cilium 1.19.3, expected 1.20" \
+    eval 'both "a=$p120" "b=$(pod_list quay.io/cilium/cilium:v1.20.4 quay.io/cilium/operator-generic:v1.19.3 quay.io/cilium/clustermesh-apiserver:v1.20.4)" | "$MJ" versions a=1.20 b=1.20'
+  check "versions: 1.20.4 is not the minor 1.2" 1 "Cilium 1.20.4, expected 1.2" eval 'both "a=$p120" "b=$p120" | "$MJ" versions a=1.2 b=1.20'
+  check "versions: a release candidate counts as its version" 0 "a on Cilium 1.20.0 (1.20 expected)" \
+    eval 'both "a=$(pod_list quay.io/cilium/cilium:v1.20.0-rc.1 quay.io/cilium/operator-generic:v1.20.0-rc.1 quay.io/cilium/clustermesh-apiserver:v1.20.0-rc.1)" "b=$p120" | "$MJ" versions a=1.20 b=1.20'
+  check "versions: an image without a version tag fails" 1 "b kube-system/cilium-a1 cilium-agent: image quay.io/cilium/cilium@sha256:0123456789abcdef carries no version tag" \
+    eval 'both "a=$p120" "b=$(pod_list "quay.io/cilium/cilium$dig" quay.io/cilium/operator-generic:v1.20.4 quay.io/cilium/clustermesh-apiserver:v1.20.4)" | "$MJ" versions a=1.20 b=1.20'
+  check "versions: a region with no apiserver fails" 1 "b: no running apiserver container" \
+    eval 'both "a=$p120" "b=$p120" | grep -v "^b apiserver " | "$MJ" versions a=1.20 b=1.20'
+  check "versions: a region whose pods were not read fails" 1 "b on Cilium nothing (1.20 expected)" \
+    eval 'both "a=$p120" "b={}" | "$MJ" versions a=1.20 b=1.20'
+  check "versions: a region the case does not name fails" 1 "c kube-system/cilium-a1 cilium-agent: a region the case does not name" \
+    eval 'both "a=$p120" "c=$p120" | "$MJ" versions a=1.20'
+  check "versions: no region named fails" 1 "versions: no region named" eval 'both "a=$p120" "b=$p120" | "$MJ" versions'
+  check "versions: an argument without a minor fails" 1 "versions: argument \"a:1.20\" is not <region code>=<minor>" \
+    eval 'both "a=$p120" "b=$p120" | "$MJ" versions a:1.20 b=1.20'
+  check "versions: a short line fails" 1 "versions: line \"a agent x\" is not" eval 'printf "a agent x\n" | "$MJ" versions a=1.20'
+  check "versions: a region with no agent fails" 1 "b: no running agent container" eval 'both "a=$p120" "b=$p120" | grep -v "^b agent " | "$MJ" versions a=1.20 b=1.20'
+  check "versions: a region with no operator fails" 1 "b: no running operator container" eval 'both "a=$p120" "b=$p120" | grep -v "^b operator " | "$MJ" versions a=1.20 b=1.20'
+  check "versions: a region without a minor passes on one minor" 0 "a on Cilium 1.19.3 (one minor expected)" eval 'both "a=$p119" "b=$p120" | "$MJ" versions a= b=1.20'
+  check "versions: a region without a minor on two minors fails" 1 "a: Cilium on more than one minor" \
+    eval '{ "$MJ" images <<< "$p119" | grep "^agent "; "$MJ" images <<< "$p120" | grep -v "^agent "; } | sed "s|^|a |" | "$MJ" versions a='
+  # versions_ok itself, kr stubbed: vo <dir> <argument>... takes pods-<code>.json of the directory as
+  # the pods of each region (no file: they could not be read); prints its exit code, what it said
+  # and versions.txt.
+  vo() ( OUT=$1; shift; kr() { cat "$OUT/pods-$1.json" 2> /dev/null; }; rc=0; said=$(versions_ok "$@" 2>&1) || rc=$?; printf 'exit %s; said: %s\n' "$rc" "${said:-nothing}"; cat "$OUT/versions.txt"; exit "$rc" )
+  mkdir -p "$t/vo1" "$t/vo2"
+  printf '%s\n' "$p119" > "$t/vo1/pods-a.json"
+  printf '%s\n' "$p120" > "$t/vo1/pods-b.json"
+  printf '%s\n' "$p120" > "$t/vo2/pods-b.json"
+  check "versions_ok: the pods of each region judged under its own code" 0 "" \
+    eval 'diff <(vo "$t/vo1" a=1.19 b=1.20) <(printf "%s\n" "exit 0; said: nothing" "a on Cilium 1.19.3 (1.19 expected)" "b on Cilium 1.20.4 (1.20 expected)")'
+  check "versions_ok: a region whose pods cannot be read fails with every role missing" 0 "" \
+    eval 'diff <(vo "$t/vo2" a=1.20 b=1.20) <(printf "%s\n" "exit 1; said: nothing" "a: no running agent container" "a: no running operator container" "a: no running apiserver container" "a on Cilium nothing (1.20 expected)" "b on Cilium 1.20.4 (1.20 expected)")'
+
+  local hrj='{"metadata":{"name":"bp-cilium","annotations":{"keep":"me","reconcile.fluxcd.io/requestedAt":"1"}},"spec":{"chart":{"spec":{"chart":"bp-cilium","version":"1.4.28","sourceRef":{"kind":"HelmRepository","name":"tree-charts","namespace":"flux-system"}}}}}'
+  local spec_d='{"chart":"bp-cilium","version":"1.4.28","sourceRef":{"kind":"HelmRepository","name":"bp-cilium","namespace":"flux-system"}}'
+  check "chart: the chart spec replaced whole" 0 "" eval 'chart_patch "$spec_d" 1700 <<< "$hrj" | jq -e --argjson s "$spec_d" ".[0] == {op: \"replace\", path: \"/spec/chart/spec\", value: \$s}"'
+  check "chart: both stamps the same, the other annotations kept" 0 "" \
+    eval 'chart_patch "$spec_d" 1700 <<< "$hrj" | jq -e ".[1] == {op: \"add\", path: \"/metadata/annotations\", value: {keep: \"me\", \"reconcile.fluxcd.io/requestedAt\": \"1700\", \"reconcile.fluxcd.io/forceAt\": \"1700\"}}"'
+  check "chart: a release without annotations gets both stamps" 0 "" \
+    eval 'chart_patch "$spec_d" 1700 <<< "{\"metadata\":{\"name\":\"bp-cilium\"}}" | jq -e ".[1].value == {\"reconcile.fluxcd.io/requestedAt\": \"1700\", \"reconcile.fluxcd.io/forceAt\": \"1700\"}"'
+  check "kit: HelmRelease bp-cilium reads HelmRepository bp-cilium of its own namespace, as plan D writes it" 0 "" \
+    eval 'yq "select(.kind == \"HelmRelease\" and .metadata.name == \"bp-cilium\") | [.metadata.namespace, .spec.chart.spec.sourceRef.kind, .spec.chart.spec.sourceRef.name, .spec.chart.spec.sourceRef.namespace] | join(\" \")" "$ROOT/clusters/_template/bootstrap-kit/01-cilium.yaml" | grep -x -F "flux-system HelmRepository bp-cilium flux-system" \
+      && yq "select(.kind == \"HelmRepository\" and .metadata.name == \"bp-cilium\") | .metadata.namespace" "$ROOT/clusters/_template/bootstrap-kit/01-cilium.yaml" | grep -x -F flux-system'
+
+  # gateway_checks itself on fixture answers: the shell reads, meshjudge judges denied, operator-log
+  # and refusal (stored, owned, order and gateway get no answer here and fail). gw <dir> <code> <read>
+  # <exit code> <stdout> [stderr] writes one answer; gw_case <dir> runs gateway_checks in regions a
+  # and b with kr and helm answering from them; the case file is <dir>/case.txt.
+  gw() { local f=$1/$2-$3; printf '%s' "$5" > "$f.out"; printf '%s' "${6:-}" > "$f.err"; echo "$4" > "$f.rc"; }
+  gw_case() {
+    (
+      OUT=$1 DIR=$1 REGION_A=a REGION_B=b HR_LIMIT=0 CASE=gw CASE_FILE=$1/case.txt
+      answer() { cat "$OUT/$1.out"; cat "$OUT/$1.err" >&2; return "$(cat "$OUT/$1.rc")"; }
+      kr() {
+        local c=$1
+        shift
+        case "$*" in
+          "get crd httproutes.gateway.networking.k8s.io -o json") echo '{"metadata":{"name":"httproutes.gateway.networking.k8s.io","annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{}"}}}' ;;
+          "replace --dry-run=server -f -")
+            # As the API server: a client-side apply's annotation written again is over its limit.
+            local in
+            in=$(cat)
+            if grep -q -F last-applied-configuration <<< "$in"; then echo 'metadata.annotations: Too long: may not be more than 262144 bytes' >&2; return 1
+            elif grep -q -F v1.3.0 <<< "$in"; then answer "$c-v130"; else answer "$c-stored"; fi ;;
+          *" logs "*) answer "$c-logs" ;;
+          *) return 1 ;;
+        esac
+      }
+      helm() { answer x-helm; }
+      gateway_ok() { echo Programmed > "$OUT/gateway-$1.txt"; }
+      log() { :; }
+      gateway_checks 1.20
+    ) > /dev/null 2>&1 || true
+  }
+  local c sentence vap
+  sentence='bp-cilium: Cilium 1.20 needs gateway.networking.k8s.io/v1 for TLSRoute, ReferenceGrant, BackendTLSPolicy, which this cluster does not serve; upgrade bp-gateway-api first.'
+  vap="The customresourcedefinitions \"httproutes.gateway.networking.k8s.io\" is invalid: : ValidatingAdmissionPolicy 'safe-upgrades.gateway.networking.k8s.io' with binding 'safe-upgrades.gateway.networking.k8s.io' denied request"
+  mkdir -p "$t/gw1/tree-pkg" "$t/gw2/tree-pkg" "$t/gw3"
+  : > "$t/gw1/tree-pkg/bp-cilium-1.4.27.tgz"
+  : > "$t/gw2/tree-pkg/bp-cilium-1.4.27.tgz"
+  # gw1 is a good run; gw3 has no package, refuses the stored definition and reads an empty log.
+  for c in a b; do
+    gw "$t/gw1" $c stored 0 'customresourcedefinition.apiextensions.k8s.io/httproutes.gateway.networking.k8s.io replaced (server dry run)'
+    gw "$t/gw1" $c v130 1 '' "$vap"
+    gw "$t/gw1" $c logs 0 'kube-system/cilium-operator-1/cilium-operator: level=info msg="Starting Gateway API controller"'
+    gw "$t/gw3" $c stored 1 '' 'Error from server (Invalid): the definition is invalid'
+    gw "$t/gw3" $c v130 1 '' "$vap"
+    gw "$t/gw3" $c logs 0 '' 'No resources found in kube-system namespace.'
+  done
+  gw "$t/gw1" x helm 1 '' "Error: execution error at (bp-cilium/templates/gateway-api-kinds-required.yaml:20:4): $sentence"
+  gw "$t/gw3" x helm 1 '' 'Error: path "bp-cilium" not found'
+  # gw2: in region a the read of the log fails and another webhook refuses v1.3.0; in region b the
+  # log says the resources are missing and v1.3.0 is admitted; the render fails with another error.
+  gw "$t/gw2" a stored 0 'replaced (server dry run)'
+  gw "$t/gw2" a v130 1 '' 'admission webhook "vcrd.example.test" denied the request: no'
+  gw "$t/gw2" a logs 1 '' 'error: no operator'
+  gw "$t/gw2" b stored 0 'replaced (server dry run)'
+  gw "$t/gw2" b v130 0 'replaced (server dry run)'
+  gw "$t/gw2" b logs 0 'kube-system/cilium-operator-1/cilium-operator: level=error msg="Required GatewayAPI resources are not found"'
+  gw "$t/gw2" x helm 1 '' 'Error: another error'
+  gw_case "$t/gw1"
+  gw_case "$t/gw2"
+  gw_case "$t/gw3"
+  check "gateway_checks: denied passes when the policy refuses a v1.3.0 definition" 0 "PASS denied b: $vap" cat "$t/gw1/case.txt"
+  check "gateway_checks: operator-log passes on a log read without the sentence" 0 "PASS operator-log a: 1 lines, none says the Gateway API resources are missing" cat "$t/gw1/case.txt"
+  check "gateway_checks: refusal passes on the template's sentence" 0 "PASS refusal bp-cilium-1.4.27.tgz: $sentence" cat "$t/gw1/case.txt"
+  check "gateway_checks: a good run fails none of denied, operator-log and refusal" 1 "" grep -E '^FAIL (denied|operator-log|refusal)' "$t/gw1/case.txt"
+  check "gateway_checks: a failed read of the operator's log fails (M19)" 0 "FAIL operator-log: a: the log of the Cilium operator could not be read (exit 1): error: no operator" cat "$t/gw2/case.txt"
+  check "gateway_checks: a log saying the resources are missing fails (M16)" 0 'FAIL operator-log: b: kube-system/cilium-operator-1/cilium-operator: level=error msg="Required GatewayAPI resources are not found"' cat "$t/gw2/case.txt"
+  check "gateway_checks: v1.3.0 refused by another webhook fails (M17)" 0 'FAIL denied: a: a v1.3.0 definition is refused, but not by the policy: admission webhook' cat "$t/gw2/case.txt"
+  check "gateway_checks: v1.3.0 admitted fails" 0 'FAIL denied: b: a v1.3.0 definition of HTTPRoute is admitted' cat "$t/gw2/case.txt"
+  check "gateway_checks: a render refused by another error fails (M18)" 0 'FAIL refusal: bp-cilium-1.4.27.tgz is refused, but not with the sentence: Error: another error' cat "$t/gw2/case.txt"
+  check "gateway_checks: a stored definition not admitted fails" 0 'FAIL denied: a: the stored definition itself is not admitted (exit 1): Error from server' cat "$t/gw3/case.txt"
+  check "gateway_checks: an empty log fails" 0 'FAIL operator-log: b: no log of the Cilium operator was read' cat "$t/gw3/case.txt"
+  check "gateway_checks: no package fails" 0 "FAIL refusal: no package of the tree's bp-cilium" cat "$t/gw3/case.txt"
+  check "gateway_checks: the stored definition is admitted although its read carries a client-side apply's annotation" 0 "PASS denied a: " cat "$t/gw1/case.txt"
+
+  # write_layer with kr stubbed and wait_for without its sleep: wl_case <dir> <limit> <refusals>
+  # refuses the first dry runs as Kyverno's webhook without endpoints; <dir>/calls is the order.
+  wl_case() {
+    (
+      OUT=$1 REGION_A=a REGION_B=b HR_LIMIT=$2 REFUSALS=$3 REGISTRY='' CASE=wl CASE_FILE=$1/case.txt
+      mesh_names() { echo "own-$1 peer 10.0.0.1 2379"; }
+      sleep() { :; }
+      kr() {
+        local c=$1 k=write
+        shift
+        cat > /dev/null
+        case "$*" in *--dry-run=server) k=dry ;; esac
+        echo "$c $k" >> "$OUT/calls"
+        if [ "$k" = dry ] && [ "$(grep -c dry "$OUT/calls")" -le "$REFUSALS" ]; then
+          echo 'Error from server (InternalError): failed calling webhook "vpol.validate.kyverno.svc-fail-finegrained-substrate-stays-on-host": no endpoints available for service "kyverno-svc"' >&2
+          return 1
+        fi
+      }
+      write_layer cluster
+    ) > "$1/out.txt" 2>&1 || true
+  }
+  mkdir -p "$t/wl1" "$t/wl2"
+  wl_case "$t/wl1" 60 2
+  wl_case "$t/wl2" 0 99
+  check "write_layer: writes only after the dry run is admitted" 0 "" diff <(printf '%s\n' 'a dry' 'a dry' 'a dry' 'a write' 'b dry' 'b write') "$t/wl1/calls"
+  check "write_layer: logs the wait" 0 "case wl: a admitted the layer of own-a after" cat "$t/wl1/out.txt"
+  check "write_layer: a layer never admitted fails within the bound" 0 'FAIL layer: a: the mesh layer is not admitted within 0s: Error from server (InternalError)' cat "$t/wl2/case.txt"
+  check "write_layer: a layer never admitted is not written" 1 "" grep -q write "$t/wl2/calls"
+
+  # run_minor itself, with kr and the probes of the clusters stubbed: rm_case <dir> <case> runs it
+  # with kr answering from the files of the directory (hr-<code>.json, pods-<code>.json) and writing
+  # a patch into hr-<code>.json; res-<case>.txt holds its exit code, the case file and the chart spec
+  # of region a afterwards.
+  rm_case() {
+    local rc=0
+    (
+      OUT=$1 DIR=$1 REGION_A=a REGION_B=b HR_LIMIT=0 ROLL_LIMIT=0 MESH_LIMIT=0 CASE=$2 CASE_FILE=$1/case-$2.txt
+      kr() {
+        case "$*" in
+          *"get helmrelease bp-cilium -o json") cat "$OUT/hr-$1.json" ;;
+          *"patch helmrelease bp-cilium"*)
+            jq -c --slurpfile p /dev/stdin '.spec.chart.spec = $p[0][0].value | .metadata.annotations = $p[0][1].value' "$OUT/hr-$1.json" > "$OUT/hr.new" \
+              && mv "$OUT/hr.new" "$OUT/hr-$1.json" ;;
+          *"rollout status"*) : ;;
+          *"get pods -o json") cat "$OUT/pods-$1.json" ;;
+          *) return 1 ;;
+        esac
+      }
+      hr_ready() { echo Ready=True > "$OUT/hr-$1.txt"; }
+      mesh_ready() { echo ready > "$OUT/mesh.txt"; }
+      workloads() { :; }
+      across() { echo "$1 to $2 in $3"; }
+      gateway_checks() { rec "GW $1"; }
+      log() { :; }
+      run_minor "$2"
+    ) > /dev/null 2>&1 || rc=$?
+    { echo "exit $rc"; cat "$1/case-$2.txt" 2> /dev/null; echo "spec $(jq -c -S .spec.chart.spec "$1/hr-a.json")"; } > "$1/res-$2.txt"
+  }
+  local tm
+  # The tree's minor, read from the dependency as meshjudge plan reads it.
+  tm=$(awk '/^  - name: cilium$/ {d = 1; next} d && /version:/ {gsub(/[" ]/, "", $2); print $2; exit}' "$ROOT/platform/cilium/chart/Chart.yaml" | cut -d. -f1-2)
+  mkdir -p "$t/rm" "$t/rm-none" "$t/rm-norow"
+  # The ten columns local-pack.sh writes into kit-plan.tsv.
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    bp-gateway-api flux-system bp-gateway-api 1.1.9 HelmRepository bp-gateway-api oci://ghcr.io/openova-io tree platform/gateway-api/chart - \
+    bp-cilium flux-system bp-cilium 1.4.27 HelmRepository bp-cilium oci://ghcr.io/openova-io tree platform/cilium/chart - > "$t/rm/kit-plan.tsv"
+  printf '%s\n' "$hrj" > "$t/rm/hr-a.json"
+  printf '%s\n' "$p119" > "$t/rm/pods-a.json"
+  printf '%s\n' "$p120" > "$t/rm/pods-b.json"
+  rm_case "$t/rm" D
+  printf '%s\n' "$p120" > "$t/rm/pods-a.json"
+  rm_case "$t/rm" E
+  cp "$t/rm/kit-plan.tsv" "$t/rm/hr-a.json" "$t/rm/pods-b.json" "$t/rm-none/"
+  sed -n 1p "$t/rm/kit-plan.tsv" > "$t/rm-norow/kit-plan.tsv"
+  printf '%s\n' "$hrj" > "$t/rm-norow/hr-a.json"
+  rm_case "$t/rm-none" E
+  rm_case "$t/rm-norow" D
+  check "run_minor D: the tree's chart of region a saved before the move" 0 "" eval '[ "$(cat "$t/rm/chart-a.json")" = "$(jq -c .spec.chart.spec <<< "$hrj")" ]'
+  check "run_minor D: region a on the kit's published chart" 0 \
+    'spec {"chart":"bp-cilium","sourceRef":{"kind":"HelmRepository","name":"bp-cilium","namespace":"flux-system"},"version":"1.4.27"}' cat "$t/rm/res-D.txt"
+  check "run_minor D: the chart named when Ready" 0 "PASS chart a: bp-cilium Ready with the chart bp-cilium 1.4.27 of flux-system/bp-cilium: Ready=True" cat "$t/rm/res-D.txt"
+  check "run_minor D: one region on the published minor, the other on the tree's" 0 "INFO a on Cilium 1.19.3; b on Cilium 1.20.4" cat "$t/rm/res-D.txt"
+  check "run_minor D: exit 0 at END, no Gateway checks" 0 "" eval '[ "$(sed -n 1p "$t/rm/res-D.txt")" = "exit 0" ] && grep -q -x END "$t/rm/res-D.txt" && ! grep -q "^GW " "$t/rm/res-D.txt"'
+  check "run_minor E: region a on the saved chart of the tree again" 0 "" eval '[ "$(sed -n "\$p" "$t/rm/res-E.txt")" = "spec $(jq -c -S .spec.chart.spec <<< "$hrj")" ]'
+  check "run_minor E: both regions on the tree's minor, the Gateway checks on it, exit 0 at END" 0 "" \
+    eval '[ "$(sed -n 1p "$t/rm/res-E.txt")" = "exit 0" ] && grep -q -x -F "INFO a on Cilium 1.20.4; b on Cilium 1.20.4" "$t/rm/res-E.txt" && grep -q -x -F "GW $tm" "$t/rm/res-E.txt" && grep -q -x END "$t/rm/res-E.txt"'
+  check "run_minor E: no chart saved by D fails" 0 "FAIL chart: no chart of a was saved before case D" eval 'grep -x "exit 1" "$t/rm-none/res-E.txt" && cat "$t/rm-none/res-E.txt"'
+  check "run_minor D: a kit without bp-cilium fails" 0 "holds no row of HelmRelease bp-cilium" eval 'grep -x "exit 1" "$t/rm-norow/res-D.txt" && cat "$t/rm-norow/res-D.txt"'
+
+  mkdir -p "$t/s1" "$t/s2" "$t/s3" "$t/s4" "$t/s5"
   printf 'case A shape=A mode=migration\nPASS issuer x\nINFO mesh ready in 40s\nEND\n' > "$t/s1/case-A.txt"
+  printf 'case D shape=A mode=migration\nPASS chart x\nINFO region-a on Cilium 1.19.3; region-b on Cilium 1.20.4\nINFO mesh ready in 30s\nEND\n' > "$t/s1/case-D.txt"
+  printf 'case E shape=A mode=migration\nPASS chart x\nINFO region-a on Cilium 1.20.4; region-b on Cilium 1.20.4\nEND\n' > "$t/s1/case-E.txt"
   printf 'case B shape=B mode=migration\nPASS issuer x\nFAIL mesh: not ready\n' > "$t/s1/case-B.txt"
   printf 'case C shape=A mode=cluster\nPASS issuer x\nEND\n' > "$t/s1/case-C.txt"
   printf 'case A shape=A mode=migration\nFAIL certificates: region-a: no\nEND\n' > "$t/s2/case-A.txt"
@@ -1005,7 +1451,39 @@ self_test() {
   check "summary: the detail of a passing case" 0 "| A | one self-signed authority, the same key pair in both clusters | migration | PASS | mesh ready in 40s |" summary "$t/s1"
   check "summary: case C ran with the shape of A in mode cluster" 0 "| C | one self-signed authority, the same key pair in both clusters | cluster | PASS |" summary "$t/s1"
   check "summary: case A failed fails, B not run" 1 "| B | one root, an intermediate per cluster | migration | NOT RUN | case A failed |" summary "$t/s2"
+  # run_cases as cmd_run calls it, with the real case_run and the cases stubbed: rc_run <dir>
+  # <cases that fail> records the calls in their order in calls.txt; summary reads what is left.
+  rc_run() (
+    OUT=$1 FAILS=$2
+    mkdir -p "$OUT"
+    log() { :; }
+    resume_paused() { :; }
+    run_case() { echo "run_case $*" >> "$OUT/calls.txt"; case " $FAILS " in *" $1 "*) rec "FAIL x: y" ;; esac; rec END; }
+    run_minor() { echo "run_minor $*" >> "$OUT/calls.txt"; case " $FAILS " in *" $1 "*) rec "FAIL x: y" ;; esac; rec END; }
+    run_cases
+  )
+  check "cases: A, D, E, B, then C with the authority of B" 0 "" \
+    eval 'rc_run "$t/rc0" "" && [ "$(tr "\n" , < "$t/rc0/calls.txt")" = "run_case A A migration,run_minor D A migration,run_minor E A migration,run_case B B migration,run_case C B cluster," ]'
+  check "cases: case_run writes the head of the case file" 0 "" eval '[ "$(tr "\n" , < "$t/rc0/case-C.txt")" = "case C shape=B mode=cluster,END," ]'
+  check "cases: B failed, C with the authority of A" 0 "" eval 'rc_run "$t/rcB" B && [ "$(sed -n "\$p" "$t/rcB/calls.txt")" = "run_case C A cluster" ]'
+  check "cases: D failed, E still runs" 0 "" eval 'rc_run "$t/rcD" D && grep -q -x "run_minor E A migration" "$t/rcD/calls.txt"'
+  check "cases: A failed, nothing else runs" 0 "" eval 'rc_run "$t/rcA" A && [ "$(cat "$t/rcA/calls.txt")" = "run_case A A migration" ]'
+  check "cases: A failed, the files of D, E, B and C say NOT RUN" 0 "" \
+    eval '[ "$(cat "$t/rcA/case-D.txt" "$t/rcA/case-E.txt" "$t/rcA/case-B.txt" "$t/rcA/case-C.txt" | tr "\n" ,)" = "case D shape=A mode=migration,NOT RUN,case E shape=A mode=migration,NOT RUN,case B shape=B mode=migration,NOT RUN,case C shape=- mode=cluster,NOT RUN," ]'
+  check "summary: case A failed, D not run with the authority of A" 1 "| D | one self-signed authority, the same key pair in both clusters | migration | NOT RUN | case A failed |" summary "$t/rcA"
+  check "summary: case A failed, C not run in mode cluster" 1 "| C | - | cluster | NOT RUN | case A failed |" summary "$t/rcA"
+  check "summary: every case passed" 0 "| E | one self-signed authority, the same key pair in both clusters | migration | PASS |" summary "$t/rc0"
+  check "summary: case D failed fails" 1 "| D | one self-signed authority, the same key pair in both clusters | migration | FAIL | x: y |" summary "$t/rcD"
+  check "run: cmd_run runs run_cases, then summary" 0 "" eval '[ "$(declare -f cmd_run | sed -n -E "s/^ +(run_cases|summary)( |;|\$).*/\1/p" | tr "\n" ,)" = "run_cases,summary," ]'
   check "summary: a case that stopped before END fails" 1 "the case stopped before its end" summary "$t/s3"
+  check "summary: case D with one cluster on each minor" 0 "| D | one self-signed authority, the same key pair in both clusters | migration | PASS | region-a on Cilium 1.19.3; region-b on Cilium 1.20.4; mesh ready in 30s |" summary "$t/s1"
+  check "summary: case E with both clusters upgraded" 0 "| E | one self-signed authority, the same key pair in both clusters | migration | PASS | region-a on Cilium 1.20.4; region-b on Cilium 1.20.4 |" summary "$t/s1"
+  cp "$t/s1/case-A.txt" "$t/s1/case-B.txt" "$t/s1/case-C.txt" "$t/s1/case-E.txt" "$t/s4/"
+  printf 'case D shape=A mode=migration\nPASS chart x\nFAIL versions: region-a kube-system/cilium-a1 cilium-agent: Cilium 1.20.4, expected 1.19;\nEND\n' > "$t/s4/case-D.txt"
+  check "summary: case D failed fails though A and E passed" 1 "| D | one self-signed authority, the same key pair in both clusters | migration | FAIL | versions: region-a kube-system/cilium-a1 cilium-agent: Cilium 1.20.4, expected 1.19; |" summary "$t/s4"
+  cp "$t/s1/case-A.txt" "$t/s1/case-B.txt" "$t/s1/case-C.txt" "$t/s1/case-D.txt" "$t/s5/"
+  printf 'case E shape=A mode=migration\nPASS chart x\n' > "$t/s5/case-E.txt"
+  check "summary: case E stopped before its end fails though A and D passed" 1 "| E | one self-signed authority, the same key pair in both clusters | migration | FAIL | the case stopped before its end |" summary "$t/s5"
   check "verdict: PASS, FAIL, NOT RUN" 0 "PASS FAIL NOT RUN" eval 'echo $(verdict "$t/s1/case-A.txt") $(verdict "$t/s1/case-B.txt") $(verdict "$t/s2/case-B.txt")'
   check "verdict: a FAIL line before END fails the case" 0 "FAIL" verdict "$t/s2/case-A.txt"
   check "verdict: a missing file is not run" 0 "NOT RUN" verdict "$t/none-such.txt"

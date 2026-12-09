@@ -202,10 +202,10 @@ write_files:
   # hand-over key is JSON). runcmd creates the Secret flux-system/bootstrap-seed
   # from this file and shreds it. The Flux Kustomization bootstrap-secrets
   # (clusters/_template/root/base-primary/bootstrap-secrets.yaml), which the kit
-  # depends on, renders five Secrets from it (postBuild.substituteFrom):
+  # depends on, renders six Secrets from it (postBuild.substituteFrom):
   # harbor-robot-token, sovereign-tls-secrets, catalyst-handover-jwt-public,
-  # ghcr-pull and object-storage; their names, namespaces, types, keys and
-  # reflector annotations are files in Git, under
+  # ghcr-pull, object-storage and model-upstream-key; their names, namespaces,
+  # types, keys and reflector annotations are files in Git, under
   # clusters/_template/bootstrap-secrets. Only the values must be here: no
   # secret store exists before Flux, and the kit's first pull (ghcr-pull), the
   # catalyst API, the DNS-01 solver, the hand-over check and the registry and
@@ -219,6 +219,9 @@ write_files:
   # client secrets, is rendered into no Secret: the HelmReleases of kit slots 09
   # and 13 read that key of the seed with valuesFrom (optional: a Sovereign
   # installed before it has no such key and keeps its secrets).
+  # MODEL_UPSTREAM_KEY: the virtual key the parent issued for this Sovereign on
+  # its model gateway, empty when it uses none; the model gateway copies it
+  # into OpenBao for the meter.
   - path: /var/lib/catalyst/bootstrap-seed.env
     permissions: '0600'
     content: |
@@ -232,6 +235,7 @@ write_files:
       OBJECT_STORAGE_ACCESS_KEY=${base64encode(object_storage_access_key)}
       OBJECT_STORAGE_SECRET_KEY=${base64encode(object_storage_secret_key)}
       KEYCLOAK_CLIENT_SECRET_SALT=${base64encode(keycloak_client_secret_salt)}
+      MODEL_UPSTREAM_KEY=${base64encode(model_upstream_key)}
 
   # ── flux-system/cloud-credentials Secret — PROVIDER-INJECTED ──────────
   # Vendor-agnostic name (#425). Body composed per-provider in main.tf:

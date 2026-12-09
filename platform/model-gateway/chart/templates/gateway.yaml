@@ -1,8 +1,11 @@
 {{- include "model-gateway.validate" . }}
 {{- /*
-The gateway (agentgateway), primary region only: one Gateway with one listener,
-llm, on port 8080, whose models are the AgentgatewayModel objects of this
-namespace. The controller of slot 81a creates the proxy's Deployment and its
+The gateway (agentgateway), primary region only: one Gateway with the listener
+llm on port 8080, whose models are the AgentgatewayModel objects of this
+namespace, and, only when publish.enabled is true (AIP-321), the listener
+children on port 8081 with the same models, which is the only port the
+published HTTPRoute reaches and whose policy model-auth-children admits a
+child Sovereign's key and nothing else (policies.yaml). The controller of slot 81a creates the proxy's Deployment and its
 Service model-gateway from the parameters object below; Helm installs that
 object before the Gateway (Helm orders kinds it does not know by name), so the
 proxy's Service is ClusterIP from its first version, never a load balancer and
@@ -90,6 +93,17 @@ spec:
         kinds:
           - group: agentgateway.dev
             kind: AgentgatewayModel
+{{- if .Values.publish.enabled }}
+    - name: children
+      port: 8081
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+{{- end }}
 {{- end }}
 {{- if and (not .Values.crdsAndController) .Values.secondary }}
 {{- /*

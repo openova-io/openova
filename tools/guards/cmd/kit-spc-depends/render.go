@@ -256,10 +256,13 @@ func (e *env) render(file string, r release, hr obj, dir string) ([]string, erro
 		return nil, err
 	}
 	// The flags of the kit render (scripts/check-freshprov-image-registry.sh
-	// render_chart), and the API version of the kind: on a cluster where the
-	// driver runs, a template that asks for it renders the object.
+	// render_chart, with its RENDER_CLUSTER: the Kubernetes of a Sovereign and the
+	// seven Gateway API kinds bp-cilium needs at v1, NET-310), and the API version
+	// of the kind: on a cluster where the driver runs, a template that asks for it
+	// renders the object.
 	text, err := e.cmd(nil, dir, nil, "helm", "template", name, ".", "--namespace", target, "-f", vfile,
 		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
+		"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy",
 		"--api-versions", kindGroup+"/v1", "--skip-schema-validation")
 	if err != nil {
 		return nil, fmt.Errorf("%s: chart %s does not render for %s: %v", file, r.chart, r.id(), err)

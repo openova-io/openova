@@ -1,0 +1,93 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The controller's rights, in the Organization's namespace only: the upstream
+chart's three Roles, with one change. The management Role writes ConfigMaps but
+not Secrets, so no Secret is ever written by the Organization's agent runtime
+(the upstream management API stores an API key of a ModelConfig in a Secret; the
+model aliases here carry no key, the model gateway takes the caller's token).
+The reconciliation Role keeps the upstream reads, Secrets included: the
+controller's informers watch them. No ClusterRole is rendered.
+*/ -}}
+{{- if not .Values.cluster }}
+{{- $kagent := list "harnesses" "agents" "egresspolicies" "sandboxtemplates" "agenttemplates" "modelconfigs" "modelproviderconfigs" "remotemcpservers" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kagent-leader-election-role
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kagent-management-role
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+rules:
+  - apiGroups: ["api.kagent.dev"]
+    resources: {{ toJson $kagent }}
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kagent-reconciliation-role
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+rules:
+  - apiGroups: ["api.kagent.dev"]
+    resources: {{ toJson $kagent }}
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["harnesses/finalizers", "agents/finalizers", "sandboxtemplates/finalizers", "modelconfigs/finalizers", "modelproviderconfigs/finalizers", "remotemcpservers/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["agents/status", "modelconfigs/status", "modelproviderconfigs/status", "remotemcpservers/status"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["sandboxtemplates/status"]
+    verbs: ["update", "patch"]
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["sandboxtemplates"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["ate.dev"]
+    resources: ["workerpools"]
+    verbs: ["get", "list", "watch"]
+{{- range $role := list "leader-election" "management" "reconciliation" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kagent-{{ $role }}-rolebinding
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" $) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kagent-{{ $role }}-role
+subjects:
+  - kind: ServiceAccount
+    name: kagent-controller
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

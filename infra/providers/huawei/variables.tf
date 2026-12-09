@@ -384,6 +384,21 @@ variable "harbor_robot_token" {
   EOT
 }
 
+variable "model_upstream_key" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = <<-EOT
+    The virtual key the parent issued for this Sovereign on its own model
+    gateway. It travels the path of harbor_robot_token: the seed file, the
+    Secret flux-system/model-upstream-key (mirrored to model-gateway), then
+    a Job of the model gateway writes it into this Sovereign's OpenBao for
+    the meter. Empty when the Sovereign does not use the parent's model
+    gateway (the variables document then carries
+    ORIGIN_PARENT_MODEL_UPSTREAM false).
+  EOT
+}
+
 variable "powerdns_api_key" {
   type        = string
   sensitive   = true
@@ -639,7 +654,10 @@ variable "qa_fixtures_enabled" {
 }
 
 # variables — the variables document of this region (contract C5). The key
-# list equals the keys of docs/contracts/c5-upstream-variables.schema.json.
+# list equals the keys of docs/contracts/c5-upstream-variables.schema.json,
+# less ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM: those two are
+# optional here, and an absent key keeps the back end upstream of the model
+# gateway off (kit slot 81 reads them with an empty and a false default).
 # HANDOVER_AUTO replaces the former input fire_cutover_on_handover.
 # A further key is a kit key of the create request (kitKeys, SOV-761); the
 # API admits only the keys of docs/contracts/c5-kit-keys-settable.txt.

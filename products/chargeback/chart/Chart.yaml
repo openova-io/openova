@@ -99,7 +99,7 @@ type: application
 # Migration: rated_lines.service_period_start/end, cost_sources.
 # prepaid_amount, spend_stops. No chart template changed (the platform door
 # and its projected token are the suspension's).
-version: 0.1.88
+version: 0.1.89
 # appVersion is the default image tag (chargeback.image in _helpers.tpl);
 # build-chargeback.yaml derives the pushed tag from this field so the two
 # can never drift.
@@ -150,7 +150,13 @@ version: 0.1.88
 # CSV export and POST /api/v1/sources/{id}/usage/import books its Usage rows;
 # a re-import writes the same keys and changes nothing. No chart template
 # changed.
-appVersion: 0.1.81
+# 0.1.82 (BSS-107): with the adapter on, an engine whose plans book carries no
+# package adopts the offer the commerce-offer ConfigMap holds instead of the
+# default offer, and watches that ConfigMap to mark the published version the
+# cluster holds (committed_at) and report one left open. The plans book has no
+# built-in plan list any more. rbac.yaml: a Role in catalyst-system grants get,
+# list and watch on commerce-offer only.
+appVersion: 0.1.82
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

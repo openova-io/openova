@@ -858,6 +858,9 @@ func refuseTransition(from, to string) error {
 // (issued → sent). Idempotent: a second call on a sent statement returns it
 // unchanged with transitioned = false, so a repeated click never re-mails.
 func (s *Store) SendStatement(ctx context.Context, id string) (st Statement, transitioned bool, err error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Statement{}, false, err
@@ -903,6 +906,9 @@ func (s *Store) CancelStatementBy(ctx context.Context, id, reason, actor string)
 }
 
 func (s *Store) cancelStatement(ctx context.Context, id, reason, actor string) (st Statement, transitioned bool, err error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Statement{}, false, err
@@ -1062,6 +1068,9 @@ type OutboxDocument struct {
 // Idempotent on an already-issued statement, which returns it unchanged with
 // transitioned = false and queues nothing further.
 func (s *Store) IssueStatementExternally(ctx context.Context, in ExternalIssue) (st Statement, transitioned bool, err error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, false, err
+	}
 	id := in.StatementID
 	if len(in.Document) == 0 && in.BuildDocuments == nil {
 		return Statement{}, false, fmt.Errorf("%w: the export document is empty", ErrInvalid)
@@ -1253,16 +1262,17 @@ func (s *Store) ApplyExternalInvoiceStatus(ctx context.Context, in ExternalInvoi
 	if st.Status == StatusPaid || st.Status == StatusCancelled {
 		return Statement{}, fmt.Errorf("%w: %s is already %s", ErrConflict, in.Ref, st.Status)
 	}
-	set := `status = $2`
+	// One whole statement per state, each passing only the arguments it uses:
+	// lib/pq refuses an argument the statement does not use.
 	switch in.Status {
 	case StatusSent:
-		set += `, sent_at = COALESCE(sent_at, now())`
+		_, err = s.db.ExecContext(ctx, `UPDATE statements SET status = $2, sent_at = COALESCE(sent_at, now()) WHERE id = $1`, st.ID, in.Status)
 	case StatusPaid:
-		set += `, paid_at = COALESCE(paid_at, $3)`
+		_, err = s.db.ExecContext(ctx, `UPDATE statements SET status = $2, paid_at = COALESCE(paid_at, $3) WHERE id = $1`, st.ID, in.Status, in.PaidAt.UTC())
 	case StatusCancelled:
-		set += `, cancelled_at = COALESCE(cancelled_at, now()), cancel_reason = 'cancelled in the billing system'`
+		_, err = s.db.ExecContext(ctx, `UPDATE statements SET status = $2, cancelled_at = COALESCE(cancelled_at, now()), cancel_reason = 'cancelled in the billing system' WHERE id = $1`, st.ID, in.Status)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE statements SET `+set+` WHERE id = $1`, st.ID, in.Status, in.PaidAt.UTC()); err != nil {
+	if err != nil {
 		return Statement{}, mapErr(err)
 	}
 	return s.GetStatement(ctx, OperatorScope, st.ID)
@@ -1272,6 +1282,9 @@ func (s *Store) ApplyExternalInvoiceStatus(ctx context.Context, in ExternalInvoi
 // terms. Once issued the invoice is a document the customer holds, so the
 // fields are frozen and the call is refused.
 func (s *Store) UpdateStatementInvoice(ctx context.Context, id string, patch StatementInvoicePatch) (Statement, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, err
+	}
 	if patch.PaymentTermsDays != nil && (*patch.PaymentTermsDays < 0 || *patch.PaymentTermsDays > MaxPaymentTermsDays) {
 		return Statement{}, fmt.Errorf("%w: payment_terms_days must be between 0 and %d", ErrInvalid, MaxPaymentTermsDays)
 	}

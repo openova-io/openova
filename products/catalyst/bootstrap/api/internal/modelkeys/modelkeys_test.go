@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -94,7 +95,7 @@ func TestRegistryDocument(t *testing.T) {
 	if v != `{"keyHash":"sha256:00","metadata":{"organization":"acme","name":"cortex","id":"01JSPIKE00000000000000AIP0"}}` {
 		t.Errorf("EntryValue %s", v)
 	}
-	b, err := intent.Serialize(Registry("acme", map[string]string{"cortex": v, "other": "{}"}))
+	b, err := intent.Serialize(Registry("acme", "", map[string]string{"cortex": v, "other": "{}"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,5 +632,368 @@ func TestBao(t *testing.T) {
 	}
 	if err := NewBao("").Store(ctx, "p", nil); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("no address: %v", err)
+	}
+}
+
+// childFQDN is the child Sovereign of the tests of a child's key.
+const childFQDN = "t42.omani.works"
+
+// childRegistry is a registry file of org with the data lines data, annotated
+// with owner when owner is not empty.
+func childRegistry(org, owner, data string) []byte {
+	s := "apiVersion: v1\ndata:\n" + data + "kind: ConfigMap\nmetadata:\n"
+	if owner != "" {
+		s += "  annotations:\n    " + OwnerAnnotation + ": " + owner + "\n"
+	}
+	return []byte(s + "  labels:\n    agentgateway.dev/apikey: \"true\"\n    " + ChildLabel + ": \"true\"\n  name: " + RegistryName(org) + "\n  namespace: model-gateway\n")
+}
+
+// orgRules are the rules of the tree that validate a tenant Organization's
+// name, read from their five files: the Organization definition, the slug of
+// the tenant and the marketplace's provisioning services, the console's
+// tenant-Organization handler and the Organization intake.
+func orgRules(t *testing.T) []*regexp.Regexp {
+	t.Helper()
+	var out []*regexp.Regexp
+	for file, rules := range map[string][]string{
+		"../../../../chart/crds/organization.yaml":                          {`pattern: '^[a-z][a-z0-9-]{2,31}$'`, `pattern: '^[a-z][a-z0-9-]{1,30}$'`},
+		"../../../../../../core/services/tenant/handlers/handlers.go":       {"regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)"},
+		"../../../../../../core/services/provisioning/handlers/consumer.go": {"regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)"},
+		"../handler/org_tenant_org_cr.go":                                   {"regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)"},
+		"../orgintake/orgintake.go":                                         {"regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)"},
+	} {
+		b, err := os.ReadFile(filepath.FromSlash(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range rules {
+			if !strings.Contains(string(b), rule) {
+				t.Fatalf("%s no longer holds the rule %s: check that a child's Organization is still outside it", file, rule)
+			}
+			out = append(out, regexp.MustCompile(rule[strings.Index(rule, "^"):strings.LastIndex(rule, "$")+1]))
+		}
+	}
+	return out
+}
+
+// TestChildNames: a child's Organization is 0sovereign- and 40 hex digits of
+// the SHA-256 of its FQDN in lower case without a trailing dot, 51
+// characters, a valid namespace and registry name, which no rule of a tenant
+// Organization's name in the tree admits; distinct FQDNs give distinct names,
+// also where dashes and dots trade places. Its key name is sovereign- and the
+// deployment id, in lower case.
+func TestChildNames(t *testing.T) {
+	org := ChildOrganization(childFQDN)
+	if !regexp.MustCompile(`^0sovereign-[0-9a-f]{40}$`).MatchString(org) || len(org) != 51 || !ValidOrganization(org) || !IsChildOrganization(org) {
+		t.Fatalf("ChildOrganization(%q) = %q, want 0sovereign- and 40 hex digits, a valid Organization slug", childFQDN, org)
+	}
+	for _, rule := range orgRules(t) {
+		if rule.MatchString(org) {
+			t.Errorf("the tenant rule %s admits the child's Organization %s", rule, org)
+		}
+	}
+	if got := ChildOrganization(" T42.Omani.Works. "); got != org {
+		t.Errorf("the FQDN in another case with a trailing dot gives %s, want %s", got, org)
+	}
+	for a, b := range map[string]string{"x-y.omani.works": "x.y.omani.works", "t42.omani.works": "t43.omani.works", "a.b-c.omani.works": "a-b.c.omani.works"} {
+		if ChildOrganization(a) == ChildOrganization(b) {
+			t.Errorf("%s and %s share the Organization %s", a, b, ChildOrganization(a))
+		}
+	}
+	for _, tenant := range []string{"t42-omani-works", "acme", "sovereign-t42", "0sovereign"} {
+		if IsChildOrganization(tenant) {
+			t.Errorf("%s is taken for a child's Organization", tenant)
+		}
+	}
+	if name := ChildKeyName(" 0123456789ABCDEF "); name != "sovereign-0123456789abcdef" {
+		t.Errorf("ChildKeyName = %q", name)
+	}
+}
+
+// TestIssue: Issue registers the hash of the key it returns under the child's
+// Organization and key name, in one commit of the controller whose author is
+// the committing robot (no person asked for it), in a registry labelled
+// ChildLabel and annotated with the child's FQDN, and writes nothing to
+// OpenBao; the plaintext reaches no log line. Another entry of the file is
+// kept, and a second Issue for the same deployment rotates the key.
+func TestIssue(t *testing.T) {
+	h := newHarness(t)
+	const fqdn, id, name = childFQDN, "0123456789abcdef", "sovereign-0123456789abcdef"
+	org := ChildOrganization(fqdn)
+	path := RegistryPath(testFQDN, org)
+	h.git.Put(testRep, path, childRegistry(org, fqdn, "  other: '{\"keyHash\":\"h\",\"metadata\":{\"organization\":\""+org+"\",\"name\":\"other\",\"id\":\"i\"}}'\n"))
+	key, err := h.route.Issue(context.Background(), fqdn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !keyRE.MatchString(key) {
+		t.Fatalf("the key %q is not a virtual key", key)
+	}
+	entries, meta, ok := h.registry(t, org)
+	if !ok || len(entries) != 2 || !strings.Contains(entries["other"], `"name":"other"`) {
+		t.Fatalf("registry %v, want other and %s", entries, name)
+	}
+	labels, _ := meta["labels"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	if labels[RegistryLabel] != "true" || labels[ChildLabel] != "true" || annotations[OwnerAnnotation] != fqdn {
+		t.Fatalf("the registry's labels %v and annotations %v, want %s, %s and the owner %s", labels, annotations, RegistryLabel, ChildLabel, fqdn)
+	}
+	var e Entry
+	if err := json.Unmarshal([]byte(entries[name]), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.KeyHash != Hash(key) || e.Metadata.Organization != org || e.Metadata.Name != name || len(e.Metadata.ID) != 26 {
+		t.Fatalf("entry %+v, want the hash of the returned key under %s/%s", e, org, name)
+	}
+	commits := h.git.Commits()
+	if len(commits) != 1 || commits[0].Author != commits[0].Committer || !strings.HasPrefix(commits[0].Message, "Add child model key "+name+"\n") ||
+		!strings.Contains(commits[0].Message, "Requested-Via: controller") || !strings.Contains(commits[0].Message, "Organization: "+org) ||
+		len(commits[0].Paths) != 1 || commits[0].Paths[0] != path {
+		t.Fatalf("commits %+v", commits)
+	}
+	if h.vault.log() != "" {
+		t.Fatalf("Issue called OpenBao: %s", h.vault.log())
+	}
+	if strings.Contains(h.log.String(), key) || !strings.Contains(h.log.String(), "model key issued for a child Sovereign") {
+		t.Fatalf("log %q: the plaintext is in it or the issue is not", h.log.String())
+	}
+
+	again, err := h.route.Issue(context.Background(), fqdn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _, _ = h.registry(t, org)
+	if again == key || len(entries) != 2 || !strings.Contains(entries[name], Hash(again)) || len(h.git.Commits()) != 2 {
+		t.Fatalf("a second Issue did not rotate the key: %v", entries)
+	}
+}
+
+// everMoving moves the registry file after every read, as a stream of
+// concurrent writers would.
+type everMoving struct {
+	*fake.Writer
+	path  string
+	moves int
+}
+
+func (m *everMoving) Read(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, path string) ([]byte, string, error) {
+	b, sha, err := m.Writer.Read(ctx, s, r, path)
+	m.moves++
+	m.Put(r, m.path, childRegistry(ChildOrganization(childFQDN), childFQDN, fmt.Sprintf("  moved%d: '{}'\n", m.moves)))
+	return b, sha, err
+}
+
+// TestIssueRefusals: a registry that moved once is read again and the key is
+// issued; one that moves on every read is refused after issueAttempts reads;
+// an FQDN that is not a host name or a key name the deployment id cannot
+// give, no intent dependencies, an invalid registry and a registry under the
+// child's Organization that another child or no child holds are refused with a
+// sentence; no refusal commits or calls OpenBao.
+func TestIssueRefusals(t *testing.T) {
+	const fqdn, id = childFQDN, "0123456789abcdef"
+	org := ChildOrganization(fqdn)
+	path := RegistryPath(testFQDN, org)
+	withWriter := func(h *harness, w gitwrite.Writer) {
+		deps := intent.Deps{Git: w, Cache: cache{}, ClusterID: "c1", FQDN: testFQDN, SyncWait: time.Millisecond}
+		h.route.Intent = func() (intent.Deps, error) { return deps, nil }
+	}
+
+	h := newHarness(t)
+	h.git.Put(testRep, path, childRegistry(org, fqdn, "  other: '{}'\n"))
+	withWriter(h, &movingWriter{Writer: h.git, path: path})
+	key, err := h.route.Issue(context.Background(), fqdn, id)
+	if err != nil {
+		t.Fatalf("a registry that moved once: %v", err)
+	}
+	if entries, _, _ := h.registry(t, org); !strings.Contains(entries["sovereign-"+id], Hash(key)) || entries["moved"] != "{}" || len(h.git.Commits()) != 1 {
+		t.Fatalf("the registry after a retried Issue %v", entries)
+	}
+
+	var ever *everMoving
+	for _, c := range []struct {
+		name, fqdn, id, want string
+		setup                func(h *harness)
+	}{
+		{"moves on every read", fqdn, id, "commit the registry " + path + ":", func(h *harness) {
+			h.git.Put(testRep, path, childRegistry(org, fqdn, "  other: '{}'\n"))
+			ever = &everMoving{Writer: h.git, path: path}
+			withWriter(h, ever)
+		}},
+		{"an FQDN with an underscore", "t_42.omani.works", id, "is not a host name of lower-case letters, digits, inner dashes and dots, at most 253", nil},
+		{"an FQDN with a label of 64 characters", strings.Repeat("a", 64) + ".omani.works", id, "is not a host name", nil},
+		{"an FQDN of one label", "t42", id, "is not a host name", nil},
+		{"an FQDN longer than 253", strings.Repeat("abcdefgh.", 28) + "works", id, "is not a host name", nil},
+		{"an FQDN with an empty label", "t42..omani.works", id, "is not a host name", nil},
+		{"another child's registry under the name", fqdn, id, "the registry is not this child Sovereign's: " + path + " holds the keys of \"other.omani.works\"", func(h *harness) {
+			h.git.Put(testRep, path, childRegistry(org, "other.omani.works", "  sovereign-0123456789abcdef: '{}'\n"))
+		}},
+		{"a registry under the name that no child holds", fqdn, id, "the registry is not this child Sovereign's: " + path + " holds the keys of \"\"", func(h *harness) {
+			h.git.Put(testRep, path, childRegistry(org, "", "  other: '{}'\n"))
+		}},
+		{"a deployment id too long for a key name", fqdn, strings.Repeat("a", 31), "which is not lower-case letters, digits and inner dashes, 1 to 40", nil},
+		{"no deployment id", fqdn, "", "gives the key name \"sovereign-\"", nil},
+		{"no intent dependencies", fqdn, id, "no registry of virtual keys can be written: intent: the informer cache is not started", func(h *harness) {
+			h.route.Intent = func() (intent.Deps, error) {
+				return intent.Deps{}, errors.New("intent: the informer cache is not started")
+			}
+		}},
+		{"an invalid registry", fqdn, id, "read the registry " + path + ":", func(h *harness) {
+			h.git.Put(testRep, path, []byte("apiVersion: v1\nkind: ConfigMap\ndata: [other]\nmetadata:\n  name: model-keys-t42-omani-works\n  namespace: model-gateway\n"))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			if c.setup != nil {
+				c.setup(h)
+			}
+			key, err := h.route.Issue(context.Background(), c.fqdn, c.id)
+			if err == nil || !strings.Contains(err.Error(), c.want) || key != "" {
+				t.Fatalf("= %q, %v; want the refusal %q", key, err, c.want)
+			}
+			if h.vault.log() != "" || len(h.git.Commits()) != 0 {
+				t.Fatalf("a refusal called OpenBao (%s) or committed (%d)", h.vault.log(), len(h.git.Commits()))
+			}
+		})
+	}
+	if ever == nil {
+		t.Fatal("the case of a registry that moves on every read did not run")
+	}
+	// Each attempt reads the file twice: Issue reads the entries, and
+	// intent.Submit reads it again to check the blob Issue read against.
+	if ever.moves != 2*issueAttempts {
+		t.Fatalf("a registry that moves on every read was read %d times, want %d (two reads in each of %d attempts)", ever.moves, 2*issueAttempts, issueAttempts)
+	}
+}
+
+// TestRevokeAndCheck: Check is true for the key issued to the deployment and
+// false for any other, for a revoked key and where nothing is registered;
+// Revoke removes the deployment's entry and keeps the others, in one commit
+// of the controller, deletes the file with its last entry, and is nil without
+// a commit where nothing is registered.
+func TestRevokeAndCheck(t *testing.T) {
+	ctx := context.Background()
+	const id, other = "0123456789abcdef", "fedcba9876543210"
+	org, name := ChildOrganization(childFQDN), ChildKeyName(id)
+	h := newHarness(t)
+	if err := h.route.Revoke(ctx, childFQDN, id); err != nil || len(h.git.Commits()) != 0 {
+		t.Fatalf("Revoke of an unregistered key: %v, %d commits", err, len(h.git.Commits()))
+	}
+	if ok, err := h.route.Check(ctx, childFQDN, id, "ovk_x"); ok || err != nil {
+		t.Fatalf("Check where nothing is registered: %v, %v", ok, err)
+	}
+	key, err := h.route.Issue(ctx, childFQDN, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, meta, _ := h.registry(t, org); meta["labels"].(map[string]any)[ChildLabel] != "true" {
+		t.Fatalf("a new child's registry has the labels %v, want %s", meta["labels"], ChildLabel)
+	}
+	otherKey, err := h.route.Issue(ctx, childFQDN, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]bool{key: true, otherKey: false, "ovk_x": false} {
+		if ok, err := h.route.Check(ctx, childFQDN, id, k); ok != want || err != nil {
+			t.Fatalf("Check of a key that is the deployment's %v = %v, %v", want, ok, err)
+		}
+	}
+	if err := h.route.Revoke(ctx, childFQDN, id); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, ok := h.registry(t, org)
+	commits := h.git.Commits()
+	if !ok || len(entries) != 1 || !strings.Contains(entries[ChildKeyName(other)], Hash(otherKey)) || len(commits) != 3 ||
+		!strings.HasPrefix(commits[2].Message, "Remove child model key "+name+"\n") || !strings.Contains(commits[2].Message, "Requested-Via: controller") {
+		t.Fatalf("after Revoke the registry is %v and the commits %+v", entries, commits)
+	}
+	if ok, err := h.route.Check(ctx, childFQDN, id, key); ok || err != nil {
+		t.Fatalf("Check of the revoked key: %v, %v", ok, err)
+	}
+	if !strings.Contains(h.log.String(), "model key revoked for a child Sovereign") {
+		t.Fatalf("log %q has no revoke", h.log.String())
+	}
+	if err := h.route.Revoke(ctx, childFQDN, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := h.registry(t, org); ok || len(h.git.Commits()) != 4 {
+		t.Fatalf("the registry file outlived its last entry (%d commits)", len(h.git.Commits()))
+	}
+}
+
+// TestChildRegistryNotTheChilds: under the child's Organization a registry
+// that another child holds, or no child (a file made by hand under the name),
+// is refused by Issue, Revoke and Check with ErrNotTheChilds and left as it is.
+func TestChildRegistryNotTheChilds(t *testing.T) {
+	ctx := context.Background()
+	const id = "0123456789abcdef"
+	org := ChildOrganization(childFQDN)
+	path := RegistryPath(testFQDN, org)
+	for c, owner := range map[string]string{"another child's": "other.omani.works", "no child's": ""} {
+		t.Run(c, func(t *testing.T) {
+			h := newHarness(t)
+			content := childRegistry(org, owner, "  "+ChildKeyName(id)+": '{\"keyHash\":\"sha256:00\",\"metadata\":{}}'\n")
+			h.git.Put(testRep, path, content)
+			if key, err := h.route.Issue(ctx, childFQDN, id); !errors.Is(err, ErrNotTheChilds) || key != "" {
+				t.Errorf("Issue = %q, %v", key, err)
+			}
+			if err := h.route.Revoke(ctx, childFQDN, id); !errors.Is(err, ErrNotTheChilds) {
+				t.Errorf("Revoke = %v", err)
+			}
+			if ok, err := h.route.Check(ctx, childFQDN, id, "ovk_x"); !errors.Is(err, ErrNotTheChilds) || ok {
+				t.Errorf("Check = %v, %v", ok, err)
+			}
+			b, _, err := h.git.Read(ctx, gitwrite.FleetIntent(testFQDN), testRep, path)
+			if err != nil || string(b) != string(content) || len(h.git.Commits()) != 0 {
+				t.Fatalf("the registry changed (%d commits): %s", len(h.git.Commits()), b)
+			}
+		})
+	}
+}
+
+// TestTenantNamedLikeAChild: a tenant Organization named like the FQDN with
+// dashes for dots, whose key has the child's key name, gets nothing of the
+// child: the child's key is registered under the child's Organization alone,
+// the tenant's registry is not changed, and the tenant's key is not the
+// child's.
+func TestTenantNamedLikeAChild(t *testing.T) {
+	ctx := context.Background()
+	const tenant, id = "t42-omani-works", "0123456789abcdef"
+	h := newHarness(t)
+	if rec := h.do(http.MethodPost, "/api/v1/organizations/"+tenant+"/model-keys", admin, `{"name":"`+ChildKeyName(id)+`"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("the tenant's key: %d %s", rec.Code, rec.Body)
+	}
+	tenantKey := h.vault.values[SecretPath(tenant, ChildKeyName(id))][SecretField]
+	before, _, _ := h.git.Read(ctx, gitwrite.FleetIntent(testFQDN), testRep, RegistryPath(testFQDN, tenant))
+	key, err := h.route.Issue(ctx, childFQDN, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _, _ := h.git.Read(ctx, gitwrite.FleetIntent(testFQDN), testRep, RegistryPath(testFQDN, tenant))
+	if string(before) != string(after) || strings.Contains(string(after), Hash(key)) {
+		t.Fatalf("Issue changed the tenant's registry:\n%s", after)
+	}
+	child, _, ok := h.registry(t, ChildOrganization(childFQDN))
+	if !ok || len(child) != 1 || !strings.Contains(child[ChildKeyName(id)], Hash(key)) {
+		t.Fatalf("the child's registry %v", child)
+	}
+	if ok, err := h.route.Check(ctx, childFQDN, id, tenantKey); ok || err != nil || tenantKey == "" {
+		t.Fatalf("the tenant's key passes as the child's: %v, %v", ok, err)
+	}
+}
+
+// TestRoutesRefuseAChildsOrganization: the routes refuse to create or delete
+// a key under a child's Organization with 422 invalid-request, and commit
+// nothing: its keys are the provisioner's alone.
+func TestRoutesRefuseAChildsOrganization(t *testing.T) {
+	h := newHarness(t)
+	org := ChildOrganization(childFQDN)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/organizations/" + org + "/model-keys", `{"name":"cortex"}`},
+		{http.MethodDelete, "/api/v1/organizations/" + org + "/model-keys/sovereign-0123456789abcdef", ""},
+	} {
+		rec := h.do(c.method, c.path, admin, c.body)
+		if rec.Code != http.StatusUnprocessableEntity || errorCode(t, rec) != "invalid-request" || len(h.git.Commits()) != 0 || h.vault.log() != "" {
+			t.Errorf("%s %s = %d %s", c.method, c.path, rec.Code, rec.Body)
+		}
 	}
 }

@@ -137,11 +137,13 @@ const (
 	KindMachineRun    = "machinerun"
 )
 
-// The registry names of the access kinds of bp-guacamole (ACC-121), which the
-// access routes (internal/accessintent) read from the cache.
+// The registry names of the access kinds of bp-guacamole: the access routes
+// (internal/accessintent, ACC-121) read targets and grants from the cache, the
+// Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession.
 const (
-	KindAccessTarget = "accesstarget"
-	KindAccessGrant  = "accessgrant"
+	KindAccessTarget  = "accesstarget"
+	KindAccessGrant   = "accessgrant"
+	KindAccessSession = "accesssession"
 )
 
 // The fields of one entry of report.vulnerabilities that
@@ -399,6 +401,12 @@ var DefaultKinds = []Kind{
 	// names, a person's e-mail, a reason and a window.
 	{Name: KindAccessTarget, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesstargets"}, Namespaced: true, Optional: true},
 	{Name: KindAccessGrant, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accessgrants"}, Namespaced: true, Optional: true},
+	// ACC-122 — AccessSession of bp-guacamole, read by the Sessions page of the
+	// console through the generic resource route. Optional for the same reason.
+	// Not sensitive: a person's e-mail, the browser's address
+	// (spec.clientAddress), a pod name and its address (status.podIP), the
+	// times and the end reason; no secret material.
+	{Name: KindAccessSession, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesssessions"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//

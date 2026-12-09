@@ -29,6 +29,7 @@ routeNamespaces:
   - harbor
   - keycloak
   - kube-system
+  - model-gateway
   - newapi
   - oidc-gate
   - openbao

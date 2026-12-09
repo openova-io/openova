@@ -21,3 +21,4 @@ resources:
   - catalyst-handover-jwt-public.yaml
   - ghcr-pull.yaml
   - object-storage.yaml
+  - model-upstream-key.yaml

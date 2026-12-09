@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # encrypted-path-test.sh - the cloud-free test of the encrypted path between two workers.
 #
-# Three k3s machines run as privileged containers on one container network of MTU 1500, the MTU of
-# the node interface of the local pack: a server (ept-cp) and two agents (ept-w1, ept-w2), of the k3s
+# Three k3s machines run as privileged containers on one container network: a server (ept-cp) and
+# two agents (ept-w1, ept-w2) whose node interface has MTU 1500, that of the local pack, of the k3s
 # version that is the default of k3s_version in infra/providers/local/variables.tf. Only the kit's
 # Cilium is installed: the chart platform/cilium/chart with the values of its slot
 # clusters/_template/bootstrap-kit/01-cilium.yaml (WireGuard, node encryption, native routing,
@@ -14,35 +14,45 @@
 # (its definitions are another slot) and so no watchdog of it, and images by tag (they are loaded
 # into the machines once instead of pulled by each).
 #
-# Two cases, each on fresh machines:
-#   kit      the slot as it is: CILIUM_MTU unset, Cilium gets the slot's default;
-#   control  the same with CILIUM_MTU=1420, the value the kit had before it gave Cilium the interface
-#            MTU: cilium_host and cilium_net get 1420 and the receiving kernel drops the decrypted
-#            host packets above that. control proves that the test sees the defect.
+# Two cases, each on fresh machines, both with the slot as it is (CILIUM_MTU unset, Cilium gets the
+# slot's default):
+#   kit      on a network of MTU 1500 (NODE_MTU), which carries what the nodes send;
+#   control  on a network of MTU 1280 (CONTROL_NET_MTU) under the agents' node interface of 1500:
+#            the network carries less than the nodes send. An encrypted full-size packet leaves an
+#            agent at 1500 bytes (WireGuard sends with DF unset, so the node interface fragments it
+#            to its MTU) and the kernel drops it, with no ICMP, where the veth pair hands it to the
+#            network's side of MTU 1280 (net/core/dev.c is_skb_forwardable). control proves that the
+#            test sees a broken path; breaks() states the arithmetic and the self-test holds it.
+# Why the network and not Cilium's MTU: up to Cilium 1.19 CILIUM_MTU=1420 on a 1500 network broke the
+# path, as the agent handed decrypted host packets to cilium_host by an egress redirect across the
+# veth pair cilium_net, which drops a packet above cilium_host's MTU. From Cilium 1.20 that hand-off
+# is an ingress redirect into cilium_host (bpf/lib/local_delivery.h), which checks no MTU, so no MTU
+# given to Cilium breaks a network that carries the node interface's MTU.
 # Each case asserts, in this order:
 #   render    the rendered cilium-config enables WireGuard, node encryption, native routing and
 #             kube-proxy replacement, at the case's mtu;
 #   up        the three nodes are Ready and Cilium has rolled out;
-#   devices   on each agent: the node interface has the network's MTU, cilium_host the case's,
-#             cilium_wg0 the case's less 80, and Cilium reports node encryption enabled;
-#   path      a 512-byte answer arrives host to host between the agents, both ways, within 120 s;
+#   devices   on each agent: the node interface has MTU 1500, cilium_host the case's Cilium MTU,
+#             cilium_wg0 that less 95, and Cilium reports node encryption enabled;
+#   path      a 512-byte answer arrives host to host between the agents, both ways, within 120 s
+#             (encrypted, it is about 730 bytes on the wire and fits either network);
 #   transfer  host to host between the agents over the node network, both ways, 5 fetches of a
 #             65,536-byte answer, each given 5 seconds (busybox wget under timeout);
-#   wireguard the bytes of those fetches came in through cilium_wg0 of the receiving agent.
+#   wireguard the bytes of those fetches came in through cilium_wg0 of the receiving agent; the
+#             sending agent's node interface counts what the network refused (tx_dropped).
 # kit passes when all 10 fetches deliver 65,536 bytes in time and each receiving cilium_wg0 took in
 # at least 5 x 65,536 bytes. control passes when at most half of the 10 complete (CONTROL_AT_MOST)
-# while each receiving cilium_wg0 took in at least 5 x 1,500 bytes: full-size packets came through
-# WireGuard and most fetches were not delivered. A control in which most fetches complete fails:
-# then MTU 1420 no longer shows the defect and the test proves nothing. A case whose render, up,
-# devices or path fails is an ERROR, never a pass of control.
-# Why at most half and not none: at 1420 the path is broken but not dead. In CI on 21 and 22
-# November 2026 (11 cases at 1420, 9 at the slot's MTU) 1 of 66 fetches at 1420 completed and each
-# of the other 65 stopped after a whole number of full 1,448-byte segments (0 to 32 of the 46 an
-# answer needs): full-size packets pass now and then in a batch, a single one is dropped, and a
-# fetch stalls at its first lost one; at the slot's MTU 54 of 54 completed in at most 0.03 s. With
-# p = 1/66 per fetch, "none of 6" failed 1 run in 11 (1 - (1 - p)^6 = 8.8 %), while more than 5 of 10
-# completing has the odds 2.4e-9 (1.9e-5 at p = 0.070, the 95 % upper bound of 1 in 66); and a path
-# as healthy as the kit's passes control only when 5 of its 10 fetches miss 5 s, met in 0.03 s.
+# while each receiving cilium_wg0 took in at least 5 x 40 bytes (CONTROL_WG_MIN, the answer of 40
+# bytes or more that opens each connection): the path was encrypted and most fetches were not
+# delivered. A control in which most fetches complete fails: then the network no longer breaks the
+# path and the test proves nothing. A case whose render, up, devices or path fails is an ERROR,
+# never a pass of control. In control no full-size packet crosses, so none of the 10 is expected to
+# complete; at most half is the bound the control had when it was a path broken but not dead (Cilium
+# 1.19 at MTU 1420: 1 of 66 fetches completed in CI in November 2026).
+# The server ept-cp is not encrypted to (Cilium 1.20 opts nodes labelled
+# node-role.kubernetes.io/control-plane out of node encryption by default,
+# pkg/wireguard/agent/cell.go), so in control its interface of 1280 sets the segment size of each
+# connection to it, and the agents join and run Cilium as in kit.
 # The servers are busybox inetd on the agents' host network: no port is published, no Service is
 # made, and no node port is used.
 #
@@ -69,11 +79,12 @@ ENGINE="${EPT_ENGINE:-docker}"
 SLOT="$ROOT/clusters/_template/bootstrap-kit/01-cilium.yaml"
 CHART="$ROOT/platform/cilium/chart"
 K3S_VARS="$ROOT/infra/providers/local/variables.tf"
-CONTROL_MTU=1420
-WG_OVERHEAD=80
+WG_OVERHEAD=95 # Cilium 1.20 pkg/mtu WireguardOverhead; 80 before cilium/cilium#45940
 NET=encrypted-path
 SUBNET=172.31.121.0/24
-NET_MTU=1500
+# The agents' node interface, and the network of kit; control's network carries less than it.
+NODE_MTU=1500
+CONTROL_NET_MTU=1280
 CP=ept-cp
 CP_IP=172.31.121.10
 W1=ept-w1
@@ -89,6 +100,9 @@ FETCH_LIMIT=5
 TRIES=5
 # control passes when at most this many of its 2 x TRIES fetches complete: half; most fails it.
 CONTROL_AT_MOST=$TRIES
+# control's least cilium_wg0 bytes in per receiver: the answer of at least 40 bytes (IPv4 and TCP
+# headers) that opens each of its TRIES connections.
+CONTROL_WG_MIN=$((TRIES * 40))
 UP_LIMIT=600
 PATH_LIMIT=120
 
@@ -101,6 +115,25 @@ slot_mtu() {
   [ -n "$v" ] && [ "$(printf '%s\n' "$v" | wc -l)" -eq 1 ] && printf '%s\n' "$v"
   return 0
 }
+
+# cilium_mtu CASE: the MTU the case gives Cilium: the slot's default, or EPT_KIT_MTU in kit.
+cilium_mtu() {
+  if [ "$1" = kit ] && [ -n "${EPT_KIT_MTU:-}" ]; then echo "$EPT_KIT_MTU"; else slot_mtu "$SLOT"; fi
+}
+
+# net_mtu CASE: the MTU of the case's container network (the agents' node interface is NODE_MTU).
+net_mtu() { if [ "$1" = control ]; then echo "$CONTROL_NET_MTU"; else echo "$NODE_MTU"; fi; }
+
+# breaks CILIUM NODE NET: yes when a full-size packet between the hosts of two agents cannot cross
+# the network under Cilium 1.20, else no. The packet is NODE bytes, the node interface's MTU;
+# WireGuard adds 60 to 75 bytes and sends with DF unset, so the node interface fragments it and the
+# network is handed NODE bytes, which the veth pair forwards when at most NET + 4 and else drops
+# with no ICMP (net/core/dev.c is_skb_forwardable, room for a VLAN header). CILIUM, the MTU given to
+# Cilium, bounds nothing on this path from Cilium 1.20: the receiver hands the decrypted packet to
+# cilium_host by an ingress redirect, which checks no MTU (bpf/lib/local_delivery.h). Up to 1.19 an
+# egress redirect across cilium_net dropped a packet above CILIUM, so 1420 broke a 1500 network; it
+# stays an argument so that each row of the self-test states it.
+breaks() { if [ "$2" -gt $(($3 + 4)) ]; then echo yes; else echo no; fi; }
 
 # k3s_version FILE: the default of variable k3s_version.
 k3s_version() {
@@ -169,7 +202,7 @@ verdict() {
   fi
   case "$c" in
     kit) if [ "$complete" -eq "$n" ] && [ "$wg" -ge $((TRIES * SIZE)) ]; then echo PASS; else echo FAIL; fi ;;
-    control) if [ "$complete" -le "$CONTROL_AT_MOST" ] && [ "$wg" -ge $((TRIES * NET_MTU)) ]; then echo PASS; else echo FAIL; fi ;;
+    control) if [ "$complete" -le "$CONTROL_AT_MOST" ] && [ "$wg" -ge "$CONTROL_WG_MIN" ]; then echo PASS; else echo FAIL; fi ;;
     *) echo ERROR ;;
   esac
 }
@@ -209,18 +242,26 @@ self_test() {
   sed 's/routing-mode: "native"/routing-mode: "tunnel"/' "$t/cfg" > "$t/cfg3"
   ok "$(config_ok "$t/cfg3" 1500 > /dev/null && echo yes || echo no)" no "config_ok fails on tunnel routing"
 
-  local n=$((2 * TRIES)) kwg=$((TRIES * SIZE)) cwg=$((TRIES * NET_MTU)) k both=0
+  local n=$((2 * TRIES)) kwg=$((TRIES * SIZE)) cwg=$CONTROL_WG_MIN k both=0
   ok "$(verdict kit yes yes yes yes "$n" "$kwg")" PASS "kit passes when all fetches arrive through WireGuard"
   ok "$(verdict kit yes yes yes yes $((n - 1)) "$kwg")" FAIL "kit fails when one fetch did not arrive"
   ok "$(verdict kit yes yes yes yes "$CONTROL_AT_MOST" "$kwg")" FAIL "kit fails when only as many arrive as control allows"
   ok "$(verdict kit yes yes yes yes "$n" 1000)" FAIL "kit fails when the bytes did not come through WireGuard"
-  ok "$(verdict control yes yes yes yes 0 "$cwg")" PASS "control passes when no fetch arrives and WireGuard took full-size packets"
-  ok "$(verdict control yes yes yes yes 1 154064)" PASS "control passes when 1 fetch arrived (CI run 45016653078): the path is broken, not dead"
+  ok "$(verdict control yes yes yes yes 0 "$cwg")" PASS "control passes when no fetch arrives and each connection opened through WireGuard"
+  ok "$(verdict control yes yes yes yes 1 "$cwg")" PASS "control passes when 1 fetch arrived: at most half"
   ok "$(verdict control yes yes yes yes "$CONTROL_AT_MOST" "$cwg")" PASS "control passes when half the fetches arrive"
-  ok "$(verdict control yes yes yes yes $((CONTROL_AT_MOST + 1)) "$cwg")" FAIL "control fails when most fetches arrive: MTU 1420 no longer shows the defect"
-  ok "$(verdict control yes yes yes yes "$n" "$kwg")" FAIL "control fails when every fetch arrives: the test cannot see the defect"
-  ok "$(verdict control yes yes yes yes 0 100)" FAIL "control fails when nothing came through WireGuard"
-  ok "$(verdict control yes yes yes yes 1 100)" FAIL "control fails when 1 fetch arrived and nothing came through WireGuard"
+  ok "$(verdict control yes yes yes yes $((CONTROL_AT_MOST + 1)) "$cwg")" FAIL "control fails when most fetches arrive: its network no longer breaks the path"
+  ok "$(verdict control yes yes yes yes "$n" "$kwg")" FAIL "control fails when every fetch arrives: the test cannot see a broken path"
+  ok "$(verdict control yes yes yes yes 0 $((cwg - 1)))" FAIL "control fails when less than one opening answer per fetch came through WireGuard"
+  ok "$(verdict control yes yes yes yes 0 0)" FAIL "control fails when nothing came through WireGuard"
+
+  ok "$(breaks 1500 1500 1500)" no "breaks: a 1500 network carries the encrypted path of nodes of 1500 given MTU 1500"
+  ok "$(breaks 1420 1500 1500)" no "breaks: MTU 1420 given to Cilium no longer breaks a 1500 network (Cilium 1.20)"
+  ok "$(breaks 1500 1500 1280)" yes "breaks: a 1280 network under node interfaces of 1500 breaks the path"
+  ok "$(breaks 1500 1280 1280)" no "breaks: a 1280 network under node interfaces of 1280 does not (the node fragments to fit)"
+  ok "$(breaks 1500 1500 1495)" yes "breaks: the network may carry 4 bytes over its MTU, not 5"
+  ok "$(breaks "$(cilium_mtu kit)" "$NODE_MTU" "$(net_mtu kit)")" no "the kit case of this tree does not break its path"
+  ok "$(breaks "$(cilium_mtu control)" "$NODE_MTU" "$(net_mtu control)")" yes "the control case of this tree breaks its path (fails when it is put back to MTU 1420 on a 1500 network)"
   for k in $(seq 0 "$n"); do
     [ "$(verdict kit yes yes yes yes "$k" "$kwg")" = PASS ] && [ "$(verdict control yes yes yes yes "$k" "$kwg")" = PASS ] && both=$((both + 1))
   done
@@ -293,12 +334,7 @@ prepare() {
 render() {
   local c=$1 host=$2 out=$3 subs
   subs=(CILIUM_K8S_SERVICE_HOST="$host" CILIUM_NATIVE_ROUTING_CIDR="$POD_CIDR" CLUSTER_MESH_NAME="$NET" CLUSTER_MESH_ID=1
-    HUBBLE_ENABLED=false)
-  if [ "$c" = control ]; then
-    subs+=(CILIUM_MTU="$CONTROL_MTU")
-  elif [ -n "${EPT_KIT_MTU:-}" ]; then
-    subs+=(CILIUM_MTU="$EPT_KIT_MTU")
-  fi
+    HUBBLE_ENABLED=false CILIUM_MTU="$(cilium_mtu "$c")")
   slot_values "$SLOT" | substitute "${subs[@]}" > "$WORK/values-slot-$c.yaml"
   cat > "$WORK/values-test.yaml" <<'EOF'
 cilium:
@@ -371,15 +407,22 @@ wait_for() {
 
 nodes_registered() { [ "$(kc get nodes -o name | wc -l)" -eq 3 ]; }
 
-# up MTU: the three machines and Cilium of the case.
+# node_mtu NAME: give the node interface of machine NAME the MTU NODE_MTU (its network may carry less).
+node_mtu() {
+  "$ENGINE" exec "$1" sh -c 'ip link set dev eth0 mtu "$1" 2> /dev/null || echo "$1" > /sys/class/net/eth0/mtu' \
+    sh "$NODE_MTU" || { log "the node interface of $1 did not take MTU $NODE_MTU"; return 1; }
+}
+
+# up: the three machines and Cilium of the case, on a network of the case's MTU.
 up() {
-  local token
+  local token nm
   token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  nm=$(net_mtu "$CASE")
   down
   if is_podman; then
-    "$ENGINE" network create --subnet "$SUBNET" --opt mtu="$NET_MTU" "$NET" > /dev/null || return 1
+    "$ENGINE" network create --subnet "$SUBNET" --opt mtu="$nm" "$NET" > /dev/null || return 1
   else
-    "$ENGINE" network create --subnet "$SUBNET" --opt com.docker.network.driver.mtu="$NET_MTU" "$NET" > /dev/null || return 1
+    "$ENGINE" network create --subnet "$SUBNET" --opt com.docker.network.driver.mtu="$nm" "$NET" > /dev/null || return 1
   fi
   machine "$CP" "$CP_IP" server --token="$token" --node-ip="$CP_IP" --advertise-address="$CP_IP" \
     --tls-san="$CP_IP" --flannel-backend=none --disable-network-policy --disable-kube-proxy \
@@ -388,6 +431,7 @@ up() {
   wait_for 180 kc get --raw /readyz || { log "the API server of $CP is not ready"; return 1; }
   machine "$W1" "$W1_IP" agent --server="https://$CP_IP:6443" --token="$token" --node-ip="$W1_IP" || return 1
   machine "$W2" "$W2_IP" agent --server="https://$CP_IP:6443" --token="$token" --node-ip="$W2_IP" || return 1
+  if [ "$nm" != "$NODE_MTU" ]; then node_mtu "$W1" && node_mtu "$W2" || return 1; fi
   "$ENGINE" exec -i "$CP" kubectl apply -f - < "$WORK/manifest-$CASE.yaml" > "$RES/$CASE/apply.txt" 2>&1 ||
     { log "apply failed"; return 1; }
   wait_for 180 nodes_registered || { log "the agents did not register"; return 1; }
@@ -410,7 +454,7 @@ devices() {
   enc=$(kc -n kube-system exec "$pod" -c cilium-agent -- cilium-dbg status 2>&1 || true)
   enc=$(sed -n "s/^Encryption:[[:space:]]*//p" <<< "$enc")
   echo "devices node=$n eth0=$eth cilium_host=$host cilium_net=$(mtu_of "$n" cilium_net) cilium_wg0=$wg encrypt=[$enc]"
-  [ "$eth" = "$NET_MTU" ] && [ "$host" = "$mtu" ] && [ "$wg" = "$((mtu - WG_OVERHEAD))" ] &&
+  [ "$eth" = "$NODE_MTU" ] && [ "$host" = "$mtu" ] && [ "$wg" = "$((mtu - WG_OVERHEAD))" ] &&
     case "$enc" in *"NodeEncryption: Enabled"*) true ;; *) false ;; esac
 }
 
@@ -434,16 +478,18 @@ path_up() {
 # host of SENDER serves, with the bytes cilium_wg0 of RECEIVER took in over them. Adds to COMPLETE
 # and WG_MIN.
 transfers() {
-  local from=$1 to=$2 toip=$W1_IP i r rx0 rx1
+  local from=$1 to=$2 toip=$W1_IP i r rx0 rx1 d0 d1
   [ "$to" = "$W2" ] && toip=$W2_IP
   rx0=$(stat_of "$from" cilium_wg0 rx_bytes)
+  d0=$(stat_of "$to" eth0 tx_dropped)
   for i in $(seq 1 "$TRIES"); do
     r=$(fetch "$from" "$toip" blob)
     echo "transfer receiver=$from sender=$to($toip) try=$i $r"
     case "$r" in "exit=0 bytes=$SIZE "*) COMPLETE=$((COMPLETE + 1)) ;; esac
   done
   rx1=$(stat_of "$from" cilium_wg0 rx_bytes)
-  echo "wireguard receiver=$from cilium_wg0_rx_bytes=$((rx1 - rx0)) cilium_host_rx_dropped=$(stat_of "$from" cilium_host rx_dropped) cilium_net_tx_dropped=$(stat_of "$from" cilium_net tx_dropped)"
+  d1=$(stat_of "$to" eth0 tx_dropped)
+  echo "wireguard receiver=$from cilium_wg0_rx_bytes=$((rx1 - rx0)) cilium_host_rx_dropped=$(stat_of "$from" cilium_host rx_dropped) cilium_net_tx_dropped=$(stat_of "$from" cilium_net tx_dropped) sender_eth0_tx_dropped=$((d1 - d0))"
   if [ -z "$WG_MIN" ] || [ $((rx1 - rx0)) -lt "$WG_MIN" ]; then WG_MIN=$((rx1 - rx0)); fi
 }
 
@@ -457,8 +503,9 @@ run_case() {
   mkdir -p "$RES/$CASE"
   f="$RES/case-$CASE.txt"
   : > "$f"
-  if [ "$CASE" = control ]; then mtu=$CONTROL_MTU; expect="at most $CONTROL_AT_MOST arrive"; else mtu=${EPT_KIT_MTU:-$(slot_mtu "$SLOT")}; fi
-  echo "case=$CASE mtu=$mtu network_mtu=$NET_MTU k3s=$K3S_VERSION kit_mtu_set=${EPT_KIT_MTU:+yes}" >> "$f"
+  mtu=$(cilium_mtu "$CASE")
+  [ "$CASE" = control ] && expect="at most $CONTROL_AT_MOST arrive"
+  echo "case=$CASE mtu=$mtu network_mtu=$(net_mtu "$CASE") node_mtu=$NODE_MTU k3s=$K3S_VERSION kit_mtu_set=${EPT_KIT_MTU:+yes}" >> "$f"
   if render "$CASE" "$CP_IP" "$WORK/manifest-$CASE.yaml" 2>> "$f" && out=$(config_ok "$WORK/manifest-$CASE.yaml" "$mtu"); then
     render=yes
   fi
@@ -478,7 +525,7 @@ run_case() {
   evidence
   v=$(verdict "$CASE" "$render" "$upok" "$dev" "$path" "$COMPLETE" "${WG_MIN:-0}")
   echo "verdict $v complete=$COMPLETE/$((2 * TRIES)) wg_min=${WG_MIN:-0}" >> "$f"
-  printf '| %s | %s | %s | %s/%s | %s | %s |\n' "$CASE" "$mtu" "$expect" "$COMPLETE" "$((2 * TRIES))" "${WG_MIN:-0}" "$v" >> "$RES/rows.md"
+  printf '| %s | %s | %s | %s | %s/%s | %s | %s |\n' "$CASE" "$mtu" "$(net_mtu "$CASE")" "$expect" "$COMPLETE" "$((2 * TRIES))" "${WG_MIN:-0}" "$v" >> "$RES/rows.md"
   cat "$f"
   down
   [ "$v" = PASS ]
@@ -498,10 +545,10 @@ summary() {
   {
     echo "### Encrypted path between two workers (cloud-free)"
     echo
-    echo "k3s $K3S_VERSION, network MTU $NET_MTU, slot default of CILIUM_MTU: $(slot_mtu "$SLOT")${EPT_KIT_MTU:+, case kit run with EPT_KIT_MTU=$EPT_KIT_MTU}"
+    echo "k3s $K3S_VERSION, agents' node interface MTU $NODE_MTU, slot default of CILIUM_MTU: $(slot_mtu "$SLOT")${EPT_KIT_MTU:+, case kit run with EPT_KIT_MTU=$EPT_KIT_MTU}"
     echo
-    echo "| case | MTU given to Cilium | expected | 64 KB fetches complete | least cilium_wg0 bytes in | result |"
-    echo "|---|---|---|---|---|---|"
+    echo "| case | MTU given to Cilium | network MTU | expected | 64 KB fetches complete | least cilium_wg0 bytes in | result |"
+    echo "|---|---|---|---|---|---|---|"
     cat "$RES/rows.md"
   } > "$RES/summary.md"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$RES/summary.md" >> "$GITHUB_STEP_SUMMARY"

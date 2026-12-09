@@ -76,6 +76,16 @@ spec:
       # the webapp root so the OpenID extension auto-initiates silent-SSO.
       ssoInitPath: "/guacamole/"
 
+  # ACC-122: the access pages of the console (/access: targets, requests, my
+  # access, sessions) as ONE menu candidate, off by default; the
+  # sovereign-admin switches it on in Settings, Menu.
+  consoleUI:
+    sidebarEntry: false
+    sidebarLabel: "Access"
+    sidebarRoute: "/access"
+    sidebarOrder: 48
+    sidebarIcon: "M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5zM12 15v2"
+
   # ── G117.4 + G117.5: SSO ───────────────────────────────────────────────
   sso:
     realm: sovereign

@@ -83,11 +83,21 @@ The aliases the gateway serves, in their order: those whose back end is enabled.
 alias of a disabled chat back end fails the render (model-gateway.validate), so the
 aliases left out are those of a disabled task back end (embedding, rerank,
 transcription): skipped, never refused.
+
+When the back end upstream is enabled (a Sovereign that holds no model sign-in of
+its own, AIP-321), an alias of the back end simulation is served by the back end
+upstream under the same name: its upstreamModel becomes its own name, the alias
+the parent's gateway serves. Every other alias is served as it is written.
 */}}
 {{- define "model-gateway.servedAliases" -}}
 {{- $out := list -}}
 {{- range .Values.aliases -}}
-{{- if (index $.Values.backends (toString .backend)).enabled -}}
+{{- if and $.Values.backends.upstream.enabled (eq (toString .backend) "simulation") -}}
+{{- $a := deepCopy . -}}
+{{- $_ := set $a "backend" "upstream" -}}
+{{- $_ := set $a "upstreamModel" (toString .name) -}}
+{{- $out = append $out $a -}}
+{{- else if (index $.Values.backends (toString .backend)).enabled -}}
 {{- $out = append $out . -}}
 {{- end -}}
 {{- end -}}
@@ -241,6 +251,15 @@ first error, so a wrong value is named before a template trips over it.
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.meter.image.digest)) }}
 {{- fail (printf "meter.image.digest must be sha256:<64 hex digits>, not %q" (toString .Values.meter.image.digest)) }}
 {{- end }}
+{{- /* The builds of the meter before its back end upstream (AIP-320) and its
+subcommand upstream-key (AIP-321): every digest build-bp-model-gateway.yaml
+wrote before them. Such a meter has no rule for the credential file and no
+subcommand for the Job model-meter-upstream-key, so the back end upstream is
+refused on it; a later build passes. */}}
+{{- $beforeUpstream := list "sha256:307fffedd7294853189cca48dfca40f3d4c5dcf54fd2245533e1b0713936ae60" "sha256:e65bcc52f2cbfd45f0d5c8bfdb79a7da27afd3c53686bb7b56e3890c0ee49439" "sha256:f2051f8fba7afdc36d8d9518187838da660c47509a093d6f9515c126186ee776" "sha256:19f31251267c0c097d3390bbdfa5ea4d16693a47893491cb90fc48391b2f7786" "sha256:cacc5a739e23640d635ef3af04d34a34f7aee5599026a5bf57ffb6b5aadd1037" "sha256:78682988942f0498d3f246ca35158959efb9f09483f0533422eaa28edcfabaff" "sha256:5c85bd808bc6d37ae5e485b7109373484c85297c2ca347a2ede9e6644f71cfdd" "sha256:23698cf723447ff5b147b7e0d2c5ec7036327e8ac212b1895df2c42f55142662" }}
+{{- if and .Values.backends.upstream.enabled (has (toString .Values.meter.image.digest) $beforeUpstream) }}
+{{- fail (printf "meter.image.digest %s is a build of the meter older than its back end upstream and its subcommand upstream-key; backends.upstream.enabled needs a later build, the digest build-bp-model-gateway.yaml writes once that code is merged" (toString .Values.meter.image.digest)) }}
+{{- end }}
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.proxy.image.digest)) }}
 {{- fail (printf "proxy.image.digest must be sha256:<64 hex digits>, not %q" (toString .Values.proxy.image.digest)) }}
 {{- end }}
@@ -249,6 +268,12 @@ first error, so a wrong value is named before a template trips over it.
 {{- end }}
 {{- if or (not .Values.fluxRelease.name) (not .Values.fluxRelease.namespace) }}
 {{- fail "fluxRelease.name and fluxRelease.namespace name the HelmRelease of slot 81" }}
+{{- end }}
+{{- if or (not (kindIs "map" .Values.publish)) (not (kindIs "bool" .Values.publish.enabled)) }}
+{{- fail "publish.enabled must be true or false" }}
+{{- end }}
+{{- if and .Values.publish.enabled (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" (toString .Values.publish.hostname))) }}
+{{- fail (printf "publish.hostname must be the host name the shared Gateway serves the model gateway at to this Sovereign's children, models.<sovereign-fqdn>, when publish.enabled is true, not %q" (toString .Values.publish.hostname)) }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -377,6 +377,13 @@ transitKeys: []
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
 #                 of the grammar that holds both.
+#   model-upstream-key
+#                 the Job model-meter-upstream-key of bp-model-gateway
+#                 (platform/model-gateway), on a Sovereign that uses its
+#                 parent's model gateway: the virtual key the parent issued
+#                 for it, copied from the bootstrap Secret model-upstream-key
+#                 into the subtree of the meter, which reads it there with
+#                 policy workload (AIP-321).
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -403,6 +410,11 @@ producers:
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+  - name: model-upstream-key
+    serviceAccount: model-meter-upstream-key
+    namespace: model-gateway
+    paths:
+      - "model-gateway/sa/model-meter/upstream-key/e1"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot

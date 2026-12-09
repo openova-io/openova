@@ -49,6 +49,8 @@ func example() map[string]string {
 		"RELEASE_SYNC_SCHEDULE":              "0 3 * * *",
 		"ORIGIN_PARENT_FQDN":                 "parent.example.net",
 		"ORIGIN_PARENT_API_URL":              "https://console.parent.example.net/sovereign",
+		"ORIGIN_PARENT_MODEL_URL":            "https://models.parent.example.net",
+		"ORIGIN_PARENT_MODEL_UPSTREAM":       "true",
 		"DNS_MODE":                           "delegated",
 		"DNS_UPSTREAM_API_URL":               "",
 		"MAIL_MODE":                          "local",
@@ -131,8 +133,8 @@ func TestRoundTrip(t *testing.T) {
 	if got["ORIGIN_PROXY_ENDPOINTS_JSON"] != "{}" || got["MAIL_RELAY_PORT"] != "587" {
 		t.Errorf("defaults not rendered: %q %q", got["ORIGIN_PROXY_ENDPOINTS_JSON"], got["MAIL_RELAY_PORT"])
 	}
-	if len(got) != 44 {
-		t.Errorf("ToMap renders %d keys, want the 44 contract keys", len(got))
+	if len(got) != 46 {
+		t.Errorf("ToMap renders %d keys, want the 46 contract keys", len(got))
 	}
 }
 
@@ -217,6 +219,52 @@ func TestValidateRules(t *testing.T) {
 	}
 }
 
+// The back end upstream of the model gateway is switched on only with the
+// parent's model address and the parent's name: every combination of the
+// three inputs of rule 4's second part, one cell each.
+func TestParentModelUpstreamRule(t *testing.T) {
+	const own = "alpha.example.org"
+	const url, parent = "https://models.parent.example.net", "parent.example.net"
+	for _, tc := range []struct {
+		upstream, url, fqdn string
+		pass                bool
+	}{
+		{"false", "", "", true},
+		{"false", "", parent, true},
+		{"false", url, "", true},
+		{"false", url, parent, true},
+		{"true", "", "", false},
+		{"true", "", parent, false},
+		{"true", url, "", false},
+		{"true", url, parent, true},
+	} {
+		v := mustFromMap(t, with(example(), "ORIGIN_PARENT_MODEL_UPSTREAM", tc.upstream, "ORIGIN_PARENT_MODEL_URL", tc.url, "ORIGIN_PARENT_FQDN", tc.fqdn))
+		errs := v.Validate(own)
+		switch {
+		case tc.pass && len(errs) != 0:
+			t.Errorf("upstream %s url %q parent %q: want a pass, got %v", tc.upstream, tc.url, tc.fqdn, errs)
+		case !tc.pass && (len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 4: ORIGIN_PARENT_MODEL_UPSTREAM is true")):
+			t.Errorf("upstream %s url %q parent %q: want exactly the rule 4 error of the model upstream, got %v", tc.upstream, tc.url, tc.fqdn, errs)
+		}
+	}
+	// The address is https://<host> only: the form the chart of the gateway accepts.
+	for value, ok := range map[string]bool{
+		"": true, url: true, "https://models.parent-1.example.net": true,
+		"http://models.parent.example.net": false, "https://models.parent.example.net:443": false,
+		"https://models.parent.example.net/v1": false, "https://Models.parent.example.net": false,
+		"https://models": false, "models.parent.example.net": false,
+	} {
+		if _, err := FromMap(with(example(), "ORIGIN_PARENT_MODEL_URL", value)); (err == nil) != ok {
+			t.Errorf("ORIGIN_PARENT_MODEL_URL %q: FromMap error %v, want accepted %v", value, err, ok)
+		}
+	}
+	// The address of the parent's model gateway never names the child itself.
+	self := mustFromMap(t, with(example(), "ORIGIN_PARENT_MODEL_URL", "https://models.alpha.example.org"))
+	if errs := self.Validate(own); len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 7: ORIGIN_PARENT_MODEL_URL") {
+		t.Errorf("a model address under the own name must fail rule 7, got %v", errs)
+	}
+}
+
 func TestServedNeverCopiesOrigin(t *testing.T) {
 	parent := mustFromMap(t, with(example(),
 		"SOVEREIGN_MODE", "mothership",
@@ -229,6 +277,7 @@ func TestServedNeverCopiesOrigin(t *testing.T) {
 		"ORIGIN_PROXY_ENDPOINTS_JSON", `{"quay.io":"http://registry.grand.example.com:5002"}`,
 		"ORIGIN_PARENT_FQDN", "grand.example.com",
 		"ORIGIN_PARENT_API_URL", "https://console.grand.example.com/sovereign",
+		"ORIGIN_PARENT_MODEL_URL", "https://models.grand.example.com",
 		"RELEASE_CHANNEL", "candidate",
 		"REGISTRY_PATH_CHARTS", "charts-path",
 	))
@@ -252,6 +301,8 @@ func TestServedNeverCopiesOrigin(t *testing.T) {
 		"ORIGIN_PROXY_ENDPOINTS_JSON":  "{}",
 		"ORIGIN_PARENT_FQDN":           "parent.example.net",
 		"ORIGIN_PARENT_API_URL":        "https://console.parent.example.net/sovereign",
+		"ORIGIN_PARENT_MODEL_URL":      "",
+		"ORIGIN_PARENT_MODEL_UPSTREAM": "false",
 		"RELEASE_CHANNEL":              "candidate",
 		"REGISTRY_PATH_CHARTS":         "charts-path",
 		"REGISTRY_PATH_VULN_DB":        "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db",
