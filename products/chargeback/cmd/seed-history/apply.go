@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -20,8 +19,9 @@ const usageChunk = 2000
 // seeder applies a scenario. Anything the API can express goes through the
 // API (so validation, auditing and the product's own upsert rules apply);
 // the usage ledger, the inventory and the backdating of created/issued
-// timestamps go through the store, because no endpoint writes them — the
-// collectors do.
+// timestamps go through the store, because no endpoint writes them as the
+// showcase needs them — the collectors do (writeUsageMonth says why the bill
+// file route does not).
 type seeder struct {
 	sc    *synth.Scenario
 	api   *client
@@ -35,11 +35,6 @@ type seeder struct {
 	// repair reads again rather than re-fetching.
 	cloudBook  bookChoice
 	priceBooks []apiPriceBook
-
-	// csvImport memoizes whether the per-source CSV import endpoint of the
-	// target model exists on this build, so a missing endpoint is probed once
-	// rather than once per month.
-	csvImport *bool
 
 	// neutralise says whether the landlord step also removes the landlord's
 	// REAL eip.bandwidth_mbps rows on traffic-billed addresses
@@ -248,7 +243,7 @@ func (s *seeder) writeUsage(customerID, sourceID string, out synth.Output) (int,
 		if len(recs) == 0 {
 			continue
 		}
-		n, err := s.writeUsageMonth(customerID, sourceID, period, recs)
+		n, err := s.writeUsageMonth(customerID, sourceID, recs)
 		if err != nil {
 			return total, err
 		}
@@ -258,29 +253,14 @@ func (s *seeder) writeUsage(customerID, sourceID string, out synth.Output) (int,
 	return total, nil
 }
 
-func (s *seeder) writeUsageMonth(customerID, sourceID, period string, recs []synth.Record) (int, error) {
-	// The target model imports a file source's usage as CSV. Probe once.
-	if s.csvImport == nil || *s.csvImport {
-		var buf bytes.Buffer
-		if err := synth.WriteCSV(&buf, recs); err != nil {
-			return 0, err
-		}
-		err := s.api.importUsageCSV(sourceID, buf.Bytes())
-		switch {
-		case err == nil:
-			ok := true
-			s.csvImport = &ok
-			return len(recs), nil
-		case isStatus(err, 404), isStatus(err, 405):
-			if s.csvImport == nil {
-				no := false
-				s.csvImport = &no
-				s.infof("  no CSV usage-import endpoint on this build; writing the ledger through the store, as the collectors do")
-			}
-		default:
-			return 0, fmt.Errorf("import usage CSV for %s: %w", period, err)
-		}
-	}
+// writeUsageMonth writes one month of a source's records to the ledger
+// through the store. The bill file route of `file` sources
+// (POST /api/v1/sources/{id}/usage/import) does not fit these records: it
+// reads a FOCUS file, names every SKU focus.<SkuId>, where the price books
+// the showcase is priced from name the cloud's own SKUs, and keeps no
+// labels, which the cost centres allocate by. So the seeded ledger keeps the
+// records' own SKUs and labels, written as the collectors write theirs.
+func (s *seeder) writeUsageMonth(customerID, sourceID string, recs []synth.Record) (int, error) {
 	written := 0
 	batch := make([]store.UsageRecord, 0, usageChunk)
 	flush := func() error {

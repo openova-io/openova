@@ -625,6 +625,13 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// the layer CHECK stays. Appended at the very END: migrations are
 	// positional. Located by content as MigrationSourceKinds.
 	sourceKindsMigrationSQL,
+	// BSS-202 — the charge class and the billing period of the bill a usage
+	// line arrived in become columns of the line and part of its key, so the
+	// resource id is the resource's own id for every line. Existing lines get
+	// the class of an ordinary charge and an empty billing period: their key
+	// is what it was. Appended at the very END: migrations are positional.
+	// Located by content as MigrationUsageChargeClass (usage.go).
+	usageChargeClassMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

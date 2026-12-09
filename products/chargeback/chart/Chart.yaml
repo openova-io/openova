@@ -146,7 +146,11 @@ version: 0.1.88
 # call (llm.<alias>.requests, unit request) and the seconds of a transcribed
 # recording (llm.<alias>.audio_seconds, unit second); the re-book pass books
 # the requests an engine of mapping 1 held. No chart template changed.
-appVersion: 0.1.80
+# 0.1.81 (BSS-202): a bill file collector (kind "file") reads a FOCUS 1.0-1.4
+# CSV export and POST /api/v1/sources/{id}/usage/import books its Usage rows;
+# a re-import writes the same keys and changes nothing. No chart template
+# changed.
+appVersion: 0.1.81
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

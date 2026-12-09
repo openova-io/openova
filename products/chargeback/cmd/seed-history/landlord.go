@@ -253,7 +253,7 @@ func (s *seeder) applyLandlord(slug string, untilOverride time.Time) (r result, 
 
 	// One seeder over the landlord's own window, sharing this one's
 	// connections: writeUsage reads the scenario's months.
-	ls := &seeder{sc: sc, api: s.api, st: s.st, db: s.db, ctx: s.ctx, books: s.books, csvImport: s.csvImport}
+	ls := &seeder{sc: sc, api: s.api, st: s.st, db: s.db, ctx: s.ctx, books: s.books}
 	rows, err := ls.writeUsage(landlord.ID, src.ID, out)
 	if err != nil {
 		return r, true, err

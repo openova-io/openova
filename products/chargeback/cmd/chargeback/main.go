@@ -24,6 +24,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/bus"
 	"github.com/openova-io/openova/products/chargeback/internal/collections"
 	"github.com/openova-io/openova/products/chargeback/internal/collector"
+	"github.com/openova-io/openova/products/chargeback/internal/collector/focusfile"
 	"github.com/openova-io/openova/products/chargeback/internal/collector/huawei"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial/external"
@@ -125,6 +126,7 @@ func main() {
 	// verifies, purges and recommends through it and the scheduler below
 	// runs each registered kind. Kinds are registered here, once, at start.
 	collector.Register(&huawei.Plugin{Collector: hc})
+	collector.Register(&focusfile.Plugin{Store: st})
 
 	mailer := mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom})
 	// DESIGN.md §21 — notification management. ONE notifier for the whole

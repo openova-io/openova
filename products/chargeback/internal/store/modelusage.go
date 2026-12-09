@@ -396,7 +396,7 @@ SELECT NULLIF(t.customer, '')::uuid, t.source::uuid, t.resource, $1, t.sku, t.qu
   FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::text[])
        WITH ORDINALITY AS t(customer, source, resource, sku, quantity, unit, window_start, labels, n)
  ORDER BY t.n
-ON CONFLICT (source_id, resource_id, sku, window_start) DO UPDATE SET
+ON CONFLICT ` + usageLineKey + ` DO UPDATE SET
 	quantity = usage_records.quantity + EXCLUDED.quantity, collected_at = now()`
 
 // addToLedger aggregates the quantities by ledger key and adds them; it

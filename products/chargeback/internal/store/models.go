@@ -407,6 +407,13 @@ type UsageRecord struct {
 	Labels       json.RawMessage `json:"labels,omitempty"`
 	RawRef       string          `json:"raw_ref,omitempty"`
 	CollectedAt  time.Time       `json:"collected_at,omitempty"`
+	// ChargeClass is ChargeClassCharge or ChargeClassCorrection (empty is a
+	// charge). BillingPeriod is the start, RFC 3339 in UTC, of the billing
+	// period of the bill a correction or a late charge arrived in, and empty
+	// for every other line. Both are part of the line's key; neither changes
+	// the resource id.
+	ChargeClass   string `json:"charge_class,omitempty"`
+	BillingPeriod string `json:"billing_period,omitempty"`
 }
 
 // UsageRow is one aggregated usage line.

@@ -1,9 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/lib/pq"
@@ -28,36 +32,88 @@ func pqArray(v []string) any {
 // statement, so every partition the chunk touched is still marked.
 const usageUpsertBatch = 1000
 
-// usageUpsertSQL writes one BATCH: twelve arrays of equal length, unnested
+// ChargeClassCharge and ChargeClassCorrection are the charge classes of a
+// usage line: an ordinary charge, and a correction of a charge of an earlier
+// bill.
+const (
+	ChargeClassCharge     = "charge"
+	ChargeClassCorrection = "correction"
+)
+
+// usageLineKey is the uniqueness of a usage line: source, resource, SKU,
+// usage period start, the billing period of the bill it arrived in and its
+// charge class. The resource id is the resource's own id for every line, so
+// a reader that sums or attributes by resource sees a resource's corrections
+// and late charges with no change of its own.
+const usageLineKey = `(source_id, resource_id, sku, window_start, billing_period, charge_class)`
+
+// MigrationUsageChargeClass is the schema version that adds the charge class
+// and the billing period to the usage line and its key. Located by content:
+// the integration test migrates a database to the version before it, seeds
+// lines the way an older release wrote them, and then applies it.
+var MigrationUsageChargeClass = func() int {
+	for i, m := range migrations {
+		if m == usageChargeClassMigrationSQL {
+			return i + 1
+		}
+	}
+	return len(migrations)
+}()
+
+// usageChargeClassMigrationSQL keeps every line and its key: the columns
+// arrive with the defaults of an ordinary charge outside any late bill, and
+// the new key is the old one plus those two columns. Every statement may run
+// twice. The defaults also let a replica of the release before this one keep
+// inserting lines during a rolling upgrade.
+const usageChargeClassMigrationSQL = `
+ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS charge_class TEXT NOT NULL DEFAULT 'charge'
+	CHECK (charge_class IN ('charge', 'correction'));
+ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS billing_period TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_records DROP CONSTRAINT IF EXISTS usage_records_source_id_resource_id_sku_window_start_key;
+ALTER TABLE usage_records DROP CONSTRAINT IF EXISTS usage_records_line_key;
+ALTER TABLE usage_records ADD CONSTRAINT usage_records_line_key UNIQUE ` + usageLineKey + `;
+`
+
+// usageUpsertSQL writes one BATCH: fourteen arrays of equal length, unnested
 // into rows. customer_id arrives as text because the internal platform
 // source has no customer and an array cannot carry a typed NULL through
 // lib/pq; the empty string is that NULL and NULLIF puts it back.
 const usageUpsertSQL = `INSERT INTO usage_records
-	(customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref, collected_at)
+	(customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref,
+	 charge_class, billing_period, collected_at)
 SELECT NULLIF(t.customer, '')::uuid, t.source::uuid, t.resource, t.kind, t.sku, t.quantity::numeric, t.unit,
-       t.window_start, t.window_end, t.region, t.labels::jsonb, t.raw_ref, now()
+       t.window_start, t.window_end, t.region, t.labels::jsonb, t.raw_ref, t.class, t.period, now()
   FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-              $8::timestamptz[], $9::timestamptz[], $10::text[], $11::text[], $12::text[])
-       AS t(customer, source, resource, kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref)
-ON CONFLICT (source_id, resource_id, sku, window_start) DO UPDATE SET
+              $8::timestamptz[], $9::timestamptz[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[])
+       AS t(customer, source, resource, kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref, class, period)
+ON CONFLICT ` + usageLineKey + ` DO UPDATE SET
 	quantity = EXCLUDED.quantity, unit = EXCLUDED.unit, window_end = EXCLUDED.window_end,
 	labels = EXCLUDED.labels, raw_ref = CASE WHEN EXCLUDED.raw_ref <> '' THEN EXCLUDED.raw_ref ELSE usage_records.raw_ref END,
 	collected_at = now()`
 
-// dedupeUsage keeps one record per (source, resource, sku, window_start),
-// the LAST occurrence winning — exactly what a loop of single-row upserts
+// dedupeUsage keeps one record per (source, resource, sku, window_start,
+// billing period, charge class), an empty class being a charge and written
+// as one, the LAST occurrence winning — exactly what a loop of single-row upserts
 // did, and required now that a batch is one statement: ON CONFLICT DO UPDATE
-// refuses to touch the same row twice in one command. Order is otherwise
-// preserved, so a batch is deterministic.
+// refuses to touch the same row twice in one command.
+//
+// The records come back SORTED by that key. Two transactions that write
+// overlapping keys then lock the ledger rows in the same order, so one waits
+// for the other instead of each holding a row the other needs: two imports
+// of the same keys in opposite row order deadlocked every time before. The
+// sort changes no value written: it runs after the last record of a key has
+// won, and every key is still written once.
 func dedupeUsage(recs []UsageRecord) []UsageRecord {
 	type key struct {
 		source, resource, sku string
 		window                time.Time
+		period, class         string
 	}
 	at := make(map[key]int, len(recs))
 	out := make([]UsageRecord, 0, len(recs))
 	for _, r := range recs {
-		k := key{r.SourceID, r.ResourceID, r.SKU, r.WindowStart.UTC()}
+		r.ChargeClass = cmp.Or(r.ChargeClass, ChargeClassCharge)
+		k := key{r.SourceID, r.ResourceID, r.SKU, r.WindowStart.UTC(), r.BillingPeriod, r.ChargeClass}
 		if i, seen := at[k]; seen {
 			out[i] = r
 			continue
@@ -65,11 +121,41 @@ func dedupeUsage(recs []UsageRecord) []UsageRecord {
 		at[k] = len(out)
 		out = append(out, r)
 	}
+	slices.SortFunc(out, func(a, b UsageRecord) int {
+		return cmp.Or(
+			cmp.Compare(a.SourceID, b.SourceID),
+			cmp.Compare(a.ResourceID, b.ResourceID),
+			cmp.Compare(a.SKU, b.SKU),
+			a.WindowStart.Compare(b.WindowStart),
+			cmp.Compare(a.BillingPeriod, b.BillingPeriod),
+			cmp.Compare(a.ChargeClass, b.ChargeClass),
+		)
+	})
 	return out
 }
 
+// ErrBusy is returned when a write waited for another write past the bound
+// the store sets for it, and wrote nothing.
+var ErrBusy = errors.New("busy")
+
+// ImportLockWait bounds how long an import waits for the import already
+// running into the same source to end; past it the import is refused with
+// ErrBusy.
+const ImportLockWait = 5 * time.Second
+
+// UsageImportLockKey is the first key of the transaction-level advisory lock
+// that lets one import at a time write into a source; the second key is the
+// hash of the source id, as for decisionLockKey. Exported so a test can hold
+// a source the way a running import holds it.
+const UsageImportLockKey = 7112
+
+// lockNotAvailable is the PostgreSQL code of a lock wait that passed
+// lock_timeout.
+const lockNotAvailable = "55P03"
+
 // UpsertUsage writes records idempotently on (source, resource, sku,
-// window_start): a re-run over the same hour updates quantity and window_end.
+// window_start, billing period, charge class): a re-run over the same hour
+// updates quantity and window_end.
 // The whole call is one transaction, written in batches of usageUpsertBatch.
 func (s *Store) UpsertUsage(ctx context.Context, recs []UsageRecord) (int, error) {
 	if len(recs) == 0 {
@@ -81,6 +167,82 @@ func (s *Store) UpsertUsage(ctx context.Context, recs []UsageRecord) (int, error
 		return 0, err
 	}
 	defer tx.Rollback()
+	n, err := writeUsage(ctx, tx, recs)
+	if err != nil {
+		return n, err
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	sources := make([]string, 0, len(recs))
+	for _, r := range recs {
+		sources = append(sources, r.SourceID)
+	}
+	s.UsageWritten(sources...)
+	return n, nil
+}
+
+// ImportUsage writes the records of one bill file into the ledger of one
+// source, upserted on the same key as UpsertUsage, in one transaction that
+// holds the source for its whole length. The hold is a transaction-level
+// advisory lock keyed by the source, not a lock on the source's row: it
+// makes imports into one source take turns, and nothing else waits on it,
+// so editing, checking or disabling the source goes on during an import.
+// An import that cannot get the source within ImportLockWait is refused with
+// ErrBusy and writes nothing. Every record must belong to sourceID; one that
+// does not refuses the call with ErrInvalid.
+func (s *Store) ImportUsage(ctx context.Context, sourceID string, recs []UsageRecord) (int, error) {
+	for _, r := range recs {
+		if r.SourceID != sourceID {
+			return 0, fmt.Errorf("%w: a record of the source %s cannot be imported into the source %s", ErrInvalid, r.SourceID, sourceID)
+		}
+	}
+	if len(recs) == 0 {
+		return 0, nil
+	}
+	recs = dedupeUsage(recs)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockUsageSource(ctx, tx, sourceID); err != nil {
+		return 0, err
+	}
+	n, err := writeUsage(ctx, tx, recs)
+	if err != nil {
+		return n, err
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	s.UsageWritten(sourceID)
+	return n, nil
+}
+
+// lockUsageSource takes the import lock of sourceID for the rest of tx,
+// waiting at most ImportLockWait. The wait bound is set for the lock alone
+// and put back after it, so the import's own writes keep the server's
+// default.
+func lockUsageSource(ctx context.Context, tx *sql.Tx, sourceID string) error {
+	wait := strconv.FormatInt(ImportLockWait.Milliseconds(), 10) + "ms"
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', $1, true)`, wait); err != nil {
+		return mapErr(err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, UsageImportLockKey, sourceID); err != nil {
+		var pqe *pq.Error
+		if errors.As(err, &pqe) && pqe.Code == lockNotAvailable {
+			return fmt.Errorf("%w: another import into the source %s did not end within %s", ErrBusy, sourceID, ImportLockWait)
+		}
+		return mapErr(err)
+	}
+	_, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout TO DEFAULT`)
+	return mapErr(err)
+}
+
+// writeUsage upserts recs, already passed through dedupeUsage, in batches
+// of usageUpsertBatch inside tx, and returns how many it wrote.
+func writeUsage(ctx context.Context, tx *sql.Tx, recs []UsageRecord) (int, error) {
 	n := 0
 	for start := 0; start < len(recs); start += usageUpsertBatch {
 		end := min(start+usageUpsertBatch, len(recs))
@@ -98,6 +260,8 @@ func (s *Store) UpsertUsage(ctx context.Context, recs []UsageRecord) (int, error
 		region := make([]string, size)
 		labels := make([]string, size)
 		rawRef := make([]string, size)
+		class := make([]string, size)
+		period := make([]string, size)
 		for i, r := range chunk {
 			// The internal platform source has no customer: its records
 			// carry customer_id NULL (an empty CustomerID here).
@@ -116,23 +280,17 @@ func (s *Store) UpsertUsage(ctx context.Context, recs []UsageRecord) (int, error
 				labels[i] = string(r.Labels)
 			}
 			rawRef[i] = r.RawRef
+			class[i] = r.ChargeClass
+			period[i] = r.BillingPeriod
 		}
 		if _, err := tx.ExecContext(ctx, usageUpsertSQL,
 			pq.Array(customer), pq.Array(source), pq.Array(resource), pq.Array(kind), pq.Array(sku),
 			pq.Array(quantity), pq.Array(unit), pq.Array(windowStart), pq.Array(windowEnd),
-			pq.Array(region), pq.Array(labels), pq.Array(rawRef)); err != nil {
+			pq.Array(region), pq.Array(labels), pq.Array(rawRef), pq.Array(class), pq.Array(period)); err != nil {
 			return n, mapErr(err)
 		}
 		n += size
 	}
-	if err := tx.Commit(); err != nil {
-		return n, err
-	}
-	sources := make([]string, 0, len(recs))
-	for _, r := range recs {
-		sources = append(sources, r.SourceID)
-	}
-	s.UsageWritten(sources...)
 	return n, nil
 }
 
