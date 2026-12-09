@@ -1,0 +1,71 @@
+apiVersion: v2
+name: bp-kagent
+description: |
+  Catalyst Blueprint chart for the agent runtime of the agent plane: kagent
+  (an agent controller and its A2A gateway) on the Agent Substrate (the gVisor
+  workers the agents run in). Two modes: cluster true installs the kagent and
+  Substrate CRDs and the shared Substrate in ate-system; cluster false installs,
+  for one Organization, the kagent controller in that Organization's namespace,
+  with its database by Pod Certificate, its model aliases through the model
+  gateway and its tool server, the platform's bp-openova-mcp. The Organization
+  release renders no Secret object. See README.md.
+type: application
+version: 0.1.0
+appVersion: "1.0.1"
+
+# The upstream charts at the versions lab AIP-030 measured
+# (docs/ledger/plan/spikes/AIP-030.md), with the values of lab AIP-031
+# (docs/ledger/plan/spikes/AIP-031.md). They render only with cluster true.
+#
+# The cluster part is three releases of this chart in ate-system, named as the
+# upstream installer names its releases (templates/_helpers.tpl requires each
+# name):
+#   substrate-crds    cluster true, clusterSubstrate false: the kagent and
+#                     Substrate CRDs.
+#   substrate-atelet  cluster true, clusterCRDs false, clusterSubstrate false,
+#                     clusterAtelet true: the node agent of the Substrate, before
+#                     the Substrate.
+#   substrate         cluster true, clusterCRDs false: the Substrate and its Pod
+#                     Certificate signer.
+#
+# templates/crds.yaml renders the CRDs of kagent-crds 1.0.1 and substrate-crds
+# 1.0.0, vendored in files/crds/ by scripts/regenerate.sh (which pins both
+# versions) with the one added annotation helm.sh/resource-policy: keep, so that
+# uninstalling the release never deletes the CRDs and with them every
+# Organization's agent objects; files/crds/SHA256SUMS holds each file, and
+# tests/render.sh checks it offline. Helm builds every
+# object of a release against the API server before it creates any, so a
+# release that renders the CRDs cannot also render an object of their kinds:
+# the substrate chart renders the cluster-wide gVisor configuration gvisor-default.
+# With cluster true the CRDs and the Substrate render by default (a render, an
+# upgrade of a cluster that has the CRDs); a first install splits them, as
+# bp-model-gateway splits its CRDs from its objects. clusterCRDs is read by
+# templates/crds.yaml and clusterSubstrate by the condition below (Helm takes
+# the first key of a condition that has a value); each defaults to cluster.
+#
+# substrate and substrate-atelet define the same named templates
+# (substrate.fullname, substrate.storage.env, substrate.componentImage,
+# substrate.imagePullSecrets, substrate.otel.*) with different bodies, and in one
+# release one body wins for both charts, so substrate-atelet renders in a release
+# of its own (clusterAtelet, false by default) and never beside the others.
+#
+# The substrate chart names its objects by the release (substrate.fullname), and
+# substrate-atelet by its value substrateReleaseName: the plain names the
+# Substrate's templates expect come only from a release named substrate.
+#
+# The kagent controller chart is not a dependency: it refuses to render without a
+# Secret holding the database URL, so the Organization release renders the
+# controller from its own templates (templates/controller.yaml).
+dependencies:
+  - name: substrate
+    version: 1.0.0
+    repository: "oci://ghcr.io/kagent-dev/substrate/helm"
+    condition: clusterSubstrate,cluster
+  - name: substrate-atelet
+    version: 1.0.0
+    repository: "oci://ghcr.io/kagent-dev/substrate/helm"
+    condition: clusterAtelet
+  - name: substrate-podcert
+    version: 1.0.0
+    repository: "oci://ghcr.io/kagent-dev/substrate/helm"
+    condition: clusterSubstrate,cluster

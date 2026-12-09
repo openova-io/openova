@@ -1,0 +1,121 @@
+name: Build bp-kagent
+
+# Checks that the agent runtime chart (platform/kagent) still resolves upstream:
+# every upstream chart it depends on at its pinned version, and every image its
+# four releases render.
+#
+# bp-kagent builds no image of its own. Every image is upstream kagent, Agent
+# Substrate, agentgateway, rustfs, aws-cli or busybox, named through the Harbor
+# proxy (harbor.openova.io/proxy-ghcr/<path> is ghcr.io/<path>,
+# harbor.openova.io/proxy-dockerhub/<path> is docker.io/<path>): the images of the
+# Organization release by digest, those of the Substrate by the upstream tag of
+# its chart. This job builds the dependencies (scripts/helm-dep.sh, which fails
+# on a chart version that is not published), renders the releases substrate-crds,
+# substrate-atelet and substrate in ate-system and one Organization release,
+# collects every image they name, and asks the upstream registry for each: by
+# its digest when it has one, else by its tag. An image that does not resolve, a
+# render that names no image, or an image with neither tag nor digest fails the
+# job with the image's name.
+#
+# It writes nothing and dispatches nothing: the merge of a change of
+# platform/kagent/chart starts blueprint-release.yaml (platform/*/chart/**),
+# which publishes the chart. chart/tests/render.sh, run by chart-tests-pr.yaml,
+# checks what the releases render.
+#
+# Event-driven only: no schedule. The job contacts no cluster.
+
+on:
+  pull_request:
+    paths:
+      - 'platform/kagent/**'
+      - '.github/workflows/build-bp-kagent.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'platform/kagent/**'
+      - '.github/workflows/build-bp-kagent.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CHART: platform/kagent/chart
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Helm (the release's pin)
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Build the dependencies at their pinned versions
+        run: |
+          set -euo pipefail
+          bash scripts/helm-dep.sh build "${CHART}"
+
+      - name: Render the four releases and collect their images
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/kagent"
+          mkdir -p "${out}"
+          helm template substrate-crds "${CHART}" --namespace ate-system \
+            --set cluster=true --set clusterSubstrate=false > "${out}/substrate-crds.yaml"
+          helm template substrate-atelet "${CHART}" --namespace ate-system \
+            --set cluster=true --set clusterCRDs=false --set clusterSubstrate=false \
+            --set clusterAtelet=true > "${out}/substrate-atelet.yaml"
+          helm template substrate "${CHART}" --namespace ate-system \
+            --set cluster=true --set clusterCRDs=false > "${out}/substrate.yaml"
+          helm template bp-kagent "${CHART}" --namespace acme > "${out}/organization.yaml"
+          # Every image a release names: Pod specs, the controller's harness
+          # images in its ConfigMap, the WorkerPool's worker image.
+          grep -h -o -E 'harbor\.openova\.io/proxy-(ghcr|dockerhub)/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?' \
+            "${out}/substrate-crds.yaml" "${out}/substrate-atelet.yaml" \
+            "${out}/substrate.yaml" "${out}/organization.yaml" \
+            | sort -u > "${out}/images.txt" || true
+          count="$(grep -c . "${out}/images.txt" || true)"
+          if [ "${count}" -eq 0 ]; then
+            echo "::error::the four releases of ${CHART} name no image through the Harbor proxy: nothing was checked"
+            exit 1
+          fi
+          echo "${count} images:"
+          cat "${out}/images.txt"
+
+      - name: Resolve every image upstream
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r image; do
+            case "${image}" in
+              harbor.openova.io/proxy-ghcr/*) ref="ghcr.io/${image#harbor.openova.io/proxy-ghcr/}" ;;
+              harbor.openova.io/proxy-dockerhub/*) ref="docker.io/${image#harbor.openova.io/proxy-dockerhub/}" ;;
+              *) echo "::error::${image}: not a path of the Harbor proxy"; failed=1; continue ;;
+            esac
+            # The last path segment holds the tag and the digest.
+            case "${ref##*/}" in
+              *@sha256:*)
+                # By the digest; a tag beside it is for the reader.
+                digest="${ref##*@}"
+                name="${ref%@*}"
+                case "${name##*/}" in *:*) name="${name%:*}" ;; esac
+                ref="${name}@${digest}"
+                ;;
+              *:*) ;;
+              *)
+                echo "::error::${image}: neither a tag nor a digest"
+                failed=1
+                continue
+                ;;
+            esac
+            if docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' > /dev/null; then
+              echo "resolves: ${image} (${ref})"
+            else
+              echo "::error::${image}: ${ref} does not resolve upstream"
+              failed=1
+            fi
+          done < "${RUNNER_TEMP}/kagent/images.txt"
+          exit "${failed}"

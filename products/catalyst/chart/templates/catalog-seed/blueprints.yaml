@@ -1676,6 +1676,48 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-kagent
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Agent Runtime
+    summary: The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.
+    description: kagent 1.0.1 on the Agent Substrate 1.0.0. Once per cluster, in ate-system, the kagent and Substrate definitions and the shared Substrate, with one bootstrap owner, the platform's own principal. Once per Organization, in its namespace, a kagent controller that watches that namespace only, takes its database credential from Pod Certificates, runs its agents in a gVisor WorkerPool, reaches the models by the model gateway's aliases and the tools by the platform's tool server, each with the caller's own token, and serves A2A on port 8083 inside the cluster to the callers it names. ClusterIP only; the Organization release renders no Secret object.
+    license: Apache-2.0
+    tags: [ai, agent-plane, agents, a2a]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-kagent
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-kagent
+    version: 0.1.0
+  depends:
+  - blueprint: bp-postgres
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-keycloak
   labels:
     catalyst.openova.io/managed-by: catalog-seed
