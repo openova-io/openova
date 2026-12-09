@@ -47867,7 +47867,7 @@ packages:
     files: 30
     lines: 2700
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The Keycloak chart renders the open-banking realm profile as data behind one kit key that is off by default, and the organization controller, the one writer, applies that profile to an Organization's realm when the Organization asks for it and corrects drift on every reconcile.
 - id: PRD-512
