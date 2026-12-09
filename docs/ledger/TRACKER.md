@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T07:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-09T08:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T07:45 | [#10029](https://github.com/openova-io/openova/pull/10029) | #7087 | docs(ledger): plan update |
 | 2026-12-09T07:37 | [#10028](https://github.com/openova-io/openova/pull/10028) | #7087 | docs(ledger): plan update |
 | 2026-12-09T07:20 | [#10027](https://github.com/openova-io/openova/pull/10027) | #7087 | docs(ledger): plan update |
 | 2026-12-09T07:01 | [#10026](https://github.com/openova-io/openova/pull/10026) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T18:42 | [#9986](https://github.com/openova-io/openova/pull/9986) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:34 | [#9985](https://github.com/openova-io/openova/pull/9985) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:03 | [#9984](https://github.com/openova-io/openova/pull/9984) | #7087 | docs(ledger): plan update |
-| 2026-12-09T02:33 | [#9983](https://github.com/openova-io/openova/pull/9983) | #9982 | feat(compliance): continuity-healthy from the Continuum stat |
 
 ---
 
