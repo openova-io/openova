@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T06:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-09T06:15:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9590](https://github.com/openova-io/openova/issues/9590) | CTL-372 Second-rank polls: resources pages | Other |
-| [#9595](https://github.com/openova-io/openova/issues/9595) | NET-163 Allow rules and enforcement, ring 2 (platform services) | Other |
-| [#9596](https://github.com/openova-io/openova/issues/9596) | SEC-300 Dynamic database users for one first-party service | Other |
 | [#9598](https://github.com/openova-io/openova/issues/9598) | INF-175 Browser specifications for the machine pages; check INF-G12 | Other |
 | [#9603](https://github.com/openova-io/openova/issues/9603) | CTL-374 Second-rank polls: networking page | Other |
 | [#9610](https://github.com/openova-io/openova/issues/9610) | CTL-376 Second-rank polls: architecture, readiness chip, cloud-list panes | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
 | [#9994](https://github.com/openova-io/openova/issues/9994) | BSS-202 Bill file collector (FOCUS) | Other |
 | [#9997](https://github.com/openova-io/openova/issues/9997) | PRD-511 Keycloak chart option and its kit key | Other |
+| [#10012](https://github.com/openova-io/openova/issues/10012) | SOV-182 The API takes its company-host fallbacks from the Sovereign's variables | Other |
+| [#10014](https://github.com/openova-io/openova/issues/10014) | AIP-203 Chart platform/kagent, Blueprint file, conformance agent and check | Other |
+| [#10015](https://github.com/openova-io/openova/issues/10015) | BSS-107 An engine without packages adopts the committed offer; publication outco | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T06:13 | [#10013](https://github.com/openova-io/openova/pull/10013) | #7087 | docs(ledger): plan update |
+| 2026-12-09T06:05 | [#10011](https://github.com/openova-io/openova/pull/10011) | #7087 | docs(ledger): plan update |
 | 2026-12-09T05:48 | [#10010](https://github.com/openova-io/openova/pull/10010) | #7087 | docs(ledger): plan update |
 | 2026-12-09T05:41 | [#10009](https://github.com/openova-io/openova/pull/10009) | #7087 | docs(ledger): plan update |
 | 2026-12-09T05:20 | [#10008](https://github.com/openova-io/openova/pull/10008) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T18:38 | [#9977](https://github.com/openova-io/openova/pull/9977) | #9976 | fix(openbao): partner client-certificate role and its policy |
 | 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
 | 2026-12-07T21:14 | [#9974](https://github.com/openova-io/openova/pull/9974) | #5520 | The generated Blueprint catalogue changes its date line on e |
-| 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
-| 2026-12-07T15:50 | [#9972](https://github.com/openova-io/openova/pull/9972) | #9971 | feat(chargeback): the engine books the request count and the |
 
 ---
 
