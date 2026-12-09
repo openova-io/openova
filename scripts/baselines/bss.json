@@ -10,7 +10,7 @@
     "storefront_backend_routes": 88,
     "storefront_backend_k8s": 2,
     "engine_nats_importers": 0,
-    "engine_plan_shape_callers": 4
+    "engine_plan_shape_callers": 3
   },
   "floors": {
     "waterfall_tests": 7

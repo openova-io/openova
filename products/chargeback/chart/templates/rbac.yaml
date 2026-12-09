@@ -38,3 +38,43 @@ subjects:
     name: {{ include "chargeback.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+{{- /*
+BSS-107 — the committed offer. catalyst-api commits the published offer as the
+ConfigMap catalyst-system/commerce-offer; the adapter reads it at start (an
+engine without packages adopts it) and watches it (the store marks the version
+the cluster holds). get, list and watch on that one name only: the informer
+lists with the metadata.name field selector, which resourceNames requires. The
+engine never writes it. The name and namespace are the binary's constants
+(internal/offerpub).
+*/ -}}
+{{- if and .Values.adapter.enabled .Values.serviceAccount.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "chargeback.fullname" . }}-committed-offer
+  namespace: catalyst-system
+  labels:
+    {{- include "chargeback.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["commerce-offer"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "chargeback.fullname" . }}-committed-offer
+  namespace: catalyst-system
+  labels:
+    {{- include "chargeback.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "chargeback.fullname" . }}-committed-offer
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "chargeback.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

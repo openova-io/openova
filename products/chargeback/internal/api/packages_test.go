@@ -109,8 +109,8 @@ func TestPackagesDocumentShape(t *testing.T) {
 		}
 	}
 	// Settings: M carries its shape, the recommended flag and the term rule;
-	// S has none, so its shape falls back to the catalog's constants and the
-	// guaranteed floors are absent.
+	// S has none, so it has no shape at all: the shape is the settings,
+	// nothing else.
 	s, m, xl := pk[0].(map[string]any), pk[1].(map[string]any), pk[2].(map[string]any)
 	if m["tagline"] != "" || m["recommended"] != true || m["annual_months_free"] != float64(0) {
 		t.Fatalf("M settings = %v", m)
@@ -118,12 +118,15 @@ func TestPackagesDocumentShape(t *testing.T) {
 	if sh := m["shape"].(map[string]any); sh["vcpu"] != float64(2) || sh["memory_gb"] != float64(4) || sh["vcpu_guaranteed"] != 0.33 || sh["memory_gb_guaranteed"] != 1.33 || sh["disk_gb"] != float64(50) {
 		t.Fatalf("M shape = %v", sh)
 	}
-	if sh := s["shape"].(map[string]any); sh["vcpu"] != float64(2) || sh["memory_gb"] != float64(4) || sh["vcpu_guaranteed"] != nil || sh["disk_gb"] != nil || s["recommended"] != false {
+	if sh := s["shape"].(map[string]any); len(sh) != 0 || s["recommended"] != false {
 		t.Fatalf("S shape = %v (recommended %v)", sh, s["recommended"])
 	}
 	// includes: the shape's headline plus the included bandwidth, as numbers.
-	if inc := s["includes"].(map[string]any); inc["vcpu"] != float64(2) || inc["memory_gb"] != float64(4) || inc["bandwidth_mbps"] != float64(50) {
+	if inc := s["includes"].(map[string]any); len(inc) != 1 || inc["bandwidth_mbps"] != float64(50) {
 		t.Fatalf("S includes = %v", inc)
+	}
+	if inc := m["includes"].(map[string]any); inc["vcpu"] != float64(2) || inc["memory_gb"] != float64(4) {
+		t.Fatalf("M includes = %v", inc)
 	}
 	if inc := m["includes"].(map[string]any); inc["bandwidth_mbps"] != float64(100) {
 		t.Fatalf("M includes = %v", inc)

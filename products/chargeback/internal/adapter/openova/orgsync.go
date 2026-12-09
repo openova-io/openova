@@ -313,10 +313,11 @@ func readCommerce(u *unstructured.Unstructured) commerceSpec {
 }
 
 // planSlugOfPackage reads the plan a BSS package SKU names: "plan.m" → "m".
-// Only a catalog plan that produces a plan line is a package — flexi is pay
-// per use and has none, and a SKU naming no catalog plan is not a package —
-// so anything else reports false and the caller keeps the controller's
-// default.
+// Only a plan that produces a plan line is a package — flexi is pay per use
+// and has none, and a SKU the offer contract's package pattern refuses is not
+// a package — so anything else reports false and the caller keeps the
+// controller's default. The engine holds no list of plans: a package the
+// sovereign-admin made is a plan like any other.
 func planSlugOfPackage(sku string) (string, bool) {
 	sku = strings.ToLower(strings.TrimSpace(sku))
 	if !strings.HasPrefix(sku, store.PlanSKUPrefix) {

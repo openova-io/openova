@@ -299,6 +299,47 @@ func InsertOfferVersion(ctx context.Context, tx *sql.Tx, version int64, hash str
 	return mapErr(err)
 }
 
+// insertCommittedOfferVersion writes, inside tx, a version the engine did not
+// publish but adopted from the cluster (AdoptCommittedOffer): it is committed
+// already, so committed_at is now, and no event is written for it.
+func insertCommittedOfferVersion(ctx context.Context, tx *sql.Tx, version int64, hash string, document json.RawMessage) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO offer_versions (version, content_hash, document, committed_at) VALUES ($1, $2, $3, now())`, version, hash, []byte(document))
+	return mapErr(err)
+}
+
+// MarkOfferCommitted records that the offer of this version and content hash
+// is the one the cluster holds: committed_at is set on that row, once. A
+// version the engine never wrote, a different hash or a row marked already
+// changes nothing, and a version that was superseded before it reached the
+// cluster stays unmarked. marked reports whether this call set it.
+func (s *Store) MarkOfferCommitted(ctx context.Context, version int64, hash string) (marked bool, err error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE offer_versions SET committed_at = now() WHERE version = $1 AND content_hash = $2 AND committed_at IS NULL`, version, hash)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, mapErr(err)
+}
+
+// OfferNotCommitted returns the newest published version when the cluster
+// has not received it yet and it was written at least age ago: the
+// publication whose outcome is still open. ok is false when the newest
+// version is committed, younger than age, or there is none.
+func (s *Store) OfferNotCommitted(ctx context.Context, age time.Duration) (version int64, createdAt time.Time, ok bool, err error) {
+	var committed sql.NullTime
+	err = s.db.QueryRowContext(ctx, `SELECT version, created_at, committed_at FROM offer_versions ORDER BY version DESC LIMIT 1`).Scan(&version, &createdAt, &committed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, time.Time{}, false, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, false, mapErr(err)
+	}
+	if committed.Valid || time.Since(createdAt) < age {
+		return version, createdAt, false, nil
+	}
+	return version, createdAt, true, nil
+}
+
 // ENTITLEMENT DECISIONS. A decision of the engine about an Organization
 // (suspend, resume, overage-stop, overage-resume) is one row of
 // entitlement_decisions with an identifier, a ULID, and a sequence that rises
