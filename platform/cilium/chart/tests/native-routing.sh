@@ -28,6 +28,8 @@
 #                                        (case 2); then run the real chart
 # Needs helm. Exit 0 pass, 1 fail.
 set -euo pipefail
+# The seven kinds templates/gateway-api-kinds-required.yaml refuses to render without.
+GWAPI_V1_KINDS="gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 TMP="$(mktemp -d)"
@@ -48,7 +50,7 @@ cases() (
   fi
 
   echo "[native-routing] Case 1: the default render names no range and no API host"
-  helm template cilium . --namespace kube-system > "$out/default.yaml"
+  helm template cilium . --api-versions "$GWAPI_V1_KINDS" --namespace kube-system > "$out/default.yaml"
   grep -q -E '^\s*routing-mode: "native"\s*$' "$out/default.yaml" || fail "the default render does not run native routing"
   if grep -q -E '^\s*ipv4-native-routing-cidr:' "$out/default.yaml"; then
     fail "the default render sets ipv4-native-routing-cidr; the range comes from the slot"
@@ -59,13 +61,13 @@ cases() (
   echo "  PASS"
 
   echo "[native-routing] Case 2: an API host without a range fails"
-  if helm template cilium . --namespace kube-system --set cilium.k8sServiceHost="$HOST" \
+  if helm template cilium . --api-versions "$GWAPI_V1_KINDS" --namespace kube-system --set cilium.k8sServiceHost="$HOST" \
     > "$out/norange.yaml" 2> "$out/norange.err"; then
     fail "a render with an API host and no ipv4NativeRoutingCIDR succeeded"
   fi
   grep -q -F "$MESSAGE" "$out/norange.err" || { cat "$out/norange.err" >&2; fail "the render failed without the message of the chart"; }
   grep -q -F 'CILIUM_NATIVE_ROUTING_CIDR' "$out/norange.err" || fail "the message does not name CILIUM_NATIVE_ROUTING_CIDR"
-  if helm template cilium . --namespace kube-system --set cilium.k8sServiceHost="$HOST" \
+  if helm template cilium . --api-versions "$GWAPI_V1_KINDS" --namespace kube-system --set cilium.k8sServiceHost="$HOST" \
     --set-string cilium.ipv4NativeRoutingCIDR= > "$out/empty.yaml" 2> "$out/empty.err"; then
     fail "a render with an API host and an empty ipv4NativeRoutingCIDR succeeded"
   fi
@@ -73,7 +75,7 @@ cases() (
   echo "  PASS"
 
   echo "[native-routing] Case 3: an API host and a range, as the slot sets them"
-  helm template cilium . --namespace kube-system \
+  helm template cilium . --api-versions "$GWAPI_V1_KINDS" --namespace kube-system \
     --set cilium.k8sServiceHost="$HOST" --set cilium.ipv4NativeRoutingCIDR="$RANGE" > "$out/slot.yaml"
   grep -q -E "^\s*ipv4-native-routing-cidr: ${RANGE}\s*$" "$out/slot.yaml" || fail "ipv4-native-routing-cidr is not ${RANGE}"
   grep -q -E '^\s*routing-mode: "native"\s*$' "$out/slot.yaml" || fail "routing-mode is not native"

@@ -52,6 +52,8 @@
 #   CHART_DIR defaults to the parent directory of this script.
 
 set -euo pipefail
+# The seven kinds templates/gateway-api-kinds-required.yaml refuses to render without.
+GWAPI_V1_KINDS="gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 TMP="$(mktemp -d)"
@@ -68,7 +70,7 @@ fi
 
 # ── Case 1: default render pins mtu: "1500" with WireGuard on + native ───
 echo "[mtu-wireguard-vxlan] Case 1: default render emits cilium-config mtu: \"1500\" (native routing)"
-helm template smoke-cilium . --set cilium.ipv4NativeRoutingCIDR=10.40.0.0/13 > "$TMP/default.yaml"
+helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" --set cilium.ipv4NativeRoutingCIDR=10.40.0.0/13 > "$TMP/default.yaml"
 
 # The upstream cilium-configmap renders `mtu: "1500"` only when .Values.MTU
 # is truthy. Grep the cilium ConfigMap data key.
@@ -121,7 +123,7 @@ echo "  PASS"
 
 # ── Case 2: MTU=0 (auto-detect, the bug) emits NO mtu key ───────────────
 echo "[mtu-wireguard-vxlan] Case 2: MTU=0 (auto-detect) emits no mtu key — proves the pin is deliberate"
-if ! helm template smoke-cilium . --set cilium.MTU=0 \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" --set cilium.MTU=0 \
      > "$TMP/auto.yaml" 2> "$TMP/auto.err"; then
   echo "FAIL: MTU=0 render failed:" >&2
   cat "$TMP/auto.err" >&2
@@ -138,7 +140,7 @@ echo "  PASS"
 
 # ── Case 3: operator overlay overrides the MTU verbatim ─────────────────
 echo "[mtu-wireguard-vxlan] Case 3: cilium.MTU=1450 overlay renders mtu: \"1450\""
-if ! helm template smoke-cilium . --set cilium.MTU=1450 \
+if ! helm template smoke-cilium . --api-versions "$GWAPI_V1_KINDS" --set cilium.MTU=1450 \
      > "$TMP/override.yaml" 2> "$TMP/override.err"; then
   echo "FAIL: MTU=1450 override render failed:" >&2
   cat "$TMP/override.err" >&2

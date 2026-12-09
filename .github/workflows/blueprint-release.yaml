@@ -646,9 +646,12 @@ jobs:
           # `helm template` against the packaged tgz exercises the same
           # bytes Flux will install at runtime — including subchart
           # rendering. A leaf umbrella with the upstream subchart
-          # present should produce upstream resources here.
+          # present should produce upstream resources here. The cluster
+          # serves the seven Gateway API kinds bp-cilium needs at v1
+          # (NET-310): bp-gateway-api installs them before it.
           if ! helm template "smoke-${name}" "$tgz" \
                 --namespace "smoke-${name}" \
+                --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy" \
                 > "$render_out" 2> /tmp/render/stderr.log; then
             echo "::error title=helm template failed::Default-values render of $tgz failed; see uploaded artifact and stderr below."
             cat /tmp/render/stderr.log >&2

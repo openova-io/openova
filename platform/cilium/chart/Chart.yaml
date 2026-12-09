@@ -428,10 +428,16 @@ maintainers:
     email: catalyst@openova.io
 
 # Upstream chart pulled in as a Helm subchart so `helm dependency build`
-# bundles it into the OCI artifact. Pinned to cilium/cilium 1.19.3 (matches
+# bundles it into the OCI artifact. Pinned to cilium/cilium 1.20.4 (matches
 # platform/cilium/blueprint.yaml + values.yaml `catalystBlueprint.upstream
 # .version`). Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the
 # version is operator-bumpable via PR + Blueprint release.
+#
+# 1.19.3 → 1.20.4 (NET-310): 1.20 serves Gateways only when the cluster serves
+# gateway.networking.k8s.io/v1 for seven kinds, which bp-gateway-api v1.6.1
+# brings; templates/gateway-api-kinds-required.yaml refuses the render until
+# then. tests/cilium-1-20-removed-options.sh keeps the options 1.20 removed
+# out of the values and the slot.
 #
 # 1.16.5 → 1.19.3 jump (2026-05-03): 1.16.x had buggy gateway-api hostNetwork
 # mode where cilium-envoy NACK'd listeners with "cannot bind '0.0.0.0:80':
@@ -444,5 +450,5 @@ maintainers:
 # nodeEncryption — all unchanged.
 dependencies:
   - name: cilium
-    version: "1.19.3"
+    version: "1.20.4"
     repository: "https://helm.cilium.io"

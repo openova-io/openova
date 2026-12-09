@@ -4,7 +4,10 @@
 WHAT IS BROKEN (upstream, and not reachable from any chart value)
 
   cilium-operator decides ONCE, at process start, whether to run its Gateway-API
-  controller. Upstream cilium v1.19.3, `operator/pkg/gateway-api/cell.go:135`:
+  controller. Upstream cilium v1.19.3, `operator/pkg/gateway-api/cell.go:135` (the line
+  numbers in this note are v1.19.3; in the bundled v1.20.4 the same 30 s bound is
+  `cell.go:95`, and a transient error there now returns an error instead of
+  `Enabled:false`):
 
       ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 

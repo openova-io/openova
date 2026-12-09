@@ -1,7 +1,8 @@
 # bp-gateway-api — Catalyst bootstrap-kit Blueprint, slot 01a (between
 # bp-cilium and every chart that ships HTTPRoute templates). Installs the
-# upstream Kubernetes Gateway API CRDs (Standard channel — gatewayclasses,
-# gateways, httproutes, grpcroutes, referencegrants).
+# upstream Kubernetes Gateway API CRDs (Experimental channel of the v1.6.1
+# bundle, served at v1 for the seven kinds Cilium 1.20 needs) and upstream's
+# safe-upgrades admission policy that denies applying an older bundle.
 #
 # Why this Blueprint exists (issue #503):
 #
@@ -91,8 +92,9 @@ spec:
         kind: HelmRepository
         name: bp-gateway-api
         namespace: flux-system
-  # Event-driven install: 5 CRDs apply in a single pass; nothing to wait
-  # for beyond apiserver acceptance. Helm Ready is sufficient — every
+  # Event-driven install: the bundle's 13 CRDs and its safe-upgrades
+  # admission policy apply in a single pass (Helm orders the CRDs first);
+  # nothing to wait for beyond apiserver acceptance. Helm Ready is sufficient — every
   # downstream HelmRelease that needs the CRDs declares
   # `dependsOn: bp-gateway-api` so Flux gates them on this release's
   # Ready condition.

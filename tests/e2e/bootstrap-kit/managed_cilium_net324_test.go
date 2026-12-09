@@ -477,7 +477,18 @@ func mcValues(t *testing.T, stream []byte, vars map[string]string) map[string]an
 	return nil
 }
 
-func mcRender(t *testing.T, helmBin, chart string, values map[string]any) []map[string]any {
+// mcCluster is what a Sovereign's cluster serves and an offline render cannot see: its Kubernetes
+// (k3s v1.35.10) and the seven Gateway API kinds bp-cilium refuses to render without (NET-310).
+var mcCluster = []string{"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway," +
+	"gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute," +
+	"gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"}
+
+// mcRefusal is what the chart says on a cluster that serves none of the seven kinds at v1.
+const mcRefusal = "bp-cilium: Cilium 1.20 needs gateway.networking.k8s.io/v1 for GatewayClass, Gateway, HTTPRoute, GRPCRoute, TLSRoute, ReferenceGrant, BackendTLSPolicy, which this cluster does not serve; upgrade bp-gateway-api first."
+
+// mcTemplate runs helm template on the chart with the values and the extra arguments: the output,
+// what helm said on stderr and its error.
+func mcTemplate(t *testing.T, helmBin, chart string, values map[string]any, extra ...string) ([]byte, string, error) {
 	t.Helper()
 	b, err := yaml.Marshal(values)
 	if err != nil {
@@ -487,13 +498,21 @@ func mcRender(t *testing.T, helmBin, chart string, values map[string]any) []map[
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(helmBin, "template", "cilium", chart, "--namespace", "kube-system", "-f", f) //nolint:gosec // helm on PATH or HELM_BIN, arguments fixed by the test
+	cmd := exec.Command(helmBin, append([]string{"template", "cilium", chart, "--namespace", "kube-system", "-f", f}, extra...)...) //nolint:gosec // helm on PATH or HELM_BIN, arguments fixed by the test
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("helm template: %v\n%s", err, errOut.String())
+	err = cmd.Run()
+	return out.Bytes(), errOut.String(), err
+}
+
+// mcRender renders the chart as a Sovereign's cluster does (mcCluster).
+func mcRender(t *testing.T, helmBin, chart string, values map[string]any) []map[string]any {
+	t.Helper()
+	out, errOut, err := mcTemplate(t, helmBin, chart, values, mcCluster...)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, errOut)
 	}
-	return mcDocs(t, out.Bytes())
+	return mcDocs(t, out)
 }
 
 func mcAgentEnv(t *testing.T, docs []map[string]any) map[string]any {
@@ -558,6 +577,10 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 	}
 	md := mcRender(t, helmBin, chart, mcValues(t, managedText, vars))
 	rd := mcRender(t, helmBin, chart, mcValues(t, referenceText, vars))
+	// The same chart on a cluster that serves none of the seven Gateway API kinds at v1 is refused (NET-310).
+	if _, errOut, err := mcTemplate(t, helmBin, chart, mcValues(t, referenceText, vars), "--kube-version", "v1.35.10"); err == nil || !strings.Contains(errOut, mcRefusal) {
+		t.Errorf("helm template without the Gateway API kinds: %v, want the refusal %q; stderr: %.400s", err, mcRefusal, errOut)
+	}
 	mc, _ := mcGet(mcFind(t, md, "ConfigMap kube-system/cilium-config"), "data")
 	rc, _ := mcGet(mcFind(t, rd, "ConfigMap kube-system/cilium-config"), "data")
 	mcm, rcm := mc.(map[string]any), rc.(map[string]any)

@@ -20,7 +20,7 @@ global:
 
 catalystBlueprint:
   # The upstream chart this Blueprint bundles: the dependency of Chart.yaml.
-  upstream: { chart: cilium, version: "1.19.3", repo: "https://helm.cilium.io" }
+  upstream: { chart: cilium, version: "1.20.4", repo: "https://helm.cilium.io" }
 
 # Catalyst-curated Cilium values per platform/cilium/README.md.
 #
@@ -106,17 +106,21 @@ cilium:
   # DO NOT remove it or set 0 (auto-detect, #4467).
   #
   # Cilium reads this key as the MTU of the underlying network and takes the
-  # WireGuard overhead off itself (Cilium 1.19.3 pkg/mtu: WireguardOverhead
-  # = 80; the route MTU of the pods and the MTU of cilium_wg0 are MTU - 80).
-  # cilium_net and cilium_host get the value itself, and with WireGuard node
-  # encryption every decrypted packet for the host goes through cilium_net
-  # (bpf_wireguard.c, ipv4_host_delivery). So 1500 here gives the pods and
-  # cilium_wg0 1420 and lets a full-size host packet from a peer node in.
+  # WireGuard overhead off itself (Cilium 1.20.4 pkg/mtu: WireguardOverhead
+  # = 95, 80 before cilium/cilium#45940; the route MTU of the pods and the
+  # MTU of cilium_wg0 are MTU - 95).
+  # cilium_net and cilium_host get the value itself. So 1500 here gives the
+  # pods and cilium_wg0 1405, and a full-size encrypted packet (1405 + 95)
+  # fits the 1500 link.
   #
-  # Measured on a two-region install on 21 Nov 2026 (eth0 1500): the
-  # former value 1420 took the overhead twice (cilium_wg0 and pods 1340,
-  # cilium_net/cilium_host 1420) and the receiving kernel dropped every
-  # decrypted host packet above 1420. The largest do-not-fragment packet
+  # Measured with Cilium 1.19.3 on a two-region install on 21 Nov 2026 (eth0
+  # 1500): the former value 1420 took the overhead twice (cilium_wg0 and pods
+  # 1340, cilium_net/cilium_host 1420) and the receiving kernel dropped every
+  # decrypted host packet above 1420, because 1.19.3 hands it to cilium_net by
+  # an egress redirect, which checks the MTU of the veth. 1.20.4 hands it to
+  # cilium_host by an ingress redirect (bpf/lib/local_delivery.h,
+  # ipv4_host_delivery), which does not, so there a smaller value costs only
+  # the smaller MTU. The largest do-not-fragment packet
   # from a worker to a peer worker was 1424 bytes, in a region and across
   # regions; a 35 KB answer from a peer worker's host port never arrived
   # (cilium_net TX dropped rose); image copies between workers took 64 to
@@ -124,7 +128,7 @@ cilium:
   # across them, cilium_wg0 was 1420 and the same copies took 0.4 to 0.6 s.
   #
   # What the pin protects (#4467, #4656): a full-size pod packet plus its
-  # WireGuard header fits the link (pod 1420 + 80 = 1500), which Cilium's own
+  # WireGuard header fits the link (pod 1405 + 95 = 1500), which Cilium's own
   # subtraction keeps. Native routing (below) adds no VXLAN header; the old
   # VXLAN-over-WireGuard datapath was unfixable by any MTU (#4656).
   #
@@ -147,6 +151,28 @@ cilium:
   # and no range fails to render (templates/native-routing-range.yaml).
   routingMode: native
   autoDirectNodeRoutes: true
+
+  # Cilium 1.20 upgrade notes: the five items that touch this platform and
+  # where each holds.
+  #   1. Mesh certificates now default to one year, and the chart's own
+  #      (helm) method renews them only on a re-render. Here cert-manager
+  #      issues and renews every mesh certificate: the mesh layer below sets
+  #      tls.auto.method certmanager, and tests/mesh-values-layer.sh asserts
+  #      that the chart generates none.
+  #   2. clustermesh.enableMCSAPISupport is removed (now clustermesh.mcsapi);
+  #      neither is set.
+  #   3. Gateway API v1.6.1 is the minimum, and TLSRoute must be served at v1
+  #      with v1alpha2 kept (the experimental definition). bp-gateway-api
+  #      carries the v1.6.1 experimental definitions;
+  #      platform/gateway-api/chart/tests/crd-render.sh asserts both versions.
+  #      templates/gateway-api-kinds-required.yaml refuses to render while the
+  #      cluster lacks v1 for one of the seven kinds the operator needs.
+  #   4. The Envoy Go extensions (proxylib) are removed; none is configured.
+  #   5. Kafka-aware policy (toPorts rules kafka, l7, l7proto) and
+  #      hubble.redact.kafka are removed; no policy or value uses them.
+  #   tests/cilium-1-20-removed-options.sh fails on any option 1.20 removed
+  #   (items 2, 4 and 5 and the strict-mode, ipsec and preflight keys) set
+  #   here or in the slot values.
 
   # ClusterMesh — off by default (NET-131). A Sovereign turns it on only
   # through the mesh layer: ConfigMap flux-system/cilium-mesh-values
@@ -199,7 +225,8 @@ cilium:
   # `metrics.enabled: null` (NOT [] and NOT a populated list) is the
   # exact value that makes the upstream Cilium chart skip the metrics
   # ServiceMonitor template branch — verified by reading the upstream
-  # cilium 1.19.3 chart's _hubble.tpl.
+  # cilium 1.20.4 chart's templates/hubble/servicemonitor.yaml, which renders
+  # only on (or .Values.hubble.metrics.enabled .Values.hubble.metrics.dynamic.enabled).
   #
   # Operator opts in via clusters/<sovereign>/bootstrap-kit/01-cilium.yaml
   # values overlay once bp-kube-prometheus-stack reconciles (issue #182).
@@ -583,12 +610,16 @@ catalystOverlay:
 
   # #6255 — gateway-api-controller-watchdog. cilium-operator decides ONCE, at
   # process start, whether to run its Gateway-API controller, and gives up after
-  # a HARDCODED 30s (upstream v1.19.3 operator/pkg/gateway-api/cell.go:135,
-  # `context.WithTimeout(context.Background(), 30*time.Second)` — no pflag
-  # behind it, so operator.extraArgs cannot widen it). On expiry it logs
+  # a HARDCODED 30s (upstream v1.20.4 operator/pkg/gateway-api/cell.go:95,
+  # `crdDiscoveryTimeout = 30 * time.Second` — no pflag behind it, so
+  # operator.extraArgs cannot widen it). 1.20.4 returns an ERROR, and so
+  # restarts the operator, only when the 30s run out while the apiserver gave
+  # TRANSIENT errors (cell.go:152-160). When the CRDs, or the v1 version of a
+  # required kind, are simply ABSENT at start (cell.go:163-169) it still logs
   # "Required GatewayAPI resources are not found" and returns
-  # `{Enabled:false}, nil` — a NIL error, so the operator stays alive and
-  # healthy with the controller permanently off and nothing ever re-invokes it.
+  # `{Enabled:false}, nil` — a NIL error, so the operator stays alive with the
+  # controller permanently off and nothing ever re-invokes it. The watchdog
+  # therefore stays on.
   #
   # hw296, 2026-08-13: region B `Invoked duration=30.024306733s` (its own
   # apiserver was `connection refused` at boot) vs region A `16.84419141s` on

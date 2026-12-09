@@ -187,7 +187,9 @@ def load_yaml_bytes(data: bytes):
 
 
 def render(tgz: str, values_files: list[str], release: str, namespace: str) -> str:
-    cmd = ["helm", "template", release, tgz, "--namespace", namespace]
+    # bp-cilium renders only where the seven Gateway API kinds are served at v1 (NET-310).
+    cmd = ["helm", "template", release, tgz, "--namespace", namespace,
+           "--api-versions", ",".join("gateway.networking.k8s.io/v1/" + k for k in "GatewayClass Gateway HTTPRoute GRPCRoute TLSRoute ReferenceGrant BackendTLSPolicy".split())]
     for v in values_files:
         cmd += ["-f", v]
     out = subprocess.run(cmd, capture_output=True, text=True)
