@@ -48123,7 +48123,7 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 3600
+    lines: 6900
   repeatable: false
   ticket_rev: 0
   dropped: false
