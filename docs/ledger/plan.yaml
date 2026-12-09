@@ -34935,7 +34935,7 @@ packages:
   - id: A3
     run: "test \"$(awk '/^- id: CMP-G25$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_oscal_export\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2 && cd tests/acceptance/sovereign && out=\"$(mktemp)\" && go test -count=1 -v ./internal/suite/ > \"$out\" && test \"$(grep -c -E '^--- PASS: TestOSCAL' \"$out\")\" = 2"
   - id: A4
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/FrameworksTab\\.test\\.tsx > ' \"$out\")\" = 31"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/FrameworksTab\\.test\\.tsx > ' \"$out\")\" = 32"
   rollback: revert
   adr: null
   due: null
@@ -34943,7 +34943,7 @@ packages:
     files: 60
     lines: 9300
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: Route R17 of the compliance API writes the posture of a Sovereign as an OSCAL 1.1.2 component-definition or as the assessment-results document of one framework, live or of a dated snapshot, with the counts of route R15 and the same bytes for two equal requests, validated against the NIST schemas pinned in the repository by the guard check-oscal-export; the framework detail of the posture hub saves the assessment results as served, and gate check CMP-G25 is built and expected-fail.
 - id: CMP-131
