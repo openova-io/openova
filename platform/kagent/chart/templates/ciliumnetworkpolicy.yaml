@@ -1,0 +1,196 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The fence of the Organization's agent runtime, in the Organization's namespace
+on the host. Cilium (kit slot 01) is in every Sovereign.
+
+kagent-controller (the controller Pod): port 8083 from the workers of this
+namespace (the namespace label beside the worker-pool key, so a worker of
+another Organization's namespace is never admitted), from each entry of callers
+(none by default), in trusted-proxy mode from auth.trustedProxy, the verifier
+(none by default: no user-facing caller is admitted, fail closed), and with
+auth.mode insecure from the Substrate's Pods in ate-system. In trusted-proxy
+mode upstream believes the bearer without checking its signature, so identity
+is as trustworthy as the callers this fence admits.
+Egress: cluster DNS, the Kubernetes API (it watches this namespace), the
+Substrate in ate-system (its API on 443, the router and the identity provider on
+8443, the Pods' ports behind the Services' 443), the database's namespace on the
+database port, and the Pods behind the model gateway's and the tool server's
+addresses on their ports. Those two run in the primary region behind a global
+Service, so their rules ask for the cluster label to exist; a rule that names
+no cluster matches the local cluster alone.
+
+The workers (Pods with the label ate.dev/worker-pool, which the Substrate puts
+on the WorkerPool's Pods): port 8443 from the Substrate's router only. Egress:
+cluster DNS, the Substrate's egress gateway on 8443 and the controller on 8083.
+
+The kubelet's probes and kubectl port-forward come from the node and are not
+judged by these rules.
+*/ -}}
+{{- if and (not .Values.cluster) .Values.networkPolicy.enabled }}
+{{- $gateway := include "kagent.address" .Values.modelGateway.url | fromJson }}
+{{- $tools := include "kagent.address" .Values.toolServer.url | fromJson }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kagent-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "kagent.controllerSelectorLabels" . | nindent 6 }}
+  ingress:
+    {{- $from := .Values.callers }}
+    {{- if and (eq .Values.auth.mode "trusted-proxy") .Values.auth.trustedProxy }}
+    {{- $from = append $from .Values.auth.trustedProxy }}
+    {{- end }}
+    {{- range $from }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .namespace }}
+            {{- range $key, $value := .podLabels }}
+            k8s:{{ $key }}: {{ $value | toString | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+    {{- end }}
+    {{- if eq .Values.auth.mode "insecure" }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+    {{- end }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+          matchExpressions:
+            - key: k8s:ate.dev/worker-pool
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+            k8s:app: ate-api-server
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+            k8s:app: atenet-router
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+            k8s:app: ate-idp-server
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ include "kagent.databaseNamespace" . }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.database.port | toString | quote }}
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $gateway.namespace }}
+            k8s:catalyst.openova.io/model-plane: gateway
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: {{ $gateway.port | quote }}
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $tools.namespace }}
+            {{- range $key, $value := .Values.toolServer.podLabels }}
+            k8s:{{ $key }}: {{ $value | toString | quote }}
+            {{- end }}
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: {{ $tools.port | quote }}
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kagent-workers
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: ate.dev/worker-pool
+        operator: Exists
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+            k8s:app: atenet-router
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+            k8s:app: atenet-egress
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            {{- include "kagent.controllerSelectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+{{- end }}

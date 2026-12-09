@@ -1631,6 +1631,38 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-kagent",
+    "slug": "kagent",
+    "title": "Agent Runtime",
+    "summary": "The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "agent-plane",
+      "agents",
+      "a2a"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-postgres"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-keycloak",
     "slug": "keycloak",
     "title": "Keycloak",
@@ -4580,6 +4612,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/hcloud-csi/blueprint.yaml",
   "platform/huawei-evs-csi/blueprint.yaml",
   "platform/k8s-ws-proxy/blueprint.yaml",
+  "platform/kagent/blueprint.yaml",
   "platform/keycloak/blueprint.yaml",
   "platform/knative/blueprint.yaml",
   "platform/kserve/blueprint.yaml",

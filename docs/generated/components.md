@@ -48,6 +48,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/hcloud-csi | bp-hcloud-csi | bp-hcloud-csi | unlisted | 55a |
 | platform/huawei-evs-csi | bp-huawei-evs-csi | bp-huawei-evs-csi | unlisted | 55b |
 | platform/k8s-ws-proxy | bp-k8s-ws-proxy | bp-k8s-ws-proxy | unlisted | 51 |
+| platform/kagent | bp-kagent | bp-kagent | unlisted | - |
 | platform/keycloak | bp-keycloak | bp-keycloak | unlisted | 09 |
 | platform/knative | bp-knative | bp-knative | unlisted | - |
 | platform/kserve | bp-kserve | bp-kserve | unlisted | - |

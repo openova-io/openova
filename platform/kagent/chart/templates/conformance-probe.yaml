@@ -1,0 +1,43 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The agent conformance-probe of the Organization: an agent on the conformance
+alias of the model gateway (a stub model that echoes) with one tool of the
+platform's tool server, list_applications. A turn on it, called with a caller's
+token, proves the path caller -> controller -> worker -> model gateway; its
+readiness proves the Harness, the ModelConfig and the RemoteMCPServer resolve.
+*/ -}}
+{{- if not .Values.cluster }}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: conformance-probe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "conformance-probe" "ctx" .) | nindent 4 }}
+spec:
+  description: The conformance probe of the Organization's agent runtime.
+  modelConfig:
+    name: {{ .Values.conformanceProbe.alias }}
+  systemPrompt: Answer the user's message. Use a tool only when the user asks for one.
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: openova-mcp
+        tools:
+          - list_applications
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: conformance-probe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "conformance-probe" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: conformance-probe
+{{- end }}

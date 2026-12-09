@@ -360,12 +360,13 @@ checks:
 - id: AIP-G08
   title: An agent calls a platform tool
   owner: AIP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: An agent calls a platform tool
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g08.go
   implemented_by: AIP-203
   delivered_by: AIP-204
 - id: AIP-G09

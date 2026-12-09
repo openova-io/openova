@@ -1,0 +1,103 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The controller's configuration (the upstream chart's ConfigMap kagent-controller,
+key controller.yaml) for one Organization: it watches the Organization's
+namespace only; its database users read their URLs from files of the ConfigMap
+kagent-database, with no password in them; it reaches the Substrate with its Pod
+Certificate (clientCertFile) and checks the Substrate's servers against the
+service-DNS trust bundle (caFile); the harness images are pinned by digest; the
+built-in ask-user, bash and file-search tools of the kagent harness are off, so
+an agent acts only through the tools of the platform's tool server.
+*/ -}}
+{{- if not .Values.cluster }}
+{{- $gw := include "kagent.gatewayURL" . }}
+{{- $h := .Values.harnessImages }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kagent-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+data:
+  controller.yaml: |
+    database:
+      owner:
+        role: kagent_owner
+        urlFile: /etc/kagent-database/owner-url
+      readWrite:
+        role: kagent_readwrite
+        urlFile: /etc/kagent-database/readwrite-url
+      schema: kagent
+      skipMigrations: false
+      vectorEnabled: false
+      vectorSchema: extensions
+    gateway:
+      publicUrl: {{ $gw }}
+    harnessImages:
+      claude: {{ printf "%s@%s" $h.claude.repository $h.claude.digest }}
+      codex: {{ printf "%s@%s" $h.codex.repository $h.codex.digest }}
+      kagent: {{ printf "%s@%s" $h.kagent.repository $h.kagent.digest }}
+      release: {{ .Chart.AppVersion }}
+    kubernetes:
+      namespace: {{ .Release.Namespace }}
+      watchNamespaces:
+        - {{ .Release.Namespace }}
+    logging:
+      level: info
+    metrics:
+      bindAddress: "0"
+      secure: true
+    push:
+      allowHttp: false
+      allowPrivateNetworks: false
+      issuer: {{ $gw }}
+      maxConcurrency: 10
+      recoveryInterval: 60s
+      sendTimeout: 5s
+    runtimeDefaults:
+      builtinTools:
+        bashVenvPath: ""
+        disableAskUser: true
+        disableBash: true
+        disableFileSearch: true
+      controlPlaneUrl: {{ $gw }}
+      cpu: "1"
+      gatewayUrl: {{ $gw }}
+      logging:
+        level: info
+      memory: 1Gi
+      telemetry: {}
+    sandboxes:
+      cpu: "1"
+      defaultTtl: 3600s
+      guestImage: ""
+      maxTtl: 86400s
+      memory: 1Gi
+    server:
+      auth:
+        mode: {{ .Values.auth.mode }}
+      bindAddress: :8083
+      grpcReflection: false
+    sessions:
+      idleTtl: 604800s
+      shareMaxTtl: 0s
+    substrate:
+      actorJwtIssuer: https://idp.ate-system.svc
+      apiEndpoint: dns:///api.ate-system.svc:443
+      caFile: /run/substrate-servicedns/trust-bundle.pem
+      clientCertFile: /run/substrate-podidentity/credential-bundle.pem
+      routerUrl: https://atenet-router.ate-system.svc:443
+    telemetry: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kagent-database
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-database" "ctx" .) | nindent 4 }}
+data:
+  owner-url: {{ include "kagent.databaseURL" (dict "user" "kagent_owner_user" "ctx" .) | quote }}
+  readwrite-url: {{ include "kagent.databaseURL" (dict "user" "kagent_readwrite_user" "ctx" .) | quote }}
+{{- end }}

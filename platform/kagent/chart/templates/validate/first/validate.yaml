@@ -1,0 +1,11 @@
+{{- /*
+Checks the values before any template of a dependency runs, and renders nothing.
+Helm executes the templates of a release ordered by the number of slashes in
+their paths, the most first, and stops at the first error. The templates of the
+upstream charts are bp-kagent/charts/<chart>/templates/<file> (four slashes);
+this one is bp-kagent/templates/validate/first/validate.yaml (four slashes,
+ordered before them on the tie), so a wrong cluster value, for example
+clusterAtelet true beside the Substrate, is refused with its name here instead
+of failing inside an upstream template that one release cannot hold twice.
+*/ -}}
+{{- include "kagent.validate" . }}

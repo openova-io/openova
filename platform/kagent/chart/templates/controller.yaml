@@ -1,0 +1,150 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The kagent controller of one Organization: the upstream chart's controller
+Deployment, rendered here because that chart refuses to render without a Secret
+holding the database URLs. Here the URLs are files of the ConfigMap
+kagent-database, with no password, and the credential is a Pod Certificate per
+database user (signer postgres.podcert.ate.dev/identity), checked by postgres
+against the users' names; the Substrate sees the controller by its Pod
+Certificate (signer podidentity.podcert.ate.dev/identity). No Secret is mounted
+and no image pull Secret is named: the images come through the platform's
+registry proxy.
+*/ -}}
+{{- if not .Values.cluster }}
+{{- $img := .Values.controller.image }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kagent-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+spec:
+  replicas: 1
+  # One controller: the old Pod goes before the new one starts, so it rolls on a full node.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "kagent.controllerSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/configmap: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "kagent.controllerSelectorLabels" . | nindent 8 }}
+        policy.cilium.io/enforced: "true"
+    spec:
+      serviceAccountName: kagent-controller
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: controller-config
+          configMap:
+            name: kagent-controller
+        - name: kagent-database
+          configMap:
+            name: kagent-database
+        - name: postgres-client-certificate
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: postgres.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: kagent_owner_user.pem
+                  userAnnotations:
+                    postgres.podcert.ate.dev/username: kagent_owner_user
+              - podCertificate:
+                  signerName: postgres.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: kagent_readwrite_user.pem
+                  userAnnotations:
+                    postgres.podcert.ate.dev/username: kagent_readwrite_user
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+        - name: substrate-servicedns
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+        - name: substrate-podidentity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+      containers:
+        - name: controller
+          image: {{ printf "%s@%s" $img.repository $img.digest | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["--config=/etc/kagent/controller.yaml"]
+          env:
+            - name: K8S_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: K8S_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: http
+              containerPort: 8083
+              protocol: TCP
+          resources:
+            limits:
+              cpu: "2"
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            initialDelaySeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+          volumeMounts:
+            - name: controller-config
+              mountPath: /etc/kagent
+              readOnly: true
+            - name: kagent-database
+              mountPath: /etc/kagent-database
+              readOnly: true
+            - name: postgres-client-certificate
+              mountPath: /run/postgres.podcert.ate.dev
+              readOnly: true
+            - name: substrate-servicedns
+              mountPath: /run/substrate-servicedns
+              readOnly: true
+            - name: substrate-podidentity
+              mountPath: /run/substrate-podidentity
+              readOnly: true
+{{- end }}
