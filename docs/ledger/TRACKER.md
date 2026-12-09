@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T06:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-09T07:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T06:57 | [#10025](https://github.com/openova-io/openova/pull/10025) | #7087 | docs(ledger): plan update |
 | 2026-12-09T06:25 | [#10021](https://github.com/openova-io/openova/pull/10021) | #7087 | docs(ledger): plan update |
 | 2026-12-09T06:17 | [#10016](https://github.com/openova-io/openova/pull/10016) | #7087 | docs(ledger): plan update |
 | 2026-12-09T06:13 | [#10013](https://github.com/openova-io/openova/pull/10013) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T16:46 | [#9980](https://github.com/openova-io/openova/pull/9980) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:40 | [#9979](https://github.com/openova-io/openova/pull/9979) | #9968 | test(release): the release train switches transcription on a |
 | 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
-| 2026-12-07T18:38 | [#9977](https://github.com/openova-io/openova/pull/9977) | #9976 | fix(openbao): partner client-certificate role and its policy |
 
 ---
 
