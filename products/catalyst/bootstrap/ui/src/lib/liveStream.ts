@@ -122,9 +122,21 @@ export function jobsStreamURL(deploymentId: string): string {
   return `${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}/jobs/stream${withToken(new URLSearchParams())}`
 }
 
-/** The URL of the compliance stream of a Sovereign. */
+/**
+ * The id that stands for the Organization of the session where a Sovereign's
+ * id goes (CMP-141): its compliance routes are under /api/v1/org/compliance,
+ * and the API takes the Organization from the session, never from the URL.
+ */
+export const ORGANIZATION_HUB = '@organization'
+
+/** The base of the compliance routes of a Sovereign, or of the Organization of the session for ORGANIZATION_HUB. */
+export function complianceBase(sovereignId: string): string {
+  return sovereignId === ORGANIZATION_HUB ? `${API_BASE}/v1/org/compliance` : `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/compliance`
+}
+
+/** The URL of the compliance stream of a Sovereign, or of the Organization of the session. */
 export function complianceStreamURL(sovereignId: string): string {
-  return `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/compliance/stream${withToken(new URLSearchParams())}`
+  return `${complianceBase(sovereignId)}/stream${withToken(new URLSearchParams())}`
 }
 
 function parseCompliance(data: string, eventName: string): ComplianceFrame | null {

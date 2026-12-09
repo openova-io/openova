@@ -213,7 +213,7 @@ function PostureCard({ p, checks, go }: { p: PostureRow; checks: CheckRow[]; go:
                 <button key={a.id} type="button" data-testid={`posture-axis-${a.id}`} onClick={() => go({ axis: a.id }, 'readiness')} className="mb-2 block w-full text-left text-xs">
                   <span className="mr-2 font-medium text-[var(--color-text-strong)]">{a.title || a.id}</span>
                   <ScoreCell value={a.value} level={a.level} reason={a.reason} />
-                  <span className="ml-2 text-[var(--color-text-dim)]">Sovereign {p.comparison[a.id] ?? 'n/a'}</span>
+                  {Object.keys(p.comparison ?? {}).length > 0 ? <span className="ml-2 text-[var(--color-text-dim)]">Sovereign {p.comparison[a.id] ?? 'n/a'}</span> : null}
                   <span className="block text-[var(--color-text-dim)]">
                     {a.gap
                       ? `Biggest gap: ${c?.title || a.gap}, ${a.gapLost} weight lost. Fix: ${c?.remediation || 'none given'} (${c?.ownerSide === 'sovereign' ? 'sovereign-admin' : 'Organization'}).`

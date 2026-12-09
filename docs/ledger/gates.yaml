@@ -1062,12 +1062,13 @@ checks:
 - id: CMP-G23
   title: An Organization session sees only its own posture
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: An Organization session sees only its own posture
+  implementation: tests/acceptance/sovereign/internal/suite/check_org_posture.go
   delivered_by: CMP-141
 - id: CMP-G24
   title: Every region lists its producers; region figures sum to the Sovereign's

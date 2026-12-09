@@ -116,11 +116,15 @@ describe('SovereignSidebar — #4110 Org-console scope', () => {
     // A console page candidate names a view of the whole Sovereign: hidden too.
     expect(screen.queryByTestId('sov-console-nav-bp-page:test-view')).toBeNull()
     expect(screen.getByTestId('sov-console-nav-settings')).toBeTruthy()
+    // CMP-141 — Compliance opens the posture hub of the session's own
+    // Organization, whose routes force the scope from the session.
+    const compliance = screen.getByTestId('sov-console-nav-compliance')
+    expect(compliance.textContent).toContain('Compliance')
+    expect(compliance.getAttribute('href')).toBe('/posture')
     // Sovereign-admin nav HIDDEN.
     expect(screen.queryByTestId('sov-console-nav-dashboard')).toBeNull()
     expect(screen.queryByTestId('sov-console-nav-cloud')).toBeNull()
     expect(screen.queryByTestId('sov-console-nav-jobs')).toBeNull()
-    expect(screen.queryByTestId('sov-console-nav-compliance')).toBeNull()
     expect(screen.queryByTestId('sov-console-nav-organizations')).toBeNull()
     // #4196 — Billing is a sovereign-admin surface (voucher issuance) and
     // must NOT leak onto an Org-scoped customer console.

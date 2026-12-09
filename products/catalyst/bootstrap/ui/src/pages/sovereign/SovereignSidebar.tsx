@@ -56,11 +56,13 @@ import {
 
 // #4110 — the ONLY nav items an Org-scoped customer console may show. The
 // customer sees their OWN estate (apps + catalog browse + their users) and
-// their OWN settings; every sovereign-admin surface (Dashboard
+// their OWN settings and the posture of their OWN Organization (Compliance:
+// the hub reads the routes of the Organization, whose scope the API forces
+// from the session, CMP-141); every sovereign-admin surface (Dashboard
 // fleet/treemap, the whole-cluster Cloud view, provisioning Jobs, the
-// Sovereign Compliance dashboards, the cross-org Organizations directory)
-// is hidden. Settings is handled separately (rendered after FLAT_NAV) and
-// is allowed for an Org session — it shows only the Org's own settings.
+// cross-org Organizations directory) is hidden. Settings is handled
+// separately (rendered after FLAT_NAV) and is allowed for an Org session —
+// it shows only the Org's own settings.
 // (#6723: the static `sandbox` row that used to sit here is now the
 // Blueprint-sourced Agenity entry, which still renders on an Org-scoped
 // console — see the source-based scope rule on visibleEntries below. Only
@@ -68,6 +70,7 @@ import {
 const ORG_SCOPED_NAV_IDS: ReadonlySet<FlatNavItem['id']> = new Set([
   'apps',
   'catalog',
+  'compliance',
   'users',
 ])
 

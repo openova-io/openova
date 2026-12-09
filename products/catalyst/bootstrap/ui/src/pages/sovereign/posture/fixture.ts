@@ -1,9 +1,12 @@
 /**
  * fixture.ts — the compliance routes of one Sovereign as the tests of the
  * posture hub read them (CMP-052): cluster c1 with web and db of the
- * Organization acme and coredns of kube-system. installFetch answers each
- * route, records every URL asked for, and answers 404 with no body for a
- * route it does not know (the runtime view is such a route).
+ * Organization acme and coredns of kube-system. The same answers serve the
+ * routes of the Organization of the session (/v1/org/compliance, CMP-141),
+ * which add the waiver policy and send no comparison with the Sovereign.
+ * installFetch answers each route, records every URL asked for, and answers
+ * 404 with no body for a route it does not know (the runtime view is such a
+ * route).
  */
 import { vi } from 'vitest'
 
@@ -76,10 +79,21 @@ export interface FixtureOptions {
 
 type Answer = { status: number; body?: unknown }
 
-/** The answer of a URL of the compliance routes of Sovereign d1; null for a route the fixture does not serve. */
+/** The waiver policy of c1 as the routes of an Organization serve it (CMP-141): c1 configured, c2 not. */
+export const ORG_POLICY = {
+  cluster: 'c1',
+  items: [
+    { cluster: 'c1', configured: true, requiredApprovals: 2, maxDays: 45, reasonCodes: ['vendor-fix-pending', 'compensating-control'], waivable: { replicas: true, nodeport: false } },
+    { cluster: 'c2', configured: false, requiredApprovals: 7, maxDays: 9, reasonCodes: ['ignored'], waivable: null },
+  ],
+}
+
+/** The answer of a URL of the compliance routes of Sovereign d1 or of the Organization of the session; null for a route the fixture does not serve. */
 function answer(u: URL, o: FixtureOptions): Answer | null {
-  const path = u.pathname.replace(/^.*\/v1\/sovereigns\/d1\/compliance/, '')
-  if (path === '/posture') return { status: 200, body: { ...POSTURE, ...(u.searchParams.has('scope') ? { scope: u.searchParams.get('scope') } : {}), id: u.searchParams.get('scopeId') ?? '' } }
+  const path = u.pathname.replace(/^.*\/v1\/(sovereigns\/d1|org)\/compliance/, '')
+  if (path === '/decisions/policy') return u.pathname.includes('/v1/org/') ? { status: 200, body: ORG_POLICY } : null
+  // Under the routes of an Organization the server sends no comparison with the Sovereign.
+  if (path === '/posture') return { status: 200, body: { ...POSTURE, ...(u.searchParams.has('scope') ? { scope: u.searchParams.get('scope') } : {}), id: u.searchParams.get('scopeId') ?? '', ...(u.pathname.includes('/v1/org/') ? { comparison: {} } : {}) } }
   if (path === '/checks') return { status: 200, body: { items: CHECKS.filter((c) => !u.searchParams.get('axis') || c.axis === u.searchParams.get('axis')) } }
   if (path === '/subjects') {
     const all = o.subjects ?? SUBJECTS

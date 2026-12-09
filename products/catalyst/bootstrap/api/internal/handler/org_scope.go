@@ -159,37 +159,41 @@ func claimsAreOrgScoped(claims *auth.Claims) bool {
 	return auth.ClaimsAreOrgScoped(claims)
 }
 
-// orgScopeForRequest returns the Organization slug a request is confined
-// to, and whether the request is Org-scoped at all. It mirrors
-// OrgScopeGuard's trust model exactly:
-//
-//  1. The REQUEST HOST is the primary anchor (resolveOrgScope). A request
-//     that arrived on a registered tenant_kind=org console host is confined
-//     to that Org even if it carries a stale / replayed sovereign-admin
-//     cookie — the gateway sets X-Forwarded-Host to the real browser host,
-//     which an Org-console browser can never forge.
-//  2. The session's org-scoped claims (tier=org-admin) are the fallback for
-//     the window before the host is a registered tenant, or in tests /
-//     chroots without a registry.
-//
-// A non-Org-scoped (Sovereign-admin / operator) request returns ("", false)
-// — those keep their existing cross-Org reach with ZERO behaviour change.
-// The slug is lower-cased + trimmed so it compares cleanly against the
-// Application `catalyst.openova.io/organization` label and the JWT `org`
-// claim.
-//
-// This is the single seam the self-service app-instance handlers
-// (HandleListBlueprintInstances / HandleCreateInstance) consult to confine a
-// customer to its OWN Org (#4937).
+// orgScopeMismatch is the one sentence of the 403 org-scope-mismatch that a
+// session of one Organization gets on the console host of another.
+const orgScopeMismatch = "this Organization session may only access its own Organization"
+
+// orgScopeForRequest returns the Organization slug a request is confined to,
+// and whether it is confined at all, by OrgScopeGuard's trust model (#4110,
+// #4937). The console host of an Organization (resolveOrgScope) confines any
+// session to that Organization, a stale sovereign-admin cookie included; a
+// session of an Organization (claimsAreOrgScoped) is confined to its own when
+// the host names none. A session of one Organization on the host of another
+// is refused (orgScopeOf), as ResolveOrganization binds them: it gets
+// ("", true), so no caller answers for any Organization, and the guard 403s
+// it first. A sovereign-admin session off an Organization host gets
+// ("", false) and keeps its reach. The slug is lower-cased and trimmed.
 func (h *Handler) orgScopeForRequest(r *http.Request) (string, bool) {
-	if sc, ok := h.resolveOrgScope(r); ok {
-		return strings.ToLower(strings.TrimSpace(sc.Org)), true
-	}
+	org, scoped, _ := orgScopeOf(h, r)
+	return org, scoped
+}
+
+// orgScopeOf is orgScopeForRequest with the refusal: refused when the session
+// is one of an Organization and the host names another, or either is empty.
+func orgScopeOf(h *Handler, r *http.Request) (org string, scoped, refused bool) {
 	claims := auth.ClaimsFromContext(r.Context())
-	if claimsAreOrgScoped(claims) {
-		return strings.ToLower(strings.TrimSpace(claims.Org)), true
+	session := claimsAreOrgScoped(claims)
+	if sc, ok := h.resolveOrgScope(r); ok {
+		org = strings.ToLower(strings.TrimSpace(sc.Org))
+		if session && (org == "" || org != strings.ToLower(strings.TrimSpace(claims.Org))) {
+			return "", true, true
+		}
+		return org, true, false
 	}
-	return "", false
+	if session {
+		return strings.ToLower(strings.TrimSpace(claims.Org)), true, false
+	}
+	return "", false, false
 }
 
 // orgNamespaceForRequest resolves the caller's OWN Organization Kubernetes
@@ -239,6 +243,7 @@ func (h *Handler) orgNamespaceForRequest(r *http.Request) string {
 //   - /api/v1/org/apps          — the Org's OWN application estate
 //   - /api/v1/org/applications  — alias of the above
 //   - /api/v1/org/self          — the Org's identity card
+//   - /api/v1/org/compliance    — the Org's OWN posture (scope forced to it)
 //   - /api/v1/catalog           — the read-only blueprint catalog (browse)
 //   - /api/v1/sovereign/self    — self-discovery (deployment id + FQDN) the
 //     SovereignConsoleLayout + Apps page bootstrap
@@ -280,6 +285,7 @@ var orgSafePathPrefixes = []string{
 	"/api/v1/org/apps",
 	"/api/v1/org/applications",
 	"/api/v1/org/self",
+	"/api/v1/org/compliance",
 	"/api/v1/catalog",
 	"/api/v1/sovereign/self",
 	"/api/v1/sovereign/apps",
@@ -373,16 +379,12 @@ func requestIsOrgSafe(method, p string) bool {
 	return false
 }
 
-// OrgScopeGuard is a chi-compatible middleware applied to the whole
-// RequireSession group in cmd/api/main.go. For a NON-Org-scoped session
-// (Sovereign-admin / operator) it is a transparent passthrough — zero
-// behaviour change. For an Org-scoped customer session it enforces the
-// deny-by-default allowlist: anything outside orgSafePathPrefixes is 403'd
-// (org-scoped-forbidden). RequireSession must run first so
-// auth.ClaimsFromContext is populated.
-//
-// Exposed as a method on *Handler so cmd/api/main.go installs it with
-// rg.Use(h.OrgScopeGuard) right after rg.Use(auth.RequireSession(...)).
+// OrgScopeGuard is the chi middleware on the whole RequireSession group
+// (cmd/api/routes.go), installed by rg.Use(h.OrgScopeGuard) after
+// RequireSession. A sovereign-admin session off an Organization host passes
+// through; a session of one Organization on the host of another gets 403
+// org-scope-mismatch; any other Org-scoped request outside the allowlist
+// gets 403 org-scoped-forbidden.
 func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// OPTIONS pre-flights pass through (CORS).
@@ -390,22 +392,18 @@ func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		claims := auth.ClaimsFromContext(r.Context())
-		// #4110 host-anchor: the REQUEST HOST is the trust anchor, NOT the
-		// session JWT. A request is Org-scoped if EITHER the session was
-		// minted Org-scoped (fresh PIN login on an Org console — claims tier
-		// = org-admin) OR it simply arrived on a tenant_kind=org console host
-		// (resolveOrgScope). The host predicate is what makes this immune to
-		// a STALE / replayed sovereign-admin cookie: an `admin`-tier session
-		// minted before this fix (or forged) that lands on console.<org>.<zone>
-		// is still confined — the gateway sets X-Forwarded-Host to the real
-		// browser host, which an Org-console browser can never forge.
-		//
-		// The Sovereign's OWN console host (tenant_kind=otech, e.g.
-		// console.<sov-fqdn>) makes resolveOrgScope return false → the genuine
-		// operator session is a transparent passthrough → ZERO regression.
-		_, hostOrgScoped := h.resolveOrgScope(r)
-		if !claimsAreOrgScoped(claims) && !hostOrgScoped {
+		// #4110 host-anchor: a request is Org-scoped if the session was minted
+		// Org-scoped OR it arrived on a tenant_kind=org console host, so a
+		// STALE sovereign-admin cookie on console.<org>.<zone> is still
+		// confined. A session of one Organization on the host of another is
+		// refused outright. The Sovereign's OWN console host (tenant_kind=otech)
+		// leaves the genuine sovereign-admin session a transparent passthrough.
+		_, scoped, refused := orgScopeOf(h, r)
+		if refused {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "org-scope-mismatch", "detail": orgScopeMismatch})
+			return
+		}
+		if !scoped {
 			next.ServeHTTP(w, r)
 			return
 		}

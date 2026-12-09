@@ -277,6 +277,7 @@ func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
+	org := OrganizationOf(r.Context())
 	ping := time.NewTicker(t.Heartbeat)
 	defer ping.Stop()
 	for {
@@ -288,6 +289,12 @@ func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case f := <-ch:
+			if org != "" {
+				var keep bool
+				if f, keep = orgFrame(t, org, f); !keep {
+					continue
+				}
+			}
 			if f.write(w) != nil {
 				return
 			}
