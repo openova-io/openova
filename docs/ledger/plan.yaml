@@ -37004,7 +37004,14 @@ packages:
   - products/chargeback/internal/collector/focusfile/plugin.go
   - products/chargeback/internal/collector/focusfile/testdata/focus-1.0.csv
   - products/chargeback/internal/collector/focusfile/testdata/focus-1.2.csv
+  - products/chargeback/internal/store/dberr.go
+  - products/chargeback/internal/store/migration_costrollup_integration_test.go
+  - products/chargeback/internal/store/models.go
+  - products/chargeback/internal/store/modelusage.go
+  - products/chargeback/internal/store/store.go
   - products/chargeback/internal/store/usage.go
+  - products/chargeback/internal/store/usage_chargeclass_capacity_integration_test.go
+  - products/chargeback/internal/store/usage_chargeclass_integration_test.go
   - products/chargeback/internal/store/usage_import_integration_test.go
   - products/chargeback/internal/store/usage_test.go
   - tests/acceptance/sovereign/internal/suite/check_bss_bill_file.go
@@ -37031,7 +37038,7 @@ packages:
     files: 60
     lines: 4300
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: A sovereign-admin imports a FOCUS bill file into a customer's file source, and its usage rows become the ledger rows the bill is priced from.
 - id: BSS-203
