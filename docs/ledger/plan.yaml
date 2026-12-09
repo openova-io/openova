@@ -34877,7 +34877,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CMP-082, CMP-085, CMP-093, CMP-101, CMP-113, CMP-121, CMP-131, FND-038]
-  after: [CLD-107, SVC-040, CTL-223, CMP-053, CMP-072, CMP-123, CMP-150, CMP-152, AIP-120]
+  after: [CLD-106, CLD-107, CLD-121, CLD-162, SOV-180, SOV-181, SOV-430, SOV-510, SOV-760, SOV-761, NET-071, SVC-040, SVC-280, CTL-038, CTL-039, CTL-126, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-320, CTL-345, CTL-355, CTL-710, CMP-023, CMP-024, CMP-053, CMP-062, CMP-072, CMP-083, CMP-114, CMP-123, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-208, PRD-306, PRD-511]
   touches:
   - products/catalyst/bootstrap/api/internal/compliance/orgroutes.go
   - products/catalyst/bootstrap/api/internal/compliance/orgroutes_test.go
@@ -34886,6 +34886,28 @@ packages:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/SovereignSidebar.tsx
   - tests/acceptance/sovereign/internal/suite/check_org_posture.go
   - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/api/cmd/api/
+  - products/catalyst/bootstrap/api/internal/compliance/decisions/orgroutes_test.go
+  - products/catalyst/bootstrap/api/internal/compliance/decisions/routes.go
+  - products/catalyst/bootstrap/api/internal/compliance/routes.go
+  - products/catalyst/bootstrap/api/internal/compliance/snapshot.go
+  - products/catalyst/bootstrap/api/internal/compliance/stream.go
+  - products/catalyst/bootstrap/api/internal/handler/compliance.go
+  - products/catalyst/bootstrap/api/internal/handler/org_scope_test.go
+  - products/catalyst/bootstrap/ui/src/lib/liveStream.ts
+  - products/catalyst/bootstrap/ui/src/lib/useLiveQuery.test.tsx
+  - products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/SovereignSidebar.orgscope.test.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/OverviewTab.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/api.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/decisions.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/fixture.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/orghub.test.tsx
+  - tests/acceptance/sovereign/internal/session/mint.go
+  - tests/acceptance/sovereign/internal/session/mint_test.go
+  - tests/acceptance/sovereign/internal/suite/check_org_posture_test.go
+  - tests/acceptance/sovereign/internal/suite/signin.go
+  - docs/contracts/C9-mutating-routes.yaml
   resources: []
   flips: [CMP-G23]
   implements: []
