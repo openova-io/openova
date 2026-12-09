@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T07:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-09T07:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T07:01 | [#10026](https://github.com/openova-io/openova/pull/10026) | #7087 | docs(ledger): plan update |
 | 2026-12-09T06:57 | [#10025](https://github.com/openova-io/openova/pull/10025) | #7087 | docs(ledger): plan update |
 | 2026-12-09T06:25 | [#10021](https://github.com/openova-io/openova/pull/10021) | #7087 | docs(ledger): plan update |
 | 2026-12-09T06:17 | [#10016](https://github.com/openova-io/openova/pull/10016) | #7087 | docs(ledger): plan update |
@@ -322,6 +323,7 @@ flowchart LR
 | 2026-12-09T01:02 | [#10003](https://github.com/openova-io/openova/pull/10003) | #7087 | docs(ledger): plan update |
 | 2026-12-09T01:00 | [#10002](https://github.com/openova-io/openova/pull/10002) | #7087 | docs(ledger): plan update |
 | 2026-12-09T00:42 | [#10001](https://github.com/openova-io/openova/pull/10001) | #7087 | docs(ledger): plan update |
+| 2026-12-09T07:03 | [#10000](https://github.com/openova-io/openova/pull/10000) | #9997 | feat(keycloak): open-banking realm profile as chart data, ap |
 | 2026-12-07T22:01 | [#9998](https://github.com/openova-io/openova/pull/9998) | #7087 | docs(ledger): plan update |
 | 2026-12-07T22:00 | [#9996](https://github.com/openova-io/openova/pull/9996) | #7087 | docs(ledger): plan update |
 | 2026-12-07T20:33 | [#9995](https://github.com/openova-io/openova/pull/9995) | fix(ci): the integration job gets a time limit with margin f |  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-09T02:33 | [#9983](https://github.com/openova-io/openova/pull/9983) | #9982 | feat(compliance): continuity-healthy from the Continuum stat |
 | 2026-12-07T17:13 | [#9981](https://github.com/openova-io/openova/pull/9981) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:46 | [#9980](https://github.com/openova-io/openova/pull/9980) | #7087 | docs(ledger): plan update |
-| 2026-12-07T16:40 | [#9979](https://github.com/openova-io/openova/pull/9979) | #9968 | test(release): the release train switches transcription on a |
-| 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
 
 ---
 
