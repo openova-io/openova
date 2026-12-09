@@ -288,6 +288,9 @@ const estimateColumns = `id, price_book_id, price_book_name, price_book_updated_
 // CreateEstimate saves a priced estimate. It is a lead when an address was
 // left; valid for EstimateValidity from Now.
 func (s *Store) CreateEstimate(ctx context.Context, d EstimateDraft) (Estimate, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Estimate{}, err
+	}
 	if d.Now.IsZero() {
 		d.Now = time.Now()
 	}

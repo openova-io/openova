@@ -43,7 +43,7 @@ type customerBody struct {
 	Status      *string `json:"status"`
 	OrgSlug     *string `json:"org_slug"`
 	Kind        *string `json:"kind"`
-	// PlanSlug is the catalog plan (s, m, l, xl, flexi; "" = none). Settable
+	// PlanSlug is the plan (a package's slug or flexi; "" = none). Settable
 	// on external customers; an Organization customer's plan is read from
 	// its Organization CR by OrgSync and a PATCH is refused.
 	PlanSlug *string `json:"plan_slug"`
@@ -93,13 +93,14 @@ type customerBody struct {
 	PartnerID *string `json:"partner_id"`
 }
 
-// validPlanSlug accepts a catalog plan slug or "" (no plan), case-folded.
+// validPlanSlug accepts a plan slug (store.ValidPlanSlug) or "" (no plan),
+// case-folded.
 func validPlanSlug(p string) bool {
 	n := store.NormalizePlanSlug(p)
 	return n == "" || store.ValidPlanSlug(n)
 }
 
-const planSlugHelp = "plan_slug must be s, m, l, xl, flexi or empty"
+const planSlugHelp = "plan_slug must be flexi, the slug of a package (a letter or digit, then up to 30 letters, digits or hyphens) or empty"
 
 // validBillingMode is still used by the CSV importer, whose documented
 // columns include billing_mode; the importer maps it through

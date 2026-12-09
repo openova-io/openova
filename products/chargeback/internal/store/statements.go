@@ -138,6 +138,9 @@ type StatementDraft struct {
 // WriteDraftStatement upserts a draft for (customer, period) and replaces its
 // lines. An issued statement for the period is left untouched (ErrConflict).
 func (s *Store) WriteDraftStatement(ctx context.Context, d StatementDraft) (Statement, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Statement{}, err
@@ -407,6 +410,9 @@ func (s *Store) IssueStatementOnceBy(ctx context.Context, id, actor string) (st 
 }
 
 func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st Statement, transitioned bool, err error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Statement{}, false, err
@@ -549,6 +555,9 @@ func discountDetailJSON(v any) any {
 // issued statement is refused with ErrConflict: it is the bill the customer
 // received, and the next run for the period must still see it as issued.
 func (s *Store) DeleteDraftStatement(ctx context.Context, id string) error {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

@@ -344,7 +344,6 @@ type ServiceAmount struct {
 	Amount  Decimal `json:"amount"`
 }
 
-
 // JournalEvent is one financial fact of a period, with everything the
 // emitter needs to book it and everything a reader needs to trace it back.
 type JournalEvent struct {
@@ -778,7 +777,7 @@ func taxRulesOf(snapshot []byte, tax Decimal) []TaxLine {
 		return single
 	}
 	var raw struct {
-		Rate  Decimal `json:"rate"`
+		Rate  Decimal            `json:"rate"`
 		Rules []snapshotTaxEntry `json:"rules"`
 		Lines []snapshotTaxEntry `json:"lines"`
 	}
@@ -1018,6 +1017,9 @@ type StoredJournalLine struct {
 // lines — the balance assertion lives in internal/finance, with the emitter
 // that produced them — and closing writes exactly what it was given.
 func (s *Store) ClosePeriod(ctx context.Context, period string, lines []StoredJournalLine, totalDebit, totalCredit Decimal, actor string) (FinancePeriod, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return FinancePeriod{}, err
+	}
 	if _, _, err := PeriodBounds(period); err != nil {
 		return FinancePeriod{}, err
 	}
@@ -1086,6 +1088,9 @@ func zeroIfEmpty(d Decimal) string {
 // journal is KEPT: a reopened period's export is derived live again, and the
 // lines the close asserted stay readable as what the books said at the time.
 func (s *Store) ReopenPeriod(ctx context.Context, period, reason, actor string) (FinancePeriod, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return FinancePeriod{}, err
+	}
 	if _, _, err := PeriodBounds(period); err != nil {
 		return FinancePeriod{}, err
 	}
@@ -1239,6 +1244,9 @@ func (s *Store) GatewayPayments(ctx context.Context, gateway string, from, to ti
 // returns it as stored. It CORRECTS NOTHING: no payment is created, amended
 // or reallocated by a run — the four buckets are a report a human acts on.
 func (s *Store) SaveReconciliation(ctx context.Context, run ReconciliationRun) (ReconciliationRun, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return ReconciliationRun{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ReconciliationRun{}, err

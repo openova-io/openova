@@ -212,6 +212,22 @@ has "$cb" 'name: BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBA
 has "$cb" 'name: chargeback-billing-callback' "billingHook: callbackSecret Secret name not referenced"
 has "$cb" 'key: BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET is not a secretKeyRef"
 
+# ── 4b. the committed offer (BSS-107) ────────────────────────────────────
+# With the adapter on, a Role in catalyst-system grants get, list and watch on
+# the one ConfigMap commerce-offer — nothing else, no write — bound to the
+# chart's ServiceAccount. With the adapter off nothing of it renders.
+offer_role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$enf" | sed -n '/^  name: .*-committed-offer$/,/^---/p')"
+[ -n "$offer_role" ] || fail "committed offer: no Role named *-committed-offer with adapter.enabled=true"
+has "$offer_role" 'namespace: catalyst-system' "committed offer: the Role is not in catalyst-system, where commerce-offer lives"
+has "$offer_role" 'resourceNames: \["commerce-offer"\]' "committed offer: the Role is not scoped to the ConfigMap commerce-offer"
+has "$offer_role" 'resources: \["configmaps"\]' "committed offer: the Role does not name configmaps"
+has "$offer_role" 'verbs: \["get", "list", "watch"\]' "committed offer: the Role does not grant exactly get, list and watch"
+[ "$(grep -c 'verbs:' <<<"$offer_role")" = 1 ] || fail "committed offer: the Role carries a second rule"
+offer_binding="$(sed -n '/^kind: RoleBinding$/,/^---/p' <<<"$enf" | sed -n '/^  name: .*-committed-offer$/,/^---/p')"
+has "$offer_binding" 'namespace: catalyst-system' "committed offer: the RoleBinding is not in catalyst-system"
+has "$offer_binding" 'kind: ServiceAccount' "committed offer: the RoleBinding does not bind the chart's ServiceAccount"
+lacks "$sov" 'committed-offer' "committed offer: the Role rendered with the adapter off"
+
 # ── 5. CNPs ───────────────────────────────────────────────────────────────
 has "$sov" 'kind: CiliumNetworkPolicy' "CNP: none rendered with cilium.io/v2 present"
 has "$sov" 'name: chargeback-ingress' "CNP: ingress policy missing"

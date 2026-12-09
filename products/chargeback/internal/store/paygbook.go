@@ -198,6 +198,10 @@ func (s *Store) ensureManagedPlatformBook(ctx context.Context, name, description
 	if !errors.Is(err, ErrNotFound) {
 		return PriceBook{}, false, err
 	}
+	// Creating the book writes prices: refused while the engine waits.
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return PriceBook{}, false, err
+	}
 	pb, err = s.CreatePriceBook(ctx, PriceBookInput{Name: name, Scope: LayerPlatform, Currency: "OMR", AnnualDivisor: divisor, BillStopped: "compute", Description: description})
 	if err != nil {
 		if errors.Is(err, ErrConflict) {

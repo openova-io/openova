@@ -346,10 +346,11 @@ const costPricedExpr = `CASE
          ELSE u.quantity * p.unit_price
        END`
 
-// packagePlanSKUListSQL is the plan.<slug> SKU of every catalog package — the
-// plans a commitment is sold for (flexi has none) — as a SQL literal list.
-// A constant because the cost expressions built on it are constants;
-// TestPackagePlanSKUListMatchesTheCatalog holds it to catalogPlans.
+// packagePlanSKUListSQL is the plan.<slug> SKU of every package of the default
+// offer — the plans a commitment is sold for (flexi has none) — as a SQL
+// literal list. A constant because the cost expressions built on it are
+// constants; TestPackagePlanSKUListMatchesTheCatalog holds it to the default
+// offer's plan items.
 const packagePlanSKUListSQL = `'plan.s', 'plan.m', 'plan.l', 'plan.xl'`
 
 // costBaseExpr is costPricedExpr in the REPORTING currency: the record's

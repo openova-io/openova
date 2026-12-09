@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"sort"
 	"strings"
@@ -77,8 +78,8 @@ type floorItem struct {
 }
 
 // packageShape is the vCPU and memory headline with the guaranteed floors
-// under it, and the disk — the package settings when written, the catalog's
-// constants otherwise. Numbers on the wire.
+// under it, and the disk — the package settings, empty when none are written.
+// Numbers on the wire.
 type packageShape struct {
 	VCPU               *store.Decimal `json:"vcpu,omitempty"`
 	MemoryGB           *store.Decimal `json:"memory_gb,omitempty"`
@@ -215,27 +216,19 @@ func IncludesKey(f store.Feature) string {
 	return f.Key
 }
 
-// packageShapeOf is a package's shape: the settings where written, the catalog's
-// constants (PlanShape) for the headline otherwise.
-func packageShapeOf(slug string, ps *store.PackageSettings) packageShape {
-	var sh packageShape
-	if v, m, ok := store.PlanShape(slug); ok {
-		vd, md := store.Decimal(fmt.Sprint(v)), store.Decimal(fmt.Sprint(m))
-		sh.VCPU, sh.MemoryGB = &vd, &md
-	}
+// packageShapeOf is a package's shape: its settings, nothing else. A package
+// without settings has no shape, and Complete refuses to publish it.
+func packageShapeOf(ps *store.PackageSettings) packageShape {
 	if ps == nil {
-		return sh
+		return packageShape{}
 	}
-	if d := trimDecPtr(ps.VCPU); d != nil {
-		sh.VCPU = d
+	return packageShape{
+		VCPU:               trimDecPtr(ps.VCPU),
+		MemoryGB:           trimDecPtr(ps.MemoryGB),
+		VCPUGuaranteed:     trimDecPtr(ps.VCPUGuaranteed),
+		MemoryGBGuaranteed: trimDecPtr(ps.MemoryGBGuaranteed),
+		DiskGB:             trimDecPtr(ps.DiskGB),
 	}
-	if d := trimDecPtr(ps.MemoryGB); d != nil {
-		sh.MemoryGB = d
-	}
-	sh.VCPUGuaranteed = trimDecPtr(ps.VCPUGuaranteed)
-	sh.MemoryGBGuaranteed = trimDecPtr(ps.MemoryGBGuaranteed)
-	sh.DiskGB = trimDecPtr(ps.DiskGB)
-	return sh
 }
 
 // Build builds the one document from a book, its matrix cells,
@@ -295,9 +288,8 @@ func Build(pb store.PriceBook, features []store.Feature, cells []store.Entitleme
 		}
 		cellOf[e.FeatureID][e.PlanSKU] = e
 	}
-	// The shape and the `includes` of each plan: the shape (settings, else
-	// the catalog's constants) plus every quantity feature the package
-	// includes.
+	// The shape and the `includes` of each plan: the shape (its settings)
+	// plus every quantity feature the package includes.
 	shapes := map[string]packageShape{}
 	includes := map[string]map[string]store.Decimal{}
 	for _, p := range plans {
@@ -305,7 +297,7 @@ func Build(pb store.PriceBook, features []store.Feature, cells []store.Entitleme
 		if s, ok := settings[p.sku]; ok {
 			ps = &s
 		}
-		sh := packageShapeOf(p.slug, ps)
+		sh := packageShapeOf(ps)
 		shapes[p.sku] = sh
 		inc := map[string]store.Decimal{}
 		if sh.VCPU != nil {
@@ -603,11 +595,20 @@ func contentHash(d Document) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return hashOf(raw)
+}
+
+// hashOf is the content hash of a document's bytes, as the offer contract
+// defines it: refused when anything but white space follows the document.
+func hashOf(raw []byte) (string, error) {
 	var m map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&m); err != nil {
 		return "", err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", fmt.Errorf("data after the document")
 	}
 	delete(m, "version")
 	delete(m, "content_hash")

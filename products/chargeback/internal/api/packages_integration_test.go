@@ -229,13 +229,18 @@ func TestIntegrationPackagesMatrixAddonsAndBilling(t *testing.T) {
 		t.Fatalf("packages = %v", pk)
 	}
 	pS, pM := pk[0].(map[string]any), pk[1].(map[string]any)
-	if inc := pS["includes"].(map[string]any); dec(t, inc["vcpu"]) != "2" || dec(t, inc["memory_gb"]) != "4" || dec(t, inc["bandwidth_mbps"]) != "50" {
+	// S has no settings, so it has no shape: the engine restates no catalog
+	// size for it, and its includes carry only its cells.
+	if inc := pS["includes"].(map[string]any); len(inc) != 1 || dec(t, inc["bandwidth_mbps"]) != "50" {
 		t.Fatalf("S includes = %v", inc)
+	}
+	if inc := pM["includes"].(map[string]any); dec(t, inc["vcpu"]) != "2" || dec(t, inc["memory_gb"]) != "4" {
+		t.Fatalf("M includes = %v", inc)
 	}
 	if sh := pM["shape"].(map[string]any); dec(t, sh["vcpu_guaranteed"]) != "0.33" || dec(t, sh["disk_gb"]) != "50" || pM["recommended"] != true || pM["tagline"] != "Business" || dec(t, pM["annual_months_free"]) != "2" {
 		t.Fatalf("M = %v", pM)
 	}
-	if sh := pS["shape"].(map[string]any); sh["vcpu_guaranteed"] != nil || dec(t, sh["vcpu"]) != "2" || pS["recommended"] != false {
+	if sh := pS["shape"].(map[string]any); len(sh) != 0 || pS["recommended"] != false {
 		t.Fatalf("S shape (no settings) = %v", sh)
 	}
 	// The step-up rule at the catalog's prices (the default offer's: S 2.490
