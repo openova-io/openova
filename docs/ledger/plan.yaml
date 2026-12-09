@@ -41729,8 +41729,10 @@ packages:
   - core/cmd/cert-manager-dynadot-webhook/workspacemodule/workspace_module_test.go
   - docs/generated/providers.md
   - infra/providers/_contract/machine-images.schema.json
+  - infra/providers/huawei/day2/virtualmachine/variables.tf
   - infra/providers/huawei/profile.yaml
   - infra/providers/huawei/workspaces/virtualmachine.yaml
+  - infra/providers/local/day2/virtualmachine/variables.tf
   - infra/providers/local/profile.yaml
   - infra/providers/local/workspaces/virtualmachine.yaml
   - platform/crossplane-claims/chart/templates/tests/function-test.yaml
@@ -41775,7 +41777,7 @@ packages:
     files: 60
     lines: 3900
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A virtual machine is a VirtualMachine object of bp-crossplane-claims, judged by the API server on create and on change, which each pack's Composition makes the unit Workspace of its module day2/virtualmachine; the pack templates become VirtualMachine objects, the machine-image catalogue has its schema, the intent lock covers virtualmachines, and gate check INF-G03 walks a VirtualMachine, left expected-fail.
 - id: INF-240
