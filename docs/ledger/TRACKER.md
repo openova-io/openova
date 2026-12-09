@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-09T09:00:05Z` |
+| Last refreshed | `2026-12-09T09:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9610](https://github.com/openova-io/openova/issues/9610) | CTL-376 Second-rank polls: architecture, readiness chip, cloud-list panes | Other |
 | [#9619](https://github.com/openova-io/openova/issues/9619) | SEC-164 The seal key is not left on a node's system disk | Other |
 | [#9620](https://github.com/openova-io/openova/issues/9620) | CTL-370 Second-rank polls: Application detail pages | Other |
 | [#9622](https://github.com/openova-io/openova/issues/9622) | CTL-370 Second-rank polls: Application detail pages | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10015](https://github.com/openova-io/openova/issues/10015) | BSS-107 An engine without packages adopts the committed offer; publication outco | Other |
 | [#10017](https://github.com/openova-io/openova/issues/10017) | ACC-111 Recording store: bucket, ingest, chain, manifest, signature | Other |
 | [#10018](https://github.com/openova-io/openova/issues/10018) | AIP-321 A Sovereign without a model sign-in reaches its parent's gateway | Other |
+| [#10036](https://github.com/openova-io/openova/issues/10036) | INF-230 VirtualMachine definition, two Compositions, catalogue format | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-09T09:06 | [#10035](https://github.com/openova-io/openova/pull/10035) | #7087 | docs(ledger): plan update |
 | 2026-12-09T08:53 | [#10034](https://github.com/openova-io/openova/pull/10034) | #7087 | docs(ledger): plan update |
 | 2026-12-09T08:49 | [#10033](https://github.com/openova-io/openova/pull/10033) | #7087 | docs(ledger): plan update |
 | 2026-12-09T08:25 | [#10032](https://github.com/openova-io/openova/pull/10032) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T22:00 | [#9996](https://github.com/openova-io/openova/pull/9996) | #7087 | docs(ledger): plan update |
 | 2026-12-07T20:33 | [#9995](https://github.com/openova-io/openova/pull/9995) | fix(ci): the integration job gets a time limit with margin f |  |
 | 2026-12-07T21:56 | [#9993](https://github.com/openova-io/openova/pull/9993) | #7087 | docs(ledger): plan update |
-| 2026-12-07T21:56 | [#9992](https://github.com/openova-io/openova/pull/9992) | #7087 | docs(ledger): plan update |
 
 ---
 
