@@ -434,10 +434,11 @@ rules:
   # ACC-121 — the k8scache informers of bp-guacamole's access kinds
   # (accesstarget, accessgrant). The access routes read targets, grants and
   # the phase of a grant from them; they write only to Git (gitwrite scope
-  # fleet-intent), and Flux applies. Read-only: the access controller writes
-  # the status.
+  # fleet-intent), and Flux applies. ACC-122 adds accesssession, which the
+  # Sessions page of the console lists. Read-only: the access controller
+  # writes the status and the sessions.
   - apiGroups: ["access.openova.io"]
-    resources: ["accesstargets", "accessgrants"]
+    resources: ["accesstargets", "accessgrants", "accesssessions"]
     verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────

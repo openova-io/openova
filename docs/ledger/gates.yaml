@@ -178,12 +178,13 @@ checks:
 - id: ACC-G17
   title: 'Console: request, approve, connect'
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: 'Console: request, approve, connect'
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-122
 - id: ACC-G18
   title: Review action is gated; dispositions

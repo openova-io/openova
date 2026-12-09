@@ -90,6 +90,7 @@ import { PublishPage as BlueprintPublishPage } from '@/pages/admin/blueprints/Pu
 import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/CuratePage'
 import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
+import { AccessLayout } from '@/pages/sovereign/access/AccessLayout'
 import { SettingsPage } from '@/pages/sovereign/SettingsPage'
 import { NotificationsPage } from '@/pages/sovereign/NotificationsPage'
 // Sovereign-mode /console/* routes use the same canonical components as
@@ -1737,6 +1738,29 @@ const consolePostureResilienceRoute = createRoute({
   path: '/posture/resilience',
   component: () => <PostureLayout tab="resilience" />,
 })
+// ACC-122 — Access: the targets a person may ask to reach, the requests that
+// wait for an approval, the grants of the signed-in person with Connect, and
+// the sessions of the access tool. One tab strip, one address a tab.
+const consoleAccessTargetsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access',
+  component: () => <AccessLayout tab="targets" />,
+})
+const consoleAccessRequestsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/requests',
+  component: () => <AccessLayout tab="requests" />,
+})
+const consoleAccessMineRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/mine',
+  component: () => <AccessLayout tab="mine" />,
+})
+const consoleAccessSessionListRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/sessions',
+  component: () => <AccessLayout tab="sessions" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2425,6 +2449,10 @@ const routeTree = rootRoute.addChildren([
     consolePostureFrameworkRoute,
     consolePostureHistoryRoute,
     consolePostureResilienceRoute,
+    consoleAccessTargetsRoute,
+    consoleAccessRequestsRoute,
+    consoleAccessMineRoute,
+    consoleAccessSessionListRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains
