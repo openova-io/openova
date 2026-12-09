@@ -8,6 +8,7 @@
  *   R11 POST .../compliance/decisions/{name}/revocation             a withdrawal or a revocation; a remediation request resolved by hand (DecisionDrawer)
  *   GET  /api/v1/whoami                                             the session: whose request a decision is, whether it gives verdicts
  *   GET  .../k8s/compliancemodel                                    the waivers block of each region's compliance model
+ *   GET  /api/v1/org/compliance/decisions/policy                    the same, read by an Organization session, which reads no k8s route (CMP-141)
  *
  * The API decides every write. What a screen offers reflects /whoami and the
  * model; a refusal of the API is shown as a sentence, and the screen changes
@@ -16,6 +17,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { API_BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
+import { ORGANIZATION_HUB } from '@/lib/liveStream'
 import { useLiveQuery } from '@/lib/useLiveQuery'
 import { base, errorSentence, getJSON, PostureError, type DecisionRow, type Person, type SubjectRef } from './api'
 import type { PostureState } from './state'
@@ -122,11 +124,53 @@ export function policyOf(cluster: string, spec: unknown): WaiverPolicy {
 /** The name of the model object the decision routes read in each region. */
 const MODEL_OBJECT = 'default'
 
-/** The compliance model of every region the cache holds, pushed by the state stream when a model changes. */
+/** One region's waiver policy as the route of the Organization answers it, by the same rule as policyOf. */
+interface PolicyItem {
+  cluster?: string
+  configured?: boolean
+  requiredApprovals?: number
+  maxDays?: number
+  reasonCodes?: string[] | null
+  waivable?: Record<string, boolean> | null
+}
+
+/**
+ * The waiver policy of each region the route of the Organization reads
+ * (CMP-141): an Organization session reads no k8s route, so the API answers
+ * the waivers block of each region's model itself. A region whose model the
+ * cache does not hold is absent, as from the k8s read.
+ */
+export async function readOrgPolicy(): Promise<ModelRead> {
+  const r = await getJSON<{ cluster?: string; items?: PolicyItem[] | null }>(`${base(ORGANIZATION_HUB)}/decisions/policy`)
+  const requestCluster = r.cluster ?? ''
+  const byCluster: Record<string, WaiverPolicy> = {}
+  for (const it of r.items ?? []) {
+    const cluster = it.cluster ?? ''
+    if (!cluster) continue
+    const configured = it.configured === true
+    byCluster[cluster] = {
+      cluster,
+      configured,
+      requiredApprovals: configured ? (it.requiredApprovals ?? 0) : 0,
+      maxDays: configured ? (it.maxDays ?? 0) : 0,
+      reasonCodes: configured ? [...(it.reasonCodes ?? [])] : [],
+      waivable: { ...(it.waivable ?? {}) },
+    }
+  }
+  return { requestCluster, byCluster }
+}
+
+/**
+ * The compliance model of every region the cache holds, pushed by the state
+ * stream when a model changes. On the hub of an Organization (ORGANIZATION_HUB)
+ * it is the route of the Organization, which no stream pushes: the query
+ * polls (useLiveQuery).
+ */
 export function useWaiverModel(sov: string) {
   return useLiveQuery<ModelRead>({
     queryKey: ['posture', sov, 'waiver-model'],
     queryFn: async () => {
+      if (sov === ORGANIZATION_HUB) return readOrgPolicy()
       const r = await getJSON<{ cluster?: string; items?: Array<Record<string, unknown>> | null }>(`${API_BASE}/v1/sovereigns/${encodeURIComponent(sov)}/k8s/compliancemodel`)
       const requestCluster = r.cluster ?? ''
       const byCluster: Record<string, WaiverPolicy> = {}

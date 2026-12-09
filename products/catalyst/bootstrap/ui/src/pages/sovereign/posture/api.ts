@@ -19,7 +19,7 @@
  * The posture of a scope (R1) reads the Sovereign scope of the stream: its
  * comparison values change with any subject of the Sovereign.
  */
-import { API_BASE } from '@/shared/config/urls'
+import { complianceBase, ORGANIZATION_HUB } from '@/lib/liveStream'
 import { authedFetch } from '@/shared/lib/authedFetch'
 import { UNCHANGED, useLiveQuery, type ComplianceScopeRef, type K8sStreamEvent } from '@/lib/useLiveQuery'
 
@@ -217,7 +217,8 @@ export async function getJSON<T>(url: string): Promise<T> {
   return (await res.json()) as T
 }
 
-export const base = (sov: string) => `${API_BASE}/v1/sovereigns/${encodeURIComponent(sov)}/compliance`
+/** The base of the compliance routes: the Sovereign's, or the Organization's of the session on ORGANIZATION_HUB (CMP-141). */
+export const base = complianceBase
 
 export function url(sov: string, path: string, scope: ComplianceScopeRef, region: string, extra: Record<string, string | number> = {}): string {
   const p = new URLSearchParams()
@@ -563,7 +564,8 @@ export function useClusters(sov: string) {
     compliance: true,
     kinds: PRODUCER_KINDS,
     reduce: producerEvent,
-    enabled: !!sov,
+    // The regions are the Sovereign's: not read for an Organization (CMP-141).
+    enabled: !!sov && sov !== ORGANIZATION_HUB,
     retry: false,
   })
 }
@@ -597,7 +599,8 @@ export interface PolicyRow {
 
 /** R6: the policies, pushed by the compliance stream (a frame of kind policy when an engine's policy object changes). */
 export function usePolicies(sov: string) {
-  return useRoute(sov, ['policies'], SOVEREIGN, async () => (await getJSON<{ items: PolicyRow[] }>(`${base(sov)}/policies`)).items, true)
+  // The modes are the Sovereign's: not read for an Organization (CMP-141).
+  return useRoute(sov, ['policies'], sov === ORGANIZATION_HUB ? null : SOVEREIGN, async () => (await getJSON<{ items: PolicyRow[] }>(`${base(sov)}/policies`)).items, true)
 }
 
 /** R7: one commit of the mode to every region, compare-and-swap on the document read (etag). */

@@ -17,9 +17,18 @@
  * findings the figures leave out, with its reason. The whole view is in the address (state.ts). wl= narrows the
  * hub to one workload: the Overview then shows that workload (S2) and every
  * other screen reads the workload's scope.
+ *
+ * On the host of an Organization (an Organization session, CMP-141) the hub
+ * reads the routes of the Organization (ORGANIZATION_HUB): the API forces the
+ * scope to the Organization of the session, so every figure is of that
+ * Organization. The regions (route R18) and the policies and their modes are
+ * the Sovereign's: their tabs, the header line and the Organization filter
+ * are not shown, and a sentence says why.
  */
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
+import { useConsoleScope } from '@/shared/lib/useConsoleScope'
+import { ORGANIZATION_HUB } from '@/lib/liveStream'
 import type { ComplianceScopeRef } from '@/lib/useLiveQuery'
 import { errorSentence, RESULTS, SOVEREIGN, useAllSubjects, useClusters, type SubjectRow } from './api'
 import { chooseScope, patch, readState, scopeOf, writeState, type PostureState, type PostureTab } from './state'
@@ -97,12 +106,18 @@ const TABS: Array<[PostureTab, string]> = [
   ['resilience', 'Resilience'],
 ]
 
+/** The tabs of the Sovereign's own: not shown on the host of an Organization. */
+const SOVEREIGN_TABS: ReadonlySet<PostureTab> = new Set<PostureTab>(['clusters', 'policies'])
+
 /** The keys of one screen, left behind when the tab changes. */
 const SCREEN_KEYS: Partial<PostureState> = { view: '', tile: '', open: '', check: '', sort: '', group: '', cols: '', from: '', to: '' }
 
 export function PostureLayout({ tab }: { tab: PostureTab }) {
   const { deploymentId } = useResolvedDeploymentId()
-  const sov = deploymentId ?? ''
+  const session = useConsoleScope()
+  // Nothing is read until the scope of the session is known: an Organization session reads only the routes of its Organization.
+  const orgHub = !session.loading && session.orgScoped
+  const sov = session.loading ? '' : orgHub ? ORGANIZATION_HUB : (deploymentId ?? '')
   const state = readState(useSearch({ strict: false }) as Record<string, unknown>)
   const navigate = useNavigate()
   const { fid = '' } = useParams({ strict: false }) as { fid?: string }
@@ -130,12 +145,18 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         <p data-testid="posture-question" className="text-sm text-[var(--color-text)]">
           {state.wl && tab === 'overview' ? QUESTIONS.workload : QUESTIONS[tab]}
         </p>
-        <InputsLine sov={sov} region={state.region} />
+        {orgHub ? (
+          <p data-testid="posture-org-hidden" className="text-xs text-[var(--color-text-dim)]">
+            The posture of the Organization {session.org ?? 'of this session'}. The regions, the policies and their modes are the Sovereign&apos;s: its sovereign-admin reads them.
+          </p>
+        ) : (
+          <InputsLine sov={sov} region={state.region} />
+        )}
       </header>
-      <FilterBar hub={hub} rows={rows} />
+      <FilterBar hub={hub} rows={rows} orgHub={orgHub} />
       {facets.error ? <p data-testid="posture-filters-error" className="mb-2 text-xs text-[var(--color-text-dim)]">The choices of the filter bar are not read: {errorSentence(facets.error)}</p> : null}
       <nav role="tablist" className="mb-4 flex gap-2 border-b border-[var(--color-border)]">
-        {TABS.map(([t, label]) => (
+        {TABS.filter(([t]) => !orgHub || !SOVEREIGN_TABS.has(t)).map(([t, label]) => (
           <button
             key={t}
             type="button"
@@ -149,8 +170,9 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
           </button>
         ))}
       </nav>
+      {orgHub && SOVEREIGN_TABS.has(tab) ? <p data-testid="posture-tab-sovereign-only" className="text-sm text-[var(--color-text-dim)]">This screen is the Sovereign&apos;s and is not read for an Organization: choose another tab.</p> : null}
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'frameworks' ? <FrameworksTab hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : tab === 'history' ? <HistoryTab hub={hub} /> : tab === 'resilience' ? <ResilienceTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped || (orgHub && SOVEREIGN_TABS.has(tab)) ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'frameworks' ? <FrameworksTab hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : tab === 'history' ? <HistoryTab hub={hub} /> : tab === 'resilience' ? <ResilienceTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }
@@ -171,12 +193,12 @@ function Select({ id, label, value, options, onChange }: { id: string; label: st
   )
 }
 
-/** The one filter bar: Organization, Environment, Application, Region, Namespace, Kind, Result, Owner side, free text. A scope filter is chosen with chooseScope, which leaves behind the scope filters the reads would not honour beside it. */
-function FilterBar({ hub, rows }: { hub: Hub; rows: SubjectRow[] }) {
+/** The one filter bar (no Organization on the host of an Organization): Organization, Environment, Application, Region, Namespace, Kind, Result, Owner side, free text. A scope filter is chosen with chooseScope, which leaves behind the scope filters the reads would not honour beside it. */
+function FilterBar({ hub, rows, orgHub }: { hub: Hub; rows: SubjectRow[]; orgHub: boolean }) {
   const { state: s, go } = hub
   return (
     <div data-testid="posture-filters" className="mb-3 flex flex-wrap items-center gap-3">
-      <Select id="org" label="Organization" value={s.org} options={rows.map((r) => r.organization)} onChange={(v) => go(chooseScope('org', v))} />
+      {orgHub ? null : <Select id="org" label="Organization" value={s.org} options={rows.map((r) => r.organization)} onChange={(v) => go(chooseScope('org', v))} />}
       <Select
         id="env"
         label="Environment"

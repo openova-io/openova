@@ -49,6 +49,13 @@ func ownerRenewal(regions func() []kube.Region, previous string, kubectl kubectl
 
 // mintLike mints a session with the issuer and the e-mail of previous.
 func mintLike(ctx context.Context, regions []kube.Region, previous string, kubectl kubectlFunc) (string, error) {
+	return mintAs(ctx, regions, previous, "", kubectl)
+}
+
+// mintAs mints a session with the issuer and the e-mail of previous, signed by
+// the Sovereign's own signer read from the first region that gives it. org,
+// when set, makes it the session of a user of that Organization.
+func mintAs(ctx context.Context, regions []kube.Region, previous, org string, kubectl kubectlFunc) (string, error) {
 	issuer, email, err := sessionClaims(previous)
 	if err != nil {
 		return "", err
@@ -60,7 +67,7 @@ func mintLike(ctx context.Context, regions []kube.Region, previous string, kubec
 			failed = append(failed, err.Error())
 			continue
 		}
-		tok, err := session.Mint(key, session.Claims{Issuer: issuer, Email: email, TTL: renewTTL})
+		tok, err := session.Mint(key, session.Claims{Issuer: issuer, Email: email, TTL: renewTTL, Org: org})
 		if err != nil {
 			return "", fmt.Errorf("[%s] %w", region.ID, err)
 		}

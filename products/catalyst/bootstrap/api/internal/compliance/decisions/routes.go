@@ -63,6 +63,85 @@ func (rt *Routes) Register(r chi.Router) {
 	r.Post(base+"/{name}/revocation", rt.revoke)
 }
 
+// RegisterOrg registers R8, R9 and R11 under compliance.BaseOrganization for
+// the Organization of the session by org, and the waiver policy of the
+// regions that the request form of the Organization reads (waiverPolicy): R8
+// lists the decisions of that Organization only, R9 requests one inside it
+// only, R11 withdraws or resolves one of it only (forbidden-scope). A session
+// that is not one of an Organization answers 403 forbidden-scope. The
+// verdicts (R10) are the Sovereign's and are not registered here.
+func (rt *Routes) RegisterOrg(r chi.Router, org func(*http.Request) (string, bool)) {
+	in := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			o, ok := compliance.RequestOrganization(org, r)
+			if !ok {
+				refuse(w, http.StatusForbidden, "forbidden-scope", "the decisions of an Organization are read and requested with the session of that Organization", nil)
+				return
+			}
+			h(w, r.WithContext(compliance.WithOrganization(r.Context(), o)))
+		}
+	}
+	base := compliance.BaseOrganization + "/decisions"
+	r.Get(base, in(rt.list))
+	r.Get(base+"/policy", in(rt.waiverPolicy))
+	r.Post(base, in(rt.create))
+	r.Post(base+"/{name}/revocation", in(rt.revoke))
+}
+
+// policyRow is the waiver policy of a region as the request form reads it.
+type policyRow struct {
+	Cluster           string          `json:"cluster"`
+	Configured        bool            `json:"configured"`
+	RequiredApprovals int             `json:"requiredApprovals"`
+	MaxDays           int             `json:"maxDays"`
+	ReasonCodes       []string        `json:"reasonCodes"`
+	Waivable          map[string]bool `json:"waivable"`
+}
+
+// waiverPolicy answers GET /decisions/policy: the cluster of the request and
+// the waiver policy of each region whose model is read, that cluster first.
+// An Organization reads no model object of the Sovereign; the request form
+// needs the reason codes, the longest term and the waivable checks.
+func (rt *Routes) waiverPolicy(w http.ResponseWriter, r *http.Request) {
+	own, _, ok := rt.target(w, r)
+	if !ok {
+		return
+	}
+	clusters := []string{own}
+	if rt.Clusters != nil {
+		others := append([]string{}, rt.Clusters()...)
+		sort.Strings(others)
+		for _, c := range others {
+			if c != own {
+				clusters = append(clusters, c)
+			}
+		}
+	}
+	items := []policyRow{}
+	for _, c := range clusters {
+		p := rt.Source.Policy(c)
+		if !p.Loaded {
+			continue
+		}
+		pr := policyRow{Cluster: c, Configured: p.Configured, ReasonCodes: []string{}, Waivable: map[string]bool{}}
+		if p.Configured {
+			pr.RequiredApprovals, pr.MaxDays = p.RequiredApprovals, p.MaxDays
+			pr.ReasonCodes = append(pr.ReasonCodes, p.ReasonCodes...)
+		}
+		for id, rule := range p.Checks {
+			pr.Waivable[id] = rule.Waivable
+		}
+		items = append(items, pr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cluster": own, "items": items})
+}
+
+// ofOrganization reports whether the decision d is of the Organization o:
+// the Organization the label of its namespace gave it when it was requested.
+func ofOrganization(d Decision, o string) bool {
+	return d.Spec.Organization != "" && d.Spec.Organization == o
+}
+
 // view is the read model of a request: the subjects of each cluster (none
 // without a model) and what it measured there (nothing delivered without one).
 type view struct{ model *compliance.ReadModel }
@@ -258,12 +337,13 @@ func (rt *Routes) list(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := map[string]bool{}
 	items := []row{}
+	o := compliance.OrganizationOf(r.Context())
 	for _, cl := range clusters {
 		p := rt.Source.Policy(cl)
 		subjects := v.subjects(cl)
 		measure := once(func() measured { return v.measure(cl) })
 		for _, d := range rt.Source.Decisions(cl) {
-			if seen[d.Name] || (cl != own && held[d.Name]) {
+			if seen[d.Name] || (cl != own && held[d.Name]) || o != "" && !ofOrganization(d, o) {
 				continue
 			}
 			from, in, m := cl, subjects, measure
@@ -403,7 +483,8 @@ func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 	}
 	now := rt.now()
 	t := in.Target
-	org := "" // the label of the target's Namespace, never the text of the request
+	o := compliance.OrganizationOf(r.Context()) // the Organization of the host, under BaseOrganization
+	org := ""                                   // the label of the target's Namespace, never the text of the request
 	if t.Namespace != "" && rt.OrgOf != nil {
 		org = rt.OrgOf(cluster, t.Namespace)
 	}
@@ -423,6 +504,9 @@ func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	case auth.ClaimsAreOrgScoped(c) && (in.Organization != c.Org || org != c.Org):
 		refuse(w, http.StatusForbidden, "forbidden-scope", "an Organization user requests a decision inside its own Organization only", nil)
+		return
+	case o != "" && (in.Organization != o || org != o):
+		refuse(w, http.StatusForbidden, "forbidden-scope", "a decision is requested on the Organization host inside the Organization "+o+" only", nil)
 		return
 	case waive && !slices.Contains(p.ReasonCodes, in.Reason.Code):
 		refuse(w, http.StatusUnprocessableEntity, "reason-code-unknown", "the reason code is one of "+strings.Join(p.ReasonCodes, ", "), nil)
@@ -616,7 +700,11 @@ func (rt *Routes) revoke(w http.ResponseWriter, r *http.Request) {
 		}
 		return "Revoke waiver " + name
 	}
+	o := compliance.OrganizationOf(r.Context())
 	rt.change(w, r, name, summary, me, func(ctx context.Context, cur Decision) (Decision, []policyFile, error) {
+		if o != "" && !ofOrganization(cur, o) {
+			return cur, nil, &refusal{status: http.StatusForbidden, code: "forbidden-scope", msg: "a decision is withdrawn on the Organization host of its own Organization only"}
+		}
 		if cur.Spec.Decision == Remediate {
 			return resolve(c, me, cur, in.Note, rt.now())
 		}

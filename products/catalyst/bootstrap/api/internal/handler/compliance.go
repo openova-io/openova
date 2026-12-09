@@ -764,16 +764,6 @@ func (s *Score) setHeadline(v *int) {
 	s.Score = v
 }
 
-// postureNumbers returns the weighted numerator and denominator of the
-// axes of a posture.
-func postureNumbers(p compliance.Posture) (num, den int) {
-	for _, a := range p.Axes {
-		num += a.Num
-		den += a.Den
-	}
-	return num, den
-}
-
 // resourceScore maps the view of one subject to the Score of scope resource.
 func resourceScore(v compliance.SubjectView) Score {
 	id := subjectID(v.Subject.Key)
@@ -788,7 +778,7 @@ func resourceScore(v compliance.SubjectView) Score {
 		Violations:      v.Posture.Counts.Fail,
 		UpdatedAt:       time.Now().UTC(),
 	}
-	s.Numerator, s.Denominator = postureNumbers(v.Posture)
+	s.Numerator, s.Denominator = v.Posture.Numbers()
 	s.setHeadline(v.Posture.Overall)
 	for _, r := range v.Results {
 		s.PolicyResults[r.Check] = string(r.Result)
@@ -804,7 +794,7 @@ func (c *ComplianceHandler) rollups(clusterID string) []Score {
 	var out []Score
 	for _, r := range c.model.Rollups(clusterID) {
 		s := Score{Scope: r.Scope, ID: r.ID, UpdatedAt: now}
-		s.Numerator, s.Denominator = postureNumbers(r.Posture)
+		s.Numerator, s.Denominator = r.Numbers()
 		s.setHeadline(r.Overall)
 		switch r.Scope {
 		case compliance.ScopeApplication:
@@ -1255,7 +1245,7 @@ func (c *ComplianceHandler) resourceComplianceFor(clusterID, kind, ns, name stri
 	resp.Found = true
 	resp.Score = v.Posture.Overall
 	resp.Total = v.Posture.Overall
-	resp.Numerator, resp.Denominator = postureNumbers(v.Posture)
+	resp.Numerator, resp.Denominator = v.Posture.Numbers()
 	resp.Violations = v.Posture.Counts.Fail
 	resp.Application = v.Subject.Application
 	resp.Environment = v.Subject.Environment
@@ -1360,6 +1350,7 @@ func (h *Handler) CompliancePosture() compliance.Deps {
 			return target(h.resolveChrootClusterID(chi.URLParam(r, "id")))
 		},
 		Sovereign: func() (compliance.Target, bool) { return target(h.resolveChrootClusterID("")) },
+		Org:       h.orgScopeForRequest,
 	}
 }
 

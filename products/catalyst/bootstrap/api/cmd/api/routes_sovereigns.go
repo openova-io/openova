@@ -123,9 +123,16 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	posture := newBreakGlassPosture(context.Background(), d.log, h, os.Getenv)
 	posture.Snapshots = newSnapshots(cmp.Or(d.ctx, context.Background()), d.log, h, os.Getenv)
 	compliance.Register(rg, posture)
+	// The same reads and stream under /api/v1/org/compliance, with the scope
+	// forced to the Organization of the session (CMP-141).
+	compliance.RegisterOrg(rg, posture)
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
-	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)
+	// R8, R9 and R11 also answer under /api/v1/org/compliance for the
+	// Organization of the session only (CMP-141).
+	decisionRoutes := newDecisionRoutes(d.log, h, os.Getenv)
+	decisionRoutes.Register(rg)
+	decisionRoutes.RegisterOrg(rg, posture.Org)
 	// The routes of access targets and grants (ACC-121): every write is one
 	// commit to the intent repository; a grant is in force only when the
 	// primary region reports it Active. See internal/accessintent.

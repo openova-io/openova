@@ -48,6 +48,7 @@ import {
 } from '@tanstack/react-query'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import {
+  ORGANIZATION_HUB,
   subscribeCompliance,
   subscribeJobs,
   subscribeK8s,
@@ -143,9 +144,11 @@ export function complianceFrameConcerns(f: ComplianceFrame, scope: ComplianceSco
 const SOVEREIGN_SCOPE: ComplianceScopeRef = { scope: 'sovereign', id: '' }
 
 /**
- * Whether this session may open the streams: not in an Organization session
- * (OrgScopeGuard refuses both endpoints to it), and not while the scope is
- * still loading. The one place the console decides it.
+ * Whether this session may open the streams of a Sovereign: not in an
+ * Organization session (OrgScopeGuard refuses both endpoints to it), and not
+ * while the scope is still loading. The one place the console decides it;
+ * the compliance stream of the Organization of the session (ORGANIZATION_HUB)
+ * is the one an Organization session opens.
  */
 function useStreamsAllowed(): boolean {
   const { orgScoped, loading } = useConsoleScope()
@@ -164,7 +167,8 @@ export function useK8sEvents(sovereignId: string, kinds: readonly string[], onEv
     latest.current = onEvent
   })
   const kindsKey = [...kinds].sort().join(',')
-  const id = allowed && sovereignId && kindsKey ? sovereignId : ''
+  // The Organization of the session has no state stream of its own.
+  const id = allowed && sovereignId && sovereignId !== ORGANIZATION_HUB && kindsKey ? sovereignId : ''
   useEffect(() => {
     if (id === '') return
     return subscribeK8s(id, kindsKey.split(','), { event: (ev) => latest.current(ev), state: () => {}, reconnected: () => {} })
@@ -188,9 +192,13 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
   // live on the first render: a mount reads as any query does (the events of
   // a time no subscriber of this key was mounted are lost).
   const kindsKey = [...kinds].sort().join(',')
-  const k8sId = enabled && allowed && needK8s && o.sovereignId ? `${o.sovereignId}|${kindsKey}` : ''
+  // The Organization of the session (CMP-141) opens its own compliance
+  // stream, which OrgScopeGuard lets through, and no state stream: a query
+  // of its that needs one polls.
+  const hub = o.sovereignId === ORGANIZATION_HUB
+  const k8sId = enabled && allowed && !hub && needK8s && o.sovereignId ? `${o.sovereignId}|${kindsKey}` : ''
   const jobsId = enabled && allowed && o.jobsDeploymentId ? o.jobsDeploymentId : ''
-  const compId = enabled && allowed && scope && o.sovereignId ? `${o.sovereignId}|${scope.scope}|${scope.id}` : ''
+  const compId = enabled && (allowed || hub) && scope && o.sovereignId ? `${o.sovereignId}|${scope.scope}|${scope.id}` : ''
   const [k8sState, setK8sState] = useState({ id: '', open: false })
   const [jobsState, setJobsState] = useState({ id: '', open: false })
   const [compState, setCompState] = useState({ id: '', open: false })

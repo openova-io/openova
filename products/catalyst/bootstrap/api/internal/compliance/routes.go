@@ -71,6 +71,11 @@ type Deps struct {
 
 	// Snapshots is the daily posture snapshot of the history R16 and of R20 (CMP-131); nil: both answer 503.
 	Snapshots *Snapshots
+
+	// Org is the Organization of the request's session, false when the
+	// session is not one of an Organization: the routes under
+	// BaseOrganization answer for it only (RegisterOrg); nil: they answer 403.
+	Org func(r *http.Request) (string, bool)
 }
 
 // Register registers the read routes R1 to R5, R12 to R16, R18 and the stream
@@ -240,9 +245,16 @@ func page(keys []string, tag, cursor string, limit int) (from, to int, next stri
 // R1 GET /posture
 func (d Deps) posture(w http.ResponseWriter, r *http.Request) {
 	_, q, iv, ok := d.readRegions(w, r)
-	if ok {
-		writeJSON(w, http.StatusOK, iv.postureRow(q.scope, q.id))
+	if !ok {
+		return
 	}
+	row := iv.postureRow(q.scope, q.id)
+	if OrganizationOf(r.Context()) != "" {
+		// The Sovereign's axis values are scored over every Organization's
+		// subjects: an Organization reads its own figures only.
+		row.Comparison = map[string]*int{}
+	}
+	writeJSON(w, http.StatusOK, row)
 }
 
 // readRegions parses the common query and returns the scope over the
@@ -447,6 +459,9 @@ func (d Deps) resilience(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items, summary := sc.resilienceRows(storeSnapshot{store: t.Model.store, cluster: sc.cluster}, view, q.scope == ScopeSovereign, t.Model.now())
+	if OrganizationOf(r.Context()) != "" {
+		orgLocations(items)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "summary": summary})
 }
 
@@ -992,11 +1007,20 @@ func (d Deps) runtime(w http.ResponseWriter, r *http.Request) {
 	// An unattributed finding has no scope of its own: it is listed in every
 	// scope that holds a workload of its namespace, whose answer it makes not
 	// known (runtimeView.of).
+	// For an Organization, only a namespace all of whose workloads are its
+	// own: one it shares names another Organization's workloads (CMP-141).
 	blind := map[string]bool{}
+	org, shared := OrganizationOf(r.Context()), map[string]bool{}
 	for _, s := range t.Model.subjectsOf(t.Cluster) {
-		if scannedKinds[s.Key.Kind] && inScope(s, q.scope, q.id) {
-			blind[s.Key.Cluster+"/"+s.Key.Namespace] = true
+		ns := s.Key.Cluster + "/" + s.Key.Namespace
+		if !scannedKinds[s.Key.Kind] || !inScope(s, q.scope, q.id) || blind[ns] || shared[ns] {
+			continue
 		}
+		if org != "" && !inside(t, org, ScopeRef{ScopeNamespace, ns}) {
+			shared[ns] = true
+			continue
+		}
+		blind[ns] = true
 	}
 	items := []runtimeRow{}
 	for i, f := range rv.findings {
@@ -1045,4 +1069,13 @@ func (d Deps) runtime(w http.ResponseWriter, r *http.Request) {
 		list = nil // never an empty list for findings that are not known
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": list, "known": rv.unknown == "", "reason": rv.unknown, "sensor": sensor, "notDelivered": notDelivered})
+}
+
+// Numbers returns the weighted numerator and denominator of the axes of p.
+func (p Posture) Numbers() (num, den int) {
+	for _, a := range p.Axes {
+		num += a.Num
+		den += a.Den
+	}
+	return num, den
 }

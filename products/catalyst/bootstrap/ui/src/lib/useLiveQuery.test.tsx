@@ -12,7 +12,7 @@ import type { ReactNode } from 'react'
 import { FakeEventSource } from '@/test/fakeEventSource'
 import { ALL_SUBJECTS_WINDOW_MS, SOVEREIGN, useAllSubjects, useSubjects } from '@/pages/sovereign/posture/api'
 import { installFetch } from '@/pages/sovereign/posture/fixture'
-import { LINGER_MS, resetLiveStreams } from './liveStream'
+import { LINGER_MS, ORGANIZATION_HUB, resetLiveStreams } from './liveStream'
 import {
   FALLBACK_POLL_MS,
   INVALIDATE_WINDOW_MS,
@@ -350,5 +350,33 @@ describe('useLiveQuery — the scope of the session', () => {
       q.unmount()
       e.unmount()
     }
+  })
+
+  it('an Organization session opens the compliance stream of its own Organization for the hub, and an open stream ends the poll', async () => {
+    scope.orgScoped = true
+    const fetcher = counter()
+    const q = mount({ queryKey: ['t', 'hub'], queryFn: fetcher, sovereignId: ORGANIZATION_HUB, compliance: true })
+    await advance(0)
+    expect(FakeEventSource.instances.map((i) => new URL(i.url, 'http://console.test').pathname)).toEqual(['/api/v1/org/compliance/stream'])
+    expect(q.result.current.live).toBe(false)
+    act(() => FakeEventSource.live()[0].open())
+    expect(q.result.current.live).toBe(true)
+    await advance(FALLBACK_POLL_MS * 2)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('a hub query that also hears kinds of the cluster opens no stream of the cluster, so it is not live and stays on the 60 s poll', async () => {
+    scope.orgScoped = true
+    const fetcher = counter()
+    const q = mount({ queryKey: ['t', 'hub-kinds'], queryFn: fetcher, sovereignId: ORGANIZATION_HUB, kinds: ['compliancemodel'] })
+    const heard = vi.fn()
+    const e = renderHook(() => useK8sEvents(ORGANIZATION_HUB, ['compliancemodel'], heard), { wrapper })
+    await advance(0)
+    expect(FakeEventSource.instances).toHaveLength(0)
+    expect(q.result.current.live).toBe(false)
+    await advance(FALLBACK_POLL_MS * 2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(heard).not.toHaveBeenCalled()
+    e.unmount()
   })
 })

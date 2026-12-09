@@ -725,6 +725,9 @@ func (d Deps) history(w http.ResponseWriter, r *http.Request) {
 		if a, _, err = s.read(r.Context(), files[h.from], false); err == nil {
 			if b, _, err = s.read(r.Context(), files[h.to], false); err == nil {
 				compare = compareOf(a.doc, b.doc)
+				if org := OrganizationOf(r.Context()); org != "" {
+					compare = orgCompare(t, org, compare)
+				}
 			}
 		}
 	}

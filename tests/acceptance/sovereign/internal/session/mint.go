@@ -22,12 +22,16 @@ import (
 	"time"
 )
 
-// Claims mirrors the PIN-verify session claims.
+// Claims mirrors the PIN-verify session claims. Org, when set, mints the
+// session of a user of that Organization instead of the owner's: the claims
+// the Organization sign-in issues (handler/org_handover.go), tier org-admin,
+// realm role org-admin and the Organization in org and org_id.
 type Claims struct {
 	Issuer string
 	Email  string
 	TTL    time.Duration
 	Now    time.Time
+	Org    string
 }
 
 // ParseKey accepts PKCS#1 ("RSA PRIVATE KEY") or PKCS#8 ("PRIVATE KEY") PEM.
@@ -70,7 +74,7 @@ func Mint(key *rsa.PrivateKey, c Claims) (string, error) {
 		c.Now = time.Now()
 	}
 	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
-	body, _ := json.Marshal(map[string]any{
+	claims := map[string]any{
 		"iss":            c.Issuer,
 		"sub":            c.Email,
 		"email":          c.Email,
@@ -82,7 +86,13 @@ func Mint(key *rsa.PrivateKey, c Claims) (string, error) {
 		"exp":            c.Now.Add(c.TTL).Unix(),
 		"jti":            jti(),
 		"typ":            "session",
-	})
+	}
+	if c.Org != "" {
+		claims["tier"] = "org-admin"
+		claims["realm_access"] = map[string]any{"roles": []string{"org-admin"}}
+		claims["org"], claims["org_id"] = c.Org, c.Org
+	}
+	body, _ := json.Marshal(claims)
 	signing := b64(hdr) + "." + b64(body)
 	sum := sha256.Sum256([]byte(signing))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
