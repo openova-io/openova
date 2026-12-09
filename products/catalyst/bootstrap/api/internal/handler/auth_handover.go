@@ -104,28 +104,28 @@ type authHandoverClaims struct {
 //   - the Sovereign's own console (handoverjwt.DefaultIssuer(), i.e.
 //     CATALYST_HANDOVER_JWT_ISSUER — https://console.<own-fqdn> after the
 //     cutover step-07 env pivot);
-//   - the MOTHERSHIP's post-provisioning handover, minted by Catalyst-Zero
-//     (which leaves the override unset) as https://console.openova.io and
-//     redeemed here against the cloud-init-mounted mothership public key;
+//   - the PARENT's post-provisioning handover (parentIssuer(): the console of
+//     ORIGIN_PARENT_FQDN in the variables document, https://console.openova.io
+//     for a child of the mothership), redeemed against the cloud-init key;
 //   - the "Enter org" support session (#3378 B2, org_enter_org.go), minted and
 //     redeemed by this same pod.
 //
 // A cut-over Sovereign has the override SET, so any single-value comparison
 // necessarily refuses one group or the other. Pre-cutover the override is
-// unset, DefaultIssuer() already IS the mothership origin, and the set
-// collapses to one element — Catalyst-Zero behaviour is byte-unchanged.
+// unset and DefaultIssuer() IS the mothership origin, so for a child of the
+// mothership the set has one element. A root Sovereign has no parent member.
 //
 // FAIL-CLOSED contract, in order of how each could turn authn into a hole:
-//   - the returned slice is NEVER empty (the mothership origin is an
-//     unconditional member), so no caller can degenerate into "nothing to
-//     check, therefore allow";
+//   - the returned slice is NEVER empty (DefaultIssuer() falls back to the
+//     mothership origin, never to empty), so no caller can degenerate into
+//     "nothing to check, therefore allow";
 //   - the empty string is NEVER a member, so a token with no `iss` claim —
 //     which jwt/v5 surfaces as ("", nil), not an error — can never match;
 //   - membership is exact string equality only. No prefix, suffix, wildcard or
 //     substring matching, so a configured issuer of "*" or "" widens nothing.
 //
 // Widening the set is safe only because `iss` is defence-in-depth here, not the
-// primary gate: the RS256 signature is verified against the mounted mothership
+// primary gate: the RS256 signature is verified against the mounted handover
 // key or this pod's own signer key BEFORE this runs, and the audience /
 // support-session host check runs after. This function must never become the
 // place where an unsigned or foreign-signed token gains trust.
@@ -134,13 +134,15 @@ func acceptedHandoverIssuers() []string {
 	if cfg := strings.TrimSpace(handoverjwt.DefaultIssuer()); cfg != "" {
 		out = append(out, cfg)
 	}
-	if ms := strings.TrimSpace(handoverjwt.MothershipIssuer()); ms != "" {
-		if len(out) == 0 || out[0] != ms {
-			out = append(out, ms)
+	if parent := strings.TrimSpace(parentIssuer()); parent != "" {
+		if len(out) == 0 || out[0] != parent {
+			out = append(out, parent)
 		}
 	}
 	return out
 }
+
+var parentIssuer = handoverjwt.ParentIssuer // tests replace it
 
 // handoverIssuerAccepted reports whether iss is a member of the accepted set.
 // Empty / whitespace issuers are refused before the comparison so an absent
@@ -182,12 +184,9 @@ func handoverIssuerAccepted(iss string) bool {
 // (products/openova-mcp/internal/identity/identity.go:291-295), so the Pillar-4
 // MCP attach rejected precisely the principal that proves Sovereign ownership.
 //
-// Measured on hw292 (dep 1c56518035a83e03, cc=true, read-only kubectl):
-// CATALYST_PIN_ISSUER and CATALYST_HANDOVER_JWT_ISSUER are BOTH
-// https://console.hw292.omani.works — cutover step-07 pivoted the env and this
-// literal did not move with it. Pre-cutover the env is unset, pinIssuer()
-// returns handoverjwt.MothershipIssuer(), and the stamped value is
-// byte-identical to what it was.
+// On a cut-over Sovereign CATALYST_PIN_ISSUER and CATALYST_HANDOVER_JWT_ISSUER
+// are both https://console.<fqdn> (cutover step-07; measured on hw292); before
+// it pinIssuer() is handoverjwt.OwnIssuer(), the Sovereign's own console origin.
 func buildHandoverSessionClaims(claims *authHandoverClaims, userID string, sessionTTL time.Duration) jwt.MapClaims {
 	out := jwt.MapClaims{
 		"iss":            pinIssuer(),

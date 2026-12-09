@@ -44,6 +44,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgtenantrepos"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -181,6 +182,10 @@ func (w DefaultOrganizationGitOpsWriter) WriteTenantOverlay(ctx context.Context,
 		}
 		return "", nil
 	}
+	files, err := renderOrganizationOverlay(rec, w.ChartVersions) // before the clone: a refused render commits nothing
+	if err != nil {
+		return "", fmt.Errorf("render overlay: %w", err)
+	}
 	cfg := loadGitOpsConfig()
 	repoDir, done, err := w.cloneTenantsBranch(ctx, cfg, "org-tenant-overlay-*")
 	if err != nil {
@@ -193,11 +198,6 @@ func (w DefaultOrganizationGitOpsWriter) WriteTenantOverlay(ctx context.Context,
 	overlayDir := filepath.Join(repoDir, "clusters", rec.OTECHFQDN, "org-tenants", rec.OrganizationID)
 	if err := os.MkdirAll(overlayDir, 0o755); err != nil {
 		return "", fmt.Errorf("mkdir overlay: %w", err)
-	}
-
-	files, err := renderOrganizationOverlay(rec, w.ChartVersions)
-	if err != nil {
-		return "", fmt.Errorf("render overlay: %w", err)
 	}
 	for name, contents := range files {
 		// #2066 — templates that fully evaluate to whitespace (e.g.
@@ -560,6 +560,7 @@ func repointOrgTenantSources(ctx context.Context, log *slog.Logger, gitops Organ
 
 // orgTenantRepointDeadline is orgtenantrepos.RepointDeadline; tests shorten it.
 var orgTenantRepointDeadline = orgtenantrepos.RepointDeadline
+var orgMailRelay = sovvars.MailRelay // the relay of the realms; tests replace it. An error refuses the overlay; not ok is no document.
 
 /* ── overlay rendering ───────────────────────────────────────────── */
 
@@ -622,7 +623,8 @@ type orgTenantTemplateData struct {
 	// purchase charts size through values (organization_purchase_sizing.go,
 	// #7067): request = limit / the plan overcommit. Addressed from the
 	// templates as (index .Purchase "<key>").
-	Purchase map[string]purchaseShape
+	Purchase  map[string]purchaseShape
+	RealmSMTP sovvars.Relay // the Sovereign's MAIL_MODE relay; the zero Relay (local, none) commits no host
 }
 
 // renderOrganizationOverlay turns a record into a map<filename, contents>
@@ -672,6 +674,13 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 	// See orgtenantrepos/vcluster_registry.go.
 	imageRegistry := orgtenantrepos.VClusterImageRegistry(os.Getenv,
 		strings.TrimSpace(envOr("CATALYST_VCLUSTER_IMAGE_REGISTRY", orgtenantrepos.MothershipVClusterImageRegistry)))
+	relay, ok, err := orgMailRelay() // unreadable or invalid variables refuse the overlay: a mail host committed to Git stays
+	if err != nil {
+		return nil, fmt.Errorf("the mail relay of the Sovereign: %w", err)
+	}
+	if !ok { // no document: the relay of the realms before contract C5
+		relay = sovvars.Relay{Host: "mail.openova.io", Port: "587"}
+	}
 
 	data := orgTenantTemplateData{
 		TenantID:              rec.OrganizationID,
@@ -693,6 +702,7 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 		ChartVersions:         versions,
 		VClusterImageRegistry: imageRegistry,
 		Purchase:              purchaseShapes(),
+		RealmSMTP:             relay,
 	}
 
 	out := map[string]string{}
@@ -891,10 +901,7 @@ const orgTenantBPKeycloak = `# bp-keycloak per-tenant (issue #800/#803/#804/#910
 #                              Without this the templates/httproute.yaml
 #                              guard renders nothing → no exposure.
 #   - smtp.{host,port,from,user,password,ssl,starttls,auth}
-#                              SMTP for outbound realm email (welcome /
-#                              password-reset). Phase-1 default: mothership
-#                              relay at mail.openova.io:587. Tenant-local
-#                              Stalwart relay is later work.
+#                              SMTP for realm email (host/port: MAIL_MODE relay).
 #
 # realmConfig.tenant.* — forward-looking marker (chart does not yet
 # consume; Helm silently ignores unknown values). Once the chart adds a
@@ -1008,12 +1015,12 @@ spec:
         # output with a 'with' conditional, so a blank value drops the
         # field entirely. See #4053 / org_console_tls.go.
         sectionName: ""
-    # Outbound realm email — Phase-1 mothership relay. Operator overlay
-    # (or future tenant-Stalwart sub-issue) overrides host/port once
-    # tenant-local SMTP is shipped.
+    # Outbound realm email: the Sovereign's MAIL_MODE relay; local and none commit no host.
     smtp:
-      host: mail.openova.io
-      port: "587"
+{{- if .RealmSMTP.Host}}
+      host: {{.RealmSMTP.Host}}
+      port: "{{.RealmSMTP.Port}}"
+{{- end}}
       from: noreply@{{.Subdomain}}.{{.ParentDomain}}
       ssl: "false"
       starttls: "true"

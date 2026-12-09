@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
@@ -12,6 +14,11 @@ import (
 	"sync"
 	"testing"
 
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 )
 
@@ -60,6 +67,16 @@ func TestMain(m *testing.M) {
 			return nil, errors.New("connection refused")
 		})},
 	}
+	// The variables document: outside a cluster the process reader cannot
+	// read it, and every consumer refuses. The tests run on a cluster that
+	// does not hold it, so the compiled defaults stand; a test that needs
+	// another answer replaces the seam.
+	noDocument := sovvars.NewOf(slog.New(slog.NewTextHandler(io.Discard, nil)), func() (kubernetes.Interface, error) {
+		return fake.NewSimpleClientset(), nil
+	})
+	chartBase = noDocument.ChartBase
+	orgMailRelay = noDocument.MailRelay
+	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d calls reached a network seam of TestMain that their test did not ask for (askSeam):\n", len(trips))

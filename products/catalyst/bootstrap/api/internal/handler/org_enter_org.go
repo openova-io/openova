@@ -172,7 +172,7 @@ func (h *Handler) HandleEnterOrg(w http.ResponseWriter, r *http.Request) {
 	// single source the signer uses, so a cut-over Sovereign stamps its own
 	// console. Safe in both directions because the redeemer
 	// (acceptedHandoverIssuers, auth_handover.go) accepts the configured
-	// issuer AND the mothership origin — and this token is minted and
+	// issuer AND the parent's origin — and this token is minted and
 	// redeemed by the same pod, so there is no version-skew window.
 	tokenClaims := jwt.MapClaims{
 		"iss":            handoverjwt.DefaultIssuer(),

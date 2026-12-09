@@ -19,18 +19,19 @@
 //     (deployments/{id}/mint-handover-token). Post-cutover its signer issuer is
 //     handoverjwt.DefaultIssuer() == CATALYST_HANDOVER_JWT_ISSUER ==
 //     https://console.<own-fqdn>. This is the leg #5614 reported broken.
-//   - Leg B — the MOTHERSHIP (Catalyst-Zero, which leaves
-//     CATALYST_HANDOVER_JWT_ISSUER unset) mints the post-provisioning handover
-//     with iss=https://console.openova.io, aud=https://console.<sov-fqdn>, and
+//   - Leg B — the PARENT mints the post-provisioning handover with the console
+//     origin of ORIGIN_PARENT_FQDN as iss, aud=https://console.<sov-fqdn>, and
 //     the SOVEREIGN redeems it here (handoverjwt package doc; signed with the
-//     mothership key mounted by cloud-init).
+//     key mounted by cloud-init). For a child of the mothership (Catalyst-Zero,
+//     which leaves CATALYST_HANDOVER_JWT_ISSUER unset) iss is
+//     https://console.openova.io; the table below models that child.
 //   - Leg C — the "Enter org" support session (#3378 B2, org_enter_org.go).
 //     Minted AND redeemed by the same Sovereign pod, historically stamping the
 //     mothership literal as `iss`.
 //
 // A post-cutover Sovereign has CATALYST_HANDOVER_JWT_ISSUER set, so a verifier
 // that accepts EXACTLY ONE issuer can serve Leg A or Legs B+C — never all three.
-// That is why the expected issuer is a SET {configured, mothership}, not a
+// That is why the expected issuer is a SET {configured, parent}, not a
 // single value.
 //
 // # Falsifiability (run both directions before trusting this file)
@@ -51,8 +52,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 )
 
 // TestAuthHandover_AcceptedIssuerSet_5614 is the table-driven authn boundary for
@@ -153,6 +152,7 @@ func TestAuthHandover_AcceptedIssuerSet_5614(t *testing.T) {
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// t.Setenv forbids parallel subtests — keep these sequential.
+			useParentIssuer(t, mothership)
 			if tc.setEnv {
 				t.Setenv("CATALYST_HANDOVER_JWT_ISSUER", tc.envIssuer)
 			} else {
@@ -203,6 +203,8 @@ func TestAuthHandover_AcceptedIssuerSet_5614(t *testing.T) {
 // set must never be empty (an empty set with a `len(set)==0 → allow` bug reads
 // as "accept anything") and must never contain the empty string.
 func TestAcceptedHandoverIssuers_NeverEmpty(t *testing.T) {
+	// A child of the mothership: its parent is the mothership origin.
+	useParentIssuer(t, "https://console.openova.io")
 	for _, env := range []string{"", "   ", "https://console.hw292.omani.works"} {
 		t.Setenv("CATALYST_HANDOVER_JWT_ISSUER", env)
 		got := acceptedHandoverIssuers()
@@ -214,16 +216,16 @@ func TestAcceptedHandoverIssuers_NeverEmpty(t *testing.T) {
 				t.Fatalf("env=%q: accepted set contains the empty string %v — an iss-less token would authenticate", env, got)
 			}
 		}
-		// The mothership origin is the invariant member: it is what keeps
-		// Legs B and C alive on a cut-over Sovereign.
+		// The parent's origin is a member on every child: it is what keeps
+		// Leg B alive on a cut-over Sovereign.
 		found := false
 		for _, v := range got {
-			if v == handoverjwt.MothershipIssuer() {
+			if v == "https://console.openova.io" {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("env=%q: accepted set %v drops the mothership issuer — Legs B+C break", env, got)
+			t.Fatalf("env=%q: accepted set %v drops the parent issuer — Leg B breaks", env, got)
 		}
 	}
 }

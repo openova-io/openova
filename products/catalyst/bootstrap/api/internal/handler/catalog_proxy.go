@@ -81,13 +81,12 @@ func (h *Handler) HandleCatalogList(w http.ResponseWriter, r *http.Request) {
 		// json marshalling: never emit `null` for a list endpoint.
 		items = []CatalogBlueprint{}
 	}
-	// Populate the versions[] + chartRef wire alias on every entry so
-	// every consumer (UI version-picker, CLI, matrix asserters) sees a
-	// stable shape regardless of whether the upstream catalog inlined
-	// the version index. Per `feedback_no_mvp_no_workarounds.md` the
-	// alias carries the REAL OCI chart reference (TC-059, TC-060).
+	// Stamp the versions[] + chartRef wire alias on every entry (TC-059, TC-060).
 	for i := range items {
-		items[i].PopulateVersionsAlias()
+		if err := items[i].PopulateVersionsAlias(); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog_registry_unknown", "message": err.Error()})
+			return
+		}
 	}
 	// #3602 (EPIC #3597) / #3648 (train/hw150) — overlay the admin-
 	// editable catalog edits onto the seed so an edited entry shows the
@@ -174,7 +173,10 @@ func (h *Handler) HandleCatalogGet(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	bp.PopulateVersionsAlias()
+	if err := bp.PopulateVersionsAlias(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog_registry_unknown", "message": err.Error()})
+		return
+	}
 	// #3602 (EPIC #3597) / #3648 (train/hw150) — overlay the admin edit
 	// for this single entry (same additive, best-effort merge as the list
 	// endpoint, git-source-wins) so a renamed / re-iconed entry resolves
@@ -221,6 +223,9 @@ func (h *Handler) HandleCatalogGetVersion(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	bp.PopulateVersionsAlias()
+	if err := bp.PopulateVersionsAlias(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog_registry_unknown", "message": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, bp)
 }

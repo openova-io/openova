@@ -64,6 +64,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 )
 
 const (
@@ -99,19 +101,42 @@ func DefaultIssuer() string {
 	return mothershipIssuer
 }
 
-// MothershipIssuer exposes the Catalyst-Zero origin so VERIFIERS can keep
-// accepting a mothership-minted token after the per-Sovereign override has
-// pivoted DefaultIssuer() away from it.
+// variable reads one key of the variables document of the cluster the
+// process runs in. Tests replace it.
+var variable = sovvars.Value
+
+// ParentIssuer returns the console origin of the parent that provisioned
+// this Sovereign, so VERIFIERS can keep accepting a parent-minted token after
+// the per-Sovereign override has pivoted DefaultIssuer() away from it:
+// https://console.<ORIGIN_PARENT_FQDN>, the name read from the variables
+// document (contract C5). A root Sovereign holds that name empty and has no
+// parent: the answer is then empty. A cluster with no document was
+// provisioned by the mothership: the answer is the mothership origin, and only
+// for that answer. A document that cannot be read, or is invalid (the key
+// absent, or not a host name), with no earlier answer kept gives an empty
+// answer: only the Sovereign's own issuer is accepted until it can be read.
 //
 // #5614: a cut-over Sovereign sets CATALYST_HANDOVER_JWT_ISSUER, so
-// DefaultIssuer() no longer returns this value — but the Sovereign must still
-// redeem the mothership's post-provisioning handover (package doc above) and
-// the "Enter org" support session (#3378 B2). A verifier that compares against
-// DefaultIssuer() ALONE therefore trades one broken leg for another. The
-// accessor exists so the accepted-issuer SET can be assembled without any
-// caller re-typing the literal — the #2940 rule is "the mothership URL is
-// written once", not "the mothership URL is never read".
-func MothershipIssuer() string { return mothershipIssuer }
+// DefaultIssuer() no longer returns the parent origin — but the Sovereign
+// must still redeem the parent's post-provisioning handover (package doc
+// above). A verifier that compares against DefaultIssuer() ALONE therefore
+// trades one broken leg for another.
+func ParentIssuer() string { return ParentIssuerOf(variable) }
+
+// ParentIssuerOf is ParentIssuer read through value.
+func ParentIssuerOf(value func(string) (string, bool, error)) string {
+	fqdn, ok, err := value("ORIGIN_PARENT_FQDN")
+	if err != nil {
+		return ""
+	}
+	if !ok {
+		return mothershipIssuer
+	}
+	if fqdn = strings.TrimSuffix(strings.ToLower(fqdn), "."); fqdn == "" {
+		return ""
+	}
+	return "https://console." + fqdn
+}
 
 // OwnIssuer returns the console origin of the Sovereign this process runs
 // on: https://console.<SOVEREIGN_FQDN>. A process without SOVEREIGN_FQDN is
