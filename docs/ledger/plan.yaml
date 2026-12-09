@@ -39527,6 +39527,7 @@ packages:
   - scripts/check-agent-plane.py
   - scripts/check-sandbox-word.py
   - scripts/network-guards-exceptions.tsv
+  - scripts/upstream-literals-baseline.txt
   resources: []
   flips: []
   implements: [AIP-G08]
@@ -39554,7 +39555,7 @@ packages:
     files: 60
     lines: 7700
   repeatable: false
-  ticket_rev: 5
+  ticket_rev: 6
   dropped: false
   delivers: 'The chart bp-kagent in two modes, like bp-model-gateway: with cluster true it renders the kagent CRDs and the agent substrate charts with the values of spike AIP-031 (one bootstrap owner, no Organization entry); with cluster false, for one Organization, it renders the kagent controller from its own templates, its database URLs in a ConfigMap and Pod Certificates as the credential, watchNamespaces set to the Organization, the Harness and WorkerPool, one ModelConfig per alias and the RemoteMCPServer of the platform''s tool server with token pass-through, the agent conformance-probe, and the callers and egress policies; it renders no Secret, ExternalSecret, secretKeyRef or apiKeySecret; its Blueprint file and the catalogue name it; gate check AIP-G08 is entered as expected-fail.'
 - id: AIP-204
