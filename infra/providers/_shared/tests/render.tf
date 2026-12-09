@@ -177,6 +177,7 @@ locals {
     catalyst_api_url              = "https://console.example.test"
     ghcr_pull_auth_b64            = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q="
     harbor_robot_token            = "render-test-harbor-token"
+    model_upstream_key            = "render-test-model-key"
     kubeconfig_bearer_token       = "render-test-bearer"
     powerdns_api_key              = "render-test-pdns-key"
     keycloak_client_secret_salt   = "render-test-keycloak-salt"

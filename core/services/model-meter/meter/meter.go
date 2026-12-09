@@ -60,6 +60,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +81,14 @@ const (
 	StatusAborted  = "aborted"
 	StatusRejected = "rejected"
 )
+
+// childOrganization is the organization the gateway sets for a request a child Sovereign's key
+// admitted (AIP-321): 0sovereign- and 40 hex digits of the SHA-256 of the child's FQDN, from the
+// key's metadata (products/catalyst/bootstrap/api/internal/modelkeys). A child is no Organization
+// of this Sovereign and billing has no source for it, so such a request publishes no usage
+// event; its usage stays readable per child in /metrics, model_meter_requests_total and
+// model_meter_tokens_total (admin.go), labelled with this organization and the alias.
+var childOrganization = regexp.MustCompile(`^0sovereign-[0-9a-f]{40}$`)
 
 // Backend is one entry of the BACKENDS document.
 type Backend struct {
@@ -423,7 +432,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, rt route, id I
 	}()
 	rt.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, ex)))
 	settle(rec, ex, false)
-	if rec.Status == StatusOK && (ex.usage.Complete || ex.task != "") {
+	if rec.Status == StatusOK && (ex.usage.Complete || ex.task != "") && !childOrganization.MatchString(id.Organization) {
 		// The response is written; send it on before the publish.
 		_ = http.NewResponseController(w).Flush()
 		h.publish(r.Context(), id, ex.usage, rec)

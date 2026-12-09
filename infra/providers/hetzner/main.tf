@@ -934,6 +934,7 @@ locals {
     object_storage_access_key  = var.object_storage_access_key
     object_storage_secret_key  = var.object_storage_secret_key
     harbor_robot_token         = var.harbor_robot_token
+    model_upstream_key         = var.model_upstream_key
     powerdns_api_key           = var.powerdns_api_key
     handover_jwt_public_key    = var.handover_jwt_public_key
     kubeconfig_bearer_token    = var.kubeconfig_bearer_token
@@ -1537,6 +1538,7 @@ locals {
       object_storage_access_key  = var.object_storage_access_key
       object_storage_secret_key  = var.object_storage_secret_key
       harbor_robot_token         = var.harbor_robot_token
+      model_upstream_key         = var.model_upstream_key
       powerdns_api_key           = var.powerdns_api_key
       handover_jwt_public_key    = var.handover_jwt_public_key
       kubeconfig_bearer_token    = var.kubeconfig_bearer_token

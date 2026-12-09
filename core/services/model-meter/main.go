@@ -7,6 +7,9 @@
 //
 //	serve    the proxy and its admin listener (the default when no subcommand is given)
 //	stub     the scripted back end of the alias conformance-echo, on :8081 (meter/stub.go)
+//	upstream-key
+//	         stores the virtual key the parent's model gateway issued for this Sovereign in
+//	         OpenBao, where the back end upstream reads it (upstream_key.go, AIP-321)
 //	version  prints the version of the binary
 //
 // Configuration of serve (environment):
@@ -71,11 +74,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return serve()
 	case "stub":
 		return stub(stubAddr, stopSignals())
+	case "upstream-key":
+		return upstreamKeyCmd(stderr)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
 	}
-	_, _ = fmt.Fprintf(stderr, "model-meter: unknown subcommand %q; use serve, stub or version\n", cmd)
+	_, _ = fmt.Fprintf(stderr, "model-meter: unknown subcommand %q; use serve, stub, upstream-key or version\n", cmd)
 	return 2
 }
 

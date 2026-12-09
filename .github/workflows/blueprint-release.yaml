@@ -725,6 +725,39 @@ jobs:
           go-version-file: tools/chart-upgrade/go.mod
           cache-dependency-path: tools/chart-upgrade/go.sum
 
+      # tests/credential-proxy.sh of platform/model-gateway runs the key rules in the proxy
+      # itself and FAILS in CI without it. The binary comes out of the image the chart pins by
+      # digest (values.yaml .proxy.image, read here, never copied), from upstream's registry:
+      # the pin's harbor.openova.io/proxy-ghcr/ prefix is the pull-through cache of ghcr.io.
+      # The same step runs in chart-tests-pr.yaml.
+      - name: The pinned agentgateway binary for credential-proxy.sh
+        if: steps.chart.outputs.skip != 'true' && matrix.path == 'platform/model-gateway'
+        run: |
+          set -euo pipefail
+          values="${{ matrix.path }}/chart/values.yaml"
+          registry=$(yq '.proxy.image.registry' "$values")
+          repository=$(yq '.proxy.image.repository' "$values")
+          tag=$(yq '.proxy.image.tag' "$values")
+          digest=$(yq '.proxy.image.digest' "$values")
+          case "$registry" in
+            harbor.openova.io/proxy-ghcr/*) upstream="ghcr.io/${registry#harbor.openova.io/proxy-ghcr/}" ;;
+            *) echo "::error title=agentgateway pin::$values .proxy.image.registry '$registry' is not the ghcr.io pull-through cache"; exit 1 ;;
+          esac
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "::error title=agentgateway pin::$values .proxy.image.digest '$digest' is not a sha256 digest"; exit 1 ;;
+          esac
+          image="$upstream/$repository@$digest"
+          docker pull --quiet --platform linux/amd64 "$image"
+          id=$(docker create --platform linux/amd64 "$image")
+          docker cp "$id:/app/agentgateway" "$RUNNER_TEMP/agentgateway"
+          docker rm "$id" > /dev/null
+          chmod +x "$RUNNER_TEMP/agentgateway"
+          got=$("$RUNNER_TEMP/agentgateway" --version | yq -p json '.version')
+          [ "v$got" = "$tag" ] || { echo "::error title=agentgateway pin::$image reports version $got, the pin says $tag"; exit 1; }
+          echo "agentgateway $got from $image"
+          echo "AGENTGATEWAY_BIN=$RUNNER_TEMP/agentgateway" >> "$GITHUB_ENV"
+
       - name: "Run chart integration tests (chart/tests/*.sh)"
         if: steps.chart.outputs.skip != 'true'
         id: chart_tests

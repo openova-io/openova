@@ -15,6 +15,7 @@
     {"name": "kubeconfig_bearer_token", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "ghcr_pull_token", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "harbor_robot_token", "type": "string", "required": false, "sensitive": true, "default": ""},
+    {"name": "model_upstream_key", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "powerdns_api_key", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "k3s_version", "type": "string", "required": false, "sensitive": false, "default": null},
     {"name": "default_storage_class", "type": "string", "required": true, "sensitive": false, "default": null},

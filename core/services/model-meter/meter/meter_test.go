@@ -470,3 +470,43 @@ func TestRingKeepsTheLastEntries(t *testing.T) {
 		t.Fatal("Get does not return the newest entry")
 	}
 }
+
+// AIP-321: a request a child Sovereign's key admitted (the gateway sets the organization
+// 0sovereign- and 40 hex digits from the key's metadata) publishes no Organization usage event,
+// which billing would refuse and hold for ever; its usage stays readable per child in /metrics.
+// An ordinary Organization's request still publishes its event.
+func TestChildUsageIsNoOrganizationEvent(t *testing.T) {
+	const child = "0sovereign-53e3289304f4a89fbb5aeb5a99becf7a3d059a69"
+	rg := newRig(t, http.StatusOK, "application/json", completion(usageWithCache))
+	hdr := identityHeaders()
+	hdr.Set(HeaderOrganization, child)
+	hdr.Set(HeaderPrincipalKind, "application")
+	hdr.Set(HeaderPrincipal, "child-sovereign")
+	if status, body := rg.do("meter-simulation", "/v1/chat/completions", hdr); status != http.StatusOK {
+		t.Fatalf("a child's request: status = %d (%s), want 200", status, body)
+	}
+	if ev := rg.pub.events(); len(ev) != 0 {
+		t.Fatalf("a child's request published %d usage event(s), want none: %+v", len(ev), ev)
+	}
+	if rec, ok := rg.handler.Ring().Get("req-0000001"); !ok || rec.Status != StatusOK || rec.Published || rec.Event != nil {
+		t.Fatalf("the child's ring entry = %+v, %v; want status ok, not published, no event", rec, ok)
+	}
+	_, metrics := adminGet(t, NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: t.TempDir()}), "/metrics")
+	for _, line := range []string{
+		`model_meter_requests_total{organization="` + child + `",alias="agent-default",backend="simulation",status="ok"} 1`,
+		`model_meter_tokens_total{organization="` + child + `",alias="agent-default",principal="child-sovereign",class="input"} 304`,
+		`model_meter_tokens_total{organization="` + child + `",alias="agent-default",principal="child-sovereign",class="output"} 212`,
+	} {
+		if !strings.Contains(metrics, line+"\n") {
+			t.Errorf("metrics have no line %s", line)
+		}
+	}
+	hdr = identityHeaders()
+	hdr.Set(HeaderRequestID, "req-0000002")
+	if status, _ := rg.do("meter-simulation", "/v1/chat/completions", hdr); status != http.StatusOK {
+		t.Fatalf("an Organization's request: status = %d, want 200", status)
+	}
+	if ev := rg.pub.events(); len(ev) != 1 || ev[0].Organization != "acme" {
+		t.Fatalf("an Organization's request published %+v, want one event of acme", ev)
+	}
+}

@@ -1,0 +1,24 @@
+# flux-system/model-upstream-key: the virtual key the parent Sovereign issued
+# for this Sovereign on its own model gateway (the provisioner's
+# model_upstream_key). The value is the seed's MODEL_UPSTREAM_KEY, the key
+# base64-encoded; it is empty when this Sovereign does not use its parent's
+# model gateway, and on a Sovereign installed before the key joined the seed
+# (the seed builder does not add it: seed/job.yaml). bp-reflector (slot 05a)
+# keeps one copy in namespace model-gateway, the only namespace it is copied
+# into; the Job model-meter-upstream-key of bp-model-gateway (slot 81) reads
+# that copy as a file and writes the key into this Sovereign's OpenBao at
+# mounted/data/model-gateway/sa/model-meter/upstream-key/e1, where the meter
+# mounts it. The Job runs only when the back end upstream is on.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: model-upstream-key
+  namespace: flux-system
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "model-gateway"
+    reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "model-gateway"
+type: Opaque
+data:
+  key: "${MODEL_UPSTREAM_KEY}"

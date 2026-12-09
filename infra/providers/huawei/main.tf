@@ -1299,6 +1299,7 @@ locals {
       enable_fail2ban            = var.enable_fail2ban
       powerdns_api_key           = var.powerdns_api_key
       harbor_robot_token         = var.harbor_robot_token
+      model_upstream_key         = var.model_upstream_key
       # SOVEREIGN_LB_IP / SOVEREIGN_CONTROL_PLANE_IP → the RESTORED gateway ELB's
       # OWN routable EIP (#4690 / #4686 foundation-fix). The wildcard *.<fqdn>
       # A-record (and thus console.<fqdn> when console_isolation is off) points at

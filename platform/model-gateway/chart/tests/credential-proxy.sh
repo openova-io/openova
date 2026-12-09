@@ -17,19 +17,31 @@
 #       value; (c) a malformed token; (d) a well-formed token signed by another
 #       key; (e) an expired token of the right issuer and key; (f) an ovk_ key
 #       that is not in the registry
+#   P5  the listener children (publish.enabled true, AIP-321), with the policy
+#       model-auth-children as the chart renders it: (a) a child Sovereign's
+#       key: 200, organization and principal from its metadata, kind
+#       application; (b) a valid agent token of this Sovereign, (c) the key of
+#       an ordinary Organization (registered for llm, not for children) and
+#       (d) no Authorization header are each 401 and reach no back end
 #
 # The back end is a second listener of the same proxy that answers 200 itself
 # and writes one access-log line per request it gets, with the identity
 # headers it received; a request that is not in that log never reached a back
-# end. The key registry is the one entry the test makes, in the form of
-# products/catalyst/bootstrap/api/internal/modelkeys (keyHash sha256:<hex> and
-# the metadata organization, name, id), given inline instead of through the
-# ConfigMap selector the controller resolves on a Sovereign.
+# end. The key registry is the two entries the test makes, in the form of
+# products/catalyst/bootstrap/api/internal/modelkeys (keyHash sha256:<hex>, the
+# metadata organization, name, id, and the labels of the key's ConfigMap: an
+# ordinary Organization's key agentgateway.dev/apikey, a child Sovereign's key
+# that and openova.io/model-key-child); each listener gets the entries its
+# rendered configMapSelector.matchLabels select, as the controller resolves
+# them on a Sovereign, so a selector that stops telling a child's key from an
+# ordinary one fails P5 (c).
 #
 # The binary is AGENTGATEWAY_BIN, else agentgateway on PATH, the release the
-# chart pins (agentgateway v1.7.0). Without it the test prints SKIP and passes:
-# CI's runners carry no agentgateway, so there it proves nothing and says so.
-# It needs helm, yq (only plain selections and index access, for the yq
+# chart pins (agentgateway v1.7.0). In CI (CI is set) a missing binary FAILS the
+# test: the chart-tests jobs of chart-tests-pr.yaml and blueprint-release.yaml
+# copy the binary out of the image values.yaml pins by digest and set
+# AGENTGATEWAY_BIN, so a green job has run the rules. Outside CI a missing
+# binary prints SKIP and passes. It needs helm, yq (only plain selections and index access, for the yq
 # v4.44.3 of the release), openssl and curl, and binds six free ports of
 # 127.0.0.1 only.
 set -euo pipefail
@@ -37,6 +49,10 @@ set -euo pipefail
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 BIN="${AGENTGATEWAY_BIN:-$(command -v agentgateway || true)}"
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+  if [ -n "${CI:-}" ]; then
+    echo "FAIL: credential-proxy: no agentgateway binary in CI (the job must set AGENTGATEWAY_BIN to the pinned binary)" >&2
+    exit 1
+  fi
   echo "[bp-model-gateway] SKIP credential-proxy: no agentgateway binary (set AGENTGATEWAY_BIN or put agentgateway on PATH)"
   exit 0
 fi
@@ -66,7 +82,7 @@ if ! ls "$CHART_DIR"/charts/*.tgz > /dev/null 2>&1; then
 fi
 yq ea 'select(.kind == "HelmRelease") | .spec.values' "$SLOT" \
   | sed -e 's|\${SECONDARY_HR_SUSPEND:=false}|false|g' -e 's|\${SOVEREIGN_FQDN}|t1.example.org|g' \
-        -e 's|\${SOVEREIGN_REGION_KEY:-}|region-a|g' > "$TMP/v.yaml"
+        -e 's|\${SOVEREIGN_REGION_KEY:-}|region-a|g' -e 's|\${[A-Z_]*:=\([^}]*\)}|\1|g' > "$TMP/v.yaml"
 ! grep -q '\${' "$TMP/v.yaml" || die "the slot values hold a substitution this test does not set"
 helm template model-gateway "$CHART_DIR" --namespace model-gateway -f "$TMP/v.yaml" > "$TMP/gw.yaml"
 yq 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-auth")' "$TMP/gw.yaml" > "$TMP/auth.yaml"
@@ -75,6 +91,12 @@ yq 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-auth")' "$
 ISSUER="$(yq '.spec.traffic.jwtAuthentication.providers[0].issuer' "$TMP/auth.yaml")"
 AUDIENCE="$(yq '.spec.traffic.jwtAuthentication.providers[0].audiences[0]' "$TMP/auth.yaml")"
 echo "  the render: token mode $(yq '.spec.traffic.jwtAuthentication.mode' "$TMP/auth.yaml"), key mode $(yq '.spec.traffic.apiKeyAuthentication.mode' "$TMP/auth.yaml"), issuer $ISSUER, audience $AUDIENCE"
+# The listener children's policy, from the render with the route on.
+helm template model-gateway "$CHART_DIR" --namespace model-gateway -f "$TMP/v.yaml" --set publish.enabled=true > "$TMP/gw-pub.yaml"
+yq 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-auth-children")' "$TMP/gw-pub.yaml" > "$TMP/children.yaml"
+[ -s "$TMP/children.yaml" ] || die "the render with publish.enabled has no AgentgatewayPolicy model-auth-children"
+[ "$(yq '.spec.traffic | has("jwtAuthentication")' "$TMP/children.yaml")" = false ] || die "model-auth-children must verify no token"
+echo "  the render with the route on: model-auth-children key mode $(yq '.spec.traffic.apiKeyAuthentication.mode' "$TMP/children.yaml")"
 
 # The signer key of the tokens and its key set; another key for the forged token.
 b64url() { base64 -w 0 | tr '+/' '-_' | tr -d '='; }
@@ -97,6 +119,30 @@ EXPIRED="$(token "$TMP/signer.pem" "$(claims $((now - 600)))")"
 KEY="ovk_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH"
 UNKNOWN="ovk_QRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX"
 HASH="sha256:$(printf '%s' "$KEY" | sha256sum | cut -d ' ' -f 1)"
+CHILD_KEY="ovk_234567ABCDEFGHIJKLMNOPQRSTUVWXYZ234567AB"
+CHILD_HASH="sha256:$(printf '%s' "$CHILD_KEY" | sha256sum | cut -d ' ' -f 1)"
+CHILD_ORG="0sovereign-$(printf '%s' 'child.t1.example.org' | sha256sum | cut -c 1-40)"
+# The registry: <labels k=v,k=v> <keyHash> <organization> <name> <id>, one key a line.
+REGISTRY="agentgateway.dev/apikey=true $HASH acme-apps cortex 01JSPIKE00000000000000AIP0
+agentgateway.dev/apikey=true,openova.io/model-key-child=true $CHILD_HASH $CHILD_ORG child-sovereign 01JSPIKE00000000000000AIP1"
+# selected <policy file> <out file>: the registry entries whose labels hold every pair of the
+# policy's rendered configMapSelector.matchLabels, as the proxy's keys list.
+selected() {
+  local sel labels hash org name id pair ok out=""
+  [ "$(yq '.spec.traffic.apiKeyAuthentication.configMapSelector | has("matchExpressions")' "$1")" = false ] \
+    || die "$1: the key selector has matchExpressions, which this test does not resolve"
+  sel="$(yq '.spec.traffic.apiKeyAuthentication.configMapSelector.matchLabels | to_entries | .[] | .key + "=" + .value' "$1")"
+  [ -n "$sel" ] || die "$1: the key selector has no matchLabels"
+  while read -r labels hash org name id; do
+    ok=1
+    for pair in $sel; do case ",$labels," in *",$pair,"*) ;; *) ok=0 ;; esac; done
+    [ "$ok" = 0 ] || out="$out${out:+,}{\"keyHash\":\"$hash\",\"metadata\":{\"organization\":\"$org\",\"name\":\"$name\",\"id\":\"$id\"}}"
+  done <<< "$REGISTRY"
+  printf '[%s]\n' "$out" > "$2"
+  echo "  $(yq '.metadata.name' "$1") selects $(printf '%s' "$sel" | tr '\n' ' ')-> $(yq 'length' "$2") key(s)"
+}
+selected "$TMP/auth.yaml" "$TMP/keys.json"
+selected "$TMP/children.yaml" "$TMP/children-keys.json"
 
 # Six free ports: the gateway, the back end, admin, readiness, stats, and one spare.
 free() { ! (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null; }
@@ -107,7 +153,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   [ "$ok" = 0 ] || break
 done
 [ "$ok" = 1 ] || die "found no six free ports"
-GW=$base BACK=$((base + 1)) READY=$((base + 3))
+GW=$base BACK=$((base + 1)) READY=$((base + 3)) CHILD=$((base + 5))
 
 # The proxy's configuration: the route llm with the rendered policy, its back end the
 # second listener, which answers 200 itself (directResponse) and logs what it got.
@@ -124,14 +170,22 @@ yq -n '{"config": {"adminAddr": strenv(ADMIN), "readinessAddr": strenv(READINESS
     {"port": env(GW), "listeners": [{"protocol": "HTTP", "routes": [{"name": "llm", "backends": [{"host": strenv(BACKEND)}], "policies": {}}]}]},
     {"port": env(BACK), "listeners": [{"protocol": "HTTP", "routes": [{"name": "meter", "policies": {"directResponse": {"status": 200, "body": "metered"}}}]}]}]}' > "$TMP/base.yaml"
 # The policy part, from the render: modes in the lower case of the proxy's own file.
-yq '{
+KEYS="$TMP/keys.json" yq '{
   "jwtAuth": {"mode": (.spec.traffic.jwtAuthentication.mode | downcase), "issuer": .spec.traffic.jwtAuthentication.providers[0].issuer,
     "audiences": .spec.traffic.jwtAuthentication.providers[0].audiences, "jwks": {"file": strenv(JWKS)}},
   "apiKey": {"mode": (.spec.traffic.apiKeyAuthentication.mode | downcase), "location": .spec.traffic.apiKeyAuthentication.location,
-    "keys": [{"keyHash": strenv(HASH), "metadata": {"organization": "acme-apps", "name": "cortex", "id": "01JSPIKE00000000000000AIP0"}}]},
+    "keys": load(strenv(KEYS))},
   "transformations": {"request": {"set": (.spec.traffic.transformation.request.set | map({"key": .name, "value": .value}) | from_entries),
     "remove": (.spec.traffic.transformation.request.remove // [])}}}' "$TMP/auth.yaml" > "$TMP/policies.yaml"
-POLICIES="$TMP/policies.yaml" yq '.binds[0].listeners[0].routes[0].policies = load(strenv(POLICIES))' "$TMP/base.yaml" > "$TMP/config.yaml"
+export CHILD KEYS="$TMP/children-keys.json"
+yq '{
+  "apiKey": {"mode": (.spec.traffic.apiKeyAuthentication.mode | downcase), "location": .spec.traffic.apiKeyAuthentication.location,
+    "keys": load(strenv(KEYS))},
+  "transformations": {"request": {"set": (.spec.traffic.transformation.request.set | map({"key": .name, "value": .value}) | from_entries),
+    "remove": (.spec.traffic.transformation.request.remove // [])}}}' "$TMP/children.yaml" > "$TMP/children-policies.yaml"
+# The route children: a third bind, its back end the same second listener.
+POLICIES="$TMP/policies.yaml" CPOLICIES="$TMP/children-policies.yaml" yq '.binds[0].listeners[0].routes[0].policies = load(strenv(POLICIES))
+  | .binds += [{"port": env(CHILD), "listeners": [{"protocol": "HTTP", "routes": [{"name": "children", "backends": [{"host": strenv(BACKEND)}], "policies": load(strenv(CPOLICIES))}]}]}]' "$TMP/base.yaml" > "$TMP/config.yaml"
 [ "$(yq '.binds[0].listeners[0].routes[0].policies.apiKey.location.expression' "$TMP/config.yaml")" = "$(yq '.spec.traffic.apiKeyAuthentication.location.expression' "$TMP/auth.yaml")" ] \
   || die "the proxy configuration does not carry the rendered location expression"
 
@@ -145,12 +199,13 @@ for _ in $(seq 1 100); do
 done
 [ "$ready" = 1 ] || { cat "$TMP/agw.log" >&2; die "the proxy did not get ready"; }
 
-# call <case id> [<Authorization value>|-]: one POST through the gateway with forged identity
-# headers and the request id cred-<case id>-0001; "-" sends no Authorization header.
+# call <case id> [<Authorization value>|-] [<port>]: one POST through the gateway (the route llm,
+# or the one on <port>) with forged identity headers and the request id cred-<case id>-0001;
+# "-" sends no Authorization header.
 call() {
   local id="cred-$1-0001" auth=(-H "Authorization: ${2:-}")
   [ "${2:--}" != "-" ] || auth=()
-  curl -sS -o "$TMP/body-$1" -w '%{http_code}' -X POST "http://127.0.0.1:$GW/v1/chat/completions" \
+  curl -sS -o "$TMP/body-$1" -w '%{http_code}' -X POST "http://127.0.0.1:${3:-$GW}/v1/chat/completions" \
     -H 'Content-Type: application/json' -H "X-Request-Id: $id" "${auth[@]}" \
     -H 'X-Openova-Organization: forged' -H 'X-Openova-Principal: forged' -H 'X-Openova-Principal-Kind: forged' \
     -d '{"model":"conformance-echo","messages":[{"role":"user","content":"probe"}]}' > "$TMP/status-$1" || echo 000 > "$TMP/status-$1"
@@ -164,6 +219,10 @@ call c "Bearer not-a-token"
 call d "Bearer $FORGED"
 call e "Bearer $EXPIRED"
 call f "Bearer $UNKNOWN"
+call c1 "Bearer $CHILD_KEY" "$CHILD"
+call c2 "Bearer $GOOD" "$CHILD"
+call c3 "Bearer $KEY" "$CHILD"
+call c4 - "$CHILD"
 # The log is read after the proxy stopped, so every line of it is written.
 kill "$PID" 2> /dev/null || true
 wait "$PID" 2> /dev/null || true
@@ -202,8 +261,14 @@ refused c "(c) a malformed token"
 refused d "(d) a token signed by another key"
 refused e "(e) an expired token of the right issuer and key"
 refused f "(f) an ovk_ key that is not in the registry"
+
+echo "[bp-model-gateway] P5: the listener children admits a child Sovereign's key and nothing else"
+accepted c1 "P5 (a) a child Sovereign's key" "$CHILD_ORG" child-sovereign application
+refused c2 "P5 (b) a valid agent token of this Sovereign"
+refused c3 "P5 (c) the key of an ordinary Organization"
+refused c4 "P5 (d) no Authorization header"
 n="$(grep -c . "$TMP/meter.log" || true)"
-if [ "$n" = 3 ]; then pass "the back end got 3 requests, the accepted ones"; else fail "the back end got $n requests, want 3 (P1 to P3)"; fi
+if [ "$n" = 4 ]; then pass "the back end got 4 requests, the accepted ones"; else fail "the back end got $n requests, want 4 (P1 to P3, P5 (a))"; fi
 
 if [ "$FAIL" != 0 ]; then
   echo "--- the proxy's log"; cat "$TMP/agw.log"

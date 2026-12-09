@@ -51,7 +51,7 @@ def worst_case(c, limit):
         # module defaulted to, and the GitOps repository of the variables document.
         "default_storage_class": "evs-ssd",
         "gitops_repo_url": c.variables_doc(fqdn, c.PARENT_FQDN, c.CATALYST_API_URL)["GITOPS_REPO_URL"],
-        "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM),
+        "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM), "model_upstream_key": c.filler("model-key", c.TOKENS["model_key"], c.UPPER_ALNUM),
         "powerdns_api_key": c.filler("powerdns", c.TOKENS["powerdns"], c.ALNUM),
         "obs_bucket_name": "catalyst-" + fqdn.replace(".", "-") + "-" + c.DEPLOYMENT_ID[:8],
         "marketplace_enabled": "true",

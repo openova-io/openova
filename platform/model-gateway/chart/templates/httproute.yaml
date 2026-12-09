@@ -1,0 +1,44 @@
+{{- include "model-gateway.validate" . }}
+{{- /*
+The gateway published to this Sovereign's children (AIP-321), primary region
+only, when publish.enabled is true: the HTTPRoute model-gateway on the shared
+Gateway kube-system/cilium-gateway sends https://<publish.hostname>/ to the
+gateway's Service model-gateway, port 8081, the listener children, never to
+port 8080 (the listener llm of this Sovereign's own callers). The shared
+Gateway serves it directly, never through a node port. The route has no
+sectionName: the shared Gateway's listeners match it by host name (multi-zone
+Sovereigns rename their https listeners).
+
+The policy model-auth-children (policies.yaml) stands in front of every model
+of listener children: it verifies no agent token and admits only a virtual key
+registered in a ConfigMap labelled openova.io/model-key-child: "true", which
+catalyst-api's modelkeys sets only on the registry of a child Sovereign's
+Organization; every other request, an agent token of this Sovereign or the key
+of an ordinary Organization included, is answered 401. So the route admits a
+child by the key the parent issued it at provisioning and no one else. The
+CiliumNetworkPolicy model-gateway admits the shared Gateway on port 8081 only
+while the route is rendered.
+*/ -}}
+{{- if and .Values.publish.enabled (not .Values.crdsAndController) (not .Values.secondary) }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: model-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  parentRefs:
+    - name: cilium-gateway
+      namespace: kube-system
+  hostnames:
+    - {{ .Values.publish.hostname | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: model-gateway
+          port: 8081
+{{- end }}

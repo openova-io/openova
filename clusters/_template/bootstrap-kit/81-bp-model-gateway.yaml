@@ -3,7 +3,17 @@
 # docs/contracts/model-contract.md). The gateway verifies the caller's agent
 # token, maps the alias to its back end, sets the identity headers and sends
 # the request through the meter model-meter, which publishes one usage event
-# per answered request. ClusterIP only, never a route, never a node port.
+# per answered request. ClusterIP, never a node port; the route that publishes
+# the gateway to this Sovereign's children (publish, AIP-321) is off here.
+#
+# A Sovereign that holds no model sign-in of its own reaches its parent's
+# gateway (AIP-321): the variables document carries the parent's endpoint,
+# ORIGIN_PARENT_MODEL_URL, and ORIGIN_PARENT_MODEL_UPSTREAM true where the
+# parent issued this Sovereign a virtual key at provisioning, which switches the
+# back end upstream on with that endpoint. The key reaches OpenBao by the Job
+# model-meter-upstream-key from the bootstrap Secret model-upstream-key; while
+# upstream is on, the aliases of the back end simulation are served by the
+# parent under their own names. Both keys default to off.
 #
 # This release is the gateway part of the chart (crdsAndController false). The
 # agentgateway CRDs and controller come from the same chart in slot 81a, on
@@ -23,8 +33,7 @@
 # back end), bp-model-gateway-controller (slot 81a: the CRDs, the
 # controller and the Namespace) and bp-secrets-store-csi (slot 15b: the
 # driver that mounts the parent's key from OpenBao into the meter when the
-# back end upstream is on; this slot leaves it off and sets no value of it),
-# each pinned to flux-system. Every one of them is Ready in every region. Not bp-catalyst-platform, although
+# back end upstream is on), each pinned to flux-system. Every one of them is Ready in every region. Not bp-catalyst-platform, although
 # catalyst-api serves the signer key set: that release is suspended in every
 # other region (SECONDARY_HR_SUSPEND), so this one would never be Ready there
 # and the global Service model-gateway would never be made (the trap
@@ -91,6 +100,11 @@ spec:
       stub:
         url: http://model-stub.model-gateway.svc.cluster.local:8081
         enabled: true
+      # The parent Sovereign's gateway (AIP-321), on for a child the parent
+      # issued a virtual key for; off and empty everywhere else.
+      upstream:
+        url: "${ORIGIN_PARENT_MODEL_URL:=}"
+        enabled: ${ORIGIN_PARENT_MODEL_UPSTREAM:=false}
       # The task back ends of slot 42 (PRD-208): the one Infinity server of bp-bge,
       # Service bge-bp-bge of namespace model-serving in this region, serves both
       # routes. Each is on where MODEL_PLANE_EMBEDDINGS is true, the key that
@@ -149,3 +163,8 @@ spec:
       spoolSize: 1Gi
       natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
       eventSource: model-gateway/${SOVEREIGN_FQDN}/${SOVEREIGN_REGION_KEY:-}
+    # The route that publishes this gateway to this Sovereign's children: off;
+    # a commit to this slot switches it on.
+    publish:
+      enabled: false
+      hostname: models.${SOVEREIGN_FQDN}

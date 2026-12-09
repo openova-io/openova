@@ -613,7 +613,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 			Creds:         providers.ProviderCreds{Raw: maps.Clone(creds)},
 			ProtectedIDs:  h.buildActivePrefixes(),
 		}
-		wipeRes, werr := cp.Wipe(tofuCtx, wipeSpec, func(msg string) {
+		wipeRes, werr := provisioner.WipeThrough(tofuCtx, cp, wipeSpec, wipeReq, emit, func(msg string) {
 			emit("wipe", "info", providerName+": "+msg)
 		})
 		if werr != nil {
