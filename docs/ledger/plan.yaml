@@ -39429,9 +39429,9 @@ packages:
   - id: A4
     run: "out=\"$(helm template org platform/kagent/chart --namespace acme)\" && test \"$(grep -c -x -F 'kind: RemoteMCPServer' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: ModelConfig' <<<\"$out\")\" = 3 && test \"$(grep -c -x -F 'kind: Agent' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: Harness' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: WorkerPool' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F '      watchNamespaces:' <<<\"$out\")\" = 1 && test \"$(grep -c -F 'tokenPassthrough: true' <<<\"$out\")\" = 4 && test \"$(grep -c -x -F -e 'kind: Secret' -e 'kind: CustomResourceDefinition' <<<\"$out\")\" = 0 && test \"$(grep -c -F -e secretKeyRef -e apiKeySecret -e ExternalSecret -e nodePort -e NodePort -e LoadBalancer -e password <<<\"$out\")\" = 0"
   - id: A5
-    run: "out=\"$(helm template substrate-crds platform/kagent/chart --namespace ate-system --set cluster=true --set clusterSubstrate=false)\" && test \"$(grep -c -x -F 'kind: CustomResourceDefinition' <<<\"$out\")\" = 11 && test \"$(grep -c -x -F '    helm.sh/resource-policy: keep' <<<\"$out\")\" = 11"
+    run: "out=\"$(helm template substrate-crds platform/kagent/chart --namespace ate-system --set cluster=true --set clusterSubstrate=false)\" && test \"$(grep -c -x -F 'kind: CustomResourceDefinition' <<<\"$out\")\" = 11 && test \"$(grep -c -x -F '    helm.sh/resource-policy: keep' <<<\"$out\")\" = 11 && (cd platform/kagent/chart/files/crds && sha256sum --quiet --strict -c SHA256SUMS) && test \"$(wc -l < platform/kagent/chart/files/crds/SHA256SUMS)\" = 11 && test \"$(grep -c -x -F -e 'KAGENT_CRDS_VERSION=\"1.0.1\"' -e 'SUBSTRATE_CRDS_VERSION=\"1.0.0\"' platform/kagent/chart/scripts/regenerate.sh)\" = 2"
   - id: A6
-    run: "bash platform/kagent/chart/tests/render.sh platform/kagent/chart"
+    run: "bash platform/kagent/chart/tests/render.sh platform/kagent/chart && q='[select(.kind == \"CiliumNetworkPolicy\" and .metadata.name == \"kagent-controller\")] | .[0] | [.spec.ingress[].fromEndpoints[] | ((select(has(\"matchLabels\")) | .matchLabels | to_entries | .[] | .key + \"=\" + .value), (select(has(\"matchExpressions\")) | .matchExpressions[] | .key + \" \" + .operator))] | join(\",\")' && out=\"$(helm template org platform/kagent/chart --namespace acme)\" && a=\"$(yq ea -N \"$q\" <<<\"$out\")\" && test \"$a\" = \"k8s:io.kubernetes.pod.namespace=acme,k8s:ate.dev/worker-pool Exists\" && out=\"$(helm template org platform/kagent/chart --namespace acme --set auth.trustedProxy.namespace=proxy --set auth.trustedProxy.podLabels.app=verifier)\" && b=\"$(yq ea -N \"$q\" <<<\"$out\")\" && test \"$b\" = \"k8s:io.kubernetes.pod.namespace=proxy,k8s:app=verifier,k8s:io.kubernetes.pod.namespace=acme,k8s:ate.dev/worker-pool Exists\" && test \"$(grep -c -F \"Inside one Organization a worker that runs that Organization's agent code can state any user of that Organization to that Organization's own controller; it never crosses Organizations (one controller per Organization, a namespaced fence); separating users inside an Organization needs a verifier in front of the workers' calls and is ruled with the next story of the area (AIP-204).\" platform/kagent/README.md)\" = 1"
   rollback: revert
   adr: null
   due: null
@@ -39439,7 +39439,7 @@ packages:
     files: 60
     lines: 7700
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: 'The chart bp-kagent in two modes, like bp-model-gateway: with cluster true it renders the kagent CRDs and the agent substrate charts with the values of spike AIP-031 (one bootstrap owner, no Organization entry); with cluster false, for one Organization, it renders the kagent controller from its own templates, its database URLs in a ConfigMap and Pod Certificates as the credential, watchNamespaces set to the Organization, the Harness and WorkerPool, one ModelConfig per alias and the RemoteMCPServer of the platform''s tool server with token pass-through, the agent conformance-probe, and the callers and egress policies; it renders no Secret, ExternalSecret, secretKeyRef or apiKeySecret; its Blueprint file and the catalogue name it; gate check AIP-G08 is entered as expected-fail.'
 - id: AIP-204
@@ -41766,7 +41766,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 3900
   repeatable: false
   ticket_rev: 1
   dropped: false
