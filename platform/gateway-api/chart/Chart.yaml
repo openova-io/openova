@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-gateway-api
-version: 1.3.2
+version: 1.3.3
 description: |
   Catalyst Blueprint installing the upstream Kubernetes Gateway API
   CustomResourceDefinitions (Experimental channel of the v1.6.1 bundle —
