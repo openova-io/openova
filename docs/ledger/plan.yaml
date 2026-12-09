@@ -24474,7 +24474,7 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 11500
+    lines: 12400
   repeatable: false
   ticket_rev: 2
   dropped: false
@@ -36137,7 +36137,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: An engine that starts without packages adopts the offer the cluster has committed instead of writing its default offer, the engine records when the cluster holds the version it published and reports one left open, and no plan list or plan shape is restated in the engine's code.
 - id: BSS-108
@@ -39408,6 +39408,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - docs/generated/components.md
+  - scripts/check-agent-plane.py
   resources: []
   flips: []
   implements: [AIP-G08]
@@ -39425,7 +39426,7 @@ packages:
   - id: A4
     run: "out=\"$(helm template org platform/kagent/chart --namespace acme)\" && test \"$(grep -c -x -F 'kind: RemoteMCPServer' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: ModelConfig' <<<\"$out\")\" = 3 && test \"$(grep -c -x -F 'kind: Agent' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: Harness' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F 'kind: WorkerPool' <<<\"$out\")\" = 1 && test \"$(grep -c -x -F '      watchNamespaces:' <<<\"$out\")\" = 1 && test \"$(grep -c -F 'tokenPassthrough: true' <<<\"$out\")\" = 4 && test \"$(grep -c -x -F -e 'kind: Secret' -e 'kind: CustomResourceDefinition' <<<\"$out\")\" = 0 && test \"$(grep -c -F -e secretKeyRef -e apiKeySecret -e ExternalSecret -e nodePort -e NodePort -e LoadBalancer -e password <<<\"$out\")\" = 0"
   - id: A5
-    run: "out=\"$(helm template substrate-crds platform/kagent/chart --namespace ate-system --set cluster=true --set clusterSubstrate=false)\" && test \"$(grep -c -x -F 'kind: CustomResourceDefinition' <<<\"$out\")\" = 11"
+    run: "out=\"$(helm template substrate-crds platform/kagent/chart --namespace ate-system --set cluster=true --set clusterSubstrate=false)\" && test \"$(grep -c -x -F 'kind: CustomResourceDefinition' <<<\"$out\")\" = 11 && test \"$(grep -c -x -F '    helm.sh/resource-policy: keep' <<<\"$out\")\" = 11"
   - id: A6
     run: "bash platform/kagent/chart/tests/render.sh platform/kagent/chart"
   rollback: revert
@@ -39433,7 +39434,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The chart bp-kagent in two modes, like bp-model-gateway: with cluster true it renders the kagent CRDs and the agent substrate charts with the values of spike AIP-031 (one bootstrap owner, no Organization entry); with cluster false, for one Organization, it renders the kagent controller from its own templates, its database URLs in a ConfigMap and Pod Certificates as the credential, watchNamespaces set to the Organization, the Harness and WorkerPool, one ModelConfig per alias and the RemoteMCPServer of the platform''s tool server with token pass-through, the agent conformance-probe, and the callers and egress policies; it renders no Secret, ExternalSecret, secretKeyRef or apiKeySecret; its Blueprint file and the catalogue name it; gate check AIP-G08 is entered as expected-fail.'
 - id: AIP-204
