@@ -45673,7 +45673,7 @@ packages:
     expect: "2"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && test \"$(grep -c -x -F \"  path: '/access',\" src/app/router.tsx)\" = 1 && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/access --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/access/access\\.test\\.tsx > ' \"$out\")\" = 16"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && test \"$(grep -c -x -F \"  path: '/access',\" src/app/router.tsx)\" = 1 && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/access --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/access/access\\.test\\.tsx > ' \"$out\")\" = 18"
   - id: A2
     run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/k8scache/ && NO_COLOR=1 go test -count=1 -v -run '^(TestDefaultKinds_AccessSession|TestAccessSessionRBAC)$' ./internal/k8scache/)\" && test \"$(grep -c -E '^--- PASS: (TestDefaultKinds_AccessSession|TestAccessSessionRBAC) ' <<<\"$out\")\" = 2 && grep -q -x -F '    resources: [\"accesstargets\", \"accessgrants\", \"accesssessions\"]' products/catalyst/chart/templates/clusterrole-cutover-driver.yaml"
   - id: A3
@@ -45685,7 +45685,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The console shows access targets, requests, approvals, the signed-in person's grants and the access sessions on four tabs of one route group, with row dialogs, live lists and one menu candidate Access that the sovereign-admin switches on.
 - id: ACC-123
