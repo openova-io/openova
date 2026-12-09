@@ -39,8 +39,14 @@ on the machine itself, one at a time.
 
 **Priority, light first (ruling 275).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
-install starts only when no light workflow waits there; up to 14 light workflows run on a
-machine without an install, 6 beside one. `ci-gate` judges the light jobs alone and names the
+install starts only when no light workflow waits there, and only when every light workflow of
+its own run has queued, here or on another machine (a mark `queued/<workflow>` in the run
+folder): light first, though `run-pr.sh` starts the install first. Up to 14 light workflows run on
+a machine without an install, 6 beside one. A light workflow that `run-pr.sh` started on its own
+machine and that still waits in that machine's queue asks `pick-light.sh` again at each of its
+waiting notices (`OWNCI_WAIT_NOTICE`, 300 seconds): when another machine has more room, it gives
+up its ticket and goes there through `light-remote.sh`, with the same port and output, as
+`run-pr.sh` would have sent it. It moves once at most, and never once it runs. `ci-gate` judges the light jobs alone and names the
 install's state in its description (`ownci gate -exclude`); it is posted when the light
 workflows have ended, and again when the install has. Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -51,7 +57,12 @@ workflow runs for several pull requests at once; the steps read the original nam
 machine run no head and no install: `run-pr.sh` of the install machines hands it their light
 workflows (`light-remote.sh`: the run folder is copied there once per run, the workflow runs in a
 unit of its own in that machine's queue, the priority file first, and its output, job logs and
-results come back; when it does not answer, the workflow runs where its head runs). Its limits
+results come back; when it does not answer, the workflow runs where its head runs). A run opens
+one ssh connection to a machine and its workflows share it (`ControlMaster`, its socket
+`.ssh-<machine>` in the run folder, closed 120 seconds after its last use): many connections at
+once made the light machine's sshd drop new ones. A dropped connection is tried again,
+`OWNCI_SSH_TRIES` (3) times in all, before the workflow runs here. `poll.sh` logs at its start
+each machine's name and role as it reads them. The light machine's limits
 are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
 memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
 not started yet to it.

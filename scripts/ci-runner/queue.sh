@@ -1,7 +1,9 @@
 #!/bin/sh
-# queue.sh: the queue of one machine, sourced by run-workflow.sh and by test-queue.sh. It reads
-# mode (light or host), PR, wf, EVENT, heavy_others, q (the queue folder of the mode), ticket
-# (this workflow's ticket in it), QD (the state folder, /var/lib/ci/queue) and HOST_LOCK.
+# queue.sh: the queue of one machine, sourced by run-workflow.sh, test-queue.sh and
+# test-handover.sh. It reads mode (light or host), PR, wf, EVENT, heavy_others, q (the queue
+# folder of the mode), ticket (this workflow's ticket in it), QD (the state folder,
+# /var/lib/ci/queue), HOST_LOCK, and run, port and here (the run folder, the workflow's port,
+# the folder of the scripts) when it may hand a waiting workflow to another machine (move_on).
 #
 # A workflow starts when its ticket is the first one and the machine has room (room). Admission
 # is one at a time on the machine (admit, $QD/admit.lock): the caps are checked, the start time is
@@ -23,6 +25,15 @@ room() {
     # starts only when no light workflow waits on this machine.
     if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
       return 1
+    fi
+    # And only when every light workflow of its own run has queued, here or on another machine
+    # (a mark in $run/queued: wait_turn, light-remote.sh, and run-pr.sh when one ends): run-pr.sh
+    # starts the install first, and on 9 December it took the machine before the run's light
+    # workflows were in the queue; beside an install only 6 of them run.
+    if [ -n "${run:-}" ] && [ -s "$run/light-workflows.txt" ]; then
+      while read -r l; do
+        [ -z "$l" ] || [ -e "$run/queued/${l%.y*ml}" ] || return 1
+      done < "$run/light-workflows.txt"
     fi
     exec 6> "$HOST_LOCK"
     flock -n 6 || return 1
@@ -113,9 +124,32 @@ admit() {
   return "$admit_rc"
 }
 
-# wait_turn waits until this workflow is admitted, then removes its ticket.
+# move_on: a light workflow of a pull request that waits here asks pick-light.sh again; when
+# another machine has more room, it gives up its ticket and goes there as run-pr.sh would have
+# sent it (light-remote.sh, the same port and the same output). Only a workflow run-pr.sh started
+# here may (OWNCI_MAY_MOVE=1), once: light-remote.sh and a workflow it runs here never move again.
+# On 9 December 12 light workflows of a head waited 31 minutes here at load 17 while the light
+# machine stood idle: run-pr.sh asks pick-light.sh only when a workflow starts.
+move_on() {
+  [ "${OWNCI_MAY_MOVE:-}" = 1 ] && [ "$mode" = light ] && [ "$EVENT" = pull_request ] || return 0
+  target="$(sh "$here/pick-light.sh" 2> /dev/null)" || return 0
+  [ -n "$target" ] && [ "$target" != "$(hostname)" ] || return 0
+  echo "run-workflow: $wf waited ${waited}s here; $target has more room: it moves there (light-remote.sh)"
+  rm -f "$ticket"
+  unset OWNCI_MAY_MOVE
+  exec sh "$here/light-remote.sh" "$run" "$wf" "$port" "$target"
+}
+
+# wait_turn waits until this workflow is admitted, then removes its ticket. A light workflow
+# marks itself queued in its run first (room, the install of the run). At each notice
+# (OWNCI_WAIT_NOTICE, 300 seconds) it says it waits and may move to another machine (move_on).
 wait_turn() {
   waited=0
+  notice="${OWNCI_WAIT_NOTICE:-300}"
+  if [ "$mode" = light ] && [ -n "${run:-}" ]; then
+    mkdir -p "$run/queued"
+    : > "$run/queued/${wf%.y*ml}"
+  fi
   while :; do
     for t in "$q"/*; do
       [ -e "$t" ] || continue
@@ -128,7 +162,10 @@ wait_turn() {
       BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
       { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
     if [ "$first" = "${ticket##*/}" ] && admit; then break; fi
-    [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
+    if [ $((waited % notice)) -eq 0 ]; then
+      echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
+      [ "$waited" -eq 0 ] || move_on
+    fi
     sleep 2
     waited=$((waited + 2))
   done

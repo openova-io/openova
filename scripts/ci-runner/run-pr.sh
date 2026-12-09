@@ -233,6 +233,10 @@ fi
 touch "$run/held.txt"
 awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") == 0' "$run/selection.tsv" > "$run/selection-ran.tsv"
 
+# The install waits in the machine's queue until every light workflow of this run has queued
+# (queue.sh, room: the marks in $run/queued); a light workflow that waits on a busy machine may
+# move to a freer one (queue.sh, move_on). The mark of a light workflow is made again when it
+# ends, so that one which never reached a queue cannot hold the install.
 (
   n=0
   while read -r wf; do
@@ -259,10 +263,15 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   target="$(sh "$here/pick-light.sh" 2> /dev/null)"
   if [ -z "$target" ] || [ "$target" = "$(hostname)" ]; then
     set -- run-workflow.sh "$run" "$wf" light "$port"
+    OWNCI_MAY_MOVE=1
+    export OWNCI_MAY_MOVE
   else
     set -- light-remote.sh "$run" "$wf" "$port" "$target"
+    unset OWNCI_MAY_MOVE
   fi
   if sh "$here/$1" "$2" "$3" "$4" "${5:-}" > "$run/out-${wf%.y*ml}.txt" 2>&1; then r=ok; else r=failed; fi
+  mkdir -p "$run/queued"
+  : > "$run/queued/${wf%.y*ml}"
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" || true
 
