@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T09:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-10T09:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9675](https://github.com/openova-io/openova/issues/9675) | ACC-104 Session kind and reconciler, kind pod, and the exec certificate scoped t | Other |
 | [#9676](https://github.com/openova-io/openova/issues/9676) | SEC-197 The hand-over inputs Secret | Other |
 | [#9689](https://github.com/openova-io/openova/issues/9689) | CLD-172 The ClusterProviderConfig cloud and the provisioning engine read the Ope | Other |
 | [#9690](https://github.com/openova-io/openova/issues/9690) | FND-144 The train publishes the release | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10120](https://github.com/openova-io/openova/issues/10120) | CLD-221 Object storage, native side: unit module day2/objectbucket and Compositi | Other |
 | [#10122](https://github.com/openova-io/openova/issues/10122) | AIP-280 Traces from gateway and agent runtime to the cluster collector | Other |
 | [#10128](https://github.com/openova-io/openova/issues/10128) | NET-182 Gateway listeners bind on edge nodes only | Other |
+| [#10131](https://github.com/openova-io/openova/issues/10131) | BSS-104 Order capture prices from the committed offer | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T09:12 | [#10130](https://github.com/openova-io/openova/pull/10130) | #7087 | docs(ledger): plan update |
 | 2026-12-10T08:37 | [#10127](https://github.com/openova-io/openova/pull/10127) | #7087 | docs(ledger): plan update |
 | 2026-12-10T08:19 | [#10126](https://github.com/openova-io/openova/pull/10126) | #7087 | docs(ledger): plan update |
 | 2026-12-10T08:10 | [#10125](https://github.com/openova-io/openova/pull/10125) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-09T22:54 | [#10086](https://github.com/openova-io/openova/pull/10086) | #7087 | docs(ledger): plan update |
 | 2026-12-09T22:25 | [#10085](https://github.com/openova-io/openova/pull/10085) | #7087 | docs(ledger): plan update |
 | 2026-12-09T22:02 | [#10084](https://github.com/openova-io/openova/pull/10084) | #7087 | docs(ledger): plan update |
-| 2026-12-09T20:55 | [#10083](https://github.com/openova-io/openova/pull/10083) | #7087 | docs(ledger): plan update |
 
 ---
 
