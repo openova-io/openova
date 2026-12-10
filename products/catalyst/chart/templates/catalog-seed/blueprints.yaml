@@ -2878,7 +2878,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.0
+  version: 0.1.1
   class: data-service
   lifecycle: experimental
   visibility: unlisted
@@ -2909,7 +2909,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-object-bucket
-    version: 0.1.0
+    version: 0.1.1
   topology:
     supported: [singleton]
     defaults:
