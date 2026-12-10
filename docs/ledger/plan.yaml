@@ -39871,6 +39871,7 @@ packages:
   - clusters/_template/bootstrap-kit/placement.yaml
   - scripts/expected-bootstrap-deps.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/network-guards-exceptions.tsv
   - tests/acceptance/sovereign/internal/suite/check_aip_g10.go
   - tests/acceptance/sovereign/internal/suite/check_aip_g10_test.go
   - docs/ledger/gates.yaml
@@ -39896,13 +39897,13 @@ packages:
   - id: A1
     run: "NO_COLOR=1 bash products/ops-records/chart/tests/render.sh"
   - id: A2
-    run: "cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -run 'TestAIPG10' -v ./internal/suite/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: TestAIPG10' <<<\"$out\")\" = 7"
+    run: "cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -run 'TestAIPG10' -v ./internal/suite/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: TestAIPG10' <<<\"$out\")\" = 8"
   - id: A3
     run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -run '^TestKitCallers$' -v ./internal/agenttoken/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: TestKitCallers ' <<<\"$out\")\" = 1"
   - id: A4
     run: "out=\"$(NO_COLOR=1 bash scripts/check-bootstrap-deps.sh 2>&1)\" && test \"$(grep -c -E '^  \\[P\\] slot 83 +bp-ops-records +<-- bp-catalyst-platform bp-cilium bp-cnpg bp-openbao bp-secrets-store-csi$' <<<\"$out\")\" = 1"
   - id: A5
-    run: "NO_COLOR=1 python3 scripts/generate-catalog.py --check && test \"$(grep -c -E '^  name: bp-ops-records$' products/catalyst/chart/templates/catalog-seed/blueprints.yaml)\" = 1"
+    run: "NO_COLOR=1 python3 scripts/generate-catalog.py --check && sh tools/guards/cmd/kit-rings/write.sh --check && test \"$(grep -c -E '^  name: bp-ops-records$' products/catalyst/chart/templates/catalog-seed/blueprints.yaml)\" = 1"
   - id: A6
     run: "out=\"$(NO_COLOR=1 yq '.checks[] | select(.id == \"AIP-G10\") | [.state, .implementation, .delivered_by] | join(\" \")' docs/ledger/gates.yaml)\" && test \"$out\" = \"required tests/acceptance/sovereign/internal/suite/check_aip_g10.go AIP-226\""
   rollback: revert
@@ -39912,7 +39913,7 @@ packages:
     files: 60
     lines: 3700
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The chart bp-ops-records installs the operations records service on the Sovereign itself, in the namespace ops-records, from bootstrap-kit slot 83: one Deployment over its own CloudNativePG cluster, whose database user OpenBao sets and rotates and the program reads as mounted files, the judges'' policy in a ConfigMap, Services of type ClusterIP only and one network policy that admits catalyst-api alone on the console port and the operations Organization and the listed callers on the tool port; it renders no Secret, Ingress or node port and refuses a wrong value by its name. Its Blueprint file, Containerfile, build workflow, render tests and catalogue entry come with it; the Blueprint names PostgreSQL by depends (bp-postgres), and the found file records its move onto the PostgreSQL contract. The caller entry that slot 13 ships for catalyst-api''s agent tokens names the one Organization that hosts the platform''s own agents, operations, never the wildcard: the service account of ops-records may ask for the agent correlator there at the developer tier; a Sovereign widens it by a values commit. Gate check AIP-G10, judges are bounded, is written and flipped to required.'
 - id: AIP-227
