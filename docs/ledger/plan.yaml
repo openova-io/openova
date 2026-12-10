@@ -40437,6 +40437,9 @@ packages:
   - platform/kagent/chart/**
   - platform/network-policies/chart/templates/allow/opentelemetry.yaml
   - platform/network-policies/chart/tests/collector-otlp-flow.sh
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
+  - tests/e2e/bootstrap-kit/ring4_allow_net165_test.go
   - docs/ledger/plan/done/AIP-280.yaml
   resources: []
   flips: []
@@ -40457,7 +40460,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The model gateway's proxy and the kagent controller and agent runtimes export their traces, with the gen_ai.* span attributes, over OTLP gRPC to the OpenTelemetry collector of their own region, and the network policies of both ends admit that flow.
 - id: AIP-285
