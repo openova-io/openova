@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T01:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-10T01:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -335,8 +335,8 @@ flowchart LR
 | 2026-12-09T16:47 | [#10066](https://github.com/openova-io/openova/pull/10066) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:31 | [#10065](https://github.com/openova-io/openova/pull/10065) | #10064 | feat(access): replay sealed recordings to reviewers only aft |
 | 2026-12-09T16:28 | [#10063](https://github.com/openova-io/openova/pull/10063) | #7087 | docs(ledger): plan update |
+| 2026-12-10T01:12 | [#10062](https://github.com/openova-io/openova/pull/10062) | #10058 | feat(compliance): OSCAL export on route R17: the component-d |
 | 2026-12-09T15:45 | [#10061](https://github.com/openova-io/openova/pull/10061) | #7087 | docs(ledger): plan update |
-| 2026-12-09T15:37 | [#10060](https://github.com/openova-io/openova/pull/10060) | #7087 | docs(ledger): plan update |
 
 ---
 
