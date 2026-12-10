@@ -22918,7 +22918,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Huawei provider module gets the variable edge_pool (a flavor and a count of at least two) and builds that many edge nodes in every region, k3s agents labelled catalyst.openova.io/node-role=edge and tainted catalyst.openova.io/edge=true:NoSchedule, with no public address and a security group of their own that admits the host ports 443, 80, 8443 and 8080 from anywhere and the mesh only from the mesh ranges, appended after the existing members of the gateway and console balancer pools.
 - id: NET-182
