@@ -27,9 +27,10 @@ package bootstrapkit
 //     the bus admits the billing engine's pods of namespace chargeback by
 //     their label and not the document renderer beside them (BSS-090);
 //  3. the namespaces of the Organizations, selected by their label
-//     openova.io/tier, are admitted to the S3 gateway of SeaweedFS on 8333 and
-//     to nothing else of any allow object, so the filer and the master stay
-//     closed to them;
+//     openova.io/tier, are admitted exactly by the rules of n163OrgRules (the
+//     S3 gateway of SeaweedFS on 8333, the collector of OpenTelemetry on 4317)
+//     and by nothing else of any allow object, so the filer and the master
+//     stay closed to them;
 //  4. the helper network-policies.urlEgress makes a DNS rule of a host name
 //     (also one written without a scheme), a /32 of an IPv4 address, a /128 of
 //     an IPv6 address and nothing of a cluster-internal name;
@@ -187,6 +188,17 @@ var n163Edges = []n162Edge{
 	// local Gitea; a follower without its own copy goes through the gateway.
 	{from: "flux-system", to: "gitea", port: 3000},
 	{from: "entity:remote-node", to: "gitea", port: 3000},
+}
+
+// n163OrgRules are the only rules of the allow objects that name the
+// namespaces of the Organizations, each by their label openova.io/tier with In
+// [org corporate], on its ports alone: the ingress of the S3 gateway of
+// SeaweedFS, and the ingress of the collector, which the agent controller and
+// the agent runtimes of an Organization send their traces to over OTLP gRPC
+// (AIP-280, telemetry.tracesURL of platform/kagent/chart/values.yaml).
+var n163OrgRules = []struct{ ns, dir, ports string }{
+	{ns: "seaweedfs", dir: "ingress", ports: "8333"},
+	{ns: "opentelemetry", dir: "ingress", ports: "4317"},
 }
 
 // n163Unconfigured are edges that nothing in the tree configures: no side
@@ -633,8 +645,9 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 	}
 
-	// 3. The Organizations reach the S3 gateway and nothing else.
+	// 3. The Organizations reach the rules of n163OrgRules and nothing else.
 	orgRules := 0
+	orgSeen := map[string]int{}
 	for ns, obj := range raw {
 		for _, dir := range []string{"ingress", "egress"} {
 			key := map[string]string{"ingress": "fromEndpoints", "egress": "toEndpoints"}[dir]
@@ -646,15 +659,27 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 						continue
 					}
 					orgRules++
-					if ns != "seaweedfs" || dir != "ingress" || !in || strings.Join(vals, ",") != "org,corporate" || strings.Join(n163Ports(r), ",") != "8333" {
-						t.Errorf("allow-%s: a %s rule names the Organizations (In=%v %v) on ports %v; only the ingress of seaweedfs admits them, In [org corporate], on 8333 alone", ns, dir, in, vals, n163Ports(r))
+					listed := false
+					for _, w := range n163OrgRules {
+						if ns == w.ns && dir == w.dir && in && strings.Join(vals, ",") == "org,corporate" && strings.Join(n163Ports(r), ",") == w.ports {
+							listed = true
+							orgSeen[w.ns+" "+w.dir]++
+						}
+					}
+					if !listed {
+						t.Errorf("allow-%s: a %s rule names the Organizations (In=%v %v) on ports %v; only the rules of n163OrgRules admit them, In [org corporate], each on its ports alone (seaweedfs ingress 8333, opentelemetry ingress 4317)", ns, dir, in, vals, n163Ports(r))
 					}
 				}
 			}
 		}
 	}
-	if orgRules != 1 {
-		t.Errorf("the render holds %d rules that name the Organizations; want 1, the S3 gateway of seaweedfs", orgRules)
+	for _, w := range n163OrgRules {
+		if orgSeen[w.ns+" "+w.dir] != 1 {
+			t.Errorf("the render holds %d rules of the %s of allow-%s that admit the Organizations, In [org corporate], on %s; want 1", orgSeen[w.ns+" "+w.dir], w.dir, w.ns, w.ports)
+		}
+	}
+	if orgRules != len(n163OrgRules) {
+		t.Errorf("the render holds %d rules that name the Organizations; want %d, the rules of n163OrgRules (the S3 gateway of seaweedfs, the collector)", orgRules, len(n163OrgRules))
 	}
 	if !strings.Contains(n163Egress(raw["harbor"]), `"*.obs.example.test"`) {
 		t.Error("allow-harbor does not name the names under the object storage host (an S3 client may put the bucket in the host name)")

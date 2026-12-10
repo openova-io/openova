@@ -7,7 +7,12 @@ probes 8081. Written from the charts, not yet from a measured flow report: the
 In: workloads of namespace catalyst-system send OTLP to the collector's
 Service (the caller the namespace's former entry of bp-plane-isolation
 admitted; the default Instrumentation of slot 19c names the same Service);
-the API server calls the operator's webhook (opentelemetry-operator-webhook
+the senders of traces, OTLP gRPC on 4317 alone: the model gateway's proxy of
+namespace model-gateway (its policy model-tracing, tracing.url of
+platform/model-gateway/chart/values.yaml) and the kagent controller and
+agent runtimes of the Organizations, by their namespace label openova.io/tier
+(telemetry.tracesURL of platform/kagent/chart/values.yaml), each to the
+collector of its own region; the API server calls the operator's webhook (opentelemetry-operator-webhook
 :443 to the pod's 9443); the kubelet probes 13133 and 8081.
 Out (platform/opentelemetry/chart/values.yaml): the three writers,
 mimir-gateway.mimir.svc:80 (pod port 8080), loki.loki.svc:3100 and
@@ -20,6 +25,10 @@ that receiver, the operator, the hook webhook-gate of slot 19c).
 ingress:
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}]
     toPorts: [{ports: [{port: "4317", protocol: TCP}, {port: "4318", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: model-gateway}}]
+    toPorts: [{ports: [{port: "4317", protocol: TCP}]}]
+  - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+    toPorts: [{ports: [{port: "4317", protocol: TCP}]}]
   - fromEntities: [kube-apiserver, host, remote-node]
     toPorts: [{ports: [{port: "9443", protocol: TCP}]}]
   - fromEntities: [host]

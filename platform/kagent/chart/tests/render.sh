@@ -17,14 +17,18 @@
 #   R3  The Organization release's values reach its objects: the controller's
 #       configuration, the database URLs without a password, the Pod
 #       Certificate volumes, the images, the ModelConfigs and the RemoteMCPServer
-#       with the caller's token passed through, and the probe.
+#       with the caller's token passed through, and the probe. The controller and
+#       the agent runtimes export traces, and no other signal, over OTLP gRPC to
+#       telemetry.tracesURL (AIP-280).
 #   R4  The fence: the controller's and the workers' CiliumNetworkPolicies follow
 #       the values. Port 8083 admits the workers of the release's own namespace
 #       (the namespace label beside the worker-pool key: never a worker of
 #       another Organization's namespace), each listed caller (none by default)
 #       and, in trusted-proxy mode, the verifier auth.trustedProxy by exactly its
 #       selector; with no verifier named no such rule (fail closed); ate-system
-#       only with auth.mode insecure (R7). networkPolicy.enabled false renders
+#       only with auth.mode insecure (R7). The controller and the workers reach
+#       the collector of telemetry.tracesURL by its namespace and port, with no
+#       cluster term (the local one). networkPolicy.enabled false renders
 #       neither.
 #   R5  RBAC: Roles only, Secrets read-only, every binding to the controller's
 #       own ServiceAccount; workerPool.replicas reaches the WorkerPool.
@@ -241,6 +245,20 @@ refuses "modelGateway.url without a path" 'modelGateway.url must be http://' org
 refuses "toolServer.url not a Service" 'toolServer.url must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not "http://mcp:8080/mcp"' org "$NS" --set toolServer.url=http://mcp:8080/mcp
 refuses "toolServer.podLabels empty" "toolServer.podLabels must name at least one label of the tool server's Pods: the controller's egress admits those Pods only" org "$NS" -f "$(edited '.toolServer.podLabels = {}')" --set toolServer.podLabels.app\\.kubernetes\\.io/instance=null
 refuses "toolServer.podLabels a string" "toolServer.podLabels must name at least one label" org "$NS" --set-string toolServer.podLabels=openova-mcp
+TR="telemetry.tracesURL must be http://<service>.<namespace>.svc.cluster.local:<port> of the cluster's OpenTelemetry collector, with no path, not"
+refuses "telemetry.tracesURL over https" "$TR \"https://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317\"" org "$NS" --set telemetry.tracesURL=https://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317
+refuses "telemetry.tracesURL by the short Service name" "$TR \"http://opentelemetry-opentelemetry-collector.opentelemetry.svc:4317\"" org "$NS" --set telemetry.tracesURL=http://opentelemetry-opentelemetry-collector.opentelemetry.svc:4317
+refuses "telemetry.tracesURL with a path" "$TR \"http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4318/v1/traces\"" org "$NS" --set telemetry.tracesURL=http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4318/v1/traces
+refuses "telemetry.tracesURL without a port" "$TR \"http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local\"" org "$NS" --set telemetry.tracesURL=http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local
+refuses "telemetry.tracesURL on port 0" "$TR \"http://otel.obs.svc.cluster.local:0\"" org "$NS" --set telemetry.tracesURL=http://otel.obs.svc.cluster.local:0
+refuses "telemetry.tracesURL on port 65536" "$TR \"http://otel.obs.svc.cluster.local:65536\"" org "$NS" --set telemetry.tracesURL=http://otel.obs.svc.cluster.local:65536
+refuses "telemetry.tracesURL empty" "$TR \"\"" org "$NS" --set-string telemetry.tracesURL=
+refuses "telemetry removed" "$TR \"\"" org "$NS" -f "$(edited '.telemetry = null')"
+refuses "telemetry a string" "$TR \"\"" org "$NS" --set-string telemetry=otel
+accepts "telemetry.tracesURL on port 65535" org "$NS" --set telemetry.tracesURL=http://otel.obs.svc.cluster.local:65535
+is "port 65535 reaches the traces of the controller and of the runtimes" \
+  "$(get "$TMP/accepted.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' | yq -N '.telemetry.traces.endpoint + " " + .runtimeDefaults.telemetry.traces.endpoint')" \
+  "http://otel.obs.svc.cluster.local:65535 http://otel.obs.svc.cluster.local:65535"
 refuses "aliases empty" 'aliases must list 1 to 16 model aliases' org "$NS" -f "$(edited '.aliases = []')"
 refuses "aliases a string" 'aliases must list 1 to 16 model aliases' org "$NS" --set-string aliases=agent-default
 refuses "17 aliases" 'aliases must list 1 to 16 model aliases' org "$NS" -f "$(edited '.aliases = ["a00","a01","a02","a03","a04","a05","a06","a07","a08","a09","a10","a11","a12","a13","a14","a15","a16"] | .conformanceProbe.alias = "a00"')"
@@ -297,6 +315,14 @@ is "the controller's database URLs are files of the ConfigMap kagent-database" "
 is "the controller's address is its Service in the Organization's namespace" "$(cfg '.gateway.publicUrl') $(cfg '.push.issuer') $(cfg '.runtimeDefaults.controlPlaneUrl')" \
   "http://kagent-controller.$NS.svc.cluster.local:8083 http://kagent-controller.$NS.svc.cluster.local:8083 http://kagent-controller.$NS.svc.cluster.local:8083"
 is "the kagent harness's built-in tools are off" "$(cfg '.runtimeDefaults.builtinTools.disableBash') $(cfg '.runtimeDefaults.builtinTools.disableFileSearch') $(cfg '.runtimeDefaults.builtinTools.disableAskUser')" "true true true"
+# The collector is the Service of kit slot 20 (bp-opentelemetry), OTLP gRPC on 4317.
+otel="$(yq -N 'select(.kind == "HelmRelease") | "http://" + .spec.releaseName + "-opentelemetry-collector." + .spec.targetNamespace + ".svc.cluster.local:4317"' "$REPO/clusters/_template/bootstrap-kit/20-opentelemetry.yaml")"
+is "kit slot 20 installs the collector as opentelemetry in the namespace opentelemetry" "$otel" "http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317"
+is "the controller and the agent runtimes export their traces over OTLP gRPC to that collector" \
+  "$(cfg '.telemetry.traces.endpoint + " " + .telemetry.traces.protocol + " " + .runtimeDefaults.telemetry.traces.endpoint + " " + .runtimeDefaults.telemetry.traces.protocol')" "$otel grpc $otel grpc"
+is "traces are the one signal, with an endpoint and a protocol only" \
+  "$(cfg '[.telemetry, .runtimeDefaults.telemetry] | .[] | keys | join(",")' | tr '\n' ' ')$(cfg '[.telemetry.traces, .runtimeDefaults.telemetry.traces] | .[] | keys | join(",")' | tr '\n' ' ')" \
+  "traces traces endpoint,protocol endpoint,protocol "
 for h in kagent claude codex; do
   is "harnessImages.$h reaches the controller" "$(cfg ".harnessImages.$h")" "$(yq -N ".harnessImages.$h.repository + \"@\" + .harnessImages.$h.digest" "$V")"
 done
@@ -366,22 +392,33 @@ is "a listed caller is admitted by its selector, and no verifier when none is na
   "k8s:io.kubernetes.pod.namespace=catalyst-system k8s:app.kubernetes.io/name=catalyst-api $WORKERS"
 accepts "the Organization release in another namespace" org other
 is "another Organization's controller admits its own namespace's workers alone, never acme's" "$(admits "$TMP/accepted.yaml")" "k8s:io.kubernetes.pod.namespace=other k8s:ate.dev/worker-pool Exists "
-is "the controller dials DNS, the API, the Substrate, the database, the gateway and the tool server" \
+is "the controller dials DNS, the API, the Substrate, the database, the gateway, the tool server and the collector" \
   "$(cnp "$O" kagent-controller '.spec.egress[] | ((.toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] // .toEntities[0]) + ":" + ([.toPorts[].ports[].port] | join(",")))' | tr '\n' ' ')" \
-  "kube-system:53,53 kube-apiserver:443,6443 ate-system:443 ate-system:8443 $NS:5432 model-gateway:8080 catalyst-system:8080 "
+  "kube-system:53,53 kube-apiserver:443,6443 ate-system:443 ate-system:8443 $NS:5432 model-gateway:8080 catalyst-system:8080 opentelemetry:4317 "
 is "the controller's egress has no CIDR, FQDN, Service or entity rule beyond the API server" \
   "$(cnp "$O" kagent-controller '.spec.egress[] | keys | .[]' | grep -v -x -E 'toEndpoints|toPorts|toEntities' | sort -u | tr '\n' ' ')$(cnp "$O" kagent-controller '.spec.egress[].toEntities[]')" "kube-apiserver"
 is "the gateway and the tool server are admitted in any cluster of the mesh, by Pod label" \
   "$(for i in 5 6; do cnp "$O" kagent-controller ".spec.egress[$i].toEndpoints[] | ((select(has(\"matchLabels\")) | .matchLabels | to_entries | .[] | select(.key != \"k8s:io.kubernetes.pod.namespace\") | .key + \"=\" + .value), (select(has(\"matchExpressions\")) | .matchExpressions[] | .key + \" \" + .operator))"; done | tr '\n' ' ')$(cnp "$O" kagent-controller '.spec.egress | length')" \
-  "k8s:catalyst.openova.io/model-plane=gateway io.cilium.k8s.policy.cluster Exists k8s:app.kubernetes.io/instance=openova-mcp io.cilium.k8s.policy.cluster Exists 7"
+  "k8s:catalyst.openova.io/model-plane=gateway io.cilium.k8s.policy.cluster Exists k8s:app.kubernetes.io/instance=openova-mcp io.cilium.k8s.policy.cluster Exists 8"
 is "the database egress follows the database values" "$(cnp "$TMP/db.yaml" kagent-controller '.spec.egress[4] | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port')" "db:6432"
 is "the gateway and tool-server egress follow their URLs and labels" \
   "$(cnp "$TMP/moved.yaml" kagent-controller '.spec.egress[5,6] | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' | tr '\n' ' ')$(cnp "$TMP/moved.yaml" kagent-controller '.spec.egress[6].toEndpoints[0].matchLabels | to_entries | .[1] | .key + "=" + .value')" \
   "models:9090 tools:7000 k8s:app=mcp"
 is "the workers' policy selects the workers" "$(cnp "$O" kagent-workers '.spec.endpointSelector.matchExpressions[] | .key + " " + .operator')" "ate.dev/worker-pool Exists"
 is "the workers admit the Substrate's router on 8443 alone" "$(cnp "$O" kagent-workers '.spec.ingress[] | .fromEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + "/" + .fromEndpoints[0].matchLabels["k8s:app"] + ":" + .toPorts[0].ports[0].port' | tr '\n' ' ')" "ate-system/atenet-router:8443 "
-is "the workers dial DNS, the egress gateway and the controller" "$(cnp "$O" kagent-workers '.spec.egress[] | (.toEndpoints[0].matchLabels["k8s:app"] // .toEndpoints[0].matchLabels["k8s:k8s-app"] // .toEndpoints[0].matchLabels["app.kubernetes.io/component"]) + ":" + ([.toPorts[].ports[].port] | join(","))' | tr '\n' ' ')" \
-  "kube-dns:53,53 atenet-egress:8443 controller:8083 "
+is "the workers dial DNS, the egress gateway, the controller and the collector" "$(cnp "$O" kagent-workers '.spec.egress[] | (.toEndpoints[0].matchLabels["k8s:app"] // .toEndpoints[0].matchLabels["k8s:k8s-app"] // .toEndpoints[0].matchLabels["app.kubernetes.io/component"] // .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"]) + ":" + ([.toPorts[].ports[].port] | join(","))' | tr '\n' ' ')" \
+  "kube-dns:53,53 atenet-egress:8443 controller:8083 opentelemetry:4317 "
+# collector <file>: the controller's and the workers' rule to the collector, as
+# selectors/keys of the selector/labels/ports.
+collector() { for p in kagent-controller:7 kagent-workers:3; do cnp "$1" "${p%:*}" ".spec.egress[${p#*:}] | (.toEndpoints | length | tostring) + \"/\" + (.toEndpoints[0] | keys | join(\",\")) + \"/\" + (.toEndpoints[0].matchLabels | to_entries | .[] | .key + \"=\" + .value) + \"/\" + ([.toPorts[].ports[] | .port + \"/\" + .protocol] | join(\",\"))"; done | tr '\n' ' '; }
+is "the collector is reached by its namespace alone, on its port, with no cluster term (the local collector)" "$(collector "$O")" \
+  "1/matchLabels/k8s:io.kubernetes.pod.namespace=opentelemetry/4317/TCP 1/matchLabels/k8s:io.kubernetes.pod.namespace=opentelemetry/4317/TCP "
+accepts "the collector elsewhere" org "$NS" --set telemetry.tracesURL=http://otel.obs.svc.cluster.local:14317
+is "the collector's rules follow telemetry.tracesURL" "$(collector "$TMP/accepted.yaml")" \
+  "1/matchLabels/k8s:io.kubernetes.pod.namespace=obs/14317/TCP 1/matchLabels/k8s:io.kubernetes.pod.namespace=obs/14317/TCP "
+is "the traces of the controller and of the runtimes follow telemetry.tracesURL" \
+  "$(get "$TMP/accepted.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' | yq -N '.telemetry.traces.endpoint + " " + .runtimeDefaults.telemetry.traces.endpoint')" \
+  "http://otel.obs.svc.cluster.local:14317 http://otel.obs.svc.cluster.local:14317"
 is "the controller's Pods and the workers are enforced" "$(get "$O" Deployment kagent-controller '.spec.template.metadata.labels["policy.cilium.io/enforced"]') $(get "$O" WorkerPool kagent-default '.spec.template.labels["policy.cilium.io/enforced"]')" "true true"
 accepts "networkPolicy.enabled false" org "$NS" --set networkPolicy.enabled=false
 is "networkPolicy.enabled false renders no policy" "$(count "$TMP/accepted.yaml" CiliumNetworkPolicy)" "0"

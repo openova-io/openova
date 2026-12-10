@@ -275,5 +275,12 @@ refused on it; a later build passes. */}}
 {{- if and .Values.publish.enabled (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" (toString .Values.publish.hostname))) }}
 {{- fail (printf "publish.hostname must be the host name the shared Gateway serves the model gateway at to this Sovereign's children, models.<sovereign-fqdn>, when publish.enabled is true, not %q" (toString .Values.publish.hostname)) }}
 {{- end }}
+{{- $tracing := "" }}
+{{- if kindIs "map" .Values.tracing }}
+{{- $tracing = toString .Values.tracing.url }}
+{{- end }}
+{{- if or (not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[1-9][0-9]{0,4}$" $tracing)) (gt (int (regexReplaceAll "^.*:" $tracing "")) 65535) }}
+{{- fail (printf "tracing.url must be http://<service>.<namespace>.svc.cluster.local:<port> of the cluster's OpenTelemetry collector, with no path, not %q" $tracing) }}
+{{- end }}
 {{- end }}
 {{- end }}

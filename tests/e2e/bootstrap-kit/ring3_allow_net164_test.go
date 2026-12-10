@@ -1483,7 +1483,9 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		}
 	}
 	sort.Strings(orgRules)
-	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak ingress 8080/TCP org,corporate both", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
+	// The collector's rule on 4317 admits the traces of the agent runtimes of the
+	// Organizations (AIP-280).
+	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
 		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
 	}
 

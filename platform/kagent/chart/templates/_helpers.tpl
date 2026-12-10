@@ -162,6 +162,13 @@ ate-system (the Substrate's own); every value of its part is checked below.
 {{- if or (not (kindIs "map" .Values.toolServer.podLabels)) (not .Values.toolServer.podLabels) }}
 {{- fail "toolServer.podLabels must name at least one label of the tool server's Pods: the controller's egress admits those Pods only" }}
 {{- end }}
+{{- $traces := "" }}
+{{- if kindIs "map" .Values.telemetry }}
+{{- $traces = toString .Values.telemetry.tracesURL }}
+{{- end }}
+{{- if or (not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[1-9][0-9]{0,4}$" $traces)) (gt (int (regexReplaceAll "^.*:" $traces "")) 65535) }}
+{{- fail (printf "telemetry.tracesURL must be http://<service>.<namespace>.svc.cluster.local:<port> of the cluster's OpenTelemetry collector, with no path, not %q" $traces) }}
+{{- end }}
 {{- if or (not (kindIs "slice" .Values.aliases)) (lt (len .Values.aliases) 1) (gt (len .Values.aliases) 16) }}
 {{- fail "aliases must list 1 to 16 model aliases" }}
 {{- end }}

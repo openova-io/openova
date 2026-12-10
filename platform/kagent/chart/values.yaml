@@ -92,6 +92,18 @@ toolServer:
   podLabels:
     app.kubernetes.io/instance: openova-mcp
 
+# The cluster's OpenTelemetry collector (bp-opentelemetry, OTLP over gRPC) the
+# controller and the agent runtimes export their traces to (telemetry.traces of
+# the controller and of runtimeDefaults): the spans of an agent's turns, model
+# calls and tool calls, with the gen_ai.* attributes of the runtime. The
+# collector runs on every node of each region and its Service keeps traffic on
+# the node, so a sender reaches its own region's collector; the egress of both
+# fences admits the collector's namespace on this port. The form is
+# http://<service>.<namespace>.svc.cluster.local:<port>, with no path: a gRPC
+# exporter takes none.
+telemetry:
+  tracesURL: http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317
+
 # Other Pods allowed to call the controller on port 8083, each {namespace,
 # podLabels}; none by default: whoever needs the port lists itself. A caller can
 # state any user to the controller in trusted-proxy mode, as auth.trustedProxy

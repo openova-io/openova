@@ -58,6 +58,12 @@ back end): until the response headers, the largest firstByteTimeoutSeconds of
 the served aliases; between two frames of the body, the largest
 requestTimeoutSeconds of the served aliases (an alias of a disabled task back
 end counts for neither).
+model-tracing, on the Gateway (the API sets frontend only on a Gateway): the
+trace of every request goes to tracing.url, the cluster's OpenTelemetry
+collector, over OTLP gRPC, its spans carrying the gen_ai.* attributes the proxy
+sets. randomSampling "true" starts a trace for a request with no traceparent
+(unset, the API traces none of them); a sampled traceparent is followed and an
+unsampled one honoured, the API's defaults.
 backend-timeout-<backend>, on each meter Service: the deadline of the
 request, the largest requestTimeoutSeconds of the aliases of that back end.
 The gateway has no time-out per model. The models of transcription name their
@@ -187,6 +193,24 @@ spec:
     timeouts:
       request: {{ include "model-gateway.maxTimeout" (dict "ctx" . "backend" "" "field" "firstByteTimeoutSeconds") }}s
       responseIdle: {{ include "model-gateway.maxTimeout" (dict "ctx" . "backend" "" "field" "requestTimeoutSeconds") }}s
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: model-tracing
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+  frontend:
+    tracing:
+      url: {{ .Values.tracing.url }}
+      protocol: GRPC
+      randomSampling: "true"
 {{- range (include "model-gateway.enabledBackends" . | fromJsonArray) }}
 {{- $t := include "model-gateway.maxTimeout" (dict "ctx" $ "backend" .key "field" "requestTimeoutSeconds") }}
 {{- if ne $t "0" }}

@@ -7,7 +7,10 @@ kagent-database, with no password in them; it reaches the Substrate with its Pod
 Certificate (clientCertFile) and checks the Substrate's servers against the
 service-DNS trust bundle (caFile); the harness images are pinned by digest; the
 built-in ask-user, bash and file-search tools of the kagent harness are off, so
-an agent acts only through the tools of the platform's tool server.
+an agent acts only through the tools of the platform's tool server; the
+controller (telemetry) and the agent runtimes (runtimeDefaults.telemetry) export
+their traces over OTLP gRPC to telemetry.tracesURL, the cluster's collector, and
+no other signal (an absent signal is off).
 */ -}}
 {{- if not .Values.cluster }}
 {{- $gw := include "kagent.gatewayURL" . }}
@@ -67,7 +70,10 @@ data:
       logging:
         level: info
       memory: 1Gi
-      telemetry: {}
+      telemetry:
+        traces:
+          endpoint: {{ .Values.telemetry.tracesURL }}
+          protocol: grpc
     sandboxes:
       cpu: "1"
       defaultTtl: 3600s
@@ -88,7 +94,10 @@ data:
       caFile: /run/substrate-servicedns/trust-bundle.pem
       clientCertFile: /run/substrate-podidentity/credential-bundle.pem
       routerUrl: https://atenet-router.ate-system.svc:443
-    telemetry: {}
+    telemetry:
+      traces:
+        endpoint: {{ .Values.telemetry.tracesURL }}
+        protocol: grpc
 ---
 apiVersion: v1
 kind: ConfigMap
