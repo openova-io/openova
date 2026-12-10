@@ -25,19 +25,19 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 07:01 UTC on 10 Dec):
+**Today in five lines** (the 24 hours to 07:15 UTC on 10 Dec):
 
 1. **Fires:** none in the last 24 hours.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 15**, 75 points: PRD-511, BSS-202, ACC-111, NET-310, BSS-107, ACC-122, AIP-321, AIP-203, SOV-182, INF-230, SVC-320, CMP-141, ACC-112, CMP-125 and 1 more.
+4. **Plan tasks merged: 14**, 70 points: BSS-202, ACC-111, NET-310, BSS-107, ACC-122, AIP-321, AIP-203, SOV-182, INF-230, SVC-320, CMP-141, ACC-112, CMP-125, NET-181.
 5. **On the environment:** no candidate, no wipe and no restore.
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 07:01 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 07:15 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
@@ -904,7 +904,7 @@ hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov
 
 ## Right now
 
-Measured from GitHub at 07:01 UTC on 10 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 07:15 UTC on 10 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
@@ -936,7 +936,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | **Work left** | **832 points**. Not yet merged, of 3,458 points in the plan; 2,626 merged. |
 | **Tasks not yet merged** | **247**. Of 1,094 tasks in the plan; 847 merged. |
 | **Scope growth** | **+39% in 28 days**. +971 points since the start, from 2,487 to 3,458; 267 tasks added, +722 points; 16 dropped, -50 points; 129 open tasks re-sized, +299 points; 34 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,449 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 10 Dec 07:01 UTC; not merged: 247 tasks, 832 points; merged, not deployed: 237 tasks, 934 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
+| **Not yet validated on the environment** | **3,449 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 10 Dec 07:15 UTC; not merged: 247 tasks, 832 points; merged, not deployed: 237 tasks, 934 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
 | **Projected end** | **28 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
 | **Velocity, last 3 days** | **45 points a day**. 135 points (32 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
@@ -973,7 +973,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 7 Dec | 3,452 | 908 | 0 | 20 | 78 | 0 | +7 |
 | 8 Dec | 3,452 | 908 | 0 | 0 | 0 | 0 | +0 |
 | 9 Dec | 3,458 | 847 | 0 | 14 | 67 | 0 | +6 |
-| 10 Dec, to 07:01 | 3,458 | 832 | 0 | 3 | 15 | 0 | +0 |
+| 10 Dec, to 07:15 | 3,458 | 832 | 0 | 3 | 15 | 0 | +0 |
 
 <details><summary>Rises of the scope by 10 points or more: 34 (the dots on the grey line)</summary>
 
@@ -1060,7 +1060,7 @@ How it is measured. Scope is the published plan on main as it stood at each of i
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 07:01 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 07:01 UTC on 10 December.
+Read from git and the gate records on main at 07:15 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 07:01 UTC on 10 December.
 
 | | Tasks |
 |---|---|
