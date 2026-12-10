@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T07:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-10T07:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9655](https://github.com/openova-io/openova/issues/9655) | CLD-144 Provider overlays replace provider-named flags | Other |
 | [#9662](https://github.com/openova-io/openova/issues/9662) | NET-164 Allow rules and enforcement, ring 3 (identity, data, edge helpers) | Other |
 | [#9669](https://github.com/openova-io/openova/issues/9669) | BSS-090 The engine's bus client and outbox | Other |
 | [#9672](https://github.com/openova-io/openova/issues/9672) | CTL-203 Identity clients as a step of the organization-controller | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
 | [#10101](https://github.com/openova-io/openova/issues/10101) | CTL-207 Delete the legacy overlay, the pipeline state and the second client | Other |
 | [#10104](https://github.com/openova-io/openova/issues/10104) | AIP-226 bp-ops-records: chart, Blueprint file, slot 83, caller entry and check | Other |
+| [#10116](https://github.com/openova-io/openova/issues/10116) | ACC-201 Spike: text for review, and the model's fit | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T07:27 | [#10118](https://github.com/openova-io/openova/pull/10118) | #7087 | docs(ledger): plan update |
+| 2026-12-10T07:20 | [#10115](https://github.com/openova-io/openova/pull/10115) | #7087 | docs(ledger): plan update |
+| 2026-12-10T07:16 | [#10113](https://github.com/openova-io/openova/pull/10113) | #7087 | docs(ledger): plan update |
 | 2026-12-10T06:28 | [#10111](https://github.com/openova-io/openova/pull/10111) | #7087 | docs(ledger): plan update |
 | 2026-12-10T06:04 | [#10110](https://github.com/openova-io/openova/pull/10110) | #7087 | docs(ledger): plan update |
 | 2026-12-10T05:28 | [#10109](https://github.com/openova-io/openova/pull/10109) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-09T18:50 | [#10078](https://github.com/openova-io/openova/pull/10078) | #7087 | docs(ledger): plan update |
 | 2026-12-09T18:20 | [#10077](https://github.com/openova-io/openova/pull/10077) | #7087 | docs(ledger): plan update |
 | 2026-12-09T18:11 | [#10076](https://github.com/openova-io/openova/pull/10076) | #7087 | docs(ledger): plan update |
-| 2026-12-09T17:57 | [#10075](https://github.com/openova-io/openova/pull/10075) | #7087 | docs(ledger): plan update |
-| 2026-12-09T17:36 | [#10074](https://github.com/openova-io/openova/pull/10074) | #7087 | docs(ledger): plan update |
-| 2026-12-09T22:14 | [#10073](https://github.com/openova-io/openova/pull/10073) | #10067 | feat(compliance): the posture of an Organization on its own  |
 
 ---
 
