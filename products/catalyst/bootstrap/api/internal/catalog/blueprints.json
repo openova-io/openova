@@ -2352,7 +2352,7 @@
       "visibility": "unlisted",
       "class": "ai-service",
       "lifecycle": "experimental",
-      "version": "0.1.15",
+      "version": "0.1.16",
       "depends": [],
       "shareable": false,
       "contextSchema": null,
