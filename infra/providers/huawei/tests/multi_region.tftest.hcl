@@ -268,18 +268,18 @@ run "tier_b_two_regions_poc" {
     error_message = "huaweicloud_obs_bucket.main must set force_destroy = true so the wipe's tofu destroy removes a bucket that holds objects."
   }
 
-  # #5244 — gateway ELB members span ALL regions' nodes (2 CP + 4 workers +
-  # 4 edge nodes of NET-181 = 10), not just the primary's. Primary-region-only
-  # membership black-holed the gateway EIP for the whole region-a outage on
-  # hw275 G12: the health monitors drained every member and nothing was left
-  # to serve.
+  # #5244 — gateway ELB members span ALL regions' edge nodes (2 regions x 2
+  # edge nodes = 4; NET-183 removed the control-plane and worker members), not
+  # just the primary's. Primary-region-only membership black-holed the gateway
+  # EIP for the whole region-a outage on hw275 G12: the health monitors
+  # drained every member and nothing was left to serve.
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 10 && length(huaweicloud_elb_member.http) == 10
-    error_message = "Gateway ELB pools must contain EVERY region's nodes (10 for 2×(1 CP + 2 workers + 2 edge nodes)) so a region kill leaves the peer region serving the EIP (#5244, NET-181)."
+    condition     = length(huaweicloud_elb_member.https) == 4 && length(huaweicloud_elb_member.http) == 4
+    error_message = "Gateway ELB pools must contain EVERY region's edge nodes (4 for 2×2 edge nodes, and no control-plane or worker node) so a region kill leaves the peer region serving the EIP (#5244, NET-183)."
   }
   assert {
-    condition     = length([for m in local.gateway_lb_members : m if !m.primary]) == 5
-    error_message = "5 of the 10 gateway ELB members must be peer-region (region-b) nodes (#5244, NET-181)."
+    condition     = length([for m in local.gateway_lb_members : m if !m.primary]) == 2
+    error_message = "2 of the 4 gateway ELB members must be peer-region (region-b) edge nodes (#5244, NET-183)."
   }
   # Peer-region members are cross-VPC IP-type members: subnet_id omitted.
   assert {
@@ -297,8 +297,8 @@ run "tier_b_two_regions_poc" {
   # provider cannot send a 0 (utils.ValueIgnoreEmpty drops it), so a planned 0
   # is a change that never converges: every second plan showed 24 of them.
   assert {
-    condition     = length(huaweicloud_elb_member.console_https) == 10 && length(huaweicloud_elb_member.console_http) == 10
-    error_message = "Console ELB pools must contain every region's nodes (10 for 2×(1 CP + 2 workers + 2 edge nodes), NET-181)."
+    condition     = length(huaweicloud_elb_member.console_https) == 4 && length(huaweicloud_elb_member.console_http) == 4
+    error_message = "Console ELB pools must contain every region's edge nodes and no other node (4 for 2×2 edge nodes, NET-183)."
   }
   assert {
     condition = alltrue(flatten([
@@ -406,8 +406,8 @@ run "single_region" {
   # #5244 — single-region keeps the pre-#5244 member shape: all members are
   # same-VPC (subnet_id set), and cross_vpc_backend stays provider-default.
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 5 && length([for m in local.gateway_lb_members : m if !m.primary]) == 0
-    error_message = "Single-region gateway ELB members must be exactly the region's own 5 nodes (1 CP, 2 workers, 2 edge nodes), all primary (no cross-VPC members, #5244, NET-181)."
+    condition     = length(huaweicloud_elb_member.https) == 2 && length([for m in local.gateway_lb_members : m if !m.primary]) == 0
+    error_message = "Single-region gateway ELB members must be exactly the region's own 2 edge nodes, all primary (no cross-VPC members, #5244, NET-183)."
   }
 }
 
@@ -528,22 +528,21 @@ run "edge_pool_two_regions" {
     error_message = "NET-181: an edge mesh rule must admit a mesh range (never 0.0.0.0/0) on all ports of TCP, UDP or ICMP."
   }
   assert {
-    condition     = alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_icmp : r.security_group_id == "sg-mock-1"])
+    condition     = length(huaweicloud_networking_secgroup_rule.ingress_pod_cidr_icmp) > 0 && alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_pod_cidr_icmp : r.security_group_id == "sg-mock-1"])
     error_message = "NET-181: the region node group keeps its own rules; the edge group's id appears only on edge rules."
   }
 
-  # The balancer members: the six existing members keep their indexes and the
-  # four edge members follow, at the weight rule of their region, at the host
-  # ports the edge group admits.
+  # The balancer members: the four edge nodes and nothing else (NET-183), at
+  # the weight rule of their region, at the host ports the edge group admits.
   assert {
     condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
-      jsonencode([for m in pool : m.address]) == jsonencode(["10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.9.9", "10.20.9.9", "10.20.9.9", "10.20.9.9"])
+      jsonencode([for m in pool : m.address]) == jsonencode(["10.20.9.9", "10.20.9.9", "10.20.9.9", "10.20.9.9"])
     ])
-    error_message = "NET-181: every pool must keep its six existing members at indexes 0-5 and add the four edge nodes after them, so adding the pool replaces no member."
+    error_message = "NET-183: the four edge nodes must be the only members of every pool: no control-plane or worker node."
   }
   assert {
     condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
-      jsonencode([for i in [6, 7, 8, 9] : pool[i].weight]) == jsonencode([1, 1, 5, 5]) && pool[6].subnet_id != null && pool[7].subnet_id != null && pool[8].subnet_id == null && pool[9].subnet_id == null
+      jsonencode([for i in [0, 1, 2, 3] : pool[i].weight]) == jsonencode([1, 1, 5, 5]) && pool[0].subnet_id != null && pool[1].subnet_id != null && pool[2].subnet_id == null && pool[3].subnet_id == null
     ])
     error_message = "NET-181: the primary region's edge members must carry weight 1 and the subnet, the secondary region's the secondary weight and no subnet (cross-VPC member)."
   }
@@ -589,8 +588,8 @@ run "edge_pool_size_and_count" {
     error_message = "NET-181: edge_pool.size must not change the workers' flavor or count."
   }
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 6 && alltrue([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : length(rules) == 1]) && length(huaweicloud_networking_secgroup_rule.edge_mesh) == 6
-    error_message = "NET-181: one region with three edge nodes: 6 gateway members (1 CP, 2 workers, 3 edge), 4 host-port rules and 2 mesh ranges x 3 protocols."
+    condition     = length(huaweicloud_elb_member.https) == 3 && alltrue([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : length(rules) == 1]) && length(huaweicloud_networking_secgroup_rule.edge_mesh) == 6
+    error_message = "NET-181: one region with three edge nodes: 3 gateway members (the 3 edge nodes, NET-183), 4 host-port rules and 2 mesh ranges x 3 protocols."
   }
 }
 
@@ -620,6 +619,79 @@ run "edge_pool_fractional_count_refused" {
   }
 
   expect_failures = [var.edge_pool]
+}
+
+# NET-183 — the old entry is closed. The region (node) security group opens no
+# web port: the edge group is the only one that admits 443/80/8443/8080 from
+# 0/0, and the only any-source rules left on the region group are the name
+# server's port 53 (NET-185). A deleted rule has no address in the plan, so the
+# module text is read: every secgroup rule bound to the region group, cut at
+# the end of its block. ICMP comes from the operator ranges and the mesh ranges
+# only; an operator range equal to a mesh range gets no second rule.
+run "old_entry_closed" {
+  command = plan
+
+  override_resource {
+    target = huaweicloud_compute_instance.edge
+    values = {
+      access_ip_v4 = "10.20.9.9"
+    }
+  }
+
+  variables {
+    regions = [
+      {
+        code               = "me-east-215-a"
+        cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      },
+      {
+        code               = "me-east-215-b"
+        cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
+        role               = "secondary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+    admin_cidrs = ["198.51.100.0/28", "10.42.0.0/16"]
+  }
+
+  assert {
+    condition = length([
+      for b in split("\nresource \"huaweicloud_networking_secgroup_rule\" \"", file("${path.module}/main.tf")) : b
+      if strcontains(split("\n}\n", b)[0], "huaweicloud_networking_secgroup.region[") && length(regexall("port_range_(min|max) +=\\s*(443|80|8443|8080)\\n", split("\n}\n", b)[0])) > 0
+    ]) == 0
+    error_message = "NET-183: no rule of the region security group may open a web port (443, 80, 8443 or 8080); the edge group is the only entry."
+  }
+  assert {
+    condition = jsonencode(sort([
+      for b in split("\nresource \"huaweicloud_networking_secgroup_rule\" \"", file("${path.module}/main.tf")) : split("\"", b)[0]
+      if strcontains(split("\n}\n", b)[0], "huaweicloud_networking_secgroup.region[") && length(regexall("remote_ip_prefix +=\\s*\"0\\.0\\.0\\.0/0\"", split("\n}\n", b)[0])) > 0
+    ])) == jsonencode(["ingress_dns_tcp", "ingress_dns_udp"])
+    error_message = "NET-183: the only region group rules open to 0.0.0.0/0 must be the name server's port 53 (ingress_dns_udp, ingress_dns_tcp)."
+  }
+  assert {
+    condition     = jsonencode(sort(keys(huaweicloud_networking_secgroup_rule.ingress_icmp))) == jsonencode(["me-east-215-a|198.51.100.0/28", "me-east-215-b|198.51.100.0/28"]) && alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_icmp) : r.protocol == "icmp" && r.direction == "ingress" && r.remote_ip_prefix == "198.51.100.0/28"])
+    error_message = "NET-183: the operator ICMP rule must admit each operator range once per region, never 0.0.0.0/0, and leave out an operator range that is already a mesh range."
+  }
+  assert {
+    condition = alltrue([for c in local.region_keys :
+      toset(concat([for k, r in huaweicloud_networking_secgroup_rule.ingress_icmp : r.remote_ip_prefix if startswith(k, "${c}|")], [for k, r in huaweicloud_networking_secgroup_rule.ingress_pod_cidr_icmp : r.remote_ip_prefix if startswith(k, "${c}|")])) == toset(concat(local.mesh_ingress_cidrs, var.admin_cidrs))
+    ])
+    error_message = "NET-183: each region group must admit ICMP from exactly the mesh ranges and the operator ranges."
+  }
+  assert {
+    condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
+      length(pool) == 4 && alltrue([for m in pool : m.address == "10.20.9.9"])
+    ])
+    error_message = "NET-183: every balancer pool must hold the four edge nodes and no control-plane or worker node."
+  }
 }
 
 # Scenario 4 (#3110) — the rendered primary-CP cloud-init carries the
@@ -1071,7 +1143,8 @@ run "post_back_sends_handover_peer_kubeconfig" {
 # addresses (every region's control-plane and NAT EIP, as /32) and every
 # region's node subnet and pod range. Cilium WireGuard (51871) admits only the
 # node subnets and pod ranges. The rules for 2379, 51820, 8472 and 6081 are
-# deleted; ICMP is unchanged. No rule of these two families is 0.0.0.0/0.
+# deleted. No rule of these two families is 0.0.0.0/0, and since NET-183 no
+# ICMP rule is either.
 run "peer_ports_closed" {
   command = plan
 
@@ -1135,10 +1208,11 @@ run "peer_ports_closed" {
     error_message = "Every Cilium WireGuard (51871) rule must take its source from the node/pod ranges, never 0.0.0.0/0."
   }
 
-  # ICMP is unchanged: one rule per region, from any source.
+  # NET-183: with no operator range, ICMP reaches the node group only from the
+  # node subnets and pod ranges: no operator ICMP rule, and none from any source.
   assert {
-    condition     = length(huaweicloud_networking_secgroup_rule.ingress_icmp) == 2 && alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_icmp : r.remote_ip_prefix == "0.0.0.0/0"])
-    error_message = "ICMP must stay one rule per region from 0.0.0.0/0 (path-MTU discovery)."
+    condition     = length(huaweicloud_networking_secgroup_rule.ingress_icmp) == 0 && length(huaweicloud_networking_secgroup_rule.ingress_pod_cidr_icmp) == 8 && alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_pod_cidr_icmp : contains(local.mesh_ingress_cidrs, r.remote_ip_prefix)])
+    error_message = "NET-183: with admin_cidrs empty, ICMP must come only from the 4 node/pod ranges into each of the 2 region groups (8 rules), never from 0.0.0.0/0."
   }
 }
 

@@ -225,7 +225,8 @@ locals {
   # (node:4240) and endpoint (pod:4240) paths — every worker stayed 1/1 — which
   # flipped the console to a FALSE "region Degraded" even though the pod
   # datapath was healthy (cross-region ICMP + CNPG replica streaming, RPO=0).
-  # ICMP survived because ingress_icmp is already 0.0.0.0/0.
+  # Cross-region ICMP is delivered by ingress_pod_cidr_icmp below (NET-183
+  # closed the 0.0.0.0/0 ICMP rule of this group).
   #
   # Permit every mesh region's node subnet + pod CIDR (PRIVATE ranges only,
   # never 0.0.0.0/0) so the native CP path is delivered. On a single-region
@@ -460,8 +461,7 @@ resource "huaweicloud_vpc_subnet" "region" {
 # ── Security group per region ─────────────────────────────────────────────
 #
 # Default-deny ingress with explicit allow rules for:
-#   - TCP 443  — Cilium Gateway (HTTPS) from 0/0
-#   - TCP 80   — Cilium Gateway (HTTP, ACME HTTP-01 + .well-known) from 0/0
+#   - TCP and UDP 53 — the Sovereign's name servers, from 0/0 (NET-185)
 #   - TCP 6443 — k3s apiserver, only from var.admin_cidrs, the Sovereign's
 #                own public addresses and every region's node subnet and pod
 #                range (NET-011); the provisioner's ranges are opened by the
@@ -475,12 +475,19 @@ resource "huaweicloud_vpc_subnet" "region" {
 #   No rule for TCP 2379, UDP 51820, UDP 8472 or UDP 6081.
 #   §854 (NodePorts absolutely forbidden): NO 30000-32767 rule is opened
 #                anywhere. The Sovereign Gateway uses cilium 1.19.3 gateway-api
-#                hostNetwork mode — cilium-envoy binds node:443/:80 directly and
-#                the gateway ELB targets those host ports (covered by the TCP
-#                443/80 rules above). The 1.16.5-era ELB→node:<nodePort>
+#                hostNetwork mode — cilium-envoy binds node:443/:80 directly on
+#                the edge nodes, and the gateway and console ELBs target those
+#                host ports on the edge nodes only (the edge group below opens
+#                443/80/8443/8080). The 1.16.5-era ELB→node:<nodePort>
 #                forwarding (#4690/#4691) is retired — no nodePort remains.
 #   - TCP 22  — only when ssh_allowed_cidrs is non-empty
-#   - ICMP    — for path-MTU + ping diagnostics
+#   - ICMP    — from every region's node subnet and pod range
+#                (ingress_pod_cidr_icmp) and from var.admin_cidrs, for
+#                path-MTU + ping diagnostics; never from 0/0
+#
+# NET-183: no web port (443/80/8443/8080) is open on this group. The control
+# plane and worker nodes are no load-balancer members; the edge node pool is
+# the only entry from the internet.
 #
 # Egress is wide-open (default Huawei behavior); the Sovereign needs
 # unconstrained egress to pull from ghcr.io/harbor.openova.io/github.com
@@ -490,59 +497,6 @@ resource "huaweicloud_networking_secgroup" "region" {
 
   name        = "${local.name_prefix}-${each.key}-sg"
   description = "Catalyst Sovereign ${var.sovereign_fqdn} security group for region ${each.key}"
-}
-
-resource "huaweicloud_networking_secgroup_rule" "ingress_443" {
-  for_each          = { for r in var.regions : r.code => r }
-  security_group_id = huaweicloud_networking_secgroup.region[each.key].id
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 443
-  port_range_max    = 443
-  remote_ip_prefix  = "0.0.0.0/0"
-  description       = "Cilium Gateway HTTPS"
-}
-
-# #4706 — console gateway hostNetwork ports (8443/8080): the console ELB
-# forwards public :443/:80 to these node host ports. Same 0/0 shape as the
-# 443 rule above (traffic still fronts through the console ELB EIP).
-resource "huaweicloud_networking_secgroup_rule" "ingress_8443" {
-  for_each          = { for r in var.regions : r.code => r }
-  security_group_id = huaweicloud_networking_secgroup.region[each.key].id
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 8443
-  port_range_max    = 8443
-  remote_ip_prefix  = "0.0.0.0/0"
-  description       = "Cilium Gateway HTTPS"
-}
-
-
-resource "huaweicloud_networking_secgroup_rule" "ingress_8080" {
-  for_each          = { for r in var.regions : r.code => r }
-  security_group_id = huaweicloud_networking_secgroup.region[each.key].id
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 8080
-  port_range_max    = 8080
-  remote_ip_prefix  = "0.0.0.0/0"
-  description       = "Cilium Gateway HTTPS"
-}
-
-
-resource "huaweicloud_networking_secgroup_rule" "ingress_80" {
-  for_each          = { for r in var.regions : r.code => r }
-  security_group_id = huaweicloud_networking_secgroup.region[each.key].id
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 80
-  port_range_max    = 80
-  remote_ip_prefix  = "0.0.0.0/0"
-  description       = "Cilium Gateway HTTP (ACME + .well-known)"
 }
 
 # NET-185 — the Sovereign's name servers answer on public port 53, over UDP
@@ -637,14 +591,23 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_clustermesh_proxy" {
   description       = "Cilium clustermesh-proxy host-socket dial (mTLS-protected) — src ${each.key}"
 }
 
+# NET-183 — ICMP (path-MTU + ping diagnostics) from the operator ranges
+# (var.admin_cidrs) only, never 0.0.0.0/0. Every region's node subnet and pod
+# range already get ICMP from ingress_pod_cidr_icmp below; an operator range
+# equal to one of them is left out here, because the cloud refuses a second
+# rule with the same protocol and source in one group. One rule per target
+# region and per source; static keys.
 resource "huaweicloud_networking_secgroup_rule" "ingress_icmp" {
-  for_each          = { for r in var.regions : r.code => r }
-  security_group_id = huaweicloud_networking_secgroup.region[each.key].id
+  for_each = {
+    for pair in setproduct(local.region_keys, setsubtract(toset(var.admin_cidrs), toset(local.mesh_ingress_cidrs))) :
+    "${pair[0]}|${pair[1]}" => { region = pair[0], cidr = pair[1] }
+  }
+  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "icmp"
-  remote_ip_prefix  = "0.0.0.0/0"
-  description       = "ICMP (path-MTU + ping diagnostics)"
+  remote_ip_prefix  = each.value.cidr
+  description       = "ICMP (path-MTU + ping diagnostics) — operator src ${each.value.cidr}"
 }
 
 # Wave 5.82 (Refs #2419): optional 22/tcp ingress for recovery-script SSH.
@@ -780,7 +743,8 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_ssh" {
 # and sit in this group alone, not in the region group above. It admits:
 #   - TCP 443, 80, 8443, 8080 from 0/0 — the four gateway host ports the
 #     gateway and console balancers forward to (cilium-envoy binds them on the
-#     node; no NodePort is opened)
+#     node; no NodePort is opened). Since NET-183 these are the only web rules
+#     open to 0/0 in the module: the region group opens none.
 #   - TCP, UDP and ICMP from local.mesh_ingress_cidrs (every region's node
 #     subnet and pod range): the control plane, the other nodes and the
 #     cluster mesh
@@ -788,8 +752,8 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_ssh" {
 # region group above already admits these nodes, whose addresses are in the
 # region's node subnet. Egress stays open (default Huawei behavior), as on the
 # region group. The four world-open rules name their port as a literal, one
-# resource per port as the region group's ingress_443/8443/8080/80, so that
-# network guard G1 can read and count every rule open to 0.0.0.0/0.
+# resource per port, so that network guard G1 can read and count every rule
+# open to 0.0.0.0/0.
 resource "huaweicloud_networking_secgroup" "edge" {
   for_each = { for r in var.regions : r.code => r }
 
@@ -1878,7 +1842,7 @@ resource "huaweicloud_obs_bucket" "main" {
 # member node:443/:80. With cilium 1.19.3's gateway-api hostNetwork mode
 # (bp-cilium 1.4.8; the 1.16.x host-bind bug that forced the interim
 # ELB→node:<nodePort> shape of #4690/#4691 is fixed), cilium-envoy — a
-# hostNetwork DaemonSet — binds node:443/:80 DIRECTLY on every node. The
+# hostNetwork DaemonSet — binds node:443/:80 DIRECTLY on every edge node. The
 # member ports are durable and known at Phase-0 apply, so the front door is
 # correct from first apply: no placeholder, no post-convergence nodePort
 # discovery, no nodePort anywhere (§854 honored literally).
@@ -1969,10 +1933,12 @@ resource "huaweicloud_elb_listener" "http" {
   description     = "TCP passthrough — ACME HTTP-01 + .well-known + HTTP→HTTPS redirect at the gateway"
 }
 
-# MESH-WIDE node private IPs — consumed by BOTH the gateway ELB (elb_primary)
-# members here and the CONSOLE ELB (elb_console) members below. cilium-envoy
-# (hostNetwork DaemonSet, gateway-api hostNetwork mode #4706) binds
-# node:443/:80 on EVERY node in EVERY region, so every node is a valid member.
+# MESH-WIDE edge node private IPs — consumed by BOTH the gateway ELB
+# (elb_primary) members here and the CONSOLE ELB (elb_console) members below.
+# cilium-envoy (hostNetwork DaemonSet, gateway-api hostNetwork mode #4706)
+# binds the gateway host ports on the edge nodes of every region only (NET-182),
+# so the edge nodes are the only valid members (NET-183): no control-plane or
+# worker node is a member, and their security group opens no web port.
 #
 # #5244 region-kill failover: members were previously PRIMARY-REGION-ONLY, so
 # on a region-a kill the ELB health monitors drained every member and the
@@ -1989,8 +1955,7 @@ resource "huaweicloud_elb_listener" "http" {
 # durable gateway host ports (443/80 gateway, 8443/8080 console) — hostNetwork
 # cilium-envoy host ports, never a nodePort (§854).
 locals {
-  # CPs are `count`-based — index by tofu's list-indexed array.
-  # Workers are `for_each`-based on local.worker_map (key=<region>-<index>).
+  # Edge nodes are `for_each`-based on local.edge_map (key=<region>-<index>).
   # `primary` marks nodes in the ELB's own VPC (region_keys[0]) — they carry
   # the primary subnet_id; peer-region nodes are IP-type members (no subnet,
   # requires cross_vpc_backend on the LB).
@@ -2017,38 +1982,28 @@ locals {
   # routes on the primary is routed on the secondary too.
   gateway_lb_primary_weight = 1
 
-  gateway_lb_members = concat(
-    [for idx, n in local.cp_nodes : {
-      ip      = huaweicloud_compute_instance.control_plane[idx].access_ip_v4
-      primary = n.region == local.region_keys[0]
-    }],
-    [for w in local.worker_nodes : {
-      ip      = huaweicloud_compute_instance.worker["${w.region}-${w.index}"].access_ip_v4
-      primary = w.region == local.region_keys[0]
-    }],
-    # NET-181: the edge node pool joins the four pools beside the existing
-    # members, at the same weight rule. It comes LAST so the count index of
-    # every existing member (huaweicloud_elb_member.https[i] and the others)
-    # is unchanged: adding the pool creates members and replaces none.
-    [for e in local.edge_nodes : {
-      ip      = huaweicloud_compute_instance.edge["${e.region}-${e.index}"].access_ip_v4
-      primary = e.region == local.region_keys[0]
-    }],
-  )
+  # NET-183: the edge node pool (NET-181) is the only member set of the four
+  # pools. The control-plane and worker members are gone; on an existing
+  # Sovereign the count index of every edge member moves, so tofu replaces
+  # those members once (NET-184 keys them by node).
+  gateway_lb_members = [for e in local.edge_nodes : {
+    ip      = huaweicloud_compute_instance.edge["${e.region}-${e.index}"].access_ip_v4
+    primary = e.region == local.region_keys[0]
+  }]
 
   # #4053 console-isolation gate (Refs #4431 #4212). When "true" (default) the
   # dedicated console ELB stack is created; "false" drops it to save one EIP on
   # a 3-EIP single-region validation prov. The member resources fan out per
-  # node, so their count is the node count multiplied by the gate (0 → no
-  # members when isolation is off).
+  # edge node, so their count is the edge node count multiplied by the gate
+  # (0 → no members when isolation is off).
   console_isolation_on = var.console_isolation_enabled == "true"
   console_member_count = local.console_isolation_on ? length(local.gateway_lb_members) : 0
 }
 
-# Gateway ELB members: ALL regions' nodes (CPs + workers). With cilium
-# 1.19.3's gateway-api hostNetwork mode (#4706), cilium-envoy (a hostNetwork
-# DaemonSet) binds node:443/:80 on EVERY node, so every node is a valid member
-# at the DURABLE host ports — correct from Phase-0 apply, no placeholder, no
+# Gateway ELB members: ALL regions' edge nodes, and no other node (NET-183).
+# With cilium 1.19.3's gateway-api hostNetwork mode (#4706), cilium-envoy (a
+# hostNetwork DaemonSet) binds node:443/:80 on every edge node (NET-182), so
+# every edge node is a valid member at the DURABLE host ports — correct from Phase-0 apply, no placeholder, no
 # post-convergence nodePort discovery, no nodePort anywhere (§854).
 # #5244: peer-region nodes are cross-VPC IP-type members (subnet_id omitted —
 # the ELB reaches them over the mesh VPC peering), so a region-a kill leaves
@@ -2201,11 +2156,12 @@ resource "huaweicloud_elb_listener" "console_http" {
   description     = "TCP passthrough — console HTTP→HTTPS redirect"
 }
 
-# Console ELB members: the SAME mesh-wide node set as the primary ELB
+# Console ELB members: the SAME mesh-wide edge node set as the primary ELB
 # (#5244 — the console EIP black-holed on region-kill for the same
-# region-a-only-membership root cause). The console gateway binds
-# node:8443/:8080 (host ports, NOT nodePorts — #4715) on every node in every
-# region; peer-region nodes are cross-VPC IP-type members like the gateway's.
+# region-a-only-membership root cause; NET-183 — edge nodes only). The console
+# gateway binds node:8443/:8080 (host ports, NOT nodePorts — #4715) on every
+# edge node in every region; peer-region edge nodes are cross-VPC IP-type
+# members like the gateway's.
 resource "huaweicloud_elb_member" "console_https" {
   count         = local.console_member_count
   pool_id       = huaweicloud_elb_pool.console_https[0].id
