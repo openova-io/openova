@@ -12,8 +12,12 @@
  * A control opens (open=<control>) its checks with their counts from R15 and
  * the workloads of each that fail or warn, read from route R3 on the same
  * cluster: a mapped control fails on either result.
+ *
+ * A framework the route answered for exports (route R17, CMP-125) as the OSCAL
+ * assessment-results document of the same scope and drafts, saved as served.
  */
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { ORGANIZATION_HUB } from '@/lib/liveStream'
 import { errorSentence } from './api'
 import type { Hub } from './PostureLayout'
 import { DataTable } from './kit/DataTable'
@@ -25,7 +29,7 @@ import { colsOf } from './state'
 import { FailingTable } from './security/CheckList'
 import type { FrameworkRow } from './security/reads'
 import { NA } from './security/VulnerabilitiesView'
-import { LEAVE, ROUTE, typeText, useFailOrWarn, useFramework, useWhere, type FrameworkAnswer, type FrameworkCheck, type FrameworkControl, type Where } from './frameworks'
+import { LEAVE, oscalResults, ROUTE, typeText, useFailOrWarn, useFramework, useWhere, type FrameworkAnswer, type FrameworkCheck, type FrameworkControl, type Where } from './frameworks'
 
 const dim = 'text-[var(--color-text-dim)]'
 
@@ -192,6 +196,8 @@ export function FrameworkDetail({ hub }: { hub: Hub }) {
       <FrameworkTiles id={fid} row={row} why={why} />
       <ScoreLine row={row} why={why} />
       <NotAssessedLine row={row} why={why} />
+      {/* No route of an Organization serves the export (R17, CMP-141): its hub offers none. */}
+      {row && sov !== ORGANIZATION_HUB ? <OSCALExport key={`${fid}\u0000${hub.scope?.scope ?? ''}\u0000${hub.scope?.id ?? ''}\u0000${where.drafts}`} hub={hub} drafts={where.drafts} /> : null}
       {row && q.data ? (
         row.reason ? (
           <p data-testid="posture-fw-controls-unknown" className={`text-sm ${dim}`}>Not known: {row.reason}.</p>
@@ -213,6 +219,50 @@ export function FrameworkDetail({ hub }: { hub: Hub }) {
       ) : null}
       <ControlDrawer hub={hub} answer={row ? q.data : undefined} why={why} cluster={where.cluster} />
     </div>
+  )
+}
+
+/** Saves text as the file name.json; false when the browser has no object URLs to save it with. */
+function saveJSON(name: string, text: string): boolean {
+  if (typeof URL.createObjectURL !== 'function') return false
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  a.download = `${name}.json`
+  a.click()
+  URL.revokeObjectURL(a.href)
+  return true
+}
+
+/**
+ * Route R17: saves the framework judged over the scope of the view as an OSCAL
+ * assessment-results document, the bytes the route writes, and says why when the
+ * export fails. The parent keys it by the framework, the scope and the drafts, so
+ * that a sentence never outlives the view it was written for.
+ */
+function OSCALExport({ hub, drafts }: { hub: Hub; drafts: boolean }) {
+  const { sov, scope, fid } = hub
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState('')
+  const save = async () => {
+    setBusy(true)
+    setFailed('')
+    try {
+      if (!saveJSON(`assessment-results-${fid}`, await oscalResults(sov, scope, fid, drafts))) {
+        setFailed(`The OSCAL export of ${fid} was read, but this browser cannot save a file.`)
+      }
+    } catch (e) {
+      setFailed(`The OSCAL export of ${fid} failed. ${errorSentence(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <p className="mb-2 text-xs">
+      <button type="button" data-testid="posture-fw-oscal" disabled={busy} onClick={() => void save()} className="rounded border border-[var(--color-border)] px-2 py-0.5">
+        {busy ? 'Exporting the OSCAL assessment results…' : 'Export as OSCAL assessment results'}
+      </button>
+      {failed ? <span data-testid="posture-fw-oscal-error" className={`ml-2 ${dim}`}>{failed}</span> : null}
+    </p>
   )
 }
 

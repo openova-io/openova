@@ -1085,12 +1085,13 @@ checks:
 - id: CMP-G25
   title: Export counts equal the framework route
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Export counts equal the framework route
+  implementation: tests/acceptance/sovereign/internal/suite/check_oscal_export.go
   delivered_by: CMP-125
 - id: CMP-G26
   title: After hand-over the audit window is closed by the hand-over variable in every region

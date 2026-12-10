@@ -207,14 +207,23 @@ export function errorSentence(e: unknown): string {
   return `The route answered ${e instanceof Error ? e.message : String(e)}.`
 }
 
+/** The error of an answer other than 200: the decision routes (R8 to R11) write their text as message, the others as detail. */
+async function failure(res: Response): Promise<PostureError> {
+  const body = (await res.json().catch(() => null)) as { error?: string; detail?: string; message?: string } | null
+  return new PostureError(res.status, body?.error ?? '', body?.detail ?? body?.message ?? '')
+}
+
 export async function getJSON<T>(url: string): Promise<T> {
   const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
-  if (!res.ok) {
-    // The decision routes (R8 to R11) write their text as message, the others as detail.
-    const body = (await res.json().catch(() => null)) as { error?: string; detail?: string; message?: string } | null
-    throw new PostureError(res.status, body?.error ?? '', body?.detail ?? body?.message ?? '')
-  }
+  if (!res.ok) throw await failure(res)
   return (await res.json()) as T
+}
+
+/** The body of a JSON route as the bytes it writes (the OSCAL export, route R17: the file is the document as served). */
+export async function getText(url: string): Promise<string> {
+  const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
+  if (!res.ok) throw await failure(res)
+  return res.text()
 }
 
 /** The base of the compliance routes: the Sovereign's, or the Organization's of the session on ORGANIZATION_HUB (CMP-141). */

@@ -11,7 +11,7 @@
  * of a control opens the workloads that fail or warn on it, read from route R3
  * on the same cluster: a mapped control fails on either result.
  */
-import { errorSentence, getJSON, SOVEREIGN, url, useRoute, type FindingRow, type Page, type Scope } from './api'
+import { errorSentence, getJSON, getText, SOVEREIGN, url, useRoute, type FindingRow, type Page, type Scope } from './api'
 import { meSentence, useMe } from './decisions'
 import type { Hub } from './PostureLayout'
 import type { PostureState } from './state'
@@ -84,6 +84,11 @@ export function useFramework(sov: string, scope: Scope, fid: string, drafts: boo
   return useRoute(sov, ['framework', fid, drafts], enabled && fid ? scope : null, () =>
     getJSON<FrameworkAnswer>(url(sov, `/frameworks/${encodeURIComponent(fid)}`, scope ?? SOVEREIGN, '', { drafts: drafts ? 'true' : '' })),
   scope)
+}
+
+/** R17: framework fid judged over the scope as an OSCAL 1.1.2 assessment-results document, the bytes the route writes (drafts as R15 is asked). */
+export function oscalResults(sov: string, scope: Scope, fid: string, drafts: boolean): Promise<string> {
+  return getText(url(sov, '/export/oscal', scope ?? SOVEREIGN, '', { document: 'assessment-results', framework: fid, drafts: drafts ? 'true' : '' }))
 }
 
 /** R3 on the cluster R15 reads: the workloads whose result of one check is fail, and those whose result is warn ('' check: reads nothing). */
