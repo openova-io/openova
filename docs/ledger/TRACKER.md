@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T23:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-10T23:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9708](https://github.com/openova-io/openova/issues/9708) | CLD-145 Give live Sovereigns their provider-pack Kustomization | Other |
 | [#9710](https://github.com/openova-io/openova/issues/9710) | CMP-150 Regions and producers: the Clusters view | Other |
 | [#9715](https://github.com/openova-io/openova/issues/9715) | PRD-212 Allow file for namespace model-serving | Other |
 | [#9717](https://github.com/openova-io/openova/issues/9717) | CMP-098 Sensor to the current line | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10151](https://github.com/openova-io/openova/issues/10151) | CLD-222 PostgreSQL, native side: unit module day2/postgresinstance and Compositi | Other |
 | [#10163](https://github.com/openova-io/openova/issues/10163) | CTL-208 Delete the org-tenants Flux source | Other |
 | [#10171](https://github.com/openova-io/openova/issues/10171) | NET-183 Close the old entry | Other |
+| [#10174](https://github.com/openova-io/openova/issues/10174) | AIP-241 Correlator: template, schema, prompt, evaluation set, and the evaluation | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T23:23 | [#10173](https://github.com/openova-io/openova/pull/10173) | #7087 | docs(ledger): plan update |
 | 2026-12-10T22:59 | [#10170](https://github.com/openova-io/openova/pull/10170) | #7087 | docs(ledger): plan update |
 | 2026-12-10T20:12 | [#10169](https://github.com/openova-io/openova/pull/10169) | #7087 | docs(ledger): plan update |
 | 2026-12-10T20:03 | [#10168](https://github.com/openova-io/openova/pull/10168) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T11:13 | [#10138](https://github.com/openova-io/openova/pull/10138) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:57 | [#10137](https://github.com/openova-io/openova/pull/10137) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:35 | [#10136](https://github.com/openova-io/openova/pull/10136) | #7087 | docs(ledger): plan update |
-| 2026-12-10T10:03 | [#10135](https://github.com/openova-io/openova/pull/10135) | #7087 | docs(ledger): plan update |
 
 ---
 
