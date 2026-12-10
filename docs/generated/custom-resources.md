@@ -45,3 +45,4 @@ This file says what the tree defines. It does not say what a cluster has install
 | ScanPolicy | machines.openova.io | v1alpha1 | Namespaced | scanpolicies | platform/machine-operations/chart/crds/scanpolicies.yaml | yes |
 | Instrumentation | opentelemetry.io | v1alpha1 | Namespaced | instrumentations | platform/opentelemetry-operator/chart/crds/instrumentation-crd.yaml | no |
 | Organization | orgs.openova.io | v1 | Cluster | organizations | products/catalyst/chart/crds/organization.yaml | yes |
+| PartnerClient | orgs.openova.io | v1alpha1 | Namespaced | partnerclients | products/catalyst/chart/crds/partnerclient.yaml | yes |

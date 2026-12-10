@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 const informerNS = "open-banking"
@@ -107,7 +109,7 @@ func (f *informerFixture) expect(t *testing.T, prefix string) {
 
 func (f *informerFixture) partnerState(t *testing.T) string {
 	t.Helper()
-	app, ok, err := f.holder.Application(context.Background(), "acme-pay.wallet")
+	app, ok, err := f.holder.Application(context.Background(), "acme-pay.wallet.acme")
 	if err != nil || !ok {
 		t.Fatalf("lookup: %v %v", ok, err)
 	}
@@ -158,6 +160,44 @@ func TestInformerLoadsAndFollowsTheConfigMap(t *testing.T) {
 	f.expect(t, "definitions: ConfigMap open-banking/fingate-definitions was deleted")
 	if f.partnerState(t) != "suspended" {
 		t.Fatal("a deleted ConfigMap changed the definitions in use")
+	}
+}
+
+// TestInformerAsksOnlyGetAndWatchOfTheOneConfigMap holds the reader to Verbs, which the
+// registrar's Role grants on the one ConfigMap by name: a get of that name and a watch with the
+// field selector metadata.name; never a list and never another object.
+func TestInformerAsksOnlyGetAndWatchOfTheOneConfigMap(t *testing.T) {
+	if !slices.Equal(Verbs, []string{"get", "watch"}) {
+		t.Fatalf("Verbs is %v, want [get watch]", Verbs)
+	}
+	f := startInformer(t, cm(ConfigMapName, map[string]string{DataKey: informerDoc("api.bank.example", "approved")}))
+	f.expect(t, "definitions: loaded")
+	f.update(t, cm(ConfigMapName, map[string]string{DataKey: informerDoc("api.bank.example", "suspended")}))
+	f.expect(t, "definitions: loaded") // the update arrived through the watch
+	seen := map[string]bool{}
+	for _, a := range f.client.Actions() {
+		verb := a.GetVerb()
+		switch verb {
+		case "create", "update": // the test's own writes
+			continue
+		case "get":
+			if n := a.(clienttesting.GetAction).GetName(); n != ConfigMapName {
+				t.Fatalf("the informer got the ConfigMap %q", n)
+			}
+		case "watch":
+			if s := a.(clienttesting.WatchAction).GetWatchRestrictions().Fields.String(); s != "metadata.name="+ConfigMapName {
+				t.Fatalf("the informer watched with the field selector %q", s)
+			}
+		default:
+			t.Fatalf("the informer asked %q of %s", verb, a.GetResource().Resource)
+		}
+		if a.GetNamespace() != informerNS || a.GetResource().Resource != "configmaps" {
+			t.Fatalf("the informer asked %s of %s in %q", verb, a.GetResource().Resource, a.GetNamespace())
+		}
+		seen[verb] = true
+	}
+	if !seen["get"] || !seen["watch"] {
+		t.Fatalf("the informer asked %v, want a get and a watch", seen)
 	}
 }
 

@@ -1,0 +1,154 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: partnerclients.orgs.openova.io
+  labels:
+    app.kubernetes.io/name: catalyst
+    app.kubernetes.io/component: organization
+spec:
+  group: orgs.openova.io
+  scope: Namespaced
+  names:
+    kind: PartnerClient
+    listKind: PartnerClientList
+    singular: partnerclient
+    plural: partnerclients
+    categories:
+      - catalyst
+      - openova
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Partner
+          type: string
+          jsonPath: .spec.partnerId
+        - name: Application
+          type: string
+          jsonPath: .spec.applicationId
+        - name: State
+          type: string
+          jsonPath: .spec.state
+        - name: Client
+          type: string
+          jsonPath: .status.clientId
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >-
+            The request of an Organization's partner registrar for the sign-in
+            client of one partner application, in the Organization's
+            namespace. The registrar writes it from its own table and holds no
+            credential at the sign-in service; the organization controller
+            validates it, builds the client from constants (confidential,
+            pushed authorisation requests, the open-banking profile, no service
+            account) and writes the outcome to the status. Every property not
+            named here is a constant of the controller: an unknown field is
+            pruned by the API server.
+          required:
+            - spec
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              required:
+                - partnerId
+                - applicationId
+                - redirectUris
+                - state
+              properties:
+                partnerId:
+                  type: string
+                  description: The partner's identifier in the registrar's definitions; it cannot change.
+                  pattern: '^[a-z][a-z0-9-]{1,40}$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: partnerId cannot change; delete the object and write a new one
+                applicationId:
+                  type: string
+                  description: The application's identifier within the partner; it cannot change.
+                  pattern: '^[a-z][a-z0-9-]{1,40}$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: applicationId cannot change; delete the object and write a new one
+                redirectUris:
+                  type: array
+                  description: The client's redirect URIs; https only, no wildcard, no fragment.
+                  minItems: 1
+                  maxItems: 8
+                  items:
+                    type: string
+                    maxLength: 512
+                    pattern: '^https://[^*#\s]+$'
+                certificateThumbprint:
+                  type: string
+                  description: >-
+                    The SHA-256 thumbprint (base64url, no padding) of the
+                    application's newest certificate, as the registrar's table
+                    records it. It does not reach the sign-in service, which
+                    authenticates a partner by the certificate's name; only the
+                    open-banking API reads the table.
+                  pattern: '^[A-Za-z0-9_-]{43}$'
+                state:
+                  type: string
+                  description: active, or suspended (the client is disabled).
+                  enum:
+                    - active
+                    - suspended
+            status:
+              type: object
+              description: Written by the organization controller only.
+              properties:
+                clientId:
+                  type: string
+                  description: >-
+                    The client this object made at the sign-in service, written
+                    before the client is made; deleting the object removes this
+                    client.
+                observedGeneration:
+                  type: integer
+                  format: int64
+                conditions:
+                  type: array
+                  description: >-
+                    Ready is True when the client stands as the spec asks, False
+                    with the refusal's reason, Unknown while the sign-in service
+                    could not be reached.
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                      - lastTransitionTime
+                      - reason
+                      - message
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                      observedGeneration:
+                        type: integer
+                        format: int64
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                      message:
+                        type: string

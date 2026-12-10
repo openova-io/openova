@@ -1,7 +1,10 @@
 // Command fingate-api is the resource server of the open-banking product. It serves every
 // operation of the profile's documents behind the token rules, over mutual TLS: a caller that
 // presents no client certificate, or one that no authority of --client-ca-file issued, is refused
-// in the handshake. The consents are kept in PostgreSQL, whose migrations it applies at start.
+// in the handshake. --client-ca-file holds only the partner intermediate of OpenBao's pki-partner/
+// mount; a bundle with a root or any other authority is refused at start. A partner certificate is
+// honoured only while an active row of the client registrar's table, in the same database, holds
+// its thumbprint (rule T7). The consents are kept in PostgreSQL, whose migrations it applies at start.
 // The definitions of the installation are read from a ConfigMap of its own namespace through an
 // informer, so a change of a partner's state takes effect on the next call. Core banking is
 // reached only through the ledger port, over gRPC and TLS, at the target the definitions name.
@@ -45,9 +48,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -72,6 +77,7 @@ import (
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
 	"github.com/openova-io/openova/products/fingate/internal/ledgerclient"
 	"github.com/openova-io/openova/products/fingate/internal/profile"
+	"github.com/openova-io/openova/products/fingate/internal/registrar"
 	"github.com/openova-io/openova/products/fingate/internal/store"
 	"github.com/openova-io/openova/products/fingate/internal/token"
 )
@@ -89,10 +95,17 @@ type database interface {
 	Close()
 }
 
+// table is the client registrar's table, which decides whether a partner certificate is honoured.
+type table interface {
+	token.Table
+	Close()
+}
+
 // deps are what run takes from outside. A nil field takes the real one.
 type deps struct {
 	kube      func() (kubernetes.Interface, error)                    // nil: the in-cluster client
 	openStore func(ctx context.Context, url string) (database, error) // nil: store.OpenPostgres
+	openTable func(ctx context.Context, url string) (table, error)    // nil: registrar.OpenTable
 	listening func(api, health net.Addr)                              // called when both addresses are bound
 }
 
@@ -158,6 +171,47 @@ func readPool(file string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("%s holds no PEM certificate", file)
 	}
 	return pool, nil
+}
+
+// partnerAuthority ends the common name of the partner intermediate the OpenBao chart makes in
+// every region, "<domain> <region> partner intermediate": the authority of pki-partner/, which
+// signs partner client certificates only.
+const partnerAuthority = " partner intermediate"
+
+// readPartnerPool reads --client-ca-file, the authorities of partner client certificates. Only the
+// partner intermediate of pki-partner/ is trusted for them: every certificate of the bundle must be
+// an authority that some other authority signed and whose common name is that of a partner
+// intermediate. A root, or the shared intermediate of pki/, would let a certificate signed for any
+// other use through the handshake, so a bundle that holds one is refused.
+func readPartnerPool(file string) (*x509.CertPool, error) {
+	raw, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	for n := 0; ; n++ {
+		var block *pem.Block
+		block, raw = pem.Decode(raw)
+		if block == nil {
+			if n == 0 {
+				return nil, fmt.Errorf("%s holds no PEM certificate", file)
+			}
+			return pool, nil
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("%s: certificate %d: %w", file, n+1, err)
+		}
+		switch {
+		case !cert.IsCA:
+			return nil, fmt.Errorf("%s: %q is not an authority", file, cert.Subject.CommonName)
+		case bytes.Equal(cert.RawSubject, cert.RawIssuer):
+			return nil, fmt.Errorf("%s: %q is a root: trust only the partner intermediate of pki-partner/", file, cert.Subject.CommonName)
+		case !strings.HasSuffix(cert.Subject.CommonName, partnerAuthority):
+			return nil, fmt.Errorf("%s: %q is not a partner intermediate: trust only the authority of pki-partner/", file, cert.Subject.CommonName)
+		}
+		pool.AddCert(cert)
+	}
 }
 
 func httpsAddress(flagName, value string) error {
@@ -247,7 +301,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if _, err := kp.load(); err != nil {
 		return usage(err)
 	}
-	clientCAs, err := readPool(*clientCAFile)
+	clientCAs, err := readPartnerPool(*clientCAFile)
 	if err != nil {
 		return usage(err)
 	}
@@ -297,6 +351,15 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		return usage(fmt.Errorf("the database: %w", err))
 	}
 	defer db.Close()
+	openTable := d.openTable
+	if openTable == nil {
+		openTable = func(ctx context.Context, url string) (table, error) { return registrar.OpenTable(ctx, url) }
+	}
+	tbl, err := openTable(ctx, dbURL)
+	if err != nil {
+		return usage(fmt.Errorf("the registrar's table: %w", err))
+	}
+	defer tbl.Close()
 	kube := d.kube
 	if kube == nil {
 		kube = func() (kubernetes.Interface, error) {
@@ -354,7 +417,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		return usage(fmt.Errorf("profile %s: %w", defs.Profile, err))
 	}
 	checker, err := token.New(token.Config{Profile: prof, Issuer: *issuer, Audience: "https://" + defs.Host,
-		Keys: token.HTTPKeySource(jwksClient, *jwksURL), Partners: holder, Consents: api.Consents{Store: db}})
+		Keys: token.HTTPKeySource(jwksClient, *jwksURL), Partners: holder, Consents: api.Consents{Store: db}, Table: tbl, Namespace: *namespace})
 	if err != nil {
 		return usage(err)
 	}
