@@ -1,7 +1,9 @@
 {{- /*
-#5265 + #5640 — the POST-CUTOVER DAY-2 local-Harbor reconciler: the legs (catalog, charts,
-images, OpenTofu provider packages), the modes detect, request and warm, and the fail-closed
-readiness. Its design is written above the key daytwoReconciler of values.yaml (a template's
+#5265 + #5640 — the POST-CUTOVER DAY-2 local-Harbor reconciler. One check, one repair:
+`sovereign-ops closure-copy --verify-only` proves the release's whole closure (charts, images,
+OpenTofu provider packages, the signed BOM) is servable by the local Harbor, and the same
+command with `--from` copies what is missing. The modes detect, request and warm and the
+fail-closed readiness are written above the key daytwoReconciler of values.yaml (a template's
 comments are stored in every Helm release Secret, #6004; those of values.yaml are not).
 */ -}}
 {{- if .Values.daytwoReconciler.enabled }}
@@ -35,16 +37,34 @@ spec:
     spec:
       serviceAccountName: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
       {{- /*
-       Harbor admin secret + the ghcr-pull warm credential resolve via
-       secretKeyRef in THIS Pod's namespace; the runner SA + release-namespace
-       bridges (harbor-admin Reflector mirror, #935) already land them here.
+       The sovereign-ops binary is copied from its own image into a shared
+       emptyDir, the same way step 3 and step 4 (egress-block-test) take it.
+       The Deployment exists from install, before the cutover, so its image
+       resolves through the pre-cutover registry.
       */}}
+      initContainers:
+        - name: ops-binary
+          image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }}
+          imagePullPolicy: IfNotPresent
+          command: ["cp", "/usr/local/bin/sovereign-ops", "/ops/sovereign-ops"]
+          volumeMounts:
+            - name: ops
+              mountPath: /ops
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits:   { memory: 64Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
       containers:
         - name: daytwo-harbor-reconciler
           image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.kubectl.repository "tag" .Values.images.kubectl.tag "cutoverPhase" "pre" "Values" .Values) }}
           imagePullPolicy: IfNotPresent
           env:
-            {{- /* ── local Harbor (presence probe + warm push dest) ── */}}
+            {{- /* ── local Harbor (the closure's destination) ── */}}
             - name: HARBOR_INTERNAL_URL
               value: {{ .Values.sovereign.harborInternalURL | quote }}
             - name: HARBOR_PUBLIC_URL
@@ -60,48 +80,13 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.harbor.adminSecretRef.name }}
                   key: {{ .Values.harbor.adminSecretRef.passwordKey }}
-            {{- /* ── local Gitea mirror (frozen bootstrap-kit pins) ── */}}
-            - name: GITEA_INTERNAL_URL
-              value: {{ .Values.sovereign.giteaInternalURL | quote }}
-            - name: GITEA_ORG
-              value: {{ .Values.gitea.org | quote }}
-            - name: GITEA_REPO
-              value: {{ .Values.gitea.repo | quote }}
-            - name: UPSTREAM_BRANCH
-              value: {{ .Values.upstream.branch | quote }}
-            - name: UPSTREAM_PREFIX
-              value: {{ .Values.helmRepositories.upstreamPrefix | quote }}
-            {{- /*
-             #5640 catalog leg — the upstream catalog the ONE-SHOT `CATALOG`
-             request re-syncs into the local Gitea mirror. Read ONLY inside an
-             open request that explicitly names CATALOG; never dialled otherwise.
-            */}}
-            - name: UPSTREAM_REPO_URL
-              value: {{ .Values.upstream.repoURL | quote }}
-            {{- /*
-             #3584 — the git-push username the catalog leg embeds alongside the
-             PAT, exactly as step-01 does.
-            */}}
-            - name: GITEA_USERNAME
-              value: {{ .Values.gitRepositorySecretRef.username | quote }}
-            {{- /*
-             catalyst-gitea-token PAT — the SAME coordinates + auth path steps
-             01/05 read (a PAT is a direct local sha1 lookup, immune to the
-             openova-sso apiAuth hang a BasicAuth password takes mid-converge).
-            */}}
-            - name: PAT_SOURCE_NAMESPACE
-              value: {{ .Values.gitRepositorySecretRef.patSourceNamespace | quote }}
-            - name: PAT_SOURCE_SECRET_NAME
-              value: {{ .Values.gitRepositorySecretRef.patSourceSecretName | quote }}
-            - name: PAT_SOURCE_KEY
-              value: {{ .Values.gitRepositorySecretRef.patSourceKey | quote }}
             {{- /* ── loop policy ── */}}
             - name: RECONCILE_INTERVAL_SECONDS
               value: {{ .Values.daytwoReconciler.intervalSeconds | quote }}
             {{- /*
              detect (zero egress) | request (default; zero egress until the
-             operator files ONE scoped, audited, one-shot request) | warm
-             (always-on upstream mirror)
+             operator files ONE audited, one-shot request) | warm (always-on
+             repair from the origin registry)
             */}}
             - name: RECONCILE_MODE
               value: {{ .Values.daytwoReconciler.mode | quote }}
@@ -112,27 +97,21 @@ spec:
               value: {{ .Values.daytwoReconciler.request.configMapName | quote }}
             - name: DELIVERY_AUDIT_CM
               value: {{ .Values.daytwoReconciler.request.auditConfigMapName | quote }}
-            - name: REQUEST_MAX_REFS
-              value: {{ .Values.daytwoReconciler.request.maxRefsPerRequest | quote }}
             - name: AUDIT_MAX_LINES
               value: {{ .Values.daytwoReconciler.request.auditMaxLines | quote }}
             - name: RELEASE_NAMESPACE
               value: {{ .Release.Namespace | quote }}
             {{- /*
              #5759 — cutoverComplete read every cycle (never cached): gates
-             the catalog leg's refuse-by-default AND the source-host drift
-             lint below. Same ConfigMap + key step-08's egress-block-test Job
-             and scripts/sovereign-daytwo-bootstrap.sh already read.
+             the source-host drift lint below. Same ConfigMap + key the
+             egress-block-test step reads.
             */}}
             - name: STATUS_CONFIGMAP
               value: {{ .Values.status.configMapName | quote }}
             {{- /*
-             #5759 — the source-host drift lint's Sovereign-local allowlist.
-             SOVEREIGN_FQDN + the host-classification shape are byte-identical
-             to step-08's egressTest.fluxSourceHostLint (08-egress-block-test-
-             job.yaml, run_flux_source_host_lint) — single-source discipline:
-             one allowlist, declared once, consumed by both the one-shot
-             cutover proof and this standing post-cutover watcher.
+             #5759 — the source-host drift lint's Sovereign-local allowlist,
+             declared once in egressTest.fluxSourceHostLint and consumed by
+             both the one-shot cutover proof and this standing watcher.
             */}}
             - name: SOVEREIGN_FQDN
               value: {{ .Values.sovereign.fqdn | quote }}
@@ -140,51 +119,35 @@ spec:
               value: {{ eq (toString .Values.daytwoReconciler.sourceHostLint.enabled) "true" | quote }}
             - name: SOURCE_HOST_LINT_ALLOW
               value: {{ .Values.egressTest.fluxSourceHostLint.allowHosts | default (list) | join " " | quote }}
-            {{- /*
-             Per-leg switches. Both default true; an operator debugging one
-             half can silence the other without losing the loop.
-            */}}
-            - name: CHART_LEG_ENABLED
-              value: {{ eq (toString .Values.daytwoReconciler.charts.enabled) "true" | quote }}
-            - name: IMAGE_LEG_ENABLED
-              value: {{ eq (toString .Values.daytwoReconciler.images.enabled) "true" | quote }}
-            - name: CATALOG_LEG_ENABLED
-              value: {{ eq (toString .Values.daytwoReconciler.catalog.enabled) "true" | quote }}
-            - name: TOFU_LEG_ENABLED
-              value: {{ eq (toString .Values.daytwoReconciler.tofuProviders.enabled) "true" | quote }}
-            {{- include "bp-self-sovereign-cutover.tofuProvidersEnv" . | nindent 12 }}
-            {{- /* ── warm-mode source (operator-supplied; only read when mode=warm) ── */}}
-            - name: WARM_UPSTREAM_OCI_PREFIX
-              value: {{ .Values.daytwoReconciler.warm.upstreamOciPrefix | quote }}
-            - name: WARM_REGISTRY_HOST
-              value: {{ .Values.daytwoReconciler.warm.registryHost | quote }}
-            - name: WARM_CRED_SECRET_NAME
-              value: {{ .Values.daytwoReconciler.warm.credentialSecret.name | quote }}
-            - name: WARM_CRED_SECRET_NAMESPACE
-              value: {{ .Values.daytwoReconciler.warm.credentialSecret.namespace | default .Release.Namespace | quote }}
-            - name: WARM_CRED_USERNAME_KEY
-              value: {{ .Values.daytwoReconciler.warm.credentialSecret.usernameKey | quote }}
-            - name: WARM_CRED_PASSWORD_KEY
-              value: {{ .Values.daytwoReconciler.warm.credentialSecret.passwordKey | quote }}
-            {{- /*
-             ── #5640 image leg: the SAME offline-mirror env step-03/04/08 read.
-             The coverage map is the single declaration of host→local-project;
-             forking it here would re-open the very drift #4975 closed.
-            */}}
-            - name: HOST_PROJECT_MAP
-              value: {{ include "bp-self-sovereign-cutover.hostProjectMapInline" . | quote }}
-            - name: EXCLUDED_HOSTS
-              value: {{ include "bp-self-sovereign-cutover.excludedHostsInline" . | quote }}
-            - name: EXCLUDED_SUBSTRINGS
-              value: {{ include "bp-self-sovereign-cutover.excludedSubstringsInline" . | quote }}
             - name: LOCAL_REGISTRY_HOST
               value: {{ include "bp-self-sovereign-cutover.localRegistryHost" . | quote }}
-            - name: MOTHERSHIP_HOST
-              value: {{ include "bp-self-sovereign-cutover.mothershipHost" . | quote }}
             {{- /*
-             Optional ghcr/mothership dockerconfigjson — present pre-cutover,
-             stripped by step-06 post-cutover (by design). Absent => the warm
-             leg is anonymous-only and private refs stay in the manifest.
+             ── the closure: the SAME coordinates step 3 (harbor-prewarm)
+             copies by, so the standing check and the one-shot copy can never
+             disagree about which release this Sovereign runs.
+            */}}
+            - name: ORIGIN_REGISTRY_HOST
+              value: {{ .Values.closureCopy.originHost | quote }}
+            - name: ORIGIN_REGISTRY_SCHEME
+              value: {{ .Values.closureCopy.originScheme | quote }}
+            - name: ORIGIN_REGISTRY_CA_B64
+              value: {{ .Values.closureCopy.originCAB64 | quote }}
+            - name: LOCAL_REGISTRY_SCHEME
+              value: {{ .Values.closureCopy.toScheme | quote }}
+            - name: LOCAL_REGISTRY_CA_B64
+              value: {{ .Values.closureCopy.toCAB64 | quote }}
+            - name: REGISTRY_PATH_RELEASE
+              value: {{ .Values.closureCopy.releasePath | quote }}
+            - name: RELEASE_VERSION
+              value: {{ .Values.closureCopy.version | quote }}
+            - name: RELEASE_CHANNEL
+              value: {{ .Values.closureCopy.channel | quote }}
+            - name: RELEASE_PUBLIC_KEY_B64
+              value: {{ .Values.closureCopy.publicKeyB64 | quote }}
+            {{- /*
+             Optional origin pull credential — present pre-cutover, stripped
+             by the upstream flip post-cutover (by design). Absent => a repair
+             is anonymous and a private closure stays in the manifest.
             */}}
             - name: GHCR_DOCKERCONFIG
               valueFrom:
@@ -192,22 +155,9 @@ spec:
                   name: {{ .Values.harbor.ghcrSecretRef.name }}
                   key: {{ .Values.harbor.ghcrSecretRef.dockerConfigKey }}
                   optional: true
-            - name: PREWARM_SKOPEO_TIMEOUT
-              value: {{ .Values.prewarm.skopeoCommandTimeout | default "1200s" | quote }}
-            - name: PREWARM_DEST_TLS_VERIFY
-              value: {{ .Values.prewarm.destTLSVerify | default false | quote }}
-            - name: PREWARM_COPY_ATTEMPTS
-              value: {{ .Values.daytwoReconciler.images.copyAttempts | default 3 | quote }}
-            - name: PREWARM_PROXY_COPY_ATTEMPTS
-              value: {{ .Values.prewarm.proxyCopyAttempts | default 6 | quote }}
-            - name: IMAGE_SCAN_MAX
-              value: {{ .Values.daytwoReconciler.images.maxRefsPerCycle | quote }}
           volumeMounts:
-            - name: pin-extractor
-              mountPath: /pin-extractor
-              readOnly: true
-            - name: offline-mirror
-              mountPath: /offline-mirror
+            - name: ops
+              mountPath: /ops
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -219,74 +169,46 @@ spec:
               : "${HARBOR_USERNAME:=admin}"
               : "${RECONCILE_INTERVAL_SECONDS:=300}"
               : "${RECONCILE_MODE:=request}"
-              : "${CHART_LEG_ENABLED:=true}"
-              : "${IMAGE_LEG_ENABLED:=true}"
-              : "${CATALOG_LEG_ENABLED:=true}"
-              : "${TOFU_LEG_ENABLED:=true}"
-              : "${GITEA_USERNAME:=gitea_admin}"
-              : "${UPSTREAM_REPO_URL:=}"
-              : "${IMAGE_SCAN_MAX:=400}"
-              : "${REQUEST_MAX_REFS:=50}"
               : "${AUDIT_MAX_LINES:=500}"
               : "${STATUS_CONFIGMAP:=self-sovereign-cutover-status}"
               : "${SOVEREIGN_FQDN:=}"
               : "${SOURCE_HOST_LINT_ENABLED:=true}"
               : "${SOURCE_HOST_LINT_ALLOW:=}"
+              : "${OPS_BIN:=/ops/sovereign-ops}"
+              : "${RELEASE_VERSION:=}"
+              : "${RELEASE_CHANNEL:=stable}"
+              : "${RELEASE_PUBLIC_KEY_B64:=}"
+              : "${GHCR_DOCKERCONFIG:=}"
+              : "${ORIGIN_REGISTRY_CA_B64:=}"
+              : "${LOCAL_REGISTRY_CA_B64:=}"
               WORK=/tmp/daytwo-work
               mkdir -p "${WORK}"
               {{- /*
                #5640 FAIL-CLOSED readiness surface. The reconciler is READY iff
-               its last completed cycle proved every pinned artifact is
-               servable by the registry this Sovereign is allowed to use.
-               Anything else — a missing pin, a leg that could not run, no
-               cycle yet — is NOT-READY, which shows up as 0/1 on
-               `kubectl get deploy` and in every dashboard already watching
-               workload readiness. Before #5640 the identical condition was a
-               log line and a ConfigMap nobody was watching: a SILENT freeze.
-               Seeded NOT-READY so the pre-first-cycle state can never read as
-               an all-clear.
+               its last completed cycle proved the release closure servable by
+               the registry this Sovereign is allowed to use. Anything else — a
+               missing artifact, a check that could not run, no cycle yet — is
+               NOT-READY (0/1 on `kubectl get deploy`). Seeded NOT-READY so the
+               pre-first-cycle state can never read as an all-clear.
               */}}
               HEALTH_FILE="${WORK}/health"
               echo "NOTREADY no-cycle-completed-yet" > "${HEALTH_FILE}"
-
-              {{- /*
-               Bare host of the local Harbor (registry.<fqdn>) — the helm
-               registry login + push target in warm mode. Post-cutover its
-               wildcard cert is production LE (in the base ca-certificates),
-               so the helm push over :443 is trusted with no extra trust store.
-              */}}
               HARBOR_HOST=$(printf '%s' "${HARBOR_PUBLIC_URL}" | sed -e 's,^https\?://,,' -e 's,/$,,')
-              gitea_host="$(printf '%s' "${GITEA_INTERNAL_URL}" | sed -E 's|^https?://||' | cut -d: -f1 | cut -d/ -f1)"
+              [ -n "${LOCAL_REGISTRY_HOST:-}" ] || LOCAL_REGISTRY_HOST="${HARBOR_HOST}"
 
-              {{- /*
-               Shared 03a resolver — the SAME image→local-path mapping
-               function step-03 (push dest) and step-08 (completeness HEAD)
-               source. Fail-LOUD if absent: silently skipping the image leg is
-               exactly the invisible-strand shape #5640 is about.
-              */}}
-              RESOLVER_OK=0
-              if [ -f /offline-mirror/resolver.sh ]; then
-                . /offline-mirror/resolver.sh
-                RESOLVER_OK=1
-              else
-                echo "[daytwo] ERROR: /offline-mirror/resolver.sh absent — the cutover-offline-mirror-resolver ConfigMap (03a) is not mounted; the IMAGE leg cannot derive local Harbor paths and is DISABLED this run (#5640)"
-              fi
-
-              echo "[daytwo] post-cutover local-Harbor reconciler starting (mode=${RECONCILE_MODE}, interval=${RECONCILE_INTERVAL_SECONDS}s, charts=${CHART_LEG_ENABLED}, images=${IMAGE_LEG_ENABLED}; #5265 #5640)"
-              echo "[daytwo] local Gitea mirror=${GITEA_INTERNAL_URL} (${GITEA_ORG}/${GITEA_REPO}@${UPSTREAM_BRANCH}); local Harbor=${HARBOR_INTERNAL_URL} (${HARBOR_HOST})"
+              echo "[daytwo] post-cutover local-Harbor reconciler starting (mode=${RECONCILE_MODE}, interval=${RECONCILE_INTERVAL_SECONDS}s, release=${REGISTRY_PATH_RELEASE} ${RELEASE_VERSION:-channel ${RELEASE_CHANNEL}}; #5265 #5640)"
               case "${RECONCILE_MODE}" in
-                warm)    echo "[daytwo] mode=warm — ALWAYS-ON upstream mirror: every cycle helm-pulls missing charts from ${WARM_UPSTREAM_OCI_PREFIX} and skopeo-copies missing IMAGES from their upstream into local Harbor. This is a STANDING outbound tether; mode=request is the sovereignty-preserving alternative (#5640)" ;;
-                request) echo "[daytwo] mode=request — detect behaviour (zero external egress) UNTIL an operator files a delivery request in ConfigMap ${RELEASE_NAMESPACE}/${REQUEST_CM}; each requestId is consumed ONCE, bounded to its own scope (max ${REQUEST_MAX_REFS} refs), and audited to ${RELEASE_NAMESPACE}/${DELIVERY_AUDIT_CM} (#5640)" ;;
-                *)       echo "[daytwo] mode=detect — reaching ONLY the local Gitea mirror + local Harbor (zero external egress; skopeo is never downloaded); missing artifacts are reported to ConfigMap ${RELEASE_NAMESPACE}/${MISSING_MANIFEST_CM} as the offline-media manifest" ;;
+                warm)    echo "[daytwo] mode=warm — ALWAYS-ON repair: every cycle with an incomplete closure copies it from ${ORIGIN_REGISTRY_HOST}. This is a STANDING outbound tether; mode=request is the sovereignty-preserving alternative (#5640)" ;;
+                request) echo "[daytwo] mode=request — zero external egress UNTIL an operator files a delivery request in ConfigMap ${RELEASE_NAMESPACE}/${REQUEST_CM}; each requestId is consumed ONCE and audited to ${RELEASE_NAMESPACE}/${DELIVERY_AUDIT_CM} (#5640)" ;;
+                *)       echo "[daytwo] mode=detect — reaching ONLY the local Harbor (zero external egress); an incomplete closure is reported to ConfigMap ${RELEASE_NAMESPACE}/${MISSING_MANIFEST_CM}" ;;
               esac
 
               {{- /*
                ── #5640 OPERATOR-GATED DELIVERY ────────────────────────────────
-               The whole point: an explicitly operator-initiated, scope-bounded,
-               credential-scoped, audited, ONE-SHOT pull is a different object
-               from an always-on mirror. `warm` is the latter and re-tethers the
-               Sovereign for as long as it is set. `request` opens the window
-               only for the refs one named request lists, then closes it.
+               An explicitly operator-initiated, audited, ONE-SHOT repair is a
+               different object from an always-on mirror. `warm` is the latter
+               and re-tethers the Sovereign for as long as it is set. `request`
+               opens the window for one named request, then closes it.
               */}}
               REQ_ID=""; REQ_BY=""; REQ_SCOPE_FILE="${WORK}/request-scope.txt"
               REQ_ACTIVE=0; REQ_DELIVERED=0; REQ_FAILED=0
@@ -324,7 +246,10 @@ spec:
               {{- /*
                daytwo_load_request — read the operator's request, if any, and
                decide whether THIS cycle may deliver. Sets REQ_ACTIVE=1 only for
-               a request whose requestId has never been consumed.
+               a request whose requestId has never been consumed and whose scope
+               is the whole closure (ALL_MISSING or CLOSURE). The closure is
+               copied as one signed unit, so a per-artifact scope cannot be
+               honoured and is refused rather than widened.
               */}}
               LAST_CONSUMED_ID=""
               daytwo_load_request() {
@@ -355,44 +280,25 @@ spec:
                   echo "[daytwo] mode=request: requestId '${REQ_ID}' has an EMPTY scope — refusing. An empty scope is a malformed request, never an implicit ALL_MISSING (#5640)"
                   return 0
                 fi
-                if ! grep -qx 'ALL_MISSING' "${REQ_SCOPE_FILE}" && [ "${_lr_n}" -gt "${REQUEST_MAX_REFS}" ]; then
-                  echo "[daytwo] mode=request: requestId '${REQ_ID}' lists ${_lr_n} refs, over request.maxRefsPerRequest=${REQUEST_MAX_REFS} — REFUSING rather than truncating (a silently truncated bound is how a bounded window becomes an unbounded one)"
+                if grep -vqxE 'ALL_MISSING|CLOSURE' "${REQ_SCOPE_FILE}"; then
+                  echo "[daytwo] mode=request: requestId '${REQ_ID}' names single artifacts — REFUSING. The closure is copied as one signed unit; file the scope ALL_MISSING (or CLOSURE) to repair it"
                   return 0
                 fi
                 REQ_ACTIVE=1
-                daytwo_audit "REQUEST\topen\t${REQ_ID}\t${REQ_BY}\trefs=${_lr_n}"
-                echo "[daytwo] mode=request: delivery window OPEN for requestId '${REQ_ID}' (requestedBy=${REQ_BY}, ${_lr_n} scope line(s)); it will be consumed at the end of this cycle"
+                daytwo_audit "REQUEST\topen\t${REQ_ID}\t${REQ_BY}\tscope=closure"
+                echo "[daytwo] mode=request: delivery window OPEN for requestId '${REQ_ID}' (requestedBy=${REQ_BY}); it will be consumed at the end of this cycle"
               }
 
               {{- /*
-               daytwo_in_scope REF UPSTREAM_REF LOCAL_PATH -> 0 iff this artifact
-               is inside the OPEN request's scope. Matches the enumerated ref,
-               the inverse-mapped upstream, the bare local path AND the fully
-               qualified local ref, so an operator can paste back whichever form
-               the missing manifest showed them.
-              */}}
-              daytwo_in_scope() {
-                [ "${REQ_ACTIVE}" = "1" ] || return 1
-                grep -qx 'ALL_MISSING' "${REQ_SCOPE_FILE}" 2>/dev/null && return 0
-                grep -qxF "$1" "${REQ_SCOPE_FILE}" 2>/dev/null && return 0
-                [ -n "$2" ] && grep -qxF "$2" "${REQ_SCOPE_FILE}" 2>/dev/null && return 0
-                grep -qxF "$3" "${REQ_SCOPE_FILE}" 2>/dev/null && return 0
-                grep -qxF "${LOCAL_REGISTRY_HOST}/$3" "${REQ_SCOPE_FILE}" 2>/dev/null && return 0
-                return 1
-              }
-
-              {{- /*
-               daytwo_delivery_allowed REF UPSTREAM_REF LOCAL_PATH -> 0 iff this
-               cycle may reach upstream for THIS artifact. THE single gate every
-               egress-bearing call sits behind; detect can never pass it, and
-               request passes it only inside an open, in-scope, unconsumed
-               window. Every mode other than warm/request falls through to the
-               closed default, so an unrecognised mode value fails CLOSED.
+               daytwo_delivery_allowed -> 0 iff this cycle may reach the origin
+               registry. THE single gate the repair sits behind; detect can
+               never pass it, and request passes it only inside an open,
+               unconsumed window. Every other mode value fails CLOSED.
               */}}
               daytwo_delivery_allowed() {
                 case "${RECONCILE_MODE}" in
                   warm) return 0 ;;
-                  request) daytwo_in_scope "$1" "$2" "$3" && return 0; return 1 ;;
+                  request) [ "${REQ_ACTIVE}" = "1" ] && return 0; return 1 ;;
                   *) return 1 ;;
                 esac
               }
@@ -412,717 +318,91 @@ spec:
               }
 
               {{- /*
-               Read the catalyst-gitea-token PAT (never echoed; sent only via
-               the Authorization header). Bounded per-call so a rotation heals.
+               closure_prepare — the release key and the local login, written
+               once per cycle under umask 077. The key falls back to the
+               flux-system copy the BOM verifier already trusts.
               */}}
-              read_pat() {
-                _rp=""
-                for _i in $(seq 1 6); do
-                  _rp=$(kubectl -n "${PAT_SOURCE_NAMESPACE}" get secret "${PAT_SOURCE_SECRET_NAME}" \
-                    -o "jsonpath={.data.${PAT_SOURCE_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-                  [ -n "${_rp}" ] && break
-                  sleep 5
-                done
-                printf '%s' "${_rp}"
-              }
-
-              {{- /*
-               Harbor artifact API (Harbor CORE against its DB — NEVER a
-               pull-through; the #5030 durable-presence probe step-03/08 use).
-               200 => the chart OCI artifact is DURABLY present locally.
-              */}}
-              harbor_has() {
-                _hc=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 \
-                  -u "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
-                  "${HARBOR_INTERNAL_URL}/api/v2.0/projects/openova-io/repositories/$1/artifacts/$2" 2>/dev/null || true)
-                [ "${_hc}" = "200" ]
-              }
-
-              {{- /*
-               warm ONE missing chart: helm pull upstream (operator cred if
-               supplied) -> helm push local. Fail-SOFT (returns non-zero, the
-               caller keeps it in the missing manifest; never crashes the loop).
-               #5640 — the upstream `helm registry login` is itself an EGRESS
-               call, so it is LAZY: performed on the first allowed chart
-               delivery, never at startup. detect (and request with no open
-               window) therefore dials nothing at all, which is the property the
-               zero-egress contract actually needs.
-              */}}
-              WARM_LOGIN_DONE=0
-              daytwo_helm_login_once() {
-                [ "${WARM_LOGIN_DONE}" = "1" ] && return 0
-                WARM_LOGIN_DONE=1
-                export HELM_CACHE_HOME=/tmp/.helm-cache HELM_CONFIG_HOME=/tmp/.helm-config HELM_DATA_HOME=/tmp/.helm-data
-                if [ -n "${WARM_CRED_SECRET_NAME}" ]; then
-                  _lu=$(kubectl -n "${WARM_CRED_SECRET_NAMESPACE}" get secret "${WARM_CRED_SECRET_NAME}" -o "jsonpath={.data.${WARM_CRED_USERNAME_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-                  _lp2=$(kubectl -n "${WARM_CRED_SECRET_NAMESPACE}" get secret "${WARM_CRED_SECRET_NAME}" -o "jsonpath={.data.${WARM_CRED_PASSWORD_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-                  if [ -n "${_lu}" ] && [ -n "${_lp2}" ]; then
-                    helm registry login "${WARM_REGISTRY_HOST}" -u "${_lu}" -p "${_lp2}" >/dev/null 2>&1 \
-                      && echo "[daytwo] delivery: authenticated to upstream ${WARM_REGISTRY_HOST}" \
-                      || echo "[daytwo] delivery: upstream ${WARM_REGISTRY_HOST} login failed (anonymous pulls only; private charts stay in the missing manifest)"
-                  else
-                    echo "[daytwo] delivery: credential Secret ${WARM_CRED_SECRET_NAMESPACE}/${WARM_CRED_SECRET_NAME} has no usable ${WARM_CRED_USERNAME_KEY}/${WARM_CRED_PASSWORD_KEY} — anonymous pulls only"
-                  fi
-                else
-                  echo "[daytwo] delivery: no credentialSecret configured — anonymous pulls only (openova-io charts are PRIVATE; supply daytwoReconciler.warm.credentialSecret to fetch them)"
+              closure_prepare() {
+                if [ -z "${RELEASE_PUBLIC_KEY_B64}" ]; then
+                  RELEASE_PUBLIC_KEY_B64=$(kubectl -n flux-system get secret release-signing-key \
+                    -o jsonpath='{.data.cosign\.pub}' 2>/dev/null || true)
                 fi
-                helm registry login "${HARBOR_HOST}" -u "${HARBOR_USERNAME}" -p "${HARBOR_PASSWORD}" >/dev/null 2>&1 \
-                  && echo "[daytwo] delivery: authenticated to local Harbor ${HARBOR_HOST}" \
-                  || echo "[daytwo] delivery: local Harbor ${HARBOR_HOST} login failed — pushes will retry per cycle"
+                export RELEASE_PUBLIC_KEY_B64
+                [ -n "${RELEASE_PUBLIC_KEY_B64}" ] || return 1
+                ( umask 077
+                  mkdir -p "${WORK}/login"
+                  printf '%s' "${HARBOR_USERNAME}" > "${WORK}/login/username"
+                  printf '%s' "${HARBOR_PASSWORD:-}" > "${WORK}/login/password" )
               }
 
-              warm_chart() {
-                _wc="$1"; _wv="$2"
-                daytwo_helm_login_once
-                mkdir -p /tmp/daytwo-pull
-                rm -f /tmp/daytwo-pull/*.tgz 2>/dev/null || true
-                if ! helm pull "${WARM_UPSTREAM_OCI_PREFIX}/${_wc}" --version "${_wv}" -d /tmp/daytwo-pull >/tmp/daytwo-pull/pull.log 2>&1; then
-                  echo "[daytwo] warm PULL FAILED ${_wc}:${_wv} from ${WARM_UPSTREAM_OCI_PREFIX} — $(tail -1 /tmp/daytwo-pull/pull.log 2>/dev/null) (left in missing manifest; workloads keep running on the installed version)"
+              {{- /* closure_args — the destination and release arguments both calls share. */}}
+              closure_args() {
+                set -- --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME:-https}" \
+                  --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir "${WORK}/login"
+                if [ -n "${RELEASE_VERSION}" ]; then set -- "$@" --version "${RELEASE_VERSION}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
+                if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then
+                  printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > "${WORK}/to-ca.pem" 2>/dev/null && set -- "$@" --to-ca "${WORK}/to-ca.pem"
+                fi
+                printf '%s\n' "$@"
+              }
+
+              {{- /*
+               closure_check — sets CLOSURE_STATUS from the MEASURED verify:
+               ok (exit 0), transient (exit 75: the registry could not answer),
+               incomplete (any other exit: something is missing or does not
+               verify), no-release-key. The verify output is the manifest.
+              */}}
+              CLOSURE_OUT="${WORK}/closure-verify.txt"
+              closure_check() {
+                : > "${CLOSURE_OUT}"
+                if ! closure_prepare; then
+                  CLOSURE_STATUS="no-release-key"
+                  echo "no release public key: closureCopy.publicKeyB64 is empty and flux-system/release-signing-key is unreadable" > "${CLOSURE_OUT}"
                   return 1
                 fi
-                _tgz=$(ls /tmp/daytwo-pull/*.tgz 2>/dev/null | head -1)
-                [ -n "${_tgz}" ] || { echo "[daytwo] warm ${_wc}:${_wv} — pull produced no chart archive"; return 1; }
-                if ! helm push "${_tgz}" "oci://${HARBOR_HOST}/openova-io" >/tmp/daytwo-pull/push.log 2>&1; then
-                  echo "[daytwo] warm PUSH FAILED ${_wc}:${_wv} -> oci://${HARBOR_HOST}/openova-io — $(tail -1 /tmp/daytwo-pull/push.log 2>/dev/null)"
-                  return 1
-                fi
-                echo "[daytwo] warm OK ${_wc}:${_wv} -> local Harbor openova-io/${_wc}:${_wv}"
-                return 0
-              }
-
-              {{- /*
-               ── #5640 IMAGE LEG ─────────────────────────────────────────────
-               skopeo acquisition — the SAME pinned static build step-03
-               harbor-prewarm and step-08's #5194 self-heal use. Downloaded
-               LAZILY and ONLY in warm mode, so detect mode keeps its
-               zero-external-egress contract literally (no github.com dial).
-              */}}
-              _skopeo_ready=0
-              {{- include "bp-self-sovereign-cutover.skopeoFetch" . | nindent 14 }}
-              daytwo_ensure_skopeo() {
-                [ "${_skopeo_ready}" = "1" ] && return 0
-                if command -v skopeo >/dev/null 2>&1; then
-                  _skopeo_ready=1
-                  return 0
-                fi
-                echo "[daytwo] image warm: skopeo not on PATH; downloading the pinned static binary (same build step-03 harbor-prewarm uses)"
-                if skopeo_fetch "${WORK}" "[daytwo] image warm:"; then
-                  _skopeo_ready=1
-                  echo "[daytwo] image warm: skopeo static binary installed: $(skopeo --version)"
-                  return 0
-                fi
-                echo "[daytwo] image warm: skopeo unavailable after 3 download attempts — the warm path is disabled this cycle; every missing image stays in the manifest (fail-soft)"
-                return 1
-              }
-
-              {{- /*
-               Parses the SAME flux-system/ghcr-pull dockerconfigjson step-03
-               and step-08 read. Absent/empty => anonymous-only warm.
-              */}}
-              _creds_loaded=0
-              _ghcr_user=""; _ghcr_pat=""
-              _moth_user=""; _moth_pat=""
-              _warm_user=""; _warm_pat=""
-              daytwo_load_creds() {
-                [ "${_creds_loaded}" = "1" ] && return 0
-                _creds_loaded=1
-                if [ -z "${GHCR_DOCKERCONFIG:-}" ]; then
-                  echo "[daytwo] image warm: no ghcr dockerconfig mounted (stripped post-cutover by step-06, by design) — anonymous-only warm; supply daytwoReconciler.warm.credentialSecret for private refs"
-                  return 0
-                fi
-                case "${GHCR_DOCKERCONFIG}" in
-                  "{"*) _dc="${GHCR_DOCKERCONFIG}" ;;
-                  *) _dc=$(printf '%s' "${GHCR_DOCKERCONFIG}" | base64 -d 2>/dev/null || printf '%s' "${GHCR_DOCKERCONFIG}") ;;
+                closure_args > "${WORK}/args"
+                set --
+                while IFS= read -r _ca; do set -- "$@" "${_ca}"; done < "${WORK}/args"
+                "${OPS_BIN}" closure-copy --verify-only "$@" > "${CLOSURE_OUT}" 2>&1
+                _cc_rc=$?
+                case "${_cc_rc}" in
+                  0)  CLOSURE_STATUS="ok" ;;
+                  75) CLOSURE_STATUS="transient" ;;
+                  *)  CLOSURE_STATUS="incomplete" ;;
                 esac
-                _ga=$(printf '%s' "${_dc}" | jq -r '.auths["ghcr.io"].auth // empty' 2>/dev/null || true)
-                if [ -n "${_ga}" ]; then
-                  _ghcr_user=$(printf '%s' "${_ga}" | base64 -d | awk -F: '{print $1}')
-                  _ghcr_pat=$(printf '%s' "${_ga}" | base64 -d | cut -d: -f2-)
-                fi
-                _ma=$(printf '%s' "${_dc}" | jq -r --arg h "${MOTHERSHIP_HOST}" '.auths[$h].auth // empty' 2>/dev/null || true)
-                if [ -n "${_ma}" ]; then
-                  _moth_user=$(printf '%s' "${_ma}" | base64 -d | awk -F: '{print $1}')
-                  _moth_pat=$(printf '%s' "${_ma}" | base64 -d | cut -d: -f2-)
-                fi
-                {{- /*
-                 An operator-supplied credential OVERRIDES the (possibly
-                 stripped) cutover one for the upstream registry host.
-                 #5640: bound to WARM_REGISTRY_HOST, NOT hard-wired to ghcr.io.
-                 The previous `&& [ "${WARM_REGISTRY_HOST}" = "ghcr.io" ]` meant
-                 an operator who mirrors the catalog into their own registry —
-                 the posture values.yaml explicitly documents — had their
-                 credential silently ignored and every private ref fell back to
-                 anonymous, which reads as "the image is missing".
-                */}}
-                if [ -n "${WARM_CRED_SECRET_NAME}" ]; then
-                  _wu=$(kubectl -n "${WARM_CRED_SECRET_NAMESPACE}" get secret "${WARM_CRED_SECRET_NAME}" -o "jsonpath={.data.${WARM_CRED_USERNAME_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-                  _wp=$(kubectl -n "${WARM_CRED_SECRET_NAMESPACE}" get secret "${WARM_CRED_SECRET_NAME}" -o "jsonpath={.data.${WARM_CRED_PASSWORD_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-                  if [ -n "${_wu}" ] && [ -n "${_wp}" ]; then
-                    _warm_user="${_wu}"; _warm_pat="${_wp}"
-                    if [ "${WARM_REGISTRY_HOST}" = "ghcr.io" ]; then
-                      _ghcr_user="${_wu}"; _ghcr_pat="${_wp}"
-                    fi
-                    echo "[daytwo] image delivery: using the operator-supplied credential Secret ${WARM_CRED_SECRET_NAMESPACE}/${WARM_CRED_SECRET_NAME} for ${WARM_REGISTRY_HOST}"
-                  fi
-                fi
-              }
-
-              daytwo_src_creds_for() {
-                case "$1" in
-                  ghcr.io) [ -n "${_ghcr_user}" ] && printf '%s:%s' "${_ghcr_user}" "${_ghcr_pat}" || printf '' ;;
-                  "${MOTHERSHIP_HOST}") [ -n "${_moth_user}" ] && printf '%s:%s' "${_moth_user}" "${_moth_pat}" || printf '' ;;
-                  "${WARM_REGISTRY_HOST}") [ -n "${_warm_user}" ] && printf '%s:%s' "${_warm_user}" "${_warm_pat}" || printf '' ;;
-                  *) printf '' ;;
-                esac
+                [ "${_cc_rc}" -eq 0 ]
               }
 
               {{- /*
-               daytwo_manifest_present LOCAL_PATH -> 0 present, 1 absent.
-               The SAME local-Harbor /v2 manifest HEAD step-08's completeness
-               gate performs (3 attempts absorb a Harbor blip; a genuine 404
-               is the signal).
+               closure_repair — the same copy step 3 runs, from the origin
+               registry, behind daytwo_delivery_allowed. A copy is idempotent:
+               what is present is skipped by digest.
               */}}
-              daytwo_manifest_present() {
-                _mp_lp="$1"
-                _mp_repo="${_mp_lp}"; _mp_ref="latest"
-                case "${_mp_lp}" in
-                  *@*) _mp_ref="${_mp_lp##*@}"; _mp_repo="${_mp_lp%@*}"; case "${_mp_repo##*/}" in *:*) _mp_repo="${_mp_repo%:*}" ;; esac ;;
-                  *) case "${_mp_lp##*/}" in *:*) _mp_ref="${_mp_lp##*:}"; _mp_repo="${_mp_lp%:*}" ;; esac ;;
-                esac
-                DAYTWO_LAST_REPO="${_mp_repo}"; DAYTWO_LAST_REF="${_mp_ref}"
-                _mp_try=1; _mp_code=000
-                while [ "${_mp_try}" -le 3 ]; do
-                  _mp_code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 \
-                    -u "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
-                    -H "Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json" \
-                    -I "${HARBOR_PUBLIC_URL}/v2/${_mp_repo}/manifests/${_mp_ref}" 2>/dev/null || echo 000)
-                  case "${_mp_code}" in 200|301|302) DAYTWO_LAST_CODE="${_mp_code}"; return 0 ;; esac
-                  _mp_try=$((_mp_try+1)); [ "${_mp_try}" -le 3 ] && sleep 3
-                done
-                DAYTWO_LAST_CODE="${_mp_code}"
-                return 1
+              closure_repair() {
+                closure_args > "${WORK}/args"
+                set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME:-https}"
+                while IFS= read -r _ca; do set -- "$@" "${_ca}"; done < "${WORK}/args"
+                if [ -n "${GHCR_DOCKERCONFIG}" ]; then
+                  ( umask 077
+                    printf '%s' "${GHCR_DOCKERCONFIG}" | base64 -d > "${WORK}/auth.json" 2>/dev/null \
+                      || printf '%s' "${GHCR_DOCKERCONFIG}" > "${WORK}/auth.json" )
+                  set -- "$@" --auth-file "${WORK}/auth.json"
+                fi
+                if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then
+                  printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > "${WORK}/from-ca.pem" 2>/dev/null && set -- "$@" --from-ca "${WORK}/from-ca.pem"
+                fi
+                "${OPS_BIN}" closure-copy "$@"
               }
 
-              {{- /*
-               daytwo_warm_image UPSTREAM_REF LOCAL_PATH -> 0 warmed, 1 not.
-               Byte-for-byte the step-08 #5194 self-heal copy: the same skopeo
-               flags, the same #5095 mothership-proxy -> DIRECT inverse-map
-               fallback, plus the #5525 scarf.sh -> mothership-proxy forward-map
-               fallback step-03 copy_one carries. Source selection ONLY — the
-               DEST is the resolver-derived local path, never re-derived here.
-              */}}
-              daytwo_warm_image() {
-                _wi_up=$(offlinemirror_normalize_ref "$1")
-                _wi_lp="$2"
-                _wi_lref="${LOCAL_REGISTRY_HOST}/${_wi_lp}"
-                {{- /* #5640 SOURCE INVERSION: word for word above the key daytwoReconciler of values.yaml (#6004). */}}
-                case "${_wi_up}" in
-                  "${LOCAL_REGISTRY_HOST}"/*)
-                    _wi_inv=$(offlinemirror_upstream_ref "${_wi_up}" 2>/dev/null || true)
-                    if [ -z "${_wi_inv}" ]; then
-                      echo "[daytwo] image delivery REFUSED ${_wi_up}: already on the local registry and the shared 03a inverse map cannot name its upstream. Copying it would be a local->local self-copy of an artifact local Harbor does not have. Side-load it from the manifest instead (#5640)"
-                      return 1
-                    fi
-                    echo "[daytwo] image delivery: ${_wi_up} is a step-07 pivoted ref; inverse-mapped upstream = ${_wi_inv} (#5640)"
-                    _wi_up="${_wi_inv}"
-                    ;;
-                esac
-                {{- /*
-                 FAIL-CLOSED belt-and-braces: whatever the inversion produced,
-                 never let source and destination be the same registry.
-                */}}
-                if [ "${_wi_up%%/*}" = "${LOCAL_REGISTRY_HOST}" ]; then
-                  echo "[daytwo] image delivery REFUSED ${_wi_up} -> ${_wi_lref}: source and destination are the SAME registry — a self-copy can only ever fail, and reporting it as a copy failure would hide the real defect (#5640)"
-                  return 1
-                fi
-                daytwo_ensure_skopeo || return 1
-                daytwo_load_creds
-                _wi_srchost="${_wi_up%%/*}"
-                case "${_wi_srchost}" in *.*|*:*|localhost) : ;; *) _wi_srchost="docker.io" ;; esac
-                _wi_sc=$(daytwo_src_creds_for "${_wi_srchost}")
-                _wi_fb_up=""; _wi_fb_sc=""
-                if [ -n "${MOTHERSHIP_HOST:-}" ] && [ "${_wi_srchost}" = "${MOTHERSHIP_HOST}" ]; then
-                  {{- /*
-                   #5095 — INVERSE coverage-map walk: harbor.openova.io/proxy-<x>/<path>
-                   -> the FIRST mapped host whose project is <x>. No second hand-list.
-                  */}}
-                  _wi_rest="${_wi_up#*/}"
-                  case "${_wi_rest}" in
-                    */*)
-                      _wi_proj="${_wi_rest%%/*}"; _wi_path="${_wi_rest#*/}"
-                      for _wi_pair in ${HOST_PROJECT_MAP}; do
-                        _wi_h="${_wi_pair%%:*}"
-                        case "${_wi_pair}" in *:*) _wi_p="${_wi_pair#*:}" ;; *) _wi_p="" ;; esac
-                        if [ -n "${_wi_p}" ] && [ "${_wi_p}" = "${_wi_proj}" ]; then
-                          _wi_fb_up="${_wi_h}/${_wi_path}"
-                          _wi_fb_sc=$(daytwo_src_creds_for "${_wi_h}")
-                          break
-                        fi
-                      done
-                      ;;
-                  esac
-                elif [ -n "${MOTHERSHIP_HOST:-}" ]; then
-                  {{- /*
-                   #5525 — a *.docker.scarf.sh redirector shares Docker Hub's
-                   ANONYMOUS per-IP quota, so its secondary source is the
-                   mothership proxy, derived by the FORWARD map lookup.
-                  */}}
-                  case "${_wi_srchost}" in
-                    *.docker.scarf.sh)
-                      _wi_sp=""
-                      for _wi_pair in ${HOST_PROJECT_MAP}; do
-                        _wi_h="${_wi_pair%%:*}"
-                        case "${_wi_pair}" in *:*) _wi_p="${_wi_pair#*:}" ;; *) _wi_p="" ;; esac
-                        if [ "${_wi_h}" = "${_wi_srchost}" ] && [ -n "${_wi_p}" ]; then _wi_sp="${_wi_p}"; break; fi
-                      done
-                      if [ -n "${_wi_sp}" ]; then
-                        _wi_fb_up="${MOTHERSHIP_HOST}/${_wi_sp}/${_wi_up#*/}"
-                        _wi_fb_sc=$(daytwo_src_creds_for "${MOTHERSHIP_HOST}")
-                      fi
-                      ;;
-                  esac
-                fi
-                _wi_attempts="${PREWARM_COPY_ATTEMPTS:-3}"
-                [ -n "${MOTHERSHIP_HOST:-}" ] && [ "${_wi_srchost}" = "${MOTHERSHIP_HOST}" ] && _wi_attempts="${PREWARM_PROXY_COPY_ATTEMPTS:-6}"
-                _wi_attempt=1
-                while [ "${_wi_attempt}" -le "${_wi_attempts}" ]; do
-                  echo "[daytwo] image warm: copying ${_wi_up} -> ${_wi_lref} (attempt ${_wi_attempt}/${_wi_attempts})"
-                  if offlinemirror_copy "${_wi_up}" "${_wi_sc}" "${_wi_lref}" --multi-arch all >"${WORK}/warm.log" 2>&1; then
-                    echo "[daytwo] image warm OK ${_wi_up} -> ${_wi_lref}"
-                    return 0
-                  fi
-                  sed 's/^/    /' "${WORK}/warm.log"
-                  if [ -n "${_wi_fb_up}" ]; then
-                    echo "[daytwo] image warm: primary source failed; secondary-source fallback ${_wi_fb_up} -> ${_wi_lref} (#5095/#5525)"
-                    if offlinemirror_copy "${_wi_fb_up}" "${_wi_fb_sc}" "${_wi_lref}" --multi-arch all >"${WORK}/warm.log" 2>&1; then
-                      echo "[daytwo] image warm OK ${_wi_fb_up} -> ${_wi_lref} (secondary-source fallback)"
-                      return 0
-                    fi
-                    sed 's/^/    /' "${WORK}/warm.log"
-                  fi
-                  _wi_attempt=$((_wi_attempt+1))
-                  [ "${_wi_attempt}" -le "${_wi_attempts}" ] && sleep 5
-                done
-                echo "[daytwo] image warm FAILED ${_wi_up} -> ${_wi_lref} after ${_wi_attempts} attempt(s) (left in the missing manifest; workloads keep running on the installed version)"
-                return 1
-              }
-
-              {{- /*
-               reconcile_images_once — the #5640 leg. Enumerate what the
-               Sovereign's OWN GitOps declares, map each ref through the shared
-               resolver, and assert the local Harbor can serve it.
-              */}}
-              CHART_PINS=0; CHART_PRESENT=0; CHART_WARMED=0; CHART_MISS=0; CHART_STATUS="skipped"
-              IMAGE_REFS=0; IMAGE_PRESENT=0; IMAGE_WARMED=0; IMAGE_MISS=0; IMAGE_STATUS="skipped"
-              MISSING_CHARTS_FILE="${WORK}/missing-charts.tsv"
-              MISSING_IMAGES_FILE="${WORK}/missing-images.tsv"
-
-              reconcile_images_once() {
-                : > "${MISSING_IMAGES_FILE}"
-                IMAGE_REFS=0; IMAGE_PRESENT=0; IMAGE_WARMED=0; IMAGE_MISS=0
-                if [ "${RESOLVER_OK}" != "1" ]; then
-                  IMAGE_STATUS="no-resolver"
-                  return 1
-                fi
-                if [ -z "${HOST_PROJECT_MAP:-}" ]; then
-                  echo "[daytwo] image leg: HOST_PROJECT_MAP is empty — the coverage map did not project; skipping this cycle rather than guessing paths"
-                  IMAGE_STATUS="no-coverage-map"
-                  return 1
-                fi
-                {{- /*
-                 running Pods ∪ declared workload templates — the #3944
-                 completeness union. The declared half is load-bearing HERE:
-                 the hw292 offender was in ImagePullBackOff, i.e. it had NO
-                 running container to enumerate.
-                */}}
-                _running=$(kubectl get pods -A -o json 2>/dev/null | \
-                  jq -r '.items[].spec | (.containers // [])[].image, (.initContainers // [])[].image' 2>/dev/null || true)
-                _declared=$(kubectl get deployments,statefulsets,daemonsets -A -o json 2>/dev/null | \
-                  jq -r '.items[].spec.template.spec | (.containers // [])[].image, (.initContainers // [])[].image' 2>/dev/null || true)
-                _cron=$(kubectl get cronjobs -A -o json 2>/dev/null | \
-                  jq -r '.items[].spec.jobTemplate.spec.template.spec | (.containers // [])[].image, (.initContainers // [])[].image' 2>/dev/null || true)
-                _jobs=$(kubectl get jobs -A -o json 2>/dev/null | \
-                  jq -r '.items[].spec.template.spec | (.containers // [])[].image, (.initContainers // [])[].image' 2>/dev/null || true)
-                _imgs=$(printf '%s\n%s\n%s\n%s\n' "${_running}" "${_declared}" "${_cron}" "${_jobs}" | \
-                  grep -E '^[^[:space:]]+$' | grep -v '^null$' | sort -u || true)
-                _n=$(printf '%s\n' "${_imgs}" | grep -c . || true)
-                {{- /*
-                 VACUITY GUARD. A zero-ref parse is NEVER "all clear" — it is a
-                 broken enumeration (RBAC lost, jq missing, API unreachable).
-                 Reporting it as green is precisely the failure mode that let
-                 #5640 stay invisible, so it is a loud, distinct outcome.
-                */}}
-                if [ "${_n}" -eq 0 ]; then
-                  echo "[daytwo] image leg: enumeration returned ZERO image refs — that is a broken read (RBAC/jq/apiserver), NOT an all-clear; skipping this cycle"
-                  IMAGE_STATUS="enumeration-empty"
-                  return 1
-                fi
-                if [ "${_n}" -gt "${IMAGE_SCAN_MAX}" ]; then
-                  echo "[daytwo] image leg: ${_n} refs exceeds IMAGE_SCAN_MAX=${IMAGE_SCAN_MAX}; scanning the first ${IMAGE_SCAN_MAX} this cycle (raise daytwoReconciler.images.maxRefsPerCycle to widen)"
-                  _imgs=$(printf '%s\n' "${_imgs}" | head -n "${IMAGE_SCAN_MAX}")
-                fi
-                for _img in ${_imgs}; do
-                  [ -z "${_img}" ] && continue
-                  _paths=$(offlinemirror_local_paths "${_img}")
-                  case "${_paths}" in
-                    __UNMAPPED__*)
-                      _uh=$(printf '%s' "${_paths}" | awk '{print $2}')
-                      printf 'UNMAPPED\t%s\t%s\n' "${_img}" "${_uh}" >> "${MISSING_IMAGES_FILE}"
-                      IMAGE_MISS=$((IMAGE_MISS+1))
-                      echo "[daytwo] UNMAPPED host ${_uh} for ${_img} — offlineMirror.hostProjects has no project for it, so no local path exists to check (#4975)"
-                      continue ;;
-                    "") continue ;;   # excluded by design — not mirrored
-                  esac
-                  for _lp in ${_paths}; do
-                    IMAGE_REFS=$((IMAGE_REFS+1))
-                    if daytwo_manifest_present "${_lp}"; then
-                      IMAGE_PRESENT=$((IMAGE_PRESENT+1))
-                      continue
-                    fi
-                    _code="${DAYTWO_LAST_CODE:-000}"
-                    {{- /*
-                     The upstream this local path came from — needed BOTH for
-                     scope matching (so an operator can name the artifact in
-                     upstream form) and for the copy itself.
-                    */}}
-                    _upref=$(offlinemirror_upstream_ref "${_img}" 2>/dev/null || true)
-                    if daytwo_delivery_allowed "${_img}" "${_upref}" "${_lp}"; then
-                      if daytwo_warm_image "${_img}" "${_lp}" && daytwo_manifest_present "${_lp}"; then
-                        IMAGE_WARMED=$((IMAGE_WARMED+1))
-                        REQ_DELIVERED=$((REQ_DELIVERED+1))
-                        [ "${REQ_ACTIVE}" = "1" ] && daytwo_audit "IMAGE\tdelivered\t${REQ_ID}\t${REQ_BY}\t${_upref:-${_img}}\t${LOCAL_REGISTRY_HOST}/${_lp}"
-                        echo "[daytwo] image delivery restored ${LOCAL_REGISTRY_HOST}/${_lp}"
-                        continue
-                      fi
-                      REQ_FAILED=$((REQ_FAILED+1))
-                      [ "${REQ_ACTIVE}" = "1" ] && daytwo_audit "IMAGE\tfailed\t${REQ_ID}\t${REQ_BY}\t${_upref:-${_img}}\t${LOCAL_REGISTRY_HOST}/${_lp}"
-                    fi
-                    printf 'IMAGE\t%s\t%s\t%s\n' "${_img}" "${_lp}" "${_code}" >> "${MISSING_IMAGES_FILE}"
-                    IMAGE_MISS=$((IMAGE_MISS+1))
-                    echo "[daytwo] MISSING local Harbor image: ${LOCAL_REGISTRY_HOST}/${_lp} (HTTP ${_code}) declared by ${_img} — any Pod rolled onto it will ImagePullBackOff until this artifact is present (#5640)"
-                  done
-                done
-                IMAGE_STATUS="ok"
-                echo "[daytwo] image leg: refs=${IMAGE_REFS} present=${IMAGE_PRESENT} warmed=${IMAGE_WARMED} missing=${IMAGE_MISS}"
-                return 0
-              }
-
-              {{- /* SOV-343: the OpenTofu provider leg; the rules are above the key tofuProviders of values.yaml. */}}
-              {{- include "bp-self-sovereign-cutover.tofuProviders" . | nindent 14 }}
-              TOFU_LISTED=0; TOFU_PRESENT=0; TOFU_WARMED=0; TOFU_MISS=0; TOFU_STATUS="skipped"
-              MISSING_TOFU_FILE="${WORK}/missing-tofu.tsv"
-              reconcile_tofu_once() {
-                : > "${MISSING_TOFU_FILE}"
-                TOFU_LISTED=0; TOFU_PRESENT=0; TOFU_WARMED=0; TOFU_MISS=0
-                _to_rc=0; tofu_list_read "${WORK}/tofu.list" || _to_rc=$?
-                if [ "${_to_rc}" -eq 2 ]; then
-                  echo "[daytwo] tofu leg: no ConfigMap ${TOFU_NAMESPACE}/${TOFU_LIST_CM}: no OpenTofu provider package is listed"
-                  TOFU_STATUS="ok"; return 0
-                fi
-                if [ "${_to_rc}" -ne 0 ]; then
-                  echo "[daytwo] tofu leg: cannot read ConfigMap ${TOFU_NAMESPACE}/${TOFU_LIST_CM} — a broken read, NOT an all-clear; skipping this cycle"
-                  TOFU_STATUS="unreadable"; return 1
-                fi
-                while IFS= read -r _to_l; do
-                  if ! tofu_list_line "${_to_l}"; then
-                    printf 'TOFU\tmalformed\t%s\n' "${_to_l}" >> "${MISSING_TOFU_FILE}"; TOFU_MISS=$((TOFU_MISS+1)); continue
-                  fi
-                  TOFU_LISTED=$((TOFU_LISTED+1))
-                  _to_lp="${TOFU_LOCAL_PATH}/${_tl_repo}:${_tl_ver}"; _to_src="${TOFU_ORIGIN_PREFIX}/${_tl_repo}@${_tl_dig}"
-                  _to_have=$(tofu_local_digest "${_tl_repo}" "${_tl_ver}")
-                  if [ "${_to_have}" = "${_tl_dig}" ]; then TOFU_PRESENT=$((TOFU_PRESENT+1)); continue; fi
-                  if [ -z "${_to_have}" ] && daytwo_delivery_allowed "${_to_src}" "${TOFU_ORIGIN_PREFIX}/${_tl_repo}:${_tl_ver}" "${_to_lp}"; then
-                    if daytwo_ensure_skopeo && daytwo_load_creds \
-                        && offlinemirror_copy "${_to_src}" "$(daytwo_src_creds_for "${TOFU_ORIGIN_PREFIX%%/*}")" "${HARBOR_HOST}/${_to_lp}" --multi-arch all >"${WORK}/tofu-warm.log" 2>&1 \
-                        && [ "$(tofu_local_digest "${_tl_repo}" "${_tl_ver}")" = "${_tl_dig}" ]; then
-                      TOFU_WARMED=$((TOFU_WARMED+1)); REQ_DELIVERED=$((REQ_DELIVERED+1))
-                      [ "${REQ_ACTIVE}" = "1" ] && daytwo_audit "TOFU\tdelivered\t${REQ_ID}\t${REQ_BY}\t${_to_src}\t${HARBOR_HOST}/${_to_lp}"
-                      echo "[daytwo] tofu leg: copied ${_to_src} -> ${HARBOR_HOST}/${_to_lp}"
-                      continue
-                    fi
-                    sed 's/^/    /' "${WORK}/tofu-warm.log" 2>/dev/null
-                    REQ_FAILED=$((REQ_FAILED+1))
-                    [ "${REQ_ACTIVE}" = "1" ] && daytwo_audit "TOFU\tfailed\t${REQ_ID}\t${REQ_BY}\t${_to_src}\t${HARBOR_HOST}/${_to_lp}"
-                  fi
-                  printf 'TOFU\t%s\t%s\t%s\n' "${_to_src}" "${HARBOR_HOST}/${_to_lp}" "${_to_have:-absent}" >> "${MISSING_TOFU_FILE}"
-                  TOFU_MISS=$((TOFU_MISS+1))
-                  echo "[daytwo] MISSING OpenTofu provider package ${HARBOR_HOST}/${_to_lp} at ${_tl_dig} (the registry serves ${_to_have:-nothing}) — a Workspace's tofu init fails on it"
-                done < "${WORK}/tofu.list"
-                TOFU_STATUS="ok"
-                echo "[daytwo] tofu leg: listed=${TOFU_LISTED} present=${TOFU_PRESENT} copied=${TOFU_WARMED} missing=${TOFU_MISS}"
-              }
-
-              {{- /*
-               ── #5640 leg 0: the CATALOG (git) pin ────────────────────────
-               THE HEAD OF THE CHAIN. The chart leg below enumerates its pin set
-               from the LOCAL GITEA MIRROR (`bootstrapkit_pins` over
-               clusters/_template/bootstrap-kit at ${UPSTREAM_BRANCH}). Post
-               cutover that mirror is FROZEN: `mirrorResync.enabled: false` is
-               the deliberate Principle-14 severance (#2622/#3606 — an
-              */}}
-              # unattended */5 CronJob is a standing tether AND breaches the
-              {{- /*
-               step-08 600s deny-egress hold), and nothing else re-runs step-01.
-
-               So on a steady-state cut-over Sovereign the chart+image legs are
-               STRUCTURALLY a no-op: they can only ever deliver artifacts for
-               pins that already exist in the frozen mirror, and the frozen
-               mirror by definition never names a version published after
-               cutover. Measured on hw292 (dep 1c56518035a83e03, cc=true,
-               2026-08-06): local Gitea main@7bcd1d59, bootstrap-kit slot 06a
-               still pinning bp-self-sovereign-cutover 0.1.159 while upstream
-               main had moved to 0.1.169 — ten chart versions, zero arrived,
-               and the chart leg correctly reported ALL_PINS_PRESENT the whole
-               time because every FROZEN pin genuinely was present. That is the
-               exact shape of "#5640 is invisible from the repo side".
-
-               This leg closes it inside the SAME operator-gated window the
-               artifact legs already use: one-shot, scope-bounded, audited,
-               zero-egress-by-default. It writes INTO the local Gitea mirror; it
-               does NOT repoint any Flux source. After the window closes Flux
-               still reconciles EXCLUSIVELY from local Gitea + local Harbor, so
-               Principle #11 / ADR-0002 hold literally — what P11 forbids is
-               "reconciling Flux from github.com/openova-io/openova", not the
-               operator refreshing their own mirror on their own schedule
-               (CLAUDE.md §Customer-Sync makes that refresh canon).
-
-               Ordering is load-bearing: this runs FIRST in the cycle so the
-               freshly-synced pins are what the chart leg enumerates in the SAME
-               open window. Running it last would sync the pins and then consume
-               the request, leaving the new chart undeliverable until someone
-               filed a SECOND request — the bootstrapping trap all over again,
-               one layer up.
-              */}}
-              CATALOG_STATUS="disabled"
-              CATALOG_SYNCED=0
-              {{- /*
-               `CATALOG` must be named EXPLICITLY: ALL_MISSING deliberately does
-               NOT imply it. ALL_MISSING means "fetch the artifacts I am already
-               missing" — a bounded, known set. A catalog re-sync MOVES THE PINS
-               THEMSELVES and can therefore trigger chart upgrades across the
-               whole Sovereign. Folding that into a wildcard would let an
-               operator who wanted two images get an unrequested platform-wide
-               upgrade. Different blast radius ⇒ different opt-in.
-              */}}
-              catalog_in_scope() {
-                [ "${REQ_ACTIVE}" = "1" ] || return 1
-                grep -qx 'CATALOG' "${REQ_SCOPE_FILE}" 2>/dev/null && return 0
-                return 1
-              }
-
-              reconcile_catalog_once() {
-                CATALOG_SYNCED=0
-                {{- /*
-                 Audit identity. In warm mode there is no request, so REQ_ID /
-                 REQ_BY are empty — and warm is precisely the mode whose syncs
-                 most need an attributable record (it is the standing tether).
-                 Label them rather than emitting blank audit fields.
-                */}}
-                _cat_id="${REQ_ID:-warm-mode}"
-                _cat_by="${REQ_BY:-standing-warm-posture}"
-                case "${RECONCILE_MODE}" in
-                  warm) : ;;
-                  request) if ! catalog_in_scope; then
-                             CATALOG_STATUS="not-requested"
-                             echo "[daytwo] catalog leg: no open request names CATALOG — the local Gitea mirror is left FROZEN and this leg makes ZERO external egress"
-                             return 0
-                           fi ;;
-                  *)    CATALOG_STATUS="not-requested"
-                        echo "[daytwo] catalog leg: mode=${RECONCILE_MODE} never reaches upstream — the local Gitea mirror is left FROZEN (this is detect's contract)"
-                        return 0 ;;
-                esac
-
-                {{- /* #5759 — REFUSE-BY-DEFAULT. The push below is `git push --force`: word for word above the key daytwoReconciler of values.yaml (#6004). */}}
-                if [ "${CUTOVER_COMPLETE:-}" != "false" ]; then
-                  CATALOG_STATUS="blocked-post-cutover"
-                  echo "[daytwo] catalog leg: REFUSING (#5759) — cutoverComplete='${CUTOVER_COMPLETE:-unreadable}' (expected the literal 'false' to proceed). Force-pushing ${UPSTREAM_REPO_URL} onto this Sovereign's local Gitea mirror would overwrite ${UPSTREAM_BRANCH} wholesale and silently discard step-06's durable HelmRepository-pivot commit, re-tethering every chart Flux re-renders to ghcr.io with no credential left to reach it (step-06 already stripped ghcr-pull auth by design). The mirror is UNCHANGED and the Sovereign keeps running on its current pins. No override exists for this refusal: a later release reaches a cut-over Sovereign by merge, through PUT /api/v1/sovereign/release (#7938)."
-                  daytwo_audit "CATALOG\tblocked\t${_cat_id}\t${_cat_by}\t${UPSTREAM_REPO_URL}\tcutoverComplete=${CUTOVER_COMPLETE:-unreadable}"
-                  REQ_FAILED=$((REQ_FAILED+1))
-                  return 1
-                fi
-
-                if [ -z "${UPSTREAM_REPO_URL}" ]; then
-                  echo "[daytwo] catalog leg: upstream repo URL is empty — refusing to sync"
-                  CATALOG_STATUS="no-upstream"
-                  return 1
-                fi
-                _cat_pat=$(read_pat)
-                if [ -z "${_cat_pat}" ]; then
-                  echo "[daytwo] catalog leg: PAT ${PAT_SOURCE_NAMESPACE}/${PAT_SOURCE_SECRET_NAME}.${PAT_SOURCE_KEY} not readable — cannot push to the local Gitea mirror this cycle"
-                  CATALOG_STATUS="pat-unreadable"
-                  return 1
-                fi
-
-                _cat_api="${GITEA_INTERNAL_URL%/}/api/v1/repos/${GITEA_ORG}/${GITEA_REPO}"
-                _cat_before=$(curl -fsS --max-time 30 -H "Authorization: token ${_cat_pat}" \
-                  "${_cat_api}/branches/${UPSTREAM_BRANCH}" 2>/dev/null \
-                  | jq -r '.commit.id // ""' 2>/dev/null || true)
-
-                {{- /*
-                 The push shape is step-01's, deliberately and exactly:
-                 bare clone + EXPLICIT refspecs. NEVER `git push --mirror` and
-                 never Gitea pull-mirror mode — both PRUNE refs the upstream
-                 does not have, which would clobber the sovereign-local refs
-                 step-06 (HelmRepository pivots) and step-07 (catalyst-api env)
-                 pushed into this very repo. That clobber is the G62/#3606
-                 regression; re-introducing it here would silently un-pivot the
-                 Sovereign back onto ghcr — a Principle-11 violation delivered
-                 by the very mechanism meant to preserve it.
-                */}}
-                _cat_work="${WORK}/catalog-sync"
-                rm -rf "${_cat_work}"; mkdir -p "${_cat_work}"
-                _cat_local="${GITEA_INTERNAL_URL%/}/${GITEA_ORG}/${GITEA_REPO}.git"
-                _cat_local_auth=$(printf '%s' "${_cat_local}" | sed -E "s,^(https?://),\\1${GITEA_USERNAME}:${_cat_pat}@,")
-
-                echo "[daytwo] catalog leg: requestId '${_cat_id}' names CATALOG — ONE-SHOT sync ${UPSTREAM_REPO_URL} -> ${GITEA_ORG}/${GITEA_REPO} (local Gitea revision before: ${_cat_before:-unknown})"
-                if ! git clone --bare --quiet "${UPSTREAM_REPO_URL}" "${_cat_work}/upstream.git" >/dev/null 2>&1; then
-                  echo "[daytwo] catalog leg: FAILED to clone ${UPSTREAM_REPO_URL} (no upstream reachability, or no credential for a private catalog) — the mirror is UNCHANGED and the Sovereign keeps running on its current pins"
-                  daytwo_audit "CATALOG\tfailed\t${_cat_id}\t${_cat_by}\t${UPSTREAM_REPO_URL}\tclone-failed"
-                  REQ_FAILED=$((REQ_FAILED+1))
-                  CATALOG_STATUS="clone-failed"
-                  return 1
-                fi
-                _cat_err=$(cd "${_cat_work}/upstream.git" && git push --force "${_cat_local_auth}" \
-                  'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' 2>&1) || {
-                  printf '%s\n' "${_cat_err}" | sed -E "s,${_cat_pat}+,REDACTED,g" >&2
-                  echo "[daytwo] catalog leg: FAILED to push into the local Gitea mirror — the mirror is UNCHANGED"
-                  daytwo_audit "CATALOG\tfailed\t${_cat_id}\t${_cat_by}\t${UPSTREAM_REPO_URL}\tpush-failed"
-                  REQ_FAILED=$((REQ_FAILED+1))
-                  CATALOG_STATUS="push-failed"
-                  return 1
-                }
-                rm -rf "${_cat_work}"
-
-                _cat_after=$(curl -fsS --max-time 30 -H "Authorization: token ${_cat_pat}" \
-                  "${_cat_api}/branches/${UPSTREAM_BRANCH}" 2>/dev/null \
-                  | jq -r '.commit.id // ""' 2>/dev/null || true)
-                CATALOG_SYNCED=1
-                REQ_DELIVERED=$((REQ_DELIVERED+1))
-                daytwo_audit "CATALOG\tdelivered\t${_cat_id}\t${_cat_by}\t${UPSTREAM_REPO_URL}\t${GITEA_ORG}/${GITEA_REPO}@${UPSTREAM_BRANCH}\t${_cat_before:-unknown}->${_cat_after:-unknown}"
-                if [ -n "${_cat_before}" ] && [ "${_cat_before}" = "${_cat_after}" ]; then
-                  echo "[daytwo] catalog leg: sync OK, revision UNCHANGED (${_cat_after}) — the mirror was already current; the chart leg below will find the same pin set"
-                else
-                  echo "[daytwo] catalog leg: sync OK, local Gitea ${UPSTREAM_BRANCH} moved ${_cat_before:-unknown} -> ${_cat_after:-unknown}; the chart leg below now enumerates the NEW pin set inside this SAME open window"
-                fi
-                CATALOG_STATUS="ok"
-                return 0
-              }
-
-              reconcile_charts_once() {
-                : > "${MISSING_CHARTS_FILE}"
-                CHART_PINS=0; CHART_PRESENT=0; CHART_WARMED=0; CHART_MISS=0
-                {{- /*
-                 Idempotent pre-flight: pre-cutover (or before step-01 mirrored)
-                 the local Gitea repo isn't present — skip this iteration.
-                */}}
-                if [ -n "${gitea_host}" ] && ! nslookup "${gitea_host}" >/dev/null 2>&1; then
-                  echo "[daytwo] ${gitea_host} not resolvable yet — local Gitea not up (pre-cutover?); skipping the chart leg this cycle"
-                  CHART_STATUS="gitea-absent"
-                  return 0
-                fi
-                _pat=$(read_pat)
-                if [ -z "${_pat}" ]; then
-                  echo "[daytwo] PAT ${PAT_SOURCE_NAMESPACE}/${PAT_SOURCE_SECRET_NAME}.${PAT_SOURCE_KEY} not readable — cannot read the local Gitea mirror this cycle; retrying next interval"
-                  CHART_STATUS="pat-unreadable"
-                  return 1
-                fi
-                _api="${GITEA_INTERNAL_URL%/}/api/v1/repos/${GITEA_ORG}/${GITEA_REPO}"
-                {{- /* Repo present? (Not yet mirrored => nothing to reconcile.) */}}
-                if ! curl -fsS --max-time 30 -H "Authorization: token ${_pat}" "${_api}" 2>/dev/null | grep -q '"full_name"'; then
-                  echo "[daytwo] local repo ${GITEA_ORG}/${GITEA_REPO} not present yet — step-01 gitea-mirror has not completed; skipping the chart leg this cycle"
-                  CHART_STATUS="repo-absent"
-                  return 0
-                fi
-
-                {{- /*
-                 Fetch the freshly-synced bootstrap-kit slot files (contents+raw
-                 API, ~70 small text fetches — far lighter than a full clone),
-                 exactly as step-03 Phase A2-pins does.
-                */}}
-                _dir=/tmp/daytwo-bk; rm -rf "${_dir}"; mkdir -p "${_dir}"
-                _bkpath="clusters/_template/bootstrap-kit"
-                _list=$(curl -fsS --retry 3 --retry-delay 5 -H "Authorization: token ${_pat}" \
-                  "${_api}/contents/${_bkpath}?ref=${UPSTREAM_BRANCH}" 2>/dev/null \
-                  | jq -r '.[] | select(.type=="file") | .name | select(test("^[0-9].*\\.ya?ml$"))' 2>/dev/null || true)
-                if [ -z "${_list}" ]; then
-                  echo "[daytwo] could not list ${_bkpath} in the local Gitea mirror this cycle; retrying next interval"
-                  CHART_STATUS="slot-list-failed"
-                  return 1
-                fi
-                _ff=0
-                for _f in ${_list}; do
-                  curl -fsS --retry 3 --retry-delay 5 -H "Authorization: token ${_pat}" \
-                    -o "${_dir}/${_f}" \
-                    "${_api}/raw/${_bkpath}/${_f}?ref=${UPSTREAM_BRANCH}" 2>/dev/null || _ff=$((_ff+1))
-                done
-                [ "${_ff}" -gt 0 ] && echo "[daytwo] WARN: ${_ff} slot file(s) failed to fetch this cycle — the pin set may be partial; retrying next interval will re-fetch"
-
-                {{- /* Shared 03b extractor — the SAME parser step-03 + step-06 use. */}}
-                . /pin-extractor/extract-pins.sh
-                _pins=/tmp/daytwo-pins.tsv
-                bootstrapkit_pins "${_dir}" "${UPSTREAM_PREFIX}" "oci://${HARBOR_HOST}/openova-io" > "${_pins}" 2>/dev/null || true
-                CHART_PINS=$(grep -c . "${_pins}" 2>/dev/null || true)
-                if [ "${CHART_PINS}" -eq 0 ]; then
-                  echo "[daytwo] extractor parsed zero pins this cycle (mirror mid-sync or slot drift) — that is a broken parse, NOT an all-clear; retrying next interval"
-                  CHART_STATUS="pins-empty"
-                  return 1
-                fi
-
-                {{- /* Diff every frozen chart pin against local Harbor. */}}
-                while IFS="$(printf '\t')" read -r _c _v; do
-                  [ -z "${_c}" ] && continue
-                  if harbor_has "${_c}" "${_v}"; then
-                    CHART_PRESENT=$((CHART_PRESENT+1)); continue
-                  fi
-                  {{- /*
-                   Missing. Only an ALLOWED delivery may reach upstream — warm
-                   always, request only for a chart this open window names as
-                   `<chart>:<version>`. Re-check after.
-                  */}}
-                  if daytwo_delivery_allowed "${_c}:${_v}" "" "${_c}:${_v}"; then
-                    if warm_chart "${_c}" "${_v}" && harbor_has "${_c}" "${_v}"; then
-                      CHART_WARMED=$((CHART_WARMED+1))
-                      REQ_DELIVERED=$((REQ_DELIVERED+1))
-                      [ "${REQ_ACTIVE}" = "1" ] && daytwo_audit "CHART\tdelivered\t${REQ_ID}\t${REQ_BY}\t${WARM_UPSTREAM_OCI_PREFIX}/${_c}:${_v}\toci://${HARBOR_HOST}/openova-io/${_c}:${_v}"
-                      continue
-                    fi
-                    REQ_FAILED=$((REQ_FAILED+1))
-                    [ "${REQ_ACTIVE}" = "1" ] && daytwo_audit "CHART\tfailed\t${REQ_ID}\t${REQ_BY}\t${WARM_UPSTREAM_OCI_PREFIX}/${_c}:${_v}\toci://${HARBOR_HOST}/openova-io/${_c}:${_v}"
-                  fi
-                  printf 'CHART\t%s\t%s\n' "${_c}" "${_v}" >> "${MISSING_CHARTS_FILE}"
-                  CHART_MISS=$((CHART_MISS+1))
-                  echo "[daytwo] MISSING local Harbor chart: openova-io/${_c}:${_v} (frozen bootstrap-kit pin) — its HR upgrade will wedge until this artifact is present"
-                done < "${_pins}"
-                CHART_STATUS="ok"
-                echo "[daytwo] chart leg: pins=${CHART_PINS} present=${CHART_PRESENT} warmed=${CHART_WARMED} missing=${CHART_MISS}"
-                return 0
-              }
-
-              {{- /*
-               Publish the missing set to a durable ConfigMap (the offline-media
-               manifest for air-gapped Sovereigns; the actionable signal for
-               everyone). ALWAYS written — an empty manifest is the all-clear,
-               and a leg that could not run says so EXPLICITLY rather than
-               silently contributing zero misses.
-              */}}
               publish_manifest() {
                 _mf="${WORK}/manifest.txt"
-                _total=$((CHART_MISS + IMAGE_MISS + TOFU_MISS))
                 {
-                  echo "# self-sovereign-cutover Day-2 local-Harbor manifest (#5265 charts + #5640 images)"
-                  echo "# generated $(date -u +%Y-%m-%dT%H:%M:%SZ) mode=${RECONCILE_MODE}"
-                  echo "# chartLeg=${CHART_STATUS} pins=${CHART_PINS} present=${CHART_PRESENT} warmed=${CHART_WARMED} missing=${CHART_MISS}"
-                  echo "# imageLeg=${IMAGE_STATUS} refs=${IMAGE_REFS} present=${IMAGE_PRESENT} warmed=${IMAGE_WARMED} missing=${IMAGE_MISS}"
-                  echo "# tofuLeg=${TOFU_STATUS} listed=${TOFU_LISTED} present=${TOFU_PRESENT} copied=${TOFU_WARMED} missing=${TOFU_MISS}"
-                  echo "# CHART lines side-load as:"
-                  echo "#   helm pull ${WARM_UPSTREAM_OCI_PREFIX}/<chart> --version <version>  &&  helm push <tgz> oci://${HARBOR_HOST}/openova-io"
-                  echo "# IMAGE lines side-load as:"
-                  echo "#   skopeo copy docker://<upstream-ref> docker://${LOCAL_REGISTRY_HOST}/<local-path>"
-                  echo "# TOFU lines (source by digest, destination by tag) side-load each manifest of the index by digest, then the index"
-                  if [ -s "${MISSING_CHARTS_FILE}" ]; then sort -u "${MISSING_CHARTS_FILE}"; fi
-                  if [ -s "${MISSING_IMAGES_FILE}" ]; then sort -u "${MISSING_IMAGES_FILE}"; fi
-                  if [ -s "${MISSING_TOFU_FILE}" ]; then sort -u "${MISSING_TOFU_FILE}"; fi
-                  if [ "${_total}" -eq 0 ] && [ "${CHART_STATUS}" != "pins-empty" ] && [ "${IMAGE_STATUS}" != "enumeration-empty" ]; then
+                  echo "# post-cutover Day-2 closure manifest (#5265 #5640)"
+                  echo "# release: ${REGISTRY_PATH_RELEASE} ${RELEASE_VERSION:-channel ${RELEASE_CHANNEL}} on ${LOCAL_REGISTRY_HOST}"
+                  echo "# closure: ${CLOSURE_STATUS}"
+                  echo "# offline repair: sovereign-ops closure-copy --from <reachable registry> --to ${LOCAL_REGISTRY_HOST} --release-path ${REGISTRY_PATH_RELEASE}"
+                  cat "${CLOSURE_OUT}" 2>/dev/null
+                  if [ "${CLOSURE_STATUS}" = "ok" ]; then
                     echo "ALL_PINS_PRESENT"
                   fi
                 } > "${_mf}"
@@ -1140,8 +420,7 @@ spec:
                 {{- /*
                  Pre-cutover, external hosts are the NORMAL, correct state
                  (nothing has been pivoted yet) — only assert once this
-                 Sovereign claims cutoverComplete=true. Fail-closed the other
-                 way from the catalog-leg refuse above: an unreadable status
+                 Sovereign claims cutoverComplete=true. An unreadable status
                  here must NOT manufacture a false drift report on a Sovereign
                  that may still be mid-cutover, so this leg requires the
                  LITERAL 'true' rather than "not 'false'".
@@ -1190,7 +469,7 @@ spec:
                 rm -f "${_dh_raw}" "${_dh_err}"
                 if [ -s "${_dh_off}" ]; then
                   DRIFT_COUNT=$(sort -u "${_dh_off}" | wc -l | tr -d ' ')
-                  echo "[daytwo] source-host lint: FAIL — ${DRIFT_COUNT} Flux source object(s) resolve to a non-Sovereign host on a cutoverComplete=true Sovereign (#5759 shape — a mirror advance overwrote the durable pivot, or it was never applied). Fix = re-run step-06's HelmRepository pivot against the CURRENT local Gitea main, or declare a reviewed exception in egressTest.fluxSourceHostLint.allowHosts:"
+                  echo "[daytwo] source-host lint: FAIL — ${DRIFT_COUNT} Flux source object(s) resolve to a non-Sovereign host on a cutoverComplete=true Sovereign (#5759 shape — a mirror advance overwrote the durable pivot, or it was never applied). Fix = re-run step 3 (upstream-flip) of the cutover, or declare a reviewed exception in egressTest.fluxSourceHostLint.allowHosts:"
                   sort -u "${_dh_off}" | while IFS= read -r _o; do echo "    EXTERNAL-SOURCE-DRIFT ${_o}"; done
                   rm -f "${_dh_off}"
                   DRIFT_STATUS="drifted"
@@ -1203,48 +482,20 @@ spec:
 
               {{- /*
                #5640 FAIL-CLOSED readiness verdict. Written from the MEASURED
-               cycle outcome, never from a knob: READY requires every enabled
-               leg to have completed (status=ok) AND zero missing artifacts. A
-               leg that could not run is NOT-READY — "I could not check" must
-               never present as "all clear", which is the exact laundering that
-               kept #5640 invisible.
+               cycle outcome, never from a knob: READY requires the closure
+               verify to have passed AND the source-host lint not to have
+               found drift. "I could not check" never presents as "all clear".
               */}}
               publish_health() {
-                {{- /*
-                 CATALOG_STATUS is deliberately NOT a readiness input. Readiness
-                 here means a durable STATE — "this Sovereign holds a pin its
-                 registry cannot serve". `not-requested` is the normal, correct,
-                 sovereign steady state (no operator has opened a window), and a
-                 failed one-shot catalog sync is an EVENT, not a state: the
-                 Sovereign keeps running correctly on its current pins. Folding
-                 either into readiness would make every healthy cut-over
-                 Sovereign report 0/1 forever, which is how a real signal gets
-                 muted. The catalog outcome is carried by the audit ConfigMap,
-                 the cycle log line, and REQ_FAILED instead.
-                */}}
                 _ph_reason=""
-                if [ "${CHART_LEG_ENABLED}" = "true" ] && [ "${CHART_STATUS}" != "ok" ]; then
-                  _ph_reason="chart-leg-${CHART_STATUS}"
-                fi
-                if [ "${IMAGE_LEG_ENABLED}" = "true" ] && [ "${IMAGE_STATUS}" != "ok" ]; then
-                  _ph_reason="${_ph_reason:+${_ph_reason},}image-leg-${IMAGE_STATUS}"
-                fi
-                if [ "${TOFU_LEG_ENABLED}" = "true" ] && [ "${TOFU_STATUS}" != "ok" ]; then
-                  _ph_reason="${_ph_reason:+${_ph_reason},}tofu-leg-${TOFU_STATUS}"
-                fi
-                if [ "$((CHART_MISS + IMAGE_MISS))" -gt 0 ]; then
-                  _ph_reason="${_ph_reason:+${_ph_reason},}unpullable-pins=$((CHART_MISS + IMAGE_MISS))"
-                fi
-                if [ "${TOFU_MISS}" -gt 0 ]; then
-                  _ph_reason="${_ph_reason:+${_ph_reason},}unservable-tofu-providers=${TOFU_MISS}"
+                if [ "${CLOSURE_STATUS}" != "ok" ]; then
+                  _ph_reason="closure-${CLOSURE_STATUS}"
                 fi
                 {{- /*
-                 #5759 — UNLIKE CATALOG_STATUS above, source-host drift IS a
-                 readiness input: it is a durable STATE ("this cluster's Flux
-                 sources have reverted to a registry we deliberately no longer
-                 hold credentials for"), not a one-off event, and it stays
-                 true every cycle until a human fixes it. That is exactly the
-                 shape publish_health() exists to surface.
+                 #5759 — source-host drift IS a readiness input: it is a durable
+                 STATE ("this cluster's Flux sources have reverted to a registry
+                 we deliberately no longer hold credentials for"), and it stays
+                 true every cycle until a human fixes it.
                 */}}
                 if [ "${DRIFT_STATUS:-}" = "drifted" ]; then
                   _ph_reason="${_ph_reason:+${_ph_reason},}source-host-drift=${DRIFT_COUNT}"
@@ -1253,7 +504,7 @@ spec:
                 fi
                 if [ -n "${_ph_reason}" ]; then
                   echo "NOTREADY ${_ph_reason}" > "${HEALTH_FILE}"
-                  echo "[daytwo] readiness: NOT-READY (${_ph_reason}) — this Deployment now reports 0/1 READY. On a post-cutover Sovereign that is the visible form of 'this cluster holds a pin its registry cannot serve' (#5640)"
+                  echo "[daytwo] readiness: NOT-READY (${_ph_reason}) — this Deployment now reports 0/1 READY. On a post-cutover Sovereign that is the visible form of 'this cluster holds a release its registry cannot serve' (#5640)"
                 else
                   echo "READY" > "${HEALTH_FILE}"
                 fi
@@ -1261,61 +512,44 @@ spec:
 
               reconcile_once() {
                 _rc=0
-                CHART_STATUS="disabled"; IMAGE_STATUS="disabled"; CATALOG_STATUS="disabled"; TOFU_STATUS="disabled"
-                : > "${MISSING_CHARTS_FILE}"; : > "${MISSING_IMAGES_FILE}"; : > "${MISSING_TOFU_FILE}"
-                TOFU_LISTED=0; TOFU_PRESENT=0; TOFU_WARMED=0; TOFU_MISS=0
-                CHART_PINS=0; CHART_PRESENT=0; CHART_WARMED=0; CHART_MISS=0
-                IMAGE_REFS=0; IMAGE_PRESENT=0; IMAGE_WARMED=0; IMAGE_MISS=0
-                CATALOG_SYNCED=0
+                CLOSURE_STATUS="unchecked"; CLOSURE_REPAIRED=0
                 REQ_DELIVERED=0; REQ_FAILED=0
-                {{- /*
-                 #5759 — read fresh every cycle (never cached across cycles):
-                 gates the catalog leg's refuse-by-default AND the
-                 source-host drift lint below. Same ConfigMap+key
-                 scripts/sovereign-daytwo-bootstrap.sh and step-08 read.
-                */}}
+                {{- /* #5759 — read fresh every cycle (never cached across cycles). */}}
                 CUTOVER_COMPLETE=$(kubectl -n "${RELEASE_NAMESPACE}" get configmap "${STATUS_CONFIGMAP}" \
                   -o jsonpath='{.data.cutoverComplete}' 2>/dev/null || true)
                 daytwo_load_request
-                {{- /*
-                 Leg 0 FIRST — see reconcile_catalog_once's header. A catalog
-                 sync that landed AFTER the chart leg would move the pins and
-                 then have the window consumed under it, so the newly-pinned
-                 chart would need a SECOND request to be delivered. Running it
-                 first means one request moves the whole chain.
-                */}}
-                if [ "${CATALOG_LEG_ENABLED}" = "true" ]; then
-                  reconcile_catalog_once || _rc=1
-                fi
-                if [ "${CHART_LEG_ENABLED}" = "true" ]; then
-                  reconcile_charts_once || _rc=1
-                fi
-                if [ "${IMAGE_LEG_ENABLED}" = "true" ]; then
-                  reconcile_images_once || _rc=1
-                fi
-                if [ "${TOFU_LEG_ENABLED}" = "true" ]; then
-                  reconcile_tofu_once || _rc=1
+                if ! closure_check; then
+                  _rc=1
+                  if [ "${CLOSURE_STATUS}" = "incomplete" ] && daytwo_delivery_allowed; then
+                    daytwo_audit "CLOSURE\trepair\t${REQ_ID:-warm}\t${ORIGIN_REGISTRY_HOST}"
+                    if closure_repair; then
+                      REQ_DELIVERED=1; CLOSURE_REPAIRED=1
+                      daytwo_audit "CLOSURE\trepaired\t${REQ_ID:-warm}"
+                    else
+                      REQ_FAILED=1
+                      daytwo_audit "CLOSURE\trepair-failed\t${REQ_ID:-warm}"
+                    fi
+                    closure_check && _rc=0
+                  fi
                 fi
                 {{- /*
-                 #5759 — runs every cycle regardless of which legs are
-                 enabled: it watches the CLUSTER's Flux sources, not this
-                 reconciler's own actions, so it must not go blind just
-                 because an operator silenced CHART_LEG_ENABLED/etc.
+                 #5759 — runs every cycle: it watches the CLUSTER's Flux
+                 sources, not this reconciler's own actions.
                 */}}
                 run_daytwo_source_host_lint || _rc=1
                 daytwo_consume_request
                 daytwo_audit_flush
                 publish_manifest
                 publish_health
-                echo "[daytwo] cycle complete: catalog(${CATALOG_STATUS}) synced=${CATALOG_SYNCED} | charts(${CHART_STATUS}) missing=${CHART_MISS} | images(${IMAGE_STATUS}) missing=${IMAGE_MISS} | tofu(${TOFU_STATUS}) missing=${TOFU_MISS} | sourceHostLint(${DRIFT_STATUS}) drift=${DRIFT_COUNT} (manifest -> ${RELEASE_NAMESPACE}/${MISSING_MANIFEST_CM})"
+                echo "[daytwo] cycle complete: closure(${CLOSURE_STATUS}) repaired=${CLOSURE_REPAIRED} | sourceHostLint(${DRIFT_STATUS}) drift=${DRIFT_COUNT} (manifest -> ${RELEASE_NAMESPACE}/${MISSING_MANIFEST_CM})"
                 return "${_rc}"
               }
 
               {{- /* The next line stays a `#` comment: it is the truncation
-              point chart/tests/{daytwo-catalog-leg,daytwo-image-leg}.sh awk on
-              to strip the endless loop before sourcing the script under test
+              point chart/tests/daytwo-closure.sh awks on to strip the endless
+              loop before sourcing the script under test
               (`/^[[:space:]]*# The Day-2 loop\./{exit}`). Removing it from the
-              render hangs both tests rather than failing them. */}}
+              render hangs the test rather than failing it. */}}
               # The Day-2 loop. Never exit on a transient cycle failure — a wedge
               {{- /*
                in one cycle must not stop the reconciler (region-kill canon: the
@@ -1328,13 +562,10 @@ spec:
               done
           {{- /*
            #5640 FAIL-CLOSED SURFACE. The loop writes READY into the health file
-           only when its last cycle MEASURED every pinned chart + image as
-           servable by the registry this Sovereign is permitted to use. So
-           `kubectl get deploy cutover-daytwo-harbor-reconciler` reading 0/1 IS
-           the statement "this Sovereign holds a pin it cannot pull" — a normal,
-           alertable, non-silent condition instead of a log line and a ConfigMap
-           nobody was watching. There is deliberately NO livenessProbe: a
-           Sovereign that is missing an image must go NOT-READY, not restart.
+           only when its last cycle MEASURED the release closure as servable by
+           the registry this Sovereign is permitted to use. There is
+           deliberately NO livenessProbe: a Sovereign that is missing an image
+           must go NOT-READY, not restart.
           */}}
           readinessProbe:
             exec:
@@ -1355,18 +586,8 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
-        - name: pin-extractor
-          configMap:
-            name: cutover-bootstrap-kit-pins
-            items:
-              - key: extract-pins.sh
-                path: extract-pins.sh
-        - name: offline-mirror
-          configMap:
-            name: cutover-offline-mirror-resolver
-            items:
-              - key: resolver.sh
-                path: resolver.sh
+        - name: ops
+          emptyDir: {}
         - name: tmp
           emptyDir: {}
 {{- end }}

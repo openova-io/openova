@@ -24,19 +24,19 @@ import (
 // read, so a repair of the mechanism acts on the delivery that carries it.
 //
 // From the installed cutover chart the bootstrap reads only what staging needs:
-// the image and the Gitea and upstream settings of step 01, the upstreamPrefix
-// of step 05 (upstream-flip), the pin extractor (03b) and, on a Sovereign with
-// follower regions, the follower mirror Job. Nothing is rewritten: the kit's
-// chart sources name their registry through the variables step 05 sets. Its
-// contract with a chart version: platform/self-sovereign-cutover/chart/README.md,
+// the image and the Gitea and upstream settings of the release base
+// (cutover-release, not a step of the chain), the upstreamPrefix of step 05
+// (upstream-flip) and, on a Sovereign with follower regions, the follower Job
+// of the release base. The charts a candidate moves are copied and named by
+// step 03 (sovereign-ops closure-copy). Nothing is rewritten: the kit's chart
+// sources name their registry through the variables step 05 sets. Its contract
+// with a chart version: platform/self-sovereign-cutover/chart/README.md,
 // "Release mechanism".
 const (
-	mirrorStepConfigMap     = "cutover-step-01-gitea-mirror"
-	flipStepConfigMap       = "cutover-step-05-upstream-flip"
-	pinsConfigMap           = "cutover-bootstrap-kit-pins"
-	followerMirrorConfigMap = "cutover-secondary-mirror-script"
-	followerMirrorKey       = "secondary-mirror-job.yaml"
-	secondaryKubeconfigs    = "cutover-secondary-kubeconfigs"
+	releaseBaseConfigMap = "cutover-release"
+	flipStepConfigMap    = "cutover-step-05-upstream-flip"
+	followerJobKey       = "follower-job.yaml"
+	secondaryKubeconfigs = "cutover-secondary-kubeconfigs"
 
 	// ReleaseStatusConfigMap holds the state of the last release request.
 	ReleaseStatusConfigMap  = "sovereign-release"
@@ -70,8 +70,8 @@ func (e *dependencyError) Error() string { return e.what }
 
 // releaseInputs are the parts of the installed cutover chart the bootstrap uses.
 type releaseInputs struct {
-	mirrorPod      corev1.PodSpec
-	mirror         corev1.Container
+	basePod        corev1.PodSpec
+	base           corev1.Container
 	upstreamPrefix string
 	follower       *batchv1.Job
 	followerNS     string
@@ -82,6 +82,54 @@ type releaseInputs struct {
 	// rollback names recorded (SOV-521): the main of the stage and the commit
 	// pushed.
 	promotedFrom, promotedTo string
+	// releasesRun is the release each region runs, as a promote recorded it
+	// in the state (<region>.release): the release the report of release-region.sh
+	// lists the charts of the candidate from. A region no promote recorded is
+	// absent (a first release, or a rollback since).
+	releasesRun map[string]string
+}
+
+// releaseFroms is releasesRun as RELEASE_FROMS: one "<region> <release>" line
+// per region, in the order of the region names.
+func (in *releaseInputs) releaseFroms() string {
+	regions := make([]string, 0, len(in.releasesRun))
+	for r := range in.releasesRun {
+		regions = append(regions, r)
+	}
+	sort.Strings(regions)
+	lines := make([]string, 0, len(regions))
+	for _, r := range regions {
+		lines = append(lines, r+" "+in.releasesRun[r])
+	}
+	return strings.Join(lines, "\n")
+}
+
+// releaseVolumeNames are the volumes the bootstrap and the follower Job own; a
+// volume of the release base with one of these names is not carried over.
+var releaseVolumeNames = map[string]bool{"release": true, "release-scripts": true, "release-state": true, "release-secondary-kubeconfigs": true}
+
+// baseMounts are the volume mounts of a release base container the bootstrap
+// keeps: every one but those of releaseVolumeNames (the sovereign-ops binary
+// of LIST_CHARTS, among them).
+func baseMounts(ms []corev1.VolumeMount) []corev1.VolumeMount {
+	var out []corev1.VolumeMount
+	for _, m := range ms {
+		if !releaseVolumeNames[m.Name] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// baseVolumes is baseMounts for the volumes of a release base pod.
+func baseVolumes(vs []corev1.Volume) []corev1.Volume {
+	var out []corev1.Volume
+	for _, v := range vs {
+		if !releaseVolumeNames[v.Name] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // hasRegion reports whether name is a region of the Sovereign as the state
@@ -159,35 +207,30 @@ func getConfigMap(ctx context.Context, cs kubernetes.Interface, ns, name string)
 // reuses from namespace ns. A missing part is a *dependencyError.
 func readReleaseInputs(ctx context.Context, cs kubernetes.Interface, ns string) (*releaseInputs, error) {
 	in := &releaseInputs{}
-	cm, err := getConfigMap(ctx, cs, ns, mirrorStepConfigMap)
+	base, err := getConfigMap(ctx, cs, ns, releaseBaseConfigMap)
 	if err != nil {
 		return nil, err
 	}
-	ps, err := podSpecOf(cm)
+	ps, err := podSpecOf(base)
 	if err != nil {
 		return nil, err
 	}
-	in.mirrorPod, in.mirror = ps, ps.Containers[0]
+	in.basePod, in.base = ps, ps.Containers[0]
 	for _, n := range []string{"GITEA_INTERNAL_URL", "GITEA_ORG", "GITEA_REPO", "GITEA_USERNAME", "UPSTREAM_REPO_URL", "UPSTREAM_BRANCH",
 		"PAT_SOURCE_NAMESPACE", "PAT_SOURCE_SECRET_NAME", "PAT_SOURCE_KEY"} {
-		if v, ok := envValue(in.mirror.Env, n); !ok || v == "" {
-			return nil, &dependencyError{fmt.Sprintf("step 01 (%s) sets no %s", mirrorStepConfigMap, n)}
+		if v, ok := envValue(in.base.Env, n); !ok || v == "" {
+			return nil, &dependencyError{fmt.Sprintf("the release base (%s) sets no %s", releaseBaseConfigMap, n)}
 		}
 	}
 
-	// The prefix under which the pins report names a kit chart upstream is
-	// step 05's upstreamPrefix. Step 03 is not read.
-	for _, need := range []struct{ cm, key string }{{flipStepConfigMap, "upstreamPrefix"}, {pinsConfigMap, "extract-pins.sh"}} {
-		cm, err := getConfigMap(ctx, cs, ns, need.cm)
-		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(cm.Data[need.key]) == "" {
-			return nil, &dependencyError{fmt.Sprintf("ConfigMap %s/%s has no %s", ns, need.cm, need.key)}
-		}
-		if need.cm == flipStepConfigMap {
-			in.upstreamPrefix = strings.TrimSpace(cm.Data[need.key])
-		}
+	// The prefix under which the kit names a chart upstream is step 05's
+	// upstreamPrefix. Step 03 is not read.
+	flip, err := getConfigMap(ctx, cs, ns, flipStepConfigMap)
+	if err != nil {
+		return nil, err
+	}
+	if in.upstreamPrefix = strings.TrimSpace(flip.Data["upstreamPrefix"]); in.upstreamPrefix == "" {
+		return nil, &dependencyError{fmt.Sprintf("ConfigMap %s/%s has no upstreamPrefix", ns, flipStepConfigMap)}
 	}
 
 	sec, err := cs.CoreV1().Secrets(ns).Get(ctx, secondaryKubeconfigs, metav1.GetOptions{})
@@ -205,15 +248,31 @@ func readReleaseInputs(ctx context.Context, cs kubernetes.Interface, ns string) 
 		sort.Strings(in.followerNames)
 	}
 	if in.followers > 0 {
-		cm, err := getConfigMap(ctx, cs, ns, followerMirrorConfigMap)
-		if err != nil {
-			return nil, &dependencyError{fmt.Sprintf("%d follower region(s) in Secret %s, but %v", in.followers, secondaryKubeconfigs, err)}
-		}
 		var job batchv1.Job
-		if err := yaml.Unmarshal([]byte(cm.Data[followerMirrorKey]), &job); err != nil || len(job.Spec.Template.Spec.Containers) == 0 || job.Namespace == "" {
-			return nil, &dependencyError{fmt.Sprintf("ConfigMap %s/%s carries no usable %s", ns, followerMirrorConfigMap, followerMirrorKey)}
+		if err := yaml.Unmarshal([]byte(base.Data[followerJobKey]), &job); err != nil || len(job.Spec.Template.Spec.Containers) == 0 || job.Namespace == "" {
+			return nil, &dependencyError{fmt.Sprintf("%d follower region(s) in Secret %s, but ConfigMap %s/%s carries no usable %s",
+				in.followers, secondaryKubeconfigs, ns, releaseBaseConfigMap, followerJobKey)}
 		}
 		in.follower, in.followerNS = &job, job.Namespace
+	}
+
+	// The release each region runs, which a promote recorded in the state. The
+	// route rewrites the state for the request after this read; release-run.sh
+	// records these values again when the stage starts.
+	st, err := cs.CoreV1().ConfigMaps(ns).Get(ctx, ReleaseStatusConfigMap, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return nil, err
+	default:
+		for k, v := range st.Data {
+			if r, ok := strings.CutSuffix(k, ".release"); ok && r != "" && strings.TrimSpace(v) != "" {
+				if in.releasesRun == nil {
+					in.releasesRun = map[string]string{}
+				}
+				in.releasesRun[r] = strings.TrimSpace(v)
+			}
+		}
 	}
 	return in, nil
 }
@@ -248,9 +307,9 @@ func plain(name, value string) corev1.EnvVar { return corev1.EnvVar{Name: name, 
 
 // runContainer is a container of the bootstrap: release-run.sh <phase> (stage,
 // deliver or rollback) with the image, environment, resources and security
-// context of cutover step 01. A whole delivery sets no RELEASE_REGION.
+// context of the release base. A whole delivery sets no RELEASE_REGION.
 func (in *releaseInputs) runContainer(name, phase, ns, job string, req releaseRequest) corev1.Container {
-	c := *in.mirror.DeepCopy()
+	c := *in.base.DeepCopy()
 	c.Name = name
 	c.Command = []string{"/bin/sh", "/release/release-run.sh", phase}
 	c.Args = nil
@@ -264,10 +323,10 @@ func (in *releaseInputs) runContainer(name, phase, ns, job string, req releaseRe
 		plain("RELEASE_JOB", job),
 		plain("STATE", "/release-state"),
 		plain("UPSTREAM_PREFIX", in.upstreamPrefix),
-		plain("PIN_EXTRACTOR", "/pin-extractor/extract-pins.sh"),
 		plain("SECONDARY_KUBECONFIGS", "/secondary-kubeconfigs"),
 		plain("SECONDARY_GITEA_NAMESPACE", in.followerNS),
 		plain("CUTOVER_HELMRELEASE", in.cutoverRelease),
+		plain("RELEASE_FROMS", in.releaseFroms()),
 	} {
 		c.Env = setEnv(c.Env, v)
 	}
@@ -278,12 +337,11 @@ func (in *releaseInputs) runContainer(name, phase, ns, job string, req releaseRe
 	if req.Rollback {
 		c.Env = setEnvs(c.Env, plain("PROMOTED_FROM", in.promotedFrom), plain("PROMOTED_TO", in.promotedTo))
 	}
-	c.VolumeMounts = []corev1.VolumeMount{
+	c.VolumeMounts = append([]corev1.VolumeMount{
 		{Name: "release-scripts", MountPath: "/release", ReadOnly: true},
-		{Name: "release-pins", MountPath: "/pin-extractor", ReadOnly: true},
 		{Name: "release-state", MountPath: "/release-state"},
 		{Name: "release-secondary-kubeconfigs", MountPath: "/secondary-kubeconfigs", ReadOnly: true},
-	}
+	}, baseMounts(in.base.VolumeMounts)...)
 	return c
 }
 
@@ -308,7 +366,7 @@ func setEnvs(env []corev1.EnvVar, vs ...corev1.EnvVar) []corev1.EnvVar {
 	return env
 }
 
-// followerJobManifest is the follower mirror Job of the installed cutover chart,
+// followerJobManifest is the follower Job of the installed release base,
 // turned into one phase of release-region.sh. release-run.sh replaces __JOB__,
 // __REGION__, __PHASE__, __MAIN_SHA__ and __STAGED_SHA__ and applies it in each
 // follower region.
@@ -333,7 +391,7 @@ func (in *releaseInputs) followerJobManifest(req releaseRequest) (string, error)
 	c := &pod.Containers[0]
 	c.Name = "release"
 	c.Command, c.Args = []string{"/bin/sh", "/release/release-region.sh"}, nil
-	upstreamRepo, _ := envValue(in.mirror.Env, "UPSTREAM_REPO_URL")
+	upstreamRepo, _ := envValue(in.base.Env, "UPSTREAM_REPO_URL")
 	c.Env = dropEnv(c.Env, "SOURCE_REF")
 	for _, v := range []corev1.EnvVar{
 		plain("HOME", "/tmp"),
@@ -345,14 +403,15 @@ func (in *releaseInputs) followerJobManifest(req releaseRequest) (string, error)
 		plain("STAGED_SHA", "__STAGED_SHA__"),
 		plain("UPSTREAM_REPO_URL", upstreamRepo),
 		plain("UPSTREAM_PREFIX", in.upstreamPrefix),
-		plain("PIN_EXTRACTOR", "/release/extract-pins.sh"),
+		plain("RELEASE_FROM", "__RELEASE_FROM__"),
+		plain("RELEASE_PUBLIC_KEY_B64", "__RELEASE_PUBLIC_KEY_B64__"),
 	} {
 		c.Env = setEnv(c.Env, v)
 	}
-	c.VolumeMounts = []corev1.VolumeMount{{Name: "release", MountPath: "/release", ReadOnly: true}}
+	c.VolumeMounts = append(baseMounts(c.VolumeMounts), corev1.VolumeMount{Name: "release", MountPath: "/release", ReadOnly: true})
 	mode := int32(0o755)
-	pod.Volumes = []corev1.Volume{{Name: "release", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-		LocalObjectReference: corev1.LocalObjectReference{Name: releaseScriptsConfigMap}, DefaultMode: &mode}}}}
+	pod.Volumes = append(baseVolumes(pod.Volumes), corev1.Volume{Name: "release", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: releaseScriptsConfigMap}, DefaultMode: &mode}}})
 	b, err := yaml.Marshal(j)
 	return string(b), err
 }
@@ -391,22 +450,22 @@ func composeRelease(in *releaseInputs, req releaseRequest, ns, name string, labe
 	vols := []corev1.Volume{
 		{Name: "release-scripts", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: releaseScriptsConfigMap}, DefaultMode: &mode}}},
-		{Name: "release-pins", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: pinsConfigMap},
-			Items:                []corev1.KeyToPath{{Key: "extract-pins.sh", Path: "extract-pins.sh"}}}}},
 		{Name: "release-state", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "release-secondary-kubeconfigs", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: secondaryKubeconfigs, Optional: &optional}}},
 	}
 	pod := corev1.PodSpec{
-		ServiceAccountName: in.mirrorPod.ServiceAccountName,
+		ServiceAccountName: in.basePod.ServiceAccountName,
 		RestartPolicy:      corev1.RestartPolicyNever,
-		SecurityContext:    in.mirrorPod.SecurityContext,
-		ImagePullSecrets:   in.mirrorPod.ImagePullSecrets,
-		NodeSelector:       in.mirrorPod.NodeSelector,
-		Tolerations:        in.mirrorPod.Tolerations,
-		Affinity:           in.mirrorPod.Affinity,
-		Volumes:            vols,
+		SecurityContext:    in.basePod.SecurityContext,
+		ImagePullSecrets:   in.basePod.ImagePullSecrets,
+		NodeSelector:       in.basePod.NodeSelector,
+		Tolerations:        in.basePod.Tolerations,
+		Affinity:           in.basePod.Affinity,
+		// The release base's own init containers and volumes (the
+		// sovereign-ops binary LIST_CHARTS runs) come first and are kept.
+		Volumes:        append(vols, baseVolumes(in.basePod.Volumes)...),
+		InitContainers: append([]corev1.Container(nil), in.basePod.InitContainers...),
 	}
 	deadline := int64(releaseGitSeconds)
 	switch {
@@ -416,7 +475,7 @@ func composeRelease(in *releaseInputs, req releaseRequest, ns, name string, labe
 		pod.Containers = []corev1.Container{in.runContainer("stage", "stage", ns, name, req)}
 	default:
 		deadline += releaseDeliverySeconds
-		pod.InitContainers = []corev1.Container{in.runContainer("stage", "stage", ns, name, req)}
+		pod.InitContainers = append(pod.InitContainers, in.runContainer("stage", "stage", ns, name, req))
 		pod.Containers = []corev1.Container{in.runContainer("deliver", "deliver", ns, name, req)}
 	}
 	ttl := int32(releaseTTLSeconds)

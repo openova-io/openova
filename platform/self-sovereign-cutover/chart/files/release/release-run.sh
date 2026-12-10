@@ -9,8 +9,8 @@
 #
 #   stage    release-region.sh stage in the primary region, then in each
 #            follower region named by a file of SECONDARY_KUBECONFIGS, as a Job
-#            in that region's Gitea namespace (its Gitea answers only there; the
-#            same way cutover step 01 reaches it). All regions are staged before
+#            in that region's Gitea namespace (its Gitea answers only there;
+#            the follower Job of cutover-release runs there). All regions are staged before
 #            anything moves; a conflict or a refusal in any region fails this
 #            container. Then mechanism_render: the cutover chart of the staged
 #            commit, verified to be the one the candidate pins, rendered with
@@ -26,12 +26,13 @@
 #            plans below), and sends each to the API server as a server-side
 #            dry run, as the account that will create it; every refusal is
 #            named, not the first.
-#   compose  builds the DELIVERY Job from the candidate's step 01 and step 03
-#            and its own release scripts; runs verify's dry run, and creates
+#   compose  builds the DELIVERY Job from the candidate's release base
+#            (cutover-release) and step 03 and its own release scripts; runs verify's dry run, and creates
 #            nothing unless the API server accepts every object; then creates
 #            the Job and waits for it:
 #   prewarm  (its init container) "prewarm <command...>": the candidate's step
-#            03, reading the pins from release/<candidate>. When it ends,
+#            03, which copies release <candidate> with sovereign-ops
+#            closure-copy. When it ends,
 #            whatever its outcome, the pull credential is removed from every
 #            region; when it fails, the state says failed, with the step and the
 #            line that names the cause.
@@ -470,7 +471,7 @@ mechanism_render() {
     [ -n "${_l}" ] || continue
     printf '%s\n' "${_l}" >"${MECH}/cm/$(printf '%s' "${_l}" | jq -r .metadata.name).json"
   done <"${MECH}/cms.jsonl"
-  for _c in cutover-step-01-gitea-mirror cutover-step-03-harbor-prewarm cutover-bootstrap-kit-pins; do
+  for _c in cutover-release cutover-step-03-harbor-prewarm; do
     [ -s "${MECH}/cm/${_c}.json" ] || { _mech_why="${_cn} ${_cv} renders no ConfigMap ${_c}, which a delivery runs"; return 1; }
   done
   for _k in release-run.sh release-region.sh; do
@@ -489,11 +490,12 @@ mech_podspec() {
 }
 
 # compose_delivery: the delivery Job of THIS mechanism (JSON on stdout), from the
-# rendered step 03 (prewarm, wrapped by "prewarm") and step 01 (promote). Every
-# ConfigMap a container mounts is the render's, applied under
+# rendered step 03 (prewarm, wrapped by "prewarm"; it copies the release with
+# sovereign-ops closure-copy) and the release base cutover-release (promote).
+# Every ConfigMap a container mounts is the render's, applied under
 # <name>${MECHANISM_SUFFIX} so no installed object changes.
 compose_delivery() {
-  for _s in 03:cutover-step-03-harbor-prewarm 01:cutover-step-01-gitea-mirror; do
+  for _s in 03:cutover-step-03-harbor-prewarm 01:cutover-release; do
     mech_podspec "${_s#*:}" >"${MECH}/p${_s%%:*}.json" 2>/dev/null || true
     [ -s "${MECH}/p${_s%%:*}.json" ] || { _mech_why="the rendered ${_s#*:} has no podSpec"; return 1; }
   done
@@ -523,11 +525,10 @@ compose_delivery() {
           {name: "release-secondary-kubeconfigs", mountPath: "/release-secondary-kubeconfigs", readOnly: true}])) as $prewarm |
     ($s1.containers[0] | .name = "promote" | .command = ["/bin/sh", "/release/release-run.sh", "promote"] | del(.args)
       | .env = ((.env // []) | setall([plain("HOME"; "/tmp")] + $common + [plain("UPSTREAM_PREFIX"; envof($c3; "UPSTREAM_PREFIX")),
-          plain("PIN_EXTRACTOR"; "/pin-extractor/extract-pins.sh"),
           plain("SECONDARY_KUBECONFIGS"; "/secondary-kubeconfigs"), plain("SECONDARY_GITEA_NAMESPACE"; $fns)]
           + (if $region == "" then [] else [plain("RELEASE_REGION"; $region)] end)))
       | .volumeMounts = [{name: "release-scripts", mountPath: "/release", readOnly: true},
-          {name: "release-pins", mountPath: "/pin-extractor", readOnly: true}, {name: "release-state", mountPath: "/release-state"},
+          {name: "release-state", mountPath: "/release-state"},
           {name: "release-recorded", mountPath: "/release-recorded", readOnly: true},
           {name: "release-secondary-kubeconfigs", mountPath: "/secondary-kubeconfigs", readOnly: true}]) as $promote |
     {app: "sovereign-release", cand: $cand} as $l |
@@ -539,19 +540,19 @@ compose_delivery() {
            imagePullSecrets: $s3.imagePullSecrets, nodeSelector: $s3.nodeSelector, tolerations: $s3.tolerations, affinity: $s3.affinity,
            volumes: ((($s3.volumes // []) | map(if .configMap then .configMap.name += $sfx else . end)) + [
              {name: "release-scripts", configMap: {name: ("sovereign-release-delivery" + $sfx), defaultMode: 493}},
-             {name: "release-pins", configMap: {name: ("cutover-bootstrap-kit-pins" + $sfx), items: [{key: "extract-pins.sh", path: "extract-pins.sh"}]}},
              {name: "release-state", emptyDir: {}},
              {name: "release-recorded", configMap: {name: "sovereign-release-recorded"}},
              {name: "release-secondary-kubeconfigs", secret: {secretName: $kcs, optional: true}}]),
-           initContainers: [$prewarm], containers: [$promote]} | with_entries(select(.value != null)))}})}'
+           initContainers: (($s3.initContainers // []) + [$prewarm]), containers: [$promote]} | with_entries(select(.value != null)))}})}'
 }
 
-# follower_job_of_mechanism: the rendered follower mirror Job of step 01, turned
+# follower_job_of_mechanism: the rendered follower Job of the release base
+# (cutover-release, follower-job.yaml), turned
 # into one phase of release-region.sh (the bootstrap's route does the same for
 # its stage), JSON on stdout (read by k8s_json; JSON, so that no YAML reader
 # reads a value of it differently); nothing when the render has none.
 follower_job_of_mechanism() {
-  jq -r '.data["secondary-mirror-job.yaml"] // empty' "${MECH}/cm/cutover-secondary-mirror-script.json" >"${MECH}/follower-src.yaml" 2>/dev/null || true
+  jq -r '.data["follower-job.yaml"] // empty' "${MECH}/cm/cutover-release.json" >"${MECH}/follower-src.yaml" 2>/dev/null || true
   [ -s "${MECH}/follower-src.yaml" ] || return 0
   _urepo=$(jq -r '([.containers[0].env[]? | select(.name == "UPSTREAM_REPO_URL") | .value] | .[0]) // ""' "${MECH}/p01.json")
   _upre=$(jq -r '([.containers[0].env[]? | select(.name == "UPSTREAM_PREFIX") | .value] | .[0]) // ""' "${MECH}/p03.json")
@@ -567,26 +568,33 @@ follower_job_of_mechanism() {
         | .env = ((.env // []) | map(select(.name != "SOURCE_REF"))
             | reduce ([plain("HOME"; "/tmp"), plain("REGION"; "__REGION__"), plain("PHASE"; "__PHASE__"), plain("CANDIDATE"; $cand),
                 plain("DRY_RUN"; "false"), plain("MAIN_SHA"; "__MAIN_SHA__"), plain("STAGED_SHA"; "__STAGED_SHA__"),
-                plain("UPSTREAM_REPO_URL"; $urepo), plain("UPSTREAM_PREFIX"; $upre), plain("PIN_EXTRACTOR"; "/release/extract-pins.sh")])[] as $e (.; setenv($e)))
-        | .volumeMounts = [{name: "release", mountPath: "/release", readOnly: true}])
-    | .spec.template.spec.volumes = [{name: "release", configMap: {name: "sovereign-release-scripts", defaultMode: 493}}]'
+                plain("UPSTREAM_REPO_URL"; $urepo), plain("UPSTREAM_PREFIX"; $upre), plain("RELEASE_FROM"; "__RELEASE_FROM__"), plain("RELEASE_PUBLIC_KEY_B64"; "__RELEASE_PUBLIC_KEY_B64__")])[] as $e (.; setenv($e)))
+        | .volumeMounts = ([(.volumeMounts // [])[] | select(.name != "release")] + [{name: "release", mountPath: "/release", readOnly: true}]))
+    | .spec.template.spec.volumes = ([(.spec.template.spec.volumes // [])[] | select(.name != "release")] + [{name: "release", configMap: {name: "sovereign-release-scripts", defaultMode: 493}}])'
 }
 
-# follower_scripts_cm <release-region.sh> <extract-pins.sh>: the ConfigMap of
-# the scripts a follower's release Job runs, JSON.
+# follower_scripts_cm <release-region.sh>: the ConfigMap of the script a
+# follower's release Job runs, JSON.
 follower_scripts_cm() {
-  jq -n --rawfile a "$1" --rawfile c "$2" --arg ns "${SECONDARY_GITEA_NAMESPACE}" \
+  jq -n --rawfile a "$1" --arg ns "${SECONDARY_GITEA_NAMESPACE}" \
     '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sovereign-release-scripts", namespace: $ns},
-      data: {"release-region.sh": $a, "extract-pins.sh": $c}}'
+      data: {"release-region.sh": $a}}'
 }
 
 # follower_job_name <region> <phase>; follower_job <manifest> <region> <phase>:
-# the follower Job manifest with the names and the recorded commits of a phase.
+# the follower Job manifest with the names, the recorded commits of a phase and
+# the release the region runs (release_of).
 follower_job_name() { printf 'sovereign-release-%s-%s' "$2" "$1" | cut -c1-63 | sed 's/-*$//'; }
 follower_job() {
   sed -e "s|__JOB__|$(follower_job_name "$2" "$3")|g" -e "s|__REGION__|$2|g" -e "s|__PHASE__|$3|g" \
-    -e "s|__MAIN_SHA__|$(state_get "$2" main)|g" -e "s|__STAGED_SHA__|$(state_get "$2" staged)|g" "$1"
+    -e "s|__MAIN_SHA__|$(state_get "$2" main)|g" -e "s|__STAGED_SHA__|$(state_get "$2" staged)|g" \
+    -e "s|__RELEASE_FROM__|$(release_of "$2")|g" -e "s|__RELEASE_PUBLIC_KEY_B64__|${RELEASE_PUBLIC_KEY_B64:-}|g" "$1"
 }
+
+# release_of <region>: the release <region> runs, from RELEASE_FROMS ("<region>
+# <release>" per line, which the bootstrap reads from <region>.release in the
+# state); empty when no promote recorded one.
+release_of() { printf '%s\n' "${RELEASE_FROMS:-}" | awk -v r="$1" '$1 == r { print $2; exit }'; }
 
 # ── The objects of a delivery, and the API server's dry run of them ──
 # A plan lists objects a delivery creates, one per line of a .tsv file: <region>
@@ -618,8 +626,8 @@ plan_delivery() {
       "${MECH}/cm/${_c}.json" >"${_f}"
     plan_add "${_pd}" primary ssa "${_f}" "ConfigMap ${RELEASE_NAMESPACE}/${_c}${MECHANISM_SUFFIX}"
   done
-  follower_job_of_mechanism >"${MECH}/follower-job.yaml" || { _mech_why="cannot turn the rendered follower mirror Job into the release's: ${_k8s_why}"; return 1; }
-  if [ -n "$(followers)" ] && [ ! -s "${MECH}/follower-job.yaml" ]; then _mech_why="this Sovereign has follower regions, and the render has no follower mirror Job (cutover-secondary-mirror-script)"; return 1; fi
+  follower_job_of_mechanism >"${MECH}/follower-job.yaml" || { _mech_why="cannot turn the rendered follower Job into the release's: ${_k8s_why}"; return 1; }
+  if [ -n "$(followers)" ] && [ ! -s "${MECH}/follower-job.yaml" ]; then _mech_why="this Sovereign has follower regions, and the render has no follower Job (cutover-release, follower-job.yaml)"; return 1; fi
   _f=$(_obj sovereign-release-delivery)
   jq -n --rawfile a "${MECH}/release-run.sh" --rawfile b "${MECH}/release-region.sh" --rawfile c "${MECH}/follower-job.yaml" \
     --arg n "sovereign-release-delivery${MECHANISM_SUFFIX}" --arg ns "${RELEASE_NAMESPACE}" \
@@ -653,7 +661,6 @@ plan_later() {
   # an empty docker configuration stands for it.
   _dcfg=$(printf '{"auths":{}}' | base64 | tr -d '\n')
   _src=$(jq -cn --arg d "${_dcfg}" '{type: "kubernetes.io/dockerconfigjson", data: {".dockerconfigjson": $d}}')
-  jq -r '.data["extract-pins.sh"] // ""' "${MECH}/cm/cutover-bootstrap-kit-pins.json" >"${MECH}/extract-pins.sh"
   for _kc in $(followers); do
     _r=$(basename "${_kc}" .yaml)
     _f=$(_obj "${_r}-pull-secret")
@@ -664,8 +671,8 @@ plan_later() {
       printf '%s' "${_src}" | secret_copy "${_hns}" "${_hsec}" >"${_f}"
       plan_add "${_pl}" "${_kc}" ssa "${_f}" "Secret ${_hns}/${_hsec} in ${_r} (step 03's copy of the pull credential)"
       _f=$(_obj "${_r}-prewarm-cm")
-      jq --arg ns "${_hns}" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "cutover-secondary-harbor-prewarm", namespace: $ns},
-          data: {"secondary-harbor-prewarm.sh": (.data["secondary-harbor-prewarm.sh"] // ""), "images.list": "", "charts.list": ""}}' "${_hcm}" >"${_f}"
+      jq --arg ns "${_hns}" --arg key "$(_envof RELEASE_PUBLIC_KEY_B64)" --arg ver "${CANDIDATE}" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "cutover-secondary-harbor-prewarm", namespace: $ns},
+          data: {"secondary-harbor-prewarm.sh": (.data["secondary-harbor-prewarm.sh"] // ""), "release-public-key-b64": $key, "release-version": $ver}}' "${_hcm}" >"${_f}"
       plan_add "${_pl}" "${_kc}" ssa "${_f}" "ConfigMap ${_hns}/cutover-secondary-harbor-prewarm in ${_r} (step 03)"
       jq -r '.data["secondary-harbor-prewarm-job.yaml"] // ""' "${_hcm}" | sed "s/__REGION__/${_r}/g; s/__REGISTRY_PIN_IP__//g" >"${MECH}/objects/${_r}-prewarm-job.yaml"
       _f=$(_obj "${_r}-prewarm-job")
@@ -689,7 +696,7 @@ plan_later() {
       done <"${MECH}/objects/${_r}-pivot.jsonl"
     fi
     _f=$(_obj "${_r}-scripts")
-    follower_scripts_cm "${MECH}/release-region.sh" "${MECH}/extract-pins.sh" >"${_f}"
+    follower_scripts_cm "${MECH}/release-region.sh" >"${_f}"
     plan_add "${_pl}" "${_kc}" ssa "${_f}" "ConfigMap ${SECONDARY_GITEA_NAMESPACE}/sovereign-release-scripts in ${_r} (promote)"
     for _ph in check promote; do
       _f=$(_obj "${_r}-${_ph}")
@@ -851,7 +858,7 @@ delivery_wait() {
 
 primary_pat=""
 # run_primary <phase>: release-region.sh in this region, with the Gitea token
-# cutover step 01 reads (the catalyst-gitea-token PAT).
+# the release base names (the catalyst-gitea-token PAT).
 run_primary() {
   if [ -z "${primary_pat}" ]; then
     primary_pat=$(kubectl -n "${PAT_SOURCE_NAMESPACE}" get secret "${PAT_SOURCE_SECRET_NAME}" \
@@ -861,7 +868,7 @@ run_primary() {
   _rc=0
   _mo=""; [ "$1" != stage ] || _mo="${STATE}/mechanism-src"
   GITEA_PAT="${primary_pat}" REGION=primary PHASE="$1" MAIN_SHA="$(state_get primary main)" \
-    STAGED_SHA="$(state_get primary staged)" WORK="${STATE}/work-primary-$1" MECHANISM_OUT="${_mo}" \
+    STAGED_SHA="$(state_get primary staged)" RELEASE_FROM="$(release_of primary)" WORK="${STATE}/work-primary-$1" MECHANISM_OUT="${_mo}" \
     CUTOVER_CHART_PATH="${CUTOVER_CHART_PATH}" CUTOVER_SLOT="${CUTOVER_SLOT}" \
     sh "${RELEASE_SCRIPTS}/release-region.sh" >"${_out}" 2>&1 || _rc=$?
   cat "${_out}"
@@ -877,7 +884,7 @@ run_follower() {
   [ -r "${RELEASE_SCRIPTS}/follower-job.yaml" ] || { say "FAILED: follower ${_region} has no Job manifest in ${RELEASE_SCRIPTS}"; return 1; }
   _job=$(follower_job_name "${_region}" "${_ph}")
   _out="${STATE}/${_region}.${_ph}.out"
-  follower_scripts_cm "${RELEASE_SCRIPTS}/release-region.sh" "${PIN_EXTRACTOR}" >"${STATE}/${_region}.${_ph}.scripts.json"
+  follower_scripts_cm "${RELEASE_SCRIPTS}/release-region.sh" >"${STATE}/${_region}.${_ph}.scripts.json"
   follower_job "${RELEASE_SCRIPTS}/follower-job.yaml" "${_region}" "${_ph}" >"${STATE}/${_region}.${_ph}.job"
   # What the API server refuses ends the phase at once, with its answer.
   _sub="${SECONDARY_GITEA_NAMESPACE}/sovereign-release-scripts"
@@ -921,13 +928,15 @@ run_follower() {
 # <region>.promotedFrom, the main recorded at stage, <region>.promotedTo, the
 # commit pushed, and <region>.phase. A region whose main already held the
 # candidate at stage (staged = main, up-to-date) moved nothing: the record of
-# the request that promoted it, or of its rollback, stays as it is.
+# the request that promoted it, or of its rollback, stays as it is. Either way
+# <region>.release records that the region runs the candidate, the release the
+# report of the next candidate lists its charts from.
 promote_region() {
   _pr="$1"; shift
   _from=$(state_get "${_pr}" from); _to=$(state_get "${_pr}" staged)
   "$@" promote || return 1
-  [ "${_from}" != "${_to}" ] || return 0
-  status_put --arg "${_pr}.promotedFrom" "${_from}" --arg "${_pr}.promotedTo" "${_to}" --arg "${_pr}.phase" promoted --arg updatedAt "$(now)"
+  [ "${_from}" != "${_to}" ] || { status_put --arg "${_pr}.release" "${CANDIDATE}" --arg updatedAt "$(now)"; return 0; }
+  status_put --arg "${_pr}.promotedFrom" "${_from}" --arg "${_pr}.promotedTo" "${_to}" --arg "${_pr}.phase" promoted --arg "${_pr}.release" "${CANDIDATE}" --arg updatedAt "$(now)"
 }
 
 # promote_reach <region>: record, before promote pushes <region>, that it
@@ -978,6 +987,15 @@ case "${1:-}" in
       exit 1
     fi
     status_put --arg phase staging --arg updatedAt "$(now)"
+    # The request rewrote the state; <region>.release, which the bootstrap read
+    # into RELEASE_FROMS before, is recorded again until a promote moves it.
+    printf '%s\n' "${RELEASE_FROMS:-}" | while read -r _rr _rv; do
+      if [ -n "${_rr}" ] && [ -n "${_rv}" ]; then status_put --arg "${_rr}.release" "${_rv}" || true; fi
+    done
+    # The release key the report verifies the bills with: the release base's,
+    # or else the one step 03 reads; every region's stage gets it.
+    [ -n "${RELEASE_PUBLIC_KEY_B64:-}" ] || RELEASE_PUBLIC_KEY_B64="$(kubectl -n flux-system get secret release-signing-key -o jsonpath='{.data.cosign\.pub}' 2>/dev/null || true)"
+    export RELEASE_PUBLIC_KEY_B64
     _rc=0
     run_primary stage || _rc=1
     for kc in $(followers); do run_follower "${kc}" stage || _rc=1; done
@@ -1125,8 +1143,7 @@ case "${1:-}" in
       say "prewarm failed (exit ${_prc}): nothing moved in any region"
       exit "${_prc}"
     fi
-    # A warning of step 03 (say, an installed ClusterRole that does not let it
-    # read the nodes' sandbox image yet) is in the state, not only in the log.
+    # A warning of step 03 is in the state, not only in the log.
     _wn=$(grep -c '\] WARNING' "${STATE}/prewarm.log" 2>/dev/null || true)
     if [ "${_wn:-0}" -gt 0 ] 2>/dev/null; then
       status_put --arg prewarmWarnings "${_wn} warning(s) of step 03: $(grep '\] WARNING' "${STATE}/prewarm.log" | sed 's/^\[[^]]*\] *WARNING:* *//' | head -n 3 | tr '\n' ';' | cut -c1-1200)" --arg updatedAt "$(now)"
@@ -1230,7 +1247,7 @@ case "${1:-}" in
       say "rollback ${_v}: region ${RELEASE_REGION}"
       exit 1
     fi
-    status_put --arg phase rolled-back --arg "${RELEASE_REGION}.phase" rolled-back \
+    status_put --arg phase rolled-back --arg "${RELEASE_REGION}.phase" rolled-back --arg "${RELEASE_REGION}.release" "" \
       --arg message "region ${RELEASE_REGION} runs the tree of ${PROMOTED_FROM} again, the main recorded at the stage of rc/${CANDIDATE}, as a commit on top of ${PROMOTED_TO}, the commit its promote pushed; Flux applies it on its next interval" \
       --arg updatedAt "$(now)"
     say "rolled back region ${RELEASE_REGION} to the tree of ${PROMOTED_FROM}"

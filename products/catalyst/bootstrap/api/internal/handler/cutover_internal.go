@@ -94,6 +94,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
@@ -390,10 +391,7 @@ func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, sou
 			Message: fmt.Sprintf("cutover already complete (durable seal present); %s trigger is a no-op even if the status ConfigMap was reverted by a chart upgrade", source),
 		})
 		// Best-effort backfill so /status renders sovereign immediately.
-		if status["cutoverComplete"] != "true" {
-			_ = patchCutoverStatus(ctx, deps, map[string]string{"cutoverComplete": "true"})
-			status["cutoverComplete"] = "true"
-		}
+		cutoverphase.Backfill(status, func(f map[string]string) error { return patchCutoverStatus(ctx, deps, f) })
 		return cutoverSpawnResult{
 			outcome:   cutoverSpawnAlreadyComplete,
 			status:    status,

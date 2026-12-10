@@ -91,14 +91,15 @@ func TestTheStepsWithoutRepositoriesFail(t *testing.T) {
 	}
 }
 
-// step6490 as it was on main: it compares with main's tip.
+// The chart test with its second tree taken at main's tip, as step6490 took it
+// in run 44832081080.
 func TestTheChartTestOnMainsTipFails(t *testing.T) {
 	text := repoFile(t, cutoverChart+"/"+cutoverTest)
 	const fixed = `BASE_TREE="$(git -C "${REPO_ROOT}" merge-base HEAD origin/main 2>/dev/null || true)"`
 	if !strings.Contains(text, fixed) {
 		t.Fatalf("%s holds no line %s", cutoverTest, fixed)
 	}
-	test := writeTemp(t, "step6490.sh", strings.Replace(text, fixed, `BASE_TREE=origin/main`, 1))
+	test := writeTemp(t, "step6764.sh", strings.Replace(text, fixed, `BASE_TREE=origin/main`, 1))
 	code, out := runWith(t, "-checks", "charttests", "-chart-test", test)
 	if code != 1 {
 		t.Fatalf("exit %d, want 1:\n%s", code, out)
@@ -116,12 +117,12 @@ func TestTheChartTestOnMainsTipFails(t *testing.T) {
 
 // A chart test whose comparison cannot fail, or that skips it, is a finding.
 func TestAComparisonThatCannotFailIsAFinding(t *testing.T) {
-	test := writeTemp(t, "step6490.sh", "#!/usr/bin/env bash\necho \"  ok   — "+comparedLine+" to the main this tree left\"\n")
+	test := writeTemp(t, "step6764.sh", "#!/usr/bin/env bash\necho \"  ok   — "+comparedLine+" to the main this tree left\"\n")
 	code, out := runWith(t, "-checks", "charttests", "-chart-test", test)
 	if code != 1 || !strings.Contains(out, "its comparison cannot fail") {
 		t.Fatalf("exit %d, want 1 with a finding of the own change:\n%s", code, out)
 	}
-	test = writeTemp(t, "step6490.sh", "#!/usr/bin/env bash\necho skip\n")
+	test = writeTemp(t, "step6764.sh", "#!/usr/bin/env bash\necho skip\n")
 	code, out = runWith(t, "-checks", "charttests", "-chart-test", test)
 	if code != 1 || !strings.Contains(out, "passed without making its comparison") {
 		t.Fatalf("exit %d, want 1 with a finding of the skipped comparison:\n%s", code, out)

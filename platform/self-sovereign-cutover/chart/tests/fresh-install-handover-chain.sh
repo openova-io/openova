@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
-# #7900 — five defects of the hand-over chain that a fresh two-region
+# #7900 — four defects of the hand-over chain that a fresh two-region
 # installation met on 15 November 2026. Each case below fails on the tree
 # before the repair: it either EXECUTES the shell the chart renders, with
 # stubbed tools, or reads the render of the kit slot's own values.
 #
 #   D6   the chart shipped a Helm hook that waited for the hand-over, so the
 #        first phase waited 900 s for it on every fresh installation.
-#   D10  step 03 read a refused push to the local registry as a failure of the
-#        parent's proxy and sent the whole wave to the public registries; the
-#        pushes were refused because they left before CoreDNS served the
-#        registry pin.
+#   D10  step 03 pushed before CoreDNS served the registry pin: its readiness
+#        probe took a 401 over the public path for ready.
 #   D11  the follower legs followed the database-pair flag, which flips after
-#        step 01 has been stamped.
-#   D14  step 03's image guard stopped the chain on images of a catalogue chart
-#        that is installed nowhere.
+#        the first step has been stamped.
 #   D16  the hold denied a region's Envoy the backends in the other region, and
 #        the survival window never asked the front door.
 #
@@ -60,7 +56,7 @@ for d in yaml.safe_load_all(open(render)):
             spec = yaml.safe_load(data["podSpec"])
             open(f"{out}/{step}.sh", "w").write(spec["containers"][0]["args"][0])
             open(f"{out}/{step}.podspec.yaml", "w").write(data["podSpec"])
-    if name in ("cutover-secondary-harbor-prewarm-script", "cutover-secondary-mirror-script"):
+    if name == "cutover-secondary-harbor-prewarm-script":
         for k, v in data.items():
             open(f"{out}/{name}.{k}", "w").write(v)
 PY
@@ -73,7 +69,7 @@ render "${TMP}/single.yaml"
 render "${TMP}/two.yaml" --set secondaryRegions.replicaRegion=hw-x-b-rtz-prod
 extract "${TMP}/single.yaml" "${TMP}/single"
 extract "${TMP}/two.yaml" "${TMP}/two"
-for f in gitea-mirror harbor-prewarm egress-block-test; do
+for f in harbor-prewarm egress-block-test; do
   [ -s "${TMP}/single/${f}.sh" ] || { echo "FAIL: could not extract the ${f} step script from the render"; exit 1; }
 done
 
@@ -137,28 +133,19 @@ else
   render "${TMP}/slot-single.yaml" -f "${TMP}/slot-single.values.yaml"
   extract "${TMP}/slot-two.yaml" "${TMP}/slot-two"
   extract "${TMP}/slot-single.yaml" "${TMP}/slot-single"
-  if python3 -c 'import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); s=v["secondaryRegions"]; sys.exit(0 if (s.get("mirrorToSecondaryGitea") is False and s.get("prewarmSecondaryHarbor") is False) else 1)' "${TMP}/slot-two.values.yaml"; then
-    pass "precondition: at installation time the slot's two database-pair flags are false (the pair is not on yet)"
+  if python3 -c 'import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); s=v["secondaryRegions"]; sys.exit(0 if s.get("prewarmSecondaryHarbor") is False else 1)' "${TMP}/slot-two.values.yaml"; then
+    pass "precondition: at installation time the slot's database-pair flag is false (the pair is not on yet)"
   else
-    fail "precondition lost: the slot's database-pair flags are not false at installation time, so this case no longer shows the race"
-  fi
-  if has '#6490 secondary-region mirror leg' "${TMP}/slot-two/gitea-mirror.sh" \
-     && has 'name: SECONDARY_GITEA_NAMESPACE' "${TMP}/slot-two/gitea-mirror.podspec.yaml" \
-     && has 'secretName: cutover-secondary-kubeconfigs' "${TMP}/slot-two/gitea-mirror.podspec.yaml"; then
-    pass "two regions, pair flag unset: step 01 is rendered WITH its follower leg, its inputs and the follower kubeconfig mount"
-  else
-    fail "two regions, pair flag unset: step 01 is rendered WITHOUT its follower leg — the engine stamps step 01 from this render seconds after the hand-over, so the follower region is skipped"
+    fail "precondition lost: the slot's database-pair flag is not false at installation time, so this case no longer shows the race"
   fi
   if has '#6764 secondary-region Harbor prewarm leg' "${TMP}/slot-two/harbor-prewarm.sh" \
-     && [ -s "${TMP}/slot-two/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm.sh" ] \
-     && [ -s "${TMP}/slot-two/cutover-secondary-mirror-script.secondary-mirror.sh" ]; then
-    pass "two regions, pair flag unset: step 03's follower leg and both follower script ConfigMaps are rendered"
+     && [ -s "${TMP}/slot-two/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm.sh" ]; then
+    pass "two regions, pair flag unset: step 03's follower leg and its follower script ConfigMap are rendered"
   else
     fail "two regions, pair flag unset: step 03's follower leg or a follower script ConfigMap is missing"
   fi
-  if has 'secondary-region mirror leg' "${TMP}/slot-single/gitea-mirror.sh" \
-     || has 'secondary-region Harbor prewarm leg' "${TMP}/slot-single/harbor-prewarm.sh" \
-     || [ -e "${TMP}/slot-single/cutover-secondary-mirror-script.secondary-mirror.sh" ]; then
+  if has 'secondary-region Harbor prewarm leg' "${TMP}/slot-single/harbor-prewarm.sh" \
+     || [ -e "${TMP}/slot-single/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm.sh" ]; then
     fail "single region: a follower leg is rendered"
   else
     pass "single region (empty replica region): no follower leg is rendered"
@@ -166,95 +153,7 @@ else
 fi
 
 # ──────────────────────────────────────────────────────────────────────── D10
-echo "[fresh-install] D10: a refused push to the local registry is not a failure of the parent's proxy"
 S03="${TMP}/single/harbor-prewarm.sh"
-awk '$0 == "  resolver.sh: |" {f = 1; next} f && /^ ? ?[^ ]/ {exit} f {sub(/^    /, ""); print}' "${TMP}/single.yaml" >"${TMP}/resolver.sh"
-{ fn "${S03}" rl_slug; fn "${S03}" prewarm_multiarch_flags; fn "${S03}" prewarm_skopeo_copy; fn "${S03}" mothership_proxy_code; fn "${S03}" copy_one; fn "${TMP}/resolver.sh" offlinemirror_skopeo_copy; fn "${TMP}/resolver.sh" offlinemirror_copy; } >"${TMP}/copy.sh"
-for f in rl_slug prewarm_multiarch_flags prewarm_skopeo_copy mothership_proxy_code copy_one offlinemirror_skopeo_copy offlinemirror_copy; do
-  grep -q "^${f}() {" "${TMP}/copy.sh" || { fail "could not slice ${f} out of the rendered step-03 script"; }
-done
-# run_copy <scenario>: runs the REAL copy_one for one image that comes from the
-# parent's proxy. The skopeo stub fails its FIRST copy the way <scenario> says
-# and succeeds afterwards; every copy's source is recorded in order.
-run_copy() {
-  local dir="${TMP}/d10-$1"
-  rm -rf "${dir}"; mkdir -p "${dir}/cp"
-  (
-    set -eu
-    cpdir="${dir}/cp"
-    MOTHERSHIP_HOST="proxy.parent.test"
-    HOST_PROJECT_MAP="docker.io:proxy-dockerhub quay.io:proxy-quay"
-    HARBOR_HOST="registry.${FQDN}"
-    HARBOR_USERNAME=u; HARBOR_PASSWORD=p
-    PREWARM_DEST_TLS_VERIFY=false; PREWARM_SKOPEO_TIMEOUT=1s
-    PREWARM_COPY_ATTEMPTS=3; PREWARM_PROXY_COPY_ATTEMPTS=3; PREWARM_PROXY_BACKOFF_BASE_SECONDS=0
-    offlinemirror_normalize_ref() { printf '%s' "$1"; }
-    offlinemirror_local_paths() { printf '%s' "${1#*/}"; }
-    src_creds_for() { printf ''; }
-    dest_already_current() { return 1; }
-    harbor_durable_digest() { printf ''; }
-    sleep() { :; }
-    # #7922: the proxy's registry API, which the latch now asks first.
-    # Default: no answer, i.e. the proxy path is down.
-    curl() { printf '%s' "${PROBE_CODE:-000}"; }
-    skopeo() {
-      local a src="" prev="" n
-      case " $* " in *" inspect "*) return 1 ;; esac
-      for a in "$@"; do src="${prev}"; prev="${a}"; done
-      n=$(( $(cat "${dir}/calls" 2>/dev/null | wc -l) + 1 ))
-      echo "${src#docker://}" >>"${dir}/calls"
-      if [ "${n}" -eq 1 ]; then
-        case "$1" in
-          --command-timeout) : ;;
-        esac
-        case "${SCENARIO}" in
-          dest)   echo 'time="x" level=fatal msg="copying image 1/2 from manifest list: writing blob: initiating layer upload to /v2/proxy-dockerhub/alpine/k8s/blobs/uploads/ in registry.sov.example.test: unauthorized: unauthorized to access repository: proxy-dockerhub/alpine/k8s, action: push: unauthorized to access repository: proxy-dockerhub/alpine/k8s, action: push"' ;;
-          source) echo 'time="x" level=fatal msg="initializing source docker://proxy.parent.test/proxy-dockerhub/alpine/k8s:1.30.0: reading manifest 1.30.0 in proxy.parent.test/proxy-dockerhub/alpine/k8s: manifest unknown"' ;;
-          read)   echo 'time="x" level=fatal msg="copying image: writing blob: happened during read: Get \"https://proxy.parent.test/v2/proxy-dockerhub/alpine/k8s/blobs/sha256:aa\": read tcp: connection reset by peer"' ;;
-        esac
-        return 1
-      fi
-      return 0
-    }
-    SCENARIO="$1"
-    # shellcheck source=/dev/null
-    . "${TMP}/copy.sh"
-    copy_one "proxy.parent.test/proxy-dockerhub/alpine/k8s:1.30.0"
-  ) >"${dir}/out" 2>&1
-  echo $? >"${dir}/rc"
-}
-run_copy dest
-if [ "$(sed -n 2p "${TMP}/d10-dest/calls" 2>/dev/null)" = "proxy.parent.test/proxy-dockerhub/alpine/k8s:1.30.0" ]; then
-  pass "refused push: the second copy reads the SAME source (the parent's proxy) again"
-else
-  fail "refused push: the second copy went to '$(sed -n 2p "${TMP}/d10-dest/calls" 2>/dev/null)' instead of the parent's proxy — a destination failure was read as a source failure"
-fi
-if [ -e "${TMP}/d10-dest/cp/.proxy_down" ]; then
-  fail "refused push: the proxy was latched DOWN, so every later image of the wave goes to the public registries first"
-else
-  pass "refused push: the proxy is NOT latched down"
-fi
-if grep -q 'DIRECT upstream' "${TMP}/d10-dest/out"; then
-  fail "refused push: the step log blames the parent's proxy: $(grep 'DIRECT upstream' "${TMP}/d10-dest/out" | head -1)"
-else
-  pass "refused push: the step log does not blame the parent's proxy"
-fi
-if ls "${TMP}/d10-dest/cp/"*.ok >/dev/null 2>&1 && [ "$(cat "${TMP}/d10-dest/rc")" = 0 ]; then
-  pass "refused push: the image is copied on the retry"
-else
-  fail "refused push: the image was not copied on the retry: $(tail -3 "${TMP}/d10-dest/out")"
-fi
-grep -q 'refused the write (destination failure' "${TMP}/d10-dest/cp/"*.log 2>/dev/null \
-  && pass "refused push: the per-image log names the destination as the failing side" \
-  || fail "refused push: the per-image log does not name the destination as the failing side"
-for sc in source read; do
-  PROBE_CODE=000 run_copy "${sc}"
-  if [ "$(sed -n 2p "${TMP}/d10-${sc}/calls" 2>/dev/null)" = "docker.io/alpine/k8s:1.30.0" ] && [ -e "${TMP}/d10-${sc}/cp/.proxy_down" ]; then
-    pass "control (${sc} error of the proxy, proxy registry API not answering): the direct upstream is tried and the proxy is latched down, as before (an answering proxy is #7922, tests/step7922-prewarm-proxy-path.sh)"
-  else
-    fail "control (${sc} error of the proxy): the direct-upstream fallback or the latch is lost (calls: $(tr '\n' ' ' <"${TMP}/d10-${sc}/calls" 2>/dev/null))"
-  fi
-done
 
 echo "[fresh-install] D10: step 03 does not push before its own pod resolves the registry pin"
 # run_probe <script> <pin variable assignment> — runs the REAL readiness loop.
@@ -296,79 +195,6 @@ if has 'value: "__REGISTRY_PIN_IP__"' "${TMP}/two/cutover-secondary-harbor-prewa
   pass "the primary leg hands the follower Job the address it pinned"
 else
   fail "the follower Job never receives the pinned address (placeholder or its substitution is missing)"
-fi
-
-# ──────────────────────────────────────────────────────────────────────── D14
-echo "[fresh-install] D14: an image only a catalogue chart declares does not stop the chain"
-awk '/^  cat_render_fail=0$/ {f=1} f {print} f && /^  done < "\$\{chart_hard\}"$/ {exit}' "${S03}" >"${TMP}/enum.sh"
-awk '/^  img_guard_missing=\/tmp\/\.chart-image-missing\.txt$/ {f=1} f && /^else$/ {exit} f {print}' "${S03}" >"${TMP}/guard.sh"
-# #7938: the enumeration renders through prewarm_chart_images (default values and
-# each HelmRelease's), from the prewarm-sovereign-values block; no HelmRelease here.
-awk 'index($0, "prewarm-sovereign-values BEGIN") {f=1; next} index($0, "prewarm-sovereign-values END") {exit} f {print}' "${S03}" >"${TMP}/values.sh"
-grep -q 'prewarm_chart_images' "${TMP}/enum.sh" || fail "could not slice the chart-image enumeration out of the rendered step-03 script"
-grep -q 'Phase A3-guard' "${TMP}/guard.sh" || fail "could not slice the A3 guard out of the rendered step-03 script"
-# run_guard <missing image>: bp-app 1.0.0 is installed, bp-litmus 2.0.0 is a
-# catalogue entry installed nowhere. Both declare docker.io/shared/x:1.
-run_guard() {
-  local dir="${TMP}/d14-$1"
-  rm -rf "${dir}"; mkdir -p "${dir}/tmp"
-  sed "s#/tmp/#${dir}/tmp/#g" "${TMP}/enum.sh" >"${dir}/enum.sh"
-  sed "s#/tmp/#${dir}/tmp/#g" "${TMP}/guard.sh" >"${dir}/guard.sh"
-  (
-    set -eu
-    kubectl() { printf '{"items": []}'; }
-    # shellcheck source=/dev/null
-    . "${TMP}/values.sh"
-    MISSING="$2"
-    chart_installed="${dir}/tmp/.chart-installed.tsv"
-    chart_hard="${dir}/tmp/.chart-hard.tsv"
-    printf 'bp-app\t1.0.0\n' >"${chart_installed}"
-    printf 'bp-app\t1.0.0\nbp-litmus\t2.0.0\n' >"${chart_hard}"
-    cat_img_set="${dir}/tmp/.chart-images.txt"; : >"${cat_img_set}"
-    cat_img_installed="${dir}/tmp/.chart-images-installed.txt"; : >"${cat_img_installed}"
-    cat_pull_dir="${dir}/tmp/pull"; mkdir -p "${cat_pull_dir}"
-    cat_cpdir="${dir}/tmp/cp"; mkdir -p "${cat_cpdir}"
-    cat_img_fail=0; cat_img_unmapped=""
-    PREWARM_SKOPEO_TIMEOUT=1s; PREWARM_DEST_TLS_VERIFY=false; PREWARM_CHART_IMAGES_FATAL=true
-    HARBOR_USERNAME=u; HARBOR_PASSWORD=p; HARBOR_HOST="registry.${FQDN}"
-    skopeo() { local a d=""; for a in "$@"; do d="${a}"; done; mkdir -p "${d#dir:}"; : >"${d#dir:}/blob"; }
-    tar() { return 0; }
-    chart_declared_images() {
-      case "$1" in
-        *bp-app_1.0.0*)    printf 'docker.io/app/api:1\ndocker.io/shared/x:1\n' ;;
-        *bp-litmus_2.0.0*) printf 'docker.io/litmus/portal:3\ndocker.io/shared/x:1\n' ;;
-      esac
-    }
-    offlinemirror_local_paths() { printf 'proxy-dockerhub/%s' "${1#docker.io/}"; }
-    harbor_durable_digest() { case "$1" in "proxy-dockerhub/${MISSING#docker.io/}") printf '' ;; *) printf 'sha256:0' ;; esac; }
-    # shellcheck source=/dev/null
-    . "${dir}/enum.sh"
-    sort -u "${cat_img_set}" -o "${cat_img_set}"
-    # shellcheck source=/dev/null
-    . "${dir}/guard.sh"
-  ) >"${dir}/out" 2>&1
-  echo $? >"${dir}/rc"
-}
-run_guard litmus docker.io/litmus/portal:3
-if [ "$(cat "${TMP}/d14-litmus/rc")" = 0 ]; then
-  pass "an image of the catalogue-only chart is missing: the guard does not stop the step"
-else
-  fail "an image of the catalogue-only chart is missing: the guard stopped the step (exit $(cat "${TMP}/d14-litmus/rc")): $(grep -m1 -e FATAL -e 'unbound' "${TMP}/d14-litmus/out" | cut -c1-200)"
-fi
-grep -q 'CATALOGUE-ONLY-MISSING docker.io/litmus/portal:3 -> proxy-dockerhub/litmus/portal:3' "${TMP}/d14-litmus/out" \
-  && pass "the missing catalogue-only image is named in a warning" \
-  || fail "the missing catalogue-only image is not named in the step log"
-run_guard app docker.io/app/api:1
-if [ "$(cat "${TMP}/d14-app/rc")" = 1 ] && grep -q 'FATAL (#5442 #5525)' "${TMP}/d14-app/out" && grep -q 'MISSING docker.io/app/api:1' "${TMP}/d14-app/out"; then
-  pass "control: a missing image of an INSTALLED chart still stops the step and is named"
-else
-  fail "control: a missing image of an installed chart no longer stops the step (exit $(cat "${TMP}/d14-app/rc"))"
-fi
-run_guard shared docker.io/shared/x:1
-if [ "$(cat "${TMP}/d14-shared/rc")" = 1 ] && grep -q '  MISSING docker.io/shared/x:1' "${TMP}/d14-shared/out"; then
-  pass "control: an image that an installed chart AND a catalogue chart declare counts as installed"
-else
-  fail "control: a missing image that an installed chart also declares did not stop the step (exit $(cat "${TMP}/d14-shared/rc"))"
 fi
 
 # ──────────────────────────────────────────────────────────────────────── D16

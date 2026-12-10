@@ -1,0 +1,213 @@
+{{- /*
+The release base: what the release mechanism (catalyst-api POST
+/api/v1/sovereign/release, release-run.sh in files/release/) needs from this
+chart beyond the steps. It is NOT a step of the cutover chain: it carries no
+cutover-step component and no cutover-order label, so the chain never runs it.
+
+  podSpec            the image, the account, the security context and the
+                     Gitea and upstream settings of the bootstrap Job and of
+                     the promote container of a delivery (release-run.sh).
+  follower-job.yaml  the Job a delivery stamps into each follower region, in
+                     that region's Gitea namespace; release-run.sh sets its
+                     name, command, phase and the scripts' volume.
+
+The charts and images a candidate moves are copied by step 03 (sovereign-ops
+closure-copy), not here. The stage's report lists them: both specs carry the
+sovereign-ops binary (init container ops-binary, as in step 03) and
+LIST_CHARTS, the closure-copy command whose --list-charts writes the chart
+pins of a release from the signed bill; release-region.sh lists the
+candidate's against those of the release the region runs (RELEASE_FROM, which
+the bootstrap reads from the state).
+
+Image phase: pre — the bootstrap Job runs before any pivot of a candidate.
+*/ -}}
+{{- $listCharts := printf "/ops/sovereign-ops closure-copy --release-path %s --from %s --from-scheme %s --to %s --to-scheme %s" .Values.closureCopy.releasePath .Values.closureCopy.originHost .Values.closureCopy.originScheme (.Values.sovereign.harborPublicURL | trimPrefix "https://" | trimPrefix "http://" | trimSuffix "/") .Values.closureCopy.toScheme }}
+{{- $opsImage := include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cutover-release
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+    app.kubernetes.io/component: release-base
+data:
+  podSpec: |
+    serviceAccountName: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
+    restartPolicy: Never
+    initContainers:
+      - name: ops-binary
+        image: {{ $opsImage }}
+        imagePullPolicy: IfNotPresent
+        command: ["cp", "/usr/local/bin/sovereign-ops", "/ops/sovereign-ops"]
+        volumeMounts:
+          - {name: ops, mountPath: /ops}
+        resources:
+          requests: { cpu: 10m, memory: 16Mi }
+          limits:   { memory: 64Mi }
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+    volumes:
+      - name: ops
+        emptyDir: {}
+    containers:
+      - name: release
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.kubectl.repository "tag" .Values.images.kubectl.tag "cutoverPhase" "pre" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        volumeMounts:
+          - {name: ops, mountPath: /ops, readOnly: true}
+        env:
+          - name: LIST_CHARTS
+            value: {{ $listCharts | quote }}
+          - name: ORIGIN_REGISTRY_CA_B64
+            value: {{ .Values.closureCopy.originCAB64 | quote }}
+          - name: RELEASE_PUBLIC_KEY_B64
+            value: {{ .Values.closureCopy.publicKeyB64 | quote }}
+          - name: UPSTREAM_REPO_URL
+            value: {{ .Values.upstream.repoURL | quote }}
+          - name: UPSTREAM_BRANCH
+            value: {{ .Values.upstream.branch | quote }}
+          - name: GITEA_INTERNAL_URL
+            value: {{ .Values.sovereign.giteaInternalURL | quote }}
+          - name: GITEA_ORG
+            value: {{ .Values.gitea.org | quote }}
+          - name: GITEA_REPO
+            value: {{ .Values.gitea.repo | quote }}
+          {{- /* A Gitea token is accepted as the git password under any user name. */}}
+          - name: GITEA_USERNAME
+            value: {{ .Values.gitRepositorySecretRef.username | quote }}
+          {{- /*
+           Where the catalyst-gitea-token the bootstrap of bp-catalyst-platform
+           mints is read from: a token never consults the sign-on source, so it
+           works while Keycloak still converges.
+          */}}
+          - name: PAT_SOURCE_NAMESPACE
+            value: {{ .Values.gitRepositorySecretRef.patSourceNamespace | quote }}
+          - name: PAT_SOURCE_SECRET_NAME
+            value: {{ .Values.gitRepositorySecretRef.patSourceSecretName | quote }}
+          - name: PAT_SOURCE_KEY
+            value: {{ .Values.gitRepositorySecretRef.patSourceKey | quote }}
+        resources:
+          requests: { cpu: 100m, memory: 256Mi }
+          limits:   { memory: 1Gi }
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+          capabilities:
+            drop: ["ALL"]
+  follower-job.yaml: |
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: cutover-release-secondary-__REGION__
+      namespace: {{ .Values.secondaryRegions.secondaryGiteaNamespace | quote }}
+      labels:
+        {{- /*
+        The Gitea namespace of a follower is matched by the kyverno policy
+        flux-managed (kind Job); the Job is part of this Flux-delivered release,
+        so the accepted label is truthful. It sits on the Job only.
+        */}}
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/part-of: self-sovereign-cutover
+        app.kubernetes.io/component: release-follower
+        catalyst.openova.io/secondary-region: "__REGION__"
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: {{ .Values.secondaryRegions.mirrorJobTimeoutSeconds }}
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/part-of: self-sovereign-cutover
+            app.kubernetes.io/component: release-follower
+        spec:
+          restartPolicy: Never
+          initContainers:
+            - name: ops-binary
+              image: {{ $opsImage }}
+              imagePullPolicy: IfNotPresent
+              command: ["cp", "/usr/local/bin/sovereign-ops", "/ops/sovereign-ops"]
+              volumeMounts:
+                - {name: ops, mountPath: /ops}
+              resources:
+                requests: { cpu: 10m, memory: 16Mi }
+                limits:   { memory: 64Mi }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: release
+              image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.kubectl.repository "tag" .Values.images.kubectl.tag "cutoverPhase" "pre" "Values" .Values) }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "/release/release-region.sh"]
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: LIST_CHARTS
+                  value: {{ $listCharts | quote }}
+                - name: ORIGIN_REGISTRY_CA_B64
+                  value: {{ .Values.closureCopy.originCAB64 | quote }}
+                - name: RELEASE_PUBLIC_KEY_B64
+                  value: "__RELEASE_PUBLIC_KEY_B64__"
+                - name: RELEASE_FROM
+                  value: "__RELEASE_FROM__"
+                - name: UPSTREAM_REPO_URL
+                  value: {{ .Values.upstream.repoURL | quote }}
+                - name: UPSTREAM_BRANCH
+                  value: {{ .Values.upstream.branch | quote }}
+                - name: GITEA_INTERNAL_URL
+                  value: {{ .Values.sovereign.giteaInternalURL | quote }}
+                - name: GITEA_ORG
+                  value: {{ .Values.gitea.org | quote }}
+                - name: GITEA_REPO
+                  value: {{ .Values.gitea.repo | quote }}
+                - name: GITEA_USERNAME
+                  value: {{ .Values.gitRepositorySecretRef.username | quote }}
+                {{- /*
+                 This region's own admin credential (bp-gitea's gitea-admin-secret
+                 in the Job's namespace): the script mints a token of this
+                 region's database with it; no token is copied in.
+                */}}
+                - name: GITEA_ADMIN_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.gitea.adminSecretRef.name | quote }}
+                      key: {{ .Values.gitea.adminSecretRef.usernameKey | quote }}
+                - name: GITEA_ADMIN_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.gitea.adminSecretRef.name | quote }}
+                      key: {{ .Values.gitea.adminSecretRef.passwordKey | quote }}
+              volumeMounts:
+                - {name: ops, mountPath: /ops, readOnly: true}
+                - name: release
+                  mountPath: /release
+                  readOnly: true
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits:   { memory: 1Gi }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: false
+                capabilities:
+                  drop: ["ALL"]
+          volumes:
+            - name: ops
+              emptyDir: {}
+            - name: release
+              configMap:
+                name: sovereign-release-scripts
+                defaultMode: 0755

@@ -12,14 +12,13 @@ import (
 
 // These tests run the release scripts as the release Job runs them, against
 // Git repositories on disk that stand for the upstream repository and for a
-// Sovereign's Gitea, with the kit rewrite and the pin extractor taken from the
-// cutover chart in this checkout (not copies). They need git and sh.
+// Sovereign's Gitea, with the release scripts of this checkout (not copies).
+// They need git and sh.
 //
 // The release tests of this package (release_*_test.go but the route tests) run
 // in parallel, and so do the cases of a table that builds a fixture per case.
 // They share nothing: each test and each such case builds its repositories,
-// stubs and state under its own t.TempDir(), gives the chart scripts it runs a
-// /tmp of their own (chartScript), hands its processes their environment
+// stubs and state under its own t.TempDir(), hands its processes their environment
 // through cmd.Env (never t.Setenv, which t.Parallel refuses), reads this
 // checkout's chart and scripts without writing them, opens no fixed port
 // and writes no package variable. One after another they were the whole of the
@@ -47,66 +46,7 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
-var (
-	helmComment = regexp.MustCompile(`(?s)\s*\{\{-\s*/\*.*?\*/\}\}`)
-	gitPush     = regexp.MustCompile(`(^|[ (!])(g|git)( +-{1,2}[^ ]+)* +push( |$)`)
-)
-
-// chartScript is the shell a key of a cutover chart ConfigMap renders to. The
-// blocks the release reuses hold only Helm comments, so removing them as Helm
-// does gives the rendered bytes; any other action fails the test. The one
-// change: its files under /tmp go to a folder of the calling test's own.
-func chartScript(t *testing.T, file, key string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Clean(filepath.Join(repoRoot(t), "platform/self-sovereign-cutover/chart/templates", file)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(string(b), "\n")
-	start := -1
-	for i, l := range lines {
-		if l == "  "+key+": |" {
-			start = i + 1
-			break
-		}
-	}
-	if start < 0 {
-		t.Fatalf("%s has no key %s", file, key)
-	}
-	var body []string
-	for _, l := range lines[start:] {
-		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "    ") {
-			break
-		}
-		body = append(body, l)
-	}
-	text := helmComment.ReplaceAllString(strings.Join(body, "\n"), "")
-	if strings.Contains(text, "{{") {
-		t.Fatalf("%s %s holds a Helm action this test does not render", file, key)
-	}
-	// A Job's Pod has a /tmp of its own; the release tests run side by side in
-	// one process and would share the host's: kit-rewrite.sh keeps its list of
-	// trust targets in /tmp/cutover-trust-targets.txt, and a run beside another
-	// read that one's list (TestReleaseRefusals, 4 December 2026: "awk: fatal:
-	// cannot open file `clusters/_template/bootstrap-kit/20-bp-bar.yaml'").
-	// Each script gets a folder of its own in place of /tmp.
-	if strings.Count(text, "/tmp") != strings.Count(text, "/tmp/") {
-		t.Fatalf("%s %s names /tmp other than as a folder of files: this test cannot give it one of its own", file, key)
-	}
-	if strings.Contains(text, "/tmp/") {
-		tmp, err := os.MkdirTemp("", "release-tmp-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(tmp) })
-		text = strings.ReplaceAll(text, "/tmp/", tmp+"/")
-	}
-	out := make([]string, 0, len(body))
-	for _, l := range strings.Split(text, "\n") {
-		out = append(out, strings.TrimPrefix(l, "    "))
-	}
-	return strings.Join(out, "\n") + "\n"
-}
+var gitPush = regexp.MustCompile(`(^|[ (!])(g|git)( +-{1,2}[^ ]+)* +push( |$)`)
 
 type fixture struct {
 	t         *testing.T
@@ -200,7 +140,6 @@ func newFixture(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 	}
-	f.write(f.scripts, "extract-pins.sh", chartScript(t, "03b-bootstrap-kit-pins.yaml", "extract-pins.sh"))
 	for _, n := range []string{"release-region.sh", "release-run.sh"} {
 		b, err := releaseScripts.ReadFile("release/" + n)
 		if err != nil {
@@ -208,6 +147,15 @@ func newFixture(t *testing.T) *fixture {
 		}
 		f.write(f.scripts, n, string(b))
 	}
+	// The release's chart pins as `sovereign-ops closure-copy --list-charts`
+	// writes them: the release the region runs (RELEASE_FROM=running) has the
+	// fixture kit's bp-foo 1.0.0 and bp-old 0.9.0, every candidate its bp-foo
+	// 1.1.0 and bp-bar 2.0.0 (so the report names bp-old as removed).
+	f.write(f.scripts, "sovereign-ops", `out=; v=
+while [ $# -gt 0 ]; do case "$1" in --list-charts) out=$2; shift ;; --version) v=$2; shift ;; esac; shift; done
+[ -n "${out}" ] && [ -n "${v}" ] || { echo "list-charts: no file or no version" >&2; exit 1; }
+case "${v}" in running) printf 'bp-foo\t1.0.0\nbp-old\t0.9.0\n' ;; *) printf 'bp-bar\t2.0.0\nbp-foo\t1.1.0\n' ;; esac >"${out}"
+`)
 	for _, bare := range []string{f.upstream, f.repo} {
 		f.git(d, "init", "-q", "--bare", bare)
 		f.git(d, "--git-dir="+bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -294,7 +242,8 @@ func (f *fixture) region(shell []string, env ...string) (string, int) {
 	cmd.Env = append(os.Environ(), "HOME="+f.home, "GIT_CONFIG_NOSYSTEM=1", "REGION=primary",
 		"UPSTREAM_REPO_URL=file://"+f.upstream, "UPSTREAM_BRANCH=main", "UPSTREAM_PREFIX="+upstreamPrefix,
 		"GITEA_INTERNAL_URL="+f.gitea, "GITEA_ORG=openova", "GITEA_REPO=openova", "GITEA_USERNAME=gitea_admin",
-		"GITEA_PAT=not-a-real-token", "PIN_EXTRACTOR="+f.scripts+"/extract-pins.sh")
+		"GITEA_PAT=not-a-real-token", "RELEASE_FROM=running",
+		"LIST_CHARTS=sh "+f.scripts+"/sovereign-ops closure-copy --release-path openova-io/release --from origin.test")
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Env = append(cmd.Env, "WORK="+f.t.TempDir())
 	out, err := cmd.CombinedOutput()
@@ -376,6 +325,7 @@ func TestReleaseStagesMergesAndPromotes(t *testing.T) {
 			for _, want := range []string{
 				"release-report region=primary chart bp-foo 1.0.0 -> 1.1.0",
 				"release-report region=primary chart bp-bar new 2.0.0",
+				"release-report region=primary chart bp-old removed 0.9.0",
 				`release-report region=primary image platform/foo/chart/values.yaml: tag: "1.1.0"`,
 				"release-report region=primary commit " + cand[:7] + " candidate 1",
 			} {
@@ -458,7 +408,7 @@ func TestReleaseDryRunPushesNothing(t *testing.T) {
 	if code != 0 || r["phase"] != "dry-run" || r["candidate"] != cand || r["staged"] == "" {
 		t.Fatalf("dry run: exit %d, result %v\n%s", code, r, out)
 	}
-	if !strings.Contains(out, "chart bp-foo 1.0.0 -> 1.1.0") || !strings.Contains(out, "dry run: nothing was pushed") {
+	if !strings.Contains(out, "chart bp-foo 1.0.0 -> 1.1.0") || !strings.Contains(out, `image platform/foo/chart/values.yaml: tag: "1.1.0"`) || !strings.Contains(out, "dry run: nothing was pushed") {
 		t.Fatalf("the dry run does not report what would change:\n%s", out)
 	}
 	if f.remote("main") != f.main || f.remote("release/"+id) != "" || f.remote("rc/"+id) != "" {

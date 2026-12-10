@@ -6,9 +6,9 @@
 // global.imageRegistry renders it as <registry>/openova-io/<path>. After the
 // cutover every node pulls it from the Sovereign's own registry, project
 // openova-io (step 03 copies it there, step 07 points the pod at
-// registry.<fqdn>/openova-io/<path>), and that project is private: step 02
-// creates it public:false (platform/self-sovereign-cutover/chart/templates/
-// 02-harbor-projects-job.yaml). The node holds no login for that registry (the
+// registry.<fqdn>/openova-io/<path>), and that project is private: the former
+// step 02 created it public:false (02-harbor-projects-job.yaml of the cutover
+// chart, deleted by SOV-260). The node holds no login for that registry (the
 // `configs` of the node registry file name only the origin hosts,
 // infra/providers/huawei/main.tf registry_mirror_yaml_huawei), so the only
 // credential is the pod's own: the Secret ghcr-pull, which step 06 extends

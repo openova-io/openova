@@ -23,6 +23,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

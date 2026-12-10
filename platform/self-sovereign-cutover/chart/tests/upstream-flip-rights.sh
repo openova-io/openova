@@ -87,9 +87,15 @@ rights() {
 }
 
 # ── Case 1 — the step has its own ServiceAccount ─────────────────────────────
-yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-01-gitea-mirror") | .data.podSpec' "${TMP}/render.yaml" >"${TMP}/runner.yaml"
+# The shared runner is read from step 03, which runs as the chart's shared
+# ServiceAccount. A name read as empty or null means the step is gone or no
+# longer names one: the case then FAILS, because a comparison with nothing
+# passes whatever step 05 runs as (and so would case 6).
+yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03-harbor-prewarm") | .data.podSpec' "${TMP}/render.yaml" >"${TMP}/runner.yaml"
 runner="$(yq '.serviceAccountName' "${TMP}/runner.yaml")"
-if [ -n "${SA}" ] && [ "${SA}" != "null" ] && [ "${SA}" != "${runner}" ]; then
+if [ -z "${runner}" ] || [ "${runner}" = "null" ]; then
+  fail "the shared ServiceAccount read from cutover-step-03-harbor-prewarm is empty [${runner}]: nothing to compare step 05 with"
+elif [ -n "${SA}" ] && [ "${SA}" != "null" ] && [ "${SA}" != "${runner}" ]; then
   pass "step 05 runs as ${SA}, not as the shared ${runner}"
 else
   fail "step 05 runs as [${SA}], the shared ServiceAccount is [${runner}]"

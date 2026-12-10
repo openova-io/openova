@@ -49,24 +49,19 @@ yq '.containers[0].env[] | select(has("value")) | "export " + .name + "='"'"'" +
 block() { awk -v b="# $2 BEGIN" -v e="# $2 END" '$0 == b {f = 1} f {print} $0 == e {f = 0}' "$1"; }
 fn() { awk -v n="$2() {" '$0 == n {f = 1} f {print} f && $0 == "}" {f = 0}' "$1"; }
 block "${TMP}/s08.sh" step-record >"${TMP}/record.sh"
-block "${TMP}/s08.sh" mirror-completeness >"${TMP}/heal.sh"
+block "${TMP}/s08.sh" closure-check >"${TMP}/closure.sh"
 { for f in roll_failed roll_and_check_workload workload_rwo_evs_reason run_fresh_pull_proof run_fresh_pull_all; do fn "${TMP}/s08.sh" "${f}"; done
   block "${TMP}/s08.sh" fresh-pull-run; } >"${TMP}/roll.sh"
 for f in status_record step_fail workload_pod_states; do
   grep -q "^${f}() {$" "${TMP}/record.sh" || { echo "[step08-at-once] step 08 of the render has no block step-record with ${f}: nothing to run"; exit 1; }
 done
-for f in self_heal_registry_answers self_heal_warm_image run_offline_mirror_completeness curl_no_answer; do
-  grep -q "^${f}() {$" "${TMP}/heal.sh" || { echo "[step08-at-once] the block mirror-completeness of the render has no ${f}"; exit 1; }
-done
+grep -q '^closure_verify() {$' "${TMP}/closure.sh" || { echo "[step08-at-once] the block closure-check of the render has no closure_verify"; exit 1; }
 for f in roll_failed roll_and_check_workload run_fresh_pull_all; do
   grep -q "^${f}() {$" "${TMP}/roll.sh" || { echo "[step08-at-once] step 08 of the render has no ${f}"; exit 1; }
 done
 grep -q '^# fresh-pull-run END$' "${TMP}/roll.sh" || { echo "[step08-at-once] step 08 of the render has no block fresh-pull-run"; exit 1; }
 BUDGET=$(sed -n "s/^export FRESH_PULL_TIMEOUT='\([0-9]*\)'$/\1/p" "${TMP}/env.sh")
-ROUNDS=$(sed -n "s/^export SELF_HEAL_REGISTRY_ROUNDS='\([0-9]*\)'$/\1/p" "${TMP}/env.sh")
-GAP=$(sed -n "s/^export SELF_HEAL_REGISTRY_INTERVAL_SECONDS='\([0-9]*\)'$/\1/p" "${TMP}/env.sh")
-[ -n "${BUDGET}" ] && [ -n "${ROUNDS}" ] && [ -n "${GAP}" ] \
-  || { echo "[step08-at-once] the render states no roll budget, rounds or interval (FRESH_PULL_TIMEOUT, SELF_HEAL_REGISTRY_*)"; exit 1; }
+[ -n "${BUDGET}" ] || { echo "[step08-at-once] the render states no roll budget (FRESH_PULL_TIMEOUT)"; exit 1; }
 
 REG_IMG="harbor.openova.io/proxy-dockerhub/goharbor/registry-photon:v2.14.3"
 CTL_IMG="harbor.openova.io/proxy-dockerhub/goharbor/harbor-registryctl:v2.14.3"
@@ -113,10 +108,10 @@ curl() {
     *) return 22 ;;
   esac
 }
-offlinemirror_normalize_ref() { printf '%s' "$1"; }
-offlinemirror_local_paths() { printf 'proxy-dockerhub/%s' "${1#docker.io/}"; }
-offlinemirror_copy() { echo "COPY $*" >>"${D}/copies"; return 1; }
 STUBS
+# The sovereign-ops stub of the closure check: logs its arguments, exits with ${D}/ops_rc.
+printf '%s\n' '#!/bin/sh' 'echo "$*" >>"${D}/copies"' 'exit "$(cat "${D}/ops_rc" 2>/dev/null || echo 0)"' >"${TMP}/ops"
+chmod +x "${TMP}/ops"
 
 # run <case> <part> [registry answer]: the record block and the part under /bin/sh with
 # set -eu; the log is <case>/out, the exit code <case>/rc.
@@ -125,8 +120,8 @@ run() {
   mkdir -p "${d}/work"; : >"${d}/kubectl.log"; : >"${d}/patches"; : >"${d}/probes"; : >"${d}/copies"; : >"${d}/sleeps"
   [ -f "${d}/stuck" ] || : >"${d}/stuck"
   printf '%s\n' "${3:-none}" >"${d}/probe"
-  for f in record "$2"; do sed "s#/work/#${d}/work/#g" "${TMP}/${f}.sh" >"${d}/${f}.sh"; done
-  ( cd "${d}" && PATH="${TMP}/bin:${PATH}" D="${d}" sh -c '. "$1"; . "$2"; POLICY_APPLIED=yes; HARBOR_USERNAME=admin; HARBOR_PASSWORD=x; . "$3"; . "$4"; echo "STEP WENT ON"' \
+  for f in record "$2"; do sed -e "s#/work/#${d}/work/#g" -e "s#/ops/sovereign-ops#${TMP}/ops#g" "${TMP}/${f}.sh" >"${d}/${f}.sh"; done
+  ( cd "${d}" && PATH="${TMP}/bin:${PATH}" D="${d}" sh -c '. "$1"; . "$2"; POLICY_APPLIED=yes; HARBOR_USERNAME=admin; HARBOR_PASSWORD=x; RELEASE_PUBLIC_KEY_B64="${KEY-a2V5}"; . "$3"; . "$4"; echo "STEP WENT ON"' \
     sh "${TMP}/env.sh" "${TMP}/stubs.sh" "${d}/record.sh" "${d}/$2.sh" ) >"${d}/out" 2>&1
   echo $? >"${d}/rc"
 }
@@ -159,29 +154,31 @@ if [ "$(cat "${TMP}/2/rc")" = 0 ] && has 2 "STEP WENT ON" && grep -q 'rollout st
   pass "both rolls finish, both are rolled, the step goes on and records no failure"
 else fail "case 2"; show 2; fi
 
-echo "── Case 3: a registry that never answers fails the self-heal after ${ROUNDS} rounds, across images, and copies nothing ──"
-mkdir -p "${TMP}/3"
-printf 'docker.io/library/redis:7.4\ndocker.io/library/nginx:1.27\n' >"${TMP}/3/workloads"
-run 3 heal none
-FATAL=$(grep -F '[egress-block-test] FATAL:' "${TMP}/3/out" || true)
-printf '%s\n' "${FATAL}" >"${TMP}/3/fatal"
-if [ "$(cat "${TMP}/3/rc")" != 0 ] && ! has 3 "STEP WENT ON" && ! has 3 "offline mirror INCOMPLETE" \
-    && [ "$(grep -c . "${TMP}/3/probes")" = "${ROUNDS}" ] && [ ! -s "${TMP}/3/copies" ] \
-    && [ "$(grep -cx "${GAP}" "${TMP}/3/sleeps")" = "$((ROUNDS - 1))" ] \
-    && grep -qF "the Sovereign's registry does not answer: https://registry.${FQDN}/v2/ gave no answer in ${ROUNDS} rounds ${GAP}s apart (last: could not connect, curl exit 7)" "${TMP}/3/fatal" \
-    && grep -qF "the Pods of deployment harbor/harbor-registry: Pod ${POD} (node a-w455a23, Pending, Ready=False): container registry waiting ImagePullBackOff image ${REG_IMG}" "${TMP}/3/fatal" \
-    && grep -qF 'warm FAILED for docker.io/library/nginx:1.27' "${TMP}/3/out" \
-    && grep -F 'step.egress-block-test.lastError' "${TMP}/3/patches" >"${TMP}/3/lasterror" && grep -qF "does not answer" "${TMP}/3/lasterror"; then
-  pass "${ROUNDS} probes ${GAP}s apart over two images, no copy, then the registry message with harbor-registry's Pod, recorded as lastError"
+echo "── Case 3: a registry that does not answer (closure-copy exit 75) fails before the hold, recorded as lastError ──"
+mkdir -p "${TMP}/3"; echo 75 >"${TMP}/3/ops_rc"
+run 3 closure
+if [ "$(cat "${TMP}/3/rc")" != 0 ] && ! has 3 "STEP WENT ON" && ! has 3 "closure check PASS" \
+    && has 3 "closure-copy --verify-only exited 75, 75 = transient" \
+    && grep -q -- '--verify-only' "${TMP}/3/copies" && ! grep -q -- '--from' "${TMP}/3/copies" \
+    && grep -q -- "--to registry.${FQDN}" "${TMP}/3/copies" \
+    && grep -F 'step.egress-block-test.lastError' "${TMP}/3/patches" >"${TMP}/3/lasterror" && grep -qF "closure is not complete" "${TMP}/3/lasterror"; then
+  pass "one verify of the local registry only, the step fails at once naming exit 75, recorded as lastError"
 else fail "case 3"; show 3; fi
 
-echo "── Case 4: a registry that answers is copied into as before ──"
-mkdir -p "${TMP}/4"; cp "${TMP}/3/workloads" "${TMP}/4/workloads"
-run 4 heal 401
-if [ "$(cat "${TMP}/4/rc")" != 0 ] && has 4 "offline mirror INCOMPLETE" && ! has 4 "does not answer" \
-    && [ "$(grep -c '^COPY ' "${TMP}/4/copies")" = 6 ]; then
-  pass "with 401 from the registry each image gets its 3 copy rounds and the gate fails as before on the missing images"
+echo "── Case 4: a complete closure passes and the step goes on ──"
+mkdir -p "${TMP}/4"; echo 0 >"${TMP}/4/ops_rc"
+run 4 closure
+if [ "$(cat "${TMP}/4/rc")" = 0 ] && has 4 "closure check PASS" && has 4 "STEP WENT ON" \
+    && [ "$(grep -c . "${TMP}/4/copies")" = 1 ] && ! grep -q 'lastError' "${TMP}/4/patches"; then
+  pass "one verify, PASS, no failure recorded"
 else fail "case 4"; show 4; fi
+
+echo "── Case 5: no release key anywhere: the step fails and sovereign-ops never runs ──"
+mkdir -p "${TMP}/5"; echo 0 >"${TMP}/5/ops_rc"
+KEY="" run 5 closure
+if [ "$(cat "${TMP}/5/rc")" != 0 ] && ! has 5 "STEP WENT ON" && has 5 "no release public key" && [ ! -s "${TMP}/5/copies" ]; then
+  pass "no key: no verify, the step fails"
+else fail "case 5"; show 5; fi
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step08-at-once] ${FAILURES} case(s) FAILED"; exit 1; fi

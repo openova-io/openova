@@ -36,7 +36,7 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
     app.kubernetes.io/component: cutover-step
-    bp.openova.io/cutover-order: "7"
+    bp.openova.io/cutover-order: "4"
     bp.openova.io/cutover-mode: "job"
 data:
   stepName: egress-block-test
@@ -61,6 +61,27 @@ data:
     serviceAccountName: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
     restartPolicy: Never
     activeDeadlineSeconds: {{ .Values.stepTimeouts.egressBlockTestSeconds }}
+    initContainers:
+      {{- /*
+       The static sovereign-ops binary, copied from its own image into the ops
+       emptyDir, for the pre-hold closure check (`closure-copy --verify-only`).
+      */}}
+      - name: ops-binary
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "post" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        command: ["cp", "/usr/local/bin/sovereign-ops", "/ops/sovereign-ops"]
+        volumeMounts:
+          - {name: ops, mountPath: /ops}
+        resources:
+          requests: { cpu: 10m, memory: 16Mi }
+          limits:   { memory: 64Mi }
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
     containers:
       - name: egress-block-test
         image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.kubectl.repository "tag" .Values.images.kubectl.tag "cutoverPhase" "post" "Values" .Values) }}
@@ -182,8 +203,8 @@ data:
             value: {{ .Values.egressTest.localRegistryHostSubstr | default (include "bp-self-sovereign-cutover.localRegistryHost" .) | quote }}
           {{- /*
            #4975 — the offline-mirror coverage map + hosts, for the pre-hold
-           completeness gate (HEAD every workload image against local Harbor)
-           and the roll-set exclusions. Same env step-03/step-04 read.
+           ref-host lint and the roll-set exclusions. Same env step 2
+           (registry-pivot) reads.
           */}}
           - name: HOST_PROJECT_MAP
             value: {{ include "bp-self-sovereign-cutover.hostProjectMapInline" . | quote }}
@@ -193,48 +214,22 @@ data:
             value: {{ include "bp-self-sovereign-cutover.excludedSubstringsInline" . | quote }}
           - name: LOCAL_REGISTRY_HOST
             value: {{ include "bp-self-sovereign-cutover.localRegistryHost" . | quote }}
-          - name: MIRROR_COMPLETENESS_GATE
-            value: {{ eq (toString .Values.offlineMirror.enabled) "true" | quote }}
           {{- /*
-           #5194 (Refs #4975 #5191) — PRE-HOLD completeness SELF-HEAL. On a
-           missing-manifest MISS the gate below auto-warms the image into
-           local Harbor (reusing step-03 harbor-prewarm's exact skopeo
-           proxy-copy mechanism) instead of failing immediately — closes the
-           gap where a funnel Org provisioned MID-CUTOVER (after step-03
-           already enumerated the workload set) is never mirrored. The
-           remaining env below mirrors step-03's skopeo-copy env VERBATIM
-           (same Secret refs, same prewarm.* knobs) so both consumers derive
-           identical credentials + retry/backoff behavior from one source.
+           The release the pre-hold closure check reads on the local registry:
+           the same closureCopy values step 1 (harbor-prewarm) copies by.
           */}}
-          - name: MIRROR_SELF_HEAL_ENABLED
-            value: {{ eq (toString .Values.offlineMirror.selfHeal.enabled) "true" | quote }}
-          {{- /* The self-heal's registry probe: its bound, and the registry Deployment its failure names. */}}
-          - name: SELF_HEAL_REGISTRY_ROUNDS
-            value: {{ .Values.offlineMirror.selfHeal.registryAnswer.rounds | quote }}
-          - name: SELF_HEAL_REGISTRY_INTERVAL_SECONDS
-            value: {{ .Values.offlineMirror.selfHeal.registryAnswer.intervalSeconds | quote }}
-          - name: REGISTRY_NAMESPACE
-            value: {{ .Values.offlineMirror.selfHeal.registryAnswer.namespace | quote }}
-          - name: REGISTRY_DEPLOYMENT
-            value: {{ .Values.offlineMirror.selfHeal.registryAnswer.deployment | quote }}
-          - name: MOTHERSHIP_HOST
-            value: {{ include "bp-self-sovereign-cutover.mothershipHost" . | quote }}
-          - name: GHCR_DOCKERCONFIG
-            valueFrom:
-              secretKeyRef:
-                name: {{ .Values.harbor.ghcrSecretRef.name }}
-                key: {{ .Values.harbor.ghcrSecretRef.dockerConfigKey }}
-                optional: true
-          - name: GHCR_DOCKERCONFIG_NAMESPACE
-            value: {{ .Values.harbor.ghcrSecretRef.namespace | quote }}
-          - name: PREWARM_SKOPEO_TIMEOUT
-            value: {{ .Values.prewarm.skopeoCommandTimeout | default "1200s" | quote }}
-          - name: PREWARM_DEST_TLS_VERIFY
-            value: {{ .Values.prewarm.destTLSVerify | default false | quote }}
-          - name: PREWARM_PROXY_COPY_ATTEMPTS
-            value: {{ .Values.prewarm.proxyCopyAttempts | default 6 | quote }}
-          - name: PREWARM_PROXY_BACKOFF_BASE_SECONDS
-            value: {{ .Values.prewarm.proxyBackoffBaseSeconds | default 30 | quote }}
+          - name: LOCAL_REGISTRY_SCHEME
+            value: {{ .Values.closureCopy.toScheme | quote }}
+          - name: LOCAL_REGISTRY_CA_B64
+            value: {{ .Values.closureCopy.toCAB64 | quote }}
+          - name: REGISTRY_PATH_RELEASE
+            value: {{ .Values.closureCopy.releasePath | quote }}
+          - name: RELEASE_VERSION
+            value: {{ .Values.closureCopy.version | quote }}
+          - name: RELEASE_CHANNEL
+            value: {{ .Values.closureCopy.channel | quote }}
+          - name: RELEASE_PUBLIC_KEY_B64
+            value: {{ .Values.closureCopy.publicKeyB64 | quote }}
           {{- /* #5026 — pre-hold ref-host lint toggle (treadmill-breaker). */}}
           - name: PODSPEC_REFHOST_LINT
             value: {{ eq (toString .Values.egressTest.podspecRefHostLint.enabled) "true" | quote }}
@@ -369,8 +364,8 @@ data:
           {{- /*
            #5091 — MINIMAL-mode rule c: NEVER force-roll a stateful RWO-EVS
            singleton (gitea, keycloak-postgresql, harbor-database/redis, cnpg,
-           …). Its image locality is ALREADY proven by the #4975 pre-hold
-           completeness HEAD gate + the #5026 ref-host lint (both prove locality
+           …). Its image locality is ALREADY proven by the pre-hold closure
+           check + the #5026 ref-host lint (both prove locality
            WITHOUT rolling); the synthetic roll adds NO image-proof value and
            triggers the UNRECOVERABLE CSI NodeStage/VolumeAttachment desync — a
            Recreate roll's NodeUnstage removes the CSI globalmount, the
@@ -380,7 +375,7 @@ data:
            forever (proven live hw253 gitea, #5091). Detection = an RWO PVC whose
            storageClass is in rwoEvsExclusion.storageClasses OR whose bound-PV
            CSI driver is in rwoEvsExclusion.csiDrivers. This ONLY narrows the
-           ROLL set — rule a/b, the #4975 completeness gate, the #5026 ref-host
+           ROLL set — rule a/b, the pre-hold closure check, the #5026 ref-host
            lint, the 600s deny-egress hold + the curl call-home proof are all
            untouched.
           */}}
@@ -413,13 +408,9 @@ data:
           */}}
           - name: work
             mountPath: /work
-          {{- /*
-           #4975 — the shared offline-mirror resolver (same file step-03
-           sources), so the pre-hold completeness gate maps each workload
-           image to the local Harbor path step-03 pushed it to.
-          */}}
-          - name: offline-mirror-resolver
-            mountPath: /resolver
+          {{- /* The sovereign-ops binary of the pre-hold closure check. */}}
+          - name: ops
+            mountPath: /ops
             readOnly: true
           {{- /*
            #5359 — optional secondary-region kubeconfigs (empty on a
@@ -487,309 +478,52 @@ data:
             status_record step.egress-block-test.lastError ""
 
             {{- /*
-             #4975 — the offline-mirror image→local-path resolver (shared with
-             step-03). Defines offlinemirror_local_paths over the SAME
-             HOST_PROJECT_MAP / EXCLUDED_* / LOCAL_REGISTRY_HOST env, so the
-             pre-hold completeness gate below HEADs the EXACT path step-03
-             pushed each image to. Guard the source in case the resolver
-             ConfigMap ever fails to mount (degrade to survival-poll, never
-             wedge the cutover on a tooling gap).
+             PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
+             reads the signed release on the Sovereign's own registry and checks
+             that every artifact of its closure is there and readable; it writes
+             nothing. Step 1 (harbor-prewarm) copied that same release, so an
+             artifact missing here is a tether the hold would only surface later
+             as an ImagePullBackOff: it fails the proof now, before the hold, and
+             closure-copy names the artifacts. The release is the delivery's
+             candidate (CANDIDATE), else closureCopy.version, else the channel;
+             the key is closureCopy.publicKeyB64, else the key the Sovereign was
+             installed with (flux-system/release-signing-key). The login is the
+             Harbor admin login, in files under /work written with umask 077 and
+             never printed.
             */}}
-            if [ -r /resolver/resolver.sh ]; then
-              . /resolver/resolver.sh
-            else
-              echo "[egress-block-test] WARN /resolver/resolver.sh not mounted — offline-mirror completeness gate DISABLED this run"
-              MIRROR_COMPLETENESS_GATE="false"
+            # closure-check BEGIN
+            closure_verify() {
+              umask 077
+              mkdir -p /work/login
+              printf '%s' "${HARBOR_USERNAME}" > /work/login/username
+              printf '%s' "${HARBOR_PASSWORD:-}" > /work/login/password
+              if [ -z "${RELEASE_PUBLIC_KEY_B64:-}" ]; then
+                RELEASE_PUBLIC_KEY_B64="$(kubectl -n flux-system get secret release-signing-key -o jsonpath='{.data.cosign\.pub}' 2>/dev/null || true)"
+              fi
+              if [ -z "${RELEASE_PUBLIC_KEY_B64}" ]; then
+                echo "[egress-block-test] no release public key (closureCopy.publicKeyB64 is empty and flux-system/release-signing-key has no cosign.pub)"
+                return 1
+              fi
+              export RELEASE_PUBLIC_KEY_B64
+              _cv_version="${CANDIDATE:-${RELEASE_VERSION:-}}"
+              set -- --verify-only --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
+                --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login
+              if [ -n "${_cv_version}" ]; then set -- "$@" --version "${_cv_version}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
+              if [ -n "${LOCAL_REGISTRY_CA_B64:-}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /work/to-ca.pem; set -- "$@" --to-ca /work/to-ca.pem; fi
+              echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version:-on channel ${RELEASE_CHANNEL}} on ${LOCAL_REGISTRY_HOST}"
+              /ops/sovereign-ops closure-copy "$@"
+            }
+            _cv_rc=0
+            closure_verify || _cv_rc=$?
+            if [ "${_cv_rc}" -ne 0 ]; then
+              step_fail "the release's closure is not complete on ${LOCAL_REGISTRY_HOST} before the hold (closure-copy --verify-only exited ${_cv_rc}, 75 = transient), so the sovereignty proof FAILED and cutoverComplete stays false; step 1 (harbor-prewarm) copies the release"
             fi
-
-            {{- /*
-             #2940 — real egress-block enforcement (opt-in). Resolve the
-             upstream hosts to public IPs and deny egress to those /32s
-             for the survival window so a HIDDEN runtime tether (a Go
-             constant hitting harbor.openova.io, an image pull not via a
-             HelmRepository) surfaces as NotReady — the declarative-only
-             assertion above can't catch those. Private/loopback IPs are
-             skipped so intra-cluster traffic is never blocked. Fail-safe:
-             any resolve/apply error falls back to assertion-only and
-             NEVER wedges the cutover on a tooling failure.
-             ── #5194 (Refs #4975 #5191) PRE-HOLD COMPLETENESS SELF-HEAL ──
-             A funnel Org provisioned MID-CUTOVER (after step-03 harbor-
-             prewarm already enumerated the workload set) is never mirrored
-             — its pods are Running (they pulled fine pre-hold) but the
-             completeness gate below 404s on the missing NATIVE local
-             manifest (live hw269: harbor.openova.io/proxy-dockerhub/
-             mariadb:11 + wordpress:6-apache, org `hw269uatwalk`). Egress is
-             still OPEN at this point (the deny-egress hold hasn't started),
-             so the gap is recoverable: reuse the EXACT step-03 skopeo
-             proxy-copy mechanism (HOST_PROJECT_MAP host->project mapping,
-             the ghcr.io PAT + mothership-proxy direct-source fallback,
-             PREWARM_PROXY_COPY_ATTEMPTS/backoff) to push the missing
-             manifest into local Harbor, then re-HEAD. Only a warm that
-             itself fails (or a still-missing manifest afterward) fails the
-             gate — every app provisioned at ANY time now survives the
-             sovereignty proof. Lazy: skopeo is installed + creds parsed
-             ONLY on the first actual miss, so a complete mirror (the common
-             case) pays zero extra cost.
-            */}}
-            # mirror-completeness BEGIN
-            _selfheal_skopeo_ready=0
-            _selfheal_creds_loaded=0
-            _selfheal_ghcr_user=""; _selfheal_ghcr_pat=""
-            _selfheal_moth_user=""; _selfheal_moth_pat=""
-
-            {{- include "bp-self-sovereign-cutover.skopeoFetch" . | nindent 12 }}
-            self_heal_ensure_skopeo() {
-              [ "${_selfheal_skopeo_ready}" = "1" ] && return 0
-              if command -v skopeo >/dev/null 2>&1; then
-                _selfheal_skopeo_ready=1
-                return 0
-              fi
-              echo "[egress-block-test] self-heal: skopeo not on PATH; downloading static binary (same pinned build step-03 harbor-prewarm uses)"
-              if skopeo_fetch /work "[egress-block-test] self-heal:"; then
-                _selfheal_skopeo_ready=1
-                echo "[egress-block-test] self-heal: skopeo static binary installed: $(skopeo --version)"
-                return 0
-              fi
-              echo "[egress-block-test] self-heal: skopeo unavailable after 3 download attempts — warm path disabled this run"
-              return 1
-            }
-
-            {{- /*
-             Parses the SAME flux-system/ghcr-pull dockerconfigjson step-03
-             reads, extracting the ghcr.io PAT + any mothership-Harbor auth
-             entry. Optional: an absent/empty GHCR_DOCKERCONFIG degrades to
-             anonymous-only warm (public proxy-* upstreams still warm fine;
-             a private ghcr.io/openova-io image would still fail the warm —
-             falling through to the pre-#5194 FAIL, never a regression).
-            */}}
-            self_heal_load_creds() {
-              [ "${_selfheal_creds_loaded}" = "1" ] && return 0
-              _selfheal_creds_loaded=1
-              if [ -z "${GHCR_DOCKERCONFIG:-}" ]; then
-                echo "[egress-block-test] self-heal: no GHCR_DOCKERCONFIG mounted — anonymous-only warm"
-                return 0
-              fi
-              case "${GHCR_DOCKERCONFIG}" in
-                "{"*) _sh_dc="${GHCR_DOCKERCONFIG}" ;;
-                *) _sh_dc=$(printf '%s' "${GHCR_DOCKERCONFIG}" | base64 -d 2>/dev/null || printf '%s' "${GHCR_DOCKERCONFIG}") ;;
-              esac
-              _sh_ghcr_auth=$(printf '%s' "${_sh_dc}" | jq -r '.auths["ghcr.io"].auth // empty' 2>/dev/null || true)
-              if [ -n "${_sh_ghcr_auth}" ]; then
-                _selfheal_ghcr_user=$(printf '%s' "${_sh_ghcr_auth}" | base64 -d | awk -F: '{print $1}')
-                _selfheal_ghcr_pat=$(printf '%s' "${_sh_ghcr_auth}" | base64 -d | cut -d: -f2-)
-              fi
-              _sh_moth_auth=$(printf '%s' "${_sh_dc}" | jq -r --arg h "${MOTHERSHIP_HOST}" '.auths[$h].auth // empty' 2>/dev/null || true)
-              if [ -n "${_sh_moth_auth}" ]; then
-                _selfheal_moth_user=$(printf '%s' "${_sh_moth_auth}" | base64 -d | awk -F: '{print $1}')
-                _selfheal_moth_pat=$(printf '%s' "${_sh_moth_auth}" | base64 -d | cut -d: -f2-)
-              fi
-            }
-
-            self_heal_src_creds_for() {
-              case "$1" in
-                ghcr.io) printf '%s:%s' "${_selfheal_ghcr_user}" "${_selfheal_ghcr_pat}" ;;
-                "${MOTHERSHIP_HOST}")
-                  [ -n "${_selfheal_moth_user}" ] && printf '%s:%s' "${_selfheal_moth_user}" "${_selfheal_moth_pat}" || printf '' ;;
-                *) printf '' ;;
-              esac
-            }
-
-            {{- /*
-             A copy into a registry that does not answer cannot succeed (20 Nov 2026: 138 copies,
-             none OK). Each round first asks https://LOCAL_REGISTRY_HOST/v2/: 200 or 401 answers;
-             any other code or no HTTP answer (curl_no_answer) copies nothing that round, and
-             SELF_HEAL_REGISTRY_ROUNDS such rounds in a row fail the step naming the registry Pods.
-            */}}
-            {{- include "bp-self-sovereign-cutover.curlNoAnswer" . | nindent 12 }}
-            _selfheal_silent=0
-            self_heal_registry_answers() {
-              _ra_rc=0
-              _ra_code=$(curl -sk -o /dev/null -w '%{http_code}' -m 10 -u "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
-                "https://${LOCAL_REGISTRY_HOST}/v2/" 2>/dev/null) || _ra_rc=$?
-              _ra_why="HTTP ${_ra_code:-none}"
-              [ "${_ra_rc}" = 0 ] || { _ra_code=none; _ra_why=$(curl_no_answer "${_ra_rc}"); }
-              case "${_ra_code}" in 200|401) _selfheal_silent=0; return 0 ;; esac
-              _selfheal_silent=$((_selfheal_silent+1))
-              echo "[egress-block-test] self-heal: the Sovereign's registry ${LOCAL_REGISTRY_HOST} did not answer (${_ra_why}; round ${_selfheal_silent} of ${SELF_HEAL_REGISTRY_ROUNDS}); this round copies nothing"
-              if [ "${_selfheal_silent}" -lt "${SELF_HEAL_REGISTRY_ROUNDS}" ]; then
-                sleep "${SELF_HEAL_REGISTRY_INTERVAL_SECONDS}"
-                return 1
-              fi
-              _ra_pods=$(workload_pod_states deployment "${REGISTRY_NAMESPACE}" "${REGISTRY_DEPLOYMENT}" all | tr '\n' ';')
-              step_fail "the Sovereign's registry does not answer: https://${LOCAL_REGISTRY_HOST}/v2/ gave no answer in ${_selfheal_silent} rounds ${SELF_HEAL_REGISTRY_INTERVAL_SECONDS}s apart (last: ${_ra_why}), so no copy into it can succeed; the Pods of deployment ${REGISTRY_NAMESPACE}/${REGISTRY_DEPLOYMENT}: ${_ra_pods:-none}"
-            }
-
-            {{- /*
-             self_heal_warm_image UPSTREAM_REF LOCAL_PATH -> 0 warmed, 1 not.
-             UPSTREAM_REF is the ORIGINAL pod-spec image (the enumerated
-             ${_img}); LOCAL_PATH is the exact resolver-derived destination
-             (${_lp} — the SAME path the completeness HEAD just missed on).
-            */}}
-            self_heal_warm_image() {
-              _wi_up=$(offlinemirror_normalize_ref "$1")
-              _wi_lp="$2"
-              if ! self_heal_ensure_skopeo; then
-                return 1
-              fi
-              self_heal_load_creds
-              _wi_lref="${LOCAL_REGISTRY_HOST}/${_wi_lp}"
-              _wi_srchost="${_wi_up%%/*}"
-              case "${_wi_srchost}" in *.*|*:*|localhost) : ;; *) _wi_srchost="docker.io" ;; esac
-              _wi_sc=$(self_heal_src_creds_for "${_wi_srchost}")
-              {{- /*
-               Mothership-proxy direct-source fallback — the SAME inverse
-               HOST_PROJECT_MAP derivation step-03's copy_one uses (#5095):
-               harbor.openova.io/proxy-dockerhub/<path> -> docker.io/<path>.
-              */}}
-              _wi_fb_up=""; _wi_fb_sc=""
-              if [ -n "${MOTHERSHIP_HOST:-}" ] && [ "${_wi_srchost}" = "${MOTHERSHIP_HOST}" ]; then
-                _wi_rest="${_wi_up#*/}"
-                case "${_wi_rest}" in
-                  */*)
-                    _wi_proj="${_wi_rest%%/*}"; _wi_path="${_wi_rest#*/}"
-                    for _wi_pair in ${HOST_PROJECT_MAP}; do
-                      _wi_h="${_wi_pair%%:*}"
-                      case "${_wi_pair}" in *:*) _wi_p="${_wi_pair#*:}" ;; *) _wi_p="" ;; esac
-                      if [ -n "${_wi_p}" ] && [ "${_wi_p}" = "${_wi_proj}" ]; then
-                        _wi_fb_up="${_wi_h}/${_wi_path}"
-                        _wi_fb_sc=$(self_heal_src_creds_for "${_wi_h}")
-                        break
-                      fi
-                    done
-                    ;;
-                esac
-              fi
-              _wi_attempts="${PREWARM_COPY_ATTEMPTS:-3}"
-              [ -n "${MOTHERSHIP_HOST:-}" ] && [ "${_wi_srchost}" = "${MOTHERSHIP_HOST}" ] && _wi_attempts="${PREWARM_PROXY_COPY_ATTEMPTS:-6}"
-              _wi_attempt=1
-              while [ "${_wi_attempt}" -le "${_wi_attempts}" ]; do
-                if ! self_heal_registry_answers; then
-                  _wi_attempt=$((_wi_attempt+1))
-                  continue
-                fi
-                echo "[egress-block-test] self-heal: warming ${_wi_up} -> ${_wi_lref} (attempt ${_wi_attempt}/${_wi_attempts})"
-                if offlinemirror_copy "${_wi_up}" "${_wi_sc}" "${_wi_lref}" --multi-arch all >/work/selfheal-warm.log 2>&1; then
-                  echo "[egress-block-test] self-heal: warmed OK ${_wi_up} -> ${_wi_lref}"
-                  return 0
-                fi
-                sed 's/^/    /' /work/selfheal-warm.log
-                if [ -n "${_wi_fb_up}" ]; then
-                  echo "[egress-block-test] self-heal: proxy source failed; direct-source fallback ${_wi_fb_up} -> ${_wi_lref}"
-                  if offlinemirror_copy "${_wi_fb_up}" "${_wi_fb_sc}" "${_wi_lref}" --multi-arch all >/work/selfheal-warm.log 2>&1; then
-                    echo "[egress-block-test] self-heal: warmed OK ${_wi_fb_up} -> ${_wi_lref} (direct-source fallback)"
-                    return 0
-                  fi
-                  sed 's/^/    /' /work/selfheal-warm.log
-                fi
-                _wi_attempt=$((_wi_attempt+1))
-                [ "${_wi_attempt}" -le "${_wi_attempts}" ] && sleep 5
-              done
-              echo "[egress-block-test] self-heal: warm FAILED for ${_wi_up} -> ${_wi_lref} after ${_wi_attempts} attempt(s)"
-              return 1
-            }
-
-            {{- /*
-             ── #4975 PRE-HOLD OFFLINE-MIRROR COMPLETENESS GATE ───────────
-             BEFORE the deny-egress hold (egress still OPEN), HEAD every
-             workload image against the LOCAL Harbor at the exact path the
-             shared resolver maps it to. A missing manifest = an image that
-             would ImagePullBackOff the moment its pod is rolled under the
-             hold. #5194: a miss is no longer immediately FATAL — it is
-             first auto-warmed (see self_heal_warm_image above) and
-             re-HEADed; only a still-missing manifest after the warm NAMES
-             the offender(s) — the systemic end of the per-prov
-             whack-a-mole (an opaque mid-hold ImagePullBackOff becomes a
-             clear "step-03 Phase A3 did not mirror <image>").
-            */}}
-            run_offline_mirror_completeness() {
-              echo "[egress-block-test] #4975: PRE-HOLD completeness — HEAD every workload image against local Harbor ${HARBOR_PUBLIC_URL}"
-              _base="${HARBOR_PUBLIC_URL}/v2"
-              _missing=""
-              _checked=0
-              _imgs=$(
-                for _kind in deployments daemonsets statefulsets; do
-                  kubectl get "${_kind}" -A -o jsonpath='{range .items[*]}{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}{range .spec.template.spec.initContainers[*]}{.image}{"\n"}{end}{end}' 2>/dev/null
-                done | sort -u
-              )
-              for _img in ${_imgs}; do
-                [ -z "${_img}" ] && continue
-                _paths=$(offlinemirror_local_paths "${_img}")
-                case "${_paths}" in
-                  __UNMAPPED__*)
-                    _uh=$(printf '%s' "${_paths}" | awk '{print $2}')
-                    _missing="${_missing} UNMAPPED-HOST:${_uh}(${_img})"
-                    continue ;;
-                  "") continue ;;   # excluded by design — not mirrored
-                esac
-                for _lp in ${_paths}; do
-                  {{- /* Split "<repo>[:tag|@digest]" into repo + manifest ref. */}}
-                  _repo="${_lp}"; _ref="latest"
-                  case "${_lp}" in
-                    *@*) _ref="${_lp##*@}"; _repo="${_lp%@*}"; case "${_repo##*/}" in *:*) _repo="${_repo%:*}" ;; esac ;;
-                    *) case "${_lp##*/}" in *:*) _ref="${_lp##*:}"; _repo="${_lp%:*}" ;; esac ;;
-                  esac
-                  {{- /*
-                   3 attempts to absorb a transient Harbor blip (a genuine
-                   404/absent still FATALs — that is the whole point), each
-                   bounded at 30s.
-                  */}}
-                  _code=000
-                  _try=1
-                  while [ "${_try}" -le 3 ]; do
-                    _code=$(curl -sk -o /dev/null -w '%{http_code}' -m 30 \
-                      -u "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
-                      -H "Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json" \
-                      -I "${_base}/${_repo}/manifests/${_ref}" 2>/dev/null || echo 000)
-                    case "${_code}" in 200|301|302) break ;; esac
-                    _try=$((_try+1)); [ "${_try}" -le 3 ] && sleep 3
-                  done
-                  _checked=$((_checked+1))
-                  case "${_code}" in
-                    200|301|302) : ;;
-                    *)
-                      {{- /*
-                       #5194 — self-heal BEFORE recording a miss: egress is
-                       still open here, so warm the exact missing manifest
-                       into local Harbor and re-HEAD once. Only a warm
-                       failure or a still-missing manifest afterward counts.
-                      */}}
-                      if [ "${MIRROR_SELF_HEAL_ENABLED:-true}" = "true" ] && self_heal_warm_image "${_img}" "${_lp}"; then
-                        _code=$(curl -sk -o /dev/null -w '%{http_code}' -m 30 \
-                          -u "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
-                          -H "Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json" \
-                          -I "${_base}/${_repo}/manifests/${_ref}" 2>/dev/null || echo 000)
-                        case "${_code}" in
-                          200|301|302)
-                            echo "  self-heal: re-HEAD ${_repo}/manifests/${_ref} now ${_code} — completeness restored (#5194)" ;;
-                          *)
-                            _missing="${_missing} ${_img}=>${_repo}/manifests/${_ref}(HTTP:${_code},self-heal-failed)" ;;
-                        esac
-                      else
-                        _missing="${_missing} ${_img}=>${_repo}/manifests/${_ref}(HTTP:${_code})"
-                      fi
-                      ;;
-                  esac
-                done
-              done
-              if [ -n "${_missing}" ]; then
-                echo "  FAIL — offline mirror INCOMPLETE; these workload image(s) are NOT pullable from local Harbor (would ImagePullBackOff under the deny-egress hold):"
-                for _m in ${_missing}; do echo "    MISSING ${_m}"; done
-                return 1
-              fi
-              echo "  PASS — all ${_checked} mapped local path(s) present in local Harbor — offline mirror COMPLETE (#4975)"
-              return 0
-            }
-            if [ "${MIRROR_COMPLETENESS_GATE}" = "true" ] && [ -n "${HOST_PROJECT_MAP:-}" ]; then
-              if ! run_offline_mirror_completeness; then
-                echo "[egress-block-test] offline-mirror completeness FAILED before the hold — sovereignty proof FAILED (cutoverComplete stays false; fix step-03 Phase A3 / offlineMirror.hostProjects)"
-                exit 1
-              fi
-            fi
-            # mirror-completeness END
+            echo "[egress-block-test] PRE-HOLD closure check PASS: ${LOCAL_REGISTRY_HOST} holds the release's whole closure"
+            # closure-check END
 
             {{- /*
              #5026 — PRE-HOLD REF-HOST LINT (treadmill-breaker). Complements the
-             content-completeness gate above: that proves the IMAGE is in local
+             closure check above: that proves the release's IMAGES are in local
              Harbor; this proves the pod-spec REF RESOLVES to local Harbor. A ref
              on a host that is NEITHER the local registry NOR a step-04 redirect-
              covered host is a genuine deny-egress tether (a raw github.com/… ref
@@ -816,7 +550,7 @@ data:
              redirect-covered ref that could NOT actually pull locally would still
              ImagePullBackOff during the hold and fail the proof, so exempting it
              here removes only a false positive on an already-local ref, never a
-             real tether. The completeness gate above independently proves content.
+             real tether. The closure check above independently proves content.
             */}}
             run_podspec_refhost_lint() {
               echo "[egress-block-test] #5026/#5036: PRE-HOLD ref-host lint — every rolled workload pod-spec image host must be ${LOCAL_REGISTRY_HOST} OR a step-04 redirect-covered host (HOST_PROJECT_MAP: harbor.openova.io/ghcr.io/…); genuine offenders are hosts with NO containerd redirect that deny-egress would block"
@@ -1016,7 +750,7 @@ data:
              main@sha1:4cc85ad9…, fetched from PUBLIC github.com at 07:31:11Z
              before the pivot. region-b's kustomize-controller then re-applied
              that pre-cutover GitHub content every 5m, reverting all 64
-             HelmRepositories the step-06 leg had just patched.
+             HelmRepositories the cutover had just patched.
 
              So a host-only lint can pass over a region whose real source of
              truth is still the public internet. What discriminates the two is
@@ -1204,7 +938,7 @@ data:
              host) or Flux source URLs (which never reads values).
 
              WHY IT IS SCOPED TO PER-ORG RELEASES. The four PLATFORM image HRs
-             are asserted by step-09's own Phase-1c residual check against a
+             are asserted by the image re-points of step 3 (upstream-flip) against a
              FIXED list, which is adequate precisely because that list is fixed.
              The per-Org shape has no fixed list — one HelmRelease per
              Organization, in the Organization's own namespace — so it needs a
@@ -2032,7 +1766,7 @@ data:
              (#5091) — a RWX shared-fs volume has no per-node globalmount hand-off
              to lose, so it is never matched. FAIL-OPEN: any kubectl/jq gap yields
              empty (the workload STAYS a roll candidate — its image locality is
-             still HARD-proven by the #4975 completeness HEAD gate either way, so a
+             still HARD-proven by the pre-hold closure check either way, so a
              missing RBAC/tooling read can never silently weaken the sovereignty
              proof, only over-roll).
             */}}
@@ -2159,7 +1893,7 @@ data:
                a top-up of other candidate Deployments to at least
                FRESH_PULL_MIN_REPS_PER_REGION x <node-region-count>. Image
                locality for everything NOT rolled remains HARD-gated by the
-               #4975 pre-hold completeness HEAD gate + the #5026 ref-host
+               pre-hold closure check + the #5026 ref-host
                lint (both ran above, both prove locality without rolling);
                the deny-egress call-home proof is untouched.
               */}}
@@ -2198,7 +1932,7 @@ data:
                    on the missing globalmount → the replacement pod hangs
                    Init:0/3 → ROLL_FAIL → step-08 fails forever; live hw253
                    gitea, #5091). Its image locality is ALREADY HEAD-proven by
-                   the #4975 pre-hold completeness gate, so the synthetic roll
+                   the pre-hold closure check, so the synthetic roll
                    adds NO image-proof value — the fresh-pull ROLL proof rolls
                    STATELESS representative workloads only. Applied to
                    deployment/statefulset (a DaemonSet cannot mount an RWO PVC
@@ -2242,13 +1976,13 @@ data:
                     | head -n $(( _min_total - _picked )) >> /work/rollset.txt || true
                 fi
                 targets=$(cat /work/rollset.txt 2>/dev/null || true)
-                echo "  minimal roll-set selected: ${_picked} representative-namespace workload(s), floor ${_min_total} (regions=${_regions}); locality of every non-rolled workload is proven by the #4975 completeness HEAD gate + #5026 ref-host lint"
+                echo "  minimal roll-set selected: ${_picked} representative-namespace workload(s), floor ${_min_total} (regions=${_regions}); locality of every non-rolled workload is proven by the pre-hold closure check + #5026 ref-host lint"
               fi
               if [ -z "${targets}" ]; then
                 if [ "${FRESH_PULL_ROLL_SET_MODE:-minimal}" = "full" ]; then
                   echo "  no external-registry workloads found — every workload already pulls from the local registry (PASS)"
                 else
-                  echo "  minimal roll-set is EMPTY (no ordinary-app registry-dependent candidates) — locality already proven by the pre-hold completeness HEAD gate + ref-host lint (PASS)"
+                  echo "  minimal roll-set is EMPTY (no ordinary-app registry-dependent candidates) — locality already proven by the pre-hold closure check + ref-host lint (PASS)"
                 fi
                 return 0
               fi
@@ -2706,7 +2440,7 @@ data:
             {{- /*
              #7938 — before the chain may report success, every region (the primary
              and each follower) loses the upstream pull credential step 03's follower
-             leg copies for its prewarm Job: ghcr.io auth that step 06 never strips.
+             leg copies for its prewarm Job: ghcr.io auth that the upstream flip never strips.
              That Job ends inside step 03; a later step 03 copies it again. A region
              where the delete fails is named and fails the step: no cutoverComplete
              with the credential left.
@@ -2788,12 +2522,8 @@ data:
       */}}
       - name: work
         emptyDir: {}
-      - name: offline-mirror-resolver
-        configMap:
-          name: cutover-offline-mirror-resolver
-          items:
-            - key: resolver.sh
-              path: resolver.sh
+      - name: ops
+        emptyDir: {}
       {{- /*
        #5359 — materialised by catalyst-api (cutover.go runCutover) from its
        on-PVC secondary kubeconfig store at every run start; optional:true

@@ -224,10 +224,6 @@ TEMPLATE_COMMENT_OPEN = re.compile(r"\{\{-?\s*/\*")
 # Inputs that are written in another file. "path": {"<-f argument>": "what it is"}.
 # An entry that no longer matches an apply in that file fails the guard.
 APPLY_INPUT_ELSEWHERE = {
-    "platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml": {
-        "/tmp/secjob.yaml": "the Job of secondary-mirror-script-configmap.yaml, through sed"},
-    "platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml": {
-        "/tmp/secjob.yaml": "the Job of secondary-mirror-script-configmap.yaml, through sed"},
     "platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml": {
         "/tmp/sec-harbor-job.yaml": "the Job of secondary-harbor-prewarm-script-configmap.yaml, through sed"},
     "platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml": {
@@ -750,7 +746,7 @@ FIXTURES = {
                 ("a file whose name says Secret", {"clusters/c/j.yaml": "  kubectl apply -f /etc/x/pull-secret.yaml\n"}),
                 ("an input the rule cannot read", {"core/x/j.yaml": "  kubectl apply -f /mnt/thing.yaml\n"}),
                 ("an APPLY_INPUT_ELSEWHERE entry whose apply is gone",
-                 {"platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml": "  echo nothing is applied here\n"})],
+                 {"platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml": "  echo nothing is applied here\n"})],
     },
 }
 

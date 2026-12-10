@@ -11,21 +11,19 @@ with `create` produces a 403 every time. This caused the bp-openbao
 that may be name-scoped.
 
 The cutover runner needs cluster-scope reach because:
-  - Step 02 reads bp-harbor admin Secret in `harbor` namespace.
-  - Step 02 reads ghcr-pull Secret in `flux-system` namespace.
-  - Step 03 only writes to local Harbor over HTTP (no K8s API).
-  - Step 05 (upstream-flip) does NOT run under this ServiceAccount: it has its
-    own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
-  - Step 06 (gitea-token-mint) creates or patches its destination Secret and
-    patches the provisioning Deployment.
-  - Step 07 (egress-block-test, file 08-) creates+deletes a
+  - Step 1 (harbor-prewarm, file 03-) reads the bp-harbor admin Secret in the
+    `harbor` namespace and the release signing key in `flux-system`; it writes
+    to the local Harbor over HTTP (no K8s API).
+  - Step 3 (upstream-flip, file 05-) does NOT run under this ServiceAccount: it
+    has its own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
+  - Step 4 (egress-block-test, file 08-) creates+deletes a
     CiliumNetworkPolicy cluster-wide, queries HelmRelease/Kustomization
     status across all namespaces and asks the org-tenants Kustomization to
     reconcile (kustomizations {update,patch}). (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
     under the deny-egress hold and watches its replacement reach Running
     to prove a FRESH image pull resolves through local Harbor — needs
     pods {delete} + replicasets {get,list} (pod→Deployment ownership map).
-  - Registry-pivot DaemonSet (step 04, #4639 Dragonfly rewrite) writes the
+  - Registry-pivot DaemonSet (step 2, file 04-, #4639 Dragonfly rewrite) writes the
     containerd `_default/hosts.toml` catch-all on the host filesystem
     (hostPath → the node-local dfdaemon proxy), patches the bp-dragonfly
     dfdaemon ConfigMap upstream + DaemonSet/StatefulSet hostAliases, reads
@@ -62,7 +60,7 @@ rules:
     resources: ["configmaps"]   # cutover-status ConfigMap is created+updated by every step
     verbs: ["create"]
   - apiGroups: [""]
-    resources: ["secrets"]   # step 06 (gitea-token-mint) creates its destination Secret; the registry-pivot DaemonSet creates dragonfly-harbor-ca
+    resources: ["secrets"]   # the registry-pivot DaemonSet creates dragonfly-harbor-ca
     verbs: ["create"]
   - apiGroups: ["cilium.io"]
     resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]   # step 08 creates + tears down the cluster-wide egress-block policy (#2940)
@@ -109,9 +107,6 @@ rules:
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: ["catalyst.openova.io"]
-    resources: ["blueprints"]   # step 03 (#5443) Phase A2-catalog enumerates the LIVE Blueprint CRs — what the marketplace OFFERS — so harbor-prewarm mirrors the catalog's chart set, not only the charts something already installed. Cluster-scoped CRD; read-only.
-    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["namespaces"]   # step 03 (#6280) Phase A0 partitions settled-roll offenders by OWNERSHIP: Organization namespaces are read by the openova.io/organization label the org-controller stamps, so a customer's failed Application warns instead of fail-closing the cutover (#6273). Cluster-scoped; read-only. WITHOUT this grant the partition cannot list and the gate — correctly refusing to fail open — stops the cutover at the same step it was meant to unblock.
     verbs: ["get", "list", "watch"]
@@ -119,11 +114,8 @@ rules:
     resources: ["ciliumnetworkpolicies"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["nodes"]   # registry-pivot DaemonSet reports node status into the status ConfigMap; step 03 lists the nodes whose sandbox image it reads
+    resources: ["nodes"]   # registry-pivot DaemonSet reports node status into the status ConfigMap; step 08 lists the nodes' regions
     verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["nodes/proxy"]   # step 03 reads GET /api/v1/nodes/<node>/proxy/metrics/cadvisor: the kubelet reports the sandbox (pause) image each Pod starts with, which no Pod spec names. Read-only (get). WITHOUT it the walk only names the missing grant and that image is never copied, so nodes cannot start Pods once they pull from the local registry; tests/rbac-coverage.sh skips `get --raw`, so tests/step03-node-sandbox-image.sh asserts this grant.
-    verbs: ["get"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]   # step 08 (#5091) rule-c reads each roll candidate's PVC accessModes + storageClassName to skip RWO-EVS stateful singletons
     verbs: ["get", "list"]
@@ -134,10 +126,7 @@ rules:
     resources: ["services"]   # #4639 (Refs #4637): registry-pivot DaemonSet resolves the cilium-gateway Service ClusterIP (node-routable, serves registry.<fqdn> wildcard TLS + token realm) for the dfdaemon hostAlias instead of the un-hairpinnable public gateway EIP
     verbs: ["get", "list", "watch"]
   - apiGroups: ["pkg.crossplane.io"]
-    resources: ["providers"]   # step 03 and step 07 read the Providers
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["apiextensions.k8s.io"]
-    resources: ["customresourcedefinitions"]   # step 03 probes for the providers.pkg.crossplane.io CRD before it lists the Providers
+    resources: ["providers"]   # step 05 (sovereign-ops flip) reads the Providers
     verbs: ["get", "list", "watch"]
   - apiGroups: ["opentofu.upbound.io", "opentofu.m.upbound.io"]
     resources: ["workspaces"]   # step 08 (SOV-344) lists the cloud Workspaces before and during the hold: one that was Ready and Synced before it and is not in it fails the proof. Read-only.
@@ -153,7 +142,7 @@ rules:
     verbs: ["update", "patch"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["update", "patch"]   # step 06 (gitea-token-mint) patches its destination Secret; the registry-pivot DaemonSet patches dragonfly-harbor-ca
+    verbs: ["update", "patch"]   # the registry-pivot DaemonSet patches dragonfly-harbor-ca
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
@@ -162,13 +151,13 @@ rules:
     verbs: ["delete"]   # #4652 (Refs #4641): registry-pivot rollback (v1) deletes the dragonfly-namespace dragonfly-harbor-ca Secret it created for the dfdaemon registryMirror.cert trust anchor (best-effort, paired with the addr/cert revert)
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["update", "patch"]   # step 08 rolls Deployments under deny-egress; step 06 (gitea-token-mint) restarts the provisioning Deployment
+    verbs: ["update", "patch"]   # step 08 rolls Deployments under deny-egress
   - apiGroups: ["apps"]
     resources: ["daemonsets", "statefulsets"]
     verbs: ["update", "patch"]   # step 08 (#3695) rolls EVERY external-registry workload under deny-egress to prove fresh-pullability — the restart patches catalyst.openova.io/restartedAt onto the workload's pod template; AND step 04 (#4639) patches the bp-dragonfly dfdaemon DaemonSet + seed-peer StatefulSet hostAliases (registry.<fqdn> -> cilium-gateway ClusterIP) + restartedAt for the Dragonfly upstream flip
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
-    verbs: ["update", "patch"]   # step 01 patches this chart's HelmRelease; step 03 annotates HelmReleases
+    verbs: ["update", "patch"]   # step 03 annotates HelmReleases
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["update", "patch"]   # step 08 asks the org-tenants Kustomization to reconcile (the annotate reconcile.fluxcd.io/requestedAt patch)
@@ -189,10 +178,7 @@ rules:
   */}}
   - apiGroups: ["cilium.io"]
     resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
-    verbs: ["delete", "patch", "update"]   # step 07 (file 08-, cutover-order 7) applies + tears down cutover-egress-block (#6309)
-  - apiGroups: ["batch"]
-    resources: ["cronjobs"]
-    verbs: ["get", "list", "watch", "delete"]   # G75 #2622: step 01 deletes gitea-mirror-resync CronJob to sever upstream git tether (ADR-0002 Pillar 5)
+    verbs: ["delete", "patch", "update"]   # step 4 (file 08-, cutover-order 4) applies + tears down cutover-egress-block (#6309)
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1

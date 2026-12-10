@@ -22,7 +22,7 @@ const (
 // config is what the flags of closure-copy say.
 type config struct {
 	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
-	setChannel, packRepo, packPath, gitCreds, toLoginDir                        string
+	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
 	verifyOnly                                                                  bool
 	authFiles                                                                   []string
 }
@@ -35,7 +35,9 @@ func (f *files) Set(v string) error { *f = append(*f, v); return nil }
 // parse reads the flags. --version wins over --channel when both are given
 // (the step passes both variables, RELEASE_VERSION empty by default); one of
 // them is needed. --verify-only reads only --to and writes nothing, so it is
-// refused beside --from, --set-channel or --pack-repo.
+// refused beside --from, --set-channel or --pack-repo. --list-charts reads the
+// bill (on --from, or on --to with --verify-only) and writes only a file, so it
+// is refused beside --set-channel or --pack-repo.
 func parse(args []string, stderr io.Writer) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("closure-copy", flag.ContinueOnError)
@@ -56,9 +58,11 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.gitCreds, "git-credentials", "", "a directory with the files username and password for --pack-repo")
 	fs.StringVar(&c.toLoginDir, "to-login-dir", "", "a directory with the files username and password for --to")
 	fs.Var((*files)(&c.authFiles), "auth-file", "a Docker configuration with registry logins (repeatable)")
+	fs.StringVar(&c.listCharts, "list-charts", "", "write the release's chart pins (<chart>\\t<tag> per line) to this file and copy nothing")
 	err := fs.Parse(args)
 	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
-		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "")
+		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "") ||
+		(c.listCharts != "" && (c.setChannel != "" || c.packRepo != ""))
 	if c.verifyOnly {
 		bad = bad || c.from != "" || c.setChannel != "" || c.packRepo != ""
 	} else {
@@ -101,7 +105,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	o := Options{Version: c.version, Channel: c.channel, To: to, ReleasePath: c.releasePath, Key: key, VerifyOnly: c.verifyOnly,
-		SetChannel: c.setChannel, Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
+		SetChannel: c.setChannel, ListCharts: c.listCharts, Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
 	if !c.verifyOnly {
 		if o.From, err = newRegistry(c.from, c.fromScheme, c.fromCA, logins[c.from]); err != nil {
 			return nil, err

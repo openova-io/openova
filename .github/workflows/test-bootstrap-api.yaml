@@ -28,11 +28,9 @@ name: Test — Bootstrap API (Go)
 # The test TestSchemaCopyMatchesSource of internal/blueprintedit keeps its
 # embedded copy of the Blueprint file schema (contract C1) equal to (SVC-200):
 #   platform/_schemas/blueprint.schema.json
-# The release tests of internal/lifecycle run the pin extractor of the
-# cutover chart, the lines of step 03 that read the pull
-# credential in a follower region (#7938), and check the route against the
-# API's ClusterRole (#7922):
-#   platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml
+# The release tests of internal/lifecycle run the lines of step 03 that read
+# the pull credential in a follower region (#7938), and check the route against
+# the API's ClusterRole (#7922):
 #   platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
 # and, since a delivery runs the candidate's own mechanism (#7938), the release
 # scripts and contract the cutover chart carries, which the tests render with
@@ -41,10 +39,9 @@ name: Test — Bootstrap API (Go)
 #   products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
 # and the RBAC the release scripts run with: every kubectl call of a replayed
 # delivery is checked against the runner account's rules as the chart renders
-# them, that account read from the pods of step 01 and step 03 (#7938):
+# them, that account read from the pods of step 03 (#7938):
 #   platform/self-sovereign-cutover/chart/templates/rbac.yaml
 #   platform/self-sovereign-cutover/chart/templates/_helpers.tpl
-#   platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml
 # The network-registry tests of internal/lifecycle read the two-region registry
 # fixture of the registry guard, and replay the registry's calls against the
 # role that the first-boot template binds to parent-bootstrap (#7938; the
@@ -74,12 +71,10 @@ on:
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
-      - 'platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
-      - 'platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
       - '.github/workflows/test-bootstrap-api.yaml'
@@ -101,12 +96,10 @@ on:
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
-      - 'platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
-      - 'platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
       - '.github/workflows/test-bootstrap-api.yaml'

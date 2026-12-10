@@ -17,7 +17,7 @@
 #       calls, and a status ConfigMap that asks for v2; the single-region render
 #       carries none of it;
 #   (b) step 03 mounts that ConfigMap and the primary's pivot.sh, and runs the
-#       follower leg last, right after its run guard, failing with it;
+#       follower leg last, after the closure copy and the secondary-region leg, failing with it;
 #   (c) EXECUTION of the rendered follower-registry-pivot.sh against a model of
 #       two follower regions (a stub kubectl whose DaemonSet acks v2 on each node
 #       once its objects are applied): both regions get the render's DaemonSet
@@ -116,11 +116,17 @@ else
 fi
 [ -s "${TMP}/follower.sh" ] || { echo "cannot go on without the rendered follower script"; exit 1; }
 
-echo "[step7938-pivot] (b) step 03 mounts the follower objects and pivot.sh, and runs the follower leg last, after its run guard"
+echo "[step7938-pivot] (b) step 03 mounts the follower objects and pivot.sh, and runs the follower leg last, after the closure copy and the secondary-region leg"
 tail2=$(grep -v '^[[:space:]]*$' "${TMP}/s03.sh" | tail -n 2)
-[ "$(printf '%s\n' "${tail2}" | sed -n 1p)" = 'prewarm_run_guard /tmp/prewarm-run-guard "${run_images_file}" || exit 1' ] \
+[ "$(printf '%s\n' "${tail2}" | sed -n 1p)" = 'fi' ] \
   && [ "$(printf '%s\n' "${tail2}" | sed -n 2p)" = 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' ] \
-  && pass "the run guard, then the follower leg, each failing the step" || fail "step 03 does not end with the guard and the follower leg: $(printf '%s' "${tail2}" | tr '\n' '|')"
+  && pass "the secondary-region leg closes, then the follower leg runs, failing the step" || fail "step 03 does not end with the secondary-region leg and the follower leg: $(printf '%s' "${tail2}" | tr '\n' '|')"
+cc_at=$(grep -n '^/ops/sovereign-ops closure-copy "\$@" ||' "${TMP}/s03.sh" | head -n 1 | cut -d: -f1)
+sec_at=$(grep -n 'Harbor-prewarm Job \${jobname} did not succeed within' "${TMP}/s03.sh" | head -n 1 | cut -d: -f1)
+fl_at=$(grep -n -F 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' "${TMP}/s03.sh" | head -n 1 | cut -d: -f1)
+[ -n "${cc_at}" ] && [ -n "${sec_at}" ] && [ -n "${fl_at}" ] && [ "${cc_at}" -lt "${sec_at}" ] && [ "${sec_at}" -lt "${fl_at}" ] \
+  && pass "the closure copy (line ${cc_at}), then the secondary regions' verdict (line ${sec_at}), then the follower leg (line ${fl_at})" \
+  || fail "step 03 does not run closure-copy, then the secondary verdict, then the follower leg (lines: '${cc_at}' '${sec_at}' '${fl_at}')"
 python3 - "${TMP}/s03-pod.yaml" <<'PY' >"${TMP}/b.out" 2>&1
 import sys, yaml
 p = yaml.safe_load(open(sys.argv[1]))
@@ -247,8 +253,9 @@ if every_region_pivoted region-b region-c >"${TMP}/v2.out"; then
 else
   grep -qx 'not pivoted: region-c' "${TMP}/v2.out" && pass "the verdict names region c, and only region c, unpivoted" || fail "the verdict: $(cat "${TMP}/v2.out")"
 fi
-# tail_of <script>: what step 03 runs after its run guard, the leg's path pointed at this test's copy.
-tail_of() { awk 'f {print} /^prewarm_run_guard \/tmp\/prewarm-run-guard / {f=1}' "$1" | sed "s#/follower-registry-pivot/#${TMP}/fdir/#g"; }
+# tail_of <script>: what step 03 runs after its last top-level block (the secondary-region leg),
+# the leg's path pointed at this test's copy.
+tail_of() { awk '{l[NR] = $0} /^fi$/ {last = NR} END {if (last) for (i = last + 1; i <= NR; i++) print l[i]}' "$1" | sed "s#/follower-registry-pivot/#${TMP}/fdir/#g"; }
 run_tail() { # run_tail <name> <script>: the tail of a rendered step 03, executed
   tail_of "$2" >"${TMP}/$1.tail.sh"
   ( export PATH="${BIN}:${PATH}" STUB_STATE="${ST}" STUB_TMP="${TMP}" RELEASE_NAMESPACE="${NS}" SECONDARY_KUBECONFIGS="${KC}" \
@@ -258,7 +265,7 @@ run_tail() { # run_tail <name> <script>: the tail of a rendered step 03, execute
 }
 rm -rf "${ST}" && mkdir -p "${ST}" && rm -f "${KC}"/*.yaml; region region-b b-w1; region region-c c-w1
 run_tail after "${TMP}/s03.sh"
-every_region_pivoted region-b region-c >/dev/null && pass "the tail of the rendered step 03 (after its run guard) pivots both followers" || fail "the rendered step 03's tail does not pivot the followers: $(tail -2 "${TMP}/after.out" | tr '\n' ' ')"
+every_region_pivoted region-b region-c >/dev/null && pass "the tail of the rendered step 03 (after its secondary-region leg) pivots both followers" || fail "the rendered step 03's tail does not pivot the followers: $(tail -2 "${TMP}/after.out" | tr '\n' ' ')"
 rm -rf "${ST}" && mkdir -p "${ST}"; region region-b b-w1; region region-c c-w1
 grep -v -F 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' "${TMP}/s03.sh" >"${TMP}/s03-before.sh"
 run_tail before "${TMP}/s03-before.sh"
