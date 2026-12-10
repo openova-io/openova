@@ -19387,7 +19387,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, SVC-290, SVC-320, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-160, INF-410, ACC-105, PRD-504, PRD-512]
+  after: [SEC-250, FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, SVC-320, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-160, INF-410, ACC-105, PRD-504, PRD-512]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -27409,19 +27409,30 @@ packages:
   - platform/object-bucket-managed/chart/tests/render.sh
   - platform/object-bucket-managed/chart/values.yaml
   - platform/object-bucket-managed/README.md
-  - platform/openbao/chart/templates/_config.tpl
-  - platform/openbao/chart/tests/config-desired-render.sh
   - products/catalyst/bootstrap/api/internal/capability/availability.go
   - products/catalyst/bootstrap/api/internal/capability/availability_test.go
   - products/catalyst/bootstrap/api/internal/capability/binding/binding.go
+  - products/catalyst/bootstrap/api/internal/capability/binding/binding_test.go
   - products/catalyst/bootstrap/api/internal/capability/capability.go
   - products/catalyst/bootstrap/api/internal/capability/registry.go
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/api/internal/catalog/capabilities.json
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile.go
   - products/catalyst/bootstrap/api/internal/cloudprofile/services_test.go
+  - products/catalyst/bootstrap/api/internal/handler/application_intent_sim_test.go
+  - products/catalyst/bootstrap/api/internal/handler/endpoint_backing_capability_test.go
+  - products/catalyst/bootstrap/api/internal/intent/applications.go
+  - products/catalyst/bootstrap/api/internal/intent/contexts.go
+  - products/catalyst/bootstrap/api/internal/intent/contexts_test.go
+  - products/catalyst/bootstrap/api/internal/intent/epochs.go
+  - products/catalyst/bootstrap/api/internal/intent/epochs_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/deployment_scope.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/leftovers.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/leftovers_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/objectbucket_names_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/obs_bucket_purge_test.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/provider.go
-  - products/catalyst/bootstrap/api/internal/providers/huawei/provider_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/wipe_own_deployment_test.go
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
@@ -27436,13 +27447,13 @@ packages:
     expect: "exit code: 1"
   acceptance:
   - id: A1
-    run: "cd infra/providers/huawei/day2/objectbucket && tofu test -no-color"
+    run: "tofu -chdir=infra/providers/huawei/day2/objectbucket init -backend=false -input=false -no-color && tofu -chdir=infra/providers/huawei/day2/objectbucket test -no-color"
   - id: A2
-    run: "bash platform/object-bucket/chart/tests/render.sh"
+    run: "bash platform/object-bucket/chart/tests/render.sh platform/object-bucket/chart"
   - id: A3
-    run: "for f in platform/object-bucket-managed/chart/tests/*.sh; do bash \"$f\" || exit 1; done"
+    run: "for f in platform/object-bucket-managed/chart/tests/*.sh; do bash \"$f\" platform/object-bucket-managed/chart || exit 1; done"
   - id: A4
-    run: "bash platform/openbao/chart/tests/config-desired-render.sh"
+    run: "cd products/catalyst/bootstrap/api && go test -count=1 ./internal/intent/... ./internal/handler/..."
   - id: A5
     run: "cd products/catalyst/bootstrap/api && go test -count=1 ./internal/capability/... ./internal/cloudprofile/... ./internal/providers/huawei/..."
   - id: A6
@@ -27450,7 +27461,7 @@ packages:
   - id: A7
     run: "awk '/id: SVC-G02/{f=1} f && /state:/{print; exit}' docs/ledger/gates.yaml | grep -q 'state: required'"
   - id: A8
-    run: "for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && sh products/catalyst/bootstrap/api/internal/capability/write.sh --check"
+    run: "python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && sh products/catalyst/bootstrap/api/internal/capability/write.sh --check"
   rollback: revert
   adr: null
   due: null
@@ -27458,7 +27469,7 @@ packages:
     files: 60
     lines: 5200
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: ObjectBucket definition with required binding.path; bp-object-bucket-managed rendering one resource per Context; no provider label and no selector; availability read from spec.services.objectbuckets of the cloud profile through cloudprofile.ForSovereign(); swap check SVC-G02 implemented and set to required.
 - id: SVC-300
@@ -46089,7 +46100,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, CLD-143, SOV-723, SOV-724, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-137, SVC-290, SVC-320, CTL-207, CTL-620, CTL-815, INF-160, INF-410, ACC-121, PRD-504, PRD-512]
+  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, CLD-143, SOV-723, SOV-724, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-137, SVC-320, CTL-207, CTL-620, CTL-815, INF-160, INF-410, ACC-121, PRD-504, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -46512,7 +46523,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-221]
-  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SVC-290, SVC-320, INF-160, INF-410, ACC-121, PRD-504, PRD-512]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SVC-320, INF-160, INF-410, ACC-121, PRD-504, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -48963,7 +48974,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-510, SEC-190]
-  after: [FND-011, CLD-221, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-229, SEC-291, SEC-310, SEC-344, SVC-270, SVC-290, CTL-126, CTL-172, CTL-176, AIP-270, AIP-321, INF-160, INF-410, ACC-105]
+  after: [FND-011, CLD-221, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-229, SEC-291, SEC-310, SEC-344, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, AIP-321, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
