@@ -47684,6 +47684,7 @@ packages:
   - products/cortex/cmd/cortex/index_test.go
   - products/cortex/cmd/cortex/main.go
   - products/cortex/cmd/cortex/main_test.go
+  - products/cortex/cmd/cortex/image_test.go
   - products/cortex/internal/ingest/bucket.go
   - products/cortex/internal/ingest/bucket_test.go
   - products/cortex/internal/store/binding.go
@@ -47721,7 +47722,7 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: bp-cortex is a Blueprint with an upload-only schema and a chart whose pods read every credential as a file mounted by the Secrets Store CSI driver, register a public sign-on client and carry a function test; its image is built, signed and pinned by its own workflow, and guard rule G-P6 keeps the chart free of cluster-wide grants and write verbs.
 - id: PRD-210
