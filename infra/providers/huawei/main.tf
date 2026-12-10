@@ -774,6 +774,90 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_ssh" {
   description       = "SSH from operator CIDR ${each.value.cidr}"
 }
 
+# ── NET-181: security group of the edge node pool, per region ─────────────
+#
+# The edge nodes (huaweicloud_compute_instance.edge) carry no public address
+# and sit in this group alone, not in the region group above. It admits:
+#   - TCP 443, 80, 8443, 8080 from 0/0 — the four gateway host ports the
+#     gateway and console balancers forward to (cilium-envoy binds them on the
+#     node; no NodePort is opened)
+#   - TCP, UDP and ICMP from local.mesh_ingress_cidrs (every region's node
+#     subnet and pod range): the control plane, the other nodes and the
+#     cluster mesh
+# and nothing else: no 6443, no 22, no other port from outside the mesh. The
+# region group above already admits these nodes, whose addresses are in the
+# region's node subnet. Egress stays open (default Huawei behavior), as on the
+# region group. The four world-open rules name their port as a literal, one
+# resource per port as the region group's ingress_443/8443/8080/80, so that
+# network guard G1 can read and count every rule open to 0.0.0.0/0.
+resource "huaweicloud_networking_secgroup" "edge" {
+  for_each = { for r in var.regions : r.code => r }
+
+  name        = "${local.name_prefix}-${each.key}-edge-sg"
+  description = "Catalyst Sovereign ${var.sovereign_fqdn} edge node pool security group for region ${each.key}"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_ingress_443" {
+  for_each          = { for r in var.regions : r.code => r }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = 443
+  port_range_max    = 443
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Edge node pool: gateway host port 443"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_ingress_8443" {
+  for_each          = { for r in var.regions : r.code => r }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = 8443
+  port_range_max    = 8443
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Edge node pool: gateway host port 8443"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_ingress_8080" {
+  for_each          = { for r in var.regions : r.code => r }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = 8080
+  port_range_max    = 8080
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Edge node pool: gateway host port 8080"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_ingress_80" {
+  for_each          = { for r in var.regions : r.code => r }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = 80
+  port_range_max    = 80
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Edge node pool: gateway host port 80"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_mesh" {
+  for_each = {
+    for t in setproduct(local.region_keys, local.mesh_ingress_cidrs, ["tcp", "udp", "icmp"]) :
+    "${t[0]}|${t[1]}|${t[2]}" => { region = t[0], cidr = t[1], protocol = t[2] }
+  }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.value.region].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = each.value.protocol
+  remote_ip_prefix  = each.value.cidr
+  description       = "Edge node pool: ${upper(each.value.protocol)} from the mesh range ${each.value.cidr}"
+}
+
 # ── Per-CP EIP (one per CP node) ──────────────────────────────────────────
 #
 # Workers have no EIP — they only need cluster-internal connectivity.
@@ -833,6 +917,23 @@ locals {
   worker_map = {
     for w in local.worker_nodes :
     "${w.region}-${w.index}" => w
+  }
+
+  # NET-181: the edge node pool, var.edge_pool.count nodes per region, keyed
+  # `<region>-<index>` like the workers. An empty size takes the region's
+  # worker flavor.
+  edge_nodes = flatten([
+    for r in var.regions : [
+      for i in range(var.edge_pool.count) : {
+        region = r.code
+        index  = i
+        flavor = var.edge_pool.size != "" ? var.edge_pool.size : local.effective_worker_flavor[r.code]
+      }
+    ]
+  ])
+  edge_map = {
+    for e in local.edge_nodes :
+    "${e.region}-${e.index}" => e
   }
 
   # Wave 5.7: one EIP per region, attached to that region's primary CP
@@ -1121,9 +1222,27 @@ locals {
     ].access_ip_v4
   }
 
+  # NET-181: the worker template renders twice per region, once for the
+  # workers (no node role, no taint: the agent flags are unchanged) and once
+  # for the edge node pool (local.edge_cloud_init_by_region below).
   worker_cloud_init_by_region = {
+    for code, v in local.worker_template_vars_by_region :
+    code => replace(templatefile("${path.module}/cloudinit-worker.tftpl", merge(v, {
+      node_role  = ""
+      node_taint = ""
+    })), "/(?m)^[ ]*#( |$).*\n/", "")
+  }
+  edge_cloud_init_by_region = {
+    for code, v in local.worker_template_vars_by_region :
+    code => replace(templatefile("${path.module}/cloudinit-worker.tftpl", merge(v, {
+      node_role  = "edge"
+      node_taint = "catalyst.openova.io/edge=true:NoSchedule"
+    })), "/(?m)^[ ]*#( |$).*\n/", "")
+  }
+
+  worker_template_vars_by_region = {
     for r in var.regions :
-    r.code => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
+    r.code => {
       sovereign_fqdn             = var.sovereign_fqdn
       k3s_version                = var.k3s_version
       k3s_token                  = random_password.k3s_agent_token[r.code].result
@@ -1139,7 +1258,7 @@ locals {
       region = r.code
       # SOV-132: the control plane's registry file, with its robot login.
       registry_mirror_yaml = local.registry_mirror_yaml_huawei
-    }), "/(?m)^[ ]*#( |$).*\n/", "")
+    }
   }
 
   # ── Per-region Cilium ClusterMesh anchors (Refs #2535 — G4) ───────────
@@ -1654,6 +1773,46 @@ resource "huaweicloud_compute_instance" "worker" {
   }
 }
 
+# ── NET-181: edge node pool ECS instances ─────────────────────────────────
+#
+# var.edge_pool.count nodes per region, added beside the workers above (no
+# existing node is changed or replaced). Like the workers they have NO EIP:
+# the gateway and console balancers reach them at their private address. They
+# sit in the edge security group only, and join k3s as agents labelled
+# catalyst.openova.io/node-role=edge and tainted
+# catalyst.openova.io/edge=true:NoSchedule (local.edge_cloud_init_by_region).
+# The name takes `e` and a hash with its own input, so an edge name never
+# equals a worker name of the same region and index.
+resource "huaweicloud_compute_instance" "edge" {
+  for_each = local.edge_map
+
+  name              = "${local.name_prefix}-${each.value.region}-e${substr(sha256("${var.deployment_id}-${each.value.region}-edge-${each.value.index}-${var.retry_attempt}"), 0, 6)}"
+  image_id          = var.image_id
+  flavor_id         = each.value.flavor
+  availability_zone = local.region_az[each.value.region]
+  security_groups   = [huaweicloud_networking_secgroup.edge[each.value.region].name]
+
+  network {
+    uuid = huaweicloud_vpc_subnet.region[each.value.region].id
+    # As on the workers: pod range packets transit the cloud's network layer.
+    source_dest_check = false
+  }
+
+  user_data = local.edge_cloud_init_by_region[each.value.region]
+
+  key_pair = huaweicloud_kps_keypair.main.name
+
+  system_disk_type = "SSD"
+  system_disk_size = 40
+
+  # As on the workers: the cloud's read-back of tags and metadata diverges, a
+  # retry changes the computed name of a node not yet made, and user data is
+  # read once at first boot.
+  lifecycle {
+    ignore_changes = [tags, metadata, name, user_data]
+  }
+}
+
 # ── SSH key (KPS keypair) ─────────────────────────────────────────────────
 
 resource "huaweicloud_kps_keypair" "main" {
@@ -1866,6 +2025,14 @@ locals {
     [for w in local.worker_nodes : {
       ip      = huaweicloud_compute_instance.worker["${w.region}-${w.index}"].access_ip_v4
       primary = w.region == local.region_keys[0]
+    }],
+    # NET-181: the edge node pool joins the four pools beside the existing
+    # members, at the same weight rule. It comes LAST so the count index of
+    # every existing member (huaweicloud_elb_member.https[i] and the others)
+    # is unchanged: adding the pool creates members and replaces none.
+    [for e in local.edge_nodes : {
+      ip      = huaweicloud_compute_instance.edge["${e.region}-${e.index}"].access_ip_v4
+      primary = e.region == local.region_keys[0]
     }],
   )
 

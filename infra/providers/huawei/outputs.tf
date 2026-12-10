@@ -108,6 +108,20 @@ output "control_plane_ips_per_region" {
   }
 }
 
+# NET-181: an extra of this module, not the reserved contract output
+# edge_addresses (it joins the contract with its reader).
+output "edge_ips_per_region" {
+  description = "Private IPs of each region's edge node pool (NET-181), keyed by region code. Edge nodes have no EIP: the gateway and console balancers reach them at these addresses."
+  value = {
+    for r in var.regions :
+    r.code => [
+      for k, e in huaweicloud_compute_instance.edge :
+      e.access_ip_v4
+      if local.edge_map[k].region == r.code
+    ]
+  }
+}
+
 output "worker_ips_per_region" {
   description = "Private IPs of each region's worker nodes, keyed by region code. Workers have no EIP — only cluster-internal connectivity."
   value = {

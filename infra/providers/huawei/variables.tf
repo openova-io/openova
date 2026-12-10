@@ -797,6 +797,36 @@ variable "secondary_region_lb_weight" {
   }
 }
 
+# NET-181: the edge node pool of every region, added beside the current entry.
+# Each region gets `count` nodes with no public address, in a security group of
+# their own that admits only the four gateway host ports from anywhere and
+# everything from the cluster mesh. They join k3s as agents labelled
+# catalyst.openova.io/node-role=edge and tainted catalyst.openova.io/edge=true
+# (NoSchedule), and they are members of the four gateway and console balancer
+# pools beside the existing nodes, at the same weight rule.
+variable "edge_pool" {
+  type = object({
+    size  = string
+    count = number
+  })
+  default = {
+    size  = ""
+    count = 2
+  }
+  description = <<-EOT
+    The edge node pool of every region. `size` is the flavor of an edge node;
+    empty takes the region's worker flavor (regions[].worker_size, else
+    default_worker_flavor). `count` is the number of edge nodes per region and
+    is at least 2, so one edge node can be lost or replaced while the other
+    serves.
+  EOT
+
+  validation {
+    condition     = var.edge_pool.count >= 2 && floor(var.edge_pool.count) == var.edge_pool.count
+    error_message = "edge_pool.count must be a whole number of at least 2: a region with one edge node has no entry while that node is replaced."
+  }
+}
+
 # NET-323 (ADR-0037 MC5, MC7, MC8): one cluster of the cloud's managed
 # Kubernetes service, a workload region of this Sovereign for the workloads of
 # an Organization. Its class is a field of this request and must be a class

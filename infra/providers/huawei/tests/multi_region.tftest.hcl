@@ -268,17 +268,18 @@ run "tier_b_two_regions_poc" {
     error_message = "huaweicloud_obs_bucket.main must set force_destroy = true so the wipe's tofu destroy removes a bucket that holds objects."
   }
 
-  # #5244 — gateway ELB members span ALL regions' nodes (2 CP + 4 workers =
-  # 6), not just the primary's. Primary-region-only membership black-holed
-  # the gateway EIP for the whole region-a outage on hw275 G12: the health
-  # monitors drained every member and nothing was left to serve.
+  # #5244 — gateway ELB members span ALL regions' nodes (2 CP + 4 workers +
+  # 4 edge nodes of NET-181 = 10), not just the primary's. Primary-region-only
+  # membership black-holed the gateway EIP for the whole region-a outage on
+  # hw275 G12: the health monitors drained every member and nothing was left
+  # to serve.
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 6 && length(huaweicloud_elb_member.http) == 6
-    error_message = "Gateway ELB pools must contain EVERY region's nodes (6 for 2×(1 CP + 2 workers)) so a region kill leaves the peer region serving the EIP (#5244)."
+    condition     = length(huaweicloud_elb_member.https) == 10 && length(huaweicloud_elb_member.http) == 10
+    error_message = "Gateway ELB pools must contain EVERY region's nodes (10 for 2×(1 CP + 2 workers + 2 edge nodes)) so a region kill leaves the peer region serving the EIP (#5244, NET-181)."
   }
   assert {
-    condition     = length([for m in local.gateway_lb_members : m if !m.primary]) == 3
-    error_message = "3 of the 6 gateway ELB members must be peer-region (region-b) nodes (#5244)."
+    condition     = length([for m in local.gateway_lb_members : m if !m.primary]) == 5
+    error_message = "5 of the 10 gateway ELB members must be peer-region (region-b) nodes (#5244, NET-181)."
   }
   # Peer-region members are cross-VPC IP-type members: subnet_id omitted.
   assert {
@@ -296,8 +297,8 @@ run "tier_b_two_regions_poc" {
   # provider cannot send a 0 (utils.ValueIgnoreEmpty drops it), so a planned 0
   # is a change that never converges: every second plan showed 24 of them.
   assert {
-    condition     = length(huaweicloud_elb_member.console_https) == 6 && length(huaweicloud_elb_member.console_http) == 6
-    error_message = "Console ELB pools must contain every region's nodes (6 for 2×(1 CP + 2 workers))."
+    condition     = length(huaweicloud_elb_member.console_https) == 10 && length(huaweicloud_elb_member.console_http) == 10
+    error_message = "Console ELB pools must contain every region's nodes (10 for 2×(1 CP + 2 workers + 2 edge nodes), NET-181)."
   }
   assert {
     condition = alltrue(flatten([
@@ -405,9 +406,220 @@ run "single_region" {
   # #5244 — single-region keeps the pre-#5244 member shape: all members are
   # same-VPC (subnet_id set), and cross_vpc_backend stays provider-default.
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 3 && length([for m in local.gateway_lb_members : m if !m.primary]) == 0
-    error_message = "Single-region gateway ELB members must be exactly the region's own 3 nodes, all primary (no cross-VPC members, #5244)."
+    condition     = length(huaweicloud_elb_member.https) == 5 && length([for m in local.gateway_lb_members : m if !m.primary]) == 0
+    error_message = "Single-region gateway ELB members must be exactly the region's own 5 nodes (1 CP, 2 workers, 2 edge nodes), all primary (no cross-VPC members, #5244, NET-181)."
   }
+}
+
+# ── NET-181: the edge node pool, added beside the current entry ────────────
+# Two edge nodes per region by default, no public address, in a security
+# group of their own that admits the four gateway host ports from any source
+# and the mesh ranges, joined as k3s agents labelled and tainted for the edge,
+# and appended to the four balancer pools after the existing members. The
+# edge instances and their group get values of their own so every assertion
+# below tells an edge member or rule from an existing one by value.
+run "edge_pool_two_regions" {
+  command = plan
+
+  override_resource {
+    target = huaweicloud_compute_instance.edge
+    values = {
+      id           = "ecs-edge-mock"
+      access_ip_v4 = "10.20.9.9"
+    }
+  }
+  override_resource {
+    target = huaweicloud_networking_secgroup.edge
+    values = {
+      id = "sg-edge-mock"
+    }
+  }
+
+  variables {
+    regions = [
+      {
+        code               = "me-east-215-a"
+        cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      },
+      {
+        code               = "me-east-215-b"
+        cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
+        role               = "secondary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+    secondary_region_lb_weight = 5
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(huaweicloud_compute_instance.edge))) == jsonencode(["me-east-215-a-0", "me-east-215-a-1", "me-east-215-b-0", "me-east-215-b-1"])
+    error_message = "NET-181: the default edge pool must be two edge nodes per region, keyed <region>-<index>."
+  }
+  assert {
+    condition     = alltrue([for k, e in huaweicloud_compute_instance.edge : e.flavor_id == "m7n.xlarge.8" && e.availability_zone == local.region_az[local.edge_map[k].region] && e.image_id == var.image_id])
+    error_message = "NET-181: with edge_pool.size empty an edge node takes its region's worker flavor, zone and image."
+  }
+  assert {
+    condition     = alltrue([for k, e in huaweicloud_compute_instance.edge : jsonencode(e.security_groups) == jsonencode([huaweicloud_networking_secgroup.edge[local.edge_map[k].region].name])])
+    error_message = "NET-181: an edge node must sit in its region's edge security group only, never in the region's node group."
+  }
+  assert {
+    condition     = alltrue([for k, e in huaweicloud_compute_instance.edge : length(e.network) == 1 && e.network[0].uuid == huaweicloud_vpc_subnet.region[local.edge_map[k].region].id && e.network[0].source_dest_check == false])
+    error_message = "NET-181: an edge node must have one port on its region's node subnet with the source and destination check off, as the workers (pod range packets)."
+  }
+  assert {
+    condition     = huaweicloud_networking_secgroup.edge["me-east-215-b"].name != huaweicloud_networking_secgroup.region["me-east-215-b"].name && endswith(huaweicloud_networking_secgroup.edge["me-east-215-b"].name, "-me-east-215-b-edge-sg")
+    error_message = "NET-181: the edge security group must be a group of its own, named <prefix>-<region>-edge-sg."
+  }
+  assert {
+    condition     = alltrue([for e in huaweicloud_compute_instance.edge : e.eip_id == null])
+    error_message = "NET-181: an edge node must carry no public address (no eip_id): the balancers reach it at its private address."
+  }
+  assert {
+    condition     = length(huaweicloud_vpc_eip.cp) == 2 && length(huaweicloud_vpc_eip.nat) == 2
+    error_message = "NET-181: the edge pool must not add a public address: still one control-plane and one NAT address per region."
+  }
+
+  # The edge render is the worker render with exactly the label and the taint
+  # added; the worker render carries neither.
+  assert {
+    condition     = strcontains(local.edge_cloud_init_by_region["me-east-215-b"], " --node-label=catalyst.openova.io/node-role=edge --node-taint=catalyst.openova.io/edge=true:NoSchedule\"")
+    error_message = "NET-181: the edge render must start the agent labelled catalyst.openova.io/node-role=edge and tainted catalyst.openova.io/edge=true:NoSchedule."
+  }
+  assert {
+    condition     = alltrue([for code in ["me-east-215-a", "me-east-215-b"] : replace(local.edge_cloud_init_by_region[code], " --node-label=catalyst.openova.io/node-role=edge --node-taint=catalyst.openova.io/edge=true:NoSchedule", "") == local.worker_cloud_init_by_region[code]])
+    error_message = "NET-181: the edge render must be the worker render of its region with only the label and the taint added."
+  }
+  assert {
+    condition     = alltrue([for code, ud in local.worker_cloud_init_by_region : !strcontains(ud, "--node-taint") && !strcontains(ud, "node-role")])
+    error_message = "NET-181: an ordinary worker must carry neither the edge label nor a taint."
+  }
+  assert {
+    condition     = alltrue([for k, e in huaweicloud_compute_instance.edge : e.user_data == local.edge_cloud_init_by_region[local.edge_map[k].region]])
+    error_message = "NET-181: every edge node must boot from its own region's edge render."
+  }
+
+  # The edge security group: the four gateway host ports from any source, and
+  # every protocol from the mesh ranges; nothing else.
+  assert {
+    condition     = alltrue([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : length(rules) == 2 && alltrue([for r in rules : r.security_group_id == "sg-edge-mock" && r.direction == "ingress" && r.protocol == "tcp" && r.remote_ip_prefix == "0.0.0.0/0" && r.port_range_min == r.port_range_max])])
+    error_message = "NET-181: each region's edge group must admit exactly four single TCP host ports from 0.0.0.0/0 (2 x 4 = 8 rules)."
+  }
+  assert {
+    condition     = alltrue([for code in ["me-east-215-a", "me-east-215-b"] : toset([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : rules[code].port_range_min]) == toset([80, 443, 8080, 8443])])
+    error_message = "NET-181: each region's edge group must admit the host ports 80, 443, 8080 and 8443 — never a NodePort, never 22 or 6443."
+  }
+  assert {
+    condition     = length(huaweicloud_networking_secgroup_rule.edge_mesh) == 2 * length(local.mesh_ingress_cidrs) * 3 && length(local.mesh_ingress_cidrs) == 4
+    error_message = "NET-181: each region's edge group must admit TCP, UDP and ICMP from every mesh range: 2 x 4 x 3 = 24 rules."
+  }
+  assert {
+    condition = alltrue([for r in huaweicloud_networking_secgroup_rule.edge_mesh :
+      r.security_group_id == "sg-edge-mock" && r.direction == "ingress" && contains(local.mesh_ingress_cidrs, r.remote_ip_prefix) && r.remote_ip_prefix != "0.0.0.0/0" && contains(["tcp", "udp", "icmp"], r.protocol) && coalesce(r.port_range_min, 0) == 0 && coalesce(r.port_range_max, 0) == 0
+    ])
+    error_message = "NET-181: an edge mesh rule must admit a mesh range (never 0.0.0.0/0) on all ports of TCP, UDP or ICMP."
+  }
+  assert {
+    condition     = alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_icmp : r.security_group_id == "sg-mock-1"])
+    error_message = "NET-181: the region node group keeps its own rules; the edge group's id appears only on edge rules."
+  }
+
+  # The balancer members: the six existing members keep their indexes and the
+  # four edge members follow, at the weight rule of their region, at the host
+  # ports the edge group admits.
+  assert {
+    condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
+      jsonencode([for m in pool : m.address]) == jsonencode(["10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.1.10", "10.20.9.9", "10.20.9.9", "10.20.9.9", "10.20.9.9"])
+    ])
+    error_message = "NET-181: every pool must keep its six existing members at indexes 0-5 and add the four edge nodes after them, so adding the pool replaces no member."
+  }
+  assert {
+    condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
+      jsonencode([for i in [6, 7, 8, 9] : pool[i].weight]) == jsonencode([1, 1, 5, 5]) && pool[6].subnet_id != null && pool[7].subnet_id != null && pool[8].subnet_id == null && pool[9].subnet_id == null
+    ])
+    error_message = "NET-181: the primary region's edge members must carry weight 1 and the subnet, the secondary region's the secondary weight and no subnet (cross-VPC member)."
+  }
+  assert {
+    condition     = toset(flatten([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] : [for m in pool : m.protocol_port]])) == toset(flatten([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : [for r in rules : r.port_range_min]]))
+    error_message = "NET-181: the edge group must admit exactly the host ports the gateway and console members target."
+  }
+  assert {
+    condition     = jsonencode(output.edge_ips_per_region) == jsonencode({ "me-east-215-a" = ["10.20.9.9", "10.20.9.9"], "me-east-215-b" = ["10.20.9.9", "10.20.9.9"] })
+    error_message = "NET-181: output edge_ips_per_region must list each region's two edge addresses."
+  }
+}
+
+# NET-181: edge_pool.size names the edge flavor apart from the workers', and
+# edge_pool.count sets the pool of every region.
+run "edge_pool_size_and_count" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "me-east-215-a"
+        cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+    edge_pool = {
+      size  = "c7n.2xlarge.2"
+      count = 3
+    }
+  }
+
+  assert {
+    condition     = length(huaweicloud_compute_instance.edge) == 3 && alltrue([for e in huaweicloud_compute_instance.edge : e.flavor_id == "c7n.2xlarge.2"])
+    error_message = "NET-181: edge_pool {size = c7n.2xlarge.2, count = 3} must give three edge nodes of that flavor."
+  }
+  assert {
+    condition     = alltrue([for w in huaweicloud_compute_instance.worker : w.flavor_id == "m7n.xlarge.8"]) && length(huaweicloud_compute_instance.worker) == 2
+    error_message = "NET-181: edge_pool.size must not change the workers' flavor or count."
+  }
+  assert {
+    condition     = length(huaweicloud_elb_member.https) == 6 && alltrue([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : length(rules) == 1]) && length(huaweicloud_networking_secgroup_rule.edge_mesh) == 6
+    error_message = "NET-181: one region with three edge nodes: 6 gateway members (1 CP, 2 workers, 3 edge), 4 host-port rules and 2 mesh ranges x 3 protocols."
+  }
+}
+
+# NET-181: one edge node per region leaves no entry while it is replaced, so
+# a count below two is refused at the variable, as is a fraction.
+run "edge_pool_count_one_refused" {
+  command = plan
+
+  variables {
+    edge_pool = {
+      size  = ""
+      count = 1
+    }
+  }
+
+  expect_failures = [var.edge_pool]
+}
+
+run "edge_pool_fractional_count_refused" {
+  command = plan
+
+  variables {
+    edge_pool = {
+      size  = ""
+      count = 2.5
+    }
+  }
+
+  expect_failures = [var.edge_pool]
 }
 
 # Scenario 4 (#3110) — the rendered primary-CP cloud-init carries the
@@ -1370,6 +1582,12 @@ run "worst_case_user_data_fits_the_api_limit" {
   assert {
     condition     = alltrue([for code, ud in local.worker_cloud_init_by_region : length(ud) <= 32768]) && length(local.worker_cloud_init_by_region) == 2
     error_message = "#7893: the worst-case worker renders are ${join(", ", [for code, ud in local.worker_cloud_init_by_region : "${code} ${nonsensitive(length(ud))} bytes"])}; each must stay at most 32768, the limit of the ECS API."
+  }
+
+  # NET-181: the edge render is the worker render plus the label and the taint.
+  assert {
+    condition     = alltrue([for code, ud in local.edge_cloud_init_by_region : length(ud) <= 32768]) && length(local.edge_cloud_init_by_region) == 2
+    error_message = "NET-181: the worst-case edge renders are ${join(", ", [for code, ud in local.edge_cloud_init_by_region : "${code} ${nonsensitive(length(ud))} bytes"])}; each must stay at most 32768, the limit of the ECS API."
   }
 
   assert {
