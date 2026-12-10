@@ -3152,6 +3152,52 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-ops-records",
+    "slug": "ops-records",
+    "title": "Operations records",
+    "summary": "Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "operations",
+      "incidents",
+      "agents",
+      "judgements"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-postgres"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-plane-isolation",
     "slug": "plane-isolation",
     "title": "Plane isolation (per-component default-deny)",
@@ -4640,6 +4686,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/openova-mcp/blueprint.yaml",
   "platform/opentelemetry-operator/blueprint.yaml",
   "platform/opentelemetry/blueprint.yaml",
+  "platform/ops-records/blueprint.yaml",
   "platform/plane-isolation/blueprint.yaml",
   "platform/postgres/blueprint.yaml",
   "platform/powerdns-admin/blueprint.yaml",
@@ -5050,6 +5097,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "axon",
     "file": "82-bp-axon.yaml",
     "order": 82,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-ops-records",
+    "slug": "ops-records",
+    "label": "ops-records",
+    "file": "83-bp-ops-records.yaml",
+    "order": 83,
     "ring": "ai"
   },
   {

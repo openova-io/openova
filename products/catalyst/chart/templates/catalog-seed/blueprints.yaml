@@ -2971,6 +2971,55 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-ops-records
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Operations records
+    summary: Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.
+    description: "The Sovereign's operations records: signals folded into incidents, each acknowledged, resolved or judged by an agent of the one Organization that hosts the platform's own agents. The judges are asked within a deadline with a short-lived agent token catalyst-api issues; every answer, refusal and timeout is a judgement record."
+    license: Apache-2.0
+    tags: [operations, incidents, agents, judgements]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-ops-records
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-ops-records
+    version: 0.1.0
+  depends:
+  - blueprint: bp-postgres
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-postgres
   labels:
     catalyst.openova.io/managed-by: catalog-seed

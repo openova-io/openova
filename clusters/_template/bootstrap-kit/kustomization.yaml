@@ -371,6 +371,12 @@ resources:
   # for its Pod, which waits for the credential placeholder of the birth Job;
   # no slot depends on it.
   - 82-bp-axon.yaml
+  # bp-ops-records (slot 83, AIP-226) — the operations records of the agent
+  # plane (signals, incidents, judgements) in namespace ops-records, with its
+  # own CloudNativePG cluster: primary region only (suspended elsewhere), after
+  # bp-catalyst-platform, whose catalyst-api issues its judges' agent tokens and
+  # is the console's one door to it. No slot depends on it.
+  - 83-bp-ops-records.yaml
   # bp-speech (slot 85, PRD-306) — transcription on CPU, the task back end
   # transcription of slot 81, in namespace model-serving, which slot 42 owns.
   # Its workloads render in the primary region where MODEL_PLANE_TRANSCRIPTION

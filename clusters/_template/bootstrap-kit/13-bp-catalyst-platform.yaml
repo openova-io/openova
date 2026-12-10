@@ -2152,6 +2152,15 @@ spec:
       # the matrix sees ClusterPolicyReports without blocking platform
       # pods. Soft-launch by setting Audit on a fresh Sovereign.
       kyvernoEnforceMode: ${QA_KYVERNO_ENFORCE_MODE:-Enforce}
+    # AIP-226: the workloads that may ask catalyst-api for an agent token
+    # (agentTokens.callers in products/catalyst/chart/values.yaml). The two
+    # entries of the chart default, plus the judge of bp-ops-records (slot
+    # 83, ServiceAccount ops-records:ops-records), which asks for a token of
+    # its agent correlator in the one Organization that hosts the platform's
+    # own agents, operations — never the Organization wildcard. A Sovereign
+    # widens that list by a values commit here.
+    agentTokens:
+      callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}, {"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator"]}]'
   # SEC-060: the salt of the derived Keycloak client secrets. First boot writes
   # one random salt per Sovereign into the seed Secret flux-system/bootstrap-seed
   # (key KEYCLOAK_CLIENT_SECRET_SALT, infra/providers/_shared/cloudinit-control-plane.tftpl);

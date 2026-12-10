@@ -1,0 +1,136 @@
+# bp-ops-records — the operations records of the agent plane (AIP-226).
+# The program's contract is products/ops-records/README.md; every value below
+# reaches it as a variable or a mounted file.
+
+# Registry seam (bootstrap-kit slot 83 sets global.imageRegistry: '' and the
+# cutover's step 07 pivots it to the Sovereign's own registry). Empty = the
+# repositories below as written.
+#
+# sovereignFQDN: the Sovereign's FQDN, which bootstrap-kit slot 83 sets
+# (${SOVEREIGN_FQDN}) as slots 10, 12a, 13 and 95 do. The default is the
+# reserved name sovereign.invalid (RFC 6761), which names no host: the chart
+# renders at its defaults, and a token issued anywhere is refused until the kit
+# sets the Sovereign's own.
+global:
+  imageRegistry: ""
+  sovereignFQDN: sovereign.invalid
+
+image:
+  repository: ghcr.io/openova-io/ops-records
+  # Empty = the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# ghcr.io/openova-io/* is private: the pod names the ghcr-pull Secret the
+# reflector mirrors into every namespace, or the pull fails without a login.
+imagePullSecrets:
+  - name: ghcr-pull
+
+# Object-name stem. Empty = "ops-records" (the bp- prefix belongs to the
+# chart, not to the workload names).
+nameOverride: ""
+
+serviceAccount:
+  create: true
+  # Empty = the full name (ops-records). The name is part of the agent-token
+  # caller catalyst-api admits (system:serviceaccount:<namespace>:<name>) and
+  # of the OpenBao role of the database user (<namespace>.<name>.<database>).
+  name: ""
+
+# The `iss` of every agent token catalyst-api issues. Empty = the issuer
+# catalyst-api writes on the Sovereign, https://console.<global.sovereignFQDN>.
+# Set, it is an https origin with no path: the chart refuses anything else, as
+# the program refuses to serve without one.
+tokenIssuer: ""
+
+catalystApi:
+  # catalyst-api's base address: the agent tokens
+  # (POST /api/v1/internal/agent-tokens) and their key set
+  # (GET /api/v1/auth/signers.jwks).
+  url: http://catalyst-api.catalyst-system.svc.cluster.local:8080
+  # The namespace and pod labels of catalyst-api: the one caller of the
+  # console port, and the one callee of the program's catalyst-api egress.
+  namespace: catalyst-system
+  podLabels:
+    app.kubernetes.io/name: catalyst-api
+
+# The judge policy, written as a file the program reads
+# (OPS_RECORDS_JUDGE_POLICY; products/ops-records/internal/judge/policy.go
+# says every rule). operationsOrganization is the one Organization that hosts
+# the platform's own agents; it is a slug, never "*". The judges are agents of
+# that Organization, reached at agentRuntime.urlTemplate, and their tokens are
+# asked for as the caller system:serviceaccount:<namespace>:<serviceAccount>,
+# which catalyst-api admits for that Organization only (agentTokens.callers of
+# bootstrap-kit slot 13; a Sovereign widens it by a values commit there).
+policy:
+  operationsOrganization: operations
+  agentRuntime:
+    urlTemplate: http://kagent-controller.{organization}.svc.cluster.local:8083/agents/{organization}/{agent}
+  judges:
+    correlator:
+      agent: correlator
+      lane: deciding
+      deadlineSeconds: 120
+      urgentDeadlineSeconds: 30
+      tokenTier: developer
+      tokenTTLSeconds: 300
+  lanes:
+    deciding: 1
+  batchSeconds: 60
+  urgentBatchSeconds: 10
+  turnBudget:
+    turns: 200
+    windowSeconds: 3600
+
+# The program's own CloudNativePG cluster. Its user is the static role
+# <database>_app, whose password OpenBao sets and rotates (720h); the pod
+# reads username and password as files mounted by the Secrets Store CSI
+# driver (openova.dbCredentials) and reads them again for every connection.
+# No Secret holds a password the program uses. The cluster is not optional, so
+# there is no switch to turn it off: the program has no other store, and the
+# chart refuses to render where the cluster does not serve CloudNativePG's API.
+cnpg:
+  database: ops_records
+  sslMode: require
+  cluster:
+    instances: 1
+    imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4
+    storage: 5Gi
+    storageClassName: ""
+    # The instances' requests: the kit's resource-requests policy refuses a
+    # pod without them.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+# Where the credentials are mounted (OPS_RECORDS_DATABASE_CREDENTIALS_DIR).
+credentialsDir: /var/run/openova/db
+
+service:
+  # ClusterIP only. NodePorts are forbidden; the chart has no route either:
+  # catalyst-api is the console's one door to these records.
+  port: 8080
+  consolePort: 8081
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+networkPolicy:
+  # The CiliumNetworkPolicy of the program's pod (templates/
+  # ciliumnetworkpolicy.yaml). false is refused, and so is a cluster that does
+  # not serve Cilium's API: the console port trusts the identity headers
+  # catalyst-api sets, and only this policy closes it to every other pod.
+  enabled: true
+  # More callers of the tool endpoint POST /mcp (port 8080), beside the pods
+  # of the operations Organization's namespace: [{namespace, podLabels}].
+  # namespace is required; no podLabels admits the whole namespace.
+  mcpCallers: []

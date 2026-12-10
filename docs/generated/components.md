@@ -116,4 +116,4 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/machine-runner | - | - | - | - |
 | products/openova-flow | - | - | - | - |
 | products/openova-mcp | bp-openova-mcp | bp-openova-mcp | unlisted | 13d |
-| products/ops-records | - | - | - | - |
+| products/ops-records | bp-ops-records | bp-ops-records | unlisted | 83 |

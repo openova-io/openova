@@ -1,0 +1,15 @@
+{{- /*
+The judge policy, the file OPS_RECORDS_JUDGE_POLICY names. It is .Values.policy
+written as JSON; the program refuses an unknown key and every rule of
+internal/judge/policy.go at start. The pod template carries the file's hash,
+so a values commit that changes the policy rolls the pod.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ops-records.fullname" . }}-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ops-records.labels" . | nindent 4 }}
+data:
+  policy.json: {{ .Values.policy | toJson | quote }}

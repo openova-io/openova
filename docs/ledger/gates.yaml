@@ -385,12 +385,13 @@ checks:
 - id: AIP-G10
   title: Judges are bounded
   owner: AIP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Judges are bounded
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g10.go
   delivered_by: AIP-226
 - id: AIP-G11
   title: Exemplar agents pass their evaluation sets

@@ -1,0 +1,62 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-ops-records
+spec:
+  # 0.1.0 (AIP-226): first release — the operations records of the agent plane
+  # (signals, incidents, judgements): one Deployment + one ClusterIP Service
+  # (8080 health and POST /mcp, 8081 the console's records behind
+  # catalyst-api) + its own CloudNativePG cluster whose static user OpenBao
+  # sets and the pod reads as CSI-mounted files + the judge policy file + the
+  # Cilium policy of the pod. Lockstep with products/ops-records/chart/
+  # Chart.yaml and the pin of bootstrap-kit slot 83.
+  version: 0.1.0
+  card:
+    title: Operations records
+    summary: Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.
+    description: "The Sovereign's operations records: signals folded into incidents, each acknowledged, resolved or judged by an agent of the one Organization that hosts the platform's own agents. The judges are asked within a deadline with a short-lived agent token catalyst-api issues; every answer, refusal and timeout is a judgement record."
+    license: Apache-2.0
+    tags: [operations, incidents, agents, judgements]
+  # Installed by bootstrap-kit slot 83 on the Sovereign itself; never from a
+  # catalog card.
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  owner:
+    team: ai-platform
+    contact: ai-platform@openova.io
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-ops-records
+  # The records live in PostgreSQL (the chart's own CloudNativePG cluster).
+  # Declared as a dependency, not a requires entry of the postgres contract
+  # (SVC-320): the chart reads no binding files (docs/ledger/plan/found/AIP-226.md).
+  depends:
+    - blueprint: bp-postgres
+  upgrades:
+    from: ["0.x"]
+  observability:
+    metrics: prometheus
+    logs: stdout
+  topology:
+    supported:
+      - singleton
+    defaults:
+      # One replica in front of one CloudNativePG primary in the primary
+      # region; both BCP defaults resolve to that one instance.
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          # Host-native: the release lands in the ops-records namespace of
+          # the host cluster through the bootstrap-kit slot.
+          tier: ''
+          clusters:
+            - A
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: false
