@@ -66,7 +66,7 @@ echo "apiVersion: v1" >"${TMP}/kubeconfigs/region-b.yaml"
 # refuses it.
 cp "${SCRIPTS}/release-run.sh" "${SCRIPTS}/release-region.sh" "${TMP}/release/"
 printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: __JOB__\n  namespace: gitea\n' >"${TMP}/release/follower-job.yaml"
-: >"${TMP}/release/kit-rewrite.sh"; : >"${TMP}/release/extract-pins.sh"
+: >"${TMP}/release/kit-rewrite.sh"
 
 # The kubectl stub: status patches, the read of the state they make (SOV-523)
 # and the Gitea token; anything else (a call to region b above all) is refused
@@ -114,7 +114,7 @@ run() {
   rc=0
   env STUB="${STUB}" RELEASE_NAMESPACE=catalyst RELEASE_STATUS_CM=sovereign-release CANDIDATE="${ID}" DRY_RUN=false \
     STATE="${TMP}/state" SECONDARY_KUBECONFIGS="${TMP}/kubeconfigs" RELEASE_SCRIPTS="${TMP}/release" \
-    KIT_REWRITE="${TMP}/release/kit-rewrite.sh" PIN_EXTRACTOR="${TMP}/release/extract-pins.sh" \
+    KIT_REWRITE="${TMP}/release/kit-rewrite.sh" \
     FOLLOWER_POLL_SECONDS=1 FOLLOWER_WAIT_SECONDS=5 \
     PAT_SOURCE_NAMESPACE=catalyst-system PAT_SOURCE_SECRET_NAME=catalyst-gitea-token PAT_SOURCE_KEY=token \
     UPSTREAM_REPO_URL="file://${TMP}/upstream.git" UPSTREAM_BRANCH=main UPSTREAM_PREFIX=oci://ghcr.io/openova-io \

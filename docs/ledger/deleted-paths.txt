@@ -398,3 +398,17 @@ products/catalyst/bootstrap/api/internal/handler/tenant_registry_reconcile_test.
 products/catalyst/bootstrap/api/internal/store/tenant_registry.go
 products/catalyst/bootstrap/api/internal/store/tenant_registry_test.go
 scripts/sync-funnel-pin.py
+platform/self-sovereign-cutover/chart/templates/03c-catalog-chart-set.yaml
+platform/self-sovereign-cutover/chart/tests/catalog-chart-set.sh
+platform/self-sovereign-cutover/chart/tests/list-copy-keeps-digests.sh
+platform/self-sovereign-cutover/chart/tests/release-prewarm-pivoted-refs.sh
+platform/self-sovereign-cutover/chart/tests/single-platform-copy.sh
+platform/self-sovereign-cutover/chart/tests/step03-node-sandbox-image.sh
+platform/self-sovereign-cutover/chart/tests/step6294-dedupe-by-destination.sh
+platform/self-sovereign-cutover/chart/tests/step7922-prewarm-proxy-path.sh
+platform/self-sovereign-cutover/chart/tests/step7938-follower-release-pins.sh
+platform/self-sovereign-cutover/chart/tests/step7938-prewarm-copy-truth.sh
+platform/self-sovereign-cutover/chart/tests/step7938-prewarm-kit-images.sh
+platform/self-sovereign-cutover/chart/tests/step7938-prewarm-sovereign-values.sh
+platform/self-sovereign-cutover/chart/tests/step7938-prewarm-tag-never-moves.sh
+platform/self-sovereign-cutover/chart/tests/tofu-providers-prewarm.sh

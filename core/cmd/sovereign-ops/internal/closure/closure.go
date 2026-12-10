@@ -44,6 +44,10 @@
 // absent and doing nothing when the tag exists. --set-channel <c> moves the
 // tag <c> of catalyst-kit and, last, of catalyst-bom on --to to this release,
 // only when release.yaml names the channel <c>.
+//
+// --list-charts <file> stops after the two signatures verify: it writes the
+// chart pins of the release ("<chart>\t<tag>" per line, sorted) to <file> and
+// copies nothing. Step 03 of the cutover reads its candidate release this way.
 package closure
 
 import (
@@ -70,6 +74,7 @@ type Options struct {
 	Key              crypto.PublicKey
 	VerifyOnly       bool
 	SetChannel       string
+	ListCharts       string    // a file: write the chart pins of the release there and copy nothing
 	Pack             *packRepo // nil without --pack-repo
 	Workers          int       // artifacts copied at once
 	Attempts         int       // tries of one artifact before it fails
@@ -111,6 +116,14 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 	}
 	if err := verifySigned(ctx, src, rel.Kit.Path, rel.Kit.Digest, o.Key); err != nil {
 		return nil, err
+	}
+	if o.ListCharts != "" {
+		n, err := listCharts(rel, o.ListCharts)
+		if err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit verify with the release key; %d chart pins written to %s, nothing copied",
+			rel.Version, rel.Channel, src, bomRepo, bomDigest, n, o.ListCharts)}, nil
 	}
 	items := closureOf(rel, bomRepo, bomDigest)
 	ev := []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit %s@%s verify with the release key; %d artifacts",
@@ -175,6 +188,34 @@ func readBom(ctx context.Context, r *registry, repo, tag string, key crypto.Publ
 		return nil, "", fmt.Errorf("%s/%s@%s: %w", r, repo, d, err)
 	}
 	return rel, d, nil
+}
+
+// listCharts writes one line "<chart>\t<tag>" for every tag of every artifact
+// of kind chart the release lists (the chart is the last element of its path),
+// sorted, to file, and returns how many lines it wrote. It is the release's
+// answer to "which chart versions does this release run", which the settled-
+// roll pre-flight of step 03 reads for its delivery repair.
+func listCharts(rel *release.Release, file string) (int, error) {
+	var lines []string
+	for _, a := range rel.Artifacts {
+		if a.Kind != release.KindChart {
+			continue
+		}
+		name := a.Path[strings.LastIndex(a.Path, "/")+1:]
+		for _, t := range a.Tags {
+			lines = append(lines, name+"\t"+t)
+		}
+	}
+	sort.Strings(lines)
+	lines = uniq(lines)
+	body := ""
+	if len(lines) > 0 {
+		body = strings.Join(lines, "\n") + "\n"
+	}
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		return 0, fmt.Errorf("--list-charts: %w", err)
+	}
+	return len(lines), nil
 }
 
 // closureOf lists what the copy writes: every artifact once, then the kit,

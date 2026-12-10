@@ -16,8 +16,8 @@ bp-plane-isolation; after the cutover every pull of the region comes this way
 (containerd of the nodes from step registry-pivot, the source controller of
 Flux from step upstream-flip, the step pushes of harbor-prewarm); on 8080 the
 callers of harbor-core.harbor.svc, the cutover Jobs of namespace catalyst
-(HARBOR_INTERNAL_URL) (steps harbor-projects and harbor-prewarm, the day-two
-reconciler); the CNPG operator reads
+(HARBOR_INTERNAL_URL) (step harbor-prewarm, the day-two reconciler); the
+CNPG operator reads
 the status of harbor-pg on 8000; under two regions the Harbor pods of the
 peer region reach this region's Redis on 6379 (harbor-redis-mesh,
 templates/redis-mesh-service.yaml, crossRegion of slot 19); the kubelet
@@ -25,17 +25,16 @@ probes 8080, 5000, 6379, 9090 and 8000.
 Out: the blobs of the registry in the object storage of the region, the
 s3-endpoint of the Secret object-storage (harbor.persistence.imageChartStorage
 of slot 19), .Values.objectStorageEndpoint; the upstream of the two
-pull-through projects, xpkg.upbound.io (proxy-xpkg, created by the cutover's
-step harbor-projects) and the origin registry of the vulnerability database,
-.Values.originRegistry (registryProjects.origin of slot 19); in a follower
-region, the prewarm Job that step harbor-prewarm of the cutover stamps into
-this namespace (secondaryRegions.secondaryHarborNamespace of
-bp-self-sovereign-cutover, templates/secondary-harbor-prewarm-script-configmap.yaml)
-copies the openova-io images and charts from ghcr.io (UPSTREAM_PREFIX, from
-helmRepositories.upstreamPrefix; its blobs from
-pkg-containers.githubusercontent.com), first downloading skopeo, which its
-image lacks, from skopeo.url (a GitHub release on github.com, which answers
-with a redirect to release-assets.githubusercontent.com), and pushes them to
+pull-through projects, xpkg.upbound.io (proxy-xpkg, created by the registry
+projects Job of the chart, templates/registry-projects-job.yaml) and the
+origin registry of the vulnerability database, .Values.originRegistry
+(registryProjects.origin of slot 19); in a follower region, the prewarm Job
+that step harbor-prewarm of the cutover stamps into this namespace
+(secondaryRegions.secondaryHarborNamespace of bp-self-sovereign-cutover,
+templates/secondary-harbor-prewarm-script-configmap.yaml) runs
+`sovereign-ops closure-copy`: it copies the signed release's closure from the
+origin registry, closureCopy.originHost (ghcr.io; its blobs from
+pkg-containers.githubusercontent.com), and pushes it to
 registry.<sovereignFQDN>, which that step pins to the region's own Gateway,
 so by its DNS name and through the in-cluster gateway on 443; the database
 shared-pg-mesh-rw of namespace shared-data when SOVEREIGN_HARBOR_PG_HOST
@@ -50,7 +49,9 @@ gateway on 443; OpenBao on 8200 (the seed and birth Jobs); the API server
 Left denied: the other upstream registries of the kit (docker.io, quay.io,
 registry.k8s.io, gcr.io, public.ecr.aws): their projects are hosted and
 filled by the cutover's copy of the primary region, which runs in namespace
-catalyst; the follower's copy takes the openova-io artifacts of ghcr.io only.
+catalyst; the follower's copy takes the release's closure from ghcr.io only.
+github.com and release-assets.githubusercontent.com: no pod of the namespace
+downloads from them (the follower's prewarm no longer fetches skopeo).
 catalyst-api of namespace catalyst-system and Keycloak of namespace keycloak,
 which the former entries named and no line of the tree dials (the sign-on of
 Harbor uses auth.<sovereignFQDN>).
@@ -73,8 +74,6 @@ egress:
   - toFQDNs: [{matchName: "xpkg.upbound.io"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
-    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
-  - toFQDNs: [{matchName: "github.com"}, {matchName: "release-assets.githubusercontent.com"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]

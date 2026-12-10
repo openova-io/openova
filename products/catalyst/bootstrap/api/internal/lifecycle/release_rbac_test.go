@@ -403,7 +403,7 @@ func kubectlSites(t *testing.T, path string) []kubectlSite {
 }
 
 // runnerRBAC renders the cutover chart and returns the account the bootstrap
-// Job runs as (step 01's: the route copies its pod) and the delivery Job runs
+// Job runs as (the release base's: the route copies its pod) and the delivery Job runs
 // as (step 03's: compose copies its pod), and the rules ClusterRoleBindings
 // grant it. Rules of a RoleBinding are left out, so a namespaced grant can
 // only make this test stricter.
@@ -444,7 +444,7 @@ func runnerRBAC(t *testing.T) (string, []rbacv1.PolicyRule) {
 			}
 			bindings = append(bindings, b)
 		case "ConfigMap":
-			if head.Metadata.Name != mirrorStepConfigMap && head.Metadata.Name != step03ConfigMap {
+			if head.Metadata.Name != releaseBaseConfigMap && head.Metadata.Name != step03ConfigMap {
 				continue
 			}
 			var ps corev1.PodSpec
@@ -454,9 +454,9 @@ func runnerRBAC(t *testing.T) (string, []rbacv1.PolicyRule) {
 			podSA[head.Metadata.Name] = ps.ServiceAccountName
 		}
 	}
-	sa := podSA[mirrorStepConfigMap]
+	sa := podSA[releaseBaseConfigMap]
 	if sa == "" || podSA[step03ConfigMap] != sa {
-		t.Fatalf("the bootstrap Job runs as step 01's account %q and the delivery Job as step 03's %q: this test checks one account", sa, podSA[step03ConfigMap])
+		t.Fatalf("the bootstrap Job runs as the release base's account %q and the delivery Job as step 03's %q: this test checks one account", sa, podSA[step03ConfigMap])
 	}
 	var rules []rbacv1.PolicyRule
 	for _, b := range bindings {

@@ -260,28 +260,28 @@ func (f *fixture) follower(name string) (url, main string) {
 	return "file://" + f.dir + "/gitea-" + name, f.git(w, "rev-parse", "HEAD")
 }
 
-// followerMirrorJob stands for secondary-mirror-job.yaml of the cutover chart.
-func followerMirrorJob(giteaURL string) *batchv1.Job {
+// followerReleaseJob stands for follower-job.yaml of the cutover chart's release
+// base (cutover-release).
+func followerReleaseJob(giteaURL string) *batchv1.Job {
 	return &batchv1.Job{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
-		ObjectMeta: metav1.ObjectMeta{Name: "cutover-gitea-mirror-secondary-__REGION__", Namespace: "gitea", Labels: map[string]string{"app.kubernetes.io/managed-by": "flux"}},
+		ObjectMeta: metav1.ObjectMeta{Name: "cutover-release-secondary-__REGION__", Namespace: "gitea", Labels: map[string]string{"app.kubernetes.io/managed-by": "flux"}},
 		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
-				Name: "secondary-gitea-mirror", Image: "alpine/k8s:1.31.4",
-				Command: []string{"/bin/sh", "/secondary-mirror/secondary-mirror.sh"},
+				Name: "release", Image: "alpine/k8s:1.31.4",
+				Command: []string{"/bin/sh", "/release/release-region.sh"},
 				Env: []corev1.EnvVar{
 					plain("HOME", "/tmp"), plain("UPSTREAM_REPO_URL", "https://github.com/openova-io/openova"), plain("UPSTREAM_BRANCH", "main"),
-					plain("SOURCE_REF", "__SOURCE_REF__"),
 					plain("GITEA_INTERNAL_URL", giteaURL), plain("GITEA_ORG", "openova"), plain("GITEA_REPO", "openova"),
 					plain("GITEA_USERNAME", "gitea_admin"),
 					// CTL-801: this region's own admin credential; release-region.sh mints its token with it.
 					{Name: "GITEA_ADMIN_USERNAME", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitea-admin-secret"}, Key: "username"}}},
 					{Name: "GITEA_ADMIN_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitea-admin-secret"}, Key: "password"}}},
 				},
-				VolumeMounts: []corev1.VolumeMount{{Name: "secondary-mirror", MountPath: "/secondary-mirror", ReadOnly: true}},
+				VolumeMounts: []corev1.VolumeMount{{Name: "release", MountPath: "/release", ReadOnly: true}},
 			}},
-			Volumes: []corev1.Volume{{Name: "secondary-mirror"}},
+			Volumes: []corev1.Volume{{Name: "release"}},
 		}}},
 	}
 }
@@ -309,7 +309,6 @@ func (r *runFixture) runArgs(args []string, req releaseRequest, extra ...string)
 	cmd.Env = append(os.Environ(), "PATH="+r.stub+"/bin:"+os.Getenv("PATH"), "HOME="+r.home, "GIT_CONFIG_NOSYSTEM=1", "STUB_DIR="+r.stub, "STUB_PAT=not-a-real-token", "STUB_RELEASE="+r.scripts, "STUB_KUBECONFIGS="+r.kubeconfigs,
 		"RELEASE_NAMESPACE=catalyst", "RELEASE_STATUS_CM=sovereign-release", "CANDIDATE="+req.Candidate, "DRY_RUN="+boolString(req.DryRun),
 		"STATE="+r.state, "SECONDARY_KUBECONFIGS="+r.kubeconfigs, "RELEASE_SCRIPTS="+r.scripts, "FOLLOWER_POLL_SECONDS=1", "FOLLOWER_WAIT_SECONDS=60",
-		"PIN_EXTRACTOR="+r.scripts+"/extract-pins.sh",
 		"PAT_SOURCE_NAMESPACE=catalyst-system", "PAT_SOURCE_SECRET_NAME=catalyst-gitea-token", "PAT_SOURCE_KEY=token",
 		"UPSTREAM_REPO_URL=file://"+r.upstream, "UPSTREAM_BRANCH=main", "UPSTREAM_PREFIX="+upstreamPrefix,
 		"GITEA_INTERNAL_URL="+r.gitea, "GITEA_ORG=openova", "GITEA_REPO=openova", "GITEA_USERNAME=gitea_admin")
@@ -367,7 +366,7 @@ func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
 	if !strings.Contains(st["primary.stage"], "phase=staged") || !strings.Contains(st["region-b.stage"], "phase=staged") {
 		t.Fatalf("stage results: primary %q, region-b %q", st["primary.stage"], st["region-b.stage"])
 	}
-	if !strings.Contains(st["region-b.stage.report"], "chart bp-foo 1.0.0 -> 1.1.0") {
+	if !strings.Contains(st["region-b.stage.report"], `image platform/foo/chart/values.yaml: tag: "1.1.0"`) {
 		t.Fatalf("the follower's report is not recorded: %q", st["region-b.stage.report"])
 	}
 	if r.remote("main") != f.main || r.followerRef("main") != r.followerMain {
@@ -384,7 +383,7 @@ func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no follower Job was applied: %v", err)
 	}
-	for _, bad := range []string{"__PHASE__", "__REGION__", "__JOB__", "LOCAL_PREFIX", "SOURCE_REF", "/secondary-mirror/"} {
+	for _, bad := range []string{"__PHASE__", "__REGION__", "__JOB__", "LOCAL_PREFIX", "SOURCE_REF", "PIN_EXTRACTOR"} {
 		if strings.Contains(string(applied), bad) {
 			t.Fatalf("the applied follower Job still holds %s:\n%s", bad, applied)
 		}
@@ -469,7 +468,7 @@ func newRunFixtureFrom(t *testing.T, f *fixture, req releaseRequest, conflict bo
 	}
 	f.write(r.kubeconfigs, "region-b.yaml", "apiVersion: v1\nkind: Config\n")
 	f.write(r.stub, "cutover-hr.json", r.cutoverHelmReleaseJSON())
-	in := &releaseInputs{mirror: corev1.Container{Env: []corev1.EnvVar{plain("UPSTREAM_REPO_URL", "file://"+f.upstream)}}, upstreamPrefix: upstreamPrefix, follower: followerMirrorJob(r.followerURL), followerNS: "gitea"}
+	in := &releaseInputs{base: corev1.Container{Env: []corev1.EnvVar{plain("UPSTREAM_REPO_URL", "file://"+f.upstream)}}, upstreamPrefix: upstreamPrefix, follower: followerReleaseJob(r.followerURL), followerNS: "gitea"}
 	m, err := in.followerJobManifest(req)
 	if err != nil {
 		t.Fatal(err)
@@ -886,6 +885,54 @@ func TestReleaseRunDeliversOneRegionThroughTheCandidatesMechanism(t *testing.T) 
 	}
 	if st["region-b.promotedTo"] != bStaged || st["primary.promotedTo"] != "" {
 		t.Fatalf("the state: region-b.promotedTo %q (want %s), primary.promotedTo %q", st["region-b.promotedTo"], bStaged, st["primary.promotedTo"])
+	}
+}
+
+// A candidate whose render lacks the release base stops at stage, and one whose
+// release base has no follower Job stops before its delivery runs while the
+// Sovereign has a follower region: each names what the render lacks, and no
+// main moves in any region.
+func TestReleaseRunRefusesACandidateWhoseRenderLacksTheReleaseBase(t *testing.T) {
+	t.Parallel()
+	const followerKey = "  follower-job.yaml: |\n{{ tpl (.Files.Get \"files/follower-job.yaml\") . | indent 4 }}\n"
+	noBase := strings.SplitN(cutoverFixtureSteps, "---\n", 2)[1]
+	noFollower := strings.Replace(cutoverFixtureSteps, followerKey, "", 1)
+	if strings.Contains(noBase, "name: cutover-release\n") || noFollower == cutoverFixtureSteps {
+		t.Fatal("the fixture's steps no longer hold the release base and its follower Job this test removes")
+	}
+	for _, c := range []struct{ name, steps, failsAt, want string }{
+		{"no release base", noBase, "stage", "renders no ConfigMap cutover-release, which a delivery runs"},
+		{"no follower Job", noFollower, "deliver", "this Sovereign has follower regions, and the render has no follower Job (cutover-release, follower-job.yaml)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			id, _ := f.candidate(1, func(w string) {
+				f.candidateCutoverRelease(step03Marker(candidateCutover))(w)
+				f.write(w+"/"+cutoverChartPath, "templates/steps.yaml", c.steps)
+			})
+			req := releaseRequest{Candidate: id, Credential: &testCredential, Region: "region-b"}
+			r := newRunFixtureFrom(t, f, req, false)
+			r.putPullSecret()
+			r.env = []string{"PULL_SECRET=" + releasePull, "RELEASE_REGION=region-b"}
+			out, code := r.run("stage", req)
+			if c.failsAt == "deliver" {
+				if code != 0 {
+					t.Fatalf("stage: exit %d\n%s", code, out)
+				}
+				out, code = r.run("deliver", req)
+			}
+			st := r.status()
+			if code == 0 || st["phase"] != "failed" || !strings.Contains(st["message"], c.want) {
+				t.Fatalf("%s: exit %d, phase %q, message %q; want it to fail and say %q\n%s", c.failsAt, code, st["phase"], st["message"], c.want, out)
+			}
+			if _, err := os.Stat(r.stub + "/step03-ran-" + candidateCutover); err == nil {
+				t.Error("step 03 of the candidate ran")
+			}
+			if r.remote("main") != f.main || r.followerRef("main") != r.followerMain {
+				t.Fatal("a main moved")
+			}
+		})
 	}
 }
 

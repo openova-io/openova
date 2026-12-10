@@ -53,7 +53,7 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
     app.kubernetes.io/component: cutover-step
-    bp.openova.io/cutover-order: "4"
+    bp.openova.io/cutover-order: "2"
     bp.openova.io/cutover-mode: "daemonset-wait"
     bp.openova.io/cutover-daemonset: "registry-pivot"
 data:

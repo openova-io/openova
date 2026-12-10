@@ -51,9 +51,9 @@ package bootstrapkit
 //  6. the endpoints that the steps of the self-sovereign cutover point pods at
 //     after the install (platform/self-sovereign-cutover/chart/values.yaml with
 //     the overrides of slot 06a: the local Gitea and Harbor, the public
-//     registry name, the upstream of the mirror and of the prewarm of a
-//     follower region, the download of skopeo that the prewarm makes, the
-//     pull-through upstreams, of which there must be one at least) are
+//     registry name, the origin registry the prewarm of a follower region
+//     copies from (closureCopy.originHost), the pull-through upstreams, of
+//     which there must be one at least) are
 //     admitted on both sides under default deny, so a step that moves an
 //     endpoint fails here;
 //  7. read from the source, each task back end of the model gateway
@@ -159,21 +159,17 @@ var n163Edges = []n162Edge{
 	// steps (platform/self-sovereign-cutover/chart/templates, in the order of
 	// the label bp.openova.io/cutover-order). Step 6 of the test derives the
 	// same edges from the cutover's own values.
-	// gitea-mirror: the Job of namespace catalyst pushes to the local Gitea;
-	// in a follower region its Job runs in namespace gitea and clones
-	// upstream.repoURL from github.com.
+	// upstream-flip and the Jobs of a release write the local Gitea from
+	// namespace catalyst.
 	{from: "catalyst", to: "gitea", port: 3000},
-	{from: "gitea", to: "dns:github.com", port: 443},
-	// harbor-projects, harbor-prewarm: the Jobs of
-	// namespace catalyst call harbor-core; in a follower region the prewarm Job
-	// runs in namespace harbor, downloads skopeo from its GitHub release
-	// (skopeo.url; github.com redirects to the release-asset host), copies
-	// from ghcr.io and pushes to registry.<fqdn> through the region's gateway.
+	// The day-two reconciler of namespace catalyst calls harbor-core; in a
+	// follower region the prewarm Job of harbor-prewarm runs in namespace
+	// harbor, copies from closureCopy.originHost (ghcr.io, whose blobs come
+	// from pkg-containers) and pushes to registry.<fqdn> through the region's
+	// gateway.
 	{from: "catalyst", to: "harbor", port: 8080},
 	{from: "harbor", to: "dns:ghcr.io", port: 443},
 	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
-	{from: "harbor", to: "dns:github.com", port: 443},
-	{from: "harbor", to: "dns:" + n163ReleaseAssetHost, port: 443},
 	{from: "harbor", to: "dns:registry.t99.omani.works", port: 443},
 	{from: "harbor", to: "entity:ingress", port: 443},
 	// registry-pivot: containerd of the nodes and the seed peers of Dragonfly
@@ -212,8 +208,13 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 // guacamole or catalyst-system writes to the S3 gateway, and no pod of
 // seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
 // the bridge port of NewAPI, and Harbor and NewAPI sign on through
-// auth.<fqdn>, never at Keycloak's Service.
+// auth.<fqdn>, never at Keycloak's Service. No pod of namespace gitea clones
+// from github.com: a release fetches the upstream in namespace catalyst and
+// pushes it to Gitea. No pod of namespace harbor downloads from github.com:
+// the follower's prewarm runs sovereign-ops closure-copy from ghcr.io.
 var n163Unconfigured = []n162Edge{
+	{from: "gitea", to: "dns:github.com", port: 443},
+	{from: "harbor", to: "dns:github.com", port: 443},
 	{from: "dragonfly", to: "harbor", port: 8080},
 	{from: "oidc-gate", to: "guacamole", port: 8080},
 	{from: "entity:ingress", to: "guacamole", port: 8080},
@@ -278,10 +279,6 @@ func n163Policy(t *testing.T, obj map[string]any) n164Policy {
 	return p
 }
 
-// n163ReleaseAssetHost is the host GitHub redirects a release download of
-// github.com to (formerly objects.githubusercontent.com).
-const n163ReleaseAssetHost = "release-assets.githubusercontent.com"
-
 // n163OpenTargets are the dial table's destinations that admit every source
 // and are under no default deny, with the peer the policy judges each as: the
 // API server and the gateway's Service (both on 443). A deny row out of a
@@ -299,12 +296,9 @@ type n163Cutover struct {
 	HarborInternalURL string
 	HarborPublicURL   string
 	GiteaInternalURL  string
-	RepoURL           string
-	UpstreamPrefix    string
+	OriginURL         string
 	ProxyUpstreams    []string
-	FollowerGiteaNS   string
 	FollowerHarborNS  string
-	SkopeoURL         string
 }
 
 // n163CutoverEndpoints reads the cutover's values and slot 06a.
@@ -320,36 +314,29 @@ func n163CutoverEndpoints(t *testing.T, root string) n163Cutover {
 			HarborPublicURL   string `yaml:"harborPublicURL"`
 			GiteaInternalURL  string `yaml:"giteaInternalURL"`
 		} `yaml:"sovereign"`
-		Upstream struct {
-			RepoURL string `yaml:"repoURL"`
-		} `yaml:"upstream"`
-		HelmRepositories struct {
-			UpstreamPrefix string `yaml:"upstreamPrefix"`
-		} `yaml:"helmRepositories"`
+		ClosureCopy struct {
+			OriginHost   string `yaml:"originHost"`
+			OriginScheme string `yaml:"originScheme"`
+		} `yaml:"closureCopy"`
 		Harbor struct {
 			ProxyProjects []struct {
 				UpstreamURL string `yaml:"upstreamURL"`
 			} `yaml:"proxyProjects"`
 		} `yaml:"harbor"`
 		SecondaryRegions struct {
-			GiteaNS  string `yaml:"secondaryGiteaNamespace"`
 			HarborNS string `yaml:"secondaryHarborNamespace"`
 		} `yaml:"secondaryRegions"`
-		Skopeo struct {
-			Version string `yaml:"version"`
-			URL     string `yaml:"url"`
-		} `yaml:"skopeo"`
 	}
 	if err := yaml.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
 	c := n163Cutover{
 		HarborInternalURL: v.Sovereign.HarborInternalURL, HarborPublicURL: v.Sovereign.HarborPublicURL,
-		GiteaInternalURL: v.Sovereign.GiteaInternalURL, RepoURL: v.Upstream.RepoURL,
-		UpstreamPrefix:  v.HelmRepositories.UpstreamPrefix,
-		FollowerGiteaNS: v.SecondaryRegions.GiteaNS, FollowerHarborNS: v.SecondaryRegions.HarborNS,
-		// skopeoFetch (_helpers.tpl of the cutover) downloads printf(url, version).
-		SkopeoURL: strings.Replace(v.Skopeo.URL, "%s", v.Skopeo.Version, 1),
+		GiteaInternalURL: v.Sovereign.GiteaInternalURL,
+		// The follower prewarm copies from <originScheme>://<originHost>
+		// (secondary-harbor-prewarm-script-configmap.yaml of the cutover).
+		OriginURL:        v.ClosureCopy.OriginScheme + "://" + v.ClosureCopy.OriginHost,
+		FollowerHarborNS: v.SecondaryRegions.HarborNS,
 	}
 	for _, p := range v.Harbor.ProxyProjects {
 		c.ProxyUpstreams = append(c.ProxyUpstreams, p.UpstreamURL)
@@ -906,12 +893,10 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if giteaNS == "" {
 		t.Errorf("sovereign.giteaInternalURL %s names no in-cluster Service", giteaHost)
 	}
-	for _, step := range []string{"gitea-mirror", "gitea-token-mint"} {
-		admits(step, cut.ReleaseNS, giteaNS, giteaPort)
+	for _, writer := range []string{"upstream-flip", "the release"} {
+		admits(writer, cut.ReleaseNS, giteaNS, giteaPort)
 	}
 	admits("upstream-flip", "flux-system", giteaNS, giteaPort)
-	repoHost, _, repoPort := n163Host(t, cut.RepoURL)
-	admits("gitea-mirror (follower region)", cut.FollowerGiteaNS, "dns:"+repoHost, repoPort)
 	harborHost, harborNS, harborPort := n163Host(t, cut.HarborInternalURL)
 	if harborNS == "" {
 		t.Errorf("sovereign.harborInternalURL %s names no in-cluster Service", harborHost)
@@ -919,27 +904,18 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if p, ok := podPort[harborPort]; ok {
 		harborPort = p
 	}
-	for _, step := range []string{"harbor-projects", "harbor-prewarm"} {
-		admits(step, cut.ReleaseNS, harborNS, harborPort)
-	}
+	admits("daytwo-harbor-reconciler", cut.ReleaseNS, harborNS, harborPort)
 	if len(cut.ProxyUpstreams) == 0 {
 		t.Error("the cutover's values hold no harbor.proxyProjects with an upstreamURL: the upstreams of the pull-through projects are not checked")
 	}
 	for _, up := range cut.ProxyUpstreams {
 		upHost, _, upPort := n163Host(t, up)
-		admits("harbor-projects", harborNS, "dns:"+upHost, upPort)
+		admits("Harbor's pull-through projects", harborNS, "dns:"+upHost, upPort)
 	}
-	prefixHost, _, prefixPort := n163Host(t, cut.UpstreamPrefix)
-	admits("harbor-prewarm (follower region)", cut.FollowerHarborNS, "dns:"+prefixHost, prefixPort)
-	if prefixHost == "ghcr.io" {
+	originHost, _, originPort := n163Host(t, cut.OriginURL)
+	admits("harbor-prewarm (follower region)", cut.FollowerHarborNS, "dns:"+originHost, originPort)
+	if originHost == "ghcr.io" {
 		admits("harbor-prewarm (follower region)", cut.FollowerHarborNS, "dns:pkg-containers.githubusercontent.com", 443)
-	}
-	// The prewarm Job's image has no skopeo: skopeo_fetch downloads it from
-	// skopeo.url first, a GitHub release that github.com redirects.
-	skopeoHost, _, skopeoPort := n163Host(t, cut.SkopeoURL)
-	admits("harbor-prewarm (follower region), skopeo", cut.FollowerHarborNS, "dns:"+skopeoHost, skopeoPort)
-	if skopeoHost == "github.com" {
-		admits("harbor-prewarm (follower region), skopeo", cut.FollowerHarborNS, "dns:"+n163ReleaseAssetHost, 443)
 	}
 	publicHost, _, publicPort := n163Host(t, cut.HarborPublicURL)
 	if publicHost != "registry.t99.omani.works" {

@@ -41,13 +41,15 @@
 # another block) and the just-pushed catalyst SHA tags passed by
 # catalyst-build. A run started by hand warms the list of one ref.
 #
-# The copy IS the copy of the sovereignty-cutover 03-harbor-prewarm Job: its
-# skopeo (skopeo_fetch, the one pinned version of values skopeo) and its copy
-# function offlinemirror_copy (--multi-arch all, --preserve-digests: a list is
-# copied entry by entry, then its own bytes), cut from the chart's render by
-# scripts/cutover-copy-functions.sh, both from this workflow's own commit
-# (github.workflow_sha), with the same parallel fan-out and OUTER
-# per-image retry. Until 24 Nov 2026 this file ran its own `skopeo copy` at the
+# The copy is one pinned skopeo (the install step's SKOPEO_VERSION, SKOPEO_URL
+# and SKOPEO_SHA256: the file runs only if its sha256 matches) with
+# --multi-arch all --preserve-digests: a list is copied entry by entry, then
+# its own bytes, under ghcr's digest, with a parallel fan-out and an OUTER
+# per-image retry. The cutover's step 03 copies a Sovereign's closure with
+# `sovereign-ops closure-copy`, which reads a signed bill of materials; the
+# images of an arbitrary ref have none, so this file keeps its own skopeo
+# (the step's old copy functions, which this file used to cut from the chart,
+# were deleted with it). Until 24 Nov 2026 this file ran its own `skopeo copy` at the
 # default --multi-arch system: it wrote the linux/amd64 child of each list under
 # the tag, so a node that pulled before the cutover ran
 # catalyst-api:4166721@sha256:3097ff33... (the child) and, after the cutover,
@@ -138,8 +140,8 @@ jobs:
       PREWARM_PARALLELISM: '6'
       PREWARM_COPY_ATTEMPTS: '3'
       PREWARM_SKOPEO_TIMEOUT: '1200s'
-      # offlinemirror_copy verifies the destination's certificate (the public
-      # front door), as this copy always did.
+      # The copy verifies the destination's certificate (the public front
+      # door), as this copy always did.
       PREWARM_DEST_TLS_VERIFY: 'true'
     steps:
       - name: Checkout openova (public source — the catalyst + component charts)
@@ -149,11 +151,11 @@ jobs:
           path: openova-src
           ref: ${{ inputs.ref || '' }}
 
-      # The copy (scripts/cutover-copy-functions.sh and the cutover chart it
-      # cuts the functions from) comes from this workflow's own commit, never
-      # from the ref being warmed: a ref older than the script has neither, and
-      # a run by hand for it would warm nothing. Only the image list is the ref's.
-      - name: Checkout openova at this workflow's own commit (the copy)
+      # The reader of the values pins (scripts/values-image-pins.sh) comes from
+      # this workflow's own commit, never from the ref being warmed: a ref older
+      # than the script lacks it, and a run by hand for it would warm nothing.
+      # Only the image list is the ref's.
+      - name: Checkout openova at this workflow's own commit (the pins reader)
         uses: actions/checkout@v4
         with:
           repository: openova-io/openova
@@ -161,7 +163,6 @@ jobs:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: |
             scripts
-            platform/self-sovereign-cutover
 
       - name: Set up the Go of tools/guards (the image list builder)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -169,18 +170,36 @@ jobs:
           go-version-file: openova-src/tools/guards/go.mod
           cache: false
 
-      - name: Install helm, then step 03's copy functions and skopeo
+      # The one skopeo of this workflow: the static build of lework/skopeo-binary
+      # (1.16.1 is the first that copies a list whole with --multi-arch all
+      # --preserve-digests), run only when its sha256 matches. Three attempts,
+      # each curl --max-time 600; a file of another sha256 is deleted and fetched
+      # again. No apt skopeo: that would be a second, unpinned version.
+      - name: Install skopeo (pinned, sha256-checked)
+        env:
+          SKOPEO_VERSION: '1.16.1'
+          SKOPEO_URL: 'https://github.com/lework/skopeo-binary/releases/download/v1.16.1/skopeo-linux-amd64'
+          SKOPEO_SHA256: '8813fb7fcd7a723196ac287683dd929d280f6fe7f0782eace452fe1e3ff2b7eb'
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
-          helm version --short
-          sh openova-workflow/scripts/cutover-copy-functions.sh openova-workflow/platform/self-sovereign-cutover/chart >"${RUNNER_TEMP}/copy-functions.sh"
-          # The reader of the values pins, like the copy, from this workflow's own commit.
+          # The reader of the values pins, from this workflow's own commit.
           cp openova-workflow/scripts/values-image-pins.sh "${RUNNER_TEMP}/values-image-pins.sh"
-          mkdir -p "${RUNNER_TEMP}/skopeo"
-          sh -c '. "$1"; skopeo_fetch "$2" "[warmup]"' sh "${RUNNER_TEMP}/copy-functions.sh" "${RUNNER_TEMP}/skopeo"
-          echo "${RUNNER_TEMP}/skopeo" >>"${GITHUB_PATH}"
-          "${RUNNER_TEMP}/skopeo/skopeo" --version
+          sd="${RUNNER_TEMP}/skopeo"; mkdir -p "${sd}"; n=1; got=""
+          while :; do
+            if curl -fsSL --retry 3 --max-time 600 -o "${sd}/skopeo" "${SKOPEO_URL}"; then
+              got=$(sha256sum "${sd}/skopeo" | cut -c1-64)
+              [ "${got}" = "${SKOPEO_SHA256}" ] && break
+            fi
+            rm -f "${sd}/skopeo"
+            if [ "${n}" -ge 3 ]; then
+              echo "::error title=warmup skopeo::skopeo ${SKOPEO_VERSION} from ${SKOPEO_URL} was not fetched at sha256 ${SKOPEO_SHA256} in ${n} attempts (last: ${got:-no file})"
+              exit 1
+            fi
+            n=$((n+1)); sleep 5
+          done
+          chmod 0755 "${sd}/skopeo"
+          echo "${sd}" >>"${GITHUB_PATH}"
+          "${sd}/skopeo" --version
 
       - name: Guard — warmup secret present
         run: |
@@ -319,14 +338,11 @@ jobs:
 
           cpdir="/tmp/warmup-copies"; rm -rf "${cpdir}"; mkdir -p "${cpdir}"
 
-          # Step 03's copy functions (the step before cut them from the render).
-          . "${RUNNER_TEMP}/copy-functions.sh"
-
           # copy_one — ghcr.io/openova-io/openova/X:tag → HARBOR_HOST/openova-io/openova/X:tag
           # (drop the `ghcr.io/` prefix, keep the rest identical → lands under the
           # hosted `openova-io` project the registries.yaml rewrite targets) with
-          # step 03's offlinemirror_copy --multi-arch all: the tag keeps ghcr's
-          # digest, the list with every entry. OUTER per-image retry loop
+          # the pinned skopeo, --multi-arch all --preserve-digests: the tag keeps
+          # ghcr's digest, the list with every entry. OUTER per-image retry loop
           # (PREWARM_COPY_ATTEMPTS) wraps the inner --retry-times 5, with a global
           # --command-timeout so a stalled connection can't hang forever. Branch on
           # the copy's REAL exit status.
@@ -337,7 +353,10 @@ jobs:
             attempt=1; rc=1; : >"${cpdir}/${slug}.log"
             while [ "${attempt}" -le "${PREWARM_COPY_ATTEMPTS}" ]; do
               echo "[warmup] copy ${up} attempt ${attempt}/${PREWARM_COPY_ATTEMPTS}" >>"${cpdir}/${slug}.log"
-              if offlinemirror_copy "${up}" "${GHCR_USER}:${GHCR_PAT}" "${lref}" --multi-arch all >>"${cpdir}/${slug}.log" 2>&1; then
+              if skopeo --command-timeout "${PREWARM_SKOPEO_TIMEOUT}" copy --insecure-policy --preserve-digests --multi-arch all --retry-times 5 \
+                  --src-creds="${GHCR_USER}:${GHCR_PAT}" --dest-creds="${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
+                  --dest-tls-verify="${PREWARM_DEST_TLS_VERIFY}" --src-tls-verify=true \
+                  "docker://${up}" "docker://${lref}" >>"${cpdir}/${slug}.log" 2>&1; then
                 rc=0; break
               else
                 rc=$?

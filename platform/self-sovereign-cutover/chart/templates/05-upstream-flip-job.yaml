@@ -53,7 +53,7 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
     app.kubernetes.io/component: cutover-step
-    bp.openova.io/cutover-order: "5"
+    bp.openova.io/cutover-order: "3"
     bp.openova.io/cutover-mode: "job"
 data:
   stepName: upstream-flip

@@ -5,9 +5,9 @@ Plane-isolation carve-out for the cutover Job namespace.
 The cutover step Jobs run in THIS chart's release namespace (the `catalyst`
 ns — slot 06a `targetNamespace: catalyst`). Several steps must dial the
 platform-plane apps gitea / harbor / openbao directly:
-  - step 01 (gitea-mirror)               -> gitea-http.gitea.svc
-  - step 02/03 (harbor-projects/prewarm) -> harbor-core.harbor.svc
-  - step 09 (gitea-token-mint)           -> gitea-http.gitea.svc
+  - step 1 (harbor-prewarm)    -> harbor-core.harbor.svc
+  - step 3 (upstream-flip)     -> gitea-http.gitea.svc
+  - step 4 (egress-block-test) -> harbor-core.harbor.svc
 
 History — two topologies this carve-out must serve:
   (A) PRE-#4325 (#3642/#3821): gitea/harbor/openbao ran INSIDE the mgmt

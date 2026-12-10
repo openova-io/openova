@@ -42,8 +42,8 @@ package bootstrapkit
 //     resolvers of the propagation panel, the WHOIS servers,
 //     the parent domains), are each admitted to the pods that dial them, or a
 //     row of intended-denials.yaml of the namespace names them; no host of the
-//     deny-egress hold (callHomeAssertion.hosts, blockedDomains) nor of the
-//     step's pre-hold self-heal is admitted to the pods of step
+//     deny-egress hold (callHomeAssertion.hosts, blockedDomains) nor any
+//     outside host the other pods of catalyst are granted is admitted to the pods of step
 //     egress-block-test, and a row names each; no list may be empty; the
 //     labels the rules select by are the labels the charts and the code give
 //     the pods;
@@ -100,7 +100,7 @@ var n164Parents = []string{"omani.works", "omani.homes"}
 
 // n164Edge is one flow from an end to an end, on the port and the protocol
 // (empty: TCP) the destination listens on. An end is a namespace, with pod
-// labels after a slash ("catalyst/cutover.openova.io/step=gitea-mirror");
+// labels after a slash ("catalyst/cutover.openova.io/step=harbor-prewarm");
 // "org", a pod of an Organization; "entity:<name>"; "dns:<name>"; or
 // "ip:<address>". peer: the far end runs in the other region.
 type n164Edge struct {
@@ -967,24 +967,12 @@ func n164Read(t *testing.T, root string, path ...string) string {
 // hosts its pods dial.
 type n164CutoverValues struct {
 	Upstream struct {
-		RepoURL             string `yaml:"repoURL"`
-		MothershipHarborURL string `yaml:"mothershipHarborURL"`
+		RepoURL string `yaml:"repoURL"`
 	} `yaml:"upstream"`
-	Skopeo struct {
-		Version string `yaml:"version"`
-		URL     string `yaml:"url"`
-	} `yaml:"skopeo"`
-	HelmRepositories struct {
-		UpstreamPrefix string `yaml:"upstreamPrefix"`
-	} `yaml:"helmRepositories"`
-	TofuProviders struct {
-		OriginPrefix string `yaml:"originPrefix"`
-	} `yaml:"tofuProviders"`
-	OfflineMirror struct {
-		HostProjects []struct {
-			Host string `yaml:"host"`
-		} `yaml:"hostProjects"`
-	} `yaml:"offlineMirror"`
+	ClosureCopy struct {
+		OriginHost   string `yaml:"originHost"`
+		OriginScheme string `yaml:"originScheme"`
+	} `yaml:"closureCopy"`
 	EgressTest struct {
 		BlockedDomains []string `yaml:"blockedDomains"`
 		FrontDoor      struct {
@@ -999,9 +987,7 @@ type n164CutoverValues struct {
 // n164Also are the hosts a registry or a download answers from beside its
 // own: Docker Hub gives its token at auth.docker.io and its blobs from
 // production.cloudflare.docker.com; ghcr.io serves its blobs from
-// pkg-containers.githubusercontent.com; github.com redirects a release
-// download to n163ReleaseAssetHost. skopeo reads docker.io at
-// registry-1.docker.io.
+// pkg-containers.githubusercontent.com.
 var n164Also = map[string][]string{
 	"docker.io":            {"registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"},
 	"registry-1.docker.io": {"auth.docker.io", "production.cloudflare.docker.com"},
@@ -1011,30 +997,22 @@ var n164Also = map[string][]string{
 
 // n164CutoverDialers are the pods of namespace catalyst that dial the
 // outside source each key of the cutover's values names (the reference text
-// of the key in the pod's template in brackets): gitea-mirror and
-// mirror-resync clone the upstream (upstream.repoURL); harbor-prewarm, the
-// day-two reconciler and the release (which runs the candidate's step 03 as
-// its prewarm) download skopeo (skopeoFetch) and copy from the registries. The
-// test Job of egress-block-test is in no row: what it dials outside before
-// the hold is a row of intended-denials.yaml.
+// of the key in the pod's template in brackets): the release fetches the
+// upstream (upstream.repoURL, release-region.sh); harbor-prewarm, the day-two
+// reconciler and the release (which runs the candidate's step 03 as its
+// prewarm) copy from the origin registry with sovereign-ops closure-copy
+// (closureCopy.originHost). The test Job of egress-block-test is in no row:
+// what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
-	"upstream.repoURL":                {"cutover.openova.io/step=gitea-mirror", "app.kubernetes.io/component=mirror-resync", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"skopeo.url":                      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"upstream.mothershipHarborURL":    {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"helmRepositories.upstreamPrefix": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"tofuProviders.originPrefix":      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
-	"offlineMirror.hostProjects":      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"upstream.repoURL":       {"app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
 }
 
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
 var n164Reference = map[string]string{
-	"upstream.repoURL":                "upstream.repoURL",
-	"skopeo.url":                      "skopeoFetch",
-	"upstream.mothershipHarborURL":    "mothershipHost",
-	"helmRepositories.upstreamPrefix": "upstreamPrefix",
-	"tofuProviders.originPrefix":      "tofuProviders",
-	"offlineMirror.hostProjects":      "hostProjectMapInline",
+	"upstream.repoURL":       "upstream.repoURL",
+	"closureCopy.originHost": "closureCopy.originHost",
 }
 
 // n164Denied are the rows of intended-denials.yaml: per namespace and
@@ -1180,14 +1158,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Fatal(err)
 	}
 	urls := map[string][]string{
-		"upstream.repoURL":                {c.Upstream.RepoURL},
-		"skopeo.url":                      {strings.Replace(c.Skopeo.URL, "%s", c.Skopeo.Version, 1)},
-		"upstream.mothershipHarborURL":    {c.Upstream.MothershipHarborURL},
-		"helmRepositories.upstreamPrefix": {c.HelmRepositories.UpstreamPrefix},
-		"tofuProviders.originPrefix":      {"oci://" + c.TofuProviders.OriginPrefix},
+		"upstream.repoURL":       {c.Upstream.RepoURL},
+		"closureCopy.originHost": {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
 	}
-	for _, hp := range c.OfflineMirror.HostProjects {
-		urls["offlineMirror.hostProjects"] = append(urls["offlineMirror.hostProjects"], "https://"+hp.Host)
+	if c.ClosureCopy.OriginHost == "" || c.ClosureCopy.OriginScheme == "" {
+		urls["closureCopy.originHost"] = nil
 	}
 	deniedRaw := n164Read(t, root, "platform", "network-policies", "audit", "intended-denials.yaml")
 	var denials []n164Denial
@@ -1239,9 +1214,6 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 				}
 				host, _, port := n163Host(t, u)
 				hosts := append([]string{host}, n164Also[host]...)
-				if host == "github.com" && key == "skopeo.url" {
-					hosts = append(hosts, n163ReleaseAssetHost)
-				}
 				for _, h := range hosts {
 					if h == "docker.io" {
 						continue
@@ -1262,8 +1234,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 			dynamic = append(dynamic, n164Edge{from: "catalyst/" + pod, to: "entity:remote-node", port: 6443})
 		}
 	}
-	if follower < 6 {
-		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps gitea-mirror, harbor-prewarm, upstream-flip and egress-block-test, mirror-resync and the release do", follower)
+	if follower != 4 {
+		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip and egress-block-test and the release do", follower)
 	}
 	// The front door the test Job samples, and the hosts of the hold, which
 	// it must find closed.
@@ -1283,8 +1255,12 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	if len(c.EgressTest.CallHomeAssertion.Hosts) == 0 || len(c.EgressTest.BlockedDomains) == 0 {
 		t.Error("the cutover's values hold no egressTest.callHomeAssertion.hosts or no egressTest.blockedDomains: the hosts of the hold are not checked")
 	}
-	selfHeal := []string{"github.com", n163ReleaseAssetHost, "ghcr.io", "pkg-containers.githubusercontent.com", "harbor.openova.io", "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"}
-	for _, h := range append(append([]string{}, holdHosts...), selfHeal...) {
+	// The outside hosts other pods of namespace catalyst are granted (the
+	// release fetches github.com; harbor-prewarm, the day-two reconciler and
+	// the release copy from ghcr.io): the pods of egress-block-test must find
+	// them closed too.
+	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com"}
+	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {
 		dynamicNot = append(dynamicNot, n164Edge{from: testJob, to: "dns:" + h, port: 443})
 		if !n164DeniedFor(denials, "catalyst", h, "egress-block-test") {
 			t.Errorf("no row of intended-denials.yaml names %s for the pods of step egress-block-test", h)

@@ -129,6 +129,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
@@ -2138,13 +2139,12 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		})
 	}
 
-	_ = patchCutoverStatus(ctx, deps, map[string]string{
-		"cutoverComplete":   "true",
+	_ = patchCutoverStatus(ctx, deps, cutoverphase.Complete(map[string]string{
 		"cutoverFinishedAt": finishedAt.Format(time.RFC3339),
 		"currentStep":       "",
 		"currentStepIndex":  strconv.Itoa(totalSteps),
 		"progressPercent":   "100",
-	})
+	}))
 	h.publishCutoverEvent(bus, cutoverEvent{
 		Time:    finishedAt.Format(time.RFC3339),
 		Phase:   cutoverPhaseCompleted,
@@ -2655,9 +2655,8 @@ func (h *Handler) ResumeInterruptedCutover(ctx context.Context) {
 		return
 	} else if sealed {
 		if deps != nil {
-			if status, rerr := readCutoverStatus(ctx, deps); rerr == nil && status["cutoverComplete"] != "true" {
-				_ = patchCutoverStatus(ctx, deps, map[string]string{"cutoverComplete": "true"})
-				h.log.Info("cutover-resume: already complete (sealed); backfilled reverted status ConfigMap, fired nothing")
+			if status, rerr := readCutoverStatus(ctx, deps); rerr == nil && cutoverphase.Backfill(status, func(f map[string]string) error { return patchCutoverStatus(ctx, deps, f) }) {
+				h.log.Info("cutover-resume: already complete (sealed); backfilled the status ConfigMap, fired nothing")
 			} else {
 				h.log.Info("cutover-resume: already complete (sealed); nothing to resume")
 			}
@@ -2674,7 +2673,8 @@ func (h *Handler) ResumeInterruptedCutover(ctx context.Context) {
 	}
 
 	if status["cutoverComplete"] == "true" {
-		// Already done — nothing to resume.
+		// Already done — nothing to resume but a phase it may lack.
+		cutoverphase.Backfill(status, func(f map[string]string) error { return patchCutoverStatus(ctx, deps, f) })
 		return
 	}
 	if status["cutoverStartedAt"] == "" {

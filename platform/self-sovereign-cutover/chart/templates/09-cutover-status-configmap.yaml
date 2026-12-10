@@ -71,7 +71,7 @@ data:
   cutoverFinishedAt: ""
   currentStep: ""
   currentStepIndex: "0"
-  totalSteps: "7"
+  totalSteps: "4"
   progressPercent: "0"
   failedStep: ""
   lastError: ""
@@ -81,14 +81,6 @@ data:
    Initial empty placeholders included so a UI rendering this ConfigMap
    before /start has been called has something to bind to.
   */}}
-  step.gitea-mirror.startedAt: ""
-  step.gitea-mirror.finishedAt: ""
-  step.gitea-mirror.result: ""
-  step.gitea-mirror.jobName: ""
-  step.harbor-projects.startedAt: ""
-  step.harbor-projects.finishedAt: ""
-  step.harbor-projects.result: ""
-  step.harbor-projects.jobName: ""
   step.harbor-prewarm.startedAt: ""
   step.harbor-prewarm.finishedAt: ""
   step.harbor-prewarm.result: ""
@@ -105,8 +97,4 @@ data:
   step.egress-block-test.finishedAt: ""
   step.egress-block-test.result: ""
   step.egress-block-test.jobName: ""
-  step.gitea-token-mint.startedAt: ""
-  step.gitea-token-mint.finishedAt: ""
-  step.gitea-token-mint.result: ""
-  step.gitea-token-mint.jobName: ""
 {{- end }}

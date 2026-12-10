@@ -38,11 +38,12 @@
 #
 # Environment: PHASE CANDIDATE REGION DRY_RUN MAIN_SHA STAGED_SHA UPSTREAM_REPO_URL
 # UPSTREAM_BRANCH UPSTREAM_PREFIX GITEA_INTERNAL_URL GITEA_ORG GITEA_REPO
-# GITEA_USERNAME GITEA_PAT GITEA_ADMIN_USERNAME GITEA_ADMIN_PASSWORD PIN_EXTRACTOR
-# REPORT_MAX WORK MECHANISM_OUT CUTOVER_CHART_PATH CUTOVER_SLOT.
+# GITEA_USERNAME GITEA_PAT GITEA_ADMIN_USERNAME GITEA_ADMIN_PASSWORD
+# REPORT_MAX WORK MECHANISM_OUT CUTOVER_CHART_PATH CUTOVER_SLOT LIST_CHARTS
+# RELEASE_FROM RELEASE_PUBLIC_KEY_B64 ORIGIN_REGISTRY_CA_B64.
 set -eu
 export HOME="${HOME:-/tmp}"
-: "${REGION:=primary}" "${DRY_RUN:=false}" "${REPORT_MAX:=40}" "${PIN_EXTRACTOR:=}"
+: "${REGION:=primary}" "${DRY_RUN:=false}" "${REPORT_MAX:=40}"
 : "${MAIN_SHA:=}" "${STAGED_SHA:=}"
 : "${CUTOVER_CHART_PATH:=platform/self-sovereign-cutover/chart}"
 : "${CUTOVER_SLOT:=clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml}"
@@ -95,15 +96,19 @@ g() { git -c http.extraHeader="Authorization: Basic ${token_auth}" -c http.lowSp
 remote_sha() { g ls-remote "${local_url}" "refs/heads/$1" 2>"${work}/ls.err" | cut -f1 | head -n 1; }
 retry3() { _n=1; while :; do if "$@"; then return 0; fi; [ "${_n}" -ge 3 ] && return 1; _n=$((_n+1)); sleep 10; done; }
 
-# pins DIR: "<chart>\t<version>" per openova-io chart the kit folder pins, with
-# the shared extractor of cutover step 03 (03b); empty without it.
-pins() {
-  if [ -n "${PIN_EXTRACTOR}" ] && [ -r "${PIN_EXTRACTOR}" ]; then
-    ( . "${PIN_EXTRACTOR}" && bootstrapkit_pins "$1" "${UPSTREAM_PREFIX}" ) 2>/dev/null
-  fi
-}
-
 kit="clusters/_template/bootstrap-kit"
+# chart_pins <version> <file>: into <file>, "<chart>\t<tag>" per line, the chart
+# pins of release <version>, as closure-copy --list-charts writes them, with
+# the release key the bootstrap hands over (RELEASE_PUBLIC_KEY_B64) and the
+# origin's CA when the release base names one (ORIGIN_REGISTRY_CA_B64).
+chart_pins() {
+  set -- "$1" "$2"
+  if [ -n "${ORIGIN_REGISTRY_CA_B64:-}" ]; then
+    printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d >"${work}/origin-ca.pem" && set -- "$@" --from-ca "${work}/origin-ca.pem"
+  fi
+  _v="$1" _o="$2"; shift 2
+  ${LIST_CHARTS} --list-charts "${_o}" --version "${_v}" "$@" >"${work}/list.err" 2>&1
+}
 
 stage() {
   say "stage ${rc_ref} onto ${branch} of ${local_url} (dry run: ${DRY_RUN})"
@@ -156,15 +161,27 @@ stage() {
     git merge-base --is-ancestor "${before}" "${staged}" || fail "the staged commit does not contain ${branch}"
     git merge-base --is-ancestor "${cand}" "${staged}" || fail "the staged commit does not contain ${rc_ref}"
 
-    mkdir -p "${work}/before"
-    git archive "${before}" "${kit}" | tar -xf - -C "${work}/before"
-    pins "${work}/before/${kit}" >"${work}/pins.before"
-    pins "${kit}" >"${work}/pins.staged"
-    awk -F '\t' 'NR == FNR {o[$1] = $2; next} {n[$1] = $2}
-      END {
-        for (c in n) if (!(c in o)) print "chart " c " new " n[c]; else if (o[c] != n[c]) print "chart " c " " o[c] " -> " n[c]
-        for (c in o) if (!(c in n)) print "chart " c " removed " o[c]
-      }' "${work}/pins.before" "${work}/pins.staged" | sort | head -n "${REPORT_MAX}" | while IFS= read -r l; do report "${l}"; done
+    # The charts the candidate moves: the chart pins of the release this region
+    # runs (RELEASE_FROM) against the candidate's, each read by
+    # `sovereign-ops closure-copy --list-charts` (LIST_CHARTS: the command with
+    # its origin flags) from the release's signed bill of materials, which it
+    # verifies and copies nothing. The release base sets LIST_CHARTS; the
+    # bootstrap sets RELEASE_FROM from <region>.release, which a promote records
+    # in the state: it is empty only before the first promote of this region
+    # (or after a rollback), and the report says so.
+    if [ -z "${RELEASE_FROM:-}" ]; then
+      report "charts not listed: the release this region runs is not recorded (no promote recorded one: a first release, or a rollback since)"
+    elif [ -z "${LIST_CHARTS:-}" ]; then
+      report "charts not listed: the release base sets no LIST_CHARTS (a cutover chart older than this release)"
+    elif chart_pins "${RELEASE_FROM}" "${work}/pins.before" && chart_pins "${CANDIDATE}" "${work}/pins.staged"; then
+      awk -F '\t' 'NR == FNR {o[$1] = $2; next} {n[$1] = $2}
+        END {
+          for (c in n) if (!(c in o)) print "chart " c " new " n[c]; else if (o[c] != n[c]) print "chart " c " " o[c] " -> " n[c]
+          for (c in o) if (!(c in n)) print "chart " c " removed " o[c]
+        }' "${work}/pins.before" "${work}/pins.staged" | sort | head -n "${REPORT_MAX}" | while IFS= read -r l; do report "${l}"; done
+    else
+      report "charts not listed: closure-copy --list-charts failed: $(tail -n 1 "${work}/list.err")"
+    fi
     git diff --unified=0 --no-color "${before}" "${staged}" -- '*values.yaml' \
       | awk '/^\+\+\+ / {f = substr($2, 3); next} /^\+[ \t]*(image|repository|tag):/ {l = $0; sub(/^\+[ \t]*/, "", l); print "image " f ": " l}' \
       | head -n "${REPORT_MAX}" | while IFS= read -r l; do report "${l}"; done

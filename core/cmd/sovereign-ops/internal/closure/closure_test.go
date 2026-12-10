@@ -379,6 +379,36 @@ func TestRefusesTamperedArtifact(t *testing.T) {
 	})
 }
 
+// TestListChartsWritesPinsCopiesNothing: --list-charts verifies the bill and
+// the kit, writes the chart pins of the release to the file and writes
+// nothing to the Sovereign's registry; an unsigned bill writes no file.
+func TestListChartsWritesPinsCopiesNothing(t *testing.T) {
+	x := newFixture(t)
+	file := filepath.Join(t.TempDir(), "pins")
+	o := x.opts(t)
+	o.ListCharts = file
+	ev, err := Run(context.Background(), o)
+	if err != nil || len(ev) != 1 || !strings.Contains(ev[0], "1 chart pins written") {
+		t.Fatalf("list-charts: %q, %v", ev, err)
+	}
+	got, err := os.ReadFile(file) //nolint:gosec // a file of this test's temporary folder
+	if err != nil || string(got) != "bp-cilium\t1.4.2\n" {
+		t.Fatalf("pins file %q, %v", got, err)
+	}
+	if _, w := x.dest.log(); len(w) != 0 {
+		t.Fatalf("list-charts wrote %q to the Sovereign's registry", w)
+	}
+	other, _ := newKey(t)
+	o.Key = &other.PublicKey
+	o.ListCharts = filepath.Join(t.TempDir(), "pins")
+	if _, err := Run(context.Background(), o); err == nil {
+		t.Fatal("list-charts with a key that does not verify the bill: no error")
+	}
+	if _, err := os.Stat(o.ListCharts); !os.IsNotExist(err) {
+		t.Fatalf("a pins file was written for a bill that does not verify: %v", err)
+	}
+}
+
 // TestVerifyOnlyCopiesNothing: --verify-only reads only the Sovereign's
 // registry, writes nothing, passes on a whole release and names what is
 // missing: a tag moved to another manifest of its repository (the tag, the
@@ -745,6 +775,8 @@ func TestFlagCombinations(t *testing.T) {
 		{"--pack-repo without --git-credentials", append(append([]string{}, from...), "--pack-repo", "http://g/o/r")},
 		{"--git-credentials without --pack-repo", append(append([]string{}, from...), "--git-credentials", "/c")},
 		{"an argument", append(append([]string{}, from...), "extra")},
+		{"--list-charts beside --set-channel", append(append([]string{}, from...), "--list-charts", "/f", "--set-channel", "stable")},
+		{"--list-charts beside --pack-repo", append(append([]string{}, from...), "--list-charts", "/f", "--pack-repo", "http://g/o/r", "--git-credentials", "/c")},
 	} {
 		if _, err := parse(c.args, io.Discard); err == nil || err.Error() != usage {
 			t.Errorf("%s: error %v, want the usage", c.name, err)

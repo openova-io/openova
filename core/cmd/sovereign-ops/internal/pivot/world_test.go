@@ -95,7 +95,7 @@ func newWorld(t *testing.T, provider, mode string) *world {
 		baoAddr: "http://openbao.openbao.svc.cluster.local:8200", bootstrapCreds: folder("boot", bootKey),
 		bucketCreds: folder("bucket", bucketKey), anyDisk: true}
 	w.cms = map[string]map[string]string{
-		"catalyst/self-sovereign-cutover-status": {"step.01-gitea-mirror": "done"},
+		"catalyst/self-sovereign-cutover-status": {"step.03-harbor-prewarm": "done"},
 		"flux-system/sovereign-variables": {"PROVIDER": provider, "SOVEREIGN_DEPLOYMENT_ID": deployment, "SOVEREIGN_FQDN": "t42.omani.works",
 			"CLOUD_CREDENTIAL_MODE": mode, "OBJECT_STORAGE_BUCKET": "t42-state", "OBJECT_STORAGE_ENDPOINT": "https://obs.example.test",
 			"OBJECT_STORAGE_REGION": "me-east-215"},
