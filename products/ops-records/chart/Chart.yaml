@@ -1,0 +1,47 @@
+apiVersion: v2
+name: bp-ops-records
+description: |
+  ops-records — the operations records of the agent plane: the signals,
+  incidents, problems, judgements and feedback of each Organization, the
+  console routes catalyst-api proxies, the tool endpoint the agents call and
+  the decider that asks the judge agents of the operations Organization.
+  One Deployment (one replica) over its own CloudNativePG cluster, whose user
+  OpenBao sets and rotates (a static role, mounted as files).
+type: application
+# 0.1.0 (AIP-226): first release — Deployment (one replica, distroless
+# non-root 65532, read-only rootfs) + ClusterIP Service (8080 health and
+# POST /mcp, 8081 the console routes; never a NodePort, never a route) +
+# ServiceAccount + the judge policy ConfigMap + a private CNPG Cluster whose
+# user is a static role of the database engine of OpenBao (openova.dbBinder,
+# openova.dbCredentials) + a CiliumNetworkPolicy that opens 8081 to
+# catalyst-api pods only. Lockstep: blueprint.yaml 0.1.0 + bootstrap-kit
+# slot 83 pin 0.1.0. Image = ghcr.io/openova-io/ops-records:<appVersion>
+# (build-ops-records.yaml).
+version: 0.1.0
+# appVersion is the default image tag (ops-records.image in _helpers.tpl).
+appVersion: 0.1.0
+# A LIBRARY (SEC-290): platform/secrets-lib, the binder of the database
+# engine of OpenBao and the SecretProviderClass of its mounted credentials.
+# It renders nothing on its own; `helm dependency build` vendors it into
+# charts/ (gitignored) and into the packaged artifact.
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../../platform/secrets-lib/chart"
+keywords:
+  - ops-records
+  - incidents
+  - judgements
+  - agents
+  - openova-blueprint
+maintainers:
+  - name: OpenOva
+    url: https://github.com/openova-io/openova
+sources:
+  - https://github.com/openova-io/openova
+# Opt out of the hollow-chart guard (Blueprint-Release workflow / #181):
+# first-party product chart deploying a single Go service image with
+# Catalyst-authored resources — no bundled upstream Helm subchart (same shape
+# as bp-chargeback, bp-openova-mcp, bp-agenity).
+annotations:
+  catalyst.openova.io/no-upstream: "true"

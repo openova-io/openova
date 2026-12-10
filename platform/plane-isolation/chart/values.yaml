@@ -200,6 +200,12 @@ components:
                                    # producer-model-upstream-key). Without this carve-out the
                                    # key is never written, the meter's CSI mount fails and
                                    # the meter never starts.
+      - ops-records                # AIP-226: the binder Job of kit slot 83 (bp-ops-records)
+                                   # logs in at openbao.openbao.svc:8200 (auth role db-binder)
+                                   # and writes the database connection and the static role
+                                   # of the program's user. Without this carve-out the role
+                                   # is never written, the CSI mount fails and the pod never
+                                   # starts, on one region too.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values

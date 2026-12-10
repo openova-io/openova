@@ -1,0 +1,138 @@
+name: Build ops-records
+
+# ops-records (products/ops-records): the operations records of the agent plane,
+# installed by the bp-ops-records chart (products/ops-records/chart) from
+# bootstrap-kit slot 83 (AIP-226). Every image that runs on OpenOva infra is
+# built here from a committed SHA, with the flow of build-capability-probe.yaml:
+# Buildx, the image that passed the smoke test pushed as it is, the shared
+# signing action.
+#
+# The module's tests (with their PostgreSQL store) run in the ops-records job
+# of test-ungated-trees.yaml; this workflow builds and publishes the image.
+#
+# Image tag contract: the chart's image helper resolves to
+# repository:<Chart.AppVersion>, so the published image carries that exact tag,
+# read from the chart below, and the binary reports it (`ops-records version`).
+# The repository is the PLAIN name ghcr.io/openova-io/ops-records, never the
+# bp-ops-records chart repository.
+
+on:
+  push:
+    branches: [main]
+    # A change that cannot change the image starts no build on main: the chart
+    # (but Chart.yaml, so a bump of appVersion publishes) and the documents.
+    paths:
+      - 'products/ops-records/**'
+      - '!products/ops-records/chart/**'
+      - 'products/ops-records/chart/Chart.yaml'
+      - '!products/ops-records/**/*.md'
+      - '.github/workflows/build-ops-records.yaml'
+  pull_request:
+    paths:
+      - 'products/ops-records/**'
+      - '.github/workflows/build-ops-records.yaml'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/openova-io/ops-records
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      # id-token write is required by cosign keyless signing (Sigstore).
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set the short SHA and the chart's appVersion
+        id: vars
+        run: |
+          set -euo pipefail
+          echo "sha_short=$(echo "$GITHUB_SHA" | head -c 7)" >> "$GITHUB_OUTPUT"
+          app_version=$(grep -E '^appVersion:' products/ops-records/chart/Chart.yaml | head -1 | sed -E 's/appVersion:[[:space:]]*"?([^"]+)"?/\1/')
+          case "$app_version" in
+          [0-9]*.[0-9]*.[0-9]*) echo "app_version=$app_version" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::no appVersion in products/ops-records/chart/Chart.yaml: '$app_version'"; exit 1 ;;
+          esac
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build the image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: products/ops-records
+          file: products/ops-records/Containerfile
+          load: true
+          push: false
+          tags: ops-records:ci
+          build-args: |
+            VERSION=${{ steps.vars.outputs.app_version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.vars.outputs.app_version }}
+            org.opencontainers.image.title=ops-records
+            org.opencontainers.image.description=Operations records of the agent plane: signals, incidents and judgements
+          # provenance=false: containerd 1.7.x on k3s cannot pull images that carry an attestation
+          # manifest. The bill of materials is attested by the signing action below.
+          provenance: false
+          sbom: false
+
+      # The service needs its database to serve; the smoke test runs the
+      # command that needs nothing and proves the binary runs in the image as
+      # its user and reports the version the tag will name.
+      - name: The built image runs and reports the chart's appVersion
+        env:
+          WANT: ${{ steps.vars.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          got=$(docker run --rm ops-records:ci version)
+          echo "ops-records version: $got"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the image reports '$got', the chart's appVersion is '$WANT'"
+            exit 1
+          fi
+
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image the smoke test ran is pushed as it is, not built a second
+      # time, so the digest signed below is the digest of that image.
+      - name: Push the image
+        id: push
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          docker tag ops-records:ci "$REF"
+          docker push "$REF"
+          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
+          case "$digest" in
+          sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::no digest for $REF: $digest"; exit 1 ;;
+          esac
+
+      - name: Sign and attest the image
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.push.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+      - name: Publish the version tag (an existing one is never moved)
+        if: github.event_name == 'push'
+        run: bash scripts/ci/push-version-tag.sh "${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}" "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"

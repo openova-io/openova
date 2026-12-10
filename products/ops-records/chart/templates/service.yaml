@@ -1,0 +1,27 @@
+{{- /*
+ClusterIP only: never a NodePort, never a route. Port http (8080) serves
+/healthz, /readyz and the tool endpoint POST /mcp; port console (8081) serves
+the console routes /api/v1/ops/*, which catalyst-api proxies (its
+CATALYST_OPS_RECORDS_URL default is this Service's console port). The
+CiliumNetworkPolicy decides who reaches each.
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ops-records.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ops-records.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ops-records.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+    - name: console
+      port: {{ .Values.service.consolePort }}
+      targetPort: console
+      protocol: TCP

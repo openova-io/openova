@@ -632,6 +632,35 @@ func TestShippedCallersDefault(t *testing.T) {
 	}
 }
 
+// TestKitCallers: the value of agentTokens.callers that bootstrap-kit slot 13
+// ships (AIP-226) is shippedDefault plus the judge of bp-ops-records (slot
+// 83), which may ask for its agent correlator in the one Organization that
+// hosts the platform's own agents, operations, never the wildcard; and
+// ParseCallers accepts it, so the issue route serves.
+func TestKitCallers(t *testing.T) {
+	b, err := os.ReadFile("../../../../../../clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Callers string `yaml:"callers"`
+	}
+	lines, found := strings.Split(string(b), "\n"), 0
+	for i := 1; i < len(lines); i++ {
+		if lines[i-1] == "    agentTokens:" && strings.HasPrefix(lines[i], "      callers: ") {
+			found++
+			err = yaml.Unmarshal([]byte(strings.TrimSpace(lines[i])), &values)
+		}
+	}
+	const judge = `{"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator"]}`
+	if want := shippedDefault[:len(shippedDefault)-1] + ", " + judge + "]"; found != 1 || err != nil || values.Callers != want {
+		t.Fatalf("slot 13 agentTokens.callers (%d lines) = %q, %v; want %q", found, values.Callers, err, want)
+	}
+	if got, err := ParseCallers(values.Callers); err != nil || len(got) != 3 {
+		t.Errorf("slot 13 agentTokens.callers parses to %+v, %v", got, err)
+	}
+}
+
 // organization is the Organization object slug whose spec.owners holds the
 // pairs email, role of people.
 func organization(slug string, people ...string) *unstructured.Unstructured {

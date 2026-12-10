@@ -47,7 +47,7 @@ var reservedSlugs = func() map[string]bool {
 		cnpg cnpg-system coraza crossplane-system dragonfly external-dns
 		external-secrets-system falco flux-system grafana guacamole harbor
 		keycloak kube-system kyverno loki machine-ops mimir model-gateway model-serving nats-system newapi
-		oidc-gate openbao opentelemetry powerdns powerdns-admin reflector
+		oidc-gate openbao opentelemetry ops-records powerdns powerdns-admin reflector
 		reloader seaweedfs shared-data sigstore-system sso-bridge
 		tempo trivy-system valkey velero vllm vpa
 	`) {

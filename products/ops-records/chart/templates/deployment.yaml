@@ -1,0 +1,123 @@
+{{- /*
+The program (products/ops-records/cmd/ops-records): one replica, as its
+dispatcher and decider require (internal/api/stream.go), so the strategy is
+Recreate: two pods never decide the same batch. `serve` applies the
+migrations itself under an advisory lock, so there is no init container;
+until the Cluster and its static role are ready the pod restarts.
+
+Configuration (README.md, cmd/ops-records/main.go):
+  OPS_RECORDS_DATABASE_URL              the Cluster's rw Service, no password
+  OPS_RECORDS_DATABASE_CREDENTIALS_DIR  the files username and password the
+                                        CSI driver mounts from OpenBao
+                                        (db-credentials.yaml), read again for
+                                        every connection
+  OPS_RECORDS_LISTEN / _CONSOLE_LISTEN  :<service.port> / :<service.consolePort>
+  OPS_RECORDS_CATALYST_API_URL          catalystApi.url
+  OPS_RECORDS_TOKEN_ISSUER              tokenIssuer, else
+                                        https://console.<global.sovereignFQDN>
+  OPS_RECORDS_JUDGE_POLICY              the policy file (configmap.yaml)
+*/ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ops-records.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ops-records.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ops-records.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ops-records.labels" . | nindent 8 }}
+        # The pod is selected by templates/ciliumnetworkpolicy.yaml.
+        policy.cilium.io/enforced: "true"
+      annotations:
+        checksum/policy: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "ops-records.serviceAccountName" . }}
+      # Load-bearing: the judge's caller identity at catalyst-api is this
+      # token (POST /api/v1/internal/agent-tokens).
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ops-records
+          image: {{ include "ops-records.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          env:
+            - name: OPS_RECORDS_DATABASE_URL
+              value: {{ include "ops-records.databaseURL" . | quote }}
+            - name: OPS_RECORDS_DATABASE_CREDENTIALS_DIR
+              value: {{ .Values.credentialsDir | quote }}
+            - name: OPS_RECORDS_LISTEN
+              value: {{ printf ":%v" .Values.service.port | quote }}
+            - name: OPS_RECORDS_CONSOLE_LISTEN
+              value: {{ printf ":%v" .Values.service.consolePort | quote }}
+            - name: OPS_RECORDS_CATALYST_API_URL
+              value: {{ .Values.catalystApi.url | quote }}
+            - name: OPS_RECORDS_TOKEN_ISSUER
+              value: {{ include "ops-records.tokenIssuer" . | quote }}
+            - name: OPS_RECORDS_JUDGE_POLICY
+              value: /etc/ops-records/policy.json
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+            - name: console
+              containerPort: {{ .Values.service.consolePort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/ops-records
+              readOnly: true
+            - name: openova-secrets
+              mountPath: {{ .Values.credentialsDir }}
+              readOnly: true
+      volumes:
+        - name: policy
+          configMap:
+            name: {{ include "ops-records.fullname" . }}-policy
+        # The database user (static role), mounted by the Secrets Store CSI
+        # driver from OpenBao as this pod's service account
+        # (db-credentials.yaml). No Secret holds it.
+        - name: openova-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "ops-records.fullname" . }}

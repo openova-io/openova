@@ -10,8 +10,10 @@ State today: the module holds the identifiers (`internal/ids`), the health route
 (`internal/health`), the store interface with an in-memory store and a PostgreSQL store
 (`internal/store`), migration 0001 of the schema, the contract test every store must pass,
 the tool endpoint (`internal/mcp`), the console routes (`internal/api`) and the program
-`cmd/ops-records`. Nothing installs the service yet: it has no chart, no
-Blueprint file and no bootstrap-kit slot.
+`cmd/ops-records`. The chart `chart/` (bp-ops-records), the Blueprint file `blueprint.yaml`
+and bootstrap-kit slot 83 install it on the Sovereign itself, in the namespace `ops-records`,
+with its own CloudNativePG cluster; the image is built from `Containerfile` by
+`.github/workflows/build-ops-records.yaml`.
 
 Records: one database schema, `ops`, with the tables `signals`, `incidents`, `incident_events`,
 `problems`, `judgements`, `feedback` and `outbox`. Every row carries its Organization, and a

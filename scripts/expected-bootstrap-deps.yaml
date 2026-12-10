@@ -938,6 +938,18 @@ slots:
     depends_on: [bp-openbao, bp-secrets-store-csi, bp-cilium]
     wave: present
 
+  # ---- Slot 83 — bp-ops-records, the operations records of the agent plane
+  # (AIP-226). bp-cnpg runs the chart's own CloudNativePG cluster, bp-openbao
+  # holds the database engine and the db-binder role of the binder Job,
+  # bp-secrets-store-csi mounts the credential as files, bp-cilium enforces
+  # the chart's CiliumNetworkPolicy, and bp-catalyst-platform is catalyst-api,
+  # the issuer of the judges' agent tokens and the console's one door. No slot
+  # depends on it.
+  - slot: 83
+    name: bp-ops-records
+    depends_on: [bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform]
+    wave: present
+
   # ---- Slot 85 — bp-speech, transcription of the model plane (PRD-306).
   # bp-bge creates and owns the Namespace model-serving, which this chart does
   # not render; storage-ready (slot 15b): its weights claim binds a volume of

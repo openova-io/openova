@@ -1,0 +1,66 @@
+{{- /*
+The program's own CloudNativePG Cluster <fullname>-pg, one region (the slot
+is primary-only). Database cnpg.database, owned by the NOLOGIN role
+<database>; the program logs in as the static role <database>_app (login, a
+member of the owner, no passwordSecret), whose password the database engine
+of OpenBao sets and rotates (db-credentials.yaml), and its sessions take the
+owner's role, so what the migrations create belongs to the owner. No
+superuser login over the network: the binder runs as the superuser inside
+the primary instance (local socket).
+
+helm.sh/resource-policy keep: an uninstall never drops the records.
+Always rendered: a cluster that does not serve CloudNativePG's API is
+refused (ops-records.validate), since the program has no other store.
+*/ -}}
+{{- $c := .Values.cnpg.cluster }}
+{{- $instances := int ($c.instances | default 1) }}
+{{- $db := .Values.cnpg.database }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "ops-records.cnpgClusterName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ops-records.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ $instances }}
+  {{- if eq $instances 1 }}
+  # One instance: a PodDisruptionBudget would block every node drain.
+  enablePDB: false
+  {{- end }}
+  imageName: {{ include "ops-records.pivotImage" (dict "repo" ($c.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4") "tag" "" "root" .) | quote }}
+  {{- if gt $instances 1 }}
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred
+  {{- end }}
+  storage:
+    size: {{ $c.storage | default "5Gi" }}
+    {{- with $c.storageClassName }}
+    storageClass: {{ . }}
+    {{- end }}
+  bootstrap:
+    initdb:
+      database: {{ $db }}
+      # The operator writes the owner's generated password to Secret
+      # <cluster>-app; the owner is declared login false below, so that
+      # Secret opens no session.
+      owner: {{ $db }}
+  managed:
+    roles:
+      - name: {{ $db | quote }}
+        ensure: present
+        login: false
+      - name: {{ include "ops-records.dbRole" . | quote }}
+        ensure: present
+        login: true
+        inRoles:
+          - {{ $db | quote }}
+  enableSuperuserAccess: false
+  {{- with $c.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}

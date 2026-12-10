@@ -1,0 +1,90 @@
+# bp-ops-records — bootstrap-kit slot 83, the operations records of the agent
+# plane (chart products/ops-records/chart, AIP-226): signals, incidents and
+# judgements. One Deployment in namespace ops-records serves health and the
+# tool endpoint POST /mcp on port 8080 and the console's records on port 8081
+# to catalyst-api only (the chart's CiliumNetworkPolicy); ClusterIP, no route,
+# never a node port.
+#
+# The records live in the chart's own CloudNativePG cluster ops-records-pg.
+# The program's user is a static role whose password OpenBao sets: the chart's
+# binder Job (secrets-lib openova.dbBinder) logs in to OpenBao as role
+# db-binder and writes the connection and the role, and the pod reads username
+# and password as files the Secrets Store CSI driver mounts. No Secret holds
+# a password the program uses.
+#
+# The judges: the judge policy file (chart values policy) names the one
+# Organization that hosts the platform's own agents, operations, and its
+# agent correlator. The judge asks catalyst-api for each agent token as the
+# caller system:serviceaccount:ops-records:ops-records, which slot 13 admits
+# for that Organization only (agentTokens.callers; a Sovereign widens it by a
+# values commit there). global.sovereignFQDN, as slots 10, 12a, 13 and 95 set
+# it, gives the chart the `iss` catalyst-api writes,
+# https://console.${SOVEREIGN_FQDN}.
+#
+# PRIMARY-ONLY, as slot 13f: the dependsOn edge bp-catalyst-platform exists
+# only on the primary (suspended on every secondary by SECONDARY_HR_SUSPEND),
+# so on a secondary this release could never leave `dependency not ready`.
+#
+# dependsOn, each pinned to flux-system: bp-cnpg (the Cluster's operator),
+# bp-openbao (the database engine and the db-binder role), bp-secrets-store-csi
+# (the CSI driver of the credential mount), bp-cilium (the
+# CiliumNetworkPolicy) and bp-catalyst-platform (catalyst-api, the token
+# issuer and the console's one door). The chart comes through the
+# HelmRepository bp-flux of slot 03 (the same OCI registry).
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-ops-records
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "83"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: ops-records
+    catalyst.openova.io/region-role: primary
+spec:
+  suspend: ${SECONDARY_HR_SUSPEND:=false}
+  interval: 15m
+  releaseName: ops-records
+  targetNamespace: ops-records
+  dependsOn:
+    - name: bp-cnpg
+      namespace: flux-system
+    - name: bp-openbao
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
+    - name: bp-cilium
+      namespace: flux-system
+    - name: bp-catalyst-platform
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-ops-records
+      # 0.1.0 (AIP-226): first release. Lockstep with
+      # products/ops-records/chart/Chart.yaml and blueprint.yaml.
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  # The Pod waits for its CSI mount until the binder Job has written the
+  # static role, and the Job waits for the Cluster's primary; the release
+  # waits for neither.
+  install:
+    createNamespace: true
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 3
+  values:
+    # The step-07 cutover pivots global.imageRegistry by a sed that matches
+    # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
+    global:
+      imageRegistry: ''
+      sovereignFQDN: ${SOVEREIGN_FQDN}
