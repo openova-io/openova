@@ -11806,7 +11806,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-145, SOV-147, SOV-149, SOV-152, SEC-153, SEC-154, SEC-152, SEC-040, SOV-142, INF-060, CLD-144, SOV-154]
-  after: [FND-182, CLD-023, CLD-133, CLD-162, CLD-171, CLD-173, CLD-176, CLD-183, SOV-132, SOV-136, SOV-310, SOV-331, SOV-335, SOV-342, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-164, SEC-181, NET-012, NET-020, NET-100, NET-110, NET-131, NET-132, NET-181, NET-182, NET-185, NET-210, AIP-201, AIP-321, INF-054]
+  after: [FND-182, CLD-023, CLD-133, CLD-162, CLD-171, CLD-173, CLD-176, CLD-183, SOV-132, SOV-136, SOV-310, SOV-331, SOV-335, SOV-342, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-164, SEC-181, NET-012, NET-020, NET-100, NET-110, NET-131, NET-132, NET-181, NET-182, NET-183, NET-185, NET-210, AIP-201, AIP-321, INF-054]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -17635,7 +17635,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [CLD-106, CLD-171, CLD-173, SEC-095]
-  after: [FND-182, FND-183, FND-184, CLD-133, CLD-174, CLD-175, CLD-176, CLD-183, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-152, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-096, SEC-153, SEC-154, SEC-164, SEC-181, SEC-197, SEC-213, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-249, SEC-253, SEC-290, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-020, NET-100, NET-110, NET-131, NET-132, NET-181, NET-185, NET-210, CTL-130, CTL-620, AIP-201, AIP-321, INF-054, INF-060, INF-230, ACC-104]
+  after: [FND-182, FND-183, FND-184, CLD-133, CLD-174, CLD-175, CLD-176, CLD-183, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-152, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-096, SEC-153, SEC-154, SEC-164, SEC-181, SEC-197, SEC-213, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-249, SEC-253, SEC-290, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-020, NET-100, NET-110, NET-131, NET-132, NET-181, NET-183, NET-185, NET-210, CTL-130, CTL-620, AIP-201, AIP-321, INF-054, INF-060, INF-230, ACC-104]
   touches:
   - scripts/secret-guard-baselines/secret-object-register.yaml
   - infra/providers/_shared/cloudinit-control-plane.tftpl
@@ -22442,7 +22442,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-132]
-  after: [FND-011, FND-182, CLD-023, CLD-030, CLD-090, CLD-106, CLD-113, CLD-131, CLD-132, CLD-133, CLD-144, CLD-162, CLD-168, CLD-171, CLD-173, CLD-175, CLD-176, SOV-035, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-240, SOV-310, SOV-322, SOV-330, SOV-331, SOV-335, SOV-340, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-153, SEC-154, SEC-164, SEC-212, SEC-218, NET-011, NET-080, NET-181, NET-185, NET-323, NET-325, SVC-040, SVC-060, SVC-130, SVC-138, SVC-190, SVC-205, SVC-220, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-207, CTL-208, CTL-333, CTL-347, CTL-620, CTL-801, CMP-020, CMP-074, BSS-040, AIP-120, AIP-153, AIP-201, AIP-226, AIP-321, INF-054, INF-060, INF-135, INF-230]
+  after: [FND-011, FND-182, CLD-023, CLD-030, CLD-090, CLD-106, CLD-113, CLD-131, CLD-132, CLD-133, CLD-144, CLD-162, CLD-168, CLD-171, CLD-173, CLD-175, CLD-176, SOV-035, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-240, SOV-310, SOV-322, SOV-330, SOV-331, SOV-335, SOV-340, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-153, SEC-154, SEC-164, SEC-212, SEC-218, NET-011, NET-080, NET-181, NET-183, NET-185, NET-323, NET-325, SVC-040, SVC-060, SVC-130, SVC-138, SVC-190, SVC-205, SVC-220, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-207, CTL-208, CTL-333, CTL-347, CTL-620, CTL-801, CMP-020, CMP-074, BSS-040, AIP-120, AIP-153, AIP-201, AIP-226, AIP-321, INF-054, INF-060, INF-135, INF-230]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
   - products/catalyst/bootstrap/api/internal/handler/clustermesh_test.go
@@ -23049,7 +23049,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-182]
-  after: [CLD-131, CLD-132, CLD-133, CLD-162, CLD-171, CLD-173, CLD-176, SOV-132, SOV-310, SOV-331, SOV-335, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, NET-185, NET-210, AIP-201, AIP-321, INF-054]
+  after: []
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/tests/multi_region.tftest.hcl
@@ -23057,16 +23057,22 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -E '\"ingress_(443|80|8443|8080)\"' infra/providers/huawei/main.tf"
+    expect: "4"
+  acceptance:
+  - id: A1
+    run: "test \"$(grep -c -E '^resource \"huaweicloud_networking_secgroup_rule\" \"ingress_(443|80|8443|8080)\" ' infra/providers/huawei/main.tf)\" = 0 && test \"$(grep -c -F 'gateway_lb_members = [for e in local.edge_nodes : {' infra/providers/huawei/main.tf)\" = 1 && test \"$(grep -c -F 'setproduct(local.region_keys, setsubtract(toset(var.admin_cidrs), toset(local.mesh_ingress_cidrs)))' infra/providers/huawei/main.tf)\" = 1"
+  - id: A2
+    run: "out=\"$(cd infra/providers/huawei && tofu init -backend=false -input=false -no-color >/dev/null && NO_COLOR=1 tofu test -no-color)\" && test \"$(grep -c -x -F '  run \"old_entry_closed\"... pass' <<<\"$out\")\" = 1 && test \"$(grep -c -E '^Success! [0-9]+ passed, 0 failed\\.$' <<<\"$out\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Edge nodes are the only load-balancer members; web ports and ICMP no longer open on the general security group
+  delivers: The Huawei module takes the control-plane and worker nodes out of the gateway and console balancer pools, so that the edge node pool is their only member set; it deletes the four rules of the region security group that open the ports 443, 80, 8443 and 8080 to every source, and limits the ICMP rule of that group to the operator ranges, the mesh ranges keeping their own ICMP rule; a new offline test run reads the module and proves that no rule of the region group opens a web port and that port 53 is the only port of that group open to every source.
 - id: NET-184
   title: A load balancer per region
   area: NET
@@ -24049,7 +24055,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-227, SOV-240]
-  after: [FND-011, FND-152, FND-203, FND-204, CLD-030, CLD-090, CLD-113, CLD-131, CLD-132, CLD-133, CLD-141, CLD-143, CLD-144, CLD-146, CLD-162, CLD-163, CLD-165, CLD-171, CLD-176, SOV-020, SOV-132, SOV-137, SOV-151, SOV-155, SOV-161, SOV-163, SOV-175, SOV-231, SOV-241, SOV-260, SOV-310, SOV-322, SOV-330, SOV-331, SOV-336, SOV-337, SOV-342, SOV-343, SOV-721, SOV-723, SOV-724, SEC-040, SEC-060, SEC-100, SEC-104, SEC-150, SEC-152, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-247, SEC-250, SEC-255, SEC-257, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-020, NET-040, NET-080, NET-096, NET-100, NET-110, NET-131, NET-153, NET-162, NET-163, NET-164, NET-165, NET-181, NET-182, NET-185, NET-187, NET-190, NET-310, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-174, CTL-207, CTL-208, CTL-346, CTL-348, CTL-801, CMP-036, BSS-090, AIP-116, AIP-141, AIP-226, AIP-321, INF-050, INF-054, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-107, ACC-108, ACC-111, PRD-208, PRD-212, PRD-306, PRD-511]
+  after: [FND-011, FND-152, FND-203, FND-204, CLD-030, CLD-090, CLD-113, CLD-131, CLD-132, CLD-133, CLD-141, CLD-143, CLD-144, CLD-146, CLD-162, CLD-163, CLD-165, CLD-171, CLD-176, SOV-020, SOV-132, SOV-137, SOV-151, SOV-155, SOV-161, SOV-163, SOV-175, SOV-231, SOV-241, SOV-260, SOV-310, SOV-322, SOV-330, SOV-331, SOV-336, SOV-337, SOV-342, SOV-343, SOV-721, SOV-723, SOV-724, SEC-040, SEC-060, SEC-100, SEC-104, SEC-150, SEC-152, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-247, SEC-250, SEC-255, SEC-257, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-020, NET-040, NET-080, NET-096, NET-100, NET-110, NET-131, NET-153, NET-162, NET-163, NET-164, NET-165, NET-181, NET-182, NET-183, NET-185, NET-187, NET-190, NET-310, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-174, CTL-207, CTL-208, CTL-346, CTL-348, CTL-801, CMP-036, BSS-090, AIP-116, AIP-141, AIP-226, AIP-321, INF-050, INF-054, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-107, ACC-108, ACC-111, PRD-208, PRD-212, PRD-306, PRD-511]
   touches:
   - platform/self-sovereign-cutover/chart/templates/00-mgmt-isolation-carveout.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
