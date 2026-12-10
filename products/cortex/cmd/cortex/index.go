@@ -2,7 +2,7 @@ package main
 
 // The index process:
 //
-//	cortex index --database-url-file <file> --embed-alias <alias> --embed-dimensions <64..4096>
+//	cortex index --database-dir <folder> --embed-alias <alias> --embed-dimensions <64..4096>
 //	    --originals-dir <folder> [--namespace <namespace>] [--definitions-configmap cortex-definitions]
 //	    [--model-gateway-url <address>] [--model-key-file <file>] [--health-listen :9090]
 //
@@ -22,7 +22,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -69,7 +68,7 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 	fs := flag.NewFlagSet("cortex index", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	healthListen := fs.String("health-listen", ":9090", "address of /healthz and /readyz")
-	dbFile := fs.String("database-url-file", "", "file that holds the PostgreSQL connection address")
+	dbDir := fs.String("database-dir", "", "folder of the database binding (contract postgres v1)")
 	embedAlias := fs.String("embed-alias", "", "gateway alias for embeddings")
 	dims := fs.Int("embed-dimensions", 0, "vector length of the embedding alias, 64 to 4096")
 	gatewayURL := fs.String("model-gateway-url", gateway.DefaultBaseURL, "address of the model gateway")
@@ -84,8 +83,8 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 		switch {
 		case fs.NArg() != 0:
 			return nil, nil, nil, fmt.Errorf("unexpected arguments %q", fs.Args())
-		case *dbFile == "" || *embedAlias == "" || *originals == "":
-			return nil, nil, nil, errors.New("--database-url-file, --embed-alias and --originals-dir are required")
+		case *dbDir == "" || *embedAlias == "" || *originals == "":
+			return nil, nil, nil, errors.New("--database-dir, --embed-alias and --originals-dir are required")
 		case *dims < 64 || *dims > 4096:
 			return nil, nil, nil, fmt.Errorf("--embed-dimensions %d is not between 64 and 4096", *dims)
 		}
@@ -96,9 +95,9 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 			}
 			*namespace = strings.TrimSpace(string(b))
 		}
-		raw, err := os.ReadFile(filepath.Clean(*dbFile))
-		if err != nil || strings.TrimSpace(string(raw)) == "" {
-			return nil, nil, nil, fmt.Errorf("the database address file %s cannot be read or is empty", *dbFile)
+		dbURL, err := store.ConnString(*dbDir, "cortex-index")
+		if err != nil {
+			return nil, nil, nil, err
 		}
 		gw, err := gateway.New(*gatewayURL, *keyFile, &http.Client{Timeout: 5 * time.Minute})
 		if err != nil {
@@ -120,7 +119,7 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 		if open == nil {
 			open = openIndex
 		}
-		db, err := open(ctx, strings.TrimSpace(string(raw)), *dims)
+		db, err := open(ctx, dbURL, *dims)
 		if err != nil {
 			return nil, nil, nil, err
 		}

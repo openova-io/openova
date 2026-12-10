@@ -48,7 +48,7 @@ func (f *fakeIndex) Listen(ctx context.Context, fn func(string)) error {
 }
 
 func indexFlags(t *testing.T, more ...string) []string {
-	return append([]string{"index", "--database-url-file", dbFile(t, "postgres://cortex@db/cortex\n"), "--embed-alias", "embed-default",
+	return append([]string{"index", "--database-dir", dbDir(t), "--embed-alias", "embed-default",
 		"--embed-dimensions", "1024", "--originals-dir", t.TempDir(), "--namespace", "acme-ai", "--health-listen", "127.0.0.1:0"}, more...)
 }
 
@@ -60,12 +60,13 @@ func TestIndexServesAndStops(t *testing.T) {
 		"definitions.yaml": "sources: [{id: hr, title: HR, connector: {type: upload}, access: {readers: [], managers: ['group:a']}}]"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	health := make(chan net.Addr, 1)
+	opened := make(chan string, 1)
 	done := make(chan int, 1)
 	var out bytes.Buffer
 	go func() {
 		done <- run(ctx, indexFlags(t), &out, deps{openBucket: bucket,
 			kube:      func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(cm), nil },
-			openIndex: func(context.Context, string, int) (indexDB, error) { return db, nil },
+			openIndex: func(_ context.Context, u string, _ int) (indexDB, error) { opened <- u; return db, nil },
 			listening: func(_, h net.Addr) { health <- h }})
 	}()
 	select {
@@ -75,6 +76,9 @@ func TestIndexServesAndStops(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatalf("the definitions were not applied:\n%s", &out)
+	}
+	if u := <-opened; u != dbURL("cortex-index") {
+		t.Fatalf("opened %q, want %q", u, dbURL("cortex-index"))
 	}
 	h := <-health
 	for path, want := range map[string]int{"/readyz": 200, "/healthz": 200, "/v1/sources": 404} {

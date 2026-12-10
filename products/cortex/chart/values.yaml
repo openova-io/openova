@@ -1,0 +1,64 @@
+# bp-cortex. An Application of bp-cortex sets models, policy, sources and assistants (the
+# configSchema of products/cortex/blueprint.yaml); the application controller adds bindings and
+# openova (endpoints, identity, application). Nothing here holds a credential: every credential
+# is a file the Secrets Store CSI driver mounts from OpenBao.
+
+image:
+  repository: ghcr.io/openova-io/openova/cortex
+  # Pinned by .github/workflows/build-bp-cortex.yaml; a bound render refuses an empty tag.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+# Written by the application controller: db (postgres v1) and originals (object-storage v1).
+bindings: {}
+
+openbao:
+  addr: http://openbao.openbao.svc.cluster.local:8200
+  role: workload
+
+modelGateway:
+  baseURL: http://model-gateway.model-gateway.svc.cluster.local:8080/v1
+
+# The virtual key of the model gateway that catalyst-api issues for this Application: it lives at
+# mounted/data/<namespace>/shared/model-key-<name>/e1, key "key", and is mounted as a file.
+modelKey:
+  name: cortex
+
+identity:
+  # The issuer of the Organization's realm, an https address; empty: openova.identity.issuerURL.
+  issuerURL: ""
+
+route:
+  # The public host; empty: the launch endpoint of openova.endpoints.
+  host: ""
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+networkPolicy:
+  enabled: true
+  # The S3 endpoint of the originals bucket, which the Organization's baseline does not admit.
+  objectStorage:
+    namespace: seaweedfs
+    port: 8333
+
+# The Application's parameters (configSchema). models.embed is required once bound.
+models: {}
+policy: {}
+sources: []
+assistants: []
+
+resources:
+  query:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  index:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  functionTest:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}

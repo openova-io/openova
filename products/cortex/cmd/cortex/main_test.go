@@ -38,8 +38,30 @@ func dbFile(t *testing.T, text string) string {
 	return p
 }
 
+// dbDir is a folder of the db binding, contract postgres v1, without the keys of drop.
+func dbDir(t *testing.T, drop ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	keys := map[string]string{"type": "postgresql", "provider": "cnpg", "host": "db", "port": "5432", "database": "cortex",
+		"username": "cortex", "password": "pw\n", "sslmode": "require"}
+	for _, k := range drop {
+		delete(keys, k)
+	}
+	for k, v := range keys {
+		if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// dbURL is the address ConnString builds from dbDir for the process name.
+func dbURL(name string) string {
+	return "postgres://cortex:pw@db:5432/cortex?application_name=" + name + "&sslmode=require"
+}
+
 func flags(t *testing.T, more ...string) []string {
-	return append([]string{"query", "--database-url-file", dbFile(t, "postgres://cortex@db/cortex\n"), "--issuer", "https://auth.acme.example/realms/acme",
+	return append([]string{"query", "--database-dir", dbDir(t), "--issuer", "https://auth.acme.example/realms/acme",
 		"--embed-alias", "embed-default", "--embed-dimensions", "1024", "--originals-dir", t.TempDir(), "--listen", "127.0.0.1:0", "--health-listen", "127.0.0.1:0",
 		"--definitions-file", dbFile(t, "models: {chat: {alias: agent-fast}}\nsources: []\n")}, more...)
 }
@@ -64,8 +86,11 @@ func TestItRefusesToStart(t *testing.T) {
 		"an argument":            flags(t, "extra"),
 		"no embed alias":         flags(t, "--embed-alias", ""),
 		"a short vector":         flags(t, "--embed-dimensions", "32"),
-		"no database file":       flags(t, "--database-url-file", filepath.Join(t.TempDir(), "absent")),
-		"an empty database file": flags(t, "--database-url-file", dbFile(t, " \n")),
+		"no database folder":     flags(t, "--database-dir", ""),
+		"an absent folder":       flags(t, "--database-dir", filepath.Join(t.TempDir(), "absent")),
+		"a binding, no password": flags(t, "--database-dir", dbDir(t, "password")),
+		"index, no db folder":    indexFlags(t, "--database-dir", ""),
+		"index, no db password":  indexFlags(t, "--database-dir", dbDir(t, "password")),
 		"an http issuer":         flags(t, "--issuer", "http://auth.acme.example/realms/acme"),
 		"a gateway of no scheme": flags(t, "--model-gateway-url", "model-gateway:8080/v1"),
 		"a database that fails":  flags(t, "--rerank-alias", "rerank-default"),
@@ -121,7 +146,7 @@ func TestItServesAndStops(t *testing.T) {
 		}
 	}
 	cancel()
-	if code := <-done; code != 0 || !db.closed || url != "postgres://cortex@db/cortex" {
+	if code := <-done; code != 0 || !db.closed || url != dbURL("cortex-query") {
 		t.Fatalf("exit code %d, closed %v, address %q", code, db.closed, url)
 	}
 }

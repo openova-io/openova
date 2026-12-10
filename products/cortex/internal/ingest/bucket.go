@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -42,15 +43,16 @@ var (
 )
 
 // Bucket is the binding of contract object-storage v1: one bucket on an S3-protocol endpoint.
-// OpenBucket reads the binding's files in a folder: endpoint (https://host[:port]), region,
-// bucket, path-style (true or false), and ca.crt when the endpoint's certificate is not
-// publicly trusted. The two keys, access-key-id and secret-access-key, are read from their
+// OpenBucket reads the binding's files in a folder: endpoint, region, bucket, path-style (true
+// or false), and ca.crt when the endpoint's certificate is not publicly trusted. The endpoint is
+// https://host[:port], or http://host[:port] only for a service name of the cluster (*.svc,
+// *.svc.cluster.local), as platform/_capabilities/object-storage.yaml allows. The two keys, access-key-id and secret-access-key, are read from their
 // files on every call, so a rotated key is used as soon as its file changes; neither is ever a
 // flag, an environment value or a log field. Requests are signed with AWS Signature Version 4.
 // A key is an object name this package makes: <document id>/<SHA-256 of the content>.
 type Bucket struct {
 	dir    string
-	base   string // https://host[:port]/bucket or https://bucket.host[:port]
+	base   string // scheme://host[:port]/bucket or scheme://bucket.host[:port]
 	region string
 	http   *http.Client
 	now    func() time.Time
@@ -68,8 +70,10 @@ func OpenBucket(dir string) (*Bucket, error) {
 	}
 	u, err := url.Parse(values["endpoint"])
 	switch {
-	case err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || strings.Trim(u.Path, "/") != "":
-		return nil, fmt.Errorf("ingest: the endpoint %q is not https://host[:port]", values["endpoint"])
+	case err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "":
+		return nil, fmt.Errorf("ingest: the endpoint %q is not scheme://host[:port]", values["endpoint"])
+	case u.Scheme != "https" && (u.Scheme != "http" || !clusterLocal(u.Hostname())):
+		return nil, fmt.Errorf("ingest: the endpoint %q is not https, nor http to a service name of the cluster", values["endpoint"])
 	case !bucketName.MatchString(values["bucket"]):
 		return nil, fmt.Errorf("ingest: %q is not a bucket name", values["bucket"])
 	case values["region"] == "":
@@ -77,24 +81,31 @@ func OpenBucket(dir string) (*Bucket, error) {
 	case values["path-style"] != "true" && values["path-style"] != "false":
 		return nil, fmt.Errorf("ingest: path-style is %q, not true or false", values["path-style"])
 	}
-	base := "https://" + values["bucket"] + "." + u.Host
+	base := u.Scheme + "://" + values["bucket"] + "." + u.Host
 	if values["path-style"] == "true" {
-		base = "https://" + u.Host + "/" + values["bucket"]
+		base = u.Scheme + "://" + u.Host + "/" + values["bucket"]
 	}
 	roots, err := x509.SystemCertPool()
 	if err != nil {
 		roots = x509.NewCertPool()
 	}
-	if pem, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "ca.crt"))); err == nil {
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, errors.New("ingest: ca.crt holds no certificate")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	// The contract's ca.crt is optional, and a provider writes it empty when the endpoint is
+	// publicly trusted, since the chart mounts every key of the contract: an empty file is absent.
+	pem, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "ca.crt")))
+	switch {
+	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return nil, errors.New("ingest: ca.crt cannot be read")
+	case len(bytes.TrimSpace(pem)) > 0 && !roots.AppendCertsFromPEM(pem):
+		return nil, errors.New("ingest: ca.crt holds no certificate")
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	return &Bucket{dir: dir, base: base, region: values["region"], http: &http.Client{Transport: tr}, now: time.Now}, nil
+}
+
+// clusterLocal reports whether host is a service name of the cluster.
+func clusterLocal(host string) bool {
+	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
 }
 
 // Put stores content under key.

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# bp-cortex chart test: bash products/cortex/chart/tests/render.sh <chart dir>
+#
+# U  The chart's defaults (nothing bound): the three ServiceAccounts and the release fence, whole.
+# B  The values the application controller writes (ci/render-values.yaml, namespace default): every
+#    kind once as listed; one SecretProviderClass per alias whose objects are the keys of the
+#    contract file in its order, each read from the binding's path; the model key from the shared
+#    tier; no Secret, no secretKeyRef, no secretObjects, no Job, no ClusterRole (the A3 count);
+#    one ClusterIP Service on 8080 that selects the query process alone and no NodePort; the
+#    arguments of both processes; probes on every container; the Role reads its definitions only
+#    and only the index pod mounts an API token;
+#    the sign-on client is public with PKCE, the audience cortex and one exact callback; the route;
+#    the egress policy compared whole with the expected document FENCE.
+# R  The render refuses a partial binding, a wrong contract, a path or mount path elsewhere, an
+#    empty tag, no or out-of-range embedding, an http issuer and a model key that is not a name.
+# G  Without a realm no sign-on client renders; without a host neither the client nor the route.
+set -euo pipefail
+CHART=${1:?usage: render.sh <chart dir>}
+CAPS=$CHART/../../../platform/_capabilities
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+FAIL=0
+check() { if "${@:2}"; then echo "  PASS  $1"; else echo "  FAIL  $1"; FAIL=1; fi; }
+q() { yq ea "[$1] | .[]" "$2"; }   # q <expression> <render>: every result over all documents
+kinds() { yq ea '[.kind] | sort | join(" ")' "$1"; }
+# fence <render>: every NetworkPolicy of the render, whole but its labels (they carry the chart's
+# version), keys sorted, as one line of JSON. FENCE is the one policy expected, every rule, peer and
+# port exactly: a rule, a peer, a port or a field added, removed or changed fails U1 and B12.
+fence() { yq ea -o=json -I=0 '[select(.kind == "NetworkPolicy") | del(.metadata.labels)] | sort_keys(..)' "$1"; }
+FENCE='[{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-egress","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":8333,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"seaweedfs"}}}]}],"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}},"policyTypes":["Egress"]}}]'
+CI=$CHART/ci/render-values.yaml
+refused() {  # refused <message> [helm flags]: the ci render with these flags fails with <message>
+  local msg=$1
+  shift
+  ! helm template x "$CHART" -f "$CI" "$@" >/dev/null 2>"$TMP/err" && grep -q -F -- "$msg" "$TMP/err"
+}
+
+echo "U  defaults"
+helm template x "$CHART" >"$TMP/off.yaml"
+check "U1 only the three ServiceAccounts and the release fence render" \
+  test "$(kinds "$TMP/off.yaml")" = "NetworkPolicy ServiceAccount ServiceAccount ServiceAccount"
+check "U1 the fence of an unbound release is the whole expected policy: DNS and the object store's port, nothing more" \
+  test "$(fence "$TMP/off.yaml")" = "$FENCE"
+check "U1 networkPolicy.enabled=false renders no fence" \
+  test "$(helm template x "$CHART" --set networkPolicy.enabled=false | grep -c -x -F 'kind: NetworkPolicy')" = 0
+check "U1 named query, index and function-test; only index mounts an API token" \
+  test "$(q '.metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
+
+echo "B  bound"
+helm template x "$CHART" -f "$CI" >"$TMP/on.yaml"
+check "B1 the kinds of one Application" \
+  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment HTTPRoute NetworkPolicy Pod Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass Service ServiceAccount ServiceAccount ServiceAccount"
+for pair in db:postgres originals:object-storage; do
+  alias=${pair%%:*} cap=${pair#*:}
+  want=$(yq '.spec.contracts[] | select(.version == "v1") | .keys[].name' "$CAPS/$cap.yaml" | tr '\n' ' ')
+  q "select(.kind == \"SecretProviderClass\" and .metadata.name == \"x-$alias\") | .spec.parameters.objects" "$TMP/on.yaml" >"$TMP/$alias.yaml"
+  check "B2 $alias: the objects are the keys of $cap v1 in the contract file's order" \
+    test "$(yq '.[].objectName' "$TMP/$alias.yaml" | tr '\n' ' ')" = "$want" -a -n "$want"
+  check "B2 $alias: each object reads its own key from mounted/data/default/shared/binding-$alias/e1" \
+    test "$(yq "[.[] | select(.secretPath == \"mounted/data/default/shared/binding-$alias/e1\" and .secretKey == .objectName)] | length" "$TMP/$alias.yaml")" = "$(yq '. | length' "$TMP/$alias.yaml")"
+done
+check "B3 the model key comes from the shared tier, key key, file model-key" \
+  test "$(q 'select(.metadata.name == "x-model-key") | .spec.parameters.objects' "$TMP/on.yaml" | yq '.[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey')" = "model-key mounted/data/default/shared/model-key-cortex/e1 key"
+check "B3 every SecretProviderClass is openbao's, role workload, audience openbao" \
+  test "$(q 'select(.kind == "SecretProviderClass") | .spec.provider + "/" + .spec.parameters.roleName + "/" + .spec.parameters.audience' "$TMP/on.yaml" | sort -u)" = "openbao/workload/openbao"
+check "B4 A3: no Secret, ClusterRole, Job, CronJob, secretKeyRef or secretObjects" \
+  test "$(grep -c -E '^kind: (Secret|ClusterRole|Job|CronJob)$|secretKeyRef|secretObjects' "$TMP/on.yaml" || true)" = 0
+check "B5 one Service with the blueprint label: ClusterIP, first port 8080, no nodePort" \
+  test "$(q 'select(.kind == "Service" and .metadata.labels."catalyst.openova.io/blueprint" == "bp-cortex") | .spec.type + " " + (.spec.ports[0].port | tostring) + " " + (.spec.ports[0] | has("nodePort") | tostring)' "$TMP/on.yaml")" = "ClusterIP 8080 false"
+sel=$(q 'select(.kind == "Service") | .spec.selector | to_entries | map(.key + "=" + .value) | join(",")' "$TMP/on.yaml")
+pods() { q "select(.kind == \"$1\") | (.spec.template.metadata.labels // .metadata.labels) | to_entries | map(.key + \"=\" + .value) | join(\",\")" "$TMP/on.yaml"; }
+selects() { local l; l=",$1,"; for kv in ${sel//,/ }; do [[ $l == *",$kv,"* ]] || return 1; done; }
+check "B5 the Service selects the query Pods" selects "$(pods Deployment | head -n 1)"
+skips() { ! selects "$1"; }
+check "B5 the Service does not select the index Pods" skips "$(pods Deployment | tail -n 1)"
+check "B5 the Service does not select the function test" skips "$(pods Pod)"
+check "B5 no NodePort anywhere" test "$(grep -c -E 'NodePort|nodePort' "$TMP/on.yaml" || true)" = 0
+MODEL="--database-dir=/bindings/db --originals-dir=/bindings/originals --embed-alias=embed-small --embed-dimensions=768 --model-gateway-url=http://model-gateway.model-gateway.svc.cluster.local:8080/v1 --model-key-file=/var/run/secrets/openova/model-key"
+check "B6 the query process's arguments" \
+  test "$(q 'select(.metadata.name == "x-query" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "query --listen=:8080 --health-listen=:9090 $MODEL --issuer=https://auth.t01.omani.works/realms/acme --definitions-file=/etc/cortex/definitions.yaml --max-upload-mb=25 --rerank-alias=rerank-small"
+check "B6 the index process's arguments" \
+  test "$(q 'select(.metadata.name == "x-index" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "index --health-listen=:9090 $MODEL --definitions-configmap=x-definitions"
+check "B6 both Deployments roll with Recreate, one replica" \
+  test "$(q 'select(.kind == "Deployment") | .spec.strategy.type + "/" + (.spec.replicas | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "Recreate/1 Recreate/1 "
+check "B7 every Deployment container has /healthz liveness and /readyz readiness on port health" \
+  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port' "$TMP/on.yaml" | tr '\n' ' ')" = "/healthz/readyzhealth /healthz/readyzhealth "
+check "B7 all three containers run as non-root, read-only root, no privilege escalation" \
+  test "$(q 'select((.kind == "Deployment") or (.kind == "Pod")) | .spec.template.spec.containers // .spec.containers | .[] | .securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "true/true/false true/true/false true/true/false "
+check "B8 the Role reads the definitions ConfigMap and nothing else" \
+  test "$(q 'select(.kind == "Role") | .rules | to_json(0)' "$TMP/on.yaml")" = '[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["x-definitions"],"verbs":["get","list","watch"]}]'
+check "B8 the RoleBinding gives it to the index ServiceAccount alone" \
+  test "$(q 'select(.kind == "RoleBinding") | .roleRef.name + " " + (.subjects | map(.name) | join(","))' "$TMP/on.yaml")" = "x-index x-index"
+check "B8 of the three pods only the index pod mounts an API token, each under its own ServiceAccount" \
+  test "$(q 'select((.kind == "Deployment") or (.kind == "Pod")) | .spec.template.spec // .spec | .serviceAccountName + "=" + (.automountServiceAccountToken | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
+q 'select(.metadata.name == "x-definitions") | .data."definitions.yaml"' "$TMP/on.yaml" >"$TMP/defs.yaml"
+check "B9 the definitions carry the embedding, the policy and the upload source" \
+  test "$(yq '.models.embed.alias + " " + (.models.embed.dimensions | tostring) + " " + (.policy.maxUploadMb | tostring) + " " + .sources[0].id + " " + .sources[0].connector.type' "$TMP/defs.yaml")" = "embed-small 768 25 handbook upload"
+q 'select(.metadata.name == "x-sso-registration") | .data."client.json"' "$TMP/on.yaml" >"$TMP/client.json"
+check "B10 the registration names client cortex in realm acme" \
+  test "$(q 'select(.metadata.name == "x-sso-registration") | .metadata.labels."sso.openova.io/app-registration" + " " + .data.realm' "$TMP/on.yaml")" = "cortex acme"
+check "B10 the client is public, code flow with PKCE S256 only" \
+  test "$(yq -p json -o yaml '.clientId + " " + (.publicClient | tostring) + " " + (.standardFlowEnabled | tostring) + (.directAccessGrantsEnabled | tostring) + (.implicitFlowEnabled | tostring) + (.serviceAccountsEnabled | tostring) + " " + .attributes."pkce.code.challenge.method"' "$TMP/client.json")" = "cortex true truefalsefalsefalse S256"
+check "B10 the one redirect is the exact callback of the screens and the one web origin the launch host" \
+  test "$(yq -p json -o json -I0 '[.redirectUris, .webOrigins]' "$TMP/client.json")" = '[["https://knowledge.acme.omani.homes/"],["https://knowledge.acme.omani.homes"]]'
+check "B10 no redirect or web origin carries a wildcard" \
+  test "$(yq -p json -o yaml '[.redirectUris[], .webOrigins[]] | map(select(test("[*+]"))) | length' "$TMP/client.json")" = "0"
+check "B10 the access token carries the audience cortex" \
+  test "$(yq -p json -o yaml '[.protocolMappers[] | select(.protocolMapper == "oidc-audience-mapper") | .config."included.client.audience" + "/" + .config."access.token.claim"] | join(",")' "$TMP/client.json")" = "cortex/true"
+check "B11 the route sends the launch host to Service x on 8080 through the console gateway" \
+  test "$(q 'select(.kind == "HTTPRoute") | .spec.hostnames[0] + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].namespace + " " + .spec.rules[0].backendRefs[0].name + ":" + (.spec.rules[0].backendRefs[0].port | tostring)' "$TMP/on.yaml")" = "knowledge.acme.omani.homes cilium-gateway-console/kube-system x:8080"
+check "B12 the bound fence is the whole expected policy: every Pod of the release, egress to cluster DNS and the bucket's port alone" \
+  test "$(fence "$TMP/on.yaml")" = "$FENCE"
+
+echo "R  refusals"
+check "R1 one alias bound alone" refused "bindings.originals is missing or not a map" --set bindings.originals=null
+check "R2 an alias the Blueprint does not require" refused "requires no alias cache" --set bindings.cache.capability=postgres
+check "R3 a wrong contract" refused 'bindings.db is "object-storage/v1", want postgres/v1' --set bindings.db.capability=object-storage
+check "R4 a path in another namespace" refused "path \"mounted/data/other/shared/binding-db/e1\" is not" --set bindings.db.path=mounted/data/other/shared/binding-db/e1
+check "R4 a path of another alias" refused "is not mounted/data/default/shared/binding-db/e<N>" --set bindings.db.path=mounted/data/default/shared/binding-originals/e1
+check "R5 a mount path elsewhere" refused 'mountPath "/data", want /bindings/db' --set bindings.db.mountPath=/data
+check "R6 an empty image tag" refused "image.tag is empty" --set image.tag=
+check "R7 no embedding alias" refused "models.embed.alias is empty" --set models.embed.alias=
+check "R7 dimensions 63" refused "dimensions 63 is not 64 to 4096" --set models.embed.dimensions=63
+check "R7 dimensions 4097" refused "dimensions 4097 is not 64 to 4096" --set models.embed.dimensions=4097
+check "R8 an http issuer" refused 'the issuer "http://auth.t01.omani.works/realms/acme" is not an https' --set openova.identity.issuerURL=http://auth.t01.omani.works/realms/acme
+check "R8 identity.issuerURL wins over the controller's issuer" refused 'the issuer "http://x"' --set identity.issuerURL=http://x
+check "R9 a model key that is not a name" refused 'modelKey.name "Cortex_Key"' --set modelKey.name=Cortex_Key
+
+echo "G  gaps"
+helm template x "$CHART" -f "$CI" --set openova.identity.realm= >"$TMP/norealm.yaml"
+check "G1 without a realm: no sign-on client, the route stays" \
+  test "$(q 'select(.kind == "ConfigMap" or .kind == "HTTPRoute") | .kind + "/" + .metadata.name' "$TMP/norealm.yaml" | tr '\n' ' ')" = "ConfigMap/x-definitions HTTPRoute/x "
+helm template x "$CHART" -f "$CI" --set-json 'openova.endpoints=[]' >"$TMP/nohost.yaml"
+check "G2 without a host: neither the client nor the route" \
+  test "$(q 'select(.kind == "ConfigMap" or .kind == "HTTPRoute") | .kind + "/" + .metadata.name' "$TMP/nohost.yaml" | tr '\n' ' ')" = "ConfigMap/x-definitions "
+helm template x "$CHART" -f "$CI" --set-json 'openova.endpoints=[{"name":"api","hostname":"api.acme.omani.homes"},{"name":"ui","hostname":"knowledge.acme.omani.homes","launchDefault":true}]' >"$TMP/two.yaml"
+check "G3 the launch endpoint's host wins over the first one" \
+  test "$(q 'select(.kind == "HTTPRoute") | .spec.hostnames[0]' "$TMP/two.yaml")" = "knowledge.acme.omani.homes"
+
+[ "$FAIL" = 0 ] || { echo "render: FAILED" >&2; exit 1; }
+echo "render: all checks passed"

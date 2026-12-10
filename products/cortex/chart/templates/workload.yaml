@@ -1,0 +1,244 @@
+{{- /*
+The two processes of the cortex image. The query process serves the routes on 8080 behind a
+token of the Organization's realm; the index process reads the definitions ConfigMap through the
+API and indexes the uploads. Both read the database and bucket bindings and the model gateway's
+virtual key as files the Secrets Store CSI driver mounts from OpenBao: the chart creates no Secret
+and puts no credential in an environment value. Unbound, only the ServiceAccounts render.
+*/ -}}
+{{- $bindings := include "cortex.bindings" . | fromJsonArray }}
+{{- range $sa := list (dict "name" "query" "automount" false) (dict "name" "index" "automount" true) (dict "name" "function-test" "automount" false) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $.Release.Name }}-{{ $sa.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" $ "component" $sa.name) | nindent 4 }}
+automountServiceAccountToken: {{ $sa.automount }}
+---
+{{- end }}
+{{- if $bindings }}
+{{- range $b := $bindings }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $.Release.Name }}-{{ $b.alias }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" $) | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $.Values.openbao.addr | quote }}
+    roleName: {{ $.Values.openbao.role | quote }}
+    audience: openbao
+    objects: |
+      {{- range $k := $b.keys }}
+      - objectName: {{ $k | quote }}
+        secretPath: {{ $b.path | quote }}
+        secretKey: {{ $k | quote }}
+      {{- end }}
+---
+{{- end }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ .Release.Name }}-model-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" .) | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ .Values.openbao.addr | quote }}
+    roleName: {{ .Values.openbao.role | quote }}
+    audience: openbao
+    objects: |
+      - objectName: "model-key"
+        secretPath: {{ printf "mounted/data/%s/shared/model-key-%s/e1" .Release.Namespace .Values.modelKey.name | quote }}
+        secretKey: "key"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-definitions
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" .) | nindent 4 }}
+data:
+  definitions.yaml: |
+    {{- dict "models" (.Values.models | default dict) "policy" (.Values.policy | default dict) "sources" (.Values.sources | default list) "assistants" (.Values.assistants | default list) | toYaml | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-index
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "index") | nindent 4 }}
+rules:
+  # The index process reads its definitions and nothing else; guard G-P6
+  # (tools/guards/cmd/product-reads-only) holds the chart to this.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ printf "%s-definitions" .Release.Name | quote }}]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-index
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "index") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-index
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-index
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "query") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "cortex.selector" (dict "root" . "component" "query") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-query
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "query") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cortex.selector" (dict "root" . "component" "query") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cortex.labels" (dict "root" . "component" "query") | nindent 8 }}
+      annotations:
+        checksum/definitions: {{ dict "models" .Values.models "policy" .Values.policy "sources" .Values.sources "assistants" .Values.assistants | toJson | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-query
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: query
+          image: {{ include "cortex.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - query
+            - --listen=:8080
+            - --health-listen=:9090
+            {{- include "cortex.modelArgs" . | nindent 12 }}
+            - --issuer={{ include "cortex.issuer" . }}
+            - --definitions-file=/etc/cortex/definitions.yaml
+            - --max-upload-mb={{ int64 (dig "maxUploadMb" 50 (.Values.policy | default dict)) }}
+            {{- with dig "rerank" "alias" "" (.Values.models | default dict) }}
+            - --rerank-alias={{ . }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 9090
+              protocol: TCP
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.query | nindent 12 }}
+          securityContext:
+            {{- include "cortex.securityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "cortex.volumeMounts" (dict "bindings" $bindings "withDefinitions" true) | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- include "cortex.volumes" (dict "root" . "bindings" $bindings "withDefinitions" true) | nindent 8 }}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-index
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "index") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cortex.selector" (dict "root" . "component" "index") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cortex.labels" (dict "root" . "component" "index") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-index
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: index
+          image: {{ include "cortex.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - index
+            - --health-listen=:9090
+            {{- include "cortex.modelArgs" . | nindent 12 }}
+            - --definitions-configmap={{ .Release.Name }}-definitions
+          ports:
+            - name: health
+              containerPort: 9090
+              protocol: TCP
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.index | nindent 12 }}
+          securityContext:
+            {{- include "cortex.securityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "cortex.volumeMounts" (dict "bindings" $bindings "withDefinitions" false) | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- include "cortex.volumes" (dict "root" . "bindings" $bindings "withDefinitions" false) | nindent 8 }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

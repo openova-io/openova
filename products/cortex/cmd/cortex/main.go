@@ -1,7 +1,7 @@
-// Command cortex runs the processes of the AI hub's document search: the query process, and the
-// index process of index.go:
+// Command cortex runs the processes of the AI hub's document search: the query process, the
+// index process of index.go and the chart's function test of functiontest.go:
 //
-//	cortex query --database-url-file <file> --issuer <https address> --embed-alias <alias>
+//	cortex query --database-dir <folder> --issuer <https address> --embed-alias <alias>
 //	    --embed-dimensions <64..4096> [--rerank-alias <alias>] [--model-gateway-url <address>]
 //	    --originals-dir <folder> --definitions-file <file> [--max-upload-mb 50] [--model-key-file <file>]
 //	    [--listen :8080] [--health-listen :9090]
@@ -15,8 +15,9 @@
 // which no route publishes, it serves GET /healthz, GET /readyz (200 only while the database
 // answers) and GET /metrics.
 //
-// --database-url-file names a file that holds the PostgreSQL connection address, as a secrets
-// agent mounts it; the address is never a flag or an environment value. The model gateway is
+// --database-dir is the folder of the db binding (contract postgres v1), one file per key as a
+// secrets agent mounts it; the address is built from it (store.ConnString) and is never a flag
+// or an environment value. The model gateway is
 // reached at --model-gateway-url (the chart value modelGateway.baseURL) with the virtual key in
 // --model-key-file. --embed-alias and --embed-dimensions are models.embed of the parameters;
 // --rerank-alias is models.rerank.alias, and without it a search is never reranked.
@@ -41,8 +42,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -70,11 +69,12 @@ type database interface {
 
 // deps are what run takes from outside. A nil field takes the real one.
 type deps struct {
-	openStore  func(ctx context.Context, url string, dimensions int) (database, error) // nil: migrate, then open as cortex_query
+	openStore  func(ctx context.Context, url string, dimensions int) (database, error) // nil: migrate, then open as cortex_query (the function test does not migrate)
 	openIndex  func(ctx context.Context, url string, dimensions int) (indexDB, error)  // nil: migrate, then open as cortex_index
 	openBucket func(dir string) (ingest.Objects, error)                                // nil: ingest.OpenBucket
 	kube       func() (kubernetes.Interface, error)                                    // nil: the in-cluster client
 	listening  func(api, health net.Addr)                                              // called when the addresses are bound
+	poll       time.Duration                                                           // 0: the function test reads a job each second
 }
 
 func main() {
@@ -95,15 +95,18 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if len(args) > 0 && args[0] == "index" {
 		return runIndex(ctx, log, args[1:], stderr, d)
 	}
+	if len(args) > 0 && args[0] == "function-test" {
+		return runFunctionTest(ctx, args[1:], stderr, d)
+	}
 	if len(args) == 0 || args[0] != "query" {
-		_, _ = fmt.Fprintln(stderr, "usage: cortex query|index [flags]; run cortex query -h or cortex index -h for the flags")
+		_, _ = fmt.Fprintln(stderr, "usage: cortex query|index|function-test [flags]; run cortex <process> -h for the flags")
 		return 2
 	}
 	fs := flag.NewFlagSet("cortex query", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8080", "address of the routes")
 	healthListen := fs.String("health-listen", ":9090", "address of /healthz, /readyz and /metrics")
-	dbFile := fs.String("database-url-file", "", "file that holds the PostgreSQL connection address")
+	dbDir := fs.String("database-dir", "", "folder of the database binding (contract postgres v1)")
 	issuer := fs.String("issuer", "", "issuer of the Organization's realm, an https address")
 	embedAlias := fs.String("embed-alias", "", "gateway alias for embeddings")
 	dims := fs.Int("embed-dimensions", 0, "vector length of the embedding alias, 64 to 4096")
@@ -120,16 +123,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		switch {
 		case fs.NArg() != 0:
 			return nil, nil, fmt.Errorf("unexpected arguments %q", fs.Args())
-		case *dbFile == "" || *embedAlias == "" || *originals == "" || *defsFile == "":
-			return nil, nil, errors.New("--database-url-file, --embed-alias, --originals-dir and --definitions-file are required")
+		case *dbDir == "" || *embedAlias == "" || *originals == "" || *defsFile == "":
+			return nil, nil, errors.New("--database-dir, --embed-alias, --originals-dir and --definitions-file are required")
 		case *maxUpload < 1 || *maxUpload > 1024:
 			return nil, nil, fmt.Errorf("--max-upload-mb %d is not between 1 and 1024", *maxUpload)
 		case *dims < 64 || *dims > 4096:
 			return nil, nil, fmt.Errorf("--embed-dimensions %d is not between 64 and 4096", *dims)
 		}
-		raw, err := os.ReadFile(filepath.Clean(*dbFile))
-		if err != nil || strings.TrimSpace(string(raw)) == "" {
-			return nil, nil, fmt.Errorf("the database address file %s cannot be read or is empty", *dbFile)
+		dbURL, err := store.ConnString(*dbDir, "cortex-query")
+		if err != nil {
+			return nil, nil, err
 		}
 		client := &http.Client{Timeout: 30 * time.Second}
 		checker, err := auth.New(auth.Config{Issuer: *issuer, Keys: auth.DiscoveryKeySource(client, *issuer)})
@@ -152,7 +155,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		if open == nil {
 			open = openPostgres
 		}
-		db, err := open(ctx, strings.TrimSpace(string(raw)), *dims)
+		db, err := open(ctx, dbURL, *dims)
 		if err != nil {
 			return nil, nil, err
 		}

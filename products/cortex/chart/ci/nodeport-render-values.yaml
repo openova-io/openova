@@ -1,0 +1,25 @@
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders its ServiceAccounts
+# alone (no bound alias), so the guard renders it a second time with these values, in namespace
+# default, and scans that render for a NodePort. The binding paths are the ones the application
+# controller writes for that namespace.
+image:
+  tag: "0000000"
+bindings:
+  db:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-db/e1
+    mountPath: /bindings/db
+  originals:
+    capability: object-storage
+    contract: v1
+    path: mounted/data/default/shared/binding-originals/e1
+    mountPath: /bindings/originals
+models:
+  embed:
+    alias: embed-small
+    dimensions: 768
+identity:
+  issuerURL: https://auth.t01.omani.works/realms/acme
+route:
+  host: knowledge.acme.omani.homes

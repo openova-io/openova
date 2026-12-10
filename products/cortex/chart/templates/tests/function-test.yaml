@@ -1,0 +1,55 @@
+{{- /*
+The function test (docs/RUNBOOKS.md, function tests of a chart): the cortex image's function-test
+command uploads a short text to the first upload source of the definitions, waits for the index
+process to index it, searches the source for it and expects that document back, then deletes it
+and prints one last line "FUNCTION-TEST <pass|fail> bp-cortex <reason>"; with no upload source it
+passes and says so. It reads only the files mounted for it and waits 240 seconds at most for the
+processes it tests, 60 under the deadline of 300. Its ServiceAccount is in workload.yaml. Nothing
+renders while unbound.
+*/ -}}
+{{- $bindings := include "cortex.bindings" . | fromJsonArray }}
+{{- if $bindings }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "function-test") | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  serviceAccountName: {{ .Release.Name }}-function-test
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: function-test
+      image: {{ include "cortex.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args:
+        - function-test
+        {{- include "cortex.modelArgs" . | nindent 8 }}
+        - --definitions-file=/etc/cortex/definitions.yaml
+        - --wait=240s
+        - "--pass-line=FUNCTION-TEST pass {{ .Chart.Name }} "
+        - "--fail-line=FUNCTION-TEST fail {{ .Chart.Name }} "
+      resources:
+        {{- toYaml .Values.resources.functionTest | nindent 8 }}
+      securityContext:
+        {{- include "cortex.securityContext" . | nindent 8 }}
+      volumeMounts:
+        {{- include "cortex.volumeMounts" (dict "bindings" $bindings "withDefinitions" true) | nindent 8 }}
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    {{- include "cortex.volumes" (dict "root" . "bindings" $bindings "withDefinitions" true) | nindent 4 }}
+    - name: tmp
+      emptyDir: {}
+{{- end }}

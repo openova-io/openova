@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -71,9 +72,12 @@ func (s *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func binding(t *testing.T, srv *httptest.Server, more map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
+	ca := ""
+	if c := srv.Certificate(); c != nil {
+		ca = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}))
+	}
 	files := map[string]string{"endpoint": srv.URL, "region": "us-east-1", "bucket": "originals", "path-style": "true",
-		"access-key-id": "AK1", "secret-access-key": "SK1",
-		"ca.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))}
+		"access-key-id": "AK1", "secret-access-key": "SK1", "ca.crt": ca}
 	for k, v := range more {
 		files[k] = v
 	}
@@ -136,16 +140,28 @@ func TestOpenBucketRefuses(t *testing.T) {
 	srv := httptest.NewTLSServer(http.NotFoundHandler())
 	defer srv.Close()
 	for what, more := range map[string]map[string]string{
-		"an http endpoint":       {"endpoint": strings.Replace(srv.URL, "https:", "http:", 1)},
-		"an endpoint with path":  {"endpoint": srv.URL + "/bucket"},
-		"no region":              {"region": "-"},
-		"a bucket of upper case": {"bucket": "Originals"},
-		"path-style yes":         {"path-style": "yes"},
-		"a ca.crt of no PEM":     {"ca.crt": "not a certificate"},
+		"an http endpoint":                                  {"endpoint": strings.Replace(srv.URL, "https:", "http:", 1)},
+		"http outside the cluster":                          {"endpoint": "http://s3.example.com"},
+		"http to a name that only holds .svc.cluster.local": {"endpoint": "http://s3.svc.cluster.local.example.com:8333"},
+		"http to a name that only holds .svc":               {"endpoint": "http://s3.svc.example.com"},
+		"an ftp endpoint":                                   {"endpoint": "ftp://s3.seaweedfs.svc:8333"},
+		"an endpoint of no host":                            {"endpoint": "https://"},
+		"an endpoint with a user":                           {"endpoint": "https://u:p@" + strings.TrimPrefix(srv.URL, "https://")},
+		"an endpoint with a fragment":                       {"endpoint": srv.URL + "#x"},
+		"an endpoint with a query":                          {"endpoint": srv.URL + "?x=1"},
+		"an endpoint with path":                             {"endpoint": srv.URL + "/bucket"},
+		"no region":                                         {"region": "-"},
+		"a bucket of upper case":                            {"bucket": "Originals"},
+		"path-style yes":                                    {"path-style": "yes"},
+		"a ca.crt of no PEM":                                {"ca.crt": "not a certificate"},
 	} {
 		if _, err := OpenBucket(binding(t, srv, more)); err == nil {
 			t.Errorf("%s: OpenBucket passed", what)
 		}
+	}
+	// An empty ca.crt is how a provider writes the absent optional key: the system roots are used.
+	if _, err := OpenBucket(binding(t, srv, map[string]string{"ca.crt": ""})); err != nil {
+		t.Errorf("an empty ca.crt: %v", err)
 	}
 	b, err := OpenBucket(binding(t, srv, map[string]string{"path-style": "false", "secret-access-key": "-"}))
 	if err != nil || b.base != "https://originals."+strings.TrimPrefix(srv.URL, "https://") {
@@ -154,5 +170,49 @@ func TestOpenBucketRefuses(t *testing.T) {
 	if _, _, err := b.Get(context.Background(), "00000000-0000-4000-8000-000000000001/"+strings.Repeat("ab", 32)); err == nil ||
 		!strings.Contains(err.Error(), "secret-access-key") {
 		t.Fatalf("a call without the secret key file: %v", err)
+	}
+}
+
+// TestOpenBucketClusterHTTP: the contract allows plain http to a service name of the cluster,
+// which is what the object-bucket provider writes; the request goes out over http to that name.
+func TestOpenBucketClusterHTTP(t *testing.T) {
+	s3 := &fakeS3{objects: map[string][]byte{}}
+	srv := httptest.NewServer(s3)
+	defer srv.Close()
+	for _, c := range []struct{ endpoint, pathStyle, base string }{
+		{"http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333", "true", "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333/originals"},
+		{"http://seaweedfs-s3.seaweedfs.svc:8333/", "true", "http://seaweedfs-s3.seaweedfs.svc:8333/originals"},
+		{"http://seaweedfs-s3.seaweedfs.svc:8333", "false", "http://originals.seaweedfs-s3.seaweedfs.svc:8333"},
+		{"https://s3.example.com", "true", "https://s3.example.com/originals"},
+	} {
+		b, err := OpenBucket(binding(t, srv, map[string]string{"endpoint": c.endpoint, "path-style": c.pathStyle}))
+		if err != nil || b.base != c.base {
+			t.Errorf("%s path-style %s: %+v, %v; want base %s", c.endpoint, c.pathStyle, b, err, c.base)
+		}
+	}
+	b, err := OpenBucket(binding(t, srv, map[string]string{"endpoint": "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The service name does not resolve here: every connection goes to the test server instead.
+	var hosts []string
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		hosts = append(hosts, addr)
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	b.http = &http.Client{Transport: tr}
+	key := "00000000-0000-4000-8000-000000000002/" + strings.Repeat("cd", 32)
+	if err := b.Put(context.Background(), key, strings.NewReader("plain"), 5, strings.Repeat("cd", 32)); err != nil {
+		t.Fatal(err)
+	}
+	rc, _, err := b.Get(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "plain" || len(hosts) == 0 || hosts[0] != "seaweedfs-s3.seaweedfs.svc.cluster.local:8333" {
+		t.Fatalf("Get = %q over %v", got, hosts)
 	}
 }

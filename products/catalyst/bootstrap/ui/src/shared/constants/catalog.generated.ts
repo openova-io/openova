@@ -827,6 +827,31 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-cortex",
+    "slug": "cortex",
+    "title": "Knowledge hub",
+    "summary": "Private document search and cited answers for one Organization, with access control per document.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "listed",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-crossplane",
     "slug": "crossplane",
     "title": "Crossplane",
@@ -4641,6 +4666,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/cnpg-pair/blueprint.yaml",
   "platform/cnpg/blueprint.yaml",
   "platform/conformance/blueprint.yaml",
+  "platform/cortex/blueprint.yaml",
   "platform/crossplane-claims/blueprint.yaml",
   "platform/crossplane/blueprint.yaml",
   "platform/dragonfly/blueprint.yaml",
