@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T17:15:02Z` |
+| Last refreshed | `2026-12-10T17:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T17:29 | [#10160](https://github.com/openova-io/openova/pull/10160) | #7087 | docs(ledger): plan update |
+| 2026-12-10T17:22 | [#10159](https://github.com/openova-io/openova/pull/10159) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:37 | [#10158](https://github.com/openova-io/openova/pull/10158) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:24 | [#10157](https://github.com/openova-io/openova/pull/10157) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:19 | [#10156](https://github.com/openova-io/openova/pull/10156) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-10T10:02 | [#10124](https://github.com/openova-io/openova/pull/10124) | #10122 | fix(charts): traces from the gateway and agent runtime to th |
 | 2026-12-10T10:47 | [#10123](https://github.com/openova-io/openova/pull/10123) | #10120 | feat(objectbucket): unit module day2/objectbucket, Compositi |
 | 2026-12-10T07:38 | [#10121](https://github.com/openova-io/openova/pull/10121) | #7087 | docs(ledger): plan update |
-| 2026-12-10T07:31 | [#10119](https://github.com/openova-io/openova/pull/10119) | #7087 | docs(ledger): plan update |
-| 2026-12-10T07:27 | [#10118](https://github.com/openova-io/openova/pull/10118) | #7087 | docs(ledger): plan update |
 
 ---
 
