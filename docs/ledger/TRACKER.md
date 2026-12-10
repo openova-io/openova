@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T11:00:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-10T11:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T11:13 | [#10138](https://github.com/openova-io/openova/pull/10138) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:57 | [#10137](https://github.com/openova-io/openova/pull/10137) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:35 | [#10136](https://github.com/openova-io/openova/pull/10136) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:03 | [#10135](https://github.com/openova-io/openova/pull/10135) | #7087 | docs(ledger): plan update |
@@ -333,10 +334,9 @@ flowchart LR
 | 2026-12-10T03:05 | [#10106](https://github.com/openova-io/openova/pull/10106) | #7087 | docs(ledger): plan update |
 | 2026-12-10T08:28 | [#10105](https://github.com/openova-io/openova/pull/10105) | #10104 | feat(ops-records): bp-ops-records chart, Blueprint file, kit |
 | 2026-12-10T02:43 | [#10103](https://github.com/openova-io/openova/pull/10103) | #7087 | docs(ledger): plan update |
+| 2026-12-10T11:14 | [#10102](https://github.com/openova-io/openova/pull/10102) | #10101 | refactor(provisioning): delete the per-Org overlay writer an |
 | 2026-12-10T01:39 | [#10100](https://github.com/openova-io/openova/pull/10100) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:57 | [#10098](https://github.com/openova-io/openova/pull/10098) | #7087 | docs(ledger): plan update |
-| 2026-12-10T00:47 | [#10097](https://github.com/openova-io/openova/pull/10097) | #7087 | docs(ledger): plan update |
-| 2026-12-10T00:42 | [#10095](https://github.com/openova-io/openova/pull/10095) | #7087 | docs(ledger): plan update |
 
 ---
 
