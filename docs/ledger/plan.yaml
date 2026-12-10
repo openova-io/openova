@@ -30133,7 +30133,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CTL-120, CTL-130, CTL-162]
-  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-168, CLD-175, SOV-035, SOV-151, SOV-180, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-340, SOV-430, SOV-760, SEC-060, SEC-218, SEC-234, SEC-242, NET-071, NET-196, NET-224, SVC-040, SVC-060, SVC-130, SVC-138, SVC-185, SVC-200, SVC-205, SVC-220, SVC-260, SVC-261, CTL-020, CTL-038, CTL-041, CTL-045, CTL-150, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-141, BSS-201, BSS-202, AIP-111, AIP-120, AIP-156, AIP-157, AIP-160, AIP-226, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-209, PRD-501, PRD-504, PRD-508]
+  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-168, CLD-175, SOV-035, SOV-151, SOV-180, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-340, SOV-430, SOV-760, SEC-060, SEC-218, SEC-234, SEC-242, NET-071, NET-196, NET-224, SVC-040, SVC-060, SVC-130, SVC-138, SVC-185, SVC-200, SVC-205, SVC-220, SVC-260, SVC-261, CTL-020, CTL-038, CTL-041, CTL-045, CTL-150, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-141, BSS-201, BSS-202, AIP-111, AIP-120, AIP-156, AIP-157, AIP-160, AIP-226, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-501, PRD-504, PRD-508]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/marketplace_settings.go
   - products/catalyst/bootstrap/api/internal/intent/settings.go
@@ -47661,8 +47661,8 @@ packages:
   - products/cortex/internal/ingest/bucket_test.go
   - products/cortex/internal/store/binding.go
   - products/cortex/internal/store/binding_test.go
-  - scripts/baselines/products.json
-  - scripts/check-products.py
+  - tools/guards/cmd/product-reads-only/**
+  - .github/workflows/tree-guards.yaml
   - scripts/service-model-baseline.yaml
   - docs/ledger/plan/found/PRD-209.md
   - docs/generated/components.md
@@ -47682,7 +47682,7 @@ packages:
   - id: A1
     run: "cd products/cortex && go vet ./... && out=\"$(go test -v -count=1 ./cmd/cortex/ ./internal/store/ ./internal/ingest/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestFunctionTestRun|TestFunctionTestReports|TestFunctionTestWithoutUploadSource|TestFunctionTestRefuses|TestConnString|TestConnStringRefuses|TestOpenBucketClusterHTTP) \\(')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
   - id: A2
-    run: "python3 scripts/check-products.py --self-test > /dev/null && out=\"$(python3 scripts/check-products.py)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F 'G-P6=0')\" = 1 && grep -q -F '\"G-P6\"' scripts/baselines/products.json"
+    run: "cd tools/guards && out=\"$(go test -v -count=1 ./cmd/product-reads-only)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: TestRunOnATree/(a_chart_with_a_ClusterRole|a_chart_with_a_write_verb|a_clean_chart) \\(')\" = 3 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0 && res=\"$(go run ./cmd/product-reads-only)\" && test \"$(printf '%s\\n' \"$res\" | grep -c -F 'product-reads-only: OK, ')\" = 1"
   - id: A3
     run: "c=products/cortex/chart && out=\"$(helm template x \"$c\" -f \"$c/ci/render-values.yaml\")\" && def=\"$(helm template x \"$c\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F 'kind: SecretProviderClass')\" = 3 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole|ClusterRoleBinding|Job|CronJob)$|NodePort|nodePort|secretKeyRef')\" = 0 && test \"$(printf '%s\\n' \"$def\" | grep -c -x -F 'kind: ServiceAccount')\" = 3 && err=\"$(helm template x \"$c\" -f \"$c/ci/render-values.yaml\" --set image.tag= 2>&1 > /dev/null || true)\" && printf '%s\\n' \"$err\" | grep -q -F 'image.tag is empty'"
   - id: A4
@@ -47692,7 +47692,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: bp-cortex is a Blueprint with an upload-only schema and a chart whose pods read every credential as a file mounted by the Secrets Store CSI driver, register a public sign-on client and carry a function test; its image is built, signed and pinned by its own workflow, and guard rule G-P6 keeps the chart free of cluster-wide grants and write verbs.
 - id: PRD-210
@@ -48089,7 +48089,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-202, PRD-030, PRD-090, SVC-170]
-  after: [FND-011, PRD-203, PRD-209, PRD-304, PRD-501]
+  after: [FND-011, PRD-203, PRD-304, PRD-501]
   touches:
   - platform/gpu-runtime/**
   - scripts/check-products.py
@@ -48482,7 +48482,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [CTL-160, CTL-162, CTL-415, FND-035, NET-170, NET-171, NET-190, NET-191, NET-195, NET-196, PRD-050, PRD-502, PRD-504, PRD-505, PRD-506, SEC-205, SEC-211, SEC-290, SVC-320]
-  after: [PRD-800, PRD-513, FND-011, PRD-203, PRD-209, PRD-304]
+  after: [PRD-800, PRD-513, FND-011, PRD-203, PRD-304]
   touches:
   - products/fingate/blueprint.yaml
   - products/fingate/chart/**
@@ -48888,7 +48888,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-604, PRD-605]
-  after: [FND-011, CLD-107, CTL-207, PRD-201, PRD-203, PRD-209]
+  after: [FND-011, CLD-107, CTL-207, PRD-201, PRD-203]
   touches:
   - products/fingate/blueprint.yaml
   - products/fingate/chart/**
