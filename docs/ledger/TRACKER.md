@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T07:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-10T08:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-10T07:38 | [#10121](https://github.com/openova-io/openova/pull/10121) | #7087 | docs(ledger): plan update |
 | 2026-12-10T07:31 | [#10119](https://github.com/openova-io/openova/pull/10119) | #7087 | docs(ledger): plan update |
 | 2026-12-10T07:27 | [#10118](https://github.com/openova-io/openova/pull/10118) | #7087 | docs(ledger): plan update |
+| 2026-12-10T07:54 | [#10117](https://github.com/openova-io/openova/pull/10117) | #10116 | docs(ledger): result of the spike ACC-201, text for review a |
 | 2026-12-10T07:20 | [#10115](https://github.com/openova-io/openova/pull/10115) | #7087 | docs(ledger): plan update |
 | 2026-12-10T07:16 | [#10113](https://github.com/openova-io/openova/pull/10113) | #7087 | docs(ledger): plan update |
 | 2026-12-10T06:28 | [#10111](https://github.com/openova-io/openova/pull/10111) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-09T20:15 | [#10081](https://github.com/openova-io/openova/pull/10081) | #7087 | docs(ledger): plan update |
 | 2026-12-09T20:04 | [#10080](https://github.com/openova-io/openova/pull/10080) | #7087 | docs(ledger): plan update |
 | 2026-12-09T19:06 | [#10079](https://github.com/openova-io/openova/pull/10079) | #7087 | docs(ledger): plan update |
-| 2026-12-09T18:50 | [#10078](https://github.com/openova-io/openova/pull/10078) | #7087 | docs(ledger): plan update |
 
 ---
 
