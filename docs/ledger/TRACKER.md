@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T01:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-10T01:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-10T00:42 | [#10095](https://github.com/openova-io/openova/pull/10095) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:05 | [#10092](https://github.com/openova-io/openova/pull/10092) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:40 | [#10091](https://github.com/openova-io/openova/pull/10091) | #7087 | docs(ledger): plan update |
+| 2026-12-10T01:17 | [#10090](https://github.com/openova-io/openova/pull/10090) | #10089 | feat(huawei): edge node pool, tainted and labelled, added be |
 | 2026-12-09T23:15 | [#10088](https://github.com/openova-io/openova/pull/10088) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:11 | [#10087](https://github.com/openova-io/openova/pull/10087) | #7087 | docs(ledger): plan update |
 | 2026-12-09T22:54 | [#10086](https://github.com/openova-io/openova/pull/10086) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T00:31 | [#10065](https://github.com/openova-io/openova/pull/10065) | #10064 | feat(access): replay sealed recordings to reviewers only aft |
 | 2026-12-09T16:28 | [#10063](https://github.com/openova-io/openova/pull/10063) | #7087 | docs(ledger): plan update |
 | 2026-12-10T01:12 | [#10062](https://github.com/openova-io/openova/pull/10062) | #10058 | feat(compliance): OSCAL export on route R17: the component-d |
-| 2026-12-09T15:45 | [#10061](https://github.com/openova-io/openova/pull/10061) | #7087 | docs(ledger): plan update |
 
 ---
 
