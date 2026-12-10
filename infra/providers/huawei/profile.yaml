@@ -38,5 +38,7 @@ spec:
   identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   # objectbucket: the unit day2/objectbucket and the Composition
-  # objectbucket-native of the pack's overlay (CLD-221).
-  day2: {contracts: [virtualmachine, objectbucket]}
+  # objectbucket-native of the pack's overlay (CLD-221). postgresinstance: the
+  # unit day2/postgresinstance and the Composition postgresinstance-native
+  # (CLD-222).
+  day2: {contracts: [virtualmachine, objectbucket, postgresinstance]}

@@ -73,7 +73,7 @@ One row for each pack, in the order of the folder names.
 | profile.yaml | spec.bootstrap.userDataLimitBytes | `32768` |
 | profile.yaml | spec.capabilities.multiRegion | `true` |
 | profile.yaml | spec.capabilities.multiCloudRegion | `false` |
-| profile.yaml | spec.day2.contracts | `virtualmachine`, `objectbucket` |
+| profile.yaml | spec.day2.contracts | `virtualmachine`, `objectbucket`, `postgresinstance` |
 
 ## Pack local
 

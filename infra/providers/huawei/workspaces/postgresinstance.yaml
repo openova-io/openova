@@ -1,0 +1,11 @@
+apiVersion: compose.openova.io/v1alpha1
+kind: PostgresInstance
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  databases:
+    - name: __DATABASE__
+      owner: __OWNER__
+      binding:
+        path: mounted/data/__NAMESPACE__/shared/binding-__ALIAS__/e__EPOCH__
