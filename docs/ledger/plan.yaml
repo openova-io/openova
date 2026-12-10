@@ -10326,7 +10326,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: A PostgresInstance on a Huawei Sovereign gets a managed PostgreSQL server in the network of one region, per database its own login role, the database it owns and its extensions, and the nine keys of postgres v1 at the binding path of its consumer in OpenBao, through the unit module day2/postgresinstance and the Composition postgresinstance-native, and gate check CLD-G19 gets its check.
 - id: SOV-010
