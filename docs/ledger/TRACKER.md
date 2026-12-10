@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T12:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-10T12:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T12:03 | [#10140](https://github.com/openova-io/openova/pull/10140) | #7087 | docs(ledger): plan update |
 | 2026-12-10T11:21 | [#10139](https://github.com/openova-io/openova/pull/10139) | #7087 | docs(ledger): plan update |
 | 2026-12-10T11:13 | [#10138](https://github.com/openova-io/openova/pull/10138) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:57 | [#10137](https://github.com/openova-io/openova/pull/10137) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T08:28 | [#10105](https://github.com/openova-io/openova/pull/10105) | #10104 | feat(ops-records): bp-ops-records chart, Blueprint file, kit |
 | 2026-12-10T02:43 | [#10103](https://github.com/openova-io/openova/pull/10103) | #7087 | docs(ledger): plan update |
 | 2026-12-10T11:14 | [#10102](https://github.com/openova-io/openova/pull/10102) | #10101 | refactor(provisioning): delete the per-Org overlay writer an |
-| 2026-12-10T01:39 | [#10100](https://github.com/openova-io/openova/pull/10100) | #7087 | docs(ledger): plan update |
 
 ---
 
