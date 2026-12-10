@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -307,5 +308,93 @@ func TestConfigMap(t *testing.T) {
 	}
 	if _, err := ConfigMap(d, ""); err == nil {
 		t.Error("a ConfigMap without a change id")
+	}
+}
+
+// verdictCase is one case of testdata/verdicts.json: the verdicts every
+// parser of the contract reaches. Billing's parser reads the same file, so a
+// rule changed in one parser alone fails the other's test.
+type verdictCase struct {
+	Name   string                     `json:"name"`
+	Set    map[string]json.RawMessage `json:"set"`
+	Delete []string                   `json:"delete"`
+	Accept bool                       `json:"accept"`
+}
+
+func readVerdicts(t *testing.T, path string) []verdictCase {
+	t.Helper()
+	raw, err := os.ReadFile(path) //nolint:gosec // the test's own testdata file, path fixed by the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []verdictCase `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.Cases) < 20 {
+		t.Fatalf("%s: %d cases, %v", path, len(f.Cases), err)
+	}
+	return f.Cases
+}
+
+// parentOf walks a '/'-separated path to the node holding its last part.
+func parentOf(t *testing.T, root any, path string) (any, string) {
+	t.Helper()
+	parts := strings.Split(path, "/")
+	cur := root
+	for _, p := range parts[:len(parts)-1] {
+		switch n := cur.(type) {
+		case map[string]any:
+			cur = n[p]
+		case []any:
+			i, err := strconv.Atoi(p)
+			if err != nil || i < 0 || i >= len(n) {
+				t.Fatalf("%s: no index %q", path, p)
+			}
+			cur = n[i]
+		default:
+			t.Fatalf("%s: %q is not an object or an array", path, p)
+		}
+	}
+	return cur, parts[len(parts)-1]
+}
+
+func applyVerdict(t *testing.T, doc map[string]any, c verdictCase) {
+	t.Helper()
+	for path, raw := range c.Set {
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("%s: %s: %v", c.Name, path, err)
+		}
+		switch n, key := parentOf(t, doc, path); p := n.(type) {
+		case map[string]any:
+			p[key] = v
+		case []any:
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(p) {
+				t.Fatalf("%s: %s: no index", c.Name, path)
+			}
+			p[i] = v
+		default:
+			t.Fatalf("%s: %s: no parent", c.Name, path)
+		}
+	}
+	for _, path := range c.Delete {
+		n, key := parentOf(t, doc, path)
+		p, ok := n.(map[string]any)
+		if _, has := p[key]; !ok || !has {
+			t.Fatalf("%s: %s: nothing to delete", c.Name, path)
+		}
+		delete(p, key)
+	}
+}
+
+func TestParseVerdicts(t *testing.T) {
+	for _, c := range readVerdicts(t, "testdata/verdicts.json") {
+		_, err := Parse(variant(t, func(doc map[string]any) { applyVerdict(t, doc, c) }))
+		if (err == nil) != c.Accept {
+			t.Errorf("%s: the verdict is accept=%v; Parse said %v", c.Name, c.Accept, err)
+		}
 	}
 }

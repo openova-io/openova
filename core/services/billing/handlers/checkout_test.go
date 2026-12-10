@@ -41,21 +41,6 @@ func withCustomerClaims(r *http.Request, userID, email string) *http.Request {
 	return r.WithContext(ctx)
 }
 
-// fakeCatalogServer returns an httptest.Server that serves the minimal
-// `/catalog/plans` shape computeOrderTotal expects. Tests point
-// h.CatalogURL at this server's URL.
-func fakeCatalogServer(t *testing.T, planID string, priceOMR int) *httptest.Server {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/catalog/plans", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"id": planID, "stripe_price_id": "", "price_omr": priceOMR},
-		})
-	})
-	return httptest.NewServer(mux)
-}
-
 // TestCheckout_VoucherCoversFullTotal_SkipsStripe is the regression test
 // for "Marketplace checkout returns 503 when voucher already covers 100%
 // of total". A customer with no prior credit redeems a promo code worth
@@ -72,12 +57,9 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 	}
 	defer db.Close()
 
-	catalog := fakeCatalogServer(t, "plan-starter", 50)
-	defer catalog.Close()
-
 	h := &Handler{
-		Store:      store.New(db),
-		CatalogURL: catalog.URL,
+		Store:    store.New(db),
+		Packages: offerClient(t, readOfferTree(t)),
 		// Producer left nil — dispatchOrderPlaced no-ops when there's
 		// no broker wired, which is what the "Stripe not configured
 		// yet" Sovereigns also do during voucher-only weeks.
@@ -91,7 +73,7 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 			"id", "user_id", "tenant_id", "stripe_customer_id", "email", "created_at",
 		}).AddRow("cust-acme", "user-acme-1", "tenant-acme", nil, "ops@acme.test", time.Now()))
 
-	// 2. computeOrderTotal hits catalog over HTTP (mocked above) → 50 OMR.
+	// 2. The order is priced from the committed offer → XL 13.990 OMR.
 
 	// 3. RedeemPromoCode — full transaction.
 	mock.ExpectBegin()
@@ -100,7 +82,7 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 	)).WithArgs("WELCOME50").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at",
-		}).AddRow(50, true, 0, 0, nil))
+		}).AddRow(14, true, 0, 0, nil))
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT COUNT(*) FROM promo_redemptions",
 	)).WithArgs("cust-acme", "WELCOME50").
@@ -115,15 +97,15 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO credit_ledger (customer_id, amount_omr, reason)",
-	)).WithArgs("cust-acme", 50, "promo:WELCOME50").
+	)).WithArgs("cust-acme", 14, "promo:WELCOME50").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	// 4. GetCreditBalanceMicroOMR — returns 50 OMR (the just-redeemed credit).
+	// 4. GetCreditBalanceMicroOMR — returns 14 OMR (the just-redeemed credit).
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-acme").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(50000000)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(14000000)))
 
 	// 5. CreditOnlyCheckout — the short-circuit path. Order INSERT,
 	//    credit-spend ledger row, subscription INSERT, COMMIT. NO
@@ -135,7 +117,7 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 		AddRow("order-acme-1", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-acme", int64(-50000000), "order-payment", "order-acme-1").
+	)).WithArgs("cust-acme", int64(-13990000), "order-payment", "order-acme-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"INSERT INTO subscriptions",
@@ -145,7 +127,7 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 	mock.ExpectCommit()
 
 	body, _ := json.Marshal(checkoutRequest{
-		PlanID:    "plan-starter",
+		PlanID:    "xl",
 		TenantID:  "tenant-acme",
 		PromoCode: "WELCOME50",
 	})
@@ -175,7 +157,7 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 		t.Errorf("session_url: want empty (Stripe must be skipped), got %q", resp.SessionURL)
 	}
 	if resp.CreditBalance != 0 {
-		t.Errorf("credit_balance: want 0 (full voucher consumed by order), got %d",
+		t.Errorf("credit_balance: want 0 (0.010 OMR left, under one whole OMR), got %d",
 			resp.CreditBalance)
 	}
 
@@ -200,10 +182,7 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 	}
 	defer db.Close()
 
-	catalog := fakeCatalogServer(t, "plan-pro", 100)
-	defer catalog.Close()
-
-	h := &Handler{Store: store.New(db), CatalogURL: catalog.URL}
+	h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t))}
 
 	// GetCustomerByUserID — has 200 OMR of standing credit.
 	mock.ExpectQuery(regexp.QuoteMeta(
@@ -215,7 +194,7 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 
 	// No promo code in request → no RedeemPromoCode queries.
 
-	// GetCreditBalanceMicroOMR — 200 OMR standing balance, the order is 100.
+	// GetCreditBalanceMicroOMR — 200 OMR standing balance, the XL order is 13.990.
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-acme-2").
@@ -228,7 +207,7 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 			AddRow("order-acme-2", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-acme-2", int64(-100000000), "order-payment", "order-acme-2").
+	)).WithArgs("cust-acme-2", int64(-13990000), "order-payment", "order-acme-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -237,7 +216,7 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 	mock.ExpectCommit()
 
 	body, _ := json.Marshal(checkoutRequest{
-		PlanID:   "plan-pro",
+		PlanID:   "xl",
 		TenantID: "tenant-acme-2",
 	})
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
@@ -257,9 +236,9 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 	if !resp.PaidByCredit {
 		t.Errorf("paid_by_credit: want true, got false")
 	}
-	if resp.CreditBalance != 100 {
-		// 200 standing - 100 order = 100 leftover.
-		t.Errorf("credit_balance: want 100 leftover, got %d", resp.CreditBalance)
+	if resp.CreditBalance != 186 {
+		// 200 standing - 13.990 order = 186.010 leftover, 186 whole OMR.
+		t.Errorf("credit_balance: want 186 leftover, got %d", resp.CreditBalance)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unexpected store interactions: %v", err)
@@ -283,11 +262,8 @@ func TestCheckout_VoucherPartialCover_StripeUnconfigured_RollsBackRedemption(t *
 	}
 	defer db.Close()
 
-	// Plan total = 50 OMR. Voucher credit = 10. Remaining = 40 > 0 → Stripe path.
-	catalog := fakeCatalogServer(t, "plan-starter", 50)
-	defer catalog.Close()
-
-	h := &Handler{Store: store.New(db), CatalogURL: catalog.URL}
+	// XL total = 13.990 OMR. Voucher credit = 10. Remaining 3.990 > 0 → Stripe path.
+	h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t))}
 
 	// 1. GetCustomerByUserID.
 	mock.ExpectQuery(regexp.QuoteMeta(
@@ -297,7 +273,7 @@ func TestCheckout_VoucherPartialCover_StripeUnconfigured_RollsBackRedemption(t *
 			"id", "user_id", "tenant_id", "stripe_customer_id", "email", "created_at",
 		}).AddRow("cust-t38", "user-t38", "tenant-t38", nil, "walk@t38.test", time.Now()))
 
-	// 2. RedeemPromoCode — credit=10 (voucher does NOT cover the 50 OMR plan).
+	// 2. RedeemPromoCode — credit=10 (voucher does NOT cover the 13.990 OMR XL).
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at",
@@ -359,7 +335,7 @@ func TestCheckout_VoucherPartialCover_StripeUnconfigured_RollsBackRedemption(t *
 	mock.ExpectCommit()
 
 	body, _ := json.Marshal(checkoutRequest{
-		PlanID:    "plan-starter",
+		PlanID:    "xl",
 		TenantID:  "tenant-t38",
 		PromoCode: "WALK-T38-2138",
 	})
@@ -520,30 +496,27 @@ func TestCheckout_RateLimited429_CarriesRetryWindow_5634(t *testing.T) {
 	}
 }
 
-// TestComputeOrderTotal_TopologySurcharge guards #5104 facet B: the hw255
-// funnel walk proved a plan-M + active-hot-standby cart showed OMR 14 on
-// /review but billed OMR 9 — the topology never reached the pricing seam.
-// The surcharge must be priced server-side, and an unknown topology value
-// must fail closed (a typo can never grant an unbilled paid topology).
-func TestComputeOrderTotal_TopologySurcharge(t *testing.T) {
-	catalog := fakeCatalogServer(t, "plan-m", 9)
-	defer catalog.Close()
-	h := &Handler{CatalogURL: catalog.URL}
+// TestPriceOrder_TopologyReachesThePrice guards #5104 facet B: the hw255
+// funnel walk proved a plan-M + active-hot-standby cart showed one price on
+// /review and billed another — the topology never reached the pricing seam.
+// The topology is priced server-side from the offer's dr_topology cell.
+func TestPriceOrder_TopologyReachesThePrice(t *testing.T) {
+	h := &Handler{Packages: offerClient(t, readOfferTree(t))}
 
-	got, err := h.computeOrderTotal(context.Background(), "plan-m", nil, nil, topologyActiveHotStandby)
+	p, err := h.priceOrder(context.Background(), pricingRequest{PlanID: "m", Topology: topologyActiveHotStandby})
 	if err != nil {
-		t.Fatalf("computeOrderTotal(active-hot-standby): %v", err)
+		t.Fatalf("priceOrder(active-hot-standby): %v", err)
 	}
-	if want := 9 + activeHotStandbyPriceOMR; got != want {
-		t.Errorf("total = %d, want %d (plan 9 + hot-standby surcharge %d)", got, want, activeHotStandbyPriceOMR)
+	if p.TotalBaisa != 9490 || p.TopologyBaisa != 5000 {
+		t.Errorf("total %d topology %d, want 9490 / 5000 (M 4.490 + the hot-standby add-on 5.000)", p.TotalBaisa, p.TopologyBaisa)
 	}
 
-	got, err = h.computeOrderTotal(context.Background(), "plan-m", nil, nil, topologySingleRegion)
+	p, err = h.priceOrder(context.Background(), pricingRequest{PlanID: "m", Topology: topologySingleRegion})
 	if err != nil {
-		t.Fatalf("computeOrderTotal(single-region): %v", err)
+		t.Fatalf("priceOrder(single-region): %v", err)
 	}
-	if got != 9 {
-		t.Errorf("single-region total = %d, want 9 (no surcharge)", got)
+	if p.TotalBaisa != 4490 || p.TopologyBaisa != 0 {
+		t.Errorf("single-region total %d topology %d, want 4490 / 0", p.TotalBaisa, p.TopologyBaisa)
 	}
 }
 

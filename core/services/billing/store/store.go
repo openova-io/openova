@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -79,16 +80,14 @@ type Order struct {
 	// #6971 — where the money on this order came from, so the receipt and
 	// the later reconciliation with BSS match line by line.
 	//
-	// PriceSource is "bss:<price_book>@<prices_as_of>" when the order was
-	// priced from the Catalyst BSS public packages document (the order
-	// carried a package_sku), or "catalog" when it was priced from the
-	// catalog service's plan/add-on prices (legacy deck, older clients).
-	// PackageSKU is the BSS package the customer chose ("plan.m"); empty on
-	// catalog-priced orders. AddonLines is the JSON array of OrderLine — every
-	// priced add-on (BSS SKU or catalog id) with its name and amount.
-	PriceSource string          `json:"price_source,omitempty"`
-	PackageSKU  string          `json:"package_sku,omitempty"`
-	AddonLines  json.RawMessage `json:"addon_lines,omitempty"`
+	// PriceSource is "offer:<version>" of the committed offer priced from
+	// (older rows: the column's backfill); OfferVersion is that number (0 on
+	// older rows), PackageSKU the chosen package, AddonLines the JSON array
+	// of priced OrderLine.
+	PriceSource  string          `json:"price_source,omitempty"`
+	OfferVersion int64           `json:"offer_version,omitempty"`
+	PackageSKU   string          `json:"package_sku,omitempty"`
+	AddonLines   json.RawMessage `json:"addon_lines,omitempty"`
 
 	// Overage (founder model 2026-10-10). A package is a prepaid minimum
 	// commitment; OverageMode is "capped" (nothing billed beyond the package —
@@ -103,10 +102,10 @@ type Order struct {
 	SpendLimitMonth string          `json:"spend_limit_month,omitempty"`
 
 	// PrepaidBaisa is what the checkout collected for the PACKAGE and its
-	// BSS add-on lines (#6971): the package's price plus the non-redundant
-	// addon.* lines, never the topology surcharge or a catalog add-on, and
-	// never more than AmountBaisa. 0 on a catalog-priced order and on every
-	// row that predates the column. Handed to the Organization as
+	// add-on lines (#6971): the package's price plus the non-redundant
+	// addon.* lines, never the topology price, and never more than
+	// AmountBaisa. 0 on every row that predates the column. Handed to the
+	// Organization as
 	// spec.commerce.prepaidAmount; BSS credits it on the first statement.
 	PrepaidBaisa int64 `json:"prepaid_baisa,omitempty"`
 }
@@ -142,15 +141,14 @@ func nilIfEmptyJSON(b json.RawMessage) any {
 	return []byte(b)
 }
 
-// PriceSourceCatalog is the PriceSource of an order priced from the catalog
-// service (no package_sku on the request) — and of every order that predates
-// the column.
-const PriceSourceCatalog = "catalog"
+// errNoPriceSource refuses an order row with no price source: every order
+// is priced from the committed offer.
+var errNoPriceSource = errors.New("price_source is required: every order is priced from the committed offer")
 
 // OrderLine is one priced add-on on an order, persisted as JSONB in
 // orders.addon_lines and returned on the checkout / quote responses.
 type OrderLine struct {
-	// SKU is the BSS add-on SKU ("addon.backup") or the catalog add-on id.
+	// SKU is the offer's add-on SKU ("addon.backup").
 	SKU  string `json:"sku"`
 	Name string `json:"name"`
 	// AmountBaisa is the monthly price in baisa (1/1000 OMR).
@@ -160,12 +158,12 @@ type OrderLine struct {
 	Redundant bool `json:"redundant,omitempty"`
 }
 
-// orderPriceSource defaults an empty PriceSource to the catalog.
-func orderPriceSource(s string) string {
-	if s == "" {
-		return PriceSourceCatalog
+// orderPriceSource refuses an empty PriceSource.
+func orderPriceSource(s string) error {
+	if strings.TrimSpace(s) == "" {
+		return errNoPriceSource
 	}
-	return s
+	return nil
 }
 
 // orderAddonLines defaults nil AddonLines to an empty JSON array.
@@ -327,6 +325,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_source TEXT NOT NULL DEFAULT 'catalog'`,
 		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS package_sku TEXT`,
 		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS addon_lines JSONB NOT NULL DEFAULT '[]'`,
+		// The committed offer's version the order was priced at; 0 on every
+		// row written before orders were priced from the offer.
+		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS offer_version BIGINT NOT NULL DEFAULT 0`,
 		// Overage mode (founder model 2026-10-10). Every row that predates the
 		// column was sold capped, so the default is the truthful backfill; the
 		// grow ceiling and the spend limit are NULL unless the order set them.
@@ -521,9 +522,11 @@ func (s *Store) UpdateStripeCustomerID(ctx context.Context, customerID, stripeCu
 //
 // Callers should set both AmountOMR (legacy int OMR) and AmountBaisa (the
 // canonical value). If only AmountOMR is set, AmountBaisa is auto-derived as
-// AmountOMR * 1000 so existing in-app flows (credit-settled orders that come
-// from catalog prices in whole OMR) remain correct without code changes.
+// AmountOMR * 1000. PriceSource is required (errNoPriceSource).
 func (s *Store) CreateOrder(ctx context.Context, o *Order) error {
+	if err := orderPriceSource(o.PriceSource); err != nil {
+		return fmt.Errorf("store: create order: %w", err)
+	}
 	if o.Apps == nil {
 		o.Apps = json.RawMessage(`[]`)
 	}
@@ -533,16 +536,15 @@ func (s *Store) CreateOrder(ctx context.Context, o *Order) error {
 	if o.AmountBaisa == 0 && o.AmountOMR > 0 {
 		o.AmountBaisa = OMRToBaisa(o.AmountOMR)
 	}
-	o.PriceSource = orderPriceSource(o.PriceSource)
 	o.AddonLines = orderAddonLines(o.AddonLines)
 	o.OverageMode = orderOverageMode(o.OverageMode)
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 		 RETURNING id, created_at`,
 		o.CustomerID, o.TenantID, o.PlanID, o.Apps, o.Addons, orderTopology(o.Topology), o.AmountOMR, o.AmountBaisa, o.Status, nilIfEmpty(o.StripeSessionID), nilIfEmpty(o.PromoCode),
 		nilIfEmpty(o.PackageSKU), o.PriceSource, o.AddonLines,
-		o.OverageMode, nilIfEmptyJSON(o.GrowCeiling), nilIfEmpty(o.SpendLimitMonth), o.PrepaidBaisa,
+		o.OverageMode, nilIfEmptyJSON(o.GrowCeiling), nilIfEmpty(o.SpendLimitMonth), o.PrepaidBaisa, o.OfferVersion,
 	).Scan(&o.ID, &o.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("store: create order: %w", err)
@@ -566,14 +568,14 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE o.id = $1`, id,
 	).Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 		&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 		&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-		&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa)
+		&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -614,7 +616,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  ORDER BY o.created_at DESC LIMIT 50`,
@@ -635,7 +637,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -681,7 +683,7 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Dura
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE o.status = 'completed'
@@ -706,7 +708,7 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Dura
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion); err != nil {
 			return nil, fmt.Errorf("store: scan order awaiting launch: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -1612,27 +1614,29 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, sub *Subsc
 		order.AmountBaisa = OMRToBaisa(order.AmountOMR)
 	}
 
+	if err := orderPriceSource(order.PriceSource); err != nil {
+		return fmt.Errorf("store: credit-only checkout: %w", err)
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin credit-only tx: %w", err)
 	}
 	defer tx.Rollback()
 
-	order.PriceSource = orderPriceSource(order.PriceSource)
 	order.AddonLines = orderAddonLines(order.AddonLines)
 
 	// 1. Persist the order.
-	order.PriceSource = orderPriceSource(order.PriceSource)
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,
 		nilIfEmpty(order.StripeSessionID), nilIfEmpty(order.PromoCode),
 		nilIfEmpty(order.PackageSKU), order.PriceSource, order.AddonLines,
-		order.OverageMode, nilIfEmptyJSON(order.GrowCeiling), nilIfEmpty(order.SpendLimitMonth), order.PrepaidBaisa,
+		order.OverageMode, nilIfEmptyJSON(order.GrowCeiling), nilIfEmpty(order.SpendLimitMonth), order.PrepaidBaisa, order.OfferVersion,
 	).Scan(&order.ID, &order.CreatedAt); err != nil {
 		return fmt.Errorf("store: credit-only create order: %w", err)
 	}

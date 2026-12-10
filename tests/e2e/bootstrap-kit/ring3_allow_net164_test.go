@@ -272,9 +272,12 @@ var n164Edges = []n164Edge{
 // n164EgressOnly are flows of the ring whose receiving side a policy of the
 // receiver's own chart admits and its allow object does not (found file): the
 // billing engine admits the billing service of org-services by the L7 rule of
-// its chart.
+// its chart; catalyst-api admits the billing service's pods, for the committed
+// offer (BSS-104), by baseline-allow-billing-offer of its own chart
+// (products/catalyst/chart/templates/org-services/billing-offer-ingress.yaml).
 var n164EgressOnly = []n164Edge{
 	{from: "org-services", to: "chargeback", port: 8080, peer: true},
+	{from: "org-services/app=org-billing", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164Unconfigured are flows no allow object of the ring may admit, judged on
@@ -1305,6 +1308,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "        catalyst.openova.io/component: zone-bootstrap", "the pods of the zone-bootstrap Job"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
 		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
+		{"products/catalyst/chart/templates/org-services/billing.yaml", "        app: org-billing", "the pods of the billing service"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy"},
 		{"products/catalyst/chart/templates/api-deployment.yaml", "        app.kubernetes.io/name: catalyst-api", "the pods of catalyst-api"},
 		{"platform/k8s-ws-proxy/chart/templates/_helpers.tpl", "app.kubernetes.io/instance: {{ .Release.Name }}", "the pods of the exec proxy"},

@@ -41,11 +41,11 @@ func TestSettlementLaunchBody_CarriesTheOrdersPurchaseWithBSSSKUsOnly(t *testing
 	order := &store.Order{
 		ID: "ord-1", TenantID: "tid", PlanID: "m",
 		PackageSKU:  " Plan.M ",
-		PriceSource: store.PriceSourceCatalog,
+		PriceSource: "offer:0",
 		Addons:      json.RawMessage(`["waf","addon.backup","ADDON.BACKUP","addon.dedicated-ip"]`),
 	}
 	b := settlementLaunchBody(order)
-	if b.OrderID != "ord-1" || b.PackageSKU != "plan.m" || b.PriceSource != "catalog" {
+	if b.OrderID != "ord-1" || b.PackageSKU != "plan.m" || b.PriceSource != "offer:0" {
 		t.Errorf("launch body scalars: %+v", b)
 	}
 	if want := []string{"addon.backup", "addon.dedicated-ip"}; !reflect.DeepEqual(b.Addons, want) {
@@ -109,7 +109,7 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 		ID: "ord-1", CustomerID: "cust-1", TenantID: tenantID, PlanID: "m",
 		Addons:      json.RawMessage(`["waf","addon.backup"]`),
 		PackageSKU:  "plan.m",
-		PriceSource: store.PriceSourceCatalog,
+		PriceSource: "offer:0",
 		Status:      "completed",
 	}
 	h.dispatchOrderPlaced(tenantID, order)
@@ -129,7 +129,7 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 	if err := json.Unmarshal(launchBody, &got); err != nil {
 		t.Fatalf("launch body is not core/services/tenant's launchRequest shape: %v\nbody=%s", err, launchBody)
 	}
-	if got.OrderID != "ord-1" || got.PackageSKU != "plan.m" || got.PriceSource != "catalog" {
+	if got.OrderID != "ord-1" || got.PackageSKU != "plan.m" || got.PriceSource != "offer:0" {
 		t.Errorf("launch body scalars: %+v", got)
 	}
 	if !reflect.DeepEqual(got.Addons, []string{"addon.backup"}) {
@@ -145,7 +145,7 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			t.Fatal(err)
 		}
-		if p["package_sku"] != "plan.m" || p["price_source"] != "catalog" {
+		if p["package_sku"] != "plan.m" || p["price_source"] != "offer:0" {
 			t.Errorf("order.placed provenance: package_sku=%v price_source=%v", p["package_sku"], p["price_source"])
 		}
 		return

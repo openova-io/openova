@@ -26,58 +26,13 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
-// growContractBody: grow on all four packages with the XL ceiling, per-package
-// overage rates, the headline on every package, and dr_topology grow_only on
-// S/M/L (active-passive on XL).
-const growContractBody = `{"currency":"OMR","price_book":"OpenOva plans","prices_as_of":"2026-10-10",
- "packages":[
-  {"sku":"plan.s","name":"S","price_month":"2.490","includes":{"vcpu":1,"memory_gb":2,"disk_gb":25,"bandwidth_mbps":50},
-   "grow":{"allowed":true,"ceiling":{"vcpu":8,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000},"overage_rates":[
-    {"key":"vcpu","sku":"k8s.vcpu","unit":"vCPU","price_month":"1.992"},
-    {"key":"memory","sku":"k8s.mem_gb","unit":"GB","price_month":"0.374"},
-    {"key":"disk","sku":"k8s.pvc_gb","unit":"GB","price_month":"0.035"},
-    {"key":"bandwidth","sku":"eip.bandwidth_mbps","unit":"Mbps","price_month":"1.253"}]}},
-  {"sku":"plan.m","name":"M","price_month":"4.490","includes":{"vcpu":2,"memory_gb":4,"disk_gb":50,"bandwidth_mbps":100},
-   "grow":{"allowed":true,"ceiling":{"vcpu":8,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000},"overage_rates":[
-    {"key":"vcpu","sku":"k8s.vcpu","unit":"vCPU","price_month":"1.796"},
-    {"key":"memory","sku":"k8s.mem_gb","unit":"GB","price_month":"0.337"},
-    {"key":"disk","sku":"k8s.pvc_gb","unit":"GB","price_month":"0.035"},
-    {"key":"bandwidth","sku":"eip.bandwidth_mbps","unit":"Mbps","price_month":"1.253"}]}},
-  {"sku":"plan.l","name":"L","price_month":"7.990","includes":{"vcpu":4,"memory_gb":8,"disk_gb":100,"bandwidth_mbps":250},
-   "grow":{"allowed":true,"ceiling":{"vcpu":8,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000},"overage_rates":[
-    {"key":"vcpu","sku":"k8s.vcpu","unit":"vCPU","price_month":"1.598"},
-    {"key":"memory","sku":"k8s.mem_gb","unit":"GB","price_month":"0.300"},
-    {"key":"disk","sku":"k8s.pvc_gb","unit":"GB","price_month":"0.035"},
-    {"key":"bandwidth","sku":"eip.bandwidth_mbps","unit":"Mbps","price_month":"1.253"}]}},
-  {"sku":"plan.xl","name":"XL","price_month":"13.990","includes":{"vcpu":8,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000},
-   "grow":{"allowed":true,"ceiling":{"vcpu":8,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000},"overage_rates":[
-    {"key":"vcpu","sku":"k8s.vcpu","unit":"vCPU","price_month":"1.399"},
-    {"key":"memory","sku":"k8s.mem_gb","unit":"GB","price_month":"0.263"},
-    {"key":"disk","sku":"k8s.pvc_gb","unit":"GB","price_month":"0.035"},
-    {"key":"bandwidth","sku":"eip.bandwidth_mbps","unit":"Mbps","price_month":"1.253"}]}}],
- "features":[
-  {"key":"backup","name":"Backup","kind":"boolean","cells":{
-    "plan.s":{"state":"optional","addon_sku":"addon.backup","price_month":"1.500","included_from":"plan.xl"},
-    "plan.m":{"state":"optional","addon_sku":"addon.backup","price_month":"1.500","included_from":"plan.xl"},
-    "plan.l":{"state":"optional","addon_sku":"addon.backup","price_month":"1.500","included_from":"plan.xl"},
-    "plan.xl":{"state":"included"}}},
-  {"key":"dr_topology","name":"DR topology","kind":"level","levels":["single region","active-passive"],"cells":{
-    "plan.s":{"state":"optional","level":0,"grow_only":true,"included_from":"plan.xl"},
-    "plan.m":{"state":"optional","level":0,"grow_only":true,"included_from":"plan.xl"},
-    "plan.l":{"state":"optional","level":0,"grow_only":true,"included_from":"plan.xl"},
-    "plan.xl":{"state":"included","level":1}}}
- ]}`
-
+// growBSS serves the default offer with grow mode on all four packages (the
+// XL ceiling, per-package overage rates, a bandwidth headline on every
+// package), the backup add-on, and active-passive DR on XL and grow-only on
+// S, M and L.
 func growBSS(t *testing.T) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != packages.Path {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(growContractBody))
-	}))
+	return offerServer(t, sealOffer(t, withDRGrowOnly(t, withBackup(withGrow(t, readOfferTree(t))))), http.StatusOK)
 }
 
 // quote posts a raw body to /billing/quote on a handler with no store.
@@ -178,10 +133,9 @@ func TestQuote_MGrow_ResolvesThePackageCeiling(t *testing.T) {
 	}
 }
 
-// The catalog path and a document without grow carry no rates.
+// An offer without grow carries no rates.
 func TestQuote_NoGrowBlock_NoRates(t *testing.T) {
-	bss := fakeBSS(t, http.StatusOK)
-	defer bss.Close()
+	bss := offerServer(t, sealOffer(t, readOfferTree(t)), http.StatusOK)
 	q, m := decodeQuote(t, quote(t, bss.URL, `{"package_sku":"plan.m"}`))
 	if q.OverageMode != "capped" {
 		t.Errorf("mode = %q", q.OverageMode)
@@ -195,8 +149,7 @@ func TestQuote_NoGrowBlock_NoRates(t *testing.T) {
 func TestQuote_OverageValidation_400(t *testing.T) {
 	bss := growBSS(t)
 	defer bss.Close()
-	v1 := fakeBSS(t, http.StatusOK) // no grow block on any package
-	defer v1.Close()
+	v1 := offerServer(t, sealOffer(t, readOfferTree(t)), http.StatusOK) // no grow block on any package
 	for _, tc := range []struct {
 		name, url, body string
 		want            []string
@@ -221,10 +174,11 @@ func TestQuote_OverageValidation_400(t *testing.T) {
 			[]string{"spend_limit_month"}},
 		{"zero spend limit", bss.URL, `{"package_sku":"plan.m","overage_mode":"grow","spend_limit_month":"0.000"}`,
 			[]string{"more than zero"}},
-		{"grow without a package", bss.URL, `{"plan_id":"m","overage_mode":"grow"}`,
-			[]string{"grow mode needs a package"}},
-		{"ceiling without a package", bss.URL, `{"plan_id":"m","grow_ceiling":{"vcpu":4}}`,
-			[]string{"grow mode needs a package"}},
+		// A plan_id order is its plan package: the same grow rules hold.
+		{"grow by plan_id on a package without grow", v1.URL, `{"plan_id":"m","overage_mode":"grow"}`,
+			[]string{"the M package does not offer grow mode"}},
+		{"ceiling by plan_id with capped", bss.URL, `{"plan_id":"m","grow_ceiling":{"vcpu":4}}`,
+			[]string{"grow_ceiling", "only in grow mode"}},
 		{"unknown mode", bss.URL, `{"package_sku":"plan.m","overage_mode":"unlimited"}`,
 			[]string{"overage_mode", "unlimited"}},
 	} {
@@ -346,9 +300,10 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 			sqlmock.AnyArg(), sqlmock.AnyArg(), "active-hot-standby",
 			5, int64(4490), "completed",
 			sqlmock.AnyArg(), sqlmock.AnyArg(),
-			"plan.m", "bss:OpenOva plans@2026-10-10", jsonArg{`[]`},
+			"plan.m", "offer:0", jsonArg{`[]`},
 			"grow", jsonArg{wantCeiling}, "25.000",
 			int64(4490), // prepaid_baisa: M 4.490; the grow-only DR standby is 0 upfront
+			int64(0),    // offer_version: the default offer
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-grow", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).

@@ -108,17 +108,10 @@ type Handler struct {
 	Producer   events.BrokerPublisher
 	SuccessURL string
 	CancelURL  string
-	CatalogURL string // internal URL to catalog service, e.g. http://catalog.org-services.svc.cluster.local:8082
 	TenantURL  string // internal URL to tenant service (to dispatch provisioning without broker)
 
-	// Packages reads the Catalyst BSS public price book (#6971) —
-	// GET <CHARGEBACK_PUBLIC_URL>/api/v1/public/packages — that an order
-	// carrying `package_sku` is priced from. nil or unconfigured means BSS
-	// pricing is off: such an order is refused with 503 "prices unavailable",
-	// never priced from the catalog instead. An order without a package_sku
-	// consults it too: while it publishes packages that order is refused with
-	// 409 "package-required"; only while it publishes none (404 or an empty
-	// list) is the order priced from the catalog.
+	// Packages reads the committed commerce offer every order is priced
+	// from; nil, unconfigured or unreadable answers 503 "offer-unavailable".
 	Packages *packages.Client
 
 	// NotificationURL is the internal URL of the notification service's
@@ -186,17 +179,11 @@ type checkoutRequest struct {
 	PromoCode string   `json:"promo_code"`
 	// Topology is the BCP topology chosen on the marketplace /bcp step, in
 	// the canonical vocabulary ("single-region" | "active-hot-standby").
-	// Empty = single-region. Priced server-side in computeOrderTotal —
-	// #5104 facet B: the choice used to travel ONLY via the tenant-create
-	// app_configs, so the review page showed plan+surcharge while the order
-	// billed the plan alone and the customer received hot-standby unbilled.
+	// Empty = single-region. Priced from the package's dr_topology cell
+	// in the committed offer (#5104 facet B).
 	Topology string `json:"topology"`
-	// PackageSKU is the BSS package chosen on the marketplace comparison
-	// table ("plan.m"), beside the catalog plan_id the subscription is keyed
-	// on. When set, the order is priced from the BSS public packages document
-	// (#6971): plan price = the package's price_month, every `addon.*` entry
-	// in Addons = that package's feature cell. Empty = legacy deck / older
-	// clients → catalog pricing, unchanged.
+	// PackageSKU is the package chosen on the storefront ("plan.m"); empty =
+	// `plan.<plan_id>`. Every order is priced from the committed offer.
 	PackageSKU string `json:"package_sku"`
 	// Overage (founder model 2026-10-10) — only on a package order.
 	// OverageMode is "capped" (default when empty: nothing billed beyond the
@@ -267,35 +254,16 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
-	if err != nil {
-		slog.Error("checkout: get customer", "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to look up customer")
-		return
-	}
-
-	claims, _ := middleware.ClaimsFromContext(ctx)
-	email, _ := claims["email"].(string)
-
-	if cust == nil {
-		cust = &store.Customer{UserID: userID, TenantID: req.TenantID, Email: email}
-		if err := h.Store.CreateCustomer(ctx, cust); err != nil {
-			slog.Error("checkout: create customer", "error", err)
-			respond.Error(w, http.StatusInternalServerError, "failed to create customer")
-			return
-		}
-	}
-
-	// Compute total price from catalog FIRST — before touching the promo
-	// redemption counter (#93).
+	// Price from the committed offer FIRST, before the customer row and
+	// the promo counter (#93): an order the offer refuses writes nothing.
 	//
 	// The previous order was: redeem promo → compute total. That meant a
-	// request that failed catalog lookup (missing plan, stale addon ID, etc.)
+	// request that failed pricing (missing plan, stale addon ID, etc.)
 	// still burned a promo_redemption slot and incremented times_redeemed.
 	// The user saw a 400, retried, and discovered their "one-per-customer"
 	// promo was already consumed with no order to show for it.
 	//
-	// New order: compute total → validate → then redeem. If catalog fails,
+	// New order: compute total → validate → then redeem. If pricing fails,
 	// the promo stays untouched. The admin's redemption cap accounting
 	// matches the number of orders that actually exist.
 	topology, err := normalizeTopology(req.Topology)
@@ -318,8 +286,27 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
 
+	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	if err != nil {
+		slog.Error("checkout: get customer", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to look up customer")
+		return
+	}
+
+	claims, _ := middleware.ClaimsFromContext(ctx)
+	email, _ := claims["email"].(string)
+
+	if cust == nil {
+		cust = &store.Customer{UserID: userID, TenantID: req.TenantID, Email: email}
+		if err := h.Store.CreateCustomer(ctx, cust); err != nil {
+			slog.Error("checkout: create customer", "error", err)
+			respond.Error(w, http.StatusInternalServerError, "failed to create customer")
+			return
+		}
+	}
+
 	// Redeem promo code → credit (if one was provided and valid). Runs only
-	// after the total has been computed successfully, so a catalog failure
+	// after the total has been computed successfully, so a pricing failure
 	// cannot burn a redemption slot (#93).
 	//
 	// TBD-V9 (#2000): voucher redemption MUST be transactionally tied to
@@ -397,7 +384,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			Apps: appsJSON, Addons: addonsJSON, Topology: topology,
 			AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "completed",
 			PromoCode:   req.PromoCode,
-			PriceSource: priced.PriceSource, PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
+			PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
+			PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 			OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 			PrepaidBaisa: priced.PrepaidBaisa,
 		}
@@ -457,7 +445,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		Apps: appsJSON, Addons: addonsJSON, Topology: topology,
 		AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "pending",
 		PromoCode:   req.PromoCode,
-		PriceSource: priced.PriceSource, PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
+		PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
+		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
 	}
@@ -487,23 +476,14 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		cust.StripeCustomerID = sc.ID
 	}
 
-	priceID, err := h.resolvePlanStripePriceID(ctx, req.PlanID)
-	if err != nil {
-		slog.Error("checkout: resolve stripe price", "error", err, "plan_id", req.PlanID)
-		rollbackVoucher("plan-price-unresolvable")
-		respond.Error(w, http.StatusBadRequest, "plan not configured for payment: "+err.Error())
-		return
-	}
-
+	// The Stripe line carries the price the offer gave this order.
 	params := &stripe.CheckoutSessionParams{
 		Customer:            stripe.String(cust.StripeCustomerID),
 		Mode:                stripe.String(string(stripe.CheckoutSessionModeSubscription)),
 		AllowPromotionCodes: stripe.Bool(true),
-		LineItems: []*stripe.CheckoutSessionLineItemParams{
-			{Price: stripe.String(priceID), Quantity: stripe.Int64(1)},
-		},
-		SuccessURL: stripe.String(h.SuccessURL + "?order_id=" + order.ID),
-		CancelURL:  stripe.String(h.CancelURL + "?order_id=" + order.ID),
+		LineItems:           []*stripe.CheckoutSessionLineItemParams{priced.stripeLineItem()},
+		SuccessURL:          stripe.String(h.SuccessURL + "?order_id=" + order.ID),
+		CancelURL:           stripe.String(h.CancelURL + "?order_id=" + order.ID),
 	}
 	params.AddMetadata("order_id", order.ID)
 	params.AddMetadata("tenant_id", req.TenantID)
@@ -1199,60 +1179,11 @@ func last4(s string) string {
 	return s[len(s)-4:]
 }
 
-// catalogPlan / catalogApp / catalogAddon are minimal subsets of catalog data.
-//
-// A plan's money is price_baisa (#6971: the National Cloud packages are
-// 2.490 / 4.490 / 7.990 / 13.990 OMR, which the old integer price_omr could
-// not carry). price_omr is still on the wire as a decimal mirror, decoded as
-// the float it now is; PlanBaisa() is the only way the amount leaves this
-// struct.
-type catalogPlan struct {
-	ID            string  `json:"id"`
-	StripePriceID string  `json:"stripe_price_id"`
-	PriceOMR      float64 `json:"price_omr"`
-	PriceBaisa    int64   `json:"price_baisa"`
-}
-
-// PlanBaisa is the plan's monthly price in baisa. price_baisa is
-// authoritative; a catalog that predates the field (price_omr only, an
-// integer or a decimal) is rounded to the nearest baisa ONCE here — the one
-// float-to-money conversion on the billing side, and only for that older
-// catalog — so the order's money is never a product of float arithmetic
-// downstream.
-func (p catalogPlan) PlanBaisa() int64 {
-	if p.PriceBaisa != 0 {
-		return p.PriceBaisa
-	}
-	return int64(math.Round(p.PriceOMR * 1000))
-}
-
-type catalogAddon struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	PriceOMR   float64 `json:"price_omr"`
-	PriceBaisa int64   `json:"price_baisa"`
-}
-
-// AddonBaisa is the add-on's monthly price in baisa, by the same rule as
-// catalogPlan.PlanBaisa. Every catalog add-on is free since #6971 (the priced
-// add-ons are the BSS `addon.*` SKUs, which never reach this reader); the rule
-// is kept so an older catalog still prices correctly.
-func (a catalogAddon) AddonBaisa() int64 {
-	if a.PriceBaisa != 0 {
-		return a.PriceBaisa
-	}
-	return int64(math.Round(a.PriceOMR * 1000))
-}
-
-// Canonical BCP topology vocabulary (docs/GLOSSARY + catalog store.go #3648)
-// and the billing-side price authority for the topology surcharge. The
-// marketplace BCPStep.svelte "+OMR 5.000 / mo" label MUST match this value;
-// moving the price into the catalog service (so FE + billing read one source)
-// is the follow-up tracked on #5104.
+// Canonical BCP topology vocabulary (docs/GLOSSARY); its price is the
+// package's dr_topology cell in the committed offer.
 const (
 	topologySingleRegion     = "single-region"
 	topologyActiveHotStandby = "active-hot-standby"
-	activeHotStandbyPriceOMR = 5
 )
 
 // normalizeTopology maps the request field to the canonical vocabulary,
@@ -1273,9 +1204,10 @@ func normalizeTopology(t string) (string, error) {
 // Pricing (#6971) — one source of money per order.
 // ---------------------------------------------------------------------------
 
-// pricingRequest is what an order is priced from: the catalog plan id the
-// subscription is keyed on, the optional BSS package sku, the add-on
-// identifiers (catalog ids and/or BSS `addon.*` SKUs) and the canonical
+// pricingRequest is what an order is priced from: the plan id the
+// subscription is keyed on, the optional package sku (empty = the package
+// `plan.<plan_id>`), the add-on identifiers (`addon.*` SKUs priced from the
+// offer; any other id rides on the order unpriced) and the canonical
 // topology.
 type pricingRequest struct {
 	PlanID     string
@@ -1289,11 +1221,16 @@ type pricingRequest struct {
 	SpendLimitMonth string
 }
 
-// pricedOrder is an order with every amount settled, in baisa.
+// pricedOrder is an order with every amount settled, in thousandths.
 type pricedOrder struct {
-	Currency      string
+	Currency string
+	// Decimals is the currency's decimals per the offer: the Stripe scale.
+	Decimals int
+	// PriceSource is "offer:<version>"; OfferVersion is that version.
 	PriceSource   string
+	OfferVersion  int64
 	PackageSKU    string
+	PackageName   string
 	Topology      string
 	PlanBaisa     int64
 	TopologyBaisa int64
@@ -1304,17 +1241,46 @@ type pricedOrder struct {
 	// SpendLimitMonth is normalised to three decimals, "" when unset.
 	// OverageRates are the chosen package's grow rates (both modes, so the
 	// storefront can show what grow would cost); nil when the package offers
-	// no grow, and on the catalog path.
+	// no grow.
 	OverageMode     string
 	GrowCeiling     *events.GrowCeiling
 	SpendLimitMonth string
 	OverageRates    []packages.OverageRate
-	// PrepaidBaisa is what the checkout collects for the PACKAGE and its BSS
+	// PrepaidBaisa is what the checkout collects for the PACKAGE and its
 	// add-on lines (#6971): PlanBaisa plus every non-redundant addon.* line,
-	// capped at TotalBaisa — never the topology surcharge, never a catalog
-	// add-on. 0 on the catalog path. BSS credits it on the Organization's
-	// first statement (spec.commerce.prepaidAmount).
+	// capped at TotalBaisa — never the topology price. BSS credits it on the
+	// Organization's first statement (spec.commerce.prepaidAmount).
 	PrepaidBaisa int64
+}
+
+// stripeLineItem is the order as one monthly Stripe line, priced inline at
+// the order's own total: Stripe charges the number the offer gave.
+func (p *pricedOrder) stripeLineItem() *stripe.CheckoutSessionLineItemParams {
+	name := p.PackageName
+	if name == "" {
+		name = p.PackageSKU
+	}
+	return &stripe.CheckoutSessionLineItemParams{
+		Quantity: stripe.Int64(1),
+		PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{
+			Currency:    stripe.String(strings.ToLower(p.Currency)),
+			UnitAmount:  stripe.Int64(stripeUnitAmount(p.TotalBaisa, p.Decimals)),
+			Recurring:   &stripe.CheckoutSessionLineItemPriceDataRecurringParams{Interval: stripe.String("month")},
+			ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{Name: stripe.String(name)},
+		},
+	}
+}
+
+// stripeUnitAmount rescales from the storage scale to the currency's
+// decimals; the offer states no finer price, so no digit of money drops.
+func stripeUnitAmount(minor int64, decimals int) int64 {
+	for d := packages.StorageDecimals; d < decimals; d++ {
+		minor *= 10
+	}
+	for d := decimals; d < packages.StorageDecimals; d++ {
+		minor /= 10
+	}
+	return minor
 }
 
 // growCeilingJSON is the resolved ceiling as the orders.grow_ceiling JSONB
@@ -1367,8 +1333,9 @@ func (p *pricedOrder) lines() []store.OrderLine {
 // storefront renders exactly the lines the order row persisted.
 type QuoteResponse struct {
 	Currency string `json:"currency"`
-	// PriceSource is "bss:<price_book>@<prices_as_of>" or "catalog".
+	// PriceSource is "offer:<version>"; OfferVersion is that version.
 	PriceSource         string            `json:"price_source"`
+	OfferVersion        int64             `json:"offer_version"`
 	PackageSKU          string            `json:"package_sku,omitempty"`
 	PlanID              string            `json:"plan_id,omitempty"`
 	PlanAmountBaisa     int64             `json:"plan_amount_baisa"`
@@ -1381,7 +1348,7 @@ type QuoteResponse struct {
 	// OverageMode is always present ("capped" by default). GrowCeiling is the
 	// resolved ceiling (omitted when capped); SpendLimitMonth omitted when
 	// unset; OverageRates the chosen package's rates (omitted when the
-	// package offers no grow, and on the catalog path).
+	// package offers no grow).
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling,omitempty"`
 	SpendLimitMonth string              `json:"spend_limit_month,omitempty"`
@@ -1404,6 +1371,7 @@ func (p *pricedOrder) response(planID string) *QuoteResponse {
 		OverageRates:        rates,
 		Currency:            p.Currency,
 		PriceSource:         p.PriceSource,
+		OfferVersion:        p.OfferVersion,
 		PackageSKU:          p.PackageSKU,
 		PlanID:              planID,
 		PlanAmountBaisa:     p.PlanBaisa,
@@ -1415,21 +1383,8 @@ func (p *pricedOrder) response(planID string) *QuoteResponse {
 	}
 }
 
-// errPricesUnavailable: the order carries a package_sku but BSS pricing is
-// not configured. The reachable-but-unreadable case is packages.ErrUnavailable.
-// Both answer 503 — an order is never priced from the catalog instead.
-var errPricesUnavailable = errors.New("prices unavailable")
-
-// errPackageRequired: the order carries no package_sku while the price book
-// publishes packages. It is refused, never priced from the catalog: the
-// published document is the one price list. 409 "package-required".
-var errPackageRequired = errors.New("package required")
-
-// orderInvalidError is an order body that breaks the overage rules: an
-// unknown overage mode, a grow ceiling or spend limit without grow, grow
-// without a package or on a package that does not offer it, a ceiling
-// outside the package's range, a malformed spend limit. The customer's
-// request is wrong, not the price book: 400 with the sentence as `error`.
+// orderInvalidError is an order body that breaks the order rules (no plan
+// or package, bad overage fields): 400 with the sentence as `error`.
 type orderInvalidError struct{ msg string }
 
 func (e *orderInvalidError) Error() string { return e.msg }
@@ -1439,18 +1394,15 @@ func invalidOrder(format string, args ...any) error {
 }
 
 // pricingErrorResponse maps a pricing failure to its HTTP status and body:
-//   - *orderInvalidError (the overage rules) → 400 with the sentence alone;
-//   - *packages.RefusedError (add-on not offered on the package, add-on or
-//     package unknown to the price book) → 422, naming the add-on and the
-//     package in both the message and structured fields;
-//   - errPackageRequired (no package_sku while the price book publishes
-//     packages) → 409 "package-required";
-//   - errPricesUnavailable / packages.ErrUnavailable → 503 "prices unavailable";
-//   - anything else (catalog unreachable, unknown plan) → 400, as before.
+// 409 offer_package_required (billing never guesses a package), 400 for the
+// order rules, 422 naming the add-on and package the offer refuses, 503
+// "offer-unavailable", anything else 400.
 func pricingErrorResponse(err error) (int, map[string]any) {
 	var refused *packages.RefusedError
 	var invalid *orderInvalidError
 	switch {
+	case errors.Is(err, errPackageRequired):
+		return http.StatusConflict, map[string]any{"error": errPackageRequired.Error(), "code": codePackageRequired}
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest, map[string]any{"error": invalid.Error()}
 	case errors.As(err, &refused):
@@ -1459,12 +1411,8 @@ func pricingErrorResponse(err error) (int, map[string]any) {
 			"addon_sku":   refused.AddonSKU,
 			"package_sku": refused.PackageSKU,
 		}
-	case errors.Is(err, errPackageRequired):
-		return http.StatusConflict, map[string]any{"error": "package-required"}
-	case errors.Is(err, errPricesUnavailable), errors.Is(err, packages.ErrUnavailable):
-		return http.StatusServiceUnavailable, map[string]any{
-			"error": "prices unavailable — the price book could not be read; please retry",
-		}
+	case errors.Is(err, packages.ErrUnavailable):
+		return http.StatusServiceUnavailable, map[string]any{"error": "offer-unavailable"}
 	default:
 		return http.StatusBadRequest, map[string]any{
 			"error": "failed to compute order total: " + err.Error(),
@@ -1472,27 +1420,42 @@ func pricingErrorResponse(err error) (int, map[string]any) {
 	}
 }
 
-// priceOrder is the single pricing seam Checkout and Quote share. An order
-// that carries a package_sku is priced from the BSS public packages document;
-// one that does not is priced from the catalog as before #6971, but only
-// while that document publishes no package (priceFromCatalog).
-//
-// The overage fields are checked first, before any price book is read: they
-// are the customer's request, and a wrong one is a 400 whatever BSS says.
+// errPackageRequired: no package_sku, and the plan_id is no offer package.
+var errPackageRequired = errors.New("this plan is not in the published offer; choose a package")
+
+// codePackageRequired is the machine-readable code of errPackageRequired.
+const codePackageRequired = "offer_package_required"
+
+// planPackageSKU is a plan_id's offer package: " M " → plan.m.
+func planPackageSKU(planID string) string {
+	return packages.PlanSKUPrefix + strings.ToLower(strings.TrimSpace(planID))
+}
+
+// priceOrder is the one pricing seam of Checkout and Quote. A package_sku
+// decides the package; without one, a plan_id that is an offer package key is
+// that package, and any other is errPackageRequired. The overage fields are
+// checked first: a wrong one is a 400 whatever the offer says.
 func (h *Handler) priceOrder(ctx context.Context, req pricingRequest) (*pricedOrder, error) {
+	derived := req.PackageSKU == ""
+	if derived && strings.TrimSpace(req.PlanID) == "" {
+		return nil, invalidOrder("plan_id or package_sku is required")
+	}
 	ov, err := checkOverage(req)
 	if err != nil {
 		return nil, err
 	}
-	if req.PackageSKU == "" {
-		p, err := h.priceFromCatalog(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		p.OverageMode = store.OverageModeCapped
-		return p, nil
+	doc, err := h.Packages.Get(ctx)
+	if err != nil {
+		return nil, err // wraps packages.ErrUnavailable → 503
 	}
-	return h.priceFromPackages(ctx, req, ov)
+	if derived {
+		sku := planPackageSKU(req.PlanID)
+		if _, ok := doc.Package(sku); !ok {
+			return nil, errPackageRequired
+		}
+		req.PackageSKU = sku
+	}
+	return priceFromOffer(doc, req, ov)
 }
 
 // overageRequest is the overage part of an order after the body-level rules:
@@ -1504,11 +1467,10 @@ type overageRequest struct {
 	spendLimit string
 }
 
-// checkOverage applies the rules that need no price book:
+// checkOverage applies the rules that need no offer:
 //   - overage_mode is "capped" (or empty) or "grow";
-//   - grow, a grow ceiling or a spend limit need a package (package_sku);
 //   - a grow ceiling and a spend limit need grow mode;
-//   - a spend limit is a money amount above zero.
+//   - a spend limit is a money amount above zero, at most three decimals.
 func checkOverage(req pricingRequest) (overageRequest, error) {
 	ov := overageRequest{mode: strings.ToLower(strings.TrimSpace(req.OverageMode))}
 	switch ov.mode {
@@ -1520,9 +1482,6 @@ func checkOverage(req pricingRequest) (overageRequest, error) {
 	}
 	ceilingGiven := !req.GrowCeiling.IsZero()
 	spend := strings.TrimSpace(req.SpendLimitMonth)
-	if req.PackageSKU == "" && (ov.mode == store.OverageModeGrow || ceilingGiven || spend != "") {
-		return ov, invalidOrder("grow mode needs a package: overage_mode grow, grow_ceiling and spend_limit_month apply only to an order with a package_sku")
-	}
 	if ov.mode == store.OverageModeCapped && ceilingGiven {
 		return ov, invalidOrder("grow_ceiling applies only in grow mode; this order is capped")
 	}
@@ -1530,14 +1489,14 @@ func checkOverage(req pricingRequest) (overageRequest, error) {
 		return ov, invalidOrder("spend_limit_month applies only in grow mode; this order is capped")
 	}
 	if spend != "" {
-		minor, err := packages.MinorUnits(spend, packages.Decimals)
+		minor, err := packages.MinorUnits(spend, packages.StorageDecimals)
 		if err != nil {
-			return ov, invalidOrder("spend_limit_month %q is not an amount in %s with at most %d decimals", req.SpendLimitMonth, packages.Currency, packages.Decimals)
+			return ov, invalidOrder("spend_limit_month %q is not an amount with at most %d decimals", req.SpendLimitMonth, packages.StorageDecimals)
 		}
 		if minor <= 0 {
 			return ov, invalidOrder("spend_limit_month must be more than zero")
 		}
-		ov.spendLimit = packages.FormatMinor(minor, packages.Decimals)
+		ov.spendLimit = packages.FormatMinor(minor, packages.StorageDecimals)
 	}
 	if ceilingGiven {
 		c := *req.GrowCeiling
@@ -1595,48 +1554,35 @@ func resolveGrowCeiling(pkg packages.Package, given *events.GrowCeiling) (*event
 	return out, nil
 }
 
-// priceFromPackages prices from the BSS document: plan price = the package's
-// price_month; each `addon.*` SKU from that package's feature cell
-// (optional → its price, included → 0 and redundant, not_offered / unknown →
-// *packages.RefusedError). Add-on ids that are not BSS SKUs keep catalog
-// pricing. The topology surcharge is billing's own, as on the catalog path.
-func (h *Handler) priceFromPackages(ctx context.Context, req pricingRequest, ov overageRequest) (*pricedOrder, error) {
-	if !h.Packages.Configured() {
-		return nil, fmt.Errorf("%w: order carries package_sku %q but no price book URL is configured (CHARGEBACK_PUBLIC_URL)",
-			errPricesUnavailable, req.PackageSKU)
-	}
-	doc, err := h.Packages.Get(ctx)
-	if errors.Is(err, packages.ErrNoPackages) {
-		return nil, packages.Refused(req.PackageSKU, "", fmt.Sprintf("package %q is not in the price book: the price book publishes no packages", req.PackageSKU))
-	}
-	if err != nil {
-		return nil, err // wraps packages.ErrUnavailable
-	}
-	var bssSKUs, catalogIDs []string
+// priceFromOffer prices an order from the committed offer: the package's
+// price_month, each `addon.*` SKU from its feature cell (any other id gets no
+// line) and the active-hot-standby topology (drTopologyBaisa).
+func priceFromOffer(doc *packages.Document, req pricingRequest, ov overageRequest) (*pricedOrder, error) {
+	var skus []string
 	for _, id := range req.Addons {
 		if packages.IsAddonSKU(id) {
-			bssSKUs = append(bssSKUs, id)
-		} else {
-			catalogIDs = append(catalogIDs, id)
+			skus = append(skus, id)
 		}
 	}
-	q, err := doc.Price(req.PackageSKU, bssSKUs)
+	q, err := doc.Price(req.PackageSKU, skus)
 	if err != nil {
 		return nil, err // *packages.RefusedError
 	}
 	p := &pricedOrder{
-		Currency:    q.Currency,
-		PriceSource: q.PriceSource,
-		PackageSKU:  q.PackageSKU,
-		Topology:    req.Topology,
-		PlanBaisa:   q.PlanMinor,
-		Lines:       []store.OrderLine{},
+		Currency:     q.Currency,
+		Decimals:     doc.Decimals,
+		PriceSource:  q.PriceSource,
+		OfferVersion: doc.Version,
+		PackageSKU:   q.PackageSKU,
+		PackageName:  q.PackageName,
+		Topology:     req.Topology,
+		PlanBaisa:    q.PlanMinor,
+		Lines:        []store.OrderLine{},
 	}
 	for _, l := range q.Lines {
 		p.Lines = append(p.Lines, store.OrderLine{SKU: l.SKU, Name: l.Name, AmountBaisa: l.PriceMinor, Redundant: l.Redundant})
 	}
-	p.Lines = append(p.Lines, h.catalogAddonLines(ctx, catalogIDs)...)
-	// Apps are free for now (catalog app records have no price field).
+	// Apps are free for now (an app record has no price field).
 	_ = req.Apps
 
 	// Overage (founder model 2026-10-10). The package's rates ride on the
@@ -1660,42 +1606,83 @@ func (h *Handler) priceFromPackages(ctx context.Context, req pricingRequest, ov 
 		p.SpendLimitMonth = ov.spendLimit
 	}
 
-	// The DR topology comes from the package when the document carries it
-	// (0.1.61): active-passive is included on the packages whose dr_topology
-	// level says so and is not offered on the others — never a surcharge
-	// beside the package price. A grow_only cell offers it in grow mode only,
-	// at no upfront price: the standby's resources are billed as overage. A
-	// v1 document says nothing, and billing keeps its own surcharge for it
-	// (the catalog path's number).
 	if req.Topology == topologyActiveHotStandby {
-		if label, growOnly, known := doc.DRTopologyCell(req.PackageSKU); known {
-			if label != packages.DRActivePassive {
-				switch {
-				case growOnly && ov.mode == store.OverageModeGrow:
-					// available — the standby is billed as usage, in arrears
-				case growOnly:
-					return nil, packages.Refused(req.PackageSKU, "", fmt.Sprintf("the active-passive topology is available on package %q (%s) only in grow mode, where the standby's resources are billed as overage; choose grow mode or the package that includes it", req.PackageSKU, pkg.Name))
-				default:
-					return nil, packages.Refused(req.PackageSKU, "", fmt.Sprintf("the active-passive topology is not offered on package %q (%s); it is included from the package whose DR topology is active-passive", req.PackageSKU, pkg.Name))
-				}
-			}
-			p.TopologyBaisa = 0
-		} else {
-			p.TopologyBaisa = topologySurchargeBaisa(req.Topology)
+		t, err := drTopologyBaisa(doc, pkg, p.Lines, ov.mode == store.OverageModeGrow)
+		if err != nil {
+			return nil, err
 		}
+		p.TopologyBaisa = t
 	}
 	p.TotalBaisa = p.PlanBaisa + p.TopologyBaisa
 	for _, l := range p.Lines {
 		p.TotalBaisa += l.AmountBaisa
 	}
+	if err := stripeTakes(p); err != nil {
+		return nil, err
+	}
 	p.PrepaidBaisa = prepaidBaisa(p)
 	return p, nil
 }
 
+// stripeThreeDecimal are the currencies Stripe takes only in multiples of
+// 10 minor units: the last of the three decimals must be 0. Source to be
+// confirmed in the validation phase: Stripe's page "Supported currencies"
+// (https://docs.stripe.com/currencies), as served to the build host on
+// 2026-12-10, has no section on three-decimal currencies.
+var stripeThreeDecimal = map[string]bool{"BHD": true, "JOD": true, "KWD": true, "OMR": true, "TND": true}
+
+// stripeTakes refuses at the quote a total Stripe cannot charge (4.495
+// OMR), before any customer row, promo or payment.
+func stripeTakes(p *pricedOrder) error {
+	if !stripeThreeDecimal[strings.ToUpper(p.Currency)] || stripeUnitAmount(p.TotalBaisa, p.Decimals)%10 == 0 {
+		return nil
+	}
+	return packages.Refused(p.PackageSKU, "", fmt.Sprintf(
+		"the order total %s %s cannot be charged: Stripe takes %s only in multiples of 10 minor units (the last of the three decimals must be 0)",
+		packages.FormatMinor(p.TotalBaisa, packages.StorageDecimals), p.Currency, p.Currency))
+}
+
+// drTopologyBaisa is what active-passive adds on package pkg, read from its
+// dr_topology cell: 0 when the package's own level is active-passive, or on a
+// grow_only cell in grow mode (the standby is billed as overage); else the
+// price of the next-level add-on when that level is active-passive, in capped
+// mode too (0 when the order carries it already); otherwise refused.
+func drTopologyBaisa(doc *packages.Document, pkg packages.Package, lines []store.OrderLine, grow bool) (int64, error) {
+	dr, known := doc.DRTopology(pkg.SKU)
+	switch {
+	case !known:
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the offer does not say whether package %q (%s) carries the active-passive topology", pkg.SKU, pkg.Name))
+	case dr.Label == packages.DRActivePassive:
+		return 0, nil
+	case dr.NextLabel != packages.DRActivePassive:
+		above := "no DR level above it"
+		if dr.NextLabel != "" {
+			above = fmt.Sprintf("%q above it", dr.NextLabel)
+		}
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the active-passive topology is not the next DR level of package %q (%s); the offer sells %s", pkg.SKU, pkg.Name, above))
+	case dr.GrowOnly && grow:
+		return 0, nil
+	case dr.Next != nil && dr.Next.HasPrice:
+		for _, l := range lines {
+			if l.SKU == dr.Next.AddonSKU && !l.Redundant {
+				return 0, nil
+			}
+		}
+		if dr.Next.PriceMinor == packages.Unchargeable {
+			return 0, packages.Unpriceable(pkg.SKU, dr.Next.AddonSKU, fmt.Sprintf("the next-level add-on %q", dr.Next.AddonSKU))
+		}
+		return dr.Next.PriceMinor, nil
+	case dr.GrowOnly:
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the active-passive topology is available on package %q (%s) only in grow mode, where the standby's resources are billed as overage; choose grow mode or the package that includes it", pkg.SKU, pkg.Name))
+	default:
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the active-passive topology is not offered on package %q (%s); it is included from the package whose DR topology is active-passive", pkg.SKU, pkg.Name))
+	}
+}
+
 // prepaidBaisa is the part of a package order BSS bills as the package and
-// its add-ons — the plan plus every non-redundant BSS addon.* line — capped
-// at the order total. The topology surcharge (billing's own figure) and the
-// catalog add-ons are not BSS lines, so they are not credited there.
+// its add-ons — the plan plus every non-redundant addon.* line — capped at
+// the order total. The topology price is not an add-on line, so it is not
+// credited there.
 func prepaidBaisa(p *pricedOrder) int64 {
 	if p == nil || p.PackageSKU == "" {
 		return 0
@@ -1716,148 +1703,38 @@ func prepaidBaisa(p *pricedOrder) int64 {
 	return sum
 }
 
-// priceFromCatalog is the pre-#6971 pricing path: plan from /catalog/plans
-// (an unknown plan is an error), add-ons from /catalog/addons, the topology
-// surcharge from billing's own constant. It answers only while the BSS price
-// book publishes no package. While it publishes packages the order is refused
-// with errPackageRequired; when it cannot be read the order is refused with
-// packages.ErrUnavailable. An order is never priced from a second list.
-func (h *Handler) priceFromCatalog(ctx context.Context, req pricingRequest) (*pricedOrder, error) {
-	if h.Packages.Configured() {
-		_, err := h.Packages.Get(ctx)
-		switch {
-		case err == nil:
-			return nil, errPackageRequired
-		case !errors.Is(err, packages.ErrNoPackages):
-			return nil, err // wraps packages.ErrUnavailable
-		}
-	}
-	if h.CatalogURL == "" {
-		return nil, fmt.Errorf("catalog URL not configured")
-	}
-	plans, err := getCatalog[catalogPlan](ctx, h.CatalogURL+"/catalog/plans")
+// Offer serves billing's copy of the committed offer byte for byte, the
+// content hash as ETag and the version in X-Offer-Version: 304 when
+// If-None-Match names it, 503 "offer-unavailable" when it cannot be read.
+func (h *Handler) Offer(w http.ResponseWriter, r *http.Request) {
+	doc, err := h.Packages.Get(r.Context())
 	if err != nil {
-		return nil, err
+		slog.Warn("offer: the committed offer cannot be read", "error", err)
+		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": "offer-unavailable"})
+		return
 	}
-	var planBaisa int64
-	found := false
-	for _, p := range plans {
-		if p.ID == req.PlanID {
-			planBaisa = p.PlanBaisa()
-			found = true
-			break
-		}
+	etag := `"` + doc.ContentHash + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Offer-Version", strconv.FormatInt(doc.Version, 10))
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagListed(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
 	}
-	if !found {
-		return nil, fmt.Errorf("plan %q not found", req.PlanID)
-	}
-	p := &pricedOrder{
-		Currency:    packages.Currency,
-		PriceSource: store.PriceSourceCatalog,
-		Topology:    req.Topology,
-		PlanBaisa:   planBaisa,
-		Lines:       h.catalogAddonLines(ctx, req.Addons),
-	}
-	if p.Lines == nil {
-		p.Lines = []store.OrderLine{}
-	}
-	// Apps are free for now (catalog app records have no price field).
-	_ = req.Apps
-	// BCP topology surcharge (#5104 facet B) — priced here, the server
-	// authority, never trusted from the client-side review total.
-	p.TopologyBaisa = topologySurchargeBaisa(req.Topology)
-	p.TotalBaisa = p.PlanBaisa + p.TopologyBaisa
-	for _, l := range p.Lines {
-		p.TotalBaisa += l.AmountBaisa
-	}
-	return p, nil
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(doc.Raw)
 }
 
-// catalogAddonLines prices add-on ids from /catalog/addons — today's
-// behaviour, kept: an id the catalog does not list contributes nothing, and a
-// failed catalog read leaves the add-ons unpriced rather than failing the
-// order. BSS `addon.*` SKUs never reach here (priceFromPackages splits them
-// off first).
-func (h *Handler) catalogAddonLines(ctx context.Context, ids []string) []store.OrderLine {
-	if len(ids) == 0 {
-		return nil
-	}
-	cats, err := getCatalog[catalogAddon](ctx, h.CatalogURL+"/catalog/addons")
-	if err != nil {
-		slog.Warn("pricing: catalog add-ons unreadable — add-ons left unpriced", "error", err, "ids", ids)
-		return nil
-	}
-	byID := make(map[string]catalogAddon, len(cats))
-	for _, a := range cats {
-		byID[a.ID] = a
-	}
-	var out []store.OrderLine
-	for _, id := range ids {
-		a, ok := byID[id]
-		if !ok {
-			continue
-		}
-		name := a.Name
-		if name == "" {
-			name = id
-		}
-		out = append(out, store.OrderLine{SKU: id, Name: name, AmountBaisa: a.AddonBaisa()})
-	}
-	return out
-}
-
-// topologySurchargeBaisa is the BCP topology surcharge (#5104 facet B) in baisa.
-func topologySurchargeBaisa(topology string) int64 {
-	if topology == topologyActiveHotStandby {
-		return store.OMRToBaisa(activeHotStandbyPriceOMR)
-	}
-	return 0
-}
-
-// computeOrderTotal is the catalog pricing path's whole-OMR total — the entry
-// point the pre-#6971 tests pin. Checkout and Quote price through priceOrder.
-func (h *Handler) computeOrderTotal(ctx context.Context, planID string, apps, addons []string, topology string) (int, error) {
-	p, err := h.priceFromCatalog(ctx, pricingRequest{PlanID: planID, Apps: apps, Addons: addons, Topology: topology})
-	if err != nil {
-		return 0, err
-	}
-	return p.WholeOMR(), nil
-}
-
-func (h *Handler) resolvePlanStripePriceID(ctx context.Context, planID string) (string, error) {
-	plans, err := getCatalog[catalogPlan](ctx, h.CatalogURL+"/catalog/plans")
-	if err != nil {
-		return "", err
-	}
-	for _, p := range plans {
-		if p.ID == planID {
-			if p.StripePriceID == "" {
-				return "", fmt.Errorf("plan %q has no stripe_price_id configured", planID)
-			}
-			return p.StripePriceID, nil
+// etagListed reports whether If-None-Match names etag (weak; "*" matches).
+func etagListed(header, etag string) bool {
+	for _, t := range strings.Split(header, ",") {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "W/")
+		if t == "*" || t == etag {
+			return true
 		}
 	}
-	return "", fmt.Errorf("plan %q not found", planID)
-}
-
-func getCatalog[T any](ctx context.Context, url string) ([]T, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("catalog request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("catalog returned %d", resp.StatusCode)
-	}
-	var out []T
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return false
 }
 
 // dispatchOrderPlaced publishes the order.placed event. Best-effort: the
@@ -1897,10 +1774,11 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 		"subdomain":    subdomain,
 		"app_configs":  appConfigs,
 		// #6971 — price provenance, so a downstream BSS hand-over can match
-		// the order's lines against the price book it was priced from.
-		"price_source": order.PriceSource,
-		"package_sku":  order.PackageSKU,
-		"addon_lines":  order.AddonLines,
+		// the order's lines against the offer version it was priced from.
+		"price_source":  order.PriceSource,
+		"offer_version": order.OfferVersion,
+		"package_sku":   order.PackageSKU,
+		"addon_lines":   order.AddonLines,
 		// Overage (founder model 2026-10-10): the mode, the resolved grow
 		// ceiling (null when capped) and the spend limit ("" when unset).
 		"overage_mode":      order.OverageMode,
@@ -1953,7 +1831,7 @@ type launchBody struct {
 	PriceSource string   `json:"price_source,omitempty"`
 	Addons      []string `json:"addons,omitempty"`
 	// OverageMode is set whenever the order carries a package ("capped" made
-	// explicit); omitted for a legacy catalog order. GrowCeiling and
+	// explicit); omitted for an order row written without one. GrowCeiling and
 	// SpendLimitMonth only in grow mode.
 	OverageMode     string              `json:"overage_mode,omitempty"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling,omitempty"`
@@ -1967,7 +1845,7 @@ type launchBody struct {
 
 // settlementLaunchBody builds the launch body from an order. Addons carries
 // the BSS add-on SKUs ONLY (events.BSSAddonSKUs over the order's `addons`
-// JSON array) — the catalog add-on ids the storefront mixes into the same
+// JSON array) — the other add-on ids the storefront mixes into the same
 // list are not a purchase BSS can attach a line to, so they stay off the
 // Organization CR. A malformed `addons` column (never written by this
 // service) yields no SKUs rather than a failed launch.

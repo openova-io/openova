@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,18 +250,19 @@ func TestCreateOrder_DerivesBaisaFromOMR(t *testing.T) {
 			sqlmock.AnyArg(), // stripe_session_id
 			sqlmock.AnyArg(), // promo_code (#91)
 			sqlmock.AnyArg(), // package_sku (#6971)
-			"catalog",        // price_source — defaulted when the caller sets none (#6971)
+			"offer:7",        // price_source — the committed offer the price came from
 			sqlmock.AnyArg(), // addon_lines (#6971)
 			"capped",         // overage_mode — defaulted when the caller sets none
 			nil,              // grow_ceiling — NULL when capped
 			nil,              // spend_limit_month — NULL when unset
 			int64(0),         // prepaid_baisa — 0 when the caller sets none (#6971)
+			int64(7),         // offer_version
 		).
 		WillReturnRows(rows)
 
 	o := &Order{
 		CustomerID: "cust", TenantID: "tenant", PlanID: "plan",
-		AmountOMR: 42, Status: "pending",
+		AmountOMR: 42, Status: "pending", PriceSource: "offer:7", OfferVersion: 7,
 	}
 	if err := s.CreateOrder(context.Background(), o); err != nil {
 		t.Fatalf("CreateOrder: %v", err)
@@ -269,6 +272,34 @@ func TestCreateOrder_DerivesBaisaFromOMR(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock expectations: %v", err)
+	}
+}
+
+// TestOrderWrites_RefuseAnEmptyPriceSource: an order that does not say which
+// committed offer priced it is refused before any SQL runs, on both write
+// paths, with a sentence naming the missing field.
+func TestOrderWrites_RefuseAnEmptyPriceSource(t *testing.T) {
+	for _, source := range []string{"", "   "} {
+		for name, write := range map[string]func(*Store, *Order) error{
+			"create order": func(s *Store, o *Order) error { return s.CreateOrder(context.Background(), o) },
+			"credit-only checkout": func(s *Store, o *Order) error {
+				return s.CreditOnlyCheckout(context.Background(), o, &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "m", Status: "active"})
+			},
+		} {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock new: %v", err)
+			}
+			o := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 5, Status: "completed", PriceSource: source}
+			err = write(New(db), o)
+			if !errors.Is(err, errNoPriceSource) || !strings.Contains(err.Error(), "price_source is required") {
+				t.Errorf("%s with price_source %q: want the price_source refusal, got %v", name, source, err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			_ = db.Close()
+		}
 	}
 }
 
@@ -387,9 +418,10 @@ func TestCreditOnlyCheckout_CommitsAllThreeWrites(t *testing.T) {
 			9, int64(9000),   // amount_omr, amount_baisa
 			"completed",
 			sqlmock.AnyArg(), sqlmock.AnyArg(), // stripe_session_id (nil), promo_code (nil)
-			sqlmock.AnyArg(), "catalog", sqlmock.AnyArg(), // package_sku, price_source, addon_lines (#6971)
+			sqlmock.AnyArg(), "offer:0", sqlmock.AnyArg(), // package_sku, price_source, addon_lines (#6971)
 			"capped", nil, nil, // overage_mode, grow_ceiling, spend_limit_month
 			int64(0), // prepaid_baisa (#6971)
+			int64(0), // offer_version
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).
@@ -401,7 +433,7 @@ func TestCreditOnlyCheckout_CommitsAllThreeWrites(t *testing.T) {
 			AddRow("sub-id", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
-	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 9, Status: "completed"}
+	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 9, Status: "completed", PriceSource: "offer:0"}
 	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", Status: "active"}
 	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
@@ -440,7 +472,7 @@ func TestCreditOnlyCheckout_RollsBackOnSubscriptionFailure(t *testing.T) {
 		WillReturnError(fmt.Errorf("simulated constraint violation"))
 	mock.ExpectRollback()
 
-	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 12, Status: "completed"}
+	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 12, Status: "completed", PriceSource: "offer:0"}
 	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", Status: "active"}
 	err = s.CreditOnlyCheckout(context.Background(), order, sub)
 	if err == nil {
@@ -471,7 +503,7 @@ func TestCreditOnlyCheckout_ZeroTotalSkipsLedger(t *testing.T) {
 			AddRow("sub-id", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
-	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 0, Status: "completed"}
+	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 0, Status: "completed", PriceSource: "offer:0"}
 	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", Status: "active"}
 	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
@@ -502,7 +534,7 @@ func TestCreditOnlyCheckout_DebitsExactTotal(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-m", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
-	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 11, AmountBaisa: 10500, Status: "completed"}
+	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
 	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "m", Status: "active"}
 	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)

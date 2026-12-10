@@ -100,11 +100,6 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: CHECKOUT_CANCEL_URL
-            - name: CATALOG_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: org-services-config
-                  key: CATALOG_URL
             - name: TENANT_URL
               valueFrom:
                 configMapKeyRef:
@@ -118,16 +113,12 @@ spec:
               value: "http://notification.org-services.svc.cluster.local:8087/notification/send"
             - name: SOVEREIGN_FQDN
               value: {{ .Values.global.sovereignFQDN | default "" | quote }}
-            # #6971 — the Catalyst BSS price book (bp-chargeback,
-            # GET /api/v1/public/packages) that prices every order carrying a
-            # package_sku. Default = the Sovereign placement's in-cluster
-            # Service (bootstrap-kit slot 13f: release `chargeback`, namespace
-            # `chargeback`, values.service.port 8080). Overlay via
-            # orgServices.billing.chargebackPublicURL (an unset or empty value
-            # renders this default — the binary's "BSS pricing off" is an
-            # explicitly empty env, which this template never emits).
-            - name: CHARGEBACK_PUBLIC_URL
-              value: {{ (((.Values.orgServices).billing).chargebackPublicURL) | default "http://chargeback.chargeback.svc.cluster.local:8080" | quote }}
+            # The committed commerce offer every quote and order is priced
+            # from, served without a session by catalyst-api at
+            # GET /api/v1/commerce/offer (the in-cluster Service the gateway
+            # already reaches). An offer that cannot be read answers 503.
+            - name: COMMERCE_OFFER_URL
+              value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer"
           resources:
             requests:
               cpu: 25m

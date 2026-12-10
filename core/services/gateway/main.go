@@ -55,7 +55,47 @@ func main() {
 	catalystAPIURL := getEnv("CATALYST_API_URL", "http://catalyst-api.catalyst-system.svc.cluster.local:8080")
 	catalystAPITokenFile := getEnv("CATALYST_API_TOKEN_FILE", "/var/run/secrets/catalyst-api/token")
 
-	routes := []Route{
+	routes := apiRoutes(upstreams{
+		auth: authURL, catalog: catalogURL, tenant: tenantURL, provisioning: provisioningURL,
+		billing: billingURL, domain: domainURL, notification: notificationURL,
+	})
+
+	// Connect to Valkey for rate limiting. Use the auth-aware constructor
+	// when a password is configured; otherwise fall through to the no-auth
+	// path so existing deployments without `requirepass` keep working.
+	var valkeyClient valkey.Client
+	var err error
+	if valkeyPassword != "" {
+		valkeyClient, err = db.ConnectValkeyWithAuth(valkeyAddr, valkeyUsername, valkeyPassword)
+	} else {
+		valkeyClient, err = db.ConnectValkey(valkeyAddr)
+	}
+	if err != nil {
+		log.Printf("warning: valkey unavailable (%v), rate limiting disabled", err)
+	}
+
+	rl := NewRateLimiter(valkeyClient, rateLimit, redeemRateLimit, redeemRateWindow, trustedProxies)
+	proxy := NewProxyHandler(routes, []byte(jwtSecret), trustedProxies)
+	stream := NewStreamHandler([]byte(jwtSecret), tenantURL, catalystAPIURL, catalystAPITokenFile)
+
+	// A header-read limit and no write limit: a state stream stays open.
+	srv := &http.Server{Addr: ":" + port, Handler: newMux(proxy, stream, rl, corsOrigin), ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("gateway listening on :%s", port)
+	log.Fatal(srv.ListenAndServe())
+}
+
+// upstreams are the service URLs the gateway proxies to.
+type upstreams struct {
+	auth, catalog, tenant, provisioning, billing, domain, notification string
+}
+
+// apiRoutes is the gateway's table of proxied routes: which path goes to
+// which service, and which paths skip the token check (Public).
+func apiRoutes(u upstreams) []Route {
+	authURL, catalogURL, tenantURL := u.auth, u.catalog, u.tenant
+	provisioningURL, billingURL := u.provisioning, u.billing
+	domainURL, notificationURL := u.domain, u.notification
+	return []Route{
 		// Auth routes are public (auth handles its own validation).
 		{PathPrefix: "/api/auth/", Upstream: authURL, StripPrefix: "/api", Public: true},
 		// Catalog public endpoints.
@@ -107,35 +147,15 @@ func main() {
 		// order; the marketplace /review page calls it before sign-in so its
 		// total is the server's, not client-side arithmetic.
 		{PathPrefix: "/api/billing/quote", Upstream: billingURL, StripPrefix: "/api", Public: true},
+		// GET /billing/offer is the committed offer billing prices every
+		// order from; the storefront reads it before sign-in.
+		{PathPrefix: "/api/billing/offer", Upstream: billingURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/billing/", Upstream: billingURL, StripPrefix: "/api", Public: false},
 		// Domain (requires auth).
 		{PathPrefix: "/api/domain/", Upstream: domainURL, StripPrefix: "/api", Public: false},
 		// Notification (internal, requires auth).
 		{PathPrefix: "/api/notification/", Upstream: notificationURL, StripPrefix: "/api", Public: false},
 	}
-
-	// Connect to Valkey for rate limiting. Use the auth-aware constructor
-	// when a password is configured; otherwise fall through to the no-auth
-	// path so existing deployments without `requirepass` keep working.
-	var valkeyClient valkey.Client
-	var err error
-	if valkeyPassword != "" {
-		valkeyClient, err = db.ConnectValkeyWithAuth(valkeyAddr, valkeyUsername, valkeyPassword)
-	} else {
-		valkeyClient, err = db.ConnectValkey(valkeyAddr)
-	}
-	if err != nil {
-		log.Printf("warning: valkey unavailable (%v), rate limiting disabled", err)
-	}
-
-	rl := NewRateLimiter(valkeyClient, rateLimit, redeemRateLimit, redeemRateWindow, trustedProxies)
-	proxy := NewProxyHandler(routes, []byte(jwtSecret), trustedProxies)
-	stream := NewStreamHandler([]byte(jwtSecret), tenantURL, catalystAPIURL, catalystAPITokenFile)
-
-	// A header-read limit and no write limit: a state stream stays open.
-	srv := &http.Server{Addr: ":" + port, Handler: newMux(proxy, stream, rl, corsOrigin), ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("gateway listening on :%s", port)
-	log.Fatal(srv.ListenAndServe())
 }
 
 // newMux is the route table of the gateway.

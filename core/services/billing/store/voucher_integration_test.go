@@ -151,7 +151,7 @@ func mkPromo(t *testing.T, s *Store, code string, credit, maxRedemptions int) {
 // tenant.created and produces an Org).
 func TestVoucherLifecycle_IssueRedeemAndCreditApplied(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -239,7 +239,7 @@ func TestVoucherLifecycle_IssueRedeemAndCreditApplied(t *testing.T) {
 // customer must produce credit ONCE.
 func TestVoucherLifecycle_DoubleRedemptionBlocked(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -268,7 +268,7 @@ func TestVoucherLifecycle_DoubleRedemptionBlocked(t *testing.T) {
 // of N and fire 2N customers at it concurrently — exactly N must succeed.
 func TestVoucherLifecycle_RedemptionCapEnforcedUnderConcurrency(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -316,7 +316,7 @@ func TestVoucherLifecycle_RedemptionCapEnforcedUnderConcurrency(t *testing.T) {
 // (NOT a more specific tombstone-leaking error per #91).
 func TestVoucherLifecycle_SoftDeletedCodeRejected(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -350,7 +350,7 @@ func TestVoucherLifecycle_SoftDeletedCodeRejected(t *testing.T) {
 // admin UI can show "this is paused, not retired".
 func TestVoucherLifecycle_InactiveCodeRejected(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -375,7 +375,7 @@ func TestVoucherLifecycle_InactiveCodeRejected(t *testing.T) {
 // to two distinct customers redeems for both.
 func TestVoucherLifecycle_DifferentCustomersIndependent(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -409,12 +409,13 @@ func TestVoucherLifecycle_DifferentCustomersIndependent(t *testing.T) {
 //   - Customer exists with TenantID set (the future Org's stable identifier)
 //   - Credit balance > 0 (Checkout will short-circuit Stripe and produce
 //     a 'paid' Order — which is what fires tenant.created downstream)
+//
 // This is the precondition the integration claim "voucher → Org created" hangs
 // on. The Org row itself is in the tenant service's database (separate
 // service); tenant_test.go (consumer_test.go) covers the event handler side.
 func TestVoucherLifecycle_OrgPathPrerequisitesMet(t *testing.T) {
 	// integration: real Postgres via BILLING_TEST_PG_URL
-	
+
 	s, _, cleanup := freshSchema(t)
 	defer cleanup()
 
@@ -461,7 +462,7 @@ func TestCreditOnlyCheckout_ExactDebitLeavesFraction(t *testing.T) {
 	}
 
 	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m",
-		AmountOMR: 11, AmountBaisa: 10500, Status: "completed"}
+		AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
 	sub := &Subscription{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m", Status: "active"}
 	if err := s.CreditOnlyCheckout(ctx, order, sub); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)

@@ -1,0 +1,28 @@
+{
+  "about": "Verdicts every parser of openova.io/commerce-offer/v1 must reach. Each case changes the default offer (default-offer.json): 'set' writes a JSON value at a '/'-separated path (array indexes are numbers), 'delete' removes a path; the content_hash is then recomputed. 'accept' is the verdict. The contract's Parse and billing's Parse both read this file, so a rule one of them changes alone fails the other's test.",
+  "cases": [
+    {"name": "the default offer", "accept": true},
+    {"name": "a 4-decimal package price at currency_decimals 4", "set": {"currency_decimals": 4, "packages/0/price_month": "2.4901"}, "accept": true},
+    {"name": "a 4-decimal add-on price at currency_decimals 4", "set": {"currency_decimals": 4, "features/0/cells/plan.s/next_level_addon/price_month": "5.0001"}, "accept": true},
+    {"name": "a trailing zero at currency_decimals 4", "set": {"currency_decimals": 4, "packages/1/price_month": "4.4900"}, "accept": true},
+    {"name": "four digits at currency_decimals 3", "set": {"packages/0/price_month": "2.4900"}, "accept": false},
+    {"name": "currency_decimals 2 under 3-digit prices", "set": {"currency_decimals": 2}, "accept": false},
+    {"name": "currency_decimals 5", "set": {"currency_decimals": 5}, "accept": false},
+    {"name": "a sku twice", "set": {"packages/1/sku": "plan.s"}, "accept": false},
+    {"name": "a cell for a package the offer lacks", "set": {"features/0/cells/plan.xxl": {"state": "included", "level": 0}}, "accept": false},
+    {"name": "a level past the feature's levels", "set": {"features/0/cells/plan.m/level": 2}, "accept": false},
+    {"name": "a seller on version 0", "set": {"seller": "Acme Cloud"}, "accept": false},
+    {"name": "a seller on version 5", "set": {"seller": "Acme Cloud", "version": 5}, "accept": true},
+    {"name": "a negative version", "set": {"version": -1}, "accept": false},
+    {"name": "a zero vcpu", "set": {"packages/0/shape/vcpu": "0"}, "accept": false},
+    {"name": "an exponent vcpu", "set": {"packages/0/shape/vcpu": "1e3"}, "accept": false},
+    {"name": "a fractional vcpu", "set": {"packages/0/shape/vcpu": "1.5"}, "accept": true},
+    {"name": "another schema", "set": {"schema": "openova.io/commerce-offer/v2"}, "accept": false},
+    {"name": "no packages", "set": {"packages": []}, "accept": false},
+    {"name": "an unknown cell state", "set": {"features/0/cells/plan.s/state": "gifted"}, "accept": false},
+    {"name": "a package without a shape", "delete": ["packages/2/shape"], "accept": false},
+    {"name": "an unknown package field", "set": {"packages/2/discount": "10%"}, "accept": false},
+    {"name": "a null field", "set": {"packages/2/badge": null}, "accept": false},
+    {"name": "a grow_only cell with a priced next level", "set": {"features/0/cells/plan.m/grow_only": true}, "accept": true}
+  ]
+}

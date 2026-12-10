@@ -27,6 +27,11 @@ func (h *Handler) Routes() http.Handler {
 	// so the table, the review, the checkout and the receipt show one number.
 	mux.HandleFunc("POST /billing/quote", h.Quote)
 
+	// Offer — the committed offer billing prices every order from, exactly
+	// as billing read it (ETag = its content hash, X-Offer-Version). PUBLIC:
+	// the storefront shows the same prices the quote and the order use.
+	mux.HandleFunc("GET /billing/offer", h.Offer)
+
 	// Webhook — Stripe callback (PUBLIC, no JWT; verified via signature).
 	mux.HandleFunc("POST /billing/webhook", h.Webhook)
 
