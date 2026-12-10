@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T06:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-10T06:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T06:04 | [#10110](https://github.com/openova-io/openova/pull/10110) | #7087 | docs(ledger): plan update |
 | 2026-12-10T05:28 | [#10109](https://github.com/openova-io/openova/pull/10109) | #7087 | docs(ledger): plan update |
 | 2026-12-10T05:23 | [#10108](https://github.com/openova-io/openova/pull/10108) | #7087 | docs(ledger): plan update |
 | 2026-12-10T04:32 | [#10107](https://github.com/openova-io/openova/pull/10107) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-09T17:36 | [#10074](https://github.com/openova-io/openova/pull/10074) | #7087 | docs(ledger): plan update |
 | 2026-12-09T22:14 | [#10073](https://github.com/openova-io/openova/pull/10073) | #10067 | feat(compliance): the posture of an Organization on its own  |
 | 2026-12-09T17:18 | [#10072](https://github.com/openova-io/openova/pull/10072) | #7087 | docs(ledger): plan update |
-| 2026-12-09T22:07 | [#10071](https://github.com/openova-io/openova/pull/10071) | #10070 | feat(postgres): postgres contract v1 with an in-cluster bind |
 
 ---
 
