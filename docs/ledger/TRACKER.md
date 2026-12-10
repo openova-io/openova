@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T20:15:03Z` |
+| Last refreshed | `2026-12-10T20:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -327,6 +327,7 @@ flowchart LR
 | 2026-12-10T13:44 | [#10146](https://github.com/openova-io/openova/pull/10146) | #7087 | docs(ledger): plan update |
 | 2026-12-10T13:36 | [#10145](https://github.com/openova-io/openova/pull/10145) | #7087 | docs(ledger): plan update |
 | 2026-12-10T13:09 | [#10144](https://github.com/openova-io/openova/pull/10144) | #7087 | docs(ledger): plan update |
+| 2026-12-10T20:22 | [#10143](https://github.com/openova-io/openova/pull/10143) | #10142 | feat(cortex): publish bp-cortex with an upload-only Blueprin |
 | 2026-12-10T12:44 | [#10141](https://github.com/openova-io/openova/pull/10141) | #7087 | docs(ledger): plan update |
 | 2026-12-10T12:03 | [#10140](https://github.com/openova-io/openova/pull/10140) | #7087 | docs(ledger): plan update |
 | 2026-12-10T11:21 | [#10139](https://github.com/openova-io/openova/pull/10139) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T10:03 | [#10135](https://github.com/openova-io/openova/pull/10135) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:57 | [#10134](https://github.com/openova-io/openova/pull/10134) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:43 | [#10133](https://github.com/openova-io/openova/pull/10133) | #10131 | refactor(billing): price every quote and order from the comm |
-| 2026-12-10T09:16 | [#10132](https://github.com/openova-io/openova/pull/10132) | #7087 | docs(ledger): plan update |
 
 ---
 
