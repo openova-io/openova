@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T09:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-10T10:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T09:57 | [#10134](https://github.com/openova-io/openova/pull/10134) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:16 | [#10132](https://github.com/openova-io/openova/pull/10132) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:12 | [#10130](https://github.com/openova-io/openova/pull/10130) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:44 | [#10129](https://github.com/openova-io/openova/pull/10129) | #10128 | fix(cilium): gateway listeners bind on the edge nodes only ( |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T01:17 | [#10090](https://github.com/openova-io/openova/pull/10090) | #10089 | feat(huawei): edge node pool, tainted and labelled, added be |
 | 2026-12-09T23:15 | [#10088](https://github.com/openova-io/openova/pull/10088) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:11 | [#10087](https://github.com/openova-io/openova/pull/10087) | #7087 | docs(ledger): plan update |
-| 2026-12-09T22:54 | [#10086](https://github.com/openova-io/openova/pull/10086) | #7087 | docs(ledger): plan update |
 
 ---
 
