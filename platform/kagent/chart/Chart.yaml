@@ -10,7 +10,7 @@ description: |
   gateway and its tool server, the platform's bp-openova-mcp. The Organization
   release renders no Secret object. See README.md.
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "1.0.1"
 
 # The upstream charts at the versions lab AIP-030 measured
