@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T01:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-10T01:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9646](https://github.com/openova-io/openova/issues/9646) | CTL-202 DNS records as a step of the organization-controller | Other |
 | [#9650](https://github.com/openova-io/openova/issues/9650) | SOV-212 Hand-over scenario, part 2: parent stub, hand-over run and assertions | Other |
 | [#9655](https://github.com/openova-io/openova/issues/9655) | CLD-144 Provider overlays replace provider-named flags | Other |
 | [#9662](https://github.com/openova-io/openova/issues/9662) | NET-164 Allow rules and enforcement, ring 3 (identity, data, edge helpers) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10089](https://github.com/openova-io/openova/issues/10089) | NET-181 Edge node pool, added beside the current entry | Other |
 | [#10093](https://github.com/openova-io/openova/issues/10093) | PRD-504 Registrar | Other |
 | [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
+| [#10101](https://github.com/openova-io/openova/issues/10101) | CTL-207 Delete the legacy overlay, the pipeline state and the second client | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T01:39 | [#10100](https://github.com/openova-io/openova/pull/10100) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:57 | [#10098](https://github.com/openova-io/openova/pull/10098) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:47 | [#10097](https://github.com/openova-io/openova/pull/10097) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:42 | [#10095](https://github.com/openova-io/openova/pull/10095) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-09T16:47 | [#10066](https://github.com/openova-io/openova/pull/10066) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:31 | [#10065](https://github.com/openova-io/openova/pull/10065) | #10064 | feat(access): replay sealed recordings to reviewers only aft |
 | 2026-12-09T16:28 | [#10063](https://github.com/openova-io/openova/pull/10063) | #7087 | docs(ledger): plan update |
-| 2026-12-10T01:12 | [#10062](https://github.com/openova-io/openova/pull/10062) | #10058 | feat(compliance): OSCAL export on route R17: the component-d |
 
 ---
 
