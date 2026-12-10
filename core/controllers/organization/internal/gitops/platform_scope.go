@@ -226,7 +226,7 @@ type platformTransient struct {
 var platformTransients = []platformTransient{
 	{
 		Name: "bp-keycloak-keycloak-config-cli", Release: "bp-keycloak",
-		Source:     "organization_gitops.go orgTenantBPKeycloak spec.values.keycloak.keycloakConfigCli.resources (post-install/post-upgrade hook)",
+		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.keycloakConfigCli.resources (post-install/post-upgrade hook)",
 		Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "256Mi", LimitsCPU: "250m", LimitsMemory: "256Mi"}},
 	},
 	{

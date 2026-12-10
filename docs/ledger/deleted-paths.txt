@@ -412,3 +412,6 @@ platform/self-sovereign-cutover/chart/tests/step7938-prewarm-kit-images.sh
 platform/self-sovereign-cutover/chart/tests/step7938-prewarm-sovereign-values.sh
 platform/self-sovereign-cutover/chart/tests/step7938-prewarm-tag-never-moves.sh
 platform/self-sovereign-cutover/chart/tests/tofu-providers-prewarm.sh
+products/catalyst/chart/templates/org-services/gitea-org-repo-bootstrap-job.yaml
+products/catalyst/chart/templates/org-services/org-repo-gitrepository.yaml
+products/catalyst/chart/templates/org-services/org-repo-kustomization.yaml

@@ -498,12 +498,21 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 // Flux then prunes the Org's Flux objects and, through prune:true, the Org's
 // trees), then retires any pre-ADR-0015 API-created copies in this region.
 // Absent-as-success throughout.
+//
+// The Organization's Keycloak release and own-domain Certificate are
+// prune-disabled (no Kustomization deletes them), so they are deleted here by
+// name FIRST, before the commit lets the Kustomizations go; any other error
+// returns, and the caller keeps the finalizer. A second pass after the Flux
+// objects are deleted removes a copy re-applied in between.
 func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organization) error {
-	if strings.TrimSpace(r.GiteaInClusterURL) == "" {
-		return nil
-	}
 	slug := org.Spec.Slug
 	if slug == "" {
+		return nil
+	}
+	if err := r.deleteOrgStatefulObjects(ctx, slug); err != nil {
+		return err
+	}
+	if strings.TrimSpace(r.GiteaInClusterURL) == "" {
 		return nil
 	}
 	if fqdn := r.regionFQDN(org); fqdn != "" && r.Regions.Len() > 0 {
@@ -558,7 +567,35 @@ func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organiz
 			return fmt.Errorf("delete per-Org %s %s/%s: %w", target.gvk.Kind, ns, target.name, err)
 		}
 	}
+	if err := r.deleteOrgStatefulObjects(ctx, slug); err != nil {
+		return err
+	}
 	r.Log.Info("torn down per-Org Flux loop in every region", "organization", slug)
+	return nil
+}
+
+// deleteOrgStatefulObjects deletes, by name in the Organization's namespace,
+// the two objects its tree renders prune-disabled: the Keycloak HelmRelease
+// and the own-domain Certificate. Absent (or the kind not served) is success.
+func (r *Reconciler) deleteOrgStatefulObjects(ctx context.Context, slug string) error {
+	if r.Client == nil {
+		return nil
+	}
+	for _, target := range []struct {
+		gvk  schema.GroupVersionKind
+		name string
+	}{
+		{helmReleaseGVK, gitops.OrgTenantKeycloakRelease},
+		{certificateGVK, gitops.OrgTenantCertificateName(slug)},
+	} {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(target.gvk)
+		obj.SetNamespace(slug)
+		obj.SetName(target.name)
+		if err := r.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) && !isNoKindMatch(err) {
+			return fmt.Errorf("delete the Organization's %s %s/%s: %w", target.gvk.Kind, slug, target.name, err)
+		}
+	}
 	return nil
 }
 

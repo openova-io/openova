@@ -214,6 +214,18 @@ type OrganizationTenantPublic struct {
 	// certificate itself (PRD-050, outcome B). Letters and digits only;
 	// "console" is never passed through. Empty for an Org that needs none.
 	PassthroughHosts []string `json:"passthroughHosts,omitempty"`
+
+	// OwnDomain (CTL-208) is the domain the Organization brought itself
+	// (e.g. "acme.com"); its console lives at console.<ownDomain>. Set by
+	// the signup funnel for an own-domain Org, empty otherwise. It does not
+	// switch the TenantPublic route on: ParentDomain still does that.
+	OwnDomain string `json:"ownDomain,omitempty"`
+
+	// OwnDomainTargets (CTL-208) are the names console.<ownDomain> may be a
+	// CNAME to: the Sovereign's own name and its parent-domain pool, as the
+	// funnel knew them when the Org signed up. The controller reports the
+	// check as the OwnDomainValidated condition.
+	OwnDomainTargets []string `json:"ownDomainTargets,omitempty"`
 }
 
 // OrganizationCostSource is one GitOps-declared external cost source
@@ -525,6 +537,9 @@ func (s *OrganizationSpec) DeepCopyInto(out *OrganizationSpec) {
 	}
 	if s.TenantPublic.PassthroughHosts != nil {
 		out.TenantPublic.PassthroughHosts = append([]string(nil), s.TenantPublic.PassthroughHosts...)
+	}
+	if s.TenantPublic.OwnDomainTargets != nil {
+		out.TenantPublic.OwnDomainTargets = append([]string(nil), s.TenantPublic.OwnDomainTargets...)
 	}
 	if s.Commerce != nil {
 		c := *s.Commerce

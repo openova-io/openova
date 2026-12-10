@@ -35,6 +35,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
 	"github.com/openova-io/openova/core/controllers/organization/internal/intentroot"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 	pcapi "github.com/openova-io/openova/core/controllers/pkg/apis/partnerclient/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
@@ -52,6 +53,12 @@ func init() {
 }
 
 func main() {
+	// CTL-208 — the chart's pre-upgrade hook runs this image with the
+	// subcommand to hand the per-Organization objects over from the retired
+	// org-tenants Flux source before Helm deletes it (sourcehandover).
+	if len(os.Args) > 1 && os.Args[1] == sourcehandover.Command {
+		os.Exit(sourcehandover.Main(os.Args[2:], ctrl.GetConfig, os.Stdout))
+	}
 	var (
 		metricsAddr             string
 		probeAddr               string
@@ -355,6 +362,7 @@ func main() {
 		VClusterHelmRepoNamespace:         helmRepoNs,
 		VClusterImageRegistry:             vclusterImageRegistry,
 		OrgFenceAllowNamespaces:           fenceNamespaces,
+		OrgKeycloakChartVersion:           strings.TrimSpace(os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER")),
 		Branch:                            branch,
 		GiteaInClusterURL:                 giteaInClusterURL,
 		FluxNamespace:                     fluxNamespace,

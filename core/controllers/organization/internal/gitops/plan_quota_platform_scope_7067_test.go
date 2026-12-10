@@ -443,8 +443,7 @@ func TestPlatformTransients_PinnedToSources(t *testing.T) {
 	for _, tr := range platformTransients {
 		by[tr.Name] = tr
 	}
-	bss := readRepo(t, "products", "catalyst", "bootstrap", "api", "internal", "handler", "organization_gitops.go")
-	kc := helmReleaseValues(t, goRawString(t, bss, "const orgTenantBPKeycloak = "))
+	kc := helmReleaseValues(t, controllerKeycloakDoc(t))
 	sameShape(t, "keycloak-config-cli", by["bp-keycloak-keycloak-config-cli"].Containers[0], shapeAt(t, kc, "keycloak", "keycloakConfigCli", "resources"))
 
 	seed := readRepo(t, "platform", "newapi", "chart", "templates", "admin-sso-seed-job.yaml")

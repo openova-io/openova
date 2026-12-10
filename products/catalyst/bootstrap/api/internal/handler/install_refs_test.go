@@ -257,11 +257,6 @@ func TestFunnelApplicationsFromOverlay_ValuesBecomeParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"bp-newapi.yaml", "bp-wordpress-tenant.yaml", "bp-openclaw.yaml", "bp-stalwart-tenant.yaml", "bp-agenity.yaml"} {
-		if strings.Contains(files["kustomization.yaml"], f) {
-			t.Errorf("kustomization still lists %s as a bare HelmRelease", f)
-		}
-	}
 	apps, err := funnelApplicationsFromOverlay(files)
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +278,6 @@ func TestFunnelApplicationsFromOverlay_ValuesBecomeParameters(t *testing.T) {
 }
 
 func TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate(t *testing.T) {
-	t.Setenv("TENANT_GITOPS_PER_ORG", "")
 	var seed []runtime.Object
 	for _, bp := range []string{"bp-newapi", "bp-wordpress-tenant", "bp-openclaw", "bp-stalwart-tenant", "bp-agenity"} {
 		seed = append(seed, refTestBlueprint(bp))

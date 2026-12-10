@@ -26,8 +26,9 @@
 #       inventory nor a settled one;
 #   (c) Ready=False/BuildFailed: fails at once, without waiting, naming the holder;
 #   (f) no Ready condition: fails at once, without waiting;
-#   (g) an optional name (org-tenants, which exists only with the marketplace) the
-#       API reports NotFound is skipped and named; not optional, or unreadable for
+#   (g) the chart renders no optional name and no org-tenants (the source is retired,
+#       CTL-208); the mechanism, driven with the old name as its example: an optional
+#       name the API reports NotFound is skipped and named; not optional, or unreadable for
 #       another reason, it fails; present, it is held to Ready; nothing left fails;
 #   (d) the rendered step calls the wait, the bound carries the default of
 #       values.yaml (900 s), and it reads every 15 s.
@@ -195,8 +196,10 @@ has missing "RESULT rc=1 slept=0 elapsed=0" && pass "a Kustomization with no Rea
 has missing "FAIL — kustomization/bootstrap-kit Ready=<missing>" && pass "the failure says Ready is missing" || fail "the failure does not say Ready is missing"
 
 echo "[host-ks-gate] (g) an optional Kustomization that does not exist is skipped, out loud; a listed one that does not exist fails"
-grep -A1 -F -- '- name: HOST_KS_OPTIONAL_NAMES' "${TMP}/render.yaml" | grep -q -F 'value: "org-tenants"' \
-  && pass "HOST_KS_OPTIONAL_NAMES is org-tenants" || fail "HOST_KS_OPTIONAL_NAMES is not rendered as org-tenants"
+grep -A1 -F -- '- name: HOST_KS_OPTIONAL_NAMES' "${TMP}/render.yaml" | grep -q -F 'value: ""' \
+  && pass "HOST_KS_OPTIONAL_NAMES renders empty" || fail "HOST_KS_OPTIONAL_NAMES does not render empty"
+grep -A1 -F -- '- name: HOST_KS_NAMES' "${TMP}/render.yaml" | grep -q -F 'value: "bootstrap-kit sovereign-tls"' \
+  && pass "HOST_KS_NAMES is bootstrap-kit and sovereign-tls" || fail "HOST_KS_NAMES is not bootstrap-kit and sovereign-tls"
 NAMES="bootstrap-kit sovereign-tls org-tenants" OPTIONAL="org-tenants" ORGT=absent run optional-absent then-ready 900 15
 has optional-absent "RESULT rc=0" && pass "an absent optional org-tenants does not fail the gate" || fail "an absent optional org-tenants failed the gate: $(tail -1 "${TMP}/optional-absent.out")"
 has optional-absent "SKIP — kustomization/org-tenants absent and optional" && pass "the skip is named" || fail "the skip of org-tenants is not named"

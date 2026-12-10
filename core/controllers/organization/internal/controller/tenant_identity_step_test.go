@@ -47,6 +47,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 )
 
 func conditionOf(o *orgapi.Organization, typ string) *orgapi.Condition {
@@ -261,9 +262,10 @@ func TestIdentityStep_TheManagerRunsTheStepAfterTheDNSStep(t *testing.T) {
 	orgInformer := &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
 		orgapi.GroupVersion.WithKind("Organization"): orgInformer,
-		helmReleaseGVK: &controllertest.FakeInformer{},
-		gatewayGVK:     &controllertest.FakeInformer{},
-		certificateGVK: &controllertest.FakeInformer{},
+		helmReleaseGVK:     &controllertest.FakeInformer{},
+		gatewayGVK:         &controllertest.FakeInformer{},
+		certificateGVK:     &controllertest.FakeInformer{},
+		sourcehandover.GVK: &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

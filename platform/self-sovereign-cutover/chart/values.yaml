@@ -971,14 +971,6 @@ helmRepositories:
     # ghcr.io). Caught live on t22.omantel.biz 2026-05-18.
     - "openova-catalog"
 
-  # The Kustomization that applies the org-tenants branch (products/catalyst/chart
-  # org-services/org-repo-kustomization.yaml, default org-tenants). Step 07 (file 08-)
-  # asks it to reconcile and its host gate waits on it when it exists
-  # (ORG_TENANTS_KUSTOMIZATION). Renaming it also means renaming it in
-  # egressTest.hostKustomizationGate.names.
-  orgTenantsSource:
-    kustomizationName: "org-tenants"
-
 # Step container images. The first three steps (01..03) + the
 # registry-pivot DaemonSet use upstream-public images because they run
 # BEFORE registries.yaml v2 takes effect on the node containerd.
@@ -1669,13 +1661,11 @@ egressTest:
     names:
       - "bootstrap-kit"
       - "sovereign-tls"
-      - "org-tenants"
     # optionalNames: an entry of names that the gate skips, out loud, when the API
-    # reports it NotFound; any other read error still fails. org-tenants
-    # exists only on a Sovereign with the marketplace (its Kustomization is
-    # rendered by the catalyst chart's org-services).
-    optionalNames:
-      - "org-tenants"
+    # reports it NotFound; any other read error still fails. None by default: the
+    # one optional name was the retired org-tenants source (CTL-208), whose chart
+    # sources now live in the bootstrap kit (slot 13) and are held by bootstrap-kit.
+    optionalNames: []
     # A Kustomization that is still PROGRESSING (Ready=Unknown, "Reconciliation
     # in progress") is not a corrupted Git loop. This step's own fresh-pull roll
     # restarts the Flux controllers just before the gate, and a restarted

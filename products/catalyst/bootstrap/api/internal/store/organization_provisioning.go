@@ -119,8 +119,8 @@ const (
 // on first POST. It is opaque to humans; the Organization admin's mental model
 // uses Subdomain ("acme") instead.
 type OrganizationProvisionRecord struct {
-	OrganizationID string                  `json:"org_tenant_id"`
-	State       OrganizationProvisionState `json:"state"`
+	OrganizationID string                     `json:"org_tenant_id"`
+	State          OrganizationProvisionState `json:"state"`
 	// Subdomain — the operator-supplied Organization slug. In free-subdomain
 	// mode the resulting console URL is `console.<subdomain>.<otech>`;
 	// in BYO mode the slug is metadata only (the BYO host is the
@@ -161,10 +161,6 @@ type OrganizationProvisionRecord struct {
 	// bp-wordpress-tenant / bp-openclaw / bp-stalwart-tenant charts
 	// install into this namespace.
 	TenantNamespace string `json:"tenant_namespace"`
-	// CommitSHA — sha returned by the GitOps push that committed the
-	// per-tenant overlay; surfaced in the orchestrator API response so
-	// the operator can deep-link the audit trail.
-	CommitSHA string `json:"commit_sha,omitempty"`
 	// RetryCount — bumped on every transient failure of the same
 	// step. Promoted to STSFailed at 5.
 	RetryCount int `json:"retry_count"`

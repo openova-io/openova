@@ -194,6 +194,19 @@ type Reconciler struct {
 	// gitops.DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
 
+	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
+	// signup-funnel Organization's own Keycloak (env
+	// CATALYST_ORG_BP_KEYCLOAK_VER, empty by default). Empty is the normal
+	// state: the version is read from the bootstrap kit's HelmRelease
+	// flux-system/bp-keycloak (keycloakChartVersion), the one source. A range
+	// fails the render with a readable error.
+	OrgKeycloakChartVersion string
+
+	// LookupCNAME (CTL-208) reads the CNAME of an own-domain Organization's
+	// console host for the OwnDomainValidated condition; nil = the system
+	// resolver. Tests pin it.
+	LookupCNAME func(ctx context.Context, host string) (string, error)
+
 	// Branch is the Gitea branch the controller writes manifests to.
 	// Defaults to "main".
 	Branch string
@@ -470,7 +483,9 @@ type httpDoer interface {
 // SetupWithManager registers the reconciler with the controller-runtime
 // manager. The manager's scheme must already have orgapi registered. Besides
 // the Organization itself it watches the HelmReleases labelled with an
-// Organization and the console Gateway (organization_watches.go, CTL-420).
+// Organization and the console Gateway (organization_watches.go, CTL-420), the
+// Certificates labelled with an Organization (CTL-204) and the retired source
+// flux-system/org-tenants (CTL-208).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})).
@@ -765,7 +780,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	} else if credit.Pods > 0 {
 		r.Log.Info("classless platform credit on plan-quota", "org", org.Spec.Slug, "credit", credit.String())
 	}
+	tenantInputs, err := r.orgTenantInputs(ctx, &org)
+	if errors.Is(err, errRetiredSourceLive) {
+		return fail(retiredSourceHoldReason, err.Error())
+	}
+	if errors.Is(err, errKitKeycloakUnknown) {
+		return fail(keycloakVersionHoldReason, err.Error())
+	}
+	if err != nil {
+		return fail("ManifestRenderFailed", err.Error())
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
+		OrgTenant:                 tenantInputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
@@ -1074,6 +1100,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		readyCond.Reason = pendingBoundaryReason
 		readyCond.Message = vcMsg
 	}
+	conds := []orgapi.Condition{
+		readyCond,
+		idpCond,
+		mappersCond,
+		iacBootstrapCondition(iacStatus),
+		perOrgRealmCondition(realmStatus),
+		dnsCond,
+		idCond,
+		tlsCond,
+	}
+	// CTL-208 — an own-domain funnel Organization says whether its domain
+	// points at this Sovereign (the check the signup ran, ValidateBYOCNAME).
+	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
+		conds = append(conds, ownCond)
+	}
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1086,17 +1127,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Name:  gOrg.Username,
 			Repos: []string{repoName},
 		},
-		IacBootstrap: iacStatus,
-		Conditions: withSuspendedCondition(withRealmProfileCondition([]orgapi.Condition{
-			readyCond,
-			idpCond,
-			mappersCond,
-			iacBootstrapCondition(iacStatus),
-			perOrgRealmCondition(realmStatus),
-			dnsCond,
-			idCond,
-			tlsCond,
-		}, profileCond, profileAsked), &org),
+		IacBootstrap:       iacStatus,
+		Conditions:         withSuspendedCondition(withRealmProfileCondition(conds, profileCond, profileAsked), &org),
 		ObservedGeneration: org.Generation,
 	}
 	if err := r.patchStatus(ctx, &org, desired); err != nil {
@@ -1368,9 +1400,12 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 	}
 	// Best-effort patch — if it fails we still want the requeue.
 	_ = r.patchStatus(ctx, org, st)
-	// Drift errors don't requeue (they need operator action). Other
+	// Drift errors don't requeue (they need operator action), nor does the
+	// hold of the retired source (CTL-208): the watch on that source enqueues
+	// the Organization when it is suspended or gone; nor does the hold on the
+	// kit's Keycloak version: the watch on that HelmRelease enqueues it. Other
 	// reasons do.
-	if reason == "SlugMetadataMismatch" {
+	if reason == "SlugMetadataMismatch" || reason == retiredSourceHoldReason || reason == keycloakVersionHoldReason {
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil

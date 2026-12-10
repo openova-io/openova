@@ -24,6 +24,20 @@ package controller
 //     so TLSReady follows an issuance, a refusal, an expiry and a renewal, and a
 //     renewed Secret is copied into the other regions, without a poll.
 //
+//   - Kustomization (CTL-208): the retired source flux-system/org-tenants
+//     holds back every Organization the signup funnel made while it is present
+//     and not suspended (errRetiredSourceLive), and that hold sets no timer.
+//     A create or a delete of that one Kustomization, or an update that changes
+//     its spec.suspend, enqueues every such Organization, so the hold ends when
+//     the source is suspended or gone. Any other Kustomization passes nothing.
+//
+//   - HelmRelease flux-system/bp-keycloak (CTL-208): the kit's Keycloak
+//     release is the one source of the version of every funnel Organization's
+//     own Keycloak. Its create, its delete, and an update that changes its
+//     chart version enqueue every such Organization, so the
+//     KeycloakVersionUnknown hold ends without a timer and a kit bump
+//     re-renders their Keycloak.
+//
 // The first two watches pass an update only when the object's readiness
 // changed: the status or the observedGeneration of its Ready or Programmed
 // condition, or its status.observedGeneration. A create or a delete always
@@ -50,6 +64,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 )
 
 // OrganizationLabel names the Organization an object was rendered for. Every
@@ -68,19 +83,115 @@ var helmReleaseGVK = schema.GroupVersionKind{
 // predicate: Ready on a HelmRelease, Programmed on a Gateway.
 var watchedConditionTypes = []string{"Ready", "Programmed"}
 
-// withDependencyWatches adds the HelmRelease, Gateway and Certificate watches to the
-// builder of the Organization controller. SetupWithManager calls it.
+// withDependencyWatches adds the HelmRelease, Gateway, Certificate and retired
+// source watches to the builder of the Organization controller.
+// SetupWithManager calls it.
 func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder {
 	return b.
 		Watches(watchObject(helmReleaseGVK),
-			handler.EnqueueRequestsFromMapFunc(organizationForLabelledObject),
-			builder.WithPredicates(readinessChanged())).
+			handler.EnqueueRequestsFromMapFunc(r.organizationsForHelmRelease),
+			builder.WithPredicates(helmReleaseChanged())).
 		Watches(watchObject(gatewayGVK),
 			handler.EnqueueRequestsFromMapFunc(r.organizationsForConsoleGateway),
 			builder.WithPredicates(readinessChanged())).
 		Watches(watchObject(certificateGVK),
 			handler.EnqueueRequestsFromMapFunc(organizationForLabelledObject),
-			builder.WithPredicates(certificateChanged()))
+			builder.WithPredicates(certificateChanged())).
+		Watches(watchObject(sourcehandover.GVK),
+			handler.EnqueueRequestsFromMapFunc(r.organizationsForRetiredSource),
+			builder.WithPredicates(retiredSourceChanged()))
+}
+
+// isRetiredSource reports whether obj is the Kustomization flux-system/org-tenants.
+func isRetiredSource(obj client.Object) bool {
+	return obj != nil && obj.GetNamespace() == sourcehandover.Namespace && obj.GetName() == sourcehandover.Name
+}
+
+// retiredSourceChanged passes a create and a delete of the retired source, and
+// an update of it only when its spec.suspend changes: the only changes that can
+// start or end the hold. Every event of another Kustomization is dropped.
+func retiredSourceChanged() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return isRetiredSource(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return isRetiredSource(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return isRetiredSource(e.ObjectNew) && suspendOf(e.ObjectOld) != suspendOf(e.ObjectNew)
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// suspendOf is a Kustomization's spec.suspend; absent, or not unstructured, is false.
+func suspendOf(obj client.Object) bool {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok || u == nil {
+		return false
+	}
+	s, _, _ := unstructured.NestedBool(u.Object, "spec", "suspend")
+	return s
+}
+
+// organizationsForRetiredSource maps the retired source to every Organization
+// the signup funnel made (the ones its hold applies to), sorted by name. Any
+// other Kustomization maps to nothing. A failed list maps to nothing and is
+// logged; the Organization's own next change reconciles it again.
+func (r *Reconciler) organizationsForRetiredSource(ctx context.Context, obj client.Object) []reconcile.Request {
+	if !isRetiredSource(obj) {
+		return nil
+	}
+	return r.funnelOrganizations(ctx, "the retired source")
+}
+
+// isKitKeycloak reports whether obj is the kit's HelmRelease flux-system/bp-keycloak.
+func isKitKeycloak(obj client.Object) bool {
+	return obj != nil && obj.GetNamespace() == kitKeycloakNamespace && obj.GetName() == kitKeycloakName
+}
+
+// helmReleaseChanged passes what readinessChanged passes, and an update of the
+// kit's Keycloak HelmRelease that changes its chart version: the one source of
+// the version of every Organization's own Keycloak.
+func helmReleaseChanged() predicate.Funcs {
+	ready := readinessChanged()
+	ready.UpdateFunc = func(e event.UpdateEvent) bool {
+		if e.ObjectOld == nil || e.ObjectNew == nil {
+			return true
+		}
+		if isKitKeycloak(e.ObjectNew) && chartVersionOf(e.ObjectOld) != chartVersionOf(e.ObjectNew) {
+			return true
+		}
+		return readinessSignature(e.ObjectOld) != readinessSignature(e.ObjectNew)
+	}
+	return ready
+}
+
+// organizationsForHelmRelease maps a labelled HelmRelease to its Organization,
+// and the kit's Keycloak HelmRelease to every Organization the signup funnel
+// made (a create ends the KeycloakVersionUnknown hold; a version change
+// re-renders their Keycloak).
+func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client.Object) []reconcile.Request {
+	if isKitKeycloak(obj) {
+		return r.funnelOrganizations(ctx, "the kit's Keycloak HelmRelease")
+	}
+	return organizationForLabelledObject(ctx, obj)
+}
+
+// funnelOrganizations is every Organization the signup funnel made, sorted by
+// name. A failed list maps to nothing and is logged; the Organization's own
+// next change reconciles it again.
+func (r *Reconciler) funnelOrganizations(ctx context.Context, what string) []reconcile.Request {
+	var orgs orgapi.OrganizationList
+	if err := r.List(ctx, &orgs); err != nil {
+		r.Log.Error(err, "list organizations for a change of "+what)
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range orgs.Items {
+		if _, ok := isFunnelOrg(&orgs.Items[i]); ok {
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: orgs.Items[i].Name}})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // certificateChanged passes every create and delete of a Certificate, and an

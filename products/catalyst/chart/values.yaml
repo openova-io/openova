@@ -887,6 +887,16 @@ controllers:
     # helmRepositories.vclusterLoftPivot.chartVersion and the controller's
     # built-in default.
     vclusterChartVersion: "0.33.4"
+    # An OVERRIDE of the bp-keycloak version of every Organization's own
+    # Keycloak HelmRelease the controller renders (env
+    # CATALYST_ORG_BP_KEYCLOAK_VER; CTL-208). Empty (the default) is the normal
+    # state: the controller reads spec.chart.spec.version of the bootstrap
+    # kit's HelmRelease flux-system/bp-keycloak
+    # (clusters/_template/bootstrap-kit/09-keycloak.yaml), the ONE source,
+    # so the two never differ. Never a range and never "*". The organization
+    # controller's TestOrgKeycloakVersionHasOneSource fails when this default
+    # is not empty.
+    keycloakChartVersion: ""
     # #4236 (the #4179 final layer) — per-Org pool-DNS A-record write.
     # poolPowerdnsURL: the CENTRAL pdns.openova.io endpoint the controller PATCHes
     # `console.<slug>.<parentDomain>` + the per-Org wildcard into, so a fresh
@@ -1647,166 +1657,30 @@ ingress:
     # construction.
     tenantSlugs: []
 
-# ─── Organization overlay reconciler (issue #882) ─────────────────────────
-# Flux Kustomization shipped by templates/org-services/org-repo-
-# kustomization.yaml. Watches the path the catalyst-api Organization
-# orchestrator (organization_gitops.go::WriteTenantOverlay) commits
-# per-tenant overlays to:
-#
-#   ./clusters/<global.sovereignFQDN>/org-tenants
-#
-# Without it, every POST /api/v1/organizations reaches state=done
-# optimistically but the per-tenant K8s resources (Namespace, vCluster,
-# bp-keycloak / bp-cnpg / bp-wordpress-tenant / bp-openclaw /
-# bp-stalwart-tenant HRs) never materialise. Caught live on otech103,
-# 2026-05-04.
-#
-# Gated on ingress.marketplace.enabled (non-marketplace Sovereigns
-# don't run the Organization tenant pipeline).
-#
-# Per Inviolable Principle #4 (never hardcode), every operationally-
-# meaningful value is operator-overridable. Defaults match the
-# canonical bootstrap-kit conventions documented in
-# clusters/_template/bootstrap-kit/03-flux.yaml + the cloud-init
-# flux-bootstrap.yaml block (which seeds flux-system/openova
-# GitRepository).
-orgTenants:
-  kustomization:
-    # Resource name. Default `org-tenants` — short, ops-readable,
-    # appears in `kubectl get kustomization -n flux-system`.
-    name: org-tenants
-    # Lives in flux-system alongside the cluster's other Kustomizations
-    # (bootstrap-kit, sovereign-tls, infrastructure-config) so operator
-    # tooling can discover it via the standard `-n flux-system` flag.
+# ─── Flux basic-auth Secret for the local Gitea (#3454, #4286) ────────────
+# bp-gitea sets REQUIRE_SIGNIN_VIEW=true, so every Flux GitRepository that
+# clones the local Gitea needs basic auth. The sovereign-region sources
+# (clusters/_template/sovereign-region/base) and the env-controller's
+# per-Environment sources reference the Secret named here; the
+# gitea-flux-auth-secrets-sync Job mints it in flux-system from the
+# catalyst-gitea-token PAT, and org-repo-gitrepo-auth-secret.yaml renders
+# its first copy. These values used to sit under the org-tenants Flux
+# source, which is deleted (CTL-208): the org-controller applies each
+# Organization's objects itself.
+giteaFluxAuth:
+  secretRef:
+    name: openova-org-tenants-git-auth
     namespace: flux-system
-    # TBD-C18e (2026-05-18): default flipped from `openova` to the
-    # dedicated `openova-org-tenants` GitRepository (rendered by sibling
-    # template org-tenants-gitrepository.yaml), tracking the
-    # `org-tenants` branch. The bootstrap GitRepository (`openova`)
-    # continues to read `main` so chart upgrades + infra fixes reconcile
-    # as before — only this Kustomization reads from the protected
-    # branch. Operator may flip back to `openova` for a single-branch
-    # debug session without losing the rest of the Organization-tenant pipeline.
-    sourceRef:
-      name: openova-org-tenants
-      namespace: flux-system
-    # Reconcile cadence. 1m matches the orchestrator's documented
-    # "Flux on the OTECH cluster reconciles within ~1 min" SLA at the
-    # top of sme_tenant_gitops.go.
-    interval: 1m
-    # Same as interval — failed reconciles release the revision lock
-    # quickly so a per-tenant fix lands on the next poll.
-    retryInterval: 1m
-    # Per-tenant overlays each install ~5 bp-* HelmReleases that take
-    # multiple minutes to roll. 5m bounds the apply attempt without
-    # falsely declaring readiness or holding the lock too long. Each
-    # tenant's full readiness is owned by the orchestrator's watcher
-    # loop, not this Kustomization (wait: false below).
-    timeout: 5m
-    # DELETE /api/v1/organizations/<id> removes the per-tenant overlay
-    # directory. Flux GCs the corresponding K8s resources via the
-    # Kustomization's prune contract.
-    prune: true
-    # Each tenant overlay's HelmReleases install asynchronously and
-    # have their own readiness watcher in the Organization-tenant orchestrator.
-    # Blocking this top-level Kustomization on every tenant's full
-    # readiness would let one stuck tenant gate every other tenant's
-    # reconcile — a single CrashLooping bp-keycloak in tenant A would
-    # prevent tenant B from being created.
-    wait: false
-  # ─── Dedicated GitRepository for tenant overlays (TBD-C18e) ─────────
-  # Rendered by templates/org-services/org-repo-gitrepository.yaml.
-  # Tracks a SEPARATE branch from the bootstrap GitRepository so the
-  # cutover-gitea-mirror Job (which `git push --mirror --force`s `main`
-  # from upstream every ≤10 min) cannot clobber per-tenant overlays
-  # committed by the provisioning service. The org-tenants Kustomization
-  # above defaults to sourceRef.name = `openova-org-tenants` to consume
-  # this CR; flip it back to `openova` for a single-branch debug session.
-  gitRepository:
-    name: openova-org-tenants
-    namespace: flux-system
-    # Branch the provisioning service writes per-tenant overlays to and
-    # this GitRepository pulls from. MUST stay in sync with the
-    # provisioning Deployment's GITHUB_BRANCH env (see
-    # templates/org-services/provisioning.yaml — defaults to
-    # `org-tenants` on Sovereign install, `main` on Catalyst-Zero).
-    branch: org-tenants
-    # In-cluster Gitea base URL. Matches what
-    # platform/self-sovereign-cutover/chart/templates/
-    # 05-flux-gitrepository-patch-job.yaml patches into the existing
-    # `openova` GitRepository at cutover time. Hardcoded here so the
-    # new CR is correct on first apply (no second cutover step
-    # required).
-    apiURL: "http://gitea-http.gitea.svc.cluster.local:3000"
-    org: openova
-    repo: openova
-    interval: 1m
-    # #3454 — Flux MUST authenticate to clone the local Gitea even when
-    # openova/openova is PUBLIC, because bp-gitea sets
-    # service.REQUIRE_SIGNIN_VIEW=true (platform/gitea/chart/values.yaml)
-    # which makes ANONYMOUS git clone return 401 (proven live on hw133: a
-    # fresh public repo's info/refs?service=git-upload-pack = 401 anon, 200
-    # authed). The bp-gitea values comment confirms the intent: "Git/Flux/
-    # API clients are unaffected (token auth)". So the openova-org-tenants
-    # GitRepository carries a secretRef to a Flux basic-auth Secret holding
-    # the catalyst-gitea-token PAT (rendered by org-tenants-gitrepo-auth-
-    # secret.yaml). Without this the GitRepository sits "authentication
-    # required" forever and every sub-org hangs in Provisioning.
-    secretRef:
-      # Name of the Flux basic-auth Secret in this GitRepository's namespace
-      # (flux-system). Rendered by org-tenants-gitrepo-auth-secret.yaml.
-      name: openova-org-tenants-git-auth
-      # Gitea account the PAT belongs to (matches CATALYST_GITOPS_USER in
-      # api-deployment.yaml). The PAT is sourced from catalyst-gitea-token.
-      username: gitea_admin
-      patSourceSecretName: catalyst-gitea-token
-      patSourceKey: token
-      # ─── #4286 mechanism D — cross-namespace reflection ──────────────
-      # The env-controller's per-Environment GitRepository
-      # (core/controllers/environment/internal/gitops/render.go) is
-      # committed to Gitea and reconciled into the env-controller source
-      # namespace (controllers.environment.fluxNamespace, default
-      # flux-system) — but its spec.secretRef.name points at THIS secret,
-      # which the gitea-flux-auth-secrets-sync Job mints ONLY in
-      # flux-system. Any env-controller source that lands in a DIFFERENT
-      # namespace (a per-env / per-vCluster flux namespace) would resolve
-      # the secretRef as "secret not found" and 401. Mechanism A/C make
-      # the source carry a non-empty secretRef BY CONSTRUCTION (#4288);
-      # mechanism B injects it by admission (#4301); mechanism D guarantees
-      # the referenced secret is actually PRESENT in every source-bearing
-      # namespace by mirroring it there via emberstack/reflector — the same
-      # cross-namespace seam org-services-secrets.yaml / cnpg-cluster.yaml /
-      # provisioning-github-token.yaml already use.
-      #
-      # reflectNamespaces is the reflector allow-list (a comma-separated
-      # list of namespace names and/or RE2 regexes — emberstack-reflector
-      # semantics). Defaults cover the env-controller source namespace
-      # (flux-system, already the mint namespace — a same-ns no-op) plus
-      # the per-Org / per-env namespace families the keystone vcluster EPIC
-      # lands sources into. Per Inviolable Principle #4 the operator may
-      # narrow or widen this; empty string disables reflection (the
-      # flux-system mint still happens).
-      reflectNamespaces: "flux-system,tenant-.*,org-.*"
-  # ─── Pre-cutover local-Gitea repo bootstrap (#3454, Refs #3376) ─────
-  # The Organization-tenant gitops chain (catalyst-api push target + the
-  # openova-org-tenants GitRepository above) targets the local Gitea
-  # repo `openova/openova`@`org-tenants`. PRE-cutover that repo does not
-  # exist — bp-self-sovereign-cutover Step 01 (the gitea-mirror Job)
-  # creates it only POST-handover, so the GitRepository sits in
-  # "authentication required" (missing-repo → Gitea 401) and every
-  # sub-org hangs in Provisioning. The pre-install hook Job rendered by
-  # templates/org-services/gitea-org-repo-bootstrap-job.yaml seeds
-  # the org/repo/branch via the Gitea API (admin creds from
-  # gitea/gitea-admin-secret) so the chain is live from first
-  # convergence; cutover Step 01 later mirrors the full upstream content
-  # over the same coordinates (idempotent). MUST stay in sync with
-  # gitRepository.{org,repo,branch} above and the catalyst-api
-  # CATALYST_GITOPS_REPO_URL/BRANCH env (templates/api-deployment.yaml).
-  repoBootstrap:
-    giteaInternalURL: "http://gitea-http.gitea.svc.cluster.local:3000"
-    org: openova
-    repo: openova
-    branch: org-tenants
+    # Gitea account the PAT belongs to (matches CATALYST_GITOPS_USER in
+    # api-deployment.yaml).
+    username: gitea_admin
+    patSourceSecretName: catalyst-gitea-token
+    patSourceKey: token
+    # Mechanism D (#4286): the reflector allow-list (comma-separated
+    # namespace names and/or RE2 regexes) that mirrors the Secret into every
+    # namespace holding a Flux source; an empty string disables reflection
+    # (the flux-system copy is still minted).
+    reflectNamespaces: "flux-system,tenant-.*,org-.*"
 
 # ─── catalog-sovereign Flux source (#3668 / #4285 leg C) ──────────────
 # The `openova-catalog-sovereign` GitRepository
@@ -1821,7 +1695,7 @@ orgTenants:
 # required" forever, even though the sibling secret
 # `openova-catalog-sovereign-git-auth` already exists (minted by
 # catalog-sovereign-flux/gitea-flux-auth-secrets-sync-job.yaml). Defining the
-# block — byte-for-byte mirroring orgTenants.gitRepository.secretRef above —
+# block — byte-for-byte mirroring giteaFluxAuth.secretRef above —
 # makes the source clone WITH auth. The sync Job already reads this same
 # `.Values.catalogSovereign.gitRepository.secretRef` ($catGR); the explicit
 # block keeps the secret name single-sourced rather than relying on two

@@ -1,0 +1,24 @@
+# The file of Organization acme as catalyst-api committed it before CTL-208
+# (organizationCR of the merge base): the Organization was ordered with its own
+# domain acme.example, and the file does not name it.
+apiVersion: orgs.openova.io/v1
+kind: Organization
+metadata:
+  labels:
+    openova.io/source: org-tenant-funnel
+    openova.io/tenant-id: org-acme
+  name: acme
+spec:
+  billingMode: real
+  displayName: Acme Trading
+  kind: customer
+  owners:
+  - email: owner@acme.example
+    role: owner
+  planSlug: s
+  slug: acme
+  sovereignRef: otech.example
+  tenantPublic:
+    parentDomain: omani.homes
+    subdomain: acme
+  tier: org

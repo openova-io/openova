@@ -1,0 +1,94 @@
+{{- /*
+Hand-over of the retired org-tenants Flux source (CTL-208).
+
+This release no longer renders flux-system/org-tenants (the Kustomization
+that applied the per-Organization overlay of the API). Helm deletes it after
+the upgrade's resources are applied, and kustomize-controller v1.8.5 then
+runs its finalizer: with the retired chart's `prune: true` and no
+`deletionPolicy`, the finalizer deletes every object of the inventory — each
+existing Organization's Keycloak HelmRelease and Certificate
+(kustomization_controller.go, finalizerShouldDeleteResources, MirrorPrune
+follows spec.prune; finalize, line 1117).
+
+This pre-upgrade hook runs first (weight -10). It stores `prune: false` and
+`suspend: true` on the Kustomization and waits until kustomize-controller has
+handled that spec (status.lastHandledReconcileAt equals the request token,
+or status.observedGeneration reaches the patched generation). From then on
+the old source applies nothing and its deletion orphans the objects; the
+organization-controller applies the same objects from its own rendering.
+Before the patch it records the prune and suspend it read in the annotation
+openova.io/source-handover-original. On every error (a refused patch, a
+failed read, kustomize-controller down or slower than the wait, the Job's
+deadline or SIGTERM) it patches prune and suspend back to those values,
+removes the annotation and exits non-zero, so the upgrade fails and the old
+source is the one writer again. A rerun takes the originals from the
+annotation when an earlier run was killed before its restore, so the Job's
+retries and Helm's retries of the upgrade are safe. It exits 0 when the
+source is absent (a fresh Sovereign).
+
+It runs the organization-controller image (subcommand
+`release-org-tenants-source`, core/controllers/organization/internal/
+sourcehandover) under a ServiceAccount of its own, bound to a Role in
+flux-system that grants get, patch and watch on the one Kustomization
+org-tenants and nothing else (organization-controller-source-handover-rbac.yaml).
+Those three objects are pre-upgrade hooks of a lower weight, because a
+pre-upgrade hook runs before the release's other objects exist or change.
+Not rendered on install: there is no source to hand over.
+*/}}
+{{- if .Values.controllers.organization.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-source-handover
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    catalyst.openova.io/component: release-org-tenants-source
+    # Required by the kyverno `flux-managed` Enforce policy on converged
+    # Sovereigns (the release ns is NOT namespace-excluded).
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/blueprint: bp-catalyst-platform
+        catalyst.openova.io/component: release-org-tenants-source
+        app.kubernetes.io/managed-by: flux
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "controllers.fullname" "organization" }}-source-handover
+      automountServiceAccountToken: true
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: release
+          image: {{ include "controllers.image" (dict "name" "organization" "cfg" .Values.controllers.organization "root" .) | quote }}
+          imagePullPolicy: {{ .Values.controllers.organization.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - release-org-tenants-source
+            - --timeout=3m
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+{{- end }}

@@ -9,9 +9,10 @@ package orgtenantrepos
 // CATALYST_VCLUSTER_IMAGE_REGISTRY with the mothership Harbor
 // (harbor.openova.io) as the default — and the chart ALWAYS stamps that env
 // with exactly that literal, so the value is the mothership on every Sovereign
-// from birth. WriteTenantOverlay regenerates the overlay on every Org
-// signup/teardown, so post-cutover the mothership host is written back into a
-// source Flux asserts from — the same re-tether #5439 names, one field over.
+// from birth. renderOrganizationOverlay renders the initial Applications'
+// values on every Organization signup, so post-cutover the mothership host
+// would be written into those values — the same re-tether #5439 names, one
+// field over.
 //
 // THE SEAM: cutover step-07 Phase 3e stamps
 // CATALYST_LOCAL_IMAGE_REGISTRY_HOST=harbor.<sovereign-fqdn> — the exact host

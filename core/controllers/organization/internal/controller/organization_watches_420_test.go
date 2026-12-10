@@ -34,6 +34,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 )
 
 // watched builds an unstructured object of kind gvk with the given labels and
@@ -219,14 +220,15 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	scheme := watchScheme(t)
 	rec := &recorder{seen: make(chan string, 64), started: make(chan struct{})}
 	// One fake informer per watched kind, made before the manager starts: the
-	// controller's four sources start at once, and the fake informer set
+	// controller's five sources start at once, and the fake informer set
 	// is not safe to fill from several goroutines.
-	hrInformer, gwInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
+	hrInformer, gwInformer, ksInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
 		orgapi.GroupVersion.WithKind("Organization"): &controllertest.FakeInformer{},
-		helmReleaseGVK: hrInformer,
-		gatewayGVK:     gwInformer,
-		certificateGVK: &controllertest.FakeInformer{},
+		helmReleaseGVK:     hrInformer,
+		gatewayGVK:         gwInformer,
+		certificateGVK:     &controllertest.FakeInformer{},
+		sourcehandover.GVK: ksInformer,
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{
@@ -243,9 +245,13 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	}
 	// "pool-org" engages tenant networking; its slug differs from its name, so
 	// its reconcile stops at the slug check and touches nothing else.
+	// "held-org" is an Organization the signup funnel made (CTL-208), held the
+	// same way.
+	held := orgNamed("held-org", "held-org-mismatch", "")
+	held.Labels = map[string]string{orgSourceLabel: orgSourceFunnel, orgTenantIDLabel: "org-held"}
 	cl := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&orgapi.Organization{}).
-		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes")).
+		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes"), held).
 		Build()
 	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{})}
 	if err := r.SetupWithManager(mgr); err != nil {
@@ -281,6 +287,14 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	gwInformer.Update(watchedConsoleGateway("kube-system", "cilium-gateway-console", 1),
 		watchedConsoleGateway("kube-system", "cilium-gateway-console", 2))
 	rec.waitFor(t, "pool-org")
+
+	// CTL-208: the delete of the retired source flux-system/org-tenants
+	// enqueues every Organization the signup funnel made.
+	retired := watchObject(sourcehandover.GVK)
+	retired.SetNamespace(sourcehandover.Namespace)
+	retired.SetName(sourcehandover.Name)
+	ksInformer.Delete(retired)
+	rec.waitFor(t, "held-org")
 
 	for _, name := range rec.reconciled() {
 		if name == "quiet-org" {

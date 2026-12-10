@@ -158,6 +158,11 @@ type Inputs struct {
 	// --org-fence-allow-namespaces, parsed by ParseOrgFenceAllowNamespaces.
 	// Empty = DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
+
+	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
+	// Certificate of a signup-funnel Organization (org_tenant.go); nil
+	// renders neither.
+	OrgTenant *OrgTenantInputs
 }
 
 // RetiredPlanFlexi is the pay-per-use plan the commercial model retired
@@ -745,16 +750,16 @@ type platformStackWorkload struct {
 // the Source — the two cannot drift apart silently.
 var platformStack = []platformStackWorkload{
 	{
-		Name: "bp-keycloak-0", Release: "bp-keycloak",
-		Source: "organization_gitops.go orgTenantBPKeycloak spec.values.keycloak.resources",
+		Name: OrgTenantKeycloakRelease + "-0", Release: OrgTenantKeycloakRelease,
+		Source: "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.resources",
 		// The bitnami subchart's own init containers are preset-sized below the
 		// keycloak container on every plan; the hw307 admission message quoted
 		// above charges this pod at exactly 1 CPU / 2Gi.
 		Containers: []containerShape{{RequestsCPU: "1", RequestsMemory: "2Gi", LimitsCPU: "1", LimitsMemory: "2Gi"}},
 	},
 	{
-		Name: "bp-keycloak-postgresql-0", Release: "bp-keycloak",
-		Source:     "organization_gitops.go orgTenantBPKeycloak spec.values.keycloak.postgresql.primary.resources",
+		Name: OrgTenantKeycloakRelease + "-postgresql-0", Release: OrgTenantKeycloakRelease,
+		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.postgresql.primary.resources",
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 	},
 	{
@@ -2291,6 +2296,13 @@ type renderView struct {
 	// org-fence.yaml, org-fence-api.yaml and eso-stores.yaml, all applied
 	// host-side onto `<slug>`.
 	HostAppsResources []string
+	// HomeHostAppsResources (CTL-208) is the home region's host-apps index
+	// when the Organization carries the per-Organization substrate:
+	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml.
+	HomeHostAppsResources []string
+	// Tenant (CTL-208) is the per-Organization substrate's view; nil unless
+	// Inputs.OrgTenant is set (org_tenant.go).
+	Tenant *orgTenantView
 	// ResourceQuotaName / LimitRangeName carry BoundaryResourceQuotaName /
 	// BoundaryLimitRangeName into the boundary templates so the rendered object
 	// names and the controller's postcondition readback (#5395) cannot drift
@@ -2618,6 +2630,11 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// non-home regions reconcile instead of the funnel-shared trees, and the
 	// region-local kubeconfig producer (region_local.go).
 	addRegionBaselineTrees(files)
+	// CTL-208 — the per-Organization Keycloak and Certificate, home region
+	// only: added after the baseline copy so no other region gets them.
+	if err := addOrgTenant(files, &view, in); err != nil {
+		return nil, err
+	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate
 	res = append(res, kubeconfigMirrorDoc)
 

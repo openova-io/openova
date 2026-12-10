@@ -181,9 +181,6 @@ func TestCreateOrganization_FreshOrgIsNotTerminal_5501(t *testing.T) {
 	if _, err := dyn.Resource(organizationGVR()).Get(context.Background(), "uatcorp", metav1.GetOptions{}); err != nil {
 		t.Fatalf("precondition: the pipeline must still mint the Organization CR: %v", err)
 	}
-	if got.CommitSHA == "" {
-		t.Errorf("precondition: the GitOps overlay must still be committed (commit_sha empty)")
-	}
 }
 
 // TestCreateOrganization_ObservedReadyBoundary_ReportsDone_5501 is the

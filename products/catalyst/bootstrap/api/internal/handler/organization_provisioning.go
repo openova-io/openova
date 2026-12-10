@@ -17,8 +17,9 @@
 //     wildcard `*.<otech-fqdn>` already covers free-subdomain).
 //  6. OIDC clients in the Organization's own Keycloak (WordPress, OpenClaw,
 //     Stalwart, unified-RBAC Organization-tier) with group templates
-//     `org-admin` + `org-user`, written by that Keycloak's realm import
-//     from the overlay of step 1; the pipeline checks none of them, and the
+//     `org-admin` + `org-user`, written by that Keycloak's realm import,
+//     which the organization-controller renders (CTL-208); the pipeline
+//     checks none of them, and the
 //     organization-controller's identity step registers the console
 //     callback of the Organization (CTL-203, condition IdentityReady).
 //  7. The console host in the Organization console index (package
@@ -43,12 +44,8 @@
 //	DELETE /api/v1/org/tenants/{id}       — inverse pipeline
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #3 the orchestrator NEVER calls
-// `kubectl apply`. Manifests are committed to a per-tenant overlay
-// path in the GitOps repo (see organization_gitops.go); Flux on the
-// OTECH cluster reconciles them. Crossplane XR claims for the
-// vCluster MAY be used when the openova-io vcluster Composition is
-// shipped (#322) — until then, the overlay HelmRelease is the canonical
-// seam.
+// `kubectl apply`. The Organization is a file in Git that Flux applies;
+// the org-controller then owns every object of it (CTL-208).
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4 every URL / chart version /
 // image ref is configurable at runtime via env or operator-supplied
@@ -68,6 +65,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgdelete"
@@ -75,20 +73,11 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-// OrganizationGitOpsWriter is the seam through which the orchestrator
-// authors per-tenant overlay manifests. The default implementation
-// (organization_gitops.go) clones the GitOps repo, generates the per-
-// tenant Kustomize overlay from the in-package template, commits, and
-// pushes. Tests inject a stub that records the (rec, action) pair so
-// the state machine can be exercised end-to-end without a real
-// GitOps repo.
-type OrganizationGitOpsWriter interface {
-	// WriteTenantOverlay generates + commits the per-tenant overlay
-	// for the supplied record. Returns the commit SHA on success.
-	WriteTenantOverlay(ctx context.Context, rec store.OrganizationProvisionRecord) (string, error)
-	// DeleteTenantOverlay removes the per-tenant overlay path for the
-	// supplied record. Idempotent; returns the commit SHA on success.
-	DeleteTenantOverlay(ctx context.Context, rec store.OrganizationProvisionRecord) (string, error)
+// OrganizationOverlayRenderer renders the Helm values of an Organization's
+// initial Applications (organization_gitops.go); tests inject a stub.
+// CTL-208: it writes nothing — the org-controller owns the Organization.
+type OrganizationOverlayRenderer interface {
+	RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error)
 }
 
 // OrganizationDNSChecker validates the operator-supplied CNAME of an
@@ -145,7 +134,7 @@ type OrganizationParentDomain struct {
 // degrades gracefully in CI / Sovereign-side without these wired.
 type OrganizationDeps struct {
 	Store            *store.OrganizationProvisionStore
-	GitOps           OrganizationGitOpsWriter
+	GitOps           OrganizationOverlayRenderer
 	DNS              OrganizationDNSChecker
 	Events           OrganizationEventEmitter
 	OTECHFQDN        string
@@ -426,15 +415,15 @@ func resolveOrgShape(req orgTenantCreateRequest) orgShape {
 }
 
 type orgTenantResponse struct {
-	OrganizationID  string                           `json:"org_tenant_id"`
-	State           store.OrganizationProvisionState `json:"state"`
-	Subdomain       string                           `json:"subdomain"`
-	DomainMode      store.OrganizationDomainMode     `json:"domain_mode"`
-	BYODomain       string                           `json:"byo_domain,omitempty"`
-	ParentDomain    string                           `json:"parent_domain,omitempty"`
-	AdminEmail      string                           `json:"admin_email"`
-	CompanyName     string                           `json:"company_name,omitempty"`
-	OTECHFQDN string `json:"otech_fqdn"`
+	OrganizationID string                           `json:"org_tenant_id"`
+	State          store.OrganizationProvisionState `json:"state"`
+	Subdomain      string                           `json:"subdomain"`
+	DomainMode     store.OrganizationDomainMode     `json:"domain_mode"`
+	BYODomain      string                           `json:"byo_domain,omitempty"`
+	ParentDomain   string                           `json:"parent_domain,omitempty"`
+	AdminEmail     string                           `json:"admin_email"`
+	CompanyName    string                           `json:"company_name,omitempty"`
+	OTECHFQDN      string                           `json:"otech_fqdn"`
 	// VClusterName — omitempty (#5501): a record or CR whose OBSERVED
 	// boundary is not a vCluster (an Organization authored before every plan
 	// became vCluster-backed, or one not measured yet) names none, and an
@@ -446,10 +435,10 @@ type orgTenantResponse struct {
 	ConsoleHost     string `json:"console_host"`
 	// Organizations model (issue #3378 B1) — surfaced so the directory
 	// can badge the org by kind/tier/billingMode/isolation.
-	Kind        string         `json:"kind,omitempty"`
-	Tier        string         `json:"tier,omitempty"`
-	BillingMode string         `json:"billing_mode,omitempty"`
-	Isolation   string         `json:"isolation,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Tier        string `json:"tier,omitempty"`
+	BillingMode string `json:"billing_mode,omitempty"`
+	Isolation   string `json:"isolation,omitempty"`
 	// PlanSlug — the PURCHASED plan (s|m|l|xl|flexi), #4292 + UAT row 7.
 	// Distinct from Tier: `tier` is the isolation class the Org was created
 	// under, `plan_slug` is what the customer bought, and it is the field the
@@ -457,10 +446,9 @@ type orgTenantResponse struct {
 	// Organization CR (spec.planSlug) and the store record (`plan_slug`)
 	// have always carried it; this response struct simply never declared it,
 	// so the console could not render a Plan at all.
-	PlanSlug  string `json:"plan_slug,omitempty"`
-	CommitSHA string `json:"commit_sha,omitempty"`
-	LastError   string         `json:"last_error,omitempty"`
-	Steps       orgTenantSteps `json:"steps"`
+	PlanSlug  string         `json:"plan_slug,omitempty"`
+	LastError string         `json:"last_error,omitempty"`
+	Steps     orgTenantSteps `json:"steps"`
 	// BoundaryPhase — the observed phase of the Org's boundary (#5501),
 	// read back from the canonical Organization CR. Absent when the
 	// substrate has never been observed; the SPA can distinguish
@@ -667,13 +655,12 @@ func orgTenantRecordToResponse(rec store.OrganizationProvisionRecord) orgTenantR
 		// mapper was where it was dropped. Isolation is DERIVED from this same
 		// value, so the payload was already reporting a consequence of the
 		// plan while withholding the plan itself.
-		PlanSlug:  rec.PlanSlug,
-		CommitSHA: rec.CommitSHA,
-		LastError:       rec.LastError,
-		Steps:           steps,
-		BoundaryPhase:   rec.BoundaryPhase,
-		CreatedAt:       rec.CreatedAt,
-		UpdatedAt:       rec.UpdatedAt,
+		PlanSlug:      rec.PlanSlug,
+		LastError:     rec.LastError,
+		Steps:         steps,
+		BoundaryPhase: rec.BoundaryPhase,
+		CreatedAt:     rec.CreatedAt,
+		UpdatedAt:     rec.UpdatedAt,
 	}
 }
 
@@ -1123,26 +1110,22 @@ func (h *Handler) HandleReconcileOrganization(w http.ResponseWriter, r *http.Req
 //
 // An id with no record names a storefront Organization, which has only its
 // CR: orgdelete.Unrecorded deletes it (BSS-071) through the same file delete.
-// For a recorded one, inverse pipeline: removes the per-tenant overlay from
-// the GitOps repo (Flux reconciles → tenant resources GC), deletes the
+// For a recorded one, inverse pipeline: deletes the
 // Organization's file (CTL-180), which Flux prunes — firing the
 // org-controller finalizer cascade, the ONLY complete teardown (#5426) —
-// unregisters from the host registry, and emits the deletion event. Every
-// step is idempotent, so the whole DELETE is safe to re-issue. Until the live
+// rebuilds the console index, and emits the deletion event. Every step is
+// idempotent, so the whole DELETE is safe to re-issue. Until the live
 // Organizations are adopted it answers 503 intent-not-ready.
 //
 // The file delete is the ONE step that is NOT best-effort (#5426): when it
 // is refused the Organization is still live, so the handler answers the
-// refusal and stops rather than writing 204 over a failure. The surrounding
-// steps (overlay reap, registry, DNS, event emit) stay best-effort and leave
-// a STSDeleted audit row so the reconciler can finish them on the next pass.
-// The answer is 204 once Flux has marked the Organization for deletion within
-// the sync wait, and 202 with the change otherwise, both with
-// Catalyst-Change-Id.
-//
-// Ordering is load-bearing (#4459/R17): the overlay reap commits FIRST
-// so Flux cannot recreate what the cascade tears down, THEN the file
-// delete triggers the cascade.
+// refusal and stops rather than writing 204 over a failure. The steps after
+// it (the index and the event) stay best-effort and leave a STSDeleted
+// audit row. The answer is 204 once Flux has marked the Organization for
+// deletion within the sync wait, and 202 with the change otherwise, both
+// with Catalyst-Change-Id. No overlay is reaped first: since CTL-208 there
+// is none, the org-controller writes the Organization's Keycloak and
+// Certificate.
 func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Request) {
 	deps := h.orgTenantDeps
 	if deps.Store == nil {
@@ -1172,23 +1155,15 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if deps.GitOps != nil {
-		if sha, err := deps.GitOps.DeleteTenantOverlay(r.Context(), rec); err != nil {
-			h.log.Warn("org-tenant: delete overlay best-effort failed", "err", err)
-		} else {
-			rec.CommitSHA = sha
-		}
-	}
 	// #5426 — deleting the Organization is what actually tears it down:
 	// marking it for deletion fires the `orgs.openova.io/tenant-networking`
 	// finalizer cascade in the org-controller (namespace, vCluster, Keycloak
-	// realm, per-Org Flux sources, gateway listeners, certs). Runs strictly
-	// AFTER the overlay reap above per the #4459/R17 recreate-race order.
+	// realm, per-Org Flux sources, gateway listeners, certs).
 	//
 	// #5426 second half — a refused delete is the RESPONSE, not a log line:
 	// on hw293 a refusal reported as 204 left the CR, its finalizer and every
 	// downstream surface alive. Bail out here: the Organization is still
-	// LIVE, so reaping its registry entry and DNS records would strip the
+	// LIVE, so dropping its console host and DNS records would strip the
 	// front door off a running Organization.
 	out, err := deleteOrganizationFile(r.Context(), d, rec)
 	if err != nil {
@@ -1284,32 +1259,18 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		return updated
 	}
 
-	failTransient := func(rec store.OrganizationProvisionRecord, step string, err error) store.OrganizationProvisionRecord {
-		rec.RetryCount++
-		rec.LastError = step + ":transient:" + truncate(err.Error(), 256)
-		if rec.RetryCount >= deps.MaxRetryCount {
-			rec.State = store.STSFailed
-		}
-		return persist(rec)
-	}
 	failTerminal := func(rec store.OrganizationProvisionRecord, step, detail string) store.OrganizationProvisionRecord {
 		rec.LastError = step + ":terminal:" + truncate(detail, 256)
 		rec.State = store.STSFailed
 		return persist(rec)
 	}
 
-	// Step 1 — vcluster_created (overlay committed, vcluster
-	// HelmRelease present in GitOps repo).
+	// Step 1 — vcluster_created. CTL-208: nothing is committed here; the
+	// Organization's file (written at create) is what the org-controller
+	// reconciles into the vCluster, so a record Pending at the roll simply
+	// advances when the console's re-run (POST
+	// /api/v1/organizations/{id}/reconcile) runs it again.
 	if rec.State == store.STSPending {
-		if deps.GitOps == nil {
-			rec = failTerminal(rec, "vcluster", "gitops writer not wired")
-			return rec
-		}
-		sha, err := deps.GitOps.WriteTenantOverlay(ctx, rec)
-		if err != nil {
-			return failTransient(rec, "vcluster", err)
-		}
-		rec.CommitSHA = sha
 		rec.State = store.STSVClusterCreated
 		rec.LastError = ""
 		rec.RetryCount = 0
@@ -1348,12 +1309,11 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 
 	// Step 2 — bp_charts_installed.
 	//
-	// The same overlay we committed in step 1 also enumerates the bp-*
-	// HelmReleases (bp-keycloak per-organization, bp-cnpg, bp-
-	// wordpress-tenant, bp-openclaw, bp-stalwart-tenant). Flux on the
-	// OTECH cluster reconciles them inside the Organization vcluster via the
-	// vcluster-syncer; the orchestrator advances optimistically here
-	// and the reconciler downgrades to STSFailed if Flux reports
+	// The organization-controller renders the Organization's own Keycloak
+	// (HelmRelease bp-keycloak) into the Organization's tree (CTL-208); the
+	// initial Applications are committed in step 6. The orchestrator
+	// advances optimistically here and the reconciler downgrades to
+	// STSFailed if Flux reports
 	// HelmRelease.status.conditions[*].type=Ready=False after the
 	// per-state retry interval.
 	//
@@ -1375,10 +1335,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 			// BYO mode (#828 §C generalisation): the operator's
 			// CNAME may point at ANY parent in the pool. Build the
 			// accepted-targets list from the live pool composition.
-			accepted := []string{rec.OTECHFQDN}
-			for _, p := range h.poolDomainsForOrgCreate(deps) {
-				accepted = append(accepted, p.Name)
-			}
+			accepted := tenantpublic.Targets(rec.OTECHFQDN, h.poolDomainsForOrgCreate(deps), parentDomainName)
 			if err := deps.DNS.ValidateBYOCNAME(ctx, rec.BYODomain, rec.OTECHFQDN, accepted...); err != nil {
 				return failTerminal(rec, "dns", "BYO CNAME validation failed: "+err.Error())
 			}
@@ -1393,11 +1350,11 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 	//
 	// For free-subdomain mode the wildcard `*.<otech-fqdn>` already
 	// covers every Organization's `console.<sub>.<otech>` and the orchestrator
-	// advances unconditionally. For BYO mode the per-tenant overlay
-	// committed in step 1 includes a `Certificate` resource (per-host
-	// HTTP-01); Flux reconciles cert-manager and the orchestrator
-	// advances optimistically — the reconciler observes Ready=True
-	// downstream.
+	// advances unconditionally. For BYO mode the organization-controller
+	// renders the `Certificate` console-<slug>-tls (per-host HTTP-01) into
+	// the Organization's tree (CTL-208); Flux reconciles cert-manager and
+	// the orchestrator advances optimistically — the reconciler observes
+	// Ready=True downstream.
 	if rec.State == store.STSDNSProvisioned {
 		rec.State = store.STSCertsIssued
 		rec.LastError = ""
@@ -1483,7 +1440,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// CTL-205 — the initial Applications of the plan of the Org's file ("s"
 		// for a record without a catalog plan, as organizationCR writes), all of
 		// the one list; the record holds non-terminal until each has its file.
-		appsRec, appsReady := rec, perOrgGitopsEnabled() // #5425: none for the per-Org tree
+		appsRec, appsReady := rec, false
 		if !isCatalogPlanSlug(appsRec.PlanSlug) {
 			appsRec.PlanSlug = "s"
 		}

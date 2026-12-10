@@ -49,6 +49,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 )
 
 // The Issuing messages cert-manager writes when the ACME authority refuses an
@@ -810,9 +811,10 @@ func TestTLSStep_TheManagerRunsTheStepAfterTheIdentityStep(t *testing.T) {
 	orgInformer, certInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
 		orgapi.GroupVersion.WithKind("Organization"): orgInformer,
-		helmReleaseGVK: &controllertest.FakeInformer{},
-		gatewayGVK:     &controllertest.FakeInformer{},
-		certificateGVK: certInformer,
+		helmReleaseGVK:     &controllertest.FakeInformer{},
+		gatewayGVK:         &controllertest.FakeInformer{},
+		certificateGVK:     certInformer,
+		sourcehandover.GVK: &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{
