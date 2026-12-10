@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T00:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-10T00:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9644](https://github.com/openova-io/openova/issues/9644) | CTL-178 Lock stage applications to deny | Other |
 | [#9646](https://github.com/openova-io/openova/issues/9646) | CTL-202 DNS records as a step of the organization-controller | Other |
 | [#9650](https://github.com/openova-io/openova/issues/9650) | SOV-212 Hand-over scenario, part 2: parent stub, hand-over run and assertions | Other |
 | [#9655](https://github.com/openova-io/openova/issues/9655) | CLD-144 Provider overlays replace provider-named flags | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10070](https://github.com/openova-io/openova/issues/10070) | SVC-320 The postgres contract, in-cluster | Other |
 | [#10089](https://github.com/openova-io/openova/issues/10089) | NET-181 Edge node pool, added beside the current entry | Other |
 | [#10093](https://github.com/openova-io/openova/issues/10093) | PRD-504 Registrar | Other |
+| [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T00:42 | [#10095](https://github.com/openova-io/openova/pull/10095) | #7087 | docs(ledger): plan update |
 | 2026-12-10T00:05 | [#10092](https://github.com/openova-io/openova/pull/10092) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:40 | [#10091](https://github.com/openova-io/openova/pull/10091) | #7087 | docs(ledger): plan update |
 | 2026-12-09T23:15 | [#10088](https://github.com/openova-io/openova/pull/10088) | #7087 | docs(ledger): plan update |
@@ -330,13 +331,12 @@ flowchart LR
 | 2026-12-09T16:57 | [#10069](https://github.com/openova-io/openova/pull/10069) | #7087 | docs(ledger): plan update |
 | 2026-12-09T16:48 | [#10068](https://github.com/openova-io/openova/pull/10068) | #7087 | docs(ledger): plan update |
 | 2026-12-09T16:47 | [#10066](https://github.com/openova-io/openova/pull/10066) | #7087 | docs(ledger): plan update |
+| 2026-12-10T00:31 | [#10065](https://github.com/openova-io/openova/pull/10065) | #10064 | feat(access): replay sealed recordings to reviewers only aft |
 | 2026-12-09T16:28 | [#10063](https://github.com/openova-io/openova/pull/10063) | #7087 | docs(ledger): plan update |
 | 2026-12-09T15:45 | [#10061](https://github.com/openova-io/openova/pull/10061) | #7087 | docs(ledger): plan update |
 | 2026-12-09T15:37 | [#10060](https://github.com/openova-io/openova/pull/10060) | #7087 | docs(ledger): plan update |
 | 2026-12-09T20:01 | [#10059](https://github.com/openova-io/openova/pull/10059) | #10057 | feat(console): access pages for targets, requests, approvals |
 | 2026-12-09T15:18 | [#10056](https://github.com/openova-io/openova/pull/10056) | #7087 | docs(ledger): plan update |
-| 2026-12-09T15:11 | [#10055](https://github.com/openova-io/openova/pull/10055) | #7087 | docs(ledger): plan update |
-| 2026-12-09T15:41 | [#10054](https://github.com/openova-io/openova/pull/10054) | #10022 | fix: repair the generated intent schemas after the AccessTar |
 
 ---
 
