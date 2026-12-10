@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -127,6 +128,13 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	h, err := setupBroker(mgr, r, o, g, 2, 15, tok("https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// the broker reads the recordings from the reconciler's bucket and verifies them with its key (ACC-112)
+	if hb, _ := h.(*http.ServeMux).Handler(httptest.NewRequest(http.MethodGet, "/api/v1/recordings/u", nil)); !func() bool {
+		b, ok := hb.(*broker.Broker)
+		return ok && b.Store != nil && reflect.DeepEqual(b.Store, r.Store) && b.Verifier != nil && reflect.DeepEqual(b.Verifier, r.Signer)
+	}() {
+		t.Fatalf("the recordings are replayed by %#v, not from the reconciler's bucket %v with its key", hb, r.Store)
 	}
 	for path, want := range map[string]int{"/healthz": 200, "/readyz": 503, "/connect": 401, "/api/v1/sessions/acme/s-1/events": 401} {
 		w := httptest.NewRecorder()

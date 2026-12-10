@@ -19,12 +19,13 @@ checks:
 - id: ACC-G02
   title: Recorded pod session with playback
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Recorded pod session with playback
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-replay
   delivered_by: ACC-112
 - id: ACC-G03
   title: No standing credential

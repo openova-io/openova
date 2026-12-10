@@ -1,0 +1,294 @@
+package broker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/access/internal/events"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+// The replay of recordings (ACC-112). A reviewer reads a sealed recording
+// only through the broker: after the whole recording verifies against its
+// signed manifest, never a recording of their own session, and each read of a
+// stream is an event the stream acknowledged before the first byte is sent.
+// The bytes sent are checked again chunk by chunk against the chain: a chunk
+// whose bytes no longer give its stored chain is never sent, and a stream
+// whose chain or size breaks after its first chunk is cut there.
+
+// maxManifest bounds the read of a manifest before it is verified.
+const maxManifest = 1 << 20
+
+// manifest answers GET /api/v1/recordings/{uid}: the verified manifest.
+func (b *Broker) manifest(w http.ResponseWriter, r *http.Request) {
+	if !getOnly(w, r) {
+		return
+	}
+	id, _ := identityOf(r)
+	if m, _, ok := b.verified(w, r, id); ok {
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Content-Type-Options", "nosniff")
+		answer(w, http.StatusOK, m)
+	}
+}
+
+// getOnly refuses any method but GET. The mux serves HEAD on a GET pattern,
+// and a HEAD would verify the recording, record a replay and read every chunk
+// for no byte the caller sees.
+func getOnly(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodGet)
+	fail(w, http.StatusMethodNotAllowed, "method-not-allowed", "a recording is read with GET only")
+	return false
+}
+
+// stream answers GET /api/v1/recordings/{uid}/streams/{stream}: the bytes of
+// one stream, the replay event sent first.
+func (b *Broker) stream(w http.ResponseWriter, r *http.Request) {
+	if !getOnly(w, r) {
+		return
+	}
+	id, _ := identityOf(r)
+	m, prefix, ok := b.verified(w, r, id)
+	if !ok {
+		return
+	}
+	name := r.PathValue("stream")
+	i := slices.IndexFunc(m.Streams, func(s recording.Stream) bool { return s.Name == name })
+	if i < 0 {
+		fail(w, http.StatusNotFound, "no-stream", "the recording has no stream "+strconv.Quote(name))
+		return
+	}
+	s := m.Streams[i]
+	objs, err := b.Store.List(r.Context(), prefix+name+"/")
+	if err == nil && int64(len(objs)) != s.Chunks {
+		err = &recording.IntegrityError{Detail: "stream " + name + " now holds " + strconv.Itoa(len(objs)) + " chunks, the manifest says " + strconv.FormatInt(s.Chunks, 10)}
+	}
+	if err != nil {
+		refuseRead(w, r, err)
+		return
+	}
+	if err := b.send(r.Context(), events.SubjectRecordingReplayed, "", events.RecordingReplayed{SessionUID: m.SessionUID, Namespace: m.Namespace,
+		Session: m.Session, Prefix: prefix, Stream: name, By: id.Email, ClientAddress: id.Address}); err != nil {
+		unavailable(w, r, "audit-unavailable", "the replay could not be recorded, so it is refused", err)
+		return
+	}
+	chain, size := recording.Seed(m.SessionUID, name), int64(0)
+	for n, o := range objs {
+		next, body, err := b.chunk(r.Context(), o, recording.ChunkKey(prefix, name, n+1), chain)
+		size += int64(len(body))
+		// Never more bytes than the Content-Length; and the last chunk ends on the
+		// manifest's chain, which only the manifest's bytes, all of them, give.
+		if err == nil && (size > s.Bytes || n == len(objs)-1 && hex.EncodeToString(next[:]) != s.Chain) {
+			err = &recording.IntegrityError{Detail: "stream " + name + " no longer gives the chain and bytes of its manifest"}
+		}
+		switch {
+		case err != nil && n == 0:
+			refuseRead(w, r, err)
+			return
+		case err != nil:
+			panic(http.ErrAbortHandler) // the reader sees the stream cut short of its Content-Length, never completed
+		case n == 0:
+			h := w.Header()
+			h.Set("Content-Type", "application/octet-stream")
+			h.Set("Content-Length", strconv.FormatInt(s.Bytes, 10))
+			h.Set("Cache-Control", "no-store")
+			h.Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+		}
+		if _, err := w.Write(body); err != nil || http.NewResponseController(w).Flush() != nil {
+			return
+		}
+		chain = next
+	}
+}
+
+// chunk reads the chunk o, which must be key, and gives the chain value after
+// it and its bytes when its chain metadata is the chain recomputed from them.
+func (b *Broker) chunk(ctx context.Context, o recording.Object, key string, prev [32]byte) ([32]byte, []byte, error) {
+	if o.Key != key {
+		return prev, nil, &recording.IntegrityError{Detail: "the chunk " + key + " is missing"}
+	}
+	rc, meta, err := b.Store.Get(ctx, o.Key, o.VersionID)
+	if err != nil {
+		return prev, nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	body, err := io.ReadAll(io.LimitReader(rc, MaxChunk+1))
+	if err != nil {
+		return prev, nil, err
+	}
+	next := recording.Next(prev, sha256.Sum256(body))
+	if len(body) > MaxChunk || meta["prev"] != hex.EncodeToString(prev[:]) || meta["chain"] != hex.EncodeToString(next[:]) {
+		return prev, nil, &recording.IntegrityError{Detail: "the chunk " + key + " no longer gives its chain"}
+	}
+	return next, body, nil
+}
+
+// verified gives the manifest and the prefix of the recording the path names
+// once the caller may replay it and the whole recording verifies; else it
+// answers the refusal.
+func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (*recording.Manifest, string, bool) {
+	sess, prefix, ok := b.recordingOf(w, r)
+	if !ok {
+		return nil, "", false
+	}
+	// The caller is checked on the session before any read of the bucket, so a
+	// person who may not replay the recording learns nothing of the bucket, not
+	// even that it does not answer; then on the manifest as stored, before the
+	// recording is read whole; and again on the manifest as verified. For a
+	// session no longer kept the manifest is the only record of who may replay.
+	if sess != nil {
+		if _, groups := sess.Retention(); !mayReplay(w, id, sess.Spec.Subject.Email, groups) {
+			return nil, "", false
+		}
+	}
+	if b.Store == nil || b.Verifier == nil {
+		fail(w, http.StatusServiceUnavailable, "unavailable", "no recordings bucket is bound to this broker")
+		return nil, "", false
+	}
+	objs, err := b.Store.List(r.Context(), prefix)
+	if err != nil {
+		refuseRead(w, r, err)
+		return nil, "", false
+	}
+	indexOf := func(key string) int {
+		return slices.IndexFunc(objs, func(o recording.Object) bool { return o.Key == prefix+key })
+	}
+	// The seal puts the manifest, has it signed, then puts the signature: only
+	// while the session's status says the seal of this prefix is still going is
+	// a recording without its manifest or its signature one not sealed yet. A
+	// session sealed, failed, gone or unreadable makes it a recording that does
+	// not verify, so removing a seal object never passes a changed recording off
+	// as one being sealed.
+	sealing := sess != nil && sess.Status.Recording != nil && sess.Status.Recording.Prefix == prefix && sess.Status.Recording.State == accessv1.RecordingStreaming
+	unsealed := func(missing string) {
+		if sealing {
+			fail(w, http.StatusNotFound, "not-sealed", "the recording is being sealed, so it cannot be replayed yet")
+		} else {
+			fail(w, http.StatusConflict, "integrity-failed", "the recording does not verify, so it is not replayed: "+missing)
+		}
+	}
+	if len(objs) == 0 {
+		fail(w, http.StatusNotFound, "not-found", "no recording of the session "+strconv.Quote(r.PathValue("uid")))
+		return nil, "", false
+	}
+	i := indexOf(recording.ManifestKey)
+	if i < 0 {
+		unsealed("it has no manifest")
+		return nil, "", false
+	}
+	m := &recording.Manifest{}
+	if err := b.readManifest(r.Context(), objs[i], m); err != nil {
+		refuseRead(w, r, err)
+		return nil, "", false
+	}
+	if !mayReplay(w, id, m.Subject, m.ReviewerGroups) {
+		return nil, "", false
+	}
+	// A manifest with no signature is never verified.
+	if indexOf(recording.SignatureKey) < 0 {
+		unsealed("it has a manifest and no signature")
+		return nil, "", false
+	}
+	if m, err = recording.Verify(r.Context(), b.Store, b.Verifier, prefix); err != nil {
+		refuseRead(w, r, err)
+		return nil, "", false
+	}
+	return m, prefix, mayReplay(w, id, m.Subject, m.ReviewerGroups)
+}
+
+func (b *Broker) readManifest(ctx context.Context, o recording.Object, m *recording.Manifest) error {
+	rc, _, err := b.Store.Get(ctx, o.Key, o.VersionID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	body, err := io.ReadAll(io.LimitReader(rc, maxManifest+1))
+	if err == nil && (len(body) > maxManifest || json.Unmarshal(body, m) != nil) {
+		err = &recording.IntegrityError{Detail: "the manifest is not a manifest"}
+	}
+	return err
+}
+
+// mayReplay: a member of one of the recording's reviewer groups, and never
+// the person whose session it is.
+func mayReplay(w http.ResponseWriter, id Identity, subject string, groups []string) bool {
+	switch {
+	case strings.EqualFold(id.Email, subject):
+		fail(w, http.StatusForbidden, "own-session", "the recording is of your own session; no person replays their own")
+	case len(groups) == 0:
+		fail(w, http.StatusForbidden, "not-reviewer", "the recording names no reviewer group, so no person replays it")
+	case !slices.ContainsFunc(groups, id.In):
+		fail(w, http.StatusForbidden, "not-reviewer", "only a member of "+strings.Join(groups, ", ")+" replays this recording")
+	default:
+		return true
+	}
+	return false
+}
+
+// recordingOf gives the session with the path's UID, nil when it is no longer
+// kept or cannot be read, and the prefix of its recording: ?prefix= when
+// given (a recording kept longer than its session), else the prefix in the
+// session's status.
+func (b *Broker) recordingOf(w http.ResponseWriter, r *http.Request) (*accessv1.AccessSession, string, bool) {
+	uid, given := r.PathValue("uid"), r.URL.Query().Get("prefix")
+	var sess *accessv1.AccessSession
+	var list accessv1.AccessSessionList
+	if err := b.Reader.List(r.Context(), &list); err != nil {
+		if given == "" {
+			unavailable(w, r, "unavailable", "the sessions could not be read", err)
+			return nil, "", false
+		}
+		log.FromContext(r.Context()).Error(err, "the sessions could not be read; the recording is read by its ?prefix=")
+	}
+	for i := range list.Items {
+		if string(list.Items[i].UID) == uid {
+			sess = &list.Items[i]
+		}
+	}
+	prefix := given
+	if prefix == "" && sess != nil && sess.Status.Recording != nil {
+		prefix = sess.Status.Recording.Prefix
+	}
+	if !recording.ValidPrefix(prefix) || !strings.HasSuffix(prefix, "/"+uid+"/") {
+		hint := ""
+		if given == "" {
+			hint = "; for a session no longer kept, give its recording's ?prefix="
+		}
+		fail(w, http.StatusNotFound, "not-found", "no recording of the session "+strconv.Quote(uid)+hint)
+		return nil, "", false
+	}
+	return sess, prefix, true
+}
+
+// refuseRead answers a recording that does not verify with 409, and a store
+// or key that does not answer with 503.
+func refuseRead(w http.ResponseWriter, r *http.Request, err error) {
+	var ie *recording.IntegrityError
+	if errors.As(err, &ie) {
+		fail(w, http.StatusConflict, "integrity-failed", "the recording does not verify, so it is not replayed: "+ie.Detail)
+		return
+	}
+	unavailable(w, r, "unavailable", "the recording could not be read", err)
+}
+
+// unavailable answers 503 with a fixed sentence: the error of the bucket, the
+// bus or the key goes to the log only, never to the caller.
+func unavailable(w http.ResponseWriter, r *http.Request, code, sentence string, err error) {
+	log.FromContext(r.Context()).Error(err, sentence, "path", r.URL.Path)
+	fail(w, http.StatusServiceUnavailable, code, sentence)
+}

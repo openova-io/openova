@@ -144,3 +144,20 @@ type RecordingSealed struct {
 	SealedAt       string `json:"sealedAt"`
 	RetainUntil    string `json:"retainUntil"`
 }
+
+// SubjectRecordingReplayed: a reviewer read a stream of a sealed recording
+// (ACC-112). The broker sends it, acknowledged, before the first byte of the
+// stream; a replay it cannot record is refused.
+const SubjectRecordingReplayed = "catalyst.access.recording_replayed.v1"
+
+// RecordingReplayed is the data of SubjectRecordingReplayed: the recording,
+// the stream read, who read it and from where.
+type RecordingReplayed struct {
+	SessionUID    string `json:"sessionUID"`
+	Namespace     string `json:"namespace"`
+	Session       string `json:"session"`
+	Prefix        string `json:"prefix"`
+	Stream        string `json:"stream"`
+	By            string `json:"by"`
+	ClientAddress string `json:"clientAddress"`
+}

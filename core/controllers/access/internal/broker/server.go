@@ -31,6 +31,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 )
 
 // The gate passes the person's ID token as the bearer (oauth2-proxy
@@ -67,6 +68,8 @@ type Broker struct {
 	After           func(d time.Duration, f func()) (stop func() bool) // runs f once after d
 	DialAgent       func(ctx context.Context, s *accessv1.AccessSession, q url.Values) (*websocket.Conn, error)
 	Page            http.Handler
+	Store           recording.Store    // the recordings bucket (ACC-111); nil refuses every replay
+	Verifier        recording.Verifier // the transit key that verifies a manifest's signature
 
 	mu      sync.Mutex
 	opening sync.Mutex // one opening at a time: the limit check reads holds at the create
@@ -101,6 +104,9 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.mux = http.NewServeMux()
 		b.mux.Handle("GET /connect", b.Page)
 		b.mux.Handle("GET /connect/", b.Page)
+		b.mux.Handle("GET /replay/{uid}", b.Page)
+		b.mux.HandleFunc("GET /api/v1/recordings/{uid}", b.manifest)
+		b.mux.HandleFunc("GET /api/v1/recordings/{uid}/streams/{stream}", b.stream)
 		b.mux.HandleFunc("POST /api/v1/sessions", b.open)
 		b.mux.HandleFunc("GET /api/v1/sessions/{namespace}/{name}/events", b.session(b.events, false))
 		b.mux.HandleFunc("GET /api/v1/sessions/{namespace}/{name}/tunnel", b.session(b.tunnel, false))
