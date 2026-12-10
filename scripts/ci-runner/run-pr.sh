@@ -19,9 +19,19 @@
 #      and the checkout, event and selection of this run under .../run-<time>/.
 # Two runs of the same head may overlap (for example the install of host-jobs.txt and a
 # second run of a light workflow): each has its own run folder.
+#
+# OWNCI_DISPATCH=<workflow file> [OWNCI_DISPATCH_JOB=<job id>] run-pr.sh <pr> [name=value ...]:
+# a start by hand of that one workflow (that one job) as a workflow_dispatch on the head's branch
+# at the head, a check run (dispatch.sh): the head itself is checked out, not its merge; the
+# statuses of its jobs say "started by hand"; ci-gate is posted again when it begins and when it
+# ends, from every status of the head; folder /var/lib/ci/hand/<pr>-<head>/. A job that runs only
+# on a start by hand (host-jobs.txt "hand") is never written over by this script's own run of the
+# head, and ci-gate requires it when the change touches its paths (dispatch.sh hand_timer).
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
+# shellcheck source=dispatch.sh
+. "$here/dispatch.sh"
 REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 TOKEN_FILE=/root/.config/ownci/token
@@ -63,6 +73,9 @@ fi
 [ "$head_repo" = "$REPO" ] || { log "head is in $head_repo, not $REPO: not run"; exit 1; }
 
 work="$CI/$pr/$head_sha"
+# A start by hand keeps its run, its pid, its .done and its job logs apart: the timer's run of
+# this head (poll.sh reads its folder) is not touched.
+[ -z "${OWNCI_DISPATCH:-}" ] || work="$(dispatch_work "$CI" "$pr" "$head_sha")"
 run="$work/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$run"
 # The pid of this run (poll.sh stops a run whose head was superseded, by its process group).
@@ -73,8 +86,9 @@ trap 'rm -rf "$tmp"; : > "$work/.done"; [ "$(cat "$work/run-pr.pid" 2> /dev/null
 trap 'log "stopped"; : > "$run/stopped"; exit 143' TERM INT
 cp "$tmp/pr.json" "$run/pr.json"
 api "repos/$REPO" > "$run/repo.json"
-# The checkouts of runs of this head older than a day go; the logs stay.
-find "$work" -mindepth 2 -maxdepth 2 -name src -path "$work/run-*" -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+# The checkouts of runs of this head older than a day go (src, and the merge tree of a start by
+# hand, pr-merge, should hand_scope have been stopped before it removed it); the logs stay.
+find "$work" -mindepth 2 -maxdepth 2 \( -name src -o -name pr-merge \) -path "$work/run-*" -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
 
 # 1. The mirror (every branch, as checkout with fetch-depth 0 has them) and the merge.
 (
@@ -91,6 +105,24 @@ git clone -q "$CI/repo.git" "$src"
 git -C "$src" remote set-url origin "https://github.com/$REPO.git"
 git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
 [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
+# A start by hand: the head on its branch, as `gh workflow run --ref <branch>` checks it out.
+if [ -n "${OWNCI_DISPATCH:-}" ]; then
+  head_ref="$(jq -r .head.ref "$run/pr.json")"
+  if ! dispatch_ref_ok "$head_ref" || ! dispatch_ref_ok "$base_ref"; then
+    log "the branch $head_ref or its base $base_ref holds a character outside A-Z a-z 0-9 . _ / -: not run"
+    exit 1
+  fi
+  git -C "$src" checkout -q -B "$head_ref" "$head_sha"
+  printf 'REPO=%s\nPR=%s\nHEAD_SHA=%s\nBASE_SHA=%s\nMERGE_SHA=%s\nPR_AUTHOR=%s\nEVENT_REF=refs/heads/%s\nBASE_REF=%s\n' \
+    "$REPO" "$pr" "$head_sha" "$head_sha" "$head_sha" "$author" "$head_ref" "$base_ref" > "$run/head.env"
+  # The pull request's changed paths (merge base to head, as below): ci-gate's judgement of the
+  # head after this start by hand is the timer's (dispatch_run).
+  git -C "$src" diff --name-only --no-renames "$(git -C "$src" merge-base "origin/$base_ref" "$head_sha")" "$head_sha" > "$run/pr-changed.txt"
+  log "start by hand of $OWNCI_DISPATCH${OWNCI_DISPATCH_JOB:+ (job $OWNCI_DISPATCH_JOB)} on the head $head_sha ($head_ref), run $run"
+  rc=0
+  dispatch_run "$run" "refs/heads/$head_ref" "$author" false "$@" || rc=$?
+  exit "$rc"
+fi
 git -C "$src" checkout -q --detach "origin/$base_ref"
 base_sha="$(git -C "$src" rev-parse HEAD)"
 # GitHub's own merge commit of the pull request (refs/pull/<n>/merge) is tested when it merges
@@ -173,6 +205,11 @@ else
   awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
 fi
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
+# The jobs that run only on a start by hand (host-jobs.txt "hand", dispatch.sh): out of this run,
+# one status each that never covers a start by hand's, and required by ci-gate when the change
+# touches their paths (hand.tsv). Before the install's skip below, which would write them too.
+hand_jobs "$src" "$run/changed.txt" "$pr" "$run/hand.tsv"
+hand_timer "$run" "$head_sha"
 # Ruling 275 (batch mode): the install check (host-jobs.txt, third word "install") gates no
 # single pull request; it is judged on main (run-main.sh). It runs on a pull request head only
 # when /var/lib/ci/queue/install-prs lists the pull request (one number per line); elsewhere its
@@ -269,18 +306,18 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
 # 5. ci-gate, from the light workflows alone (ruling 275: the install is judged on main after
 # merges, it is no gate for a merge): success when every other status of the head but the
 # install checks is success; its description names the install's state. Posted when the light
-# workflows have ended, and again when the install has.
-excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-  ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+# workflows have ended, and again when the install has. A job of hand.tsv the change requires
+# counts only by a status a start by hand wrote (hand_gate); a start by hand posts it again.
+excl="$(gate_exclude "$run/selection-all.tsv")"
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+hand_gate "$head_sha" "$excl" "$run/hand.tsv" || log "ci-gate could not be posted"
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+hand_gate "$head_sha" "$excl" "$run/hand.tsv" || log "ci-gate could not be posted"
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"
