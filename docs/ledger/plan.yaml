@@ -13100,7 +13100,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [FND-032, NET-153, SOV-250, SOV-310, SOV-320, SOV-330, SOV-322]
-  after: [SOV-344, FND-011, FND-038, FND-095, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-203, FND-204, FND-205, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-020, SOV-171, SOV-175, SOV-231, SOV-241, SOV-260, SOV-340, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-040, NET-060, NET-080, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-320, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-346, CTL-801, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-104, BSS-106, BSS-131, BSS-150, BSS-202, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-203, AIP-226, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [SOV-344, FND-011, FND-038, FND-095, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-203, FND-204, FND-205, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-020, SOV-171, SOV-175, SOV-231, SOV-241, SOV-260, SOV-340, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-040, NET-060, NET-080, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-320, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-208, CTL-210, CTL-320, CTL-345, CTL-346, CTL-801, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-104, BSS-106, BSS-131, BSS-150, BSS-202, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-203, AIP-226, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
   touches:
   - platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
@@ -14156,7 +14156,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CLD-171, CTL-110, CTL-112, FND-032, SEC-196, SEC-197, SEC-229, SOV-240, SOV-410]
-  after: [FND-011, FND-038, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-121, CLD-125, CLD-143, CLD-174, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-260, SOV-310, SOV-340, SOV-343, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-320, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-104, BSS-106, BSS-131, BSS-150, BSS-202, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-203, AIP-226, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [FND-011, FND-038, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-121, CLD-125, CLD-143, CLD-174, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-260, SOV-310, SOV-340, SOV-343, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-320, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-208, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-104, BSS-106, BSS-131, BSS-150, BSS-202, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-203, AIP-226, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
   touches:
   - platform/self-sovereign-cutover/chart/templates/03x-ownership-pivot-job.yaml
   - platform/self-sovereign-cutover/chart/templates/rbac.yaml
@@ -14256,7 +14256,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-107, FND-032, SOV-320, SOV-330, SOV-405, SOV-420, SOV-430, SOV-322, SOV-141, SOV-143, SOV-311]
-  after: [FND-011, FND-038, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-121, CLD-125, CLD-143, CLD-174, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-260, SOV-343, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-060, NET-097, NET-102, NET-103, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-320, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-104, BSS-106, BSS-131, BSS-150, BSS-202, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-203, AIP-226, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
+  after: [FND-011, FND-038, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-121, CLD-125, CLD-143, CLD-174, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-260, SOV-343, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-060, NET-097, NET-102, NET-103, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-320, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-208, CTL-210, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-030, BSS-060, BSS-102, BSS-104, BSS-106, BSS-131, BSS-150, BSS-202, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-203, AIP-226, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-306]
   touches:
   - core/cmd/sovereign-ops/internal/release/**
   - core/cmd/sovereign-ops/internal/rotation/**
@@ -14707,7 +14707,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-142, SOV-520]
-  after: [FND-011, FND-095, FND-203, CLD-143, SOV-020, SOV-137, SOV-231, SOV-241, SOV-343, NET-040, NET-080, SVC-040, SVC-041, CTL-346, CTL-801]
+  after: [FND-011, FND-095, FND-203, CLD-143, SOV-020, SOV-137, SOV-231, SOV-241, SOV-343, NET-040, NET-080, SVC-040, SVC-041, CTL-208, CTL-346, CTL-801]
   touches:
   - platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml
   - platform/self-sovereign-cutover/chart/templates/12-daytwo-harbor-pin-reconciler.yaml
@@ -29951,6 +29951,11 @@ packages:
   - docs/ledger/org-pipeline-parity.md
   - docs/ledger/plan/found/CTL-208.md
   - docs/ledger/plan/done/CTL-208.yaml
+  - platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/rbac.yaml
+  - platform/self-sovereign-cutover/chart/tests/host-ks-gate-waits.sh
+  - platform/self-sovereign-cutover/chart/tests/org-tenants-retired.sh
+  - platform/self-sovereign-cutover/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/api/main.go
   - products/catalyst/bootstrap/api/cmd/api/routes_organizations.go
   - products/catalyst/bootstrap/api/internal/handler/**
@@ -29965,6 +29970,7 @@ packages:
   - products/catalyst/chart/templates/catalog-sovereign-flux/gitea-flux-auth-secrets-sync-job.yaml
   - products/catalyst/chart/templates/controllers/organization-controller-deployment.yaml
   - products/catalyst/chart/templates/controllers/organization-controller-source-handover-job.yaml
+  - products/catalyst/chart/templates/controllers/organization-controller-source-handover-rbac.yaml
   - products/catalyst/chart/templates/controllers/organization-controller-sovereign-variables-role.yaml
   - products/catalyst/chart/templates/org-services/gitea-org-repo-bootstrap-job.yaml
   - products/catalyst/chart/templates/org-services/org-repo-gitrepo-auth-secret.yaml
@@ -29973,7 +29979,9 @@ packages:
   - products/catalyst/chart/tests/organization-source-handover-hook.sh
   - products/catalyst/chart/values.yaml
   - scripts/baselines/api-structure.json
+  - scripts/lifecycle-ratchets-baseline.txt
   - scripts/service-model-baseline.yaml
+  - scripts/upstream-literals-baseline.txt
   - tests/e2e/bootstrap-kit/gitea_flux_auth_secret_ctl208_test.go
   - tests/hermetic/org-tenants-source/**
   resources: []
@@ -29987,13 +29995,13 @@ packages:
   - id: A1
     run: "grep -q -F -- '-X POST \"${API}/orgs/${GITEA_ORG}/repos\"' products/catalyst/chart/templates/catalog-sovereign-flux/catalog-sovereign-repo-bootstrap-job.yaml && out=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run '^TestCatalystChart_GiteaFluxAuthSecretKeepsItsNameAcrossTheSourceDeletion$' .)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
   - id: A2
-    run: "out=\"$(cd core/controllers && go test -count=1 -v -run '^(TestOrgKeycloakVersionIsTheKitPin|TestOrgTenantRefusesAKeycloakVersionThatIsNotExact|TestOrgTenantRenderMatchesOverlayObjectByObject|TestOrgTenantRenderAbsentWithoutTenant|TestMailRelayOf|TestOrgTenantInputs|TestOwnDomainValidatedCondition)$' ./organization/internal/gitops/ ./organization/internal/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
+    run: "out=\"$(cd core/controllers && go test -count=1 -v -run '^(TestOrgKeycloakVersionHasOneSource|TestKeycloakVersionIsReadFromTheKitsHelmRelease|TestKeycloakVersionUnknownIsHeldAndReleasedByAnEvent|TestOrgTenantRefusesAKeycloakVersionThatIsNotExact|TestOrgTenantRenderMatchesOverlayObjectByObject|TestOrgTenantRenderAbsentWithoutTenant|TestMailRelayOf|TestOrgTenantInputs|TestOwnDomainValidatedCondition)$' ./organization/internal/gitops/ ./organization/internal/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
   - id: A3
-    run: "out=\"$(cd core/controllers && go test -count=1 -v -run '^(TestReleaseStoresPruneFalseSuspendTrueAndToken|TestReleaseSureByRequestToken|TestReleaseSureByObservedGeneration|TestReleaseGoneAfterPatchIsReleased|TestReleaseFailsWhenNotSure|TestReleaseAbsentExitsClean|TestLive|TestOrgTenantInputsHoldsWhileRetiredSourceLive|TestReconcileWithoutHooksWritesNothingWhileRetiredSourceLive)$' ./organization/internal/sourcehandover/ ./organization/internal/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0 && bash products/catalyst/chart/tests/organization-source-handover-hook.sh > /dev/null"
+    run: "out=\"$(cd core/controllers && go test -count=1 -v -run '^(TestReleaseStoresPruneFalseSuspendTrueAndToken|TestReleaseRestoresOnEveryErrorPath|TestReleaseRerunIsSafe|TestTeardownDeletesTheStatefulObjectsByNameBeforeTheKustomizations|TestHeldOrganizationIsReleasedByTheSourcesDeleteNotATimer|TestReleaseSureByRequestToken|TestReleaseSureByObservedGeneration|TestReleaseGoneAfterPatchIsReleased|TestReleaseFailsWhenNotSure|TestReleaseAbsentExitsClean|TestLive|TestOrgTenantInputsHoldsWhileRetiredSourceLive|TestReconcileWithoutHooksWritesNothingWhileRetiredSourceLive)$' ./organization/internal/sourcehandover/ ./organization/internal/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 13 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0 && bash products/catalyst/chart/tests/organization-source-handover-hook.sh > /dev/null"
   - id: A4
     run: "out=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestBackfillOwnDomainsCompletesTodaysFile|TestOrganizationCR_OwnDomain|TestDeleteOrganization_OnlyTheCRDelete|TestCreateOrganization_PendingAtTheRollIsCompleted|TestSpec|TestTargets)$' ./internal/handler/ ./internal/handler/tenantpublic/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0 && ! grep -rq -e WriteTenantOverlay -e TENANT_GITOPS_PER_ORG --include='*.go' products/catalyst/bootstrap/api core/controllers && python3 scripts/check-api-structure.py > /dev/null && python3 scripts/check-service-model.py > /dev/null"
   - id: A5
-    run: "for p in products/catalyst/chart/templates/org-services/gitea-org-repo-bootstrap-job.yaml products/catalyst/chart/templates/org-services/org-repo-gitrepository.yaml products/catalyst/chart/templates/org-services/org-repo-kustomization.yaml; do test ! -e \"$p\" && grep -q -x -F \"$p\" docs/ledger/deleted-paths.txt || exit 1; done; test ! -e products/catalyst/bootstrap/api/internal/orgtenantrepos/orgtenantrepos.go && ! grep -rq -F '.Values.orgTenants' products/catalyst/chart/templates && ! grep -q -E '^orgTenants:' products/catalyst/chart/values.yaml"
+    run: "for p in products/catalyst/chart/templates/org-services/gitea-org-repo-bootstrap-job.yaml products/catalyst/chart/templates/org-services/org-repo-gitrepository.yaml products/catalyst/chart/templates/org-services/org-repo-kustomization.yaml; do test ! -e \"$p\" && grep -q -x -F \"$p\" docs/ledger/deleted-paths.txt || exit 1; done; test ! -e products/catalyst/bootstrap/api/internal/orgtenantrepos/orgtenantrepos.go && ! grep -rq -F '.Values.orgTenants' products/catalyst/chart/templates && ! grep -q -E '^orgTenants:' products/catalyst/chart/values.yaml && bash platform/self-sovereign-cutover/chart/tests/org-tenants-retired.sh > /dev/null"
   - id: A6
     run: "out=\"$(python3 scripts/check-org-pipeline-parity.py)\" && test \"$out\" = \"missing=2\""
   rollback: revert
@@ -30003,7 +30011,7 @@ packages:
     files: 110
     lines: 7800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 3
   dropped: false
   delivers: 'The Flux source flux-system/org-tenants and its overlay are deleted: the catalog job of the umbrella chart creates its own repository; the organization-controller renders the HelmRelease bp-keycloak, the Certificate of the console host and the condition OwnDomainValidated of every Organization; a pre-upgrade hook hands the retired source over so its deletion removes nothing an Organization runs; catalyst-api no longer writes the overlay and completes the provision records that were left Pending; the three templates, their values and the package that served only them are deleted.'
 - id: CTL-209
