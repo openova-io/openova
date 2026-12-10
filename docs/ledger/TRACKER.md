@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T18:30:06Z` |
+| Last refreshed | `2026-12-10T18:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9693](https://github.com/openova-io/openova/issues/9693) | SEC-291 Database engine across regions | Other |
 | [#9698](https://github.com/openova-io/openova/issues/9698) | BSS-106 The engine publishes the offer and catalyst-api commits it | Other |
 | [#9708](https://github.com/openova-io/openova/issues/9708) | CLD-145 Give live Sovereigns their provider-pack Kustomization | Other |
 | [#9710](https://github.com/openova-io/openova/issues/9710) | CMP-150 Regions and producers: the Clusters view | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10142](https://github.com/openova-io/openova/issues/10142) | PRD-209 Publish bp-cortex | Other |
 | [#10148](https://github.com/openova-io/openova/issues/10148) | SVC-290 Native object bucket and the swap test | Other |
 | [#10151](https://github.com/openova-io/openova/issues/10151) | CLD-222 PostgreSQL, native side: unit module day2/postgresinstance and Compositi | Other |
+| [#10163](https://github.com/openova-io/openova/issues/10163) | CTL-208 Delete the org-tenants Flux source | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T18:35 | [#10162](https://github.com/openova-io/openova/pull/10162) | #7087 | docs(ledger): plan update |
 | 2026-12-10T17:29 | [#10160](https://github.com/openova-io/openova/pull/10160) | #7087 | docs(ledger): plan update |
 | 2026-12-10T17:22 | [#10159](https://github.com/openova-io/openova/pull/10159) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:37 | [#10158](https://github.com/openova-io/openova/pull/10158) | #7087 | docs(ledger): plan update |
@@ -314,6 +315,7 @@ flowchart LR
 | 2026-12-10T15:19 | [#10156](https://github.com/openova-io/openova/pull/10156) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:14 | [#10155](https://github.com/openova-io/openova/pull/10155) | #7087 | docs(ledger): plan update |
 | 2026-12-10T14:51 | [#10153](https://github.com/openova-io/openova/pull/10153) | #7087 | docs(ledger): plan update |
+| 2026-12-10T18:41 | [#10152](https://github.com/openova-io/openova/pull/10152) | #10151 | feat(postgresinstance): unit module day2/postgresinstance, C |
 | 2026-12-10T14:31 | [#10150](https://github.com/openova-io/openova/pull/10150) | #7087 | docs(ledger): plan update |
 | 2026-12-10T14:11 | [#10149](https://github.com/openova-io/openova/pull/10149) | #7087 | docs(ledger): plan update |
 | 2026-12-10T13:50 | [#10147](https://github.com/openova-io/openova/pull/10147) | #7087 | docs(ledger): plan update |
@@ -328,15 +330,13 @@ flowchart LR
 | 2026-12-10T10:35 | [#10136](https://github.com/openova-io/openova/pull/10136) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:03 | [#10135](https://github.com/openova-io/openova/pull/10135) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:57 | [#10134](https://github.com/openova-io/openova/pull/10134) | #7087 | docs(ledger): plan update |
+| 2026-12-10T18:43 | [#10133](https://github.com/openova-io/openova/pull/10133) | #10131 | refactor(billing): price every quote and order from the comm |
 | 2026-12-10T09:16 | [#10132](https://github.com/openova-io/openova/pull/10132) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:12 | [#10130](https://github.com/openova-io/openova/pull/10130) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:44 | [#10129](https://github.com/openova-io/openova/pull/10129) | #10128 | fix(cilium): gateway listeners bind on the edge nodes only ( |
 | 2026-12-10T08:37 | [#10127](https://github.com/openova-io/openova/pull/10127) | #7087 | docs(ledger): plan update |
 | 2026-12-10T08:19 | [#10126](https://github.com/openova-io/openova/pull/10126) | #7087 | docs(ledger): plan update |
 | 2026-12-10T08:10 | [#10125](https://github.com/openova-io/openova/pull/10125) | #7087 | docs(ledger): plan update |
-| 2026-12-10T10:02 | [#10124](https://github.com/openova-io/openova/pull/10124) | #10122 | fix(charts): traces from the gateway and agent runtime to th |
-| 2026-12-10T10:47 | [#10123](https://github.com/openova-io/openova/pull/10123) | #10120 | feat(objectbucket): unit module day2/objectbucket, Compositi |
-| 2026-12-10T07:38 | [#10121](https://github.com/openova-io/openova/pull/10121) | #7087 | docs(ledger): plan update |
 
 ---
 
