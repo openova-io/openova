@@ -13004,6 +13004,7 @@ packages:
   - scripts/ci-runner/host-jobs.txt
   - platform/network-policies/chart/templates/allow/catalyst.yaml
   - platform/network-policies/chart/templates/allow/gitea.yaml
+  - platform/network-policies/chart/templates/allow/harbor.yaml
   - platform/network-policies/audit/intended-denials.yaml
   - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
   - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
@@ -13033,7 +13034,7 @@ packages:
     files: 110
     lines: 18500
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: Cutover step 03 keeps its status re-seed and its settled-roll pre-flight and copies the release in both regions with sovereign-ops closure-copy; the release mechanism copies with the same command; the enumeration templates and the prewarm values are gone; the steps gitea-mirror, harbor-projects and gitea-token-mint are deleted with their templates, so the chart renders four steps in order; the API writes the phase Independent together with cutoverComplete.
 - id: SOV-265
