@@ -13002,6 +13002,11 @@ packages:
   - scripts/secret-guard-baselines/check-no-plain-secret-manifests.txt
   - scripts/secret-guards.py
   - scripts/ci-runner/host-jobs.txt
+  - platform/network-policies/chart/templates/allow/catalyst.yaml
+  - platform/network-policies/chart/templates/allow/gitea.yaml
+  - platform/network-policies/audit/intended-denials.yaml
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   - docs/ledger/plan/done/SOV-260.yaml
   - docs/ledger/deleted-paths.txt
   - docs/ledger/plan/found/SOV-260.md
@@ -13028,7 +13033,7 @@ packages:
     files: 110
     lines: 18500
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: Cutover step 03 keeps its status re-seed and its settled-roll pre-flight and copies the release in both regions with sovereign-ops closure-copy; the release mechanism copies with the same command; the enumeration templates and the prewarm values are gone; the steps gitea-mirror, harbor-projects and gitea-token-mint are deleted with their templates, so the chart renders four steps in order; the API writes the phase Independent together with cutoverComplete.
 - id: SOV-265
@@ -22797,7 +22802,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-171, SOV-151, SOV-175, SOV-240, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, AIP-226, AIP-321, INF-050, INF-160, ACC-104, ACC-107, ACC-108, ACC-111, PRD-208, PRD-212, PRD-306]
+  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-171, SOV-151, SOV-175, SOV-240, SOV-260, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, AIP-226, AIP-321, INF-050, INF-160, ACC-104, ACC-107, ACC-108, ACC-111, PRD-208, PRD-212, PRD-306]
   touches:
   - platform/plane-isolation/**
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
