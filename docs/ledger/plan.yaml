@@ -412,7 +412,7 @@ epics:
 - id: INF-400
   title: 'Epic: operations on machines over SSH (INF-410, 420, 430, 440, 450, 455, 460, 465, 470, 480, 490, 540)'
   wave: W3
-  packages: [INF-410, INF-420, INF-430, INF-440, INF-450, INF-455, INF-460, INF-465, INF-470, INF-480, INF-490, INF-495, INF-540]
+  packages: [INF-410, INF-420, INF-465, INF-430, INF-440, INF-450, INF-455, INF-460, INF-470, INF-480, INF-490, INF-495, INF-540]
 - id: INF-500
   title: 'Epic: light testing (INF-510, 512, 513, 515, 520, 530)'
   wave: W3
@@ -436,7 +436,7 @@ epics:
 - id: MIG-100
   title: Hermetic engine
   wave: W3
-  packages: [MIG-101, MIG-102, MIG-111, MIG-112, MIG-113, MIG-124, MIG-114, MIG-121, MIG-120, MIG-128, MIG-122, MIG-123, MIG-129, MIG-125, MIG-126, MIG-127]
+  packages: [MIG-101, MIG-102, MIG-111, MIG-112, MIG-113, MIG-114, MIG-121, MIG-128, MIG-122, MIG-124, MIG-120, MIG-123, MIG-129, MIG-125, MIG-126, MIG-127]
 - id: MIG-130
   title: Landing on the reference cloud
   wave: W3
@@ -27361,12 +27361,24 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [CLD-080, CLD-113, CLD-221, FND-038, SVC-280]
-  after: [FND-011, CLD-107]
+  after: [FND-011, FND-028, FND-088, FND-089, FND-095, FND-096, FND-097, FND-152, FND-173, FND-203, FND-204, FND-209, CLD-030, CLD-092, CLD-105, CLD-107, CLD-111, CLD-114, CLD-115, CLD-116, CLD-122, CLD-123, CLD-124, CLD-143, CLD-176, CLD-177, SOV-040, SOV-132, SOV-175, SOV-182, SOV-183, SOV-190, SOV-220, SOV-240, SOV-242, SOV-260, SOV-310, SOV-322, SOV-330, SOV-335, SOV-410, SOV-510, SEC-010, SEC-071, SEC-080, SEC-103, SEC-104, SEC-105, SEC-163, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-205, SEC-212, SEC-214, SEC-225, SEC-229, SEC-242, SEC-250, SEC-254, SEC-259, SEC-265, SEC-290, SEC-291, SEC-292, SEC-310, SEC-344, NET-032, NET-040, NET-041, NET-070, NET-071, NET-072, NET-080, NET-081, NET-110, NET-131, NET-170, NET-191, NET-195, NET-212, NET-213, NET-221, NET-222, NET-223, NET-226, NET-227, NET-310, SVC-030, SVC-136, SVC-139, SVC-140, SVC-162, SVC-164, SVC-166, SVC-180, SVC-190, SVC-220, SVC-230, SVC-261, SVC-275, SVC-320, SVC-360, CTL-040, CTL-120, CTL-122, CTL-126, CTL-130, CTL-132, CTL-172, CTL-176, CTL-182, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-223, CTL-233, CTL-250, CTL-260, CTL-300, CTL-320, CTL-330, CTL-331, CTL-332, CTL-346, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-415, CTL-420, CTL-700, CTL-710, CTL-801, CTL-816, CMP-022, CMP-052, CMP-053, CMP-071, CMP-072, CMP-082, CMP-085, CMP-093, CMP-101, CMP-113, CMP-123, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, BSS-030, BSS-035, BSS-040, BSS-101, BSS-104, BSS-121, BSS-124, BSS-132, BSS-141, BSS-201, AIP-040, AIP-041, AIP-070, AIP-111, AIP-112, AIP-113, AIP-114, AIP-115, AIP-116, AIP-141, AIP-145, AIP-158, AIP-170, AIP-171, AIP-202, AIP-203, AIP-226, AIP-270, AIP-275, AIP-320, AIP-321, INF-054, INF-110, INF-160, INF-170, INF-230, INF-410, ACC-050, ACC-101, ACC-103, ACC-104, ACC-105, ACC-106, ACC-107, ACC-108, ACC-109, ACC-111, ACC-112, ACC-121, ACC-122, PRD-201, PRD-208, PRD-304, PRD-306, PRD-504, PRD-511, PRD-512]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/objectbucket.yaml
   - platform/object-bucket-managed/
   - tests/acceptance/sovereign/internal/suite/check_svc_swap.go
   - docs/ledger/gates.yaml
+  - infra/providers/huawei/day2/objectbucket/**
+  - platform/object-bucket/chart/files/context.sh
+  - platform/object-bucket/chart/tests/render.sh
+  - platform/openbao/chart/templates/_config.tpl
+  - platform/openbao/chart/tests/**
+  - products/catalyst/bootstrap/api/internal/capability/**
+  - products/catalyst/bootstrap/api/internal/cloudprofile/**
+  - products/catalyst/bootstrap/api/internal/providers/huawei/provider.go
+  - tests/acceptance/sovereign/internal/suite/check_svc_swap_test.go
+  - products/catalyst/bootstrap/ui/src/**/*.generated.ts
+  - core/**/catalog*.generated.*
+  - scripts/upstream-literals-baseline.txt
   resources: []
   flips: [SVC-G02]
   implements: []
@@ -27376,7 +27388,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 5200
   repeatable: false
   ticket_rev: 0
   dropped: false
