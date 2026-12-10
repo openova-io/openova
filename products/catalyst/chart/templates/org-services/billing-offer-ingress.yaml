@@ -1,0 +1,41 @@
+{{- /*
+Billing (org-services) reads the committed commerce offer from catalyst-api on
+8080 (BSS-104). catalyst-system is under baseline-default-deny, whose ingress
+does not name org-services, so this one policy admits the billing pods alone,
+never the whole namespace. It renders only where billing renders. The cluster
+key keeps the rule valid for a billing pod of any ClusterMesh peer.
+*/}}
+{{- if and .Values.security.baselineCnp.enabled .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: baseline-allow-billing-offer
+  namespace: catalyst-system
+  labels:
+    openova.io/managed-by: catalyst-baseline
+    openova.io/policy-tier: baseline
+    catalyst.openova.io/component: billing-offer-cnp
+  annotations:
+    policies.openova.io/title: Catalyst-API Commerce-Offer Ingress From The Billing Service
+    policies.openova.io/description: |
+      Admits the billing service's pods of namespace org-services, and no
+      other pod of it, to catalyst-api's Service port only, for the read of
+      the committed commerce offer every quote and order is priced from
+      (GET /api/v1/commerce/offer, BSS-104).
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: catalyst-api
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: org-services
+            k8s:app: org-billing
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+{{- end }}

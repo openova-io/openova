@@ -24,7 +24,6 @@ func main() {
 	port := getEnv("PORT", "8085")
 	successURL := getEnv("SUCCESS_URL", "https://openova.io/checkout")
 	cancelURL := getEnv("CANCEL_URL", "https://openova.io/checkout")
-	catalogURL := getEnv("CATALOG_URL", "http://catalog.org-services.svc.cluster.local:8082")
 	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
@@ -35,15 +34,11 @@ func main() {
 	// hardcoded; the chart pipes it from `billing.sovereignFQDN`. Empty is
 	// tolerated for dev loops — the template emits a relative-ish fallback.
 	sovereignFQDN := getEnv("SOVEREIGN_FQDN", "")
-	// CHARGEBACK_PUBLIC_URL — base URL of the Catalyst BSS (bp-chargeback)
-	// whose public price book, GET /api/v1/public/packages, prices every
-	// order that carries a package_sku (#6971). The chart pipes it from
-	// `orgServices.billing.chargebackPublicURL`; the default is the Sovereign
-	// placement's in-cluster Service (bootstrap-kit slot 13f: release
-	// `chargeback`, namespace `chargeback`, port 8080). Set it empty to turn
-	// BSS pricing off — package orders are then refused with 503, never
-	// priced from the catalog instead.
-	chargebackPublicURL := getEnv("CHARGEBACK_PUBLIC_URL", "http://chargeback.chargeback.svc.cluster.local:8080")
+	// COMMERCE_OFFER_URL — the committed commerce offer, served by
+	// catalyst-api at GET /api/v1/commerce/offer. Every quote and order is
+	// priced from it; when it cannot be read the quote and the checkout answer
+	// 503 offer-unavailable, never a price from anywhere else.
+	commerceOfferURL := getEnv("COMMERCE_OFFER_URL", "http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer")
 	// NATS_URL — JetStream broker URL of the canonical billing event bus per
 	// ADR-0001 §6 (`catalyst.billing.order.placed` etc., wired via
 	// events.MultiPublisher below, and the tenant-events consumer).
@@ -120,15 +115,15 @@ func main() {
 		Producer:        producer,
 		SuccessURL:      successURL,
 		CancelURL:       cancelURL,
-		CatalogURL:      catalogURL,
 		TenantURL:       tenantURL,
 		NotificationURL: notificationURL,
 		SovereignFQDN:   sovereignFQDN,
 		NotificationClient: &http.Client{
 			Timeout: 5 * time.Second,
 		},
-		// #6971 — the BSS price book client; 60 s cache, 5 s per read.
-		Packages: packages.NewClient(chargebackPublicURL, &http.Client{Timeout: 5 * time.Second}),
+		// The committed offer's reader: copy kept at most 60 s, revalidated
+		// with If-None-Match, 5 s per read.
+		Packages: packages.NewClient(commerceOfferURL, nil),
 		// JWTSecret — same bytes the inbound JWTAuth middleware below
 		// validates against (org-services-secrets/JWT_SECRET). Used by
 		// sendVoucherIssuedEmail to mint a short-lived service token for
@@ -217,6 +212,7 @@ var publicBillingPaths = map[string]bool{
 	"/billing/plans":                   true, // marketplace pricing
 	"/billing/addons":                  true, // marketplace add-on pricing
 	"/billing/quote":                   true, // #6971 — /review + /checkout totals, quoted before sign-in; creates nothing
+	"/billing/offer":                   true, // the committed offer every order is priced from
 }
 
 // debitPortPath is the engine's debit port. Its bearer is a projected

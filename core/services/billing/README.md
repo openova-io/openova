@@ -8,75 +8,94 @@ vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
-surface, `store/` the PostgreSQL store and migrations, `packages/` the BSS
-price-book client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`
+surface, `store/` the PostgreSQL store and migrations, `packages/` the
+committed-offer client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`
 into namespace `org-services`, Service `billing:8085`; the gateway
 (`core/services/gateway`) exposes it under `/api/billing/*`.
 
-## Pricing — where the money on an order comes from (#6971)
+## Pricing — where the money on an order comes from
 
-An order has exactly ONE price source, recorded on the row
-(`orders.price_source`) and returned on the response, so the receipt and the
-later reconciliation with BSS can be matched line by line.
+Every quote and every order is priced from ONE document: the **committed
+commerce offer** (the ConfigMap `catalyst-system/commerce-offer`), read
+without a session from catalyst-api:
 
-### The authoritative document
+    GET <COMMERCE_OFFER_URL>     (default …/api/v1/commerce/offer)
 
-When the checkout body carries a `package_sku` (`plan.m` — the SME storefront
-chose a package on the S/M/L/XL comparison table), the order is priced from
-the **Catalyst BSS public price book**:
+There is no other price list and no fallback: no catalog price, no price
+billing holds itself. The order row records which offer priced it —
+`orders.price_source` is `offer:<version>` and `orders.offer_version` the
+version — and the store refuses an order written without a price source.
 
-    GET <CHARGEBACK_PUBLIC_URL>/api/v1/public/packages
+### The document
 
-the same public, sessionless document the storefront rendered the table from
-(`core/marketplace/src/lib/packages.ts`). `packages/` fetches it, validates
-the contract and caches it for 60 s. Money in the document is a string at the
-currency's minor unit (`"9.000"`, OMR, three decimals); it is parsed with
-integer arithmetic into baisa — no float ever touches a price, and a string
-that is not exactly representable (`"1.5001"`) is refused.
+`packages/` fetches the offer, checks it against the contract and keeps one
+copy for at most 60 s, revalidated with `If-None-Match`. A 304 renews the
+copy only when its `X-Offer-Version` names the version held; any other 304 is
+read again without `If-None-Match`. Waiting requests share one read, bounded by
+the HTTP client's timeout (5 s by default), not by the request that started it:
+a request that hangs up leaves alone and the others still get the offer. A
+failed read, a timed-out one included, is answered as it is for 2 s
+(`FailureHoldOff`) from the moment it returns: no request in between asks again.
+Money in the offer is a string at the currency's minor unit (`"4.490"`, OMR,
+three decimals); it is parsed with integer arithmetic — no float ever touches
+a price. The offer may state 0 to 4 decimals (`currency_decimals`, the
+contract's rule); an amount with more decimals than the offer states is
+refused. The parser and the contract's own parser read the same fixtures
+(`core/controllers/pkg/offer/testdata/verdicts.json`) and give the same
+verdict on each.
+
+An order names its package with `package_sku` (`plan.m`); then `package_sku`
+decides, whatever `plan_id` says. An order that carries only `plan_id` is the
+package `plan.<plan_id>` when the offer has that package; a `plan_id` that is
+not a plan of the offer is refused with 409 `offer_package_required` ("this
+plan is not in the published offer; choose a package"): nothing is written
+and no payment is started.
 
 | Line | Priced from |
 |---|---|
 | plan | the package's `price_month` |
-| `addon.*` SKU, cell `optional` on this package | that cell's `price_month` |
+| `addon.*` SKU, cell `optional` on this package | that cell's price |
+| `addon.*` SKU, the `next_level_addon` of an `included` cell | that add-on's price |
 | `addon.*` SKU, cell `included` on this package | 0 — the line is kept and marked `redundant` (not an error) |
-| `addon.*` SKU, cell `not_offered` / no cell / SKU unknown to the book | **refused, HTTP 422** naming the add-on and the package |
-| catalog add-on id (anything not `addon.*`) | `/catalog/addons` `price_omr`, as before |
-| BCP topology `active-hot-standby` | billing's own surcharge (`activeHotStandbyPriceOMR`, #5104) |
+| `addon.*` SKU, cell `not_offered` / no cell / a cell that states no price / SKU unknown to the offer | **refused, HTTP 422** naming the add-on and the package |
+| an add-on id that is not an `addon.*` SKU | no line, no price |
+| BCP topology `active-hot-standby` | the package's `dr_topology` cell (below) |
 
-`price_source` is then `bss:<price_book>@<prices_as_of>`
-(`bss:OpenOva plans@2026-09-11`) and `package_sku` is stored on the order.
+The topology `active-hot-standby` adds, from the package's `dr_topology` cell:
+0 when the package's own level is `active-passive`; 0 in grow mode on a
+`grow_only` cell; otherwise the price of the cell's `next_level_addon` — or 0
+when the order already carries that add-on as a line, so it is never charged
+twice. It is refused (422) on a `grow_only` cell in capped mode, where the
+cell names no priced add-on, and when the offer says nothing about the
+package's topology. The default offer prices it at 5.000 on every package
+through `addon.dr-active-passive`.
 
-### The fallback — and what is NOT a fallback
+A card payment sends Stripe the amount priced here (`price_data`, the
+offer's currency), never a price id held elsewhere.
 
-- **No `package_sku` on the request** (the legacy plan deck, older clients):
-  the price book decides; there is one price list. While it publishes
-  packages the order is **refused, HTTP 409 `package-required`**. Only while
-  it publishes none (BSS answers 404, the state of a fresh Sovereign before
-  its first Organization, or lists no package) is the order priced from the
-  catalog as before — plan from `/catalog/plans` (`price_omr`; an unknown
-  plan is a 400), add-ons from `/catalog/addons`, the topology surcharge.
-  `price_source = catalog`. A price book that cannot be read is a 503.
-- **`package_sku` present but the price book publishes no package**: the
-  package is not in the price book, **HTTP 422**.
-- **`package_sku` present but the price book cannot be read** — BSS down, an
-  answer other than 200 or 404, a body that is not the contract, a currency other than OMR, or
-  `CHARGEBACK_PUBLIC_URL` set empty: **HTTP 503 `prices unavailable`**. The
-  order is never silently priced from the catalog instead; the cached copy is
-  not served past its TTL either, so a dead BSS is visible within a minute.
+### `GET /billing/offer`
+
+The copy billing prices from, byte for byte, with the content hash as `ETag`,
+the version in `X-Offer-Version` and `Cache-Control: no-cache`; 304 when
+`If-None-Match` names it; 503 `{"error": "offer-unavailable"}` when the offer
+cannot be read. Public (no JWT), so the storefront shows the numbers the
+order is charged.
 
 ### Answers
 
 | Case | Status | Body |
 |---|---|---|
 | priced | 200 | checkout response + `price_source`, `package_sku`, `plan_amount_baisa`, `lines[{sku,name,amount_baisa,redundant}]`, `topology_amount_baisa`, `amount_baisa`, `amount_omr` |
-| add-on not offered on the package / unknown add-on / unknown package | 422 | `{"error": "...names both...", "addon_sku": "...", "package_sku": "..."}` |
-| no `package_sku` while the price book publishes packages | 409 | `{"error": "package-required"}` |
-| price book unreadable, or BSS pricing off and the request carries `package_sku` | 503 | `{"error": "prices unavailable — ..."}` |
-| catalog unreachable / unknown plan (catalog path) | 400 | `{"error": "failed to compute order total: ..."}` |
+| add-on not offered on the package / unknown add-on / unknown package / topology not offered | 422 | `{"error": "<sentence naming both>", "addon_sku": "...", "package_sku": "..."}` |
+| the offer cannot be read (catalyst-api down, an answer other than 200 or 304, a body that is not the contract) | 503 | `{"error": "offer-unavailable"}` |
+| no `package_sku`, and a `plan_id` that is not a plan of the offer | 409 | `{"error": "this plan is not in the published offer; choose a package", "code": "offer_package_required"}` |
+| no `plan_id` and no `package_sku` | 400 | `{"error": "plan_id or package_sku is required"}` |
 | overage fields break a rule (see "Overage mode" below) | 400 | `{"error": "<sentence>"}` |
 
-Pricing runs BEFORE the voucher is redeemed and before any row is written, so
-a 409, a 422 or a 503 burns no redemption slot and leaves no order behind.
+A copy past its 60 s is never used, so an offer that cannot be read is
+visible within a minute. Pricing runs BEFORE the voucher is redeemed and
+before any row is written, so a 400, a 422 or a 503 burns no redemption slot
+and leaves no order behind.
 
 ### `POST /billing/quote`
 
@@ -90,8 +109,8 @@ table, the review, the checkout and the receipt therefore show one number.
 ### Amounts on the row
 
 `orders.amount_baisa` is the exact total. `orders.amount_omr` predates
-sub-OMR prices; a BSS total can be fractional (plan M 9.000 + backup 1.500 =
-10.500), so that whole-OMR view is rounded UP (`pricedOrder.WholeOMR`).
+sub-OMR prices; an offer total can be fractional (plan M 4.490 + backup
+1.500 = 5.990), so that whole-OMR view is rounded UP (`pricedOrder.WholeOMR`).
 
 The credit ledger is exact. A row's value is `amount_omr × 1000000 +
 amount_micro_omr` (millionths of one unit); a customer's balance is the sum
@@ -169,20 +188,20 @@ fields, all only on a package order:
 | `grow_ceiling` | `{vcpu, memory_gb, disk_gb, bandwidth_mbps}` numbers | only with grow; a value omitted or 0 is the package's grow ceiling |
 | `spend_limit_month` | money string, e.g. `"25.000"` | only with grow; more than zero, at most 3 decimals |
 
-They are checked against the price book document:
+They are checked against the committed offer:
 
-- grow, a ceiling or a spend limit on an order without `package_sku` → 400
-  "grow mode needs a package";
-- grow on a package whose document has no `grow` block → 400 ("the M package
-  does not offer grow mode");
+- a ceiling or a spend limit on a capped order → 400;
+- grow on a package whose offer entry has no `grow` block → 400 ("the M
+  package does not offer grow mode"); an order given only as `plan_id` is
+  checked as its package `plan.<plan_id>`;
 - each ceiling value must be at least the package headline (`includes`) and at
   most the package's grow ceiling → 400 naming the dimension, the value and
   the range. A headline the document does not state leaves only the upper
   bound;
 - DR `active-hot-standby` on a package whose `dr_topology` cell is
-  `grow_only` (S/M/L): allowed in grow mode at 0 upfront (the standby's
-  resources are billed as overage), refused with 422 in capped mode. XL
-  includes it at 0 as before; a v1 document keeps billing's surcharge.
+  `grow_only`: allowed in grow mode at 0 upfront (the standby's resources are
+  billed as overage); in capped mode it costs the cell's priced
+  `next_level_addon`, and is refused with 422 when the cell names none.
 
 The quote (and the checkout response) echoes `overage_mode` (always),
 `grow_ceiling` (the resolved ceiling, all four values, omitted when capped),
@@ -204,9 +223,9 @@ only in grow mode; the Organization CR receives them as
 A package is paid for in advance, and the checkout collects the first one.
 On a package order the row persists `prepaid_baisa` (BIGINT, default 0 — the
 backfill for every older row): the package's `price_month` plus every
-non-redundant BSS `addon.*` line, never the topology surcharge (billing's own
-figure) and never a catalog add-on, and never more than `amount_baisa`. M
-4.490 with backup 1.500 is 5.990. `order.placed` and the settlement launch
+non-redundant `addon.*` line, never the topology price (it is not an add-on
+line), and never more than `amount_baisa`. M 4.490 with backup 1.500 is
+5.990. `order.placed` and the settlement launch
 body carry it as `prepaid_amount`, a money string at exactly three decimals
 (`"5.990"`, omitted when zero); core/services/tenant persists it (the settled
 order wins over a create-time value) and emits it on `tenant.created`; the
@@ -218,9 +237,8 @@ is never charged twice.
 
 | Env | Default | Source |
 |---|---|---|
-| `CHARGEBACK_PUBLIC_URL` | `http://chargeback.chargeback.svc.cluster.local:8080` — the Sovereign placement of bp-chargeback (bootstrap-kit slot 13f: release `chargeback`, namespace `chargeback`, `service.port` 8080) | chart value `orgServices.billing.chargebackPublicURL` |
-| `CATALOG_URL` | `http://catalog.org-services.svc.cluster.local:8082` | `org-services-config` ConfigMap |
+| `COMMERCE_OFFER_URL` | `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer` — catalyst-api's public offer route | set in `billing.yaml`; empty means the default |
 | `WALLET_CALLER` | `system:serviceaccount:chargeback:chargeback` — the engine, bootstrap-kit slot 13f | unset in the chart: the default is the engine |
 
-The price-book client reads with a 5 s timeout and caches one document for
+The offer client reads with a 5 s timeout and keeps one copy for at most
 60 s per pod.

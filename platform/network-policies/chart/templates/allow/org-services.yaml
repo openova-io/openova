@@ -41,7 +41,12 @@ of namespace catalyst-system, the Organization create POST
 only (label app=org-gateway, the list pods), on 8080: catalyst-api of
 namespace catalyst-system, the state stream of an Organization the gateway
 relays, GET /api/v1/internal/organizations/{id}/stream (CATALYST_API_URL of
-templates/org-services/gateway.yaml, CTL-710).
+templates/org-services/gateway.yaml, CTL-710). From the billing service only
+(label app=org-billing, the list pods), on 8080: catalyst-api of namespace
+catalyst-system, the committed offer every quote and order is priced from,
+GET /api/v1/commerce/offer (COMMERCE_OFFER_URL of
+templates/org-services/billing.yaml, BSS-104); its receiving side is admitted
+by baseline-allow-billing-offer of bp-catalyst-platform.
 */ -}}
 {{- define "allow.org-services.rules" }}
 ingress:
@@ -96,6 +101,10 @@ pods:
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
   - matchLabels: {app: org-gateway}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {app: org-billing}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]

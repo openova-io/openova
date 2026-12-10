@@ -23,11 +23,12 @@ func mkOrderAt(t *testing.T, s *Store, custID, tenantID, status string, age time
 	t.Helper()
 	ctx := context.Background()
 	o := &Order{
-		CustomerID: custID,
-		TenantID:   tenantID,
-		PlanID:     "plan-m",
-		AmountOMR:  10,
-		Status:     status,
+		CustomerID:  custID,
+		TenantID:    tenantID,
+		PlanID:      "plan-m",
+		AmountOMR:   10,
+		Status:      status,
+		PriceSource: "offer:0",
 	}
 	if err := s.CreateOrder(ctx, o); err != nil {
 		t.Fatalf("create order (tenant=%q status=%q): %v", tenantID, status, err)

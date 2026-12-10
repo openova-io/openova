@@ -522,12 +522,13 @@ checks:
 - id: BSS-G05
   title: Order is priced from the offer
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Order is priced from the offer
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_order_price.go
   delivered_by: BSS-104
 - id: BSS-G06
   title: Offer publication reaches Git
