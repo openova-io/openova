@@ -600,14 +600,14 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 	}
 	// What differs from the reference class: WireGuard off (its three keys
 	// gone), no direct node routes, endpoint routes on, and the gateway's
-	// listeners in the host network of the edge nodes (MC7). Nothing else.
+	// listeners in the host network (MC7). Nothing else: both select the
+	// edge nodes for the listeners (the slot since NET-182).
 	wantDiff := []string{
 		"auto-direct-node-routes (\"false\", the slot \"true\")",
 		"enable-endpoint-routes (\"true\", the slot <nil>)",
 		"enable-wireguard (<nil>, the slot \"true\")",
 		"encrypt-node (<nil>, the slot \"true\")",
 		"gateway-api-hostnetwork-enabled (\"true\", the slot \"false\")",
-		"gateway-api-hostnetwork-nodelabelselector (\"catalyst.openova.io/node-role=edge\", the slot \"\")",
 		"wireguard-persistent-keepalive (<nil>, the slot \"0s\")",
 	}
 	if d := mcDiff("", mcm, rcm); !reflect.DeepEqual(d, wantDiff) {

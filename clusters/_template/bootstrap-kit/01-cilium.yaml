@@ -381,9 +381,39 @@ spec:
       #   Hetzner: unset → false — the hcloud-ccm-materialised
       #     LoadBalancer Service stays the front door (hostNetwork ON would
       #     drop the CCM LB and break it).
+      #
+      # NET-182 — the gateway listeners bind on the edge nodes only. The
+      # selector below renders into the operator ConfigMap key
+      # gateway-api-hostnetwork-nodelabelselector, so only the nodes
+      # labelled catalyst.openova.io/node-role=edge open the listener
+      # ports on the host; the other nodes keep cilium-envoy for L7
+      # traffic but no longer listen there. A cluster class that brings
+      # its own cilium values sets the same selector. Where hostNetwork
+      # stays off the selector is not used.
       gatewayAPI:
         hostNetwork:
           enabled: ${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}
+          nodes:
+            matchLabels:
+              catalyst.openova.io/node-role: edge
+
+      # The edge nodes carry the taint catalyst.openova.io/edge=true:
+      # NoSchedule, so the agent and cilium-envoy (the process that binds
+      # the listeners) must tolerate it. An explicit list replaces the
+      # chart default, so the second entry keeps that default (tolerate
+      # every taint): without it the agent would no longer start on a
+      # node tainted not-ready or on a control-plane node.
+      tolerations:
+        - key: catalyst.openova.io/edge
+          operator: Exists
+          effect: NoSchedule
+        - operator: Exists
+      envoy:
+        tolerations:
+          - key: catalyst.openova.io/edge
+            operator: Exists
+            effect: NoSchedule
+          - operator: Exists
 
     # ── Catalyst overlay templates (chart/templates/) ────────────────────
     # qa-loop iter-16 Fix #70: Hubble UI HTTPRoute now defaults ON for

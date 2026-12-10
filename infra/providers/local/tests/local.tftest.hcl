@@ -80,6 +80,11 @@ run "two_regions_are_two_clusters" {
     condition     = output.load_balancer_ip == "172.30.1.10" && output.control_plane_ip == "172.30.1.10" && output.console_load_balancer_ip == "172.30.1.10"
     error_message = "the front doors must be the primary control-plane machine's own address."
   }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "--node-label=catalyst.openova.io/node-role=edge")]) && alltrue([for k, m in docker_container.worker : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "catalyst.openova.io/node-role=edge")])
+    error_message = "NET-182: the gateway listeners bind only on edge nodes, so the control-plane machine (the front door) must carry the label catalyst.openova.io/node-role=edge and no worker may."
+  }
 }
 
 run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
