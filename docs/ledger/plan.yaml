@@ -9033,7 +9033,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-162]
-  after: [FND-011, FND-152, CLD-143, CLD-146, CLD-175, SOV-151, SOV-240, NET-040, NET-110, NET-131, NET-190, NET-310, NET-324, NET-325, NET-327, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, AIP-321, INF-230, ACC-102, PRD-208, PRD-306]
+  after: [FND-011, FND-152, CLD-143, CLD-146, CLD-175, SOV-151, SOV-240, NET-040, NET-110, NET-131, NET-190, NET-310, NET-324, NET-325, NET-327, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, AIP-226, AIP-321, INF-230, ACC-102, PRD-208, PRD-306]
   touches:
   - platform/huawei-cloud-controller/**
   - clusters/_template/providers/huawei/**
@@ -14224,7 +14224,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-140, SOV-435]
-  after: [FND-152, FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, CLD-162, CLD-176, CLD-183, SOV-132, SOV-181, SOV-323, SOV-331, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, NET-325, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-224, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-710, CMP-045, CMP-072, CMP-075, CMP-081, CMP-083, CMP-091, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-102, BSS-106, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, AIP-321, INF-054, INF-160, ACC-109, ACC-121, PRD-208, PRD-306, PRD-511]
+  after: [FND-152, FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, CLD-162, CLD-176, CLD-183, SOV-132, SOV-181, SOV-323, SOV-331, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, NET-325, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-224, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-710, CMP-045, CMP-072, CMP-075, CMP-081, CMP-083, CMP-091, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-102, BSS-106, AIP-116, AIP-120, AIP-141, AIP-160, AIP-226, AIP-227, AIP-270, AIP-321, INF-054, INF-160, ACC-109, ACC-121, PRD-208, PRD-306, PRD-511]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -15276,7 +15276,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-104, CLD-106, CLD-172, SEC-080, SEC-196, SEC-197, SOV-180, SOV-190, SOV-330, SOV-405, SOV-430, SOV-510, SOV-311]
-  after: [FND-011, FND-152, FND-203, CLD-105, CLD-113, CLD-115, CLD-122, CLD-124, CLD-162, CLD-176, SOV-323, SOV-331, SOV-338, SOV-721, SOV-723, SOV-724, SOV-761, NET-041, NET-070, NET-213, SVC-040, SVC-162, SVC-164, SVC-190, SVC-230, SVC-275, CTL-126, CTL-347, CTL-801, AIP-116, AIP-120, AIP-141, AIP-321, INF-054, INF-160, PRD-208, PRD-306]
+  after: [FND-011, FND-152, FND-203, CLD-105, CLD-113, CLD-115, CLD-122, CLD-124, CLD-162, CLD-176, SOV-323, SOV-331, SOV-338, SOV-721, SOV-723, SOV-724, SOV-761, NET-041, NET-070, NET-213, SVC-040, SVC-162, SVC-164, SVC-190, SVC-230, SVC-275, CTL-126, CTL-347, CTL-801, AIP-116, AIP-120, AIP-141, AIP-226, AIP-321, INF-054, INF-160, PRD-208, PRD-306]
   touches:
   - products/catalyst/chart/templates/api-deployment.yaml
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -24211,7 +24211,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [NET-254, NET-255, NET-256]
-  after: [FND-011, FND-152, CLD-143, CLD-146, CLD-163, CLD-175, SEC-218, SEC-221, NET-324, NET-325, NET-327, SVC-040, SVC-041, SVC-100, CTL-801, CMP-075, CMP-079, CMP-086, CMP-095, INF-230, PRD-208, PRD-306]
+  after: [FND-011, FND-152, CLD-143, CLD-146, CLD-163, CLD-175, SEC-218, SEC-221, NET-324, NET-325, NET-327, SVC-040, SVC-041, SVC-100, CTL-801, CMP-075, CMP-079, CMP-086, CMP-095, AIP-226, INF-230, PRD-208, PRD-306]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/templates/policies/waf-admission.yaml
@@ -39872,6 +39872,8 @@ packages:
   - scripts/expected-bootstrap-deps.yaml
   - scripts/upstream-literals-baseline.txt
   - scripts/network-guards-exceptions.tsv
+  - clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
+  - products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts
   - tests/acceptance/sovereign/internal/suite/check_aip_g10.go
   - tests/acceptance/sovereign/internal/suite/check_aip_g10_test.go
   - docs/ledger/gates.yaml
