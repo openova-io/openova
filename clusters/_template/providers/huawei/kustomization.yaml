@@ -17,3 +17,4 @@ resources:
   - compositions/nodepool-native.yaml
   - compositions/virtualmachine-native.yaml
   - compositions/objectbucket-native.yaml
+  - compositions/postgresinstance-native.yaml

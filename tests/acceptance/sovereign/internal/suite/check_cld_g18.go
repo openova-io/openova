@@ -521,40 +521,10 @@ func cldG18State(p *cldG18Bucket, ob, ws kube.Object) (string, bool) {
 // probeBucket is step 3: the probe Pod of the contract, its binding mounted
 // from OpenBao as every consumer mounts one.
 func (c cldG18Check) probeBucket(ctx context.Context, region kube.Region, p *cldG18Bucket, ev Evidence) error {
-	// The pull secret of ghcr.io reaches a new namespace through reflector.
-	last, err := poll(ctx, c.probe, c.interval, func() (bool, string, error) {
-		out, err := c.kubectl(region, ctx, nil, "-n", p.ns, "get", "secret", cldG18Pull, "--ignore-not-found", "-o", "name")
-		if err != nil {
-			return false, "a read failed: " + err.Error(), nil
-		}
-		return strings.TrimSpace(string(out)) != "", "no Secret " + cldG18Pull + " in " + p.ns + " yet", nil
-	})
-	if err != nil {
-		return fmt.Errorf("the pull secret %s did not reach %s: %v (%s)", cldG18Pull, p.ns, err, last)
-	}
-	if _, err := c.kubectl(region, ctx, strings.NewReader(cldG18Objects(p.ns, p.key, p.image, p.keys)), "create", "-f", "-"); err != nil {
-		return err
-	}
-	start := time.Now()
-	phase := ""
-	last, err = poll(ctx, c.probe, c.interval, func() (bool, string, error) {
-		pod, err := c.g04().object(ctx, region, "-n", p.ns, "get", "pod", "probe", "-o", "json")
-		if err != nil {
-			return false, "a read failed: " + err.Error(), nil
-		}
-		phase = pod.Str("status", "phase")
-		return phase == "Succeeded" || phase == "Failed", "phase " + nonEmpty(phase, "unknown"), nil
-	})
-	ev["after"], ev["phase"] = time.Since(start).Round(time.Second).String(), phase
-	if err != nil {
-		return fmt.Errorf("the probe Pod did not finish: %v (%s)", err, last)
-	}
-	out, err := c.kubectl(region, ctx, nil, "-n", p.ns, "logs", "probe", "-c", "probe")
+	phase, line, err := c.runProbe(ctx, region, p.ns, cldG18Objects(p.ns, p.key, p.image, p.keys), ev)
 	if err != nil {
 		return err
 	}
-	line := strings.TrimSpace(string(out))
-	ev["probe"] = line
 	want := regexp.MustCompile(`^PROBE pass ` + cldG18Probe + ` put, got and deleted object \S+ in bucket ` +
 		regexp.QuoteMeta(p.bucket) + ` at ` + regexp.QuoteMeta(p.endpoint) + ` \(provider ` + regexp.QuoteMeta(cldG18Provider) + `\)$`)
 	if phase != "Succeeded" || !want.MatchString(line) {
@@ -563,14 +533,61 @@ func (c cldG18Check) probeBucket(ctx context.Context, region kube.Region, p *cld
 	return nil
 }
 
+// runProbe makes the probe's objects in the namespace ns once the pull secret
+// of ghcr.io is there, waits until the probe Pod ends and gives its phase and
+// the line it printed. Checks CLD-G18 and CLD-G19 run their probes by it.
+func (c cldG18Check) runProbe(ctx context.Context, region kube.Region, ns, objects string, ev Evidence) (phase, line string, err error) {
+	// The pull secret of ghcr.io reaches a new namespace through reflector.
+	last, err := poll(ctx, c.probe, c.interval, func() (bool, string, error) {
+		out, err := c.kubectl(region, ctx, nil, "-n", ns, "get", "secret", cldG18Pull, "--ignore-not-found", "-o", "name")
+		if err != nil {
+			return false, "a read failed: " + err.Error(), nil
+		}
+		return strings.TrimSpace(string(out)) != "", "no Secret " + cldG18Pull + " in " + ns + " yet", nil
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("the pull secret %s did not reach %s: %v (%s)", cldG18Pull, ns, err, last)
+	}
+	if _, err := c.kubectl(region, ctx, strings.NewReader(objects), "create", "-f", "-"); err != nil {
+		return "", "", err
+	}
+	start := time.Now()
+	last, err = poll(ctx, c.probe, c.interval, func() (bool, string, error) {
+		pod, err := c.g04().object(ctx, region, "-n", ns, "get", "pod", "probe", "-o", "json")
+		if err != nil {
+			return false, "a read failed: " + err.Error(), nil
+		}
+		phase = pod.Str("status", "phase")
+		return phase == "Succeeded" || phase == "Failed", "phase " + nonEmpty(phase, "unknown"), nil
+	})
+	ev["after"], ev["phase"] = time.Since(start).Round(time.Second).String(), phase
+	if err != nil {
+		return phase, "", fmt.Errorf("the probe Pod did not finish: %v (%s)", err, last)
+	}
+	out, err := c.kubectl(region, ctx, nil, "-n", ns, "logs", "probe", "-c", "probe")
+	if err != nil {
+		return phase, "", err
+	}
+	line = strings.TrimSpace(string(out))
+	ev["probe"] = line
+	return phase, line, nil
+}
+
 // cldG18Objects is the probe's SecretProviderClass, one object per key of the
 // contract, and the probe Pod, in the form of the chart of
 // bp-capability-probe (platform/capability-probe/chart/templates), of the
 // chart's image.
 func cldG18Objects(ns, key, image string, keys []string) string {
+	return cldG18ProbeObjects(ns, cldG18SA, cldG18Probe, cldG18Mount, cldG18Prefix+key, image, keys)
+}
+
+// cldG18ProbeObjects is the SecretProviderClass and the Pod of probe of a
+// contract: the Pod runs as the service account sa and mounts every key of
+// the binding at secretPath under mount.
+func cldG18ProbeObjects(ns, sa, probe, mount, secretPath, image string, keys []string) string {
 	var objects strings.Builder
 	for _, k := range keys {
-		fmt.Fprintf(&objects, "- objectName: %q\n  secretPath: %q\n  secretKey: %q\n", k, cldG18Prefix+key, k)
+		fmt.Fprintf(&objects, "- objectName: %q\n  secretPath: %q\n  secretKey: %q\n", k, secretPath, k)
 	}
 	spc := map[string]any{"apiVersion": "secrets-store.csi.x-k8s.io/v1", "kind": "SecretProviderClass",
 		"metadata": map[string]any{"name": "probe", "namespace": ns},
@@ -578,14 +595,14 @@ func cldG18Objects(ns, key, image string, keys []string) string {
 			"openbaoAddress": secInjectBaoAddr, "roleName": "workload", "audience": "openbao", "objects": objects.String()}}}
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": "probe", "namespace": ns},
-		"spec": map[string]any{"serviceAccountName": cldG18SA, "restartPolicy": "Never", "activeDeadlineSeconds": cldG18Deadline,
+		"spec": map[string]any{"serviceAccountName": sa, "restartPolicy": "Never", "activeDeadlineSeconds": cldG18Deadline,
 			"terminationGracePeriodSeconds": 1, "automountServiceAccountToken": false, "enableServiceLinks": false,
 			"imagePullSecrets": []any{map[string]any{"name": cldG18Pull}},
 			"containers": []any{map[string]any{"name": "probe", "image": image,
-				"args":            []any{"--probe", cldG18Probe, "--binding-dir", cldG18Mount},
+				"args":            []any{"--probe", probe, "--binding-dir", mount},
 				"resources":       map[string]any{"requests": map[string]any{"cpu": "5m", "memory": "16Mi"}, "limits": map[string]any{"cpu": "200m", "memory": "64Mi"}},
 				"securityContext": cldG18Security(),
-				"volumeMounts":    []any{map[string]any{"name": "binding", "mountPath": cldG18Mount, "readOnly": true}}}},
+				"volumeMounts":    []any{map[string]any{"name": "binding", "mountPath": mount, "readOnly": true}}}},
 			"volumes": []any{map[string]any{"name": "binding", "csi": map[string]any{"driver": "secrets-store.csi.k8s.io", "readOnly": true,
 				"volumeAttributes": map[string]any{"secretProviderClass": "probe"}}}}}}
 	return cldG18List(spc, pod)
@@ -697,7 +714,14 @@ func (c cldG18Check) removeBucket(ctx context.Context, region kube.Region, p *cl
 // removeOnce deletes the run's file from the Git host, as check CLD-G04
 // deletes its node pool: a file that is not there is removed.
 func (c cldG18Check) removeOnce(ctx context.Context, region kube.Region, p *cldG18Bucket, ev Evidence) (retry.Kind, error) {
-	out, err := c.kubectl(region, ctx, nil, "-n", "catalyst-system", "exec", "deploy/catalyst-api", "--", "sh", "-c", cldG04Read, "sh", p.path)
+	return c.removeFile(ctx, region, p.path, fmt.Sprintf("Remove object bucket %s of gate check %s", p.name, cldG18ID), ev)
+}
+
+// removeFile commits the deletion of the file at path of the Git host with
+// the message summary; a file that is not there is removed. Checks CLD-G18
+// and CLD-G19 remove their objects by it.
+func (c cldG18Check) removeFile(ctx context.Context, region kube.Region, path, summary string, ev Evidence) (retry.Kind, error) {
+	out, err := c.kubectl(region, ctx, nil, "-n", "catalyst-system", "exec", "deploy/catalyst-api", "--", "sh", "-c", cldG04Read, "sh", path)
 	if err != nil {
 		return cldG04Failed(err), err
 	}
@@ -708,18 +732,17 @@ func (c cldG18Check) removeOnce(ctx context.Context, region kube.Region, p *cldG
 		return retry.Final, nil
 	case "200":
 	default:
-		return cldG04Again(status), fmt.Errorf("reading %s, the Git host answers %s: %s", p.path, status, cldG04Short(body))
+		return cldG04Again(status), fmt.Errorf("reading %s, the Git host answers %s: %s", path, status, cldG04Short(body))
 	}
 	var file struct {
 		SHA string `json:"sha"`
 	}
 	if err := json.Unmarshal(body, &file); err != nil || file.SHA == "" {
-		return retry.Final, fmt.Errorf("the Git host's answer for %s names no blob: %s", p.path, cldG04Short(body))
+		return retry.Final, fmt.Errorf("the Git host's answer for %s names no blob: %s", path, cldG04Short(body))
 	}
 	id := cldG04ChangeID(time.Now())
 	ev["change_id"] = id
-	_, kind, err := c.g04().commitKind(ctx, region, map[string]string{"operation": "delete", "path": p.path, "sha": file.SHA},
-		fmt.Sprintf("Remove object bucket %s of gate check %s", p.name, cldG18ID), id, ev)
+	_, kind, err := c.g04().commitKind(ctx, region, map[string]string{"operation": "delete", "path": path, "sha": file.SHA}, summary, id, ev)
 	return kind, err
 }
 

@@ -1,0 +1,173 @@
+# Composition postgresinstance-native of the Huawei pack (contract C6, sections
+# Compositions and selection, Workspace object and Inputs; CLD-222): a
+# PostgresInstance (the definition of bp-crossplane-claims,
+# platform/crossplane-claims/chart/templates/xrds/postgresinstance.yaml, which
+# SVC-330 adds) becomes one unit Workspace of the module
+# infra/providers/huawei/day2/postgresinstance, named as the PostgresInstance
+# in its namespace, external name <namespace>-<name> (catalyst-infra-<name>).
+# The overlay of the pack lists this file; the Flux Kustomization provider-pack
+# substitutes GITOPS_REPO_URL and GITOPS_REVISION.
+#
+# The PostgresInstance lives in catalyst-infra, as every unit of the pack: a
+# Workspace reads a variable file only from its own namespace, and the facts
+# and the cloud credential are there. Its fields go in spec.forProvider.vars,
+# in this order: its name, spec.version, spec.size, spec.storageGiB,
+# spec.highAvailability, spec.backupRetentionDays, spec.region and
+# spec.databases, the last as JSON (a list of name, owner, extensions and
+# binding.path; the module reads it as a list of objects). A field the
+# PostgresInstance leaves out keeps the base value, which is the module's
+# default: 17, small, 40, false, 7, the region of the cluster, no database.
+# The variable files are the module's, in its order: the facts, the bootstrap
+# module's secret inputs (the cloud credential) and inputs.
+#
+# The module makes the server in the network of spec.region, its security
+# group, and per database a login role, the database it owns, its extensions
+# and the binding of postgres v1, which it writes to OpenBao at the database's
+# binding.path itself, as the producer provider-opentofu: no output is
+# sensitive and no connection Secret is written. The outputs endpoint_host,
+# endpoint_port and databases become status.host, status.port and
+# status.databases (each with name, owner and bindingPath).
+#
+# The module refuses at plan, before the cloud would replace the server and
+# lose its data, a change of spec.version, of spec.region or of a database's
+# owner; the Workspace's condition Synced shows the refusal and the server
+# stays as it was. A database taken out of spec.databases is dropped with its
+# data, its binding first.
+#
+# Deleting the PostgresInstance deletes the Workspace, which deletes, in this
+# order, every binding (every version and the metadata), the extensions, the
+# databases, the roles, the server and its security group. The cloud keeps
+# the server's last backup in its recycle bin for 7 days and offers no call
+# that purges it. For a few minutes after the server goes, the cloud still
+# holds the security group (SecurityGroupInUse); the provider retries until
+# the group is gone.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: postgresinstance-native
+  labels:
+    compose.openova.io/contract: postgresinstance
+    compose.openova.io/implementation: native
+spec:
+  compositeTypeRef:
+    apiVersion: compose.openova.io/v1alpha1
+    kind: PostgresInstance
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: workspace
+            base:
+              apiVersion: opentofu.m.upbound.io/v1beta1
+              kind: Workspace
+              metadata:
+                labels:
+                  compose.openova.io/workspace-class: unit
+              spec:
+                providerConfigRef:
+                  kind: ClusterProviderConfig
+                  name: cloud
+                forProvider:
+                  source: Remote
+                  module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/postgresinstance?ref=${GITOPS_REVISION}
+                  vars:
+                    - key: instance_name
+                      value: ""
+                    - key: pg_version
+                      value: "17"
+                    - key: size
+                      value: small
+                    - key: storage_gib
+                      value: "40"
+                    - key: high_availability
+                      value: "false"
+                    - key: backup_retention_days
+                      value: "7"
+                    - key: region
+                      value: ""
+                    - key: databases
+                      value: "[]"
+                  varFiles:
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: infrastructure-facts
+                        key: facts.auto.tfvars.json
+                    - source: SecretKey
+                      format: JSON
+                      secretKeyRef:
+                        name: sovereign-base-secret-inputs
+                        key: secret.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: sovereign-base-inputs
+                        key: inputs.auto.tfvars.json
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: metadata.namespace
+                    - fromFieldPath: metadata.name
+                  strategy: string
+                  string:
+                    fmt: "%s-%s"
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.vars[0].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.version
+                toFieldPath: spec.forProvider.vars[1].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.size
+                toFieldPath: spec.forProvider.vars[2].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.storageGiB
+                toFieldPath: spec.forProvider.vars[3].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.highAvailability
+                toFieldPath: spec.forProvider.vars[4].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.backupRetentionDays
+                toFieldPath: spec.forProvider.vars[5].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.vars[6].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.databases
+                toFieldPath: spec.forProvider.vars[7].value
+                transforms:
+                  - type: string
+                    string:
+                      type: Convert
+                      convert: ToJson
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.endpoint_host
+                toFieldPath: status.host
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.endpoint_port
+                toFieldPath: status.port
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.databases
+                toFieldPath: status.databases

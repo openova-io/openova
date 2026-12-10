@@ -128,3 +128,14 @@ jobs:
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
           tofu test -no-color
+
+      # CLD-222: the unit module day2/postgresinstance (the managed PostgreSQL
+      # server, its databases and roles, and one binding per database written to
+      # OpenBao) is its own root module; its tests mock the cloud and OpenBao,
+      # and the random passwords come from the real provider, which calls nothing.
+      - name: tofu validate and test of day2/postgresinstance (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/postgresinstance
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color

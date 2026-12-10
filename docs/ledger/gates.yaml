@@ -812,12 +812,13 @@ checks:
 - id: CLD-G19
   title: A unit Workspace of day2/postgresinstance creates a database and writes the contract keys
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A unit Workspace of day2/postgresinstance creates a database and writes the contract keys
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g19.go
   delivered_by: CLD-222
 - id: CMP-G01
   title: The score moves by push
