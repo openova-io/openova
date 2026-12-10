@@ -17,11 +17,15 @@ Substrate in ate-system (its API on 443, the router and the identity provider on
 database port, and the Pods behind the model gateway's and the tool server's
 addresses on their ports. Those two run in the primary region behind a global
 Service, so their rules ask for the cluster label to exist; a rule that names
-no cluster matches the local cluster alone.
+no cluster matches the local cluster alone. Last, the collector's namespace on
+the port of telemetry.tracesURL, for the traces: the collector runs in every
+region, so that rule names no cluster and reaches the local one.
 
 The workers (Pods with the label ate.dev/worker-pool, which the Substrate puts
 on the WorkerPool's Pods): port 8443 from the Substrate's router only. Egress:
-cluster DNS, the Substrate's egress gateway on 8443 and the controller on 8083.
+cluster DNS, the Substrate's egress gateway on 8443, the controller on 8083 and
+the local collector on the port of telemetry.tracesURL, where the agent
+runtimes send their traces.
 
 The kubelet's probes and kubectl port-forward come from the node and are not
 judged by these rules.
@@ -29,6 +33,7 @@ judged by these rules.
 {{- if and (not .Values.cluster) .Values.networkPolicy.enabled }}
 {{- $gateway := include "kagent.address" .Values.modelGateway.url | fromJson }}
 {{- $tools := include "kagent.address" .Values.toolServer.url | fromJson }}
+{{- $collector := include "kagent.address" .Values.telemetry.tracesURL | fromJson }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -145,6 +150,13 @@ spec:
         - ports:
             - port: {{ $tools.port | quote }}
               protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $collector.namespace }}
+      toPorts:
+        - ports:
+            - port: {{ $collector.port | quote }}
+              protocol: TCP
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -192,5 +204,12 @@ spec:
       toPorts:
         - ports:
             - port: "8083"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $collector.namespace }}
+      toPorts:
+        - ports:
+            - port: {{ $collector.port | quote }}
               protocol: TCP
 {{- end }}

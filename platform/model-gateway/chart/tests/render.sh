@@ -55,6 +55,10 @@
 #       route that publishes the gateway to the children, off by default, and
 #       the one fence rule it opens; the table of an alias's back end against
 #       upstream and simulation
+#   R17 the traces (AIP-280): the policy model-tracing on the Gateway sends the
+#       trace of every request over OTLP gRPC to tracing.url, the collector kit
+#       slot 20 installs, sampling the requests that carry no traceparent; it
+#       is in the primary region's render alone and follows an edited url
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -147,7 +151,7 @@ echo "[bp-model-gateway] R1: the kinds of each part and region"
 is "slot 81a renders the CRDs, the controller and the Namespace" "$(kinds "$TMP/ctl.yaml")" \
   "ClusterRole ClusterRole ClusterRoleBinding ClusterRoleBinding CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition Deployment Namespace Role RoleBinding Service ServiceAccount "
 is "slot 81 in the primary region renders the gateway, the meter with its read of the Organization objects, and the stub" "$(kinds "$G")" \
-  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
+  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
 exposed=0
@@ -236,6 +240,20 @@ refuses "publish.hostname must be the host name the shared Gateway serves the mo
 refuses "publish.hostname must be the host name the shared Gateway serves the model gateway at to this Sovereign's children, models.<sovereign-fqdn>, when publish.enabled is true, not \"Models.t1.example.org\"" "$(edited '.publish.enabled = true | .publish.hostname = "Models.t1.example.org"')"
 refuses "publish.hostname must be the host name the shared Gateway serves the model gateway at to this Sovereign's children, models.<sovereign-fqdn>, when publish.enabled is true, not \"*.t1.example.org\"" "$(edited '.publish.enabled = true | .publish.hostname = "*.t1.example.org"')"
 refuses "publish.hostname must be the host name the shared Gateway serves the model gateway at to this Sovereign's children, models.<sovereign-fqdn>, when publish.enabled is true, not \"models\"" "$(edited '.publish.enabled = true | .publish.hostname = "models"')"
+# The traces (AIP-280): tracing.url is the gRPC address of the cluster's collector, host and port only.
+TR="tracing.url must be http://<service>.<namespace>.svc.cluster.local:<port> of the cluster's OpenTelemetry collector, with no path, not"
+refuses "$TR \"https://otel.obs.svc.cluster.local:4317\"" "$(edited '.tracing.url = "https://otel.obs.svc.cluster.local:4317"')"
+refuses "$TR \"http://otel.obs.svc:4317\"" "$(edited '.tracing.url = "http://otel.obs.svc:4317"')"
+refuses "$TR \"http://otel.obs.svc.cluster.local:4318/v1/traces\"" "$(edited '.tracing.url = "http://otel.obs.svc.cluster.local:4318/v1/traces"')"
+refuses "$TR \"http://otel.obs.svc.cluster.local\"" "$(edited '.tracing.url = "http://otel.obs.svc.cluster.local"')"
+refuses "$TR \"http://otel.obs.svc.cluster.local:0\"" "$(edited '.tracing.url = "http://otel.obs.svc.cluster.local:0"')"
+refuses "$TR \"http://otel.obs.svc.cluster.local:65536\"" "$(edited '.tracing.url = "http://otel.obs.svc.cluster.local:65536"')"
+refuses "$TR \"\"" "$(edited '.tracing.url = ""')"
+refuses "$TR \"\"" "$(edited '.tracing = null')"
+refuses "$TR \"\"" "$(edited '.tracing = "otel"')"
+is "tracing.url on port 65535 renders, and model-tracing sends to it" \
+  "$(render model-gateway -f "$(edited '.tracing.url = "http://otel.obs.svc.cluster.local:65535"')" | yq -N 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-tracing") | .spec.frontend.tracing.url')" \
+  "http://otel.obs.svc.cluster.local:65535"
 # Every refusal of _helpers.tpl has a case above: the longest literal part of its message is in a refusal seen.
 sed -n -e 's/^.*{{- fail (printf "\([^"]*\)".*$/\1/p' -e 's/^.*{{- fail "\([^"]*\)".*$/\1/p' "$CHART_DIR/templates/_helpers.tpl" > "$TMP/formats.txt"
 is "every refusal of _helpers.tpl is read as one message" "$(wc -l < "$TMP/formats.txt" | tr -d ' ')" "$(grep -c -F '{{- fail ' "$CHART_DIR/templates/_helpers.tpl")"
@@ -909,6 +927,21 @@ for up in off on; do
 done
 is "the alias table: upstream on takes over the aliases of simulation, every other alias is served as written, a disabled back end is refused" "$table" \
   'off/true/simulation: simulation "sim-default"; off/true/stub: stub "sim-default"; off/true/upstream: refused: names the disabled back end upstream; off/false/simulation: refused: names the disabled back end simulation; off/false/stub: stub "sim-default"; off/false/upstream: refused: names the disabled back end upstream; on/true/simulation: upstream "agent-default"; on/true/stub: stub "sim-default"; on/true/upstream: upstream "sim-default"; on/false/simulation: refused: names the disabled back end simulation; on/false/stub: stub "sim-default"; on/false/upstream: upstream "sim-default"; '
+
+echo "[bp-model-gateway] R17: the traces (AIP-280)"
+# The collector is the HelmRelease of kit slot 20: its Service is <releaseName>-opentelemetry-collector
+# in its target namespace, OTLP gRPC on 4317.
+otel="$(yq -N 'select(.kind == "HelmRelease") | "http://" + .spec.releaseName + "-opentelemetry-collector." + .spec.targetNamespace + ".svc.cluster.local:4317"' "$KIT_DIR/20-opentelemetry.yaml")"
+is "kit slot 20 installs the collector as opentelemetry in the namespace opentelemetry" "$otel" "http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317"
+tracing() { yq -N -o json -I0 'select(.kind == "AgentgatewayPolicy" and .metadata.name == "model-tracing") | .spec' "$1"; }
+is "slot 81 in the primary region: model-tracing on the whole Gateway sends every request's trace over OTLP gRPC to that collector, sampling a request with no traceparent" \
+  "$(tracing "$G")" \
+  "{\"targetRefs\":[{\"group\":\"gateway.networking.k8s.io\",\"kind\":\"Gateway\",\"name\":\"model-gateway\"}],\"frontend\":{\"tracing\":{\"url\":\"$otel\",\"protocol\":\"GRPC\",\"randomSampling\":\"true\"}}}"
+is "model-tracing is in the render of the primary region alone (not in slot 81a, nor in another region, where no Gateway is)" \
+  "$(tracing "$G" | wc -l | tr -d ' ') $(tracing "$TMP/ctl.yaml" | wc -l | tr -d ' ') $(tracing "$TMP/sec.yaml" | wc -l | tr -d ' ')" "1 0 0"
+is "the traces follow tracing.url" \
+  "$(render model-gateway -f "$V" --set tracing.url=http://otel.obs.svc.cluster.local:14317 > "$TMP/traced.yaml" && tracing "$TMP/traced.yaml" | yq -N '.frontend.tracing.url')" \
+  "http://otel.obs.svc.cluster.local:14317"
 
 if [ "$FAIL" != 0 ]; then
   echo "FAIL: bp-model-gateway render test"

@@ -307,7 +307,8 @@ var n165DefaultDecided = map[string]bool{"cnpg-system": true, "external-secrets-
 // n165OrgRules are the rules of the whole render that name the
 // Organizations: those of ring 3, and of ring 4 the operator's read of their
 // databases, Flux applying into their vClusters, their birth Jobs at OpenBao
-// and OpenBao's database engine.
+// and OpenBao's database engine, and of ring 1 the collector, which the agent
+// runtimes of an Organization send their traces to (AIP-280).
 var n165OrgRules = []string{
 	"catalyst-system ingress 8080/TCP org,corporate both",
 	"cnpg-system egress 8000/TCP org,corporate local",
@@ -315,6 +316,7 @@ var n165OrgRules = []string{
 	"keycloak ingress 8080/TCP org,corporate both",
 	"openbao egress 5432/TCP org,corporate local",
 	"openbao ingress 8200/TCP org,corporate both",
+	"opentelemetry ingress 4317/TCP org,corporate local",
 	"seaweedfs ingress 8333/TCP org,corporate local",
 }
 

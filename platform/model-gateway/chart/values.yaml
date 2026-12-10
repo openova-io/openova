@@ -146,6 +146,20 @@ publish:
 openbao:
   address: http://openbao.openbao.svc.cluster.local:8200
 
+# The cluster's OpenTelemetry collector (bp-opentelemetry, OTLP over gRPC) the
+# gateway exports a trace of every request to, through its policy
+# model-tracing. Each span of a model call carries the gen_ai.* attributes the
+# proxy sets: gen_ai.operation.name, gen_ai.provider.name,
+# gen_ai.request.model, gen_ai.response.model and the gen_ai.usage.* token
+# counts. A request with no traceparent starts a trace, one with a sampled
+# traceparent joins the caller's trace, and one whose caller asked for no trace
+# (flags -00) is not traced. The form is
+# http://<service>.<namespace>.svc.cluster.local:<port>, with no path: a gRPC
+# exporter takes none. Checked when crdsAndController is false; used when
+# secondary is false too (the policy is the primary region's, as the Gateway).
+tracing:
+  url: http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317
+
 # The login the meter and stub Pods pull their image with (the image is on a
 # registry the node has no login for), as bp-axon does.
 imagePullSecrets:
