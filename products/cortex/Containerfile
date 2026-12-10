@@ -1,0 +1,22 @@
+# cortex: the knowledge hub of one Organization: the query process, the index process and the
+# function test are one static binary with three subcommands (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
+# Built by .github/workflows/build-bp-cortex.yaml with the repository ROOT as the build context.
+#
+# Stage 1 builds one static binary; stage 2 is empty but for it and the CA certificates, as the
+# image of products/ops-records is: no shell, no package manager, a numeric non-root user. The
+# sign-on issuer and the model gateway may present publicly trusted certificates, so the CA bundle
+# of the build stage is copied; a binding's own certificate authority comes from its ca.crt key.
+# The probes are HTTP and the chart runs no command in the image, so nothing needs a shell.
+
+FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+WORKDIR /workspace/products/cortex
+COPY products/cortex/go.mod products/cortex/go.sum ./
+RUN go mod download
+COPY products/cortex/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /cortex ./cmd/cortex
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /cortex /cortex
+USER 65534:65534
+ENTRYPOINT ["/cortex"]

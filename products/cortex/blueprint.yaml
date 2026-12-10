@@ -1,0 +1,161 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-cortex
+spec:
+  version: 0.1.0
+  class: ai-service
+  lifecycle: experimental
+  visibility: listed
+  card:
+    title: Knowledge hub
+    summary: Private document search and cited answers for one Organization, with access control per document.
+  # The index lives in the database binding (the vector extension is created by the program's own
+  # first migration); the uploaded originals live in the bucket binding. Models are reached only
+  # through the model gateway with the Organization's virtual key
+  # (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
+  requires:
+    - capability: postgres
+      contract: v1
+      alias: db
+    - capability: object-storage
+      contract: v1
+      alias: originals
+  manifests:
+    chart: bp-cortex
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}
+  endpoints:
+    - name: ui
+      hostnameTemplate: '{{.AppName}}.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+      launchDefault: true
+      ssoEnabled: true
+  sso:
+    realm: '{{.OrgSlug}}'
+    protocolMapper: oidc
+  # The parameters of an Application of bp-cortex. This first version takes documents by upload
+  # only: connector.type has the one value upload. The application controller refuses an
+  # Application whose parameters do not match.
+  configSchema:
+    type: object
+    required: [models]
+    additionalProperties: false
+    properties:
+      bindings:
+        type: object
+        description: "Written by the application controller from the bound capabilities."
+      models:
+        type: object
+        required: [embed, chat]
+        additionalProperties: false
+        properties:
+          embed:
+            type: object
+            required: [alias, dimensions]
+            additionalProperties: false
+            properties:
+              alias: {type: string, minLength: 1, description: "Model gateway alias for embeddings."}
+              dimensions: {type: integer, minimum: 64, maximum: 4096, description: "Vector length of the embedding alias."}
+          rerank:
+            type: object
+            required: [alias]
+            additionalProperties: false
+            properties:
+              alias: {type: string, minLength: 1, description: "Model gateway alias for rerank; without it no assistant reranks."}
+          chat:
+            type: object
+            required: [alias]
+            additionalProperties: false
+            properties:
+              alias: {type: string, minLength: 1, description: "Model gateway alias for answers."}
+      policy:
+        type: object
+        additionalProperties: false
+        properties:
+          allowExternalModels:
+            type: boolean
+            default: false
+            description: "Whether an answer may use a model outside the Sovereign."
+          maxUploadMb:
+            type: integer
+            minimum: 1
+            maximum: 1024
+            default: 50
+            description: "Largest upload in megabytes."
+      sources:
+        type: array
+        maxItems: 500
+        items:
+          type: object
+          required: [id, title, connector, access]
+          additionalProperties: false
+          properties:
+            id: {type: string, pattern: '^[a-z][a-z0-9-]{1,40}$'}
+            title: {type: string, minLength: 1, maxLength: 120}
+            connector:
+              type: object
+              required: [type]
+              additionalProperties: false
+              properties:
+                type: {type: string, enum: [upload]}
+            parse:
+              type: object
+              additionalProperties: false
+              properties:
+                profile: {type: string, enum: [text, documents], default: documents}
+            chunk:
+              type: object
+              additionalProperties: false
+              properties:
+                tokens: {type: integer, minimum: 128, maximum: 2048, default: 512}
+                overlap: {type: integer, minimum: 0, maximum: 256, default: 64}
+            access:
+              type: object
+              required: [readers, managers]
+              additionalProperties: false
+              properties:
+                readers:
+                  type: array
+                  description: "Who may find and read the documents: user:, group:, agent: or org:members."
+                  items: {type: string, pattern: '^(user|group|agent):[^\s]{1,200}$|^org:members$'}
+                managers:
+                  type: array
+                  minItems: 1
+                  description: "Who may upload, replace and delete documents: user: or group:."
+                  items: {type: string, pattern: '^(user|group):[^\s]{1,200}$'}
+      assistants:
+        type: array
+        maxItems: 200
+        items:
+          type: object
+          required: [id, title, instructions, sources, users]
+          additionalProperties: false
+          properties:
+            id: {type: string, pattern: '^[a-z][a-z0-9-]{1,40}$'}
+            title: {type: string, minLength: 1, maxLength: 120}
+            instructions: {type: string, maxLength: 8000}
+            sources:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id: {type: string, pattern: '^[a-z][a-z0-9-]{1,40}$'}
+                  tier: {type: string, enum: [primary, secondary, fallback], default: primary}
+            retrieval:
+              type: object
+              additionalProperties: false
+              properties:
+                topK: {type: integer, minimum: 1, maximum: 50, default: 8}
+                rerank: {type: boolean, default: true}
+            users:
+              type: array
+              description: "Who may ask the assistant: user:, group:, agent: or org:members."
+              items: {type: string, pattern: '^(user|group|agent):[^\s]{1,200}$|^org:members$'}

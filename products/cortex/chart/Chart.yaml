@@ -1,0 +1,20 @@
+apiVersion: v2
+name: bp-cortex
+description: |
+  Knowledge hub of one Organization: private document search and cited answers with access
+  control per document (docs/adr/0034-later-products-ai-hub-and-open-banking.md). The query
+  process serves the routes behind a token of the Organization's realm; the index process takes
+  the uploads and keeps the index of the database binding. Models are reached only through the
+  model gateway with the Application's virtual key.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+annotations:
+  # No upstream chart: the workloads run the cortex image of this repo (products/cortex).
+  catalyst.openova.io/no-upstream: "true"
+  # The workloads render only when the database and bucket bindings are set (the application
+  # controller writes them), so the default values render the ServiceAccounts alone.
+  catalyst.openova.io/smoke-render-mode: default-off
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

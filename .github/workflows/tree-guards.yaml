@@ -12,7 +12,7 @@
 # tools/guards (set up from its go.mod, before the steps of its guards), bash and git, and
 # the Helm of the release for cronjob-jobs, edge-hosts, kit-policies and kit-spc-depends, which render the kit (the yq and jq of the
 # runner; kit-policies also the kubectl of the runner, for its kustomize, and the Kyverno CLI of the
-# engine, which it installs), the Helm of blueprint-release.yaml for release-own-tree, and nothing else. A guard that needs another tool (Node), the Go of another module or a
+# engine, which it installs), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
 # secret, or that reads the pull request itself, runs elsewhere: go-lint.yaml,
 # console-lint.yaml, check-lock-stages.yaml, redact-guard.yml, pull-request-guards.yaml.
 #
@@ -534,7 +534,8 @@ jobs:
       # release-own-tree runs the dependency build of the release, whose two paths are Helm's,
       # so it sets up the Helm of blueprint-release.yaml (the guard stops on another version;
       # in `go test ./...` above, its two tests that need it skip, here they must run).
-      # No step after it runs helm.
+      # Of the steps after it, only product-reads-only also runs helm (it renders the product
+      # charts with this Helm, and its tests that need helm run there, never skip).
       - name: 'release-own-tree | Set up the Helm of the release'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
@@ -627,6 +628,12 @@ jobs:
       - name: 'handover-kit | Self-tests of the hand-over scenario against this tree (a slot the local pack''s own kit gains and the reduced kit lacks fails prune_tree here, not only in the job handover-hermetic, which no pull request runs)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: make -C tests/hermetic/handover self-test
+      - name: 'product-reads-only | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && PRODUCT_READS_ONLY_TOOLS=required go test -count=1 ./cmd/product-reads-only
+      - name: 'product-reads-only | G-P6: what a product chart renders with its default and test values holds no ClusterRole, ClusterRoleBinding or binding to a ClusterRole, no wildcard and no verb but get, list and watch'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/product-reads-only
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

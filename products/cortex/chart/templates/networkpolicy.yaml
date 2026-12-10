@@ -1,0 +1,40 @@
+{{- /*
+Egress the Organization's baseline policy does not admit: the S3 endpoint of the originals bucket.
+The baseline already admits the same namespace, cluster DNS, OpenBao, the model gateway and the
+API server; policies add up, so this one only adds the bucket's port, and cluster DNS so that it
+is complete on its own. It selects every Pod of the release, the function test's included, and
+renders whenever networkPolicy.enabled is true, bound or not, so no Pod of the release is unfenced.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-cortex
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.objectStorage.namespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ int64 .Values.networkPolicy.objectStorage.port }}
+{{- end }}

@@ -111,7 +111,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/catalyst-migrator | - | - | - | - |
 | products/chargeback | bp-chargeback, docrender (docrender/chart) | bp-chargeback | unlisted | 13f |
 | products/continuum | bp-continuum | bp-continuum (chart/blueprint.yaml) | listed | 62 |
-| products/cortex | - | - | - | - |
+| products/cortex | bp-cortex | bp-cortex | listed | - |
 | products/fingate | - | - | - | - |
 | products/machine-runner | - | - | - | - |
 | products/openova-flow | - | - | - | - |
