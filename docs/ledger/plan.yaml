@@ -42491,7 +42491,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-320, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109, ACC-121, PRD-512]
+  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-320, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109, ACC-121, PRD-504, PRD-512]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -45835,7 +45835,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, CLD-143, SOV-723, SOV-724, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-137, SVC-320, CTL-207, CTL-620, CTL-815, INF-160, INF-410, ACC-121, PRD-512]
+  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, CLD-143, SOV-723, SOV-724, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-137, SVC-320, CTL-207, CTL-620, CTL-815, INF-160, INF-410, ACC-121, PRD-504, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -46256,7 +46256,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-221]
-  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SVC-320, INF-160, INF-410, ACC-121, PRD-512]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SVC-320, INF-160, INF-410, ACC-121, PRD-504, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -48114,7 +48114,10 @@ packages:
   - core/controllers/organization/internal/controller/sa_client_test.go
   - core/controllers/organization/internal/iacbootstrap/openbao_store.go
   - core/controllers/organization/internal/iacbootstrap/openbao_store_test.go
+  - docs/ledger/plan/found/PRD-504.md
+  - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/config-desired-render.sh
+  - platform/openbao/chart/tests/policy-templates-render.sh
   - platform/openbao/chart/values.yaml
   - products/fingate/cmd/fingate-registrar/**
   - products/fingate/internal/registrar/**
@@ -48127,9 +48130,9 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "out=\"$(cd core/controllers/organization && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestReconcile_SAClient_Written|TestReconcile_SAClient_WrittenAgain|TestReconcile_SAClient_SecondWriter|TestReconcile_SAClient_Refused|TestReconcile_SAClient_CallFailures|TestReconcile_SAClient_Combinations|TestReconcile_SAClient_WithRealmProfile|TestReconcile_SAClient_OwnRealmOnly|TestReconcile_SAClient_RecheckRequeue|TestSteadyWake|TestSecretDue|TestServiceAccountClientClosedLists|TestLiveKeycloakServiceAccountClientMade|TestLiveKeycloakServiceAccountClientCorrected|TestLiveKeycloakServiceAccountClientCreateRace|TestLiveKeycloakServiceAccountClientRefusedBeforeAnyRequest|TestLiveKeycloakServiceAccountClientFailures|TestSecretMadeAt|TestOpenBaoSecretStoreWrittenAt|TestOpenBaoSecretStorePut|TestOpenBaoSecretStoreRefusesOtherPaths|TestOpenBaoSecretStoreLoginRefused|TestRoleIsAProducerOfBpOpenbao)$' ./internal/controller/ ./internal/iacbootstrap/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestReconcile_SAClient_Written|TestReconcile_SAClient_WrittenAgain|TestReconcile_SAClient_SecondWriter|TestReconcile_SAClient_Refused|TestReconcile_SAClient_CallFailures|TestReconcile_SAClient_Combinations|TestReconcile_SAClient_WithRealmProfile|TestReconcile_SAClient_OwnRealmOnly|TestReconcile_SAClient_RecheckRequeue|TestSteadyWake|TestSecretDue|TestServiceAccountClientClosedLists|TestLiveKeycloakServiceAccountClientMade|TestLiveKeycloakServiceAccountClientCorrected|TestLiveKeycloakServiceAccountClientCreateRace|TestLiveKeycloakServiceAccountClientRefusedBeforeAnyRequest|TestLiveKeycloakServiceAccountClientFailures|TestSecretMadeAt|TestOpenBaoSecretStoreWrittenAt|TestOpenBaoSecretStorePut|TestOpenBaoSecretStoreRefusesOtherPaths|TestOpenBaoSecretStoreLoginRefused|TestRoleIsAProducerOfBpOpenbao) ' <<<\"$out\")\" = 23 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd core/controllers/organization && NO_COLOR=1 go test -count=1 ./...)"
+    run: "out=\"$(cd core/controllers/organization && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestLiveKeycloak_InitialAccessTokens|TestLiveKeycloak_AllowRegistrationMapper|TestLiveKeycloak_RecoverRegistrationToken|TestLiveKeycloak_DeleteServiceAccountClient|TestOpenBaoSecretStoreWrittenAt|TestOpenBaoSecretStorePut|TestOpenBaoSecretStoreRefusesOtherPaths|TestOpenBaoSecretStoreLoginRefused|TestOpenBaoSecretStoreDelete|TestRegistrar_Granted|TestRegistrar_Steady|TestRegistrar_Renewed|TestRegistrar_Recovered|TestRegistrar_RecoverRefusedForOtherClients|TestRegistrar_TakenBackOnEntryRemoval|TestRegistrar_TakeBackFailsAtEachStep|TestRegistrar_ReleaseFailsClosed|TestRegistrar_DeletedOrganizationKeptWhileACredentialRemains|TestRegistrar_Refused|TestRegistrar_NotGrantable|TestRegistrarRetry|TestRegistrationTokenFresh|TestReconcile_SAClient_RecheckRequeue|TestSteadyWake|TestClientRegistrarClosedList|TestRoleIsAProducerOfBpOpenbao)$' ./internal/controller/ ./internal/iacbootstrap/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestLiveKeycloak_InitialAccessTokens|TestLiveKeycloak_AllowRegistrationMapper|TestLiveKeycloak_RecoverRegistrationToken|TestLiveKeycloak_DeleteServiceAccountClient|TestOpenBaoSecretStoreWrittenAt|TestOpenBaoSecretStorePut|TestOpenBaoSecretStoreRefusesOtherPaths|TestOpenBaoSecretStoreLoginRefused|TestOpenBaoSecretStoreDelete|TestRegistrar_Granted|TestRegistrar_Steady|TestRegistrar_Renewed|TestRegistrar_Recovered|TestRegistrar_RecoverRefusedForOtherClients|TestRegistrar_TakenBackOnEntryRemoval|TestRegistrar_TakeBackFailsAtEachStep|TestRegistrar_ReleaseFailsClosed|TestRegistrar_DeletedOrganizationKeptWhileACredentialRemains|TestRegistrar_Refused|TestRegistrar_NotGrantable|TestRegistrarRetry|TestRegistrationTokenFresh|TestReconcile_SAClient_RecheckRequeue|TestSteadyWake|TestClientRegistrarClosedList|TestRoleIsAProducerOfBpOpenbao) ' <<<\"$out\")\" = 26 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd core/controllers/organization && NO_COLOR=1 go test -count=1 ./...)"
   - id: A2
-    run: "out=\"$(cd products/fingate && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestRepresentation|TestOwned|TestApplyCreatesThenHoldsStill|TestApplyUpdatesOnlyWhatDiffers|TestApplyDisablesAndNeverCreatesDisabled|TestApplyDisablesLeftoversAndLeavesOthers|TestApplyOneFailureLeavesTheOthers|TestApplyCreateRace|TestApplyCreateWithoutLocation|TestApplySignIn|TestApplySignInAnswers|TestApplyListsEveryPage|TestDiffers|TestCheckRequest|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestClients|TestRunPasses|TestRunSweeps|TestMigrationFiles|TestOpenRefusesABadAddress|TestRunKeepsTheClientsAndSignsTheRequests|TestRunWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRunRefusesABadStart)$' ./internal/registrar/... ./cmd/fingate-registrar/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestRepresentation|TestOwned|TestApplyCreatesThenHoldsStill|TestApplyUpdatesOnlyWhatDiffers|TestApplyDisablesAndNeverCreatesDisabled|TestApplyDisablesLeftoversAndLeavesOthers|TestApplyOneFailureLeavesTheOthers|TestApplyCreateRace|TestApplyCreateWithoutLocation|TestApplySignIn|TestApplySignInAnswers|TestApplyListsEveryPage|TestDiffers|TestCheckRequest|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestClients|TestRunPasses|TestRunSweeps|TestMigrationFiles|TestOpenRefusesABadAddress|TestRunKeepsTheClientsAndSignsTheRequests|TestRunWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRunRefusesABadStart) ' <<<\"$out\")\" = 32 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd products/fingate && NO_COLOR=1 go test -count=1 ./...)"
+    run: "out=\"$(cd products/fingate && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestRunKeepsTheClientsAndSignsTheRequests|TestRunWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRunRefusesABadStart|TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestRepresentation|TestOwned|TestRegistrationLifecycle|TestRegistrationCreateFailures|TestRegistrationAnswers|TestDiffers|TestDiffersMappersAndRoles|TestOverlay|TestCheckRequest|TestNames|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestOpenBaoSignIn|TestTransit|TestOnePredicate|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestClients|TestClientsFailures|TestRunPasses|TestRunSweeps|TestMigrationFiles|TestOpenRefusesABadAddress)$' ./internal/registrar/... ./cmd/fingate-registrar/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestRunKeepsTheClientsAndSignsTheRequests|TestRunWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRunRefusesABadStart|TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestRepresentation|TestOwned|TestRegistrationLifecycle|TestRegistrationCreateFailures|TestRegistrationAnswers|TestDiffers|TestDiffersMappersAndRoles|TestOverlay|TestCheckRequest|TestNames|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestOpenBaoSignIn|TestTransit|TestOnePredicate|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestClients|TestClientsFailures|TestRunPasses|TestRunSweeps|TestMigrationFiles|TestOpenRefusesABadAddress) ' <<<\"$out\")\" = 32 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd products/fingate && NO_COLOR=1 go test -count=1 ./...)"
   rollback: revert
   adr: null
   due: null
@@ -48137,9 +48140,9 @@ packages:
     files: 60
     lines: 8200
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: Keycloak clients for approved applications, certificate requests signed through the PKI role, issuance status; own client secret read from a mounted file.
+  delivers: Keycloak clients for approved applications made only through the realm's client-registration service, certificate requests signed through a PKI role in the partner's name, issuance status; the registrar's tokens read from mounted files.
 - id: PRD-505
   title: Authorisation conformance workflow
   area: PRD
