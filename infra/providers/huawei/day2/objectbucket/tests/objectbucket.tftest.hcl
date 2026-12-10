@@ -42,8 +42,9 @@ variables {
 # The defaults: a private bucket the cloud will not empty on delete, named
 # after the prefix, the region and the name; a user whose only
 # grant is the bucket's policy; a key kept out of any file; and a binding of
-# exactly the keys of object-storage v1 (ca.crt empty), never read back, whose
-# delete removes every version.
+# exactly the keys of object-storage v1 (ca.crt empty), written only where no
+# binding is (cas 0), never read back, made before the binding it
+# replaces is deleted, and whose delete removes every version.
 run "bucket_key_and_binding" {
   command = apply
 
@@ -74,6 +75,10 @@ run "bucket_key_and_binding" {
   assert {
     condition     = vault_kv_secret_v2.binding.mount == "mounted" && vault_kv_secret_v2.binding.name == "shop/shared/binding-media/e1" && vault_kv_secret_v2.binding.disable_read == true && vault_kv_secret_v2.binding.delete_all_versions == true
     error_message = "The binding is not written to binding_path, is read back, or keeps older versions on delete."
+  }
+  assert {
+    condition     = length(vault_kv_secret_v2.binding.options) == 1 && vault_kv_secret_v2.binding.options["cas"] == "0"
+    error_message = "The binding is not written only where no binding is (cas 0): it could overwrite a binding another writer holds."
   }
   assert {
     condition = nonsensitive(jsondecode(vault_kv_secret_v2.binding.data_json)) == {
@@ -304,10 +309,40 @@ run "refuses_versioning_with_retention" {
   expect_failures = [huaweicloud_obs_bucket.this]
 }
 
-run "refuses_name_prefix_the_bucket_cannot_start_with" {
+# The FQDN of 36 characters, the longest whose bucket started with name_prefix
+# before the hashed form: its bucket keeps that name, name_prefix itself
+# (54 characters) and the hash. The Go test TestObjectBucketNames_ModuleLiterals
+# (products/catalyst/bootstrap/api/internal/providers/huawei) asserts the
+# same names for the wipe.
+run "fqdn_36_keeps_its_name" {
   command = plan
   variables {
-    name_prefix = "catalyst-a-very-long-sovereign-name-example-test-0123abcd"
+    name_prefix = "catalyst-acme-sovereign-regionals-omani-works-0123abcd"
+  }
+  assert {
+    condition     = output.bucket == "catalyst-acme-sovereign-regionals-omani-works-0123abcd-54ac6b0b"
+    error_message = "The bucket of an FQDN of 36 characters is not named as before the hashed form: it would be replaced."
+  }
+}
+
+# The FQDN of 37 characters, the shortest the module refused before: the
+# prefix is cut to 36 characters and closed by the first 8 hex of its sha256.
+run "fqdn_37_hashed" {
+  command = plan
+  variables {
+    name_prefix = "catalyst-acme-sovereign-region-one-omani-works-0123abcd"
+  }
+  assert {
+    condition     = output.bucket == "catalyst-acme-sovereign-region-one-o-41a50a7b-region-a-54ac6b0b"
+    error_message = "The bucket of an FQDN of 37 characters is not named by the hashed prefix the wipe selects."
+  }
+}
+
+# The only name the module refuses is one the cloud refuses.
+run "refuses_name_the_cloud_refuses" {
+  command = plan
+  variables {
+    name_prefix = "Catalyst_t01-0123abcd"
   }
   expect_failures = [huaweicloud_obs_bucket.this]
 }

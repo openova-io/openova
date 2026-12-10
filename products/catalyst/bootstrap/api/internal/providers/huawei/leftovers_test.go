@@ -35,6 +35,7 @@ func cleanAnswers() map[string]string {
 		"/security-groups":     `{"security_groups":[{"name":"default"}]}`,
 		"/os-keypairs":         `{"keypairs":[{"keypair":{"name":"bastion-openova-kp"}}]}`,
 		"/vpc/peerings":        `{"peerings":[]}`,
+		"/v3/users":            `{"users":[{"name":"admin"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`,
 		"/":                    buckets("catalyst-t1-omani-works-0123abce"),
 	}
 }
@@ -88,9 +89,9 @@ func TestListLeftoversCleanAccount(t *testing.T) {
 		}
 	}
 	want := []string{"servers", "volumes", "addresses", "load_balancers", "nat_gateways", "networks",
-		"security_groups", "keypairs", "peerings", "buckets"}
-	if !reflect.DeepEqual(kinds, want) || used["servers"] != 2 || used["addresses"] != 2 || used["buckets"] != 1 {
-		t.Fatalf("kinds %v, used %v; want %v, servers 2, addresses 2, buckets 1", kinds, used, want)
+		"security_groups", "keypairs", "peerings", "iam_users", "buckets"}
+	if !reflect.DeepEqual(kinds, want) || used["servers"] != 2 || used["addresses"] != 2 || used["buckets"] != 1 || used["iam_users"] != 2 {
+		t.Fatalf("kinds %v, used %v; want %v, servers 2, addresses 2, buckets 1, iam_users 2", kinds, used, want)
 	}
 }
 
@@ -105,6 +106,7 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 	a["/security-groups"] = `{"security_groups":[{"name":"` + lp + `-a-sg"}]}`
 	a["/os-keypairs"] = `{"keypairs":[{"keypair":{"name":"` + lp + `-key"}}]}`
 	a["/vpc/peerings"] = `{"peerings":[{"name":"` + lp + `-peer-1"}]}`
+	a["/v3/users"] = `{"users":[{"name":"catalyst-0123abcd-ob-54ac6b0bf93"},{"name":"catalyst-0123abce-ob-54ac6b0bf93"}]}`
 	a["/"] = buckets(lp, "catalyst-t1-omani-works-0123abce")
 	fakeCloud(t, a)
 	r, err := New().ListLeftovers(context.Background(), leftoverSpec)
@@ -119,9 +121,34 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left"}, "addresses": {"10.0.0.1", "10.0.0.2"},
 		"load_balancers": {lp + "-elb-primary"}, "nat_gateways": {lp + "-a-nat"}, "networks": {lp + "-a-vpc"},
 		"security_groups": {lp + "-a-sg"}, "keypairs": {lp + "-key"}, "peerings": {lp + "-peer-1"}, "buckets": {lp},
+		"iam_users": {"catalyst-0123abcd-ob-54ac6b0bf93"},
 	}
-	if !reflect.DeepEqual(got, want) || r.LeftoverCount() != 12 {
-		t.Fatalf("%d leftovers\n got %v\nwant %v (12)", r.LeftoverCount(), got, want)
+	if !reflect.DeepEqual(got, want) || r.LeftoverCount() != 13 {
+		t.Fatalf("%d leftovers\n got %v\nwant %v (13)", r.LeftoverCount(), got, want)
+	}
+}
+
+// A Sovereign whose FQDN is longer than 36 characters: its ObjectBucket
+// buckets carry the hashed prefix, and the sweep names them; another
+// deployment's hashed bucket of the same FQDN it never names.
+func TestListLeftoversNamesHashedBuckets(t *testing.T) {
+	spec := leftoverSpec
+	spec.SovereignFQDN = "acme-sovereign-region-one.omani.works"
+	own := "catalyst-acme-sovereign-region-one-o-41a50a7b-region-a-54ac6b0b"
+	a := cleanAnswers()
+	a["/"] = buckets(own, "catalyst-acme-sovereign-region-one-o-f9ae8264-region-a-54ac6b0b")
+	fakeCloud(t, a)
+	r, err := New().ListLeftovers(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	for _, k := range r.Kinds {
+		if k.Kind == "buckets" && !reflect.DeepEqual(k.Leftovers, []string{own}) {
+			t.Fatalf("buckets %v, want %v", k.Leftovers, []string{own})
+		}
+	}
+	if r.LeftoverCount() != 1 {
+		t.Fatalf("%d leftovers, want the one hashed bucket", r.LeftoverCount())
 	}
 }
 
@@ -135,6 +162,7 @@ func TestListLeftoversFailsClosed(t *testing.T) {
 		"an answer that is not JSON": {"/security-groups", `<html>`},
 		"a list cut short":           {"/cloudvolumes/detail", `{"count":3,"volumes":[{"name":"a"}]}`},
 		"the bucket listing fails":   {"/", "!500 "},
+		"the IAM user listing fails": {"/v3/users", `!403 {"users":[]}`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

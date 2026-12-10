@@ -105,6 +105,7 @@ var installationFields = map[string]bool{
 	"spec.compute.defaults": true,
 	"spec.network.apiCIDRs": true,
 	"spec.registry":         true,
+	"spec.services":         true,
 }
 
 // Profile is a cloud profile, an installation document or an effective
@@ -143,7 +144,38 @@ type Spec struct {
 	Registry             *Registry     `json:"registry,omitempty"`
 	Bootstrap            Bootstrap     `json:"bootstrap"`
 	Capabilities         Capabilities  `json:"capabilities"`
+	Services             *Services     `json:"services,omitempty"`
 	Day2                 Day2          `json:"day2"`
+}
+
+// Services says, per composite kind in the plural and lower case, whether the
+// cloud offers the kind's managed form. A kind with no entry is not offered.
+type Services struct {
+	ObjectBuckets *Service `json:"objectbuckets,omitempty"`
+}
+
+// Service is one entry of spec.services: available, and the reason when not.
+type Service struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// Service returns the entry of spec.services for a composite kind (the kind
+// ObjectBucket reads spec.services.objectbuckets) and whether the profile has
+// one.
+func (s Spec) Service(compositeKind string) (Service, bool) {
+	if s.Services == nil {
+		return Service{}, false
+	}
+	var e *Service
+	switch strings.ToLower(compositeKind) + "s" {
+	case "objectbuckets":
+		e = s.Services.ObjectBuckets
+	}
+	if e == nil {
+		return Service{}, false
+	}
+	return *e, true
 }
 
 // API holds the endpoints of an installation.

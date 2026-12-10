@@ -2874,6 +2874,40 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-object-bucket-managed",
+    "slug": "object-bucket-managed",
+    "title": "Object storage (managed)",
+    "summary": "Buckets of the cloud's own object storage, one per consumer, each with its own access key.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": true,
+    "contextSchema": {
+      "kind": "bucket",
+      "valuesKey": "buckets",
+      "needs": [
+        "name"
+      ],
+      "produces": [
+        "binding"
+      ]
+    },
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-oidc-gate",
     "slug": "oidc-gate",
     "title": "oidc-gate",
@@ -4705,6 +4739,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/netbird/blueprint.yaml",
   "platform/network-policies/blueprint.yaml",
   "platform/newapi/blueprint.yaml",
+  "platform/object-bucket-managed/blueprint.yaml",
   "platform/object-bucket/blueprint.yaml",
   "platform/oidc-gate/blueprint.yaml",
   "platform/openbao/blueprint.yaml",

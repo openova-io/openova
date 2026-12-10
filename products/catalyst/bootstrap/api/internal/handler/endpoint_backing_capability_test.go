@@ -122,6 +122,9 @@ func TestCreateInstance_CapabilityBackingCreate(t *testing.T) {
 		t.Fatalf("Applications = %v, want [wiki wiki-archive wiki-objects]", got)
 	}
 	consumer := getApp(t, h, "wiki")
+	// One create of an Organization whose mark is empty: the two bindings of object-storage take its epochs 1
+	// and 2 (the consumer's bindings are walked first, by alias), each the same in the consumer and its provider.
+	epochOf := map[string]string{"archive": "e1", "objects": "e2"}
 	for alias, retention := range map[string]int64{"objects": 30, "archive": 0} {
 		provider := getApp(t, h, "wiki-"+alias)
 		if bp, _, _ := unstructured.NestedString(provider.Object, "spec", "blueprintRef", "name"); bp != "bp-object-bucket" {
@@ -131,7 +134,7 @@ func TestCreateInstance_CapabilityBackingCreate(t *testing.T) {
 		wantEntry := map[string]interface{}{
 			"name": "wiki", "capability": "object-storage", "contract": "v1", "alias": alias,
 			"consumer":   map[string]interface{}{"blueprint": "bp-wordpress", "application": "wiki", "namespace": "acme", "mode": "shared"},
-			"binding":    map[string]interface{}{"path": "mounted/data/acme/shared/binding-" + alias + "/e1"},
+			"binding":    map[string]interface{}{"path": "mounted/data/acme/shared/binding-" + alias + "/" + epochOf[alias]},
 			"versioning": false, "retentionDays": retention,
 		}
 		if len(buckets) != 1 || !reflect.DeepEqual(buckets[0], wantEntry) {
@@ -139,7 +142,7 @@ func TestCreateInstance_CapabilityBackingCreate(t *testing.T) {
 		}
 		binding, _, _ := unstructured.NestedMap(consumer.Object, "spec", "parameters", "bindings", alias)
 		wantBinding := map[string]interface{}{"capability": "object-storage", "contract": "v1",
-			"path": "mounted/data/acme/shared/binding-" + alias + "/e1", "mountPath": "/bindings/" + alias}
+			"path": "mounted/data/acme/shared/binding-" + alias + "/" + epochOf[alias], "mountPath": "/bindings/" + alias}
 		if !reflect.DeepEqual(binding, wantBinding) {
 			t.Fatalf("consumer bindings.%s = %#v, want %#v", alias, binding, wantBinding)
 		}

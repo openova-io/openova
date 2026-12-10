@@ -90,6 +90,11 @@
           "blueprint": "bp-object-bucket",
           "contract": "v1",
           "implementation": "in-cluster"
+        },
+        {
+          "blueprint": "bp-object-bucket-managed",
+          "contract": "v1",
+          "implementation": "cloud-native"
         }
       ]
     },

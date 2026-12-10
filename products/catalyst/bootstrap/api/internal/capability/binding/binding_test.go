@@ -63,8 +63,11 @@ func TestPlan(t *testing.T) {
 }
 
 func TestPath(t *testing.T) {
-	if got := Path("acme", "objects"); got != "mounted/data/acme/shared/binding-objects/e1" {
+	if got := Path("acme", "objects", 7); got != "mounted/data/acme/shared/binding-objects/e7" {
 		t.Fatalf("Path = %q", got)
+	}
+	if got := PendingPath("acme", "objects", "object-storage"); got != "mounted/data/acme/shared/binding-objects/e{object-storage}" {
+		t.Fatalf("PendingPath = %q", got)
 	}
 	if got := MountPath("objects"); got != "/bindings/objects" {
 		t.Fatalf("MountPath = %q", got)
@@ -91,7 +94,7 @@ func TestWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]interface{}{"replicas": int64(2), "bindings": map[string]interface{}{"objects": map[string]interface{}{
-		"capability": "object-storage", "contract": "v1", "path": "mounted/data/acme/shared/binding-objects/e1", "mountPath": "/bindings/objects"}}}
+		"capability": "object-storage", "contract": "v1", "path": "mounted/data/acme/shared/binding-objects/e{object-storage}", "mountPath": "/bindings/objects"}}}
 	if got := app["spec"].(map[string]interface{})["parameters"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("parameters = %#v\nwant %#v", got, want)
 	}

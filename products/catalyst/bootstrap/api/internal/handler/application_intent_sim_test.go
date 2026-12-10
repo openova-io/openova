@@ -55,8 +55,8 @@ func (f *fluxSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Resul
 	}
 	apps := f.cluster().Resource(ApplicationGVR()).Namespace(c.Repo.Owner)
 	for _, fc := range c.Files {
-		if !strings.HasPrefix(fc.Path, "intent/") {
-			continue // the earlier pipeline's files (vcluster/...) are not Applications
+		if !strings.HasPrefix(fc.Path, "intent/") || !strings.HasSuffix(fc.Path, ".yaml") {
+			continue // the earlier pipeline's files (vcluster/...) and the epoch mark (Flux applies only YAML) are not Applications
 		}
 		name := strings.TrimSuffix(path.Base(fc.Path), ".yaml")
 		if cur, gerr := apps.Get(ctx, name, metav1.GetOptions{}); fc.Op == gitwrite.OpDelete && f.hold && gerr == nil {

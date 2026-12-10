@@ -138,8 +138,9 @@ type ApplicationEdit struct {
 // *gitwrite.ConflictError) and no live object without a file (ErrExists); a
 // later one that has a file or runs is kept as it is. Every file is checked against
 // its schema and its Blueprint's configSchema before the commit, so a refusal
-// commits nothing. A file that moved before the commit (not the first) is
-// read again, up to three times.
+// commits nothing; a Context that names a binding path another Context of the
+// tree names is ErrPathTaken. A file that moved before the commit (not the
+// first) is read again, up to three times.
 func CreateApplications(ctx context.Context, d Deps, org string, objs []*unstructured.Unstructured, author gitwrite.Identity, via gitwrite.Via, edits ...ApplicationEdit) (Outcome, error) {
 	if d.Git == nil || d.Cache == nil || len(objs) == 0 || objs[0] == nil {
 		return Outcome{}, fmt.Errorf("%w: CreateApplications needs Git, Cache and an object", ErrInvalid)
@@ -151,11 +152,15 @@ func CreateApplications(ctx context.Context, d Deps, org string, objs []*unstruc
 		}
 	}
 	for try := 0; ; try++ {
-		files, err := createFiles(ctx, d, org, objs, edits)
+		files, mark, err := createFiles(ctx, d, org, objs, edits)
 		if err != nil {
 			return Outcome{}, err
 		}
-		out, err := commitFiles(ctx, d, org, files, summary("Create", name), author, via, true)
+		var extra []gitwrite.FileChange
+		if mark != nil {
+			extra = append(extra, *mark)
+		}
+		out, err := commitFiles(ctx, d, org, files, summary("Create", name), author, via, true, extra...)
 		var conflict *gitwrite.ConflictError
 		if errors.As(err, &conflict) && conflict.Path != ApplicationPath(name) && try < updateRetries {
 			continue
@@ -166,11 +171,17 @@ func CreateApplications(ctx context.Context, d Deps, org string, objs []*unstruc
 
 // createFiles reads and checks the files of a create: each new Application
 // that has no file yet, with AbsentSHA, and each edited file, with its blob.
-func createFiles(ctx context.Context, d Deps, org string, objs []*unstructured.Unstructured, edits []ApplicationEdit) ([]appFile, error) {
+// Every pending binding path of them takes its epoch from the mark of org
+// (EpochsPath); the raised mark is returned to be committed with them.
+func createFiles(ctx context.Context, d Deps, org string, objs []*unstructured.Unstructured, edits []ApplicationEdit) ([]appFile, *gitwrite.FileChange, error) {
+	ep, err := readEpochs(ctx, d, org)
+	if err != nil {
+		return nil, nil, err
+	}
 	var files []appFile
 	for i, o := range objs {
 		if o == nil {
-			return nil, fmt.Errorf("%w: a nil Application", ErrInvalid)
+			return nil, nil, fmt.Errorf("%w: a nil Application", ErrInvalid)
 		}
 		if i > 0 {
 			_, _, err := d.Git.Read(ctx, gitwrite.OrgIntent(org), TenantRepo(org), ApplicationPath(o.GetName()))
@@ -178,25 +189,41 @@ func createFiles(ctx context.Context, d Deps, org string, objs []*unstructured.U
 				continue
 			}
 			if !errors.Is(err, gitwrite.ErrNotFound) {
-				return nil, err
+				return nil, nil, err
 			}
 		}
+		o = &unstructured.Unstructured{Object: ep.assign(o.Object).(map[string]interface{})}
 		if err := check(d, o); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		files = append(files, appFile{o, gitwrite.AbsentSHA})
 	}
 	for _, e := range edits {
 		if e.Mutate == nil {
-			return nil, fmt.Errorf("%w: the edit of Application %s has no Mutate", ErrInvalid, e.Name)
+			return nil, nil, fmt.Errorf("%w: the edit of Application %s has no Mutate", ErrInvalid, e.Name)
 		}
-		obj, sha, err := editFile(ctx, d, org, e.Name, e.Mutate)
+		mutate := e.Mutate
+		obj, sha, err := editFile(ctx, d, org, e.Name, func(u *unstructured.Unstructured) error {
+			if err := mutate(u); err != nil {
+				return err
+			}
+			u.Object = ep.assign(u.Object).(map[string]interface{})
+			return nil
+		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		files = append(files, appFile{obj, sha})
 	}
-	return files, nil
+	written := make([]*unstructured.Unstructured, 0, len(files))
+	for _, f := range files {
+		written = append(written, f.obj)
+	}
+	mark, err := ep.guard(written)
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, mark, nil
 }
 
 // appFile is one Application file of a commit and its precondition.
@@ -208,7 +235,8 @@ type appFile struct {
 // commitFiles commits files to the repository of org in one commit, each with
 // its own precondition, the label of Flux and the change-id annotation. With
 // wait it waits up to SyncWait until the cache shows each carrying the change.
-func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg string, author gitwrite.Identity, via gitwrite.Via, wait bool) (Outcome, error) {
+// extra are files of the same commit that Flux never applies (EpochsPath).
+func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg string, author gitwrite.Identity, via gitwrite.Via, wait bool, extra ...gitwrite.FileChange) (Outcome, error) {
 	out := Outcome{ChangeID: gitwrite.NewChangeID()}
 	change := gitwrite.Change{Scope: gitwrite.OrgIntent(org), Repo: TenantRepo(org), Summary: msg, Author: author, ChangeID: out.ChangeID, Via: via}
 	var ws []waitTarget
@@ -233,6 +261,7 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 		out.Targets = append(out.Targets, Target{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(), Path: path, Op: gitwrite.OpUpsert})
 		ws = append(ws, waitTarget{kind: "application", namespace: obj.GetNamespace(), name: obj.GetName(), wantID: out.ChangeID})
 	}
+	change.Files = append(change.Files, extra...)
 	res, err := d.Git.Commit(ctx, change)
 	if err != nil {
 		return Outcome{}, err
@@ -250,14 +279,27 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 // UpdateApplication reads the file of Application name, applies mutate to it, checks it
 // and commits it. With ifMatch the file must have that blob SHA; without it a
 // conflict is retried up to three times, each time on the file read again. A
-// missing file is gitwrite.ErrNotFound.
+// missing file is gitwrite.ErrNotFound; a Context that names a binding path
+// another Context of the tree names is ErrPathTaken. Each try reads the mark
+// (EpochsPath) and the tree first and the file after them; an update that
+// writes, changes or drops a Context is checked on that tree and commits the
+// mark with the file, under the mark's blob, so a writer that committed a
+// Context after the read makes the commit conflict on the mark: that conflict
+// is retried, and the check runs again on the fresh tree, whether or not
+// ifMatch was given. A mark that cannot be read refuses only an update that
+// touches a Context.
 func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, mutate func(*unstructured.Unstructured) error, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if d.Git == nil || d.Cache == nil || mutate == nil {
 		return Outcome{}, fmt.Errorf("%w: UpdateApplication needs Git, Cache and mutate", ErrInvalid)
 	}
 	scope, repo := gitwrite.OrgIntent(org), TenantRepo(org)
 	for try := 0; ; try++ {
-		obj, sha, err := editFile(ctx, d, org, name, mutate)
+		ep, readErr := readEpochs(ctx, d, org)
+		var before []pathUse
+		obj, sha, err := editFile(ctx, d, org, name, func(u *unstructured.Unstructured) error {
+			before = contextPaths(u)
+			return mutate(u)
+		})
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -265,8 +307,24 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 		if want == "" {
 			want = sha
 		}
-		out, err := Submit(ctx, d, scope, repo, []*unstructured.Unstructured{obj}, nil, applicationPathOf, summary("Update", name), author, via, want, nil)
-		if gitwrite.IsConflict(err) && ifMatch == "" && try < updateRetries {
+		var mark *gitwrite.FileChange
+		if len(before) > 0 || len(contextPaths(obj)) > 0 {
+			if readErr != nil {
+				return Outcome{}, readErr
+			}
+			if mark, err = ep.guard([]*unstructured.Unstructured{obj}); err != nil {
+				return Outcome{}, err
+			}
+		}
+		var out Outcome
+		if mark == nil {
+			out, err = Submit(ctx, d, scope, repo, []*unstructured.Unstructured{obj}, nil, applicationPathOf, summary("Update", name), author, via, want, nil)
+		} else {
+			markFile := *mark
+			out, err = commitFiles(ctx, d, org, []appFile{{obj, want}}, summary("Update", name), author, via, true, markFile)
+		}
+		var conflict *gitwrite.ConflictError
+		if gitwrite.IsConflict(err) && (ifMatch == "" || (errors.As(err, &conflict) && conflict.Path == EpochsPath)) && try < updateRetries {
 			continue
 		}
 		return out, err
@@ -362,7 +420,38 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 	if len(files) == 0 {
 		return nil, nil
 	}
-	out, err := commitFiles(ctx, d, org, files, "Adopt existing Applications", gitwrite.Identity{}, gitwrite.ViaController, wait)
+	// Adopted files that name a Context are checked on the tree read after the mark, and the mark is committed
+	// with them: a path another Context names is ErrPathTaken and nothing is adopted; a conflict on the mark is
+	// read and checked again.
+	objs := make([]*unstructured.Unstructured, 0, len(files))
+	contexts := false
+	for _, f := range files {
+		objs = append(objs, f.obj)
+		contexts = contexts || len(contextPaths(f.obj)) > 0
+	}
+	var out Outcome
+	for try := 0; ; try++ {
+		var extra []gitwrite.FileChange
+		if contexts {
+			ep, err := readEpochs(ctx, d, org)
+			if err != nil {
+				return nil, err
+			}
+			mark, err := ep.guard(objs)
+			if err != nil {
+				return nil, err
+			}
+			if mark != nil {
+				extra = append(extra, *mark)
+			}
+		}
+		out, err = commitFiles(ctx, d, org, files, "Adopt existing Applications", gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
+		var conflict *gitwrite.ConflictError
+		if errors.As(err, &conflict) && conflict.Path == EpochsPath && try < updateRetries {
+			continue
+		}
+		break
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +513,8 @@ func Refusal(err error) (int, map[string]any) {
 		status, code = http.StatusServiceUnavailable, "intent-not-configured"
 	case errors.Is(err, ErrExists):
 		status, code = http.StatusConflict, "application-exists"
+	case errors.Is(err, ErrPathTaken):
+		status, code = http.StatusConflict, "binding-path-taken"
 	case errors.As(err, &conflict):
 		status, code = http.StatusConflict, "conflict"
 		body["currentRevision"] = conflict.Current

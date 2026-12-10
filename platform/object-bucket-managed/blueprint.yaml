@@ -1,0 +1,34 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-object-bucket-managed
+spec:
+  version: 0.1.0
+  class: data-service
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Object storage (managed)
+    summary: Buckets of the cloud's own object storage, one per consumer, each with its own access key.
+  provides:
+    - capability: object-storage
+      contract: v1
+      implementation: cloud-native
+  shareable: true
+  contextSchema:
+    kind: bucket
+    valuesKey: buckets
+    needs: [name]
+    produces: [binding]
+  # One ObjectBucket per Context in catalyst-infra (chart value namespace), where the pack's
+  # Composition finds its variable files; one instance serves every consumer, as in-cluster.
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: '{{.AppName}}-{{.InstanceID}}'
+    isolationLevel: namespace
+  manifests:
+    chart: bp-object-bucket-managed
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}

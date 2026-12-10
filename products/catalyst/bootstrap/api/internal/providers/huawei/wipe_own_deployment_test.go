@@ -61,9 +61,12 @@ func owInventory() []*owRes {
 			r("vpc", o+"-vpc", p+"-me-east-215-a-vpc", o, "", false),
 			r("subnet", o+"-subnet", p+"-me-east-215-a-subnet", o, o+"-vpc", false),
 			r("peering", o+"-peer", p+"-peer-1a2b3c4d", o, o+"-vpc", false),
-			r("keypair", p+"-key", p+"-key", o, "", false))
+			r("keypair", p+"-key", p+"-key", o, "", false),
+			// The IAM user of an ObjectBucket bucket: catalyst-<dep8>-ob-<hash11>.
+			r("user", o+"-user", "catalyst-"+p[len(p)-8:]+"-ob-54ac6b0bf93", o, "", false))
 	}
 	return append(out,
+		r("user", "admin", "admin", "none", "", false),
 		// The pre-flight's NAT address of A, allocated outside the state.
 		r("eip", "A-rotated", "catalyst-aaaaaaaa-nat-preflight-1", "A", "", false),
 		// C's addresses: created, DOWN, not bound yet.
@@ -227,6 +230,10 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bdAnswer(w, 200, map[string]any{"keypairs": list})
 	case m == http.MethodDelete && len(seg) >= 2 && seg[len(seg)-2] == "os-keypairs":
 		c.touch(w, "keypair", last, call)
+	case m == http.MethodGet && strings.HasSuffix(p, "/v3/users"):
+		named("user", "users")
+	case m == http.MethodDelete && len(seg) >= 3 && seg[len(seg)-3] == "v3" && seg[len(seg)-2] == "users":
+		c.touch(w, "user", last, call)
 	default:
 		c.t.Errorf("unexpected %s", call)
 		bdAnswer(w, 405, nil)
@@ -237,7 +244,10 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // that holds A's bucket, keeps the released addresses' cooldown store in
 // the test's folder.
 func owServe(t *testing.T, cloud *owCloud) {
-	s3 := &obsFakeS3{bucket: owPA, exists: true}
+	owServeBucket(t, cloud, &obsFakeS3{bucket: owPA, exists: true})
+}
+
+func owServeBucket(t *testing.T, cloud *owCloud, s3 *obsFakeS3) {
 	api, obs := httptest.NewTLSServer(cloud), httptest.NewTLSServer(s3.handler())
 	origAPI, origOBS := endpointFor, obsEndpointFor
 	endpointFor = func(string, string, string) string { return api.URL }
@@ -293,6 +303,45 @@ func TestWipe_TouchesOnlyItsOwnDeployment(t *testing.T) {
 	}
 	if !out.VerifiedZeroOrphans || len(out.ResidualOrphans) != 0 {
 		t.Errorf("VerifiedZeroOrphans %v, residuals %v; want true and none: the objects of B, C and nobody are not A's orphans", out.VerifiedZeroOrphans, out.ResidualOrphans)
+	}
+}
+
+// A Sovereign whose FQDN is longer than 36 characters: its ObjectBucket
+// bucket carries the hashed prefix (objectBucketPrefix). The wipe of A
+// removes that bucket and A's IAM user, and leaves B's user and the account's
+// own user.
+func TestWipe_LongFQDNLeavesNoBucketAndNoIAMUser(t *testing.T) {
+	const fqdn = "acme-sovereign-region-one.omani.works"
+	bucket := "catalyst-acme-sovereign-region-one-o-e6d2f78f-region-a-54ac6b0b"
+	cloud := &owCloud{t: t, may: "A", res: []*owRes{
+		{kind: "user", id: "A-user", name: "catalyst-aaaaaaaa-ob-54ac6b0bf93", owner: "A"},
+		{kind: "user", id: "B-user", name: "catalyst-bbbbbbbb-ob-54ac6b0bf93", owner: "B"},
+		{kind: "user", id: "admin", name: "admin", owner: "none"},
+	}}
+	s3 := &obsFakeS3{bucket: bucket, exists: true, listed: true}
+	owServeBucket(t, cloud, s3)
+	orig := tofuDestroy
+	tofuDestroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return nil }
+	t.Cleanup(func() { tofuDestroy = orig })
+
+	out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: fqdn,
+		Creds: providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}}, nil)
+	if err != nil {
+		t.Fatalf("Wipe: %v", err)
+	}
+	if !s3.bucketDel.Load() || len(out.S3Buckets) != 1 || out.S3Buckets[0] != bucket {
+		t.Errorf("deleted %v (bucket gone: %v); want the hashed bucket %s", out.S3Buckets, s3.bucketDel.Load(), bucket)
+	}
+	if alive, _ := cloud.owLeft("A"); len(alive) != 0 {
+		t.Errorf("after the wipe of A the cloud still holds %v of A", alive)
+	}
+	for _, o := range []string{"B", "none"} {
+		if _, gone := cloud.owLeft(o); len(gone) != 0 {
+			t.Errorf("the wipe of A removed %v of %s", gone, o)
+		}
+	}
+	if got := out.ProviderPurge["iam_users"]; len(got) != 1 || got[0] != "catalyst-aaaaaaaa-ob-54ac6b0bf93" {
+		t.Errorf("iam_users %v; want A's user only", got)
 	}
 }
 

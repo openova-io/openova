@@ -1,0 +1,52 @@
+package intent
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// ErrPathTaken: a Context names a binding path that another Context of the Organization's tree names already.
+// One binding path has one writer, the provider Application whose Context names it. The check runs on the tree
+// read after the mark (EpochsPath), and the commit carries the mark: see EpochsPath.
+var ErrPathTaken = errors.New("intent: a binding path is named by two Contexts")
+
+// pathUse is the binding path one Context names: the Application, the field of the Context, the path, and the
+// capability the Context names ("" when it names none).
+type pathUse struct{ app, field, path, capability string }
+
+// contextPaths returns the binding path of every Context of obj, in a fixed order: each object under
+// spec.parameters with a string binding.path. A consumer's spec.parameters.bindings reads a path and names no
+// Context.
+func contextPaths(obj *unstructured.Unstructured) []pathUse {
+	var out []pathUse
+	var walk func(v interface{}, at string)
+	walk = func(v interface{}, at string) {
+		switch t := v.(type) {
+		case map[string]interface{}:
+			if b, ok := t["binding"].(map[string]interface{}); ok {
+				if p, ok := b["path"].(string); ok && p != "" {
+					c, _ := t["capability"].(string)
+					out = append(out, pathUse{obj.GetName(), at, p, c})
+				}
+			}
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(t[k], at+"."+k)
+			}
+		case []interface{}:
+			for i, x := range t {
+				walk(x, fmt.Sprintf("%s[%d]", at, i))
+			}
+		}
+	}
+	params, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "parameters")
+	walk(params, "spec.parameters")
+	return out
+}

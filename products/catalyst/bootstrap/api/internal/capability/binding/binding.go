@@ -25,18 +25,27 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
-
-// firstEpoch is the epoch of a binding the install route creates. A rotation writes a new epoch; that is the
-// secrets area's work, not the install route's.
-const firstEpoch = 1
 
 // Path is the OpenBao path of one binding, in the mounted tier of the secrets area:
 // mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>. One object at that path holds exactly the
-// contract keys. The install route computes it; nothing else does.
-func Path(consumerNamespace, alias string) string {
-	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/e%d", consumerNamespace, alias, firstEpoch)
+// contract keys, written by the one provider Application whose Context names it.
+func Path(consumerNamespace, alias string, epoch int) string {
+	return fmt.Sprintf("%se%d", pathStem(consumerNamespace, alias), epoch)
+}
+
+// PendingPath is the path the install route writes into a Context and a consumer's binding: its epoch is the
+// pending one of the capability (intent.PendingEpoch), which the commit that creates them replaces by an epoch
+// of the Organization never handed out before. So every provider Application writes a path of its own.
+func PendingPath(consumerNamespace, alias, capabilityName string) string {
+	return pathStem(consumerNamespace, alias) + intent.PendingEpoch(capabilityName)
+}
+
+func pathStem(consumerNamespace, alias string) string {
+	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/", consumerNamespace, alias)
 }
 
 // MountPath is where a consumer container mounts the files of one binding.
@@ -60,6 +69,10 @@ type Resolved struct {
 var embeddedIndex = sync.OnceValues(func() (capability.Index, error) {
 	return capability.LoadIndex(catalog.CapabilitiesJSON())
 })
+
+// ProvidersDir is the directory of the cloud profiles Resolve reads the Sovereign's cloud services from:
+// cloudprofile.DefaultDir; tests repoint it.
+var ProvidersDir = cloudprofile.DefaultDir
 
 // Resolve checks a request against the consumer Blueprint's spec.requires and resolves every element of sels
 // that names a capability to one implementation. It writes nothing, so a refused request leaves no provider
@@ -111,7 +124,10 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 			if err != nil {
 				return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: "blueprint-unavailable", Message: err.Error()}
 			}
-			reg = capability.NewRegistry(idx, bps, nil, capability.NoCloudProfile{})
+			// A cloud-native implementation is offered only where the cloud profile of this Sovereign
+			// says the cloud offers its service (spec.services).
+			avail := capability.FromCloudProfile(ctx, idx, ProvidersDir, cloudprofile.InstallationFromCluster(client))
+			reg = capability.NewRegistry(idx, bps, nil, avail)
 		}
 		impl, err := reg.Resolve(sel.Capability, sel.Implementation)
 		if errors.Is(err, capability.ErrWrongCapability) {
@@ -180,7 +196,7 @@ func ContextEntry(r *Resolved, consumerBlueprint, consumerApp, consumerNS, conte
 		"contract":   r.Contract,
 		"alias":      r.Alias,
 		"consumer":   map[string]interface{}{"blueprint": consumerBP, "application": consumerApp, "namespace": consumerNS, "mode": "shared"},
-		"binding":    map[string]interface{}{"path": Path(consumerNS, r.Alias)},
+		"binding":    map[string]interface{}{"path": PendingPath(consumerNS, r.Alias, r.Capability)},
 	}
 	for k, v := range r.Context {
 		e[k] = v
@@ -197,7 +213,7 @@ func Add(bindings map[string]interface{}, r *Resolved, consumerNS string) {
 	bindings[r.Alias] = map[string]interface{}{
 		"capability": r.Capability,
 		"contract":   r.Contract,
-		"path":       Path(consumerNS, r.Alias),
+		"path":       PendingPath(consumerNS, r.Alias, r.Capability),
 		"mountPath":  MountPath(r.Alias),
 	}
 }

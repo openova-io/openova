@@ -2919,6 +2919,53 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-object-bucket-managed
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: data-service
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Object storage (managed)
+    summary: Buckets of the cloud's own object storage, one per consumer, each with its own access key.
+  provides:
+  - capability: object-storage
+    contract: v1
+    implementation: cloud-native
+  shareable: true
+  contextSchema:
+    kind: bucket
+    valuesKey: buckets
+    needs: [name]
+    produces: [binding]
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
+    isolationLevel: namespace
+  manifests:
+    chart: bp-object-bucket-managed
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-object-bucket-managed
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-openbao
   labels:
     catalyst.openova.io/managed-by: catalog-seed

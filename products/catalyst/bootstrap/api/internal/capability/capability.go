@@ -87,6 +87,9 @@ type Index interface {
 	DefaultImplementation(capability string) string
 	// Title returns the screen label of a capability; empty for an unknown capability.
 	Title(capability string) string
+	// CompositeKind returns the kind of the capability's composite resource (ObjectBucket); empty for an
+	// unknown capability or one without a composite.
+	CompositeKind(capability string) string
 }
 
 type index struct {
@@ -157,6 +160,8 @@ func (x *index) DefaultImplementation(capability string) string {
 }
 
 func (x *index) Title(capability string) string { return x.byName[capability].Title }
+
+func (x *index) CompositeKind(capability string) string { return x.byName[capability].CompositeKind }
 
 // versionNumber is N of a contract version vN; 0 when it is not of that form.
 func versionNumber(v string) int {
