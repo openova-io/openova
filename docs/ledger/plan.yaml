@@ -12950,8 +12950,17 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/cutover.go
   - products/catalyst/bootstrap/api/internal/handler/cutover_internal.go
   - products/catalyst/bootstrap/api/internal/handler/cutover_phase_independent_test.go
-  - products/catalyst/bootstrap/api/internal/lifecycle/release/release-run.sh
+  - products/catalyst/bootstrap/api/internal/lifecycle/release/**
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_job.go
   - products/catalyst/bootstrap/api/internal/lifecycle/release_objects_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_scripts_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_rbac_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_mechanism_fixture_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_run_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_test.go
+  - core/cmd/sovereign-ops/internal/pivot/world_test.go
+  - core/cmd/sovereign-ops/internal/flip/flip_test.go
+  - platform/self-sovereign-cutover/DESIGN.md
   - scripts/cutover-copy-functions.sh
   - tests/hermetic/provider-package-copy/**
   - docs/ledger/deleted-paths.txt
@@ -12979,7 +12988,7 @@ packages:
     files: 110
     lines: 18500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Cutover step 03 keeps its status re-seed and its settled-roll pre-flight and copies the release in both regions with sovereign-ops closure-copy; the release mechanism copies with the same command; the enumeration templates and the prewarm values are gone; the steps gitea-mirror, harbor-projects and gitea-token-mint are deleted with their templates, so the chart renders four steps in order; the API writes the phase Independent together with cutoverComplete.
 - id: SOV-265
@@ -14241,7 +14250,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CLD-176, SOV-435]
-  after: []
+  after: [SOV-260]
   touches:
   - core/cmd/sovereign-ops/internal/pivot/**
   - core/cmd/sovereign-ops/internal/release/**
