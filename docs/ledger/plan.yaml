@@ -39670,7 +39670,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-203, SOV-724, AIP-141]
-  after: [FND-011, FND-152, FND-193, FND-203, FND-204, CLD-107, CLD-114, CLD-143, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SOV-330, SEC-104, SEC-212, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-250, SEC-257, SEC-259, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-096, NET-135, NET-162, NET-163, SVC-270, SVC-275, CTL-041, CTL-126, CTL-130, CTL-132, CTL-182, CTL-202, CTL-203, CTL-204, CTL-250, CTL-260, CTL-346, CTL-420, CTL-801, AIP-226, AIP-321, INF-050, INF-160, ACC-103, ACC-111, PRD-208, PRD-306, PRD-504, PRD-511]
+  after: [FND-011, FND-152, FND-193, FND-203, FND-204, CLD-107, CLD-114, CLD-143, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SOV-330, SEC-104, SEC-212, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-250, SEC-257, SEC-259, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-096, NET-135, NET-162, NET-163, SVC-270, SVC-275, CTL-041, CTL-126, CTL-130, CTL-132, CTL-182, CTL-202, CTL-203, CTL-204, CTL-250, CTL-260, CTL-346, CTL-420, CTL-801, AIP-226, AIP-280, AIP-321, INF-050, INF-160, ACC-103, ACC-111, PRD-208, PRD-306, PRD-504, PRD-511]
   touches:
   - clusters/_template/bootstrap-kit/86-bp-kagent.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -40376,24 +40376,35 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [AIP-203, FND-203]
-  after: [FND-011, AIP-141, AIP-145, AIP-270, AIP-275, AIP-320, AIP-321, PRD-208, PRD-306]
+  after: [FND-011]
   touches:
   - platform/model-gateway/chart/**
   - platform/kagent/chart/**
+  - platform/network-policies/chart/templates/allow/opentelemetry.yaml
+  - platform/network-policies/chart/tests/collector-otlp-flow.sh
+  - docs/ledger/plan/done/AIP-280.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "yq -N 'select(.kind == \"HelmRelease\") | .spec.releaseName + \".\" + .spec.targetNamespace' clusters/_template/bootstrap-kit/20-opentelemetry.yaml"
+    expect: "opentelemetry.opentelemetry"
+  acceptance:
+  - id: A1
+    run: "bash scripts/helm-dep.sh build platform/model-gateway/chart > /dev/null && bash platform/model-gateway/chart/tests/render.sh platform/model-gateway/chart && grep -q -F 'name: model-tracing' platform/model-gateway/chart/templates/policies.yaml"
+  - id: A2
+    run: "bash scripts/helm-dep.sh build platform/kagent/chart > /dev/null && bash platform/kagent/chart/tests/render.sh platform/kagent/chart && grep -q -F '.Values.telemetry.tracesURL' platform/kagent/chart/templates/configmap.yaml"
+  - id: A3
+    run: "bash platform/network-policies/chart/tests/collector-otlp-flow.sh platform/network-policies/chart"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: gen_ai.* trace attributes exported
+  delivers: The model gateway's proxy and the kagent controller and agent runtimes export their traces, with the gen_ai.* span attributes, over OTLP gRPC to the OpenTelemetry collector of their own region, and the network policies of both ends admit that flow.
 - id: AIP-285
   title: A usage record lands in the billing engine
   area: AIP
