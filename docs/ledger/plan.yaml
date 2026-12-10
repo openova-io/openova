@@ -308,7 +308,7 @@ epics:
 - id: CTL-200
   title: 'Epic: one Organization pipeline'
   wave: W1c
-  packages: [CTL-201, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-209]
+  packages: [CTL-201, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-209, CTL-208]
 - id: CMP-040
   title: 'Epic: model and posture hub'
   wave: W2
@@ -29834,13 +29834,27 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-207, SOV-240]
-  after: [FND-011, CLD-030, CLD-106, CLD-113, CLD-175, SOV-035, SOV-322, SEC-060, SEC-212, NET-080, NET-131, SVC-040, SVC-190, SVC-205, CTL-132, CTL-333, CMP-074, BSS-040, AIP-120, INF-135, INF-230]
+  after: [FND-011, FND-095, FND-096, FND-152, FND-156, FND-203, FND-208, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-114, CLD-124, CLD-143, CLD-144, CLD-168, CLD-175, SOV-035, SOV-182, SOV-183, SOV-242, SOV-260, SOV-322, SOV-331, SOV-340, SOV-430, SEC-060, SEC-061, SEC-104, SEC-105, SEC-205, SEC-212, SEC-216, SEC-234, SEC-242, SEC-255, SEC-265, NET-040, NET-041, NET-071, NET-080, NET-081, NET-131, NET-133, NET-170, NET-191, NET-195, NET-196, NET-213, NET-221, NET-222, NET-223, NET-224, NET-226, NET-227, SVC-020, SVC-040, SVC-041, SVC-080, SVC-090, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-320, SVC-360, CTL-020, CTL-038, CTL-126, CTL-132, CTL-182, CTL-190, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-333, CTL-340, CTL-345, CTL-346, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-041, CMP-042, CMP-045, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-071, BSS-101, BSS-104, BSS-107, BSS-113, BSS-124, BSS-141, BSS-201, AIP-040, AIP-041, AIP-070, AIP-111, AIP-116, AIP-120, AIP-141, AIP-156, AIP-157, AIP-170, AIP-171, AIP-202, AIP-203, AIP-226, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, INF-160, INF-170, INF-230, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, ACC-122, PRD-030, PRD-201, PRD-203, PRD-304, PRD-501, PRD-504, PRD-508, PRD-511]
   touches:
   - products/catalyst/chart/templates/org-services/org-repo-gitrepository.yaml
   - org-repo-kustomization.yaml
   - gitea-org-repo-bootstrap-job.yaml
   - products/catalyst/chart/values.yaml
   - docs/ledger/deleted-paths.txt
+  - products/catalyst/chart/templates/org-services/catalog-sovereign-repo-bootstrap-job.yaml
+  - products/catalyst/chart/templates/**
+  - products/catalyst/chart/tests/**
+  - core/controllers/organization/**
+  - core/controllers/cmd/**
+  - products/catalyst/bootstrap/api/internal/handler/organization_provisioning.go
+  - products/catalyst/bootstrap/api/internal/handler/organization_gitops.go
+  - products/catalyst/bootstrap/api/internal/handler/organization_*
+  - docs/ledger/org-pipeline-parity.md
+  - scripts/baselines/**
+  - scripts/service-model-baseline.yaml
+  - tests/hermetic/org-tenants-source/**
+  - .github/workflows/test-org-tenants-source.yaml
+  - docs/ledger/plan/found/CTL-208.md
   resources: []
   flips: []
   implements: []
@@ -29850,7 +29864,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 70
+    lines: 5000
   repeatable: false
   ticket_rev: 0
   dropped: false
