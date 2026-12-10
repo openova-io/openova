@@ -515,6 +515,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	}
 	out.S3Buckets = append(out.S3Buckets, removed...)
 
+	// Step 3b — the IAM users of the ObjectBucket module's buckets, after the
+	// buckets whose policies name them.
+	purgeIAMUsers(client, hw, region, scope, progress, out)
+
 	// Step 4 (#5028) — the detached volumes of the storage driver.
 	p.reapDetachedVolumes(ctx, spec, hw, region, progress)
 
@@ -2565,19 +2569,66 @@ func purgeVPCPeerings(ctx context.Context, client *http.Client, hw hwCreds, regi
 	}
 }
 
+// purgeIAMUsers deletes the IAM users of the deployment's ObjectBucket
+// buckets (catalyst-<dep8>-ob-<hash>, infra/providers/huawei/day2/objectbucket):
+// a user goes with its access keys. A user of another deployment carries
+// another dep8 and is never selected. Failures are recorded in out.Errors.
+func purgeIAMUsers(client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
+	base := endpointFor("iam", region, hw.Domain) + "/v3/users"
+	resp, status, err := doSignedRequest(client, hw, http.MethodGet, base, nil)
+	if err != nil {
+		out.Errors = append(out.Errors, "list IAM users: "+err.Error())
+		return
+	}
+	if status != http.StatusOK {
+		out.Errors = append(out.Errors, fmt.Sprintf("list IAM users: status %d: %s", status, snippet(resp, 240)))
+		return
+	}
+	var decoded struct {
+		Users []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(resp, &decoded); err != nil {
+		out.Errors = append(out.Errors, "decode IAM user list: "+err.Error())
+		return
+	}
+	for _, u := range decoded.Users {
+		if !scope.ownsObjectBucket(u.Name) {
+			continue
+		}
+		_, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, base+"/"+u.ID, nil)
+		if dErr != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: %s", u.Name, dErr))
+			continue
+		}
+		if dStatus >= 400 && dStatus != http.StatusNotFound {
+			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: status %d", u.Name, dStatus))
+			continue
+		}
+		out.ProviderPurge["iam_users"] = append(out.ProviderPurge["iam_users"], u.Name)
+		progress("deleted IAM user " + u.Name)
+	}
+}
+
 // purgeOBSBuckets empties + deletes the OBS buckets whose name carries the
-// deployment's identity (BucketNameForSovereign: catalyst-<fqdn>-<dep8>) and
-// returns their names. The Sovereign's prefix alone would also match the
-// bucket of every other deployment of the FQDN. Same minio-go client
-// internal/hetzner/buckets.go uses.
+// deployment's identity (BucketNameForSovereign: catalyst-<fqdn>-<dep8>; an
+// ObjectBucket bucket of a long FQDN carries the hashed prefix of
+// objectBucketPrefix) and returns their names. The Sovereign's prefix alone
+// would also match the bucket of every other deployment of the FQDN. Same
+// minio-go client internal/hetzner/buckets.go uses.
 func purgeOBSBuckets(ctx context.Context, endpoint string, hw hwCreds, region string, scope deploymentScope, progress func(msg string)) ([]string, error) {
 	if strings.TrimSpace(hw.AccessKey) == "" || strings.TrimSpace(hw.SecretKey) == "" {
 		return nil, errors.New("obs access/secret keys are empty")
 	}
+	// The call settings' transport, as step 0 and the leftover lister use: it
+	// honours the installation document's insecureTLS.
 	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(hw.AccessKey, hw.SecretKey, ""),
-		Secure: true,
-		Region: region,
+		Creds:     credentials.NewStaticV4(hw.AccessKey, hw.SecretKey, ""),
+		Secure:    true,
+		Region:    region,
+		Transport: httpClientFor(hw).Transport,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("construct minio client: %w", err)

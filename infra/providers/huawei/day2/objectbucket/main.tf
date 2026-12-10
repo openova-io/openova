@@ -6,6 +6,8 @@
 # The order is the safety of the two edges:
 # - make: user, key, bucket with its policy, binding. A consumer finds the
 #   binding only once the bucket and its key exist, never the other way round.
+#   The binding is written only where no binding is (cas 0), and a new
+#   binding path is written before the old one is deleted.
 # - delete: binding, bucket, key, user. force_destroy is off, so the cloud
 #   refuses to delete a bucket that still holds an object (BucketNotEmpty) and
 #   the run fails with that word: the binding is gone, the bucket, its objects,
@@ -27,14 +29,23 @@ locals {
   cloud_region = var.regions[0].cloud_region
   obs_endpoint = "https://obs.${local.cloud_region}.${var.cloud_api_domain}"
 
+  # The prefix of the bucket names: name_prefix itself while it is at most 54
+  # characters (an FQDN of at most 36), so every bucket named before the
+  # hashed form keeps its name. A longer name_prefix is cut to 36 characters,
+  # its trailing dashes trimmed, and closed by the first 8 hex of its sha256:
+  # at most 45 characters, stable and of one deployment only. The wipe selects
+  # both forms (objectBucketPrefix in
+  # products/catalyst/bootstrap/api/internal/providers/huawei/deployment_scope.go).
+  prefix = length(var.name_prefix) <= 54 ? var.name_prefix : "${replace(substr(var.name_prefix, 0, 36), "/-+$/", "")}-${substr(sha256(var.name_prefix), 0, 8)}"
+
   # Bucket names are global to the cloud and the regions of a Sovereign share
   # one cloud region, so the region code is part of the name. The name starts
-  # with name_prefix, by which the wipe finds and empties the bucket; the hash
+  # with the prefix, by which the wipe finds and empties the bucket; the hash
   # of region and name keeps two claims apart when the readable part is cut to
   # fit 63 characters or when dashes make two joins alike. A new binding path
   # moves the binding only: the bucket, its key and its user stay.
   hash     = sha256("${var.region_code}/${var.bucket_name}")
-  readable = "${var.name_prefix}-${var.region_code}-${var.bucket_name}"
+  readable = "${local.prefix}-${var.region_code}-${var.bucket_name}"
   bucket   = "${replace(substr(local.readable, 0, min(length(local.readable), 54)), "/-+$/", "")}-${substr(local.hash, 0, 8)}"
 
   # The cloud limits an IAM user name to 32 characters: 9 + 8 + 4 + 11.
@@ -106,21 +117,37 @@ resource "huaweicloud_obs_bucket" "this" {
       condition     = !(var.versioning && var.retention_days > 0)
       error_message = "retention_days ${var.retention_days} with versioning true is not offered by the in-cluster implementation (platform/object-bucket/chart/files/context.sh), so a Context with both could not move between the two. Choose one."
     }
+    # What the cloud refuses: a name of other than lowercase letters, digits,
+    # dots and dashes, or one that does not start and end with a letter or a
+    # digit. The length is never refused: the readable part is cut to 54
+    # characters, so the name is at most 63.
     precondition {
-      condition     = startswith(local.bucket, "${var.name_prefix}-")
-      error_message = "name_prefix ${var.name_prefix} is longer than 53 characters: the bucket name would not start with it and the wipe would not find the bucket."
+      condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", local.bucket))
+      error_message = "The bucket name ${local.bucket} is refused by the cloud: only lowercase letters, digits, dots and dashes, starting and ending with a letter or a digit."
     }
   }
 }
 
 # The binding, written as the producer provider-opentofu. It is never read
-# back (the producer may not read), and its delete removes every version and
-# the metadata, so no older version of the key survives the claim.
+# back (the producer may not read), and it is created only where no binding
+# is: the write carries cas 0, so the store refuses it on a path that already
+# holds a version and nothing is overwritten. One writer per path is given by
+# the install route, not by this module: every provider Application's Context
+# names a path of an epoch never handed out before, and no two Contexts name
+# one path. So this module's delete, which removes every version and the
+# metadata, only ever deletes the binding it wrote. A move never leaves the
+# consumer without a binding: a new path is written before the old one is
+# deleted.
 resource "vault_kv_secret_v2" "binding" {
   mount               = "mounted"
   name                = trimprefix(var.binding_path, "mounted/data/")
   disable_read        = true
   delete_all_versions = true
+  options             = { cas = "0" }
+
+  lifecycle {
+    create_before_destroy = true
+  }
 
   # Every key of object-storage v1, as bp-object-bucket writes them
   # (platform/object-bucket/chart/files/context.sh): a consumer's

@@ -2570,12 +2570,13 @@ checks:
 - id: SVC-G02
   title: Capability swap
   owner: SVC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Capability swap
+  implementation: tests/acceptance/sovereign/internal/suite/check_svc_swap.go
   implemented_by: SVC-260
   delivered_by: SVC-290
 - id: SVC-G03

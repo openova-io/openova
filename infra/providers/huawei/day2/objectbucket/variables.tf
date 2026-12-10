@@ -60,7 +60,7 @@ variable "region_code" {
 
 variable "name_prefix" {
   type        = string
-  description = "The prefix of the pack's resource names (infra/providers/PROVIDER-INTERFACE.md, section 3), by which the wipe finds every instance."
+  description = "The prefix of the pack's resource names (infra/providers/PROVIDER-INTERFACE.md, section 3), by which the wipe finds every instance. A prefix longer than 54 characters is shortened in the bucket name by its hash, a form the wipe also finds."
 }
 
 variable "deployment_id" {

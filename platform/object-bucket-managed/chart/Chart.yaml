@@ -1,0 +1,22 @@
+apiVersion: v2
+name: bp-object-bucket-managed
+version: 0.1.0
+appVersion: "0.1.0"
+description: |
+  The managed implementation of capability object-storage, contract v1
+  (platform/_capabilities/object-storage.yaml): one bucket of the cloud's own
+  object storage for each Context, each with its own key that may act on that
+  bucket only. The chart writes one ObjectBucket (compose.openova.io) per
+  Context; the Composition the cloud's pack installs makes the bucket and the
+  key and writes the binding to OpenBao. No key passes through this chart.
+type: application
+keywords: [catalyst, blueprint, object-storage, s3, managed, capability, crossplane]
+annotations:
+  # Every template is Catalyst-authored: no upstream subchart.
+  catalyst.openova.io/no-upstream: "true"
+  # With no Context (buckets: []) the chart renders nothing;
+  # chart/tests/render.sh renders the ObjectBuckets.
+  catalyst.openova.io/smoke-render-mode: default-off
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

@@ -1,0 +1,22 @@
+# bp-object-bucket-managed: buckets of the cloud's own object storage, one per Context, each with its
+# own key (docs/adr/0020, S4, S7 and S9). The chart writes one ObjectBucket per Context
+# (platform/crossplane-claims/chart/templates/xrds/objectbucket.yaml); the pack of the region's
+# cloud composes it into a Workspace of its module day2/objectbucket, which makes the bucket and the
+# key and writes the binding.
+
+# The Contexts of this Application, in the canonical shape the install API writes into
+# spec.parameters.buckets. Nothing else writes this list.
+#   - name: <consumer Application>              the ObjectBucket's name begins with ob-<name>
+#     capability: object-storage                must be object-storage
+#     contract: v1                              must be v1
+#     alias: <requires[].alias of the consumer>
+#     consumer: {blueprint: <name>, application: <name>, namespace: <ns>, mode: shared}
+#     binding:
+#       path: mounted/data/<consumer.namespace>/shared/binding-<alias>/e<N>
+#     versioning: false                         context field of object-storage v1
+#     retentionDays: 0                          context field; 0 = objects never expire, at most 255
+buckets: []
+
+# The release must run in this namespace when it has a Context: an ObjectBucket lives in the
+# namespace of the pack's variable files, where its Composition puts the Workspace.
+namespace: catalyst-infra

@@ -80,6 +80,8 @@ var leftoverListings = []leftoverListing{
 		return itemString(kp, "name"), own(itemString(kp, "name"))
 	}},
 	{"peerings", "vpc", "/v2.0/vpc/peerings", "peerings", leftoverByName},
+	// The IAM users of the ObjectBucket module's buckets.
+	{"iam_users", "iam", "/v3/users", "users", leftoverByName},
 }
 
 // listItems runs one listing call and returns its items, failing closed.
@@ -150,7 +152,16 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 		return nil, errors.New("huawei leftovers: the Sovereign FQDN and a deployment id of at least 8 characters are required")
 	}
 	prefix := "catalyst-" + strings.ReplaceAll(fqdn, ".", "-") + "-" + dep[:8]
-	own := func(name string) bool { return name == prefix || strings.HasPrefix(name, prefix+"-") }
+	scope, err := newDeploymentScope(fqdn, dep)
+	if err != nil {
+		return nil, fmt.Errorf("huawei leftovers: %w", err)
+	}
+	// The ObjectBucket module's buckets of the hashed prefix and its IAM users
+	// carry the deployment's identity in a form the plain prefix does not
+	// select.
+	own := func(name string) bool {
+		return name == prefix || strings.HasPrefix(name, prefix+"-") || scope.ownsObjectBucket(name)
+	}
 	report := &providers.LeftoverReport{NamePrefix: prefix}
 	collect := func(l leftoverListing, items []map[string]any) {
 		labels := []string{}

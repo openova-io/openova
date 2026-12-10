@@ -7,7 +7,11 @@
 #                holds it) and versioning, make a key
 #                that may act on this bucket only, and write the nine keys of object-storage v1 to
 #                BINDING_PATH as the OpenBao producer. A key whose binding exists is kept, so a
-#                re-run never changes the key a running consumer holds.
+#                re-run never changes the key a running consumer holds. The binding is only created
+#                where none is: the run reads the path's metadata (never its data) and writes with
+#                cas 0, so the store refuses a write on a path that already holds a binding, and
+#                nothing is overwritten. The install route gives each provider Application a path of
+#                its own (an epoch never handed out before), so the path's one writer is this Context.
 #   MODE=remove  delete the key and the binding; the bucket and its objects are kept.
 #
 # weed shell exits 0 even when its command fails; its line "error: ..." on stderr is the failure.
@@ -142,6 +146,8 @@ esac
 
 if [ "$has_user" = yes ] && [ "$has_binding" = yes ]; then
   key=kept
+elif [ "$has_binding" = yes ]; then
+  fail "binding $BINDING_PATH exists but user $USER_NAME does not: a binding is never written over, a new key needs a new binding path"
 else
   if [ "$has_user" = yes ]; then
     wsh /dev/null s3.configure -user="$USER_NAME" -delete -apply || fail "delete user $USER_NAME: $(oneline "$W/err")"
@@ -150,12 +156,13 @@ else
   sk=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
   wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions=Read,Write,List,Tagging \
     -access_key="$ak" -secret_key="$sk" -apply || fail "make the key of user $USER_NAME: $(oneline "$W/err")"
-  printf '{"data":{"type":"s3","provider":%s,"endpoint":%s,"region":%s,"bucket":"%s","path-style":"true","access-key-id":"%s","secret-access-key":"%s","ca.crt":%s}}' \
+  printf '{"data":{"type":"s3","provider":%s,"endpoint":%s,"region":%s,"bucket":"%s","path-style":"true","access-key-id":"%s","secret-access-key":"%s","ca.crt":%s},"options":{"cas":0}}' \
     "$PROVIDER_JSON" "$ENDPOINT_JSON" "$REGION_JSON" "$BUCKET" "$ak" "$sk" "$CA_JSON" >"$W/binding.json"
   code=$(bao POST "$BINDING_PATH" "$W/binding.json")
   rm -f "$W/binding.json"
   case $code in
   200 | 204) key=made ;;
+  400) fail "write binding $BINDING_PATH: refused, the path already holds a binding (cas 0), nothing is written over" ;;
   *) fail "write binding $BINDING_PATH: HTTP $code $(oneline "$W/curl")" ;;
   esac
 fi

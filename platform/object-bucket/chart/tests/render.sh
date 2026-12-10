@@ -9,7 +9,8 @@
 #    helm template has no cluster, so the removal Job (lookup of the live list) is not rendered;
 #    S8 runs the same script with MODE=remove. The weed stub refuses what weed 4.22 refuses
 #    (-collection on a /buckets/ prefix, a ttl outside 1-255) and can lose a write of the rule
-#    file to another Job (S9).
+#    file to another Job (S9). The curl stub refuses a write with cas 0 on a path that holds a
+#    binding, as OpenBao's KV v2 does, so a binding is never written over (S10, S11).
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 TMP=$(mktemp -d)
@@ -196,7 +197,16 @@ fi
 grep -q -x 'X-Vault-Token: tok-1' "$header" || { printf 403; exit 0; }
 case $method/$path in
 GET/mounted/metadata/*) [ -e "$STATE/kv/${path#mounted/metadata/}" ] && printf 200 || printf 404 ;;
-POST/mounted/data/*) mkdir -p "$(dirname "$STATE/kv/${path#mounted/data/}")"; cp "$body" "$STATE/kv/${path#mounted/data/}"; printf 200 ;;
+POST/mounted/data/*)
+  f=$STATE/kv/${path#mounted/data/}
+  mkdir -p "$(dirname "$f")"
+  # Another writer writes the path between the run's read of the metadata and its write.
+  [ -e "$STATE/write-between" ] && echo '{"data":{"access-key-id":"FOREIGN"}}' >"$f"
+  # KV v2 check-and-set: cas 0 is refused on a path that holds a version; no cas overwrites.
+  if [ -e "$f" ] && [ "$(jq -r '.options.cas // "none"' "$body")" = 0 ]; then
+    echo '{"errors":["check-and-set parameter did not match the current version"]}' >"$out"; printf 400; exit 0
+  fi
+  cp "$body" "$f"; printf 200 ;;
 DELETE/mounted/metadata/*) if [ -e "$STATE/kv/${path#mounted/metadata/}" ]; then rm "$STATE/kv/${path#mounted/metadata/}"; printf 204; else printf 404; fi ;;
 *) printf 405 ;;
 esac
@@ -247,6 +257,7 @@ check "S1 the binding holds exactly the nine keys of object-storage v1, with tha
     '{type:"s3",provider:"bp-object-bucket",endpoint:"http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333",region:"us-east-1",bucket:$b,"path-style":"true","access-key-id":$k,"secret-access-key":$s,"ca.crt":""}')"
 check "S1 no key value is printed" bash -c '! grep -q -F -e "$1" -e "$2" "$3"' _ "$ukey" "$usecret" "$TMP/s1.out"
 check "S1 no request reads a value of OpenBao" bash -c '! grep -q "^GET mounted/data/" "$1"' _ "$STATE/curl.log"
+check "S1 the binding is written only where none is: cas 0" test "$(jq -c .options "$KV" 2>/dev/null)" = '{"cas":0}'
 
 check "S2 a second run exits 0" runs "$TMP/one.yaml" "$TMP/s2.out"
 check "S2 it keeps the bucket and the key whose binding exists" \
@@ -316,6 +327,21 @@ check "S9 it says so after 5 writes, and makes no key and no binding" \
   test "$(tail -n 1 "$TMP/s9b.out")" = "OBJECT-BUCKET fail acme/probe/objects storage rule of bucket $B1: not held by the filer after 5 writes" -a ! -e "$STATE/users/$B1" -a ! -e "$KV"
 check "S9 the stub refuses -collection on a /buckets/ prefix, as weed 4.22 does" \
   test "$(printf 'fs.configure -locationPrefix=/buckets/x/ -collection=x -apply\n' | STATE=$STATE "$STUB/bin/weed" shell 2>&1 >/dev/null)" = "error: one s3 bucket goes to one collection and not customizable"
+
+# One writer per binding path: a binding is never written over.
+reset_state
+mkdir -p "$(dirname "$KV")"
+echo '{"data":{"access-key-id":"FOREIGN"}}' >"$KV"
+check "S10 a binding at the path and no identity of this Context: the run fails" fails runs "$TMP/one.yaml" "$TMP/s10.out"
+check "S10 it says the binding is never written over, makes no key and leaves the binding" \
+  test "$(tail -n 1 "$TMP/s10.out")" = "OBJECT-BUCKET fail acme/probe/objects binding $P exists but user $B1 does not: a binding is never written over, a new key needs a new binding path" \
+  -a ! -e "$STATE/users/$B1" -a "$(jq -r '.data["access-key-id"]' "$KV")" = FOREIGN
+reset_state
+touch "$STATE/write-between"
+check "S11 another writer writes the path between the read and the write: the run fails" fails runs "$TMP/one.yaml" "$TMP/s11.out"
+check "S11 the store refuses the write (cas 0) and the other writer's binding stays" \
+  test "$(tail -n 1 "$TMP/s11.out")" = "OBJECT-BUCKET fail acme/probe/objects write binding $P: refused, the path already holds a binding (cas 0), nothing is written over" \
+  -a "$(jq -r '.data["access-key-id"]' "$KV")" = FOREIGN
 
 if [ "$FAIL" -ne 0 ]; then
   for o in "$TMP"/s*.out; do echo "── $(basename "$o")"; cat "$o"; done

@@ -72,6 +72,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/network-policies | bp-network-policies | bp-network-policies | unlisted | 26 |
 | platform/newapi | bp-newapi | bp-newapi | listed | 80 |
 | platform/object-bucket | bp-object-bucket | bp-object-bucket | unlisted | 63 |
+| platform/object-bucket-managed | bp-object-bucket-managed | bp-object-bucket-managed | unlisted | - |
 | platform/oidc-gate | bp-oidc-gate | bp-oidc-gate | unlisted | 13c |
 | platform/openbao | bp-openbao | bp-openbao | unlisted | 08 |
 | platform/openclaw | bp-openclaw | bp-openclaw | listed | - |

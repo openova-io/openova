@@ -3,7 +3,7 @@
   "$id": "urn:openova:catalyst:cloudprofile:v1alpha1",
   "title": "CloudProfile",
   "description": "Contract C2: the cloud profile of a provider pack (infra/providers/<name>/profile.yaml), and the effective profile after an installation document is merged over it. A data file, never a served resource. A field is here only when a work package reads it.",
-  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of the composite kind> as {available, reason} (SVC); spec.machines (INF); the value virtual-machine in spec.compute.flavors[].roles (INF-260); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
+  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of another composite kind> as {available, reason} (SVC); spec.machines (INF); the value virtual-machine in spec.compute.flavors[].roles (INF-260); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
@@ -212,6 +212,23 @@
           "properties": {
             "multiRegion": {"type": "boolean", "description": "Reader: Normalize (CLD-103), wizard (CLD-122)."},
             "multiCloudRegion": {"type": "boolean", "description": "Reader: Normalize (CLD-103)."}
+          }
+        },
+        "services": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The cloud's own services a cloud-native implementation of a capability uses, keyed by the plural of the capability's composite kind in lowercase. An absent key is a service the cloud does not offer.",
+          "properties": {
+            "objectbuckets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["available"],
+              "description": "The cloud's object storage service, used by bp-object-bucket-managed. Reader: capability.CloudServices (SVC-290).",
+              "properties": {
+                "available": {"type": "boolean"},
+                "reason": {"type": "string", "minLength": 1, "description": "Why the service is not offered, shown where the implementation is refused."}
+              }
+            }
           }
         },
         "day2": {

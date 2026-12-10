@@ -45,8 +45,8 @@ type Availability interface {
 	Available(capability string) (ok bool, reason string)
 }
 
-// NoCloudProfile is the Availability catalyst-api uses until the cloud profile says which composite kinds
-// the Sovereign's cloud offers: no cloud-native implementation is available.
+// NoCloudProfile is the Availability of a reader that does not read the cloud profile (CloudServices reads
+// it): no cloud-native implementation is available.
 type NoCloudProfile struct{}
 
 // Available always answers false.

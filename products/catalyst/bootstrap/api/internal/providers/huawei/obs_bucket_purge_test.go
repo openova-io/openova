@@ -49,6 +49,7 @@ type obsFakeS3 struct {
 
 	bucket   string
 	exists   bool
+	listed   bool // the account listing (GET /) names the bucket while it exists
 	versions []obsFakeVersion
 	uploads  []obsFakeUpload
 	// failDeleteKey, when non-empty, makes the multi-object delete report a
@@ -103,8 +104,8 @@ type obsListDelMarker struct {
 }
 
 type obsListMultipartUploadsResult struct {
-	XMLName xml.Name          `xml:"ListMultipartUploadsResult"`
-	Bucket  string            `xml:"Bucket"`
+	XMLName xml.Name           `xml:"ListMultipartUploadsResult"`
+	Bucket  string             `xml:"Bucket"`
 	Uploads []obsMultipartItem `xml:"Upload"`
 }
 
@@ -143,6 +144,15 @@ type obsDeleteErrEntry struct {
 func (f *obsFakeS3) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p == "" && f.listed && r.Method == http.MethodGet {
+			names := []string{}
+			if f.exists {
+				names = append(names, f.bucket)
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(buckets(names...)))
+			return
+		}
 		if p == "" {
 			w.WriteHeader(http.StatusOK)
 			return
