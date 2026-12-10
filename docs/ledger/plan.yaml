@@ -6206,7 +6206,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-260, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-331, CTL-332, CTL-710, BSS-090, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, ACC-107, ACC-111, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-501, PRD-513]
+  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-260, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-331, CTL-332, CTL-710, BSS-090, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, ACC-107, ACC-111, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-501, PRD-504, PRD-513]
   touches:
   - '**/go.mod'
   - '**/go.sum'
@@ -48402,12 +48402,15 @@ packages:
   after: [FND-011]
   touches:
   - .github/workflows/build-organization-controller.yaml
+  - core/controllers/go.mod
+  - core/controllers/go.sum
   - core/controllers/organization/cmd/main.go
   - core/controllers/organization/internal/controller/keycloak_integration_test.go
   - core/controllers/organization/internal/controller/partner_client.go
   - core/controllers/organization/internal/controller/partner_client_test.go
   - core/controllers/organization/internal/controller/testdata/partner-client/keycloak.golden.json
   - core/controllers/organization/internal/controller/testdata/partner-client/representation.golden.json
+  - core/controllers/pkg/apis/partnerclient/v1alpha1/crd_test.go
   - core/controllers/pkg/apis/partnerclient/v1alpha1/types.go
   - docs/generated/custom-resources.md
   - docs/ledger/plan/found/PRD-504.md
@@ -48462,9 +48465,9 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "out=\"$(cd core/controllers/organization && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestPartnerClientRepresentationGolden|TestPartnerClientSpecIsTheWholeRequest|TestValidatePartnerClient|TestPartnerClientReconcileMakesTheClient|TestPartnerClientRefusals|TestPartnerClientNotMarkedIsRefused|TestPartnerClientCountPerOrganization|TestPartnerClientDeletionOfAnOrganization)$' ./internal/controller/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestPartnerClientRepresentationGolden|TestPartnerClientSpecIsTheWholeRequest|TestValidatePartnerClient|TestPartnerClientReconcileMakesTheClient|TestPartnerClientRefusals|TestPartnerClientNotMarkedIsRefused|TestPartnerClientCountPerOrganization|TestPartnerClientDeletionOfAnOrganization) ' <<<\"$out\")\" = 8 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd core/controllers/organization && NO_COLOR=1 go test -count=1 -skip '^TestIntegrationPartnerClient$' ./...)"
+    run: "out=\"$(cd core/controllers && go vet ./organization/... ./pkg/apis/... && NO_COLOR=1 go test -count=1 -v -run '^(TestPartnerClientRepresentationGolden|TestPartnerClientSpecIsTheWholeRequest|TestValidatePartnerClient|TestPartnerClientReconcileMakesTheClient|TestPartnerClientRefusals|TestPartnerClientNotMarkedIsRefused|TestPartnerClientCountPerOrganization|TestPartnerClientDeletionOfAnOrganization|TestPartnerClientTwoOrganizations|TestPartnerClientRenameIsRefused|TestPartnerClientFailedDeleteKeepsTheFinalizer|TestKindRules)$' ./organization/internal/controller/ ./pkg/apis/partnerclient/... 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestPartnerClientRepresentationGolden|TestPartnerClientSpecIsTheWholeRequest|TestValidatePartnerClient|TestPartnerClientReconcileMakesTheClient|TestPartnerClientRefusals|TestPartnerClientNotMarkedIsRefused|TestPartnerClientCountPerOrganization|TestPartnerClientDeletionOfAnOrganization|TestPartnerClientTwoOrganizations|TestPartnerClientRenameIsRefused|TestPartnerClientFailedDeleteKeepsTheFinalizer|TestKindRules) ' <<<\"$out\")\" = 12 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd core/controllers && NO_COLOR=1 go test -count=1 -skip '^TestIntegrationPartnerClient$' ./organization/... ./pkg/apis/...)"
   - id: A2
-    run: "out=\"$(cd products/fingate && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestOwned|TestCheckRequest|TestNames|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestOpenBaoSignIn|TestOnePredicate|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestSigningHasOneDeadline|TestClients|TestClientsFailures|TestRunPasses|TestRunTimers|TestRoleRules|TestMigrationFiles|TestOpenRefusesABadAddress|TestValidityIsTheRegistrarsTable|TestCheckNeedsTheTable|TestClientTrustIsThePartnerAuthorityOnly|TestRunKeepsTheClientsAndSignsTheRequests|TestRegistrarWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRegistrarRefusesABadStart)$' ./internal/registrar/... ./cmd/fingate-registrar/ ./internal/token/ ./cmd/fingate-api/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestOwned|TestCheckRequest|TestNames|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestOpenBaoSignIn|TestOnePredicate|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestSigningHasOneDeadline|TestClients|TestClientsFailures|TestRunPasses|TestRunTimers|TestRoleRules|TestMigrationFiles|TestOpenRefusesABadAddress|TestValidityIsTheRegistrarsTable|TestCheckNeedsTheTable|TestClientTrustIsThePartnerAuthorityOnly|TestRunKeepsTheClientsAndSignsTheRequests|TestRegistrarWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRegistrarRefusesABadStart) ' <<<\"$out\")\" = 29 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd products/fingate && NO_COLOR=1 go test -count=1 ./...)"
+    run: "out=\"$(cd products/fingate && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestOwned|TestCheckRequest|TestNames|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestOpenBaoSignIn|TestOnePredicate|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestSigningHasOneDeadline|TestClients|TestClientsFailures|TestRunPasses|TestRunTimers|TestRoleRules|TestMigrationFiles|TestOpenRefusesABadAddress|TestValidityIsTheRegistrarsTable|TestCheckNeedsTheTable|TestClientTrustIsThePartnerAuthorityOnly|TestRunKeepsTheClientsAndSignsTheRequests|TestRegistrarWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRegistrarRefusesABadStart|TestRuleT7Table)$' ./internal/registrar/... ./cmd/fingate-registrar/ ./internal/token/ ./cmd/fingate-api/ 2>&1)\" && test \"$(grep -c -E '^--- PASS: (TestDesiredCombinations|TestDesiredEveryApplicationInOrder|TestOwned|TestCheckRequest|TestNames|TestSignIssues|TestSignFailures|TestSignStopsWithTheContext|TestOpenBaoSignIn|TestOnePredicate|TestRequestCombinations|TestRequestsOldestFirstStopAtAFailure|TestRequestsTableFailures|TestSigningHasOneDeadline|TestClients|TestClientsFailures|TestRunPasses|TestRunTimers|TestRoleRules|TestMigrationFiles|TestOpenRefusesABadAddress|TestValidityIsTheRegistrarsTable|TestCheckNeedsTheTable|TestClientTrustIsThePartnerAuthorityOnly|TestRunKeepsTheClientsAndSignsTheRequests|TestRegistrarWaitsForTheDefinitions|TestRunListensAgain|TestProfilesSecurity|TestRegistrarRefusesABadStart|TestRuleT7Table) ' <<<\"$out\")\" = 30 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0 && (cd products/fingate && NO_COLOR=1 go test -count=1 ./...)"
   rollback: revert
   adr: null
   due: null
@@ -48472,9 +48475,9 @@ packages:
     files: 80
     lines: 9600
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
-  delivers: Keycloak clients for approved partner applications made by the organization controller from PartnerClient objects the registrar writes, validated in Go and built from constants; certificate requests signed through one templated PKI role of a partner authority in the partner's name, with one deadline; a partner certificate honoured by the open-banking API only while the registrar's table holds its client active.
+  delivers: Keycloak clients for approved partner applications made by the organization controller from PartnerClient objects the registrar writes, validated in Go and built from constants, with identifiers that cannot change; certificate requests signed through one templated PKI role of a partner authority in the partner's name, with one deadline; a partner token honoured by the open-banking API, at every call, only while the registrar's table holds its client active.
 - id: PRD-505
   title: Authorisation conformance workflow
   area: PRD
