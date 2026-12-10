@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T20:00:04Z` |
+| Last refreshed | `2026-12-10T20:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-10T20:12 | [#10169](https://github.com/openova-io/openova/pull/10169) | #7087 | docs(ledger): plan update |
+| 2026-12-10T20:03 | [#10168](https://github.com/openova-io/openova/pull/10168) | #7087 | docs(ledger): plan update |
 | 2026-12-10T19:25 | [#10167](https://github.com/openova-io/openova/pull/10167) | #7087 | docs(ledger): plan update |
 | 2026-12-10T19:03 | [#10166](https://github.com/openova-io/openova/pull/10166) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:50 | [#10165](https://github.com/openova-io/openova/pull/10165) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-10T09:57 | [#10134](https://github.com/openova-io/openova/pull/10134) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:43 | [#10133](https://github.com/openova-io/openova/pull/10133) | #10131 | refactor(billing): price every quote and order from the comm |
 | 2026-12-10T09:16 | [#10132](https://github.com/openova-io/openova/pull/10132) | #7087 | docs(ledger): plan update |
-| 2026-12-10T09:12 | [#10130](https://github.com/openova-io/openova/pull/10130) | #7087 | docs(ledger): plan update |
-| 2026-12-10T09:44 | [#10129](https://github.com/openova-io/openova/pull/10129) | #10128 | fix(cilium): gateway listeners bind on the edge nodes only ( |
 
 ---
 
