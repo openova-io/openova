@@ -801,12 +801,13 @@ checks:
 - id: CLD-G18
   title: 'Object bucket unit Workspace: create, bind, delete'
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A unit Workspace of day2/objectbucket creates a bucket, the contract keys appear at the binding path, deletion removes the bucket
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g18.go
   delivered_by: CLD-221
 - id: CLD-G19
   title: A unit Workspace of day2/postgresinstance creates a database and writes the contract keys

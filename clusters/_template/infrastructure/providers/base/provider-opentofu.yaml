@@ -108,6 +108,17 @@ kind: DeploymentRuntimeConfig
 metadata:
   name: provider-opentofu
 spec:
+  # CLD-221: a stable service account name, so that bp-openbao's producer role
+  # producer-provider-opentofu (platform/openbao/chart/values.yaml, producers)
+  # can bind it: the unit module objectbucket writes the bucket's binding to
+  # OpenBao itself, logging in with this pod's projected token (the volume
+  # openbao-token below). Without a template the account is named after the
+  # ProviderRevision and changes with every upgrade. One service account serves
+  # every Workspace of the pod; the admission rule of Workspaces
+  # (../../admission/) admits only the kit's modules.
+  serviceAccountTemplate:
+    metadata:
+      name: provider-opentofu
   deploymentTemplate:
     spec:
       selector: {}
@@ -189,6 +200,12 @@ spec:
                 # CLD-171: the OpenBao token of TF_ENCRYPTION, the file token.
                 - name: tofu-state-token
                   mountPath: /var/run/secrets/openova/tofu-state
+                  readOnly: true
+                # CLD-221: the pod's own service account token, audience
+                # openbao, the file token the vault provider of a unit module
+                # logs in with (role producer-provider-opentofu).
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openova/openbao
                   readOnly: true
               # #4739: resources.requests are MANDATORY. The host-ns Kyverno
               # `resource-requests` + `resource-limits` Enforce policies DENY any
@@ -289,3 +306,12 @@ spec:
               secret:
                 secretName: tofu-state-token
                 optional: true
+            # CLD-221: projected by the kubelet, re-minted before it expires; no
+            # Secret holds it.
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: openbao
+                      expirationSeconds: 3600
+                      path: token

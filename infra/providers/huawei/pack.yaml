@@ -15,5 +15,6 @@ spec:
     - source: registry.opentofu.org/hashicorp/aws
     - source: registry.opentofu.org/hashicorp/random
     - source: registry.opentofu.org/hashicorp/time
+    - source: registry.opentofu.org/hashicorp/vault
     - source: registry.opentofu.org/huaweicloud/huaweicloud
   leakTokens: [huawei, huaweicloud, myhuaweicloud, hcso, evs, elb, eip, ecs, cce, hcs, obs]

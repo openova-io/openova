@@ -202,8 +202,16 @@ func TestLoadBothPacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPacks: %v", err)
 	}
-	if len(packs["hetzner"].Spec.TofuProviders) != 3 || len(packs["huawei"].Spec.TofuProviders) != 4 || len(packs["local"].Spec.TofuProviders) != 2 {
-		t.Errorf("tofuProviders: hetzner %v, huawei %v, local %v", packs["hetzner"].Spec.TofuProviders, packs["huawei"].Spec.TofuProviders, packs["local"].Spec.TofuProviders)
+	if len(packs["hetzner"].Spec.TofuProviders) != 3 || len(packs["local"].Spec.TofuProviders) != 2 {
+		t.Errorf("tofuProviders: hetzner %v, local %v", packs["hetzner"].Spec.TofuProviders, packs["local"].Spec.TofuProviders)
+	}
+	// The unit module objectbucket writes its binding to OpenBao (CLD-221).
+	vault := false
+	for _, p := range packs["huawei"].Spec.TofuProviders {
+		vault = vault || p.Source == "registry.opentofu.org/hashicorp/vault"
+	}
+	if !vault {
+		t.Errorf("tofuProviders of huawei %v: no registry.opentofu.org/hashicorp/vault", packs["huawei"].Spec.TofuProviders)
 	}
 }
 

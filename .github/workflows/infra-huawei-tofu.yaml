@@ -118,3 +118,13 @@ jobs:
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
           tofu test -no-color
+
+      # CLD-221: the unit module day2/objectbucket (bucket, scoped key and the
+      # binding written to OpenBao) is its own root module; its tests mock the
+      # cloud and OpenBao.
+      - name: tofu validate and test of day2/objectbucket (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/objectbucket
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color

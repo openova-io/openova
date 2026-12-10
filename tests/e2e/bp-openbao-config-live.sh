@@ -97,10 +97,17 @@
 #       signing path, workload creates no role and no key and cannot rewrite
 #       partner-client, and the listed key a.x.sig is rsa-3072, not exportable.
 #       It runs before L11, as it needs no Kubernetes API.
+#   L13 CLD-221, on A, after L9: producer provider-opentofu makes the
+#       requests of the unit module objectbucket (vault_kv_secret_v2 with
+#       disable_read and delete_all_versions): it creates and updates an
+#       object-storage binding in another namespace (+/shared/binding-*),
+#       cannot read it back, reads its metadata; a pod of that namespace reads
+#       the binding; the delete of the metadata removes the binding, every
+#       version; the producer is refused every path outside its pattern.
 #
-# The ONLY stand-ins (L1 to L10, L12): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12, L13): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
-# apiserver here; the login request shape is identical). For L8 and L9 a
+# apiserver here; the login request shape is identical). For L8, L9 and L13 a
 # stand-in role per generic role carries the same policies and maps the token's
 # kubernetes.io claim to the alias metadata service_account_namespace and
 # service_account_name, which Kubernetes auth sets; the policies of SEC-190
@@ -404,7 +411,7 @@ RT=(-H "X-Vault-Token: root")
 # (token_policies) of every OIDC login, so both stand-ins of a person carry it.
 READ_POLICY="$(sed -n "s/^ *READ_POLICY_PAYLOAD='\(.*\)'\$/\1/p" "$TMP/render-A.yaml")"
 [ "$(code "${RT[@]}" -X PUT -d "$READ_POLICY" "$BAO_ADDR/v1/sys/policies/acl/sso-operator-read")" = 204 ] || fail "L8 could not write sso-operator-read from the render"
-for r in workload=workload eso-ns=eso-ns tofu-state-mint=eso-ns,tofu-state-mint tofu-state=tofu-state admin=sso-operator-read,sovereign-admin,tofu-state-backup viewer=sso-operator-read producer=producer-catalyst-api axon=axon-credential; do
+for r in workload=workload eso-ns=eso-ns tofu-state-mint=eso-ns,tofu-state-mint tofu-state=tofu-state admin=sso-operator-read,sovereign-admin,tofu-state-backup viewer=sso-operator-read producer=producer-catalyst-api producer-tofu=producer-provider-opentofu axon=axon-credential; do
   pols="\"$(printf '%s' "${r#*=}" | sed 's/,/","/g')\""
   "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":[$pols],\"token_ttl\":\"15m\"}" \
     "$BAO_ADDR/v1/auth/login-jwt/role/sim-${r%%=*}"
@@ -518,6 +525,28 @@ AX="$(login_as axon axon axon)"; AXH=(-H "X-Vault-Token: $AX")
 [ "$(code "${AXH[@]}" "$BAO_ADDR/v1/mounted/data/axon/sa/axon/other/e1")" = 403 ] && [ "$(code "${AXH[@]}" -X POST -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/axon/shared/x/e1")" = 403 ] \
   && [ "$(code "${AXH[@]}" -X DELETE "$BAO_ADDR/v1/mounted/metadata/axon/sa/axon/model-credential/e1")" = 403 ] && [ "$(code "${AXH[@]}" "$UV")" = 403 ] \
   && pass "L9 axon-credential reaches nothing beside its model-credential path and cannot delete it" || fail "L9 axon-credential reached too far"
+
+# ── L13 CLD-221: producer provider-opentofu writes an object-storage binding (on A) ──
+# The requests of vault_kv_secret_v2 (provider vault 5.14.0) as the unit module
+# objectbucket sets it, disable_read and delete_all_versions: a PUT of the data
+# on create and on update, no read of the value, and on delete a DELETE of the
+# metadata, which removes every version.
+PTF="$(login_as producer-tofu crossplane-system provider-opentofu)"; PTB=(-H "X-Vault-Token: $PTF")
+BV="$BAO_ADDR/v1/mounted/data/o1/shared/binding-media/e1"; BM="$BAO_ADDR/v1/mounted/metadata/o1/shared/binding-media/e1"
+[ -n "$PTF" ] && [ "$(code "${PTB[@]}" -X PUT -d '{"data":{"bucket":"b1"}}' "$BV")" = 200 ] && [ "$(code "${PTB[@]}" -X PUT -d '{"data":{"bucket":"b2"}}' "$BV")" = 200 ] \
+  && pass "L13 producer provider-opentofu creates and updates the binding mounted/data/o1/shared/binding-media/e1 of namespace o1" || fail "L13 producer provider-opentofu could not write its pattern +/shared/binding-*"
+[ "$(code "${PTB[@]}" "$BV")" = 403 ] && [ "$(code "${PTB[@]}" "$BM")" = 200 ] \
+  && pass "L13 the producer cannot read the binding it wrote, and reads its metadata" || fail "L13 the producer read the binding, or not its metadata"
+CB="$(login_as workload o1 app)"
+has "$("${CURL[@]}" -H "X-Vault-Token: $CB" "$BV")" '"data":{"bucket":"b2"}' \
+  && pass "L13 a pod of namespace o1 reads the binding at its second version" || fail "L13 the consumer could not read the binding"
+[ "$(code "${PTB[@]}" -X DELETE "$BM")" = 204 ] && [ "$(code "${RT[@]}" "$BV")" = 404 ] && [ "$(code "${RT[@]}" "$BM")" = 404 ] \
+  && pass "L13 the producer's delete of the metadata removes the binding, every version and the metadata" || fail "L13 the delete left the binding or its metadata"
+[ "$(code "${PTB[@]}" -X PUT -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/o1/shared/user-db/e1")" = 403 ] \
+  && [ "$(code "${PTB[@]}" -X PUT -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/o1/sa/x/binding-media/e1")" = 403 ] \
+  && [ "$(code "${PTB[@]}" -X PUT -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/secret/data/openova/apps/o1/x")" = 403 ] \
+  && [ "$(code "${PTB[@]}" -X DELETE "$BAO_ADDR/v1/mounted/metadata/o1/shared/user-db/e1")" = 403 ] \
+  && pass "L13 the producer is refused o1/shared/user-db, o1/sa/x/binding-media, secret/ and the metadata delete of another value" || fail "L13 the producer wrote or deleted outside +/shared/binding-*"
 
 # ── L10 SEC-196: the hand-over identity sovereign-ops (on A) ──
 # The stand-in carries the policies of the rendered role sovereign-ops; L1

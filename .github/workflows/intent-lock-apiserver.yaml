@@ -13,9 +13,10 @@
 # before the lock is installed: the API server judges each rule of the
 # definition. The test of the definition VirtualMachine
 # (tests/e2e/bootstrap-kit, TestVirtualMachineRules) runs next, also before
-# the lock: the API server judges each row of its refusal table. The tests
-# reach the API server with the kubectl inside the container. No port is
-# published and no Service is created.
+# the lock: the API server judges each row of its refusal table. The
+# ObjectBucket definition's API-server test runs after it, on the same server.
+# The tests reach the API server with the kubectl inside the container. No
+# port is published and no Service is created.
 name: intent-lock-apiserver
 
 on:
@@ -26,12 +27,15 @@ on:
       - 'products/catalyst/chart/tests/intent-lock.sh'
       - 'products/catalyst/chart/crds/application.yaml'
       - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/objectbucket.yaml'
       - 'platform/crossplane-claims/chart/values.yaml'
       - 'platform/crossplane-claims/chart/tests/xrd-crd.yq'
       - 'platform/crossplane-claims/chart/tests/nodepool-apiserver.sh'
       - 'platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml'
       - 'platform/crossplane-claims/chart/tests/virtualmachine-rules.yaml'
       - 'tests/e2e/bootstrap-kit/virtualmachine_rules_inf230_test.go'
+      - 'platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh'
+      - 'platform/crossplane-claims/chart/tests/fixtures/objectbucket-sample.yaml'
       - '.github/workflows/intent-lock-apiserver.yaml'
       - 'scripts/helm-dep.sh'
   workflow_dispatch:
@@ -92,6 +96,11 @@ jobs:
         env:
           KUBECTL: docker exec -i lock-k3s kubectl
         run: go test -count=1 -run '^TestVirtualMachineRules$' .
+
+      - name: The ObjectBucket definition on the API server
+        env:
+          KUBECTL: docker exec -i lock-k3s kubectl
+        run: bash platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh platform/crossplane-claims/chart --apiserver
 
       - name: The chart test of the lock, render and API server
         env:

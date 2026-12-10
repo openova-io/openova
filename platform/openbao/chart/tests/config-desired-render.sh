@@ -28,7 +28,7 @@
 #   C7  the first op writes sys/policies/acl/openbao-config-admin with the
 #       policy text the self-initialisation writes; the second is
 #       `secrets-mount sys/mounts/secret` with a kv version 2 payload;
-#   C8  SEC-192 (shell, yq and jq): the default renders exactly five producer
+#   C8  SEC-192 (shell, yq and jq): the default renders exactly six producer
 #       identities: catalyst-api, whose policy has create + update on its five
 #       patterns and read + delete on their metadata and no read of a value,
 #       and whose role binds the catalyst-api service account with audience
@@ -38,10 +38,12 @@
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
 #       gitea-robot-* alone, for catalyst-organization-controller of
-#       catalyst-system, and model-upstream-key (AIP-321), the same on
+#       catalyst-system, model-upstream-key (AIP-321), the same on
 #       model-gateway/sa/model-meter/upstream-key/e1 alone, for the Job
 #       model-meter-upstream-key of bp-model-gateway, never for the meter
-#       itself; the simulation back end's own policy and
+#       itself, and provider-opentofu (CLD-221), the same on
+#       +/shared/binding-* for the engine pod of every Workspace
+#       (provider-opentofu of crossplane-system); the simulation back end's own policy and
 #       role axon-credential;
 #       an entry of `producers` renders its own pair and replaces the default,
 #       an empty list renders none; the render refuses a pattern outside the
@@ -338,8 +340,8 @@ check "C8 axon-credential: create, update and read on its own model-credential p
   same_policy "$TMP/default.yaml" axon-credential "$TMP/want-axon.hcl"
 check "C8 role axon-credential binds axon of axon, audience openbao, 15m / 15m" \
   same_role "$TMP/default.yaml" axon-credential '{"audience":"openbao","bound_service_account_names":["axon"],"bound_service_account_namespaces":["axon"],"max_ttl":"15m","policies":["axon-credential"],"ttl":"15m"}'
-check "C8 the default renders five producer identities, catalyst-api, sso-bridge, binding, organization-controller and model-upstream-key (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
-  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key')" \
+check "C8 the default renders six producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key and provider-opentofu (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
+  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
 check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, no read" \
@@ -354,6 +356,10 @@ check "C8 default producer-model-upstream-key (AIP-321): create + update on the 
   same_policy "$TMP/default.yaml" producer-model-upstream-key "$TMP/want-model-upstream.hcl"
 check "C8 default role producer-model-upstream-key binds model-meter-upstream-key of model-gateway, the Job of bp-model-gateway, and not the meter, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-model-upstream-key '{"audience":"openbao","bound_service_account_names":["model-meter-upstream-key"],"bound_service_account_namespaces":["model-gateway"],"max_ttl":"1h","policies":["producer-model-upstream-key"],"ttl":"15m"}'
+check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, no read" \
+  same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
+check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \
+  same_role "$TMP/default.yaml" producer-provider-opentofu '{"audience":"openbao","bound_service_account_names":["provider-opentofu"],"bound_service_account_namespaces":["crossplane-system"],"max_ttl":"1h","policies":["producer-provider-opentofu"],"ttl":"15m"}'
 check "C8 an entry of producers renders its own policy producer-binding" \
   same_policy "$TMP/binding.yaml" producer-binding "$TMP/want-binding.hcl"
 check "C8 role producer-binding binds the entry's service account and namespace" \

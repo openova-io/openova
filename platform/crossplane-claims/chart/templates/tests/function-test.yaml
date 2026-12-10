@@ -25,6 +25,7 @@ functionTest.image overrides it.
 {{- $files := list
   "xrds/cloudadoption.yaml"
   "xrds/nodepool.yaml"
+  "xrds/objectbucket.yaml"
   "xrds/virtualmachine.yaml" }}
 {{- $names := list }}
 {{- range $file := $files }}

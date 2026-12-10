@@ -384,6 +384,14 @@ transitKeys: []
 #                 for it, copied from the bootstrap Secret model-upstream-key
 #                 into the subtree of the meter, which reads it there with
 #                 policy workload (AIP-321).
+#   provider-opentofu
+#                 the service account of the engine pod of provider-opentofu
+#                 (clusters/_template/infrastructure/providers/base/
+#                 provider-opentofu.yaml), which runs every Workspace: the
+#                 binding the unit module objectbucket of a cloud pack writes
+#                 in the ObjectBucket's namespace (CLD-221). One service
+#                 account serves every Workspace of the pod; the admission
+#                 rule of Workspaces admits only the kit's modules.
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -415,6 +423,11 @@ producers:
     namespace: model-gateway
     paths:
       - "model-gateway/sa/model-meter/upstream-key/e1"
+  - name: provider-opentofu
+    serviceAccount: provider-opentofu
+    namespace: crossplane-system
+    paths:
+      - "+/shared/binding-*"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot
