@@ -263,13 +263,18 @@ locals {
     load_balancer_ipv4         = local.control_plane_ip[local.region_keys[0]]
     console_load_balancer_ipv4 = var.console_isolation_enabled == "true" ? local.control_plane_ip[local.region_keys[0]] : ""
 
+    # NET-182 — k3s_extra_args below: the gateway listeners bind only on
+    # nodes labelled catalyst.openova.io/node-role=edge (slot
+    # 01-cilium.yaml). The front door of this pack is the control-plane
+    # machine, so it carries the label (without the edge taint: it runs
+    # every workload).
     registry_mirror_yaml          = var.registry_mirror_yaml
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ntype: Opaque\ndata: {}"
     crossplane_provider_yaml      = ""
     provider_id_cmd               = ""
     provider_prelude              = local.machine_resolver_step
     kubeconfig_put_block          = ""
-    k3s_extra_args                = "--node-label=topology.kubernetes.io/region=${r.code} --node-label=topology.kubernetes.io/zone=${r.code}"
+    k3s_extra_args                = "--node-label=topology.kubernetes.io/region=${r.code} --node-label=topology.kubernetes.io/zone=${r.code} --node-label=catalyst.openova.io/node-role=edge"
     node_ip_cmd                   = "printf '%s' '${local.control_plane_ip[r.code]}'"
     node_external_ip_cmd          = "printf '%s' '${local.external_ip[r.code]}'"
 

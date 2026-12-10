@@ -151,13 +151,13 @@ func TestManagedGateway_ListensOnTheEdgeHostPortsWithNoNodePort(t *testing.T) {
 	}
 
 	// The listener check can fail: the reference slot's values, with the host
-	// network off, select no node.
+	// network off, open no listener (they select the edge nodes, NET-182).
 	slot, err := os.ReadFile(filepath.Join(root, mcSlot)) //nolint:gosec // a file of the repository, named by the test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := mgListenerProblems(t, mcRender(t, helmBin, chart, mcValues(t, slot, vars))); len(p) != 2 {
-		t.Errorf("the slot's values (host network off) give %d listener problems, want 2: %q", len(p), p)
+	if p := mgListenerProblems(t, mcRender(t, helmBin, chart, mcValues(t, slot, vars))); len(p) != 1 || !strings.Contains(p[0], "gateway-api-hostnetwork-enabled") {
+		t.Errorf("the slot's values (host network off) give the listener problems %q, want one: gateway-api-hostnetwork-enabled", p)
 	}
 	// The node-port check can fail: one problem for each Service added to the
 	// render, a node port in a ClusterIP Service included.
