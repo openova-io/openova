@@ -19882,7 +19882,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-271, FND-063, SOV-230]
-  after: [FND-026, FND-011, FND-018, FND-019, FND-020, FND-024, FND-025, FND-027, FND-028, FND-029, FND-042, FND-045, FND-046, FND-054, FND-055, FND-057, FND-074, FND-076, FND-077, FND-095, FND-096, FND-097, FND-101, FND-103, FND-105, FND-107, FND-132, FND-133, FND-134, FND-138, FND-151, FND-152, FND-153, FND-155, FND-183, FND-184, FND-203, FND-204, FND-205, FND-206, FND-207, FND-208, FND-209, CLD-010, CLD-023, CLD-030, CLD-063, CLD-064, CLD-066, CLD-068, CLD-090, CLD-092, CLD-093, CLD-094, CLD-103, CLD-104, CLD-108, CLD-111, CLD-112, CLD-113, CLD-124, CLD-131, CLD-132, CLD-134, CLD-143, CLD-144, CLD-145, CLD-146, CLD-162, CLD-163, CLD-165, CLD-168, CLD-171, CLD-173, CLD-174, CLD-175, CLD-176, CLD-177, CLD-211, CLD-221, SOV-035, SOV-040, SOV-050, SOV-132, SOV-135, SOV-139, SOV-142, SOV-143, SOV-144, SOV-151, SOV-175, SOV-180, SOV-182, SOV-190, SOV-240, SOV-242, SOV-260, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-340, SOV-342, SOV-343, SOV-344, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SEC-040, SEC-060, SEC-095, SEC-096, SEC-104, SEC-105, SEC-127, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-197, SEC-211, SEC-212, SEC-213, SEC-214, SEC-216, SEC-218, SEC-221, SEC-222, SEC-223, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-242, SEC-244, SEC-247, SEC-249, SEC-253, SEC-255, SEC-257, SEC-261, SEC-290, SEC-292, SEC-300, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-030, NET-032, NET-040, NET-041, NET-050, NET-071, NET-090, NET-098, NET-100, NET-110, NET-120, NET-121, NET-127, NET-131, NET-133, NET-162, NET-163, NET-181, NET-185, NET-190, NET-191, NET-196, NET-212, NET-221, NET-222, NET-223, NET-224, NET-227, NET-310, NET-327, SVC-020, SVC-040, SVC-041, SVC-080, SVC-090, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-150, SVC-159, SVC-160, SVC-161, SVC-162, SVC-163, SVC-164, SVC-166, SVC-170, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-320, SVC-360, CTL-020, CTL-038, CTL-041, CTL-130, CTL-151, CTL-160, CTL-162, CTL-180, CTL-182, CTL-190, CTL-201, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-620, CTL-710, CTL-801, CTL-815, CMP-036, CMP-041, CMP-042, CMP-045, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-073, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-085, CMP-086, CMP-091, CMP-092, CMP-095, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, BSS-040, BSS-050, BSS-090, BSS-101, BSS-106, BSS-107, BSS-113, BSS-131, BSS-141, BSS-201, AIP-070, AIP-101, AIP-102, AIP-105, AIP-106, AIP-108, AIP-109, AIP-111, AIP-113, AIP-116, AIP-120, AIP-135, AIP-140, AIP-141, AIP-155, AIP-156, AIP-157, AIP-158, AIP-203, AIP-221, AIP-226, AIP-229, AIP-321, INF-010, INF-040, INF-050, INF-053, INF-054, INF-110, INF-120, INF-130, INF-135, INF-140, INF-160, INF-230, INF-410, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-106, ACC-107, ACC-108, ACC-109, ACC-111, ACC-113, PRD-030, PRD-101, PRD-102, PRD-106, PRD-201, PRD-202, PRD-203, PRD-208, PRD-209, PRD-304, PRD-306, PRD-307, PRD-501, PRD-503, PRD-504, PRD-508, PRD-513]
+  after: [FND-026, FND-011, FND-018, FND-019, FND-020, FND-024, FND-025, FND-027, FND-028, FND-029, FND-042, FND-045, FND-046, FND-054, FND-055, FND-057, FND-074, FND-076, FND-077, FND-095, FND-096, FND-097, FND-101, FND-103, FND-105, FND-107, FND-132, FND-133, FND-134, FND-138, FND-151, FND-152, FND-153, FND-155, FND-183, FND-184, FND-203, FND-204, FND-205, FND-206, FND-207, FND-208, FND-209, CLD-010, CLD-023, CLD-030, CLD-063, CLD-064, CLD-066, CLD-068, CLD-090, CLD-092, CLD-093, CLD-094, CLD-103, CLD-104, CLD-108, CLD-111, CLD-112, CLD-113, CLD-124, CLD-131, CLD-132, CLD-134, CLD-143, CLD-144, CLD-145, CLD-146, CLD-162, CLD-163, CLD-165, CLD-168, CLD-171, CLD-173, CLD-174, CLD-175, CLD-176, CLD-177, CLD-211, CLD-221, SOV-035, SOV-040, SOV-050, SOV-132, SOV-135, SOV-139, SOV-142, SOV-143, SOV-144, SOV-151, SOV-175, SOV-180, SOV-182, SOV-190, SOV-240, SOV-242, SOV-260, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-340, SOV-342, SOV-343, SOV-344, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SEC-040, SEC-060, SEC-095, SEC-096, SEC-104, SEC-105, SEC-127, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-197, SEC-211, SEC-212, SEC-213, SEC-214, SEC-216, SEC-218, SEC-221, SEC-222, SEC-223, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-242, SEC-244, SEC-247, SEC-249, SEC-253, SEC-255, SEC-257, SEC-261, SEC-290, SEC-292, SEC-300, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-030, NET-032, NET-040, NET-041, NET-050, NET-071, NET-090, NET-098, NET-100, NET-110, NET-120, NET-121, NET-127, NET-131, NET-133, NET-162, NET-163, NET-181, NET-185, NET-190, NET-191, NET-196, NET-212, NET-221, NET-222, NET-223, NET-224, NET-227, NET-310, NET-327, SVC-020, SVC-040, SVC-041, SVC-080, SVC-090, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-150, SVC-159, SVC-160, SVC-161, SVC-162, SVC-163, SVC-164, SVC-166, SVC-170, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-320, SVC-360, CTL-020, CTL-038, CTL-041, CTL-130, CTL-151, CTL-160, CTL-162, CTL-180, CTL-182, CTL-190, CTL-201, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-620, CTL-710, CTL-801, CTL-815, CMP-036, CMP-041, CMP-042, CMP-045, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-073, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-085, CMP-086, CMP-091, CMP-092, CMP-095, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, BSS-040, BSS-050, BSS-090, BSS-101, BSS-104, BSS-106, BSS-107, BSS-113, BSS-131, BSS-141, BSS-201, AIP-070, AIP-101, AIP-102, AIP-105, AIP-106, AIP-108, AIP-109, AIP-111, AIP-113, AIP-116, AIP-120, AIP-135, AIP-140, AIP-141, AIP-155, AIP-156, AIP-157, AIP-158, AIP-203, AIP-221, AIP-226, AIP-229, AIP-321, INF-010, INF-040, INF-050, INF-053, INF-054, INF-110, INF-120, INF-130, INF-135, INF-140, INF-160, INF-230, INF-410, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-106, ACC-107, ACC-108, ACC-109, ACC-111, ACC-113, PRD-030, PRD-101, PRD-102, PRD-106, PRD-201, PRD-202, PRD-203, PRD-208, PRD-209, PRD-304, PRD-306, PRD-307, PRD-501, PRD-503, PRD-504, PRD-508, PRD-513]
   touches:
   - platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml
   - platform/kyverno-policies/chart/values.yaml
@@ -36203,8 +36203,11 @@ packages:
   depends_on: [BSS-030, BSS-107]
   after: [FND-011]
   touches:
+  - core/controllers/pkg/offer/offer_test.go
+  - core/controllers/pkg/offer/testdata/verdicts.json
   - core/services/billing/README.md
   - core/services/billing/handlers/checkout_bss_test.go
+  - core/services/billing/handlers/checkout_dr_offer_test.go
   - core/services/billing/handlers/checkout_dr_topology_test.go
   - core/services/billing/handlers/checkout_overage_test.go
   - core/services/billing/handlers/checkout_test.go
@@ -36218,20 +36221,28 @@ packages:
   - core/services/billing/packages/dr_topology_test.go
   - core/services/billing/packages/grow_test.go
   - core/services/billing/packages/live_document_test.go
+  - core/services/billing/packages/offer_test.go
   - core/services/billing/packages/packages.go
   - core/services/billing/packages/packages_test.go
   - core/services/billing/packages/testdata/live-hw307-2026-10-10.json
+  - core/services/billing/store/offer_version_integration_test.go
   - core/services/billing/store/settlement_launch_orders_6242_test.go
   - core/services/billing/store/store.go
   - core/services/billing/store/store_test.go
   - core/services/billing/store/voucher_integration_test.go
   - core/services/gateway/main.go
+  - core/services/gateway/main_test.go
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/BSS-104.yaml
   - docs/ledger/plan/found/BSS-104.md
+  - platform/network-policies/chart/templates/allow/org-services.yaml
+  - products/catalyst/chart/templates/org-services/billing-offer-ingress.yaml
   - products/catalyst/chart/templates/org-services/billing.yaml
+  - scripts/network-guards-exceptions.tsv
   - tests/acceptance/sovereign/internal/suite/check_bss_order_price.go
   - tests/acceptance/sovereign/internal/suite/check_bss_order_price_test.go
+  - tests/e2e/bootstrap-kit/billing_offer_ingress_bss104_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   resources: []
   flips: [BSS-G05]
   implements: []
@@ -36241,7 +36252,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "grep -q 'func TestClientKeepsRevalidatesAndNeverServesAnExpiredCopy' core/services/billing/packages/packages_test.go && grep -q 'func TestDRTopology(' core/services/billing/packages/packages_test.go && cd core/services/billing && go test -count=1 ./packages/ > /dev/null"
+    run: "grep -q 'func TestClientKeepsRevalidatesAndNeverServesAnExpiredCopy' core/services/billing/packages/offer_test.go && grep -q 'func TestDRTopology(' core/services/billing/packages/offer_test.go && cd core/services/billing && go test -count=1 ./packages/ > /dev/null"
   - id: A2
     run: "grep -q 'func TestQuote_PlanIDIsThePlanPackageOfTheOffer' core/services/billing/handlers/checkout_bss_test.go && grep -q 'func TestOffer_IfNoneMatch' core/services/billing/handlers/offer_handler_test.go && cd core/services/billing && go test -count=1 ./handlers/ > /dev/null"
   - id: A3
@@ -36254,6 +36265,10 @@ packages:
     run: "grep -q 'func TestOrderPriceCheck' tests/acceptance/sovereign/internal/suite/check_bss_order_price_test.go && cd tests/acceptance/sovereign && go test -count=1 ./internal/suite/ > /dev/null"
   - id: A7
     run: "awk '/^- id: BSS-G05$/ {f = 1; next} /^- id: / {f = 0} f && /^  state: expected-fail$/ {s = 1} f && /^  implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_bss_order_price.go$/ {i = 1} END {exit !(s && i)}' docs/ledger/gates.yaml"
+  - id: A8
+    run: "cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestBillingOfferIngress_' . > /dev/null"
+  - id: A9
+    run: "grep -q 'func TestCheckout_PlanID_UnknownOrUnreadable_NoOrder' core/services/billing/handlers/checkout_bss_test.go && cd core/services/billing && go test -count=1 -run '^(TestCheckout_PlanID_UnknownOrUnreadable_NoOrder|TestQuote_PlanIDIsThePlanPackageOfTheOffer)$' ./handlers/ > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -36261,7 +36276,7 @@ packages:
     files: 60
     lines: 5600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Billing prices every quote and order from the committed commerce offer that catalyst-api serves, through one offer client that revalidates with If-None-Match and keeps a copy at most 60 seconds; the catalog pricing path is deleted, an order without a package is priced as the plan package of its plan, the active-passive topology is priced from the offer's dr_topology cell, every order records the offer version it was priced from, and billing serves the same offer to the storefront.
 - id: BSS-105
