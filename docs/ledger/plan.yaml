@@ -29713,14 +29713,20 @@ packages:
   - .github/workflows/check-release-lockstep-writer.yaml
   - .github/workflows/openclaw-controller.yaml
   - .github/workflows/test-bootstrap-api.yaml
+  - .github/workflows/test-provisioning-service.yaml
   - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
   - core/controllers/organization/internal/gitops/plan_quota_plus_platform_stack_test.go
   - core/services/provisioning/gitops/**
   - core/services/provisioning/github/**
   - core/services/provisioning/gitguard/**
   - core/services/provisioning/handlers/**
+  - core/services/provisioning/go.mod
   - core/services/provisioning/main.go
+  - core/services/provisioning/store/store.go
+  - core/services/shared/events/bridge_subscriber.go
+  - core/services/shared/events/redeliver_for_test.go
   - core/services/shared/events/tenant_created.go
+  - core/services/tenant/handlers/apps.go
   - core/services/tenant/handlers/commerce_handover_test.go
   - core/services/tenant/handlers/handlers.go
   - docs/RUNBOOKS.md
@@ -29728,6 +29734,7 @@ packages:
   - docs/ledger/deleted-paths.txt
   - docs/ledger/plan/found/CTL-207.md
   - docs/ledger/plan/done/CTL-207.yaml
+  - products/agenity/chart/Chart.yaml
   - products/catalyst/bootstrap/api/cmd/api/**
   - products/catalyst/bootstrap/api/internal/handler/**
   - products/catalyst/bootstrap/api/internal/orgconsole/**
@@ -29759,7 +29766,7 @@ packages:
   - id: A3
     run: "cd core/services/provisioning && go build ./... > /dev/null && go test -count=1 ./... > /dev/null"
   - id: A4
-    run: "cd core/services/tenant && go test -count=1 -run 'TestLaunchTenant_TheCartIsNotOnTenantCreated' ./handlers/ > /dev/null"
+    run: "cd core/services/tenant && go test -count=1 -run '^TestLaunchTenant_TheCartIsNotOnTenantCreated$' -v ./handlers/ | grep -- '--- PASS: TestLaunchTenant_TheCartIsNotOnTenantCreated' > /dev/null"
   - id: A5
     run: "test ! -e core/services/provisioning/gitops && test ! -e core/services/provisioning/github && test ! -e core/services/provisioning/gitguard && test ! -e products/catalyst/bootstrap/api/internal/store/tenant_registry.go && test ! -e products/catalyst/bootstrap/api/internal/handler/tenant_registry_reconcile.go && test ! -e scripts/sync-funnel-pin.py"
   - id: A6
@@ -29769,11 +29776,11 @@ packages:
   due: null
   budget:
     files: 110
-    lines: 6000
+    lines: 8000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: 'The provisioning service no longer writes the per-Org overlay and has no Git client: its overlay renderers, its Git client, its Git guard, the pending-install queue, the commit gate and the pod-truth reconciler are deleted; catalyst-api commits every initial Application of an order and installs or removes a day-2 Application through one internal route; the flat-file tenant registry is replaced by a console index derived from the provision records and the Organization objects on the existing watch; the release workflow''s funnel-pin step and its script are deleted.'
+  delivers: 'The provisioning service no longer writes the per-Org overlay and has no Git client: its overlay renderers, its Git client, its Git guard, the pending-install queue, the commit gate and the pod-truth reconciler are deleted; catalyst-api commits every initial Application of an order and installs or removes a day-2 Application through one internal route; the flat-file tenant registry is replaced by a console index derived from the provision records and the Organization objects on the existing watch; the release workflow''s funnel-pin step and its script are deleted. The day-2 route acts only for the Organization its verified caller owns, a transient answer keeps a day-2 job open for up to 6 hours, a deleted tenant''s Organization is removed through catalyst-api before it is reported removed, and the earlier pipeline''s WordPress counts as the Application wordpress.'
 - id: CTL-208
   title: Delete the org-tenants Flux source
   area: CTL
