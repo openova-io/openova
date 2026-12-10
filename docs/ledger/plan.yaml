@@ -412,7 +412,7 @@ epics:
 - id: INF-400
   title: 'Epic: operations on machines over SSH (INF-410, 420, 430, 440, 450, 455, 460, 465, 470, 480, 490, 540)'
   wave: W3
-  packages: [INF-410, INF-420, INF-430, INF-440, INF-450, INF-455, INF-460, INF-465, INF-470, INF-480, INF-490, INF-495, INF-540]
+  packages: [INF-410, INF-420, INF-430, INF-440, INF-450, INF-455, INF-460, INF-465, INF-470, INF-480, INF-490, INF-540, INF-495]
 - id: INF-500
   title: 'Epic: light testing (INF-510, 512, 513, 515, 520, 530)'
   wave: W3
@@ -40287,24 +40287,35 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [AIP-226]
-  after: [FND-011, SOV-260]
+  after: [FND-011]
   touches:
+  - docs/generated/components.md
+  - docs/ledger/plan/done/AIP-241.yaml
+  - docs/ledger/plan/found/AIP-241.md
   - products/agents-service-management/**
   - tools/guards/cmd/agent-eval/**
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -d products/agents-service-management; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "bash products/agents-service-management/chart/tests/render.sh products/agents-service-management/chart > /dev/null"
+  - id: A2
+    run: "out=\"$(cd tools/guards && go test -count=1 -v -run '^(TestCorrelatorOfferRefuses|TestCorrelatorOfferTakes|TestQuestionIsCompactWithKeysInOrder|TestValidateCorrelation|TestJudgeGivesThePrescribedSeverity|TestRule|TestLoadCase|TestLoadSet|TestTheCorrelatorSet|TestAnswerOf|TestAgentClientRequest|TestAgentClientAnswers|TestAskOnce|TestRunSet|TestRun)$' ./cmd/agent-eval/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 15 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
+  - id: A3
+    run: "(cd tools/guards && go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator > /dev/null) && python3 scripts/check-agent-plane.py --self-test > /dev/null && python3 scripts/check-agent-plane.py > /dev/null"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: First exemplar agent with at least 20 evaluation cases
+  delivers: The chart bp-agents-service-management renders the correlator as a kagent AgentTemplate and Agent with its prompt and its strict answer schema, the correlator's evaluation set holds 22 cases, and the Go command agent-eval validates an evaluation set offline and runs it against an agent over A2A.
 - id: AIP-242
   title: Investigator
   area: AIP
@@ -43827,7 +43838,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-010, INF-230]
-  after: [FND-102, FND-152, FND-203, CLD-143, SOV-322, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-322, SVC-040, SVC-041, SVC-159, SVC-162, SVC-164, SVC-166, SVC-170, SVC-270, SVC-275, SVC-290, CTL-346, CTL-347, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-203, AIP-221, AIP-226, INF-040, INF-050, INF-110, INF-120, INF-160, PRD-208, PRD-209, PRD-304, PRD-306]
+  after: [FND-102, FND-152, FND-203, CLD-143, SOV-322, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-322, SVC-040, SVC-041, SVC-159, SVC-162, SVC-164, SVC-166, SVC-170, SVC-270, SVC-275, SVC-290, CTL-346, CTL-347, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-203, AIP-221, AIP-226, AIP-241, INF-040, INF-050, INF-110, INF-120, INF-160, PRD-208, PRD-209, PRD-304, PRD-306]
   touches:
   - products/vm-migration/go.mod
   - products/vm-migration/go.sum
@@ -43859,7 +43870,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-101, SVC-170]
-  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-152, FND-203, CLD-143, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-222, NET-227, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-203, AIP-221, AIP-226, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-050, ACC-103, ACC-104, ACC-121, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504]
+  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-152, FND-203, CLD-143, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-222, NET-227, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-203, AIP-221, AIP-226, AIP-241, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-050, ACC-103, ACC-104, ACC-121, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504]
   touches:
   - products/vm-migration/chart/Chart.yaml
   - products/vm-migration/chart/values.yaml
