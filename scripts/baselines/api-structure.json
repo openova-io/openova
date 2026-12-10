@@ -157,7 +157,6 @@
       "products/catalyst/bootstrap/api/internal/handler/status_of.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/subdomains.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/tenant_discover.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/tenant_registry_reconcile.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/tofu_archive_handover_export.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/user_access.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/user_access_owner_seed.go": 1,
@@ -166,13 +165,13 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 87154
+      "products/catalyst/bootstrap/api/internal/handler": 86893
     },
     "handler_methods": {
-      "products/catalyst/bootstrap/api/internal/handler": 583
+      "products/catalyst/bootstrap/api/internal/handler": 582
     },
     "main_lines": {
-      "products/catalyst/bootstrap/api/cmd/api/main.go": 823
+      "products/catalyst/bootstrap/api/cmd/api/main.go": 802
     }
   },
   "schema": "openova.io/guard-baseline/v1"

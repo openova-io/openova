@@ -18,22 +18,33 @@
 //	413, 422   it: ack, and the event provision.org_create_failed carries the sentence
 //	any other  (401, 403, 5xx, no answer, a timeout) nak: the same order is sent
 //	           again; this service never writes the Organization itself
+//
+// A day-2 install or uninstall goes the same way (changeApplications): POST
+// /api/v1/internal/organizations/<slug>/applications with {"product": ...}
+// adds the product's Application, DELETE .../applications/<product> removes
+// it. catalyst-api commits nothing when the Application is already there (or
+// already gone), so a product has one install however often it is asked for.
+// A transient answer (transientChange) leaves the change's Job open and naks
+// the event, which comes again with backoff until catalyst-api commits it or
+// Day2GiveUpAfter has passed. This service writes no Git: the Applications of
+// an Organization have one writer, catalyst-api.
 package handlers
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/openova-io/openova/core/services/provisioning/gitops"
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
@@ -76,30 +87,12 @@ type organizationRequest struct {
 	// keys it on this id, which it stores in the Organization's file.
 	EventID  string         `json:"eventID,omitempty"`
 	Commerce map[string]any `json:"commerce,omitempty"`
-	// InstalledByProvisioning: what this service installs itself from the cart.
-	InstalledByProvisioning []string `json:"installedByProvisioning,omitempty"`
 }
 
-// installedByProvisioning are the catalogue ids of the products the per-Org
-// writer installs from appSlugs (applyTenantChangePerOrg →
-// gitops.GeneratePerOrgAppsTree): a Deployment for each renderable app, a
-// HelmRelease for each HelmRelease app and the ones it implies.
-func installedByProvisioning(appSlugs []string) []string {
-	set := map[string]bool{}
-	for _, a := range appSlugs {
-		if gitops.AppIsRenderable(a) {
-			set[a] = true
-		}
-	}
-	for _, doc := range gitops.PerOrgHostHelmReleaseAppDocs(appSlugs) {
-		set[strings.TrimSuffix(strings.TrimPrefix(doc, "app-"), ".yaml")] = true
-	}
-	var out []string
-	for a := range set {
-		out = append(out, a)
-	}
-	sort.Strings(out)
-	return out
+// applicationRequest is the body of POST
+// /api/v1/internal/organizations/<slug>/applications.
+type applicationRequest struct {
+	Product string `json:"product"`
 }
 
 // handleTenantCreated is the consumer of `tenant.created`. A returned error
@@ -147,7 +140,7 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		Slug: slug, DisplayName: strings.TrimSpace(data.Name), OwnerEmail: strings.TrimSpace(data.OwnerEmail),
 		ParentDomain: parentDomain, PlanSlug: plan, Tier: strings.TrimSpace(data.Tier),
 		BillingMode: strings.TrimSpace(data.BillingMode), TenantID: strings.TrimSpace(data.ID),
-		EventID: strings.TrimSpace(eventID), InstalledByProvisioning: installedByProvisioning(h.resolveAppSlugs(ctx, data.Apps)),
+		EventID: strings.TrimSpace(eventID),
 	}
 	if block, ok := organizationCommerceBlock(data); ok {
 		body.Commerce = block
@@ -185,20 +178,183 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 // create posts body and returns the status and the decoded answer. An error
 // is a call that got no answer.
 func (a *OrganizationAPI) create(ctx context.Context, body organizationRequest) (int, map[string]any, error) {
+	return a.call(ctx, http.MethodPost, internalOrganizationsPath, body)
+}
+
+// Day2GiveUpAfter is how long a day-2 change stays open while catalyst-api
+// gives it a transient answer (transientChange). A change made while
+// catalyst-api rolls, or is down, is asked again on every redelivery of its
+// event until catalyst-api commits it; only a change still open this long
+// after it was asked for ends failed, with the last answer as its reason. The
+// subscriber keeps redelivering for at least this long
+// (events.MultiSubscriberConfig.RedeliverFor).
+const Day2GiveUpAfter = 6 * time.Hour
+
+// changeError is a day-2 change catalyst-api did not commit. transient: the
+// same request can succeed later, so the change stays open (transientChange).
+type changeError struct {
+	msg       string
+	transient bool
+}
+
+func (e *changeError) Error() string { return e.msg }
+
+// transientChange reports whether err leaves a day-2 change open: a call that
+// got no answer, a 5xx (503 included), a 404 or 405 for the route itself (an
+// older catalyst-api without the route answers it in plain text, without the
+// "error" field catalyst-api's own answers carry). catalyst-api's own 404
+// (no-organization included: the Organization is gone) is final.
+func transientChange(err error) bool {
+	var ce *changeError
+	return errors.As(err, &ce) && ce.transient
+}
+
+// changeApplication adds (op "install") or removes (op "uninstall") the
+// Application of the catalogue product in the Organization slug through
+// catalyst-api, with one call. nil: catalyst-api committed the change, or had
+// nothing to commit (the Application was already there, or already gone).
+// Any other answer, or none, is a *changeError with catalyst-api's code and
+// sentence; transientChange tells whether it is final.
+func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, product string) error {
+	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "/applications"
+	method := http.MethodPost
+	var body any = applicationRequest{Product: product}
+	switch op {
+	case "install":
+	case "uninstall":
+		method, path, body = http.MethodDelete, path+"/"+url.PathEscape(product), nil
+	default:
+		return fmt.Errorf("unknown Application change %q", op)
+	}
+	status, answer, err := a.call(ctx, method, path, body)
+	return changeAnswer(fmt.Sprintf("%s %s in %s", op, product, slug), status, answer, err)
+}
+
+// deleteOrganization removes the Organization slug, with its Environments and
+// the Applications they hold, through catalyst-api's internal route, the path
+// that owns them: one call. nil: catalyst-api committed the deletion, or the
+// Organization was already absent (200 absent). Any other answer, or none, is
+// a *changeError classified like a day-2 change (transientChange).
+func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug string) error {
+	status, answer, err := a.call(ctx, http.MethodDelete, internalOrganizationsPath+"/"+url.PathEscape(slug), nil)
+	return changeAnswer("delete the Organization "+slug, status, answer, err)
+}
+
+// changeAnswer is the outcome of one call of a change to catalyst-api: nil on
+// 200, 201 or 202; otherwise a *changeError, transient when catalyst-api was
+// not reached, answered a 5xx, or does not have the route yet (an old
+// catalyst-api: a 404 or 405 without its own JSON error); final for any other
+// answer, catalyst-api's own 404 no-organization included, so a change to an
+// Organization deleted meanwhile fails at once instead of after Day2GiveUpAfter.
+func changeAnswer(what string, status int, answer map[string]any, err error) error {
+	if err != nil {
+		return &changeError{msg: fmt.Sprintf("%s: catalyst-api not reached: %v", what, err), transient: true}
+	}
+	if status == http.StatusOK || status == http.StatusCreated || status == http.StatusAccepted {
+		return nil
+	}
+	_, own := answer["error"]
+	return &changeError{
+		msg: fmt.Sprintf("%s: catalyst-api answered %d %s", what, status, answerSentence(answer)),
+		transient: status >= 500 ||
+			((status == http.StatusNotFound || status == http.StatusMethodNotAllowed) && !own),
+	}
+}
+
+// answerSentence is catalyst-api's code and sentence, "<error>: <detail>",
+// without the part the answer does not have.
+func answerSentence(answer map[string]any) string {
+	var parts []string
+	for _, key := range []string{"error", "detail"} {
+		if v := strings.TrimSpace(fmt.Sprint(answer[key])); answer[key] != nil && v != "" {
+			parts = append(parts, v)
+		}
+	}
+	if len(parts) == 0 {
+		return "with no reason"
+	}
+	return strings.Join(parts, ": ")
+}
+
+// day2Products are the catalogue products a day-2 change of data asks
+// catalyst-api for: for an install, the app and the dependencies the tenant
+// service resolved (DeploySlugs); for an uninstall, the app alone. Only a
+// product with an Application (applicationOfProduct) installs: a dependency
+// without one is left out, and a target without one is an error that names the
+// products that do install.
+func day2Products(data appChangeData, op string) ([]string, error) {
+	target := strings.TrimSpace(data.AppSlug)
+	if _, ok := applicationOfProduct[target]; !ok {
+		return nil, fmt.Errorf("%q has no Application on this Sovereign; the products that install are %s",
+			target, strings.Join(installableProducts(), ", "))
+	}
+	if op != "install" {
+		return []string{target}, nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range append(append([]string{}, data.DeploySlugs...), target) {
+		p = strings.TrimSpace(p)
+		if _, ok := applicationOfProduct[p]; ok && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// installableProducts are the products of applicationOfProduct, sorted.
+func installableProducts() []string {
+	out := make([]string, 0, len(applicationOfProduct))
+	for p := range applicationOfProduct {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// changeApplications asks catalyst-api for each product of the day-2 change
+// (day2Products), in order, and stops at the first error.
+func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op string) error {
+	products, err := day2Products(data, op)
+	if err != nil {
+		return err
+	}
+	if h.OrganizationAPI == nil {
+		return fmt.Errorf("%s %s in %s: the catalyst-api client is not configured", op, data.AppSlug, data.TenantSlug)
+	}
+	for _, p := range products {
+		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// call sends body (none when nil) to catalyst-api's path with method and
+// returns the status and the decoded answer. An error is a call that got no
+// answer.
+func (a *OrganizationAPI) call(ctx context.Context, method, path string, body any) (int, map[string]any, error) {
 	token, err := os.ReadFile(a.TokenFile)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the ServiceAccount token: %w", err)
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return 0, nil, err
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.URL, "/")+internalOrganizationsPath, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.URL, "/")+path, reader)
 	if err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	client := a.Client
 	if client == nil {
 		client = &http.Client{Timeout: organizationAPITimeout}

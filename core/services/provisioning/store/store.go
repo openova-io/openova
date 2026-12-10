@@ -513,6 +513,27 @@ func (s *Store) UpdateJobStep(ctx context.Context, jobID string, stepIndex int, 
 	return nil
 }
 
+// ClaimJob takes an open Job for one attempt: it moves updated_at to now and
+// sets its first step running, in one write, only when updated_at is still
+// seen, the value the caller read. true: this caller holds the attempt;
+// false: another delivery moved the Job first.
+func (s *Store) ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error) {
+	now := time.Now().UTC()
+	res, err := s.jobs().UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "updated_at", Value: seen}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "updated_at", Value: now},
+			{Key: "status", Value: "running"},
+			{Key: "steps.0.status", Value: "running"},
+			{Key: "steps.0.started_at", Value: now},
+		}}},
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: claim job %s: %w", id, err)
+	}
+	return res.ModifiedCount == 1, nil
+}
+
 // ListJobsByTenant returns Jobs for a tenant, newest first. limit defaults to 50.
 func (s *Store) ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]Job, error) {
 	if limit <= 0 {

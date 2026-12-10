@@ -17,8 +17,6 @@ name: Test — Bootstrap API (Go)
 #   platform/newapi/chart/**                          sidecar + CNPG limits
 #   platform/openclaw/chart/**                        the controller's 250m term
 #   core/controllers/organization/internal/gitops/**  planQuotaTable["s"] — the cap
-#   core/services/provisioning/gitops/**              the OTHER per-Org producer,
-#                                                     cross-checked door-to-door
 # The test TestSchemasMatchSources of internal/intent reads the definition files
 # its schema bundle is built from (CTL-160):
 #   products/catalyst/chart/crds/**                   the CRDs and their samples
@@ -71,7 +69,6 @@ on:
       - 'platform/newapi/chart/**'
       - 'platform/openclaw/chart/**'
       - 'core/controllers/organization/internal/gitops/**'
-      - 'core/services/provisioning/gitops/**'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'platform/crossplane-claims/chart/templates/crds/**'
@@ -99,7 +96,6 @@ on:
       - 'platform/newapi/chart/**'
       - 'platform/openclaw/chart/**'
       - 'core/controllers/organization/internal/gitops/**'
-      - 'core/services/provisioning/gitops/**'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'platform/crossplane-claims/chart/templates/crds/**'

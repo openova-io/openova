@@ -25,7 +25,7 @@
 // the OrgScopeGuard allowlist (orgSafePathPrefixes in org_scope.go). It:
 //
 //   - resolves the caller's OWN Organization via resolveOrganization() — the
-//     same host→tenant-registry seam HandleCreateOrgUser uses, which returns
+//     same host → console index seam HandleCreateOrgUser uses, which returns
 //     tenant.OrganizationNamespace (the real `org-<uuid>` namespace, solving
 //     problem 3) AND enforces the #4110 cross-org binding (an Org-scoped
 //     session can only ever resolve its OWN Org, solving the confinement
@@ -59,6 +59,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 )
 
 // perOrgAppRouteComponents — the `catalyst.openova.io/component` label values
@@ -475,15 +477,25 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	// (including not-yet-created) → installing, never fabricated. Cards
 	// already projected via an Application CR or HelmRelease of the same id
 	// are skipped — this pass only surfaces what the others cannot see.
+	if funnelTenantSlug == "" {
+		// Funnel Orgs register OrganizationNamespace = the boundary slug
+		// namespace (orgconsole.FromOrgCR), so orgNS is the slug.
+		funnelTenantSlug = orgNS
+	}
+	// The WordPress the earlier pipeline installed is files of the
+	// Organization's repository (orgintake.LegacyWordPress), whether or not
+	// its route is live yet: the Organization runs it, so it is one row.
+	if _, listed := funnelApps[orgintake.LegacyProduct]; !listed && h.appIntent != nil {
+		if d, err := intent.Ready(ctx, h.appIntent, funnelTenantSlug); err == nil {
+			if legacy, err := orgintake.LegacyWordPress(ctx, d, funnelTenantSlug); err == nil && legacy {
+				funnelApps[orgintake.LegacyProduct] = ""
+			}
+		}
+	}
 	if len(funnelApps) > 0 {
 		seen := map[string]bool{}
 		for i := range rows {
 			seen[rows[i].ID] = true
-		}
-		if funnelTenantSlug == "" {
-			// Funnel Orgs register OrganizationNamespace = the boundary slug
-			// namespace (tenantRegistrationFromOrgCR), so orgNS is the slug.
-			funnelTenantSlug = orgNS
 		}
 		status := "installing"
 		appsKSName := "catalyst-tenant-" + funnelTenantSlug + "-apps"

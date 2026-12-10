@@ -36,9 +36,9 @@ import (
 // (`deployment.apps/tenant` reaching the showback table the same way).
 //
 // The fix is at the PRESENTATION boundary, deliberately NOT at the identifier.
-// `tenant-<slug>-kubeconfig` is referenced by generated Flux Kustomizations and
-// per-Org HelmReleases (gitops.go, per_org_flux.go) on every Sovereign already
-// provisioned; renaming it is a separate change with a far larger blast radius.
+// `tenant-<slug>-kubeconfig` is written by the Organization's vCluster and
+// referenced by per-Org HelmReleases on every Sovereign already provisioned;
+// renaming it is a separate change with a far larger blast radius.
 // The internal name stays exactly as it is — see vclusterKubeconfigSecretName —
 // and only the copy shown to the customer is rewritten. The unabridged error
 // is still logged by failStep for the sovereign-admin, so no diagnostic is lost.
@@ -103,8 +103,8 @@ func customerFacingMessage(raw string) string {
 // Secret for an Organization.
 //
 // The `tenant-` prefix is an INTERNAL Kubernetes object name. It is referenced
-// by the generated apps-sync Kustomization (gitops.go) and by every per-Org
-// application HelmRelease already reconciling on every provisioned Sovereign,
+// by every per-Org application HelmRelease already reconciling on every
+// provisioned Sovereign,
 // so it deliberately does NOT change here — renaming it would strand those
 // references. It is centralised in one function so the customer-copy guard can
 // assert against the real name instead of a hand-written copy of it, and so the

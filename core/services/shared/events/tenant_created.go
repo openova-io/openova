@@ -19,8 +19,8 @@ package events
 // same one every door emits. Lives in the shared module both the
 // tenant-service and provisioning-service already import.
 //
-// Only the fields the Organization CR needs are modelled (Apps, the cart: CTL-205);
-// unused store.Tenant fields (AddOns, CustomDomains, …) are intentionally
+// Only the fields the Organization CR needs are modelled; unused
+// store.Tenant fields (Apps, AddOns, CustomDomains, …) are intentionally
 // omitted so schema drift on them is non-blocking. The producer maps its
 // store.Tenant onto this via NewTenantCreatedPayload; the consumer decodes
 // straight into it.
@@ -59,8 +59,6 @@ type TenantCreatedPayload struct {
 	// zone per tenant (omani.homes vs omani.rest vs omani.trade). Empty
 	// inherits the Sovereign default.
 	ParentDomain string `json:"parent_domain,omitempty"`
-	// Apps is the order's cart (store.Tenant.Apps, catalogue ids or slugs).
-	Apps []string `json:"apps,omitempty"`
 
 	// Commerce — #6971 item 8. What was bought, so the minted Organization
 	// CR carries `spec.commerce` and the chargeback OpenOva adapter can

@@ -89,6 +89,7 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar 
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
 	apps := newApplicationIntent(log, f, os.Getenv)
 	h.SetApplicationIntent(apps.get)
+	orgIntakeApps.set(apps.get)
 	sched := newScheduleIntent(log, f, apps.deps)
 	h.SetScheduleIntent(sched.get)
 	go sched.start(context.Background())

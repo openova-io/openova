@@ -485,10 +485,10 @@ func stampOpenovaMCPGateHost(params map[string]interface{}, orgConsoleHost strin
 // CI) or holds no row for this Org (fail-closed — the caller skips the
 // stamp).
 func (h *Handler) orgConsoleHostFor(orgRef string) string {
-	if h == nil || h.tenantRegistry == nil {
+	if h == nil || h.tenants == nil {
 		return ""
 	}
-	return orgConsoleHostFromRegistrations(h.tenantRegistry.List(), orgRef)
+	return orgConsoleHostFromRegistrations(h.tenants.List(), orgRef)
 }
 
 // orgConsoleHostFromRegistrations is the pure resolver behind

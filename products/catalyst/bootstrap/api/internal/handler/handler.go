@@ -530,10 +530,11 @@ type Handler struct {
 	cutoverActivityProj cutoverActivityProjector
 
 	// ── Unified RBAC Organization-tier (issue #802, ADR-0003) ────────────────────────
-	// tenantRegistry — host → tenant lookup table backing the public
-	// /api/v1/tenant/discover endpoint. Same registry is used by the
-	// Organization user endpoints to scope every operation to the calling tenant.
-	tenantRegistry *store.TenantRegistry
+	// tenants — the Organization console index (host → Organization) backing
+	// the public /api/v1/tenant/discover endpoint. The same index scopes every
+	// Organization user operation to the calling tenant. Derived, never
+	// stored: see package orgconsole.
+	tenants *TenantIndex
 	// orgDeps — bundle of dependencies for the ADR-0003 user-create hook
 	// (Keycloak admin client, NewAPI client, K8s Secret applier, NATS
 	// emitter, base-URL template). Wired from main.go at startup; tests

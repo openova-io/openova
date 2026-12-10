@@ -36,3 +36,30 @@ func (o *intentHandoff) deps(ctx context.Context) (intent.Deps, error) {
 	}
 	return get(ctx)
 }
+
+// orgIntakeApps hands the Application dependencies to the day-2 install and
+// uninstall of the internal route (orgintake.New, apps), set by setK8sCache with the ones
+// the console's Application routes use. Until then the route answers 503.
+var orgIntakeApps appsHandoff
+
+// appsHandoff holds the per-Organization Application dependency function.
+type appsHandoff struct {
+	mu  sync.Mutex
+	get intent.DepsFunc
+}
+
+func (o *appsHandoff) set(get intent.DepsFunc) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.get = get
+}
+
+func (o *appsHandoff) deps(ctx context.Context, org string) (intent.Deps, error) {
+	o.mu.Lock()
+	get := o.get
+	o.mu.Unlock()
+	if get == nil {
+		return intent.Deps{}, intent.ErrNotConfigured
+	}
+	return get(ctx, org)
+}

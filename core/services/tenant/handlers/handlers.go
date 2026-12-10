@@ -166,11 +166,13 @@ func requireSuperadmin(r *http.Request) bool {
 	return middleware.RoleFromContext(r.Context()) == "superadmin"
 }
 
-// callProvisioning POSTs a JSON payload to the provisioning service. Used by
-// day-2 app install/uninstall so the pipeline works when RedPanda is down.
+// callProvisioning POSTs a JSON payload to the provisioning service with the
+// caller's own Authorization: provisioning takes the Organization of a day-2
+// change from that verified identity, never from the payload (its caller.go).
+// Used by day-2 app install/uninstall next to the tenant.app_*_requested event.
 // Returns nil on any 2xx; logs and returns an error otherwise. A 5s timeout
 // keeps the tenant API responsive if provisioning is slow.
-func (h *Handler) callProvisioning(ctx context.Context, path string, payload any) error {
+func (h *Handler) callProvisioning(ctx context.Context, path, authorization string, payload any) error {
 	if h.ProvisioningURL == "" {
 		return fmt.Errorf("provisioning URL not configured")
 	}
@@ -185,6 +187,9 @@ func (h *Handler) callProvisioning(ctx context.Context, path string, payload any
 		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("POST %s: %w", path, err)
@@ -533,14 +538,13 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			// the per-Org console (console==apps invariant under the honored TLD).
 			"parent_domain": t.ParentDomain,
 		}
-		if err := h.callProvisioning(ctx, "/provisioning/apps/install", payload); err != nil {
-			slog.Error("funnel cart-install: provisioning HTTP call failed (event fallback still fires)",
-				"tenant_id", t.ID, "slug", t.Subdomain, "app", slug, "error", err)
-		}
+		// The cart install has no signed-in caller to forward, so it travels by
+		// the tenant.app_install_requested event alone (provisioning's HTTP
+		// change routes take the Organization from the caller's identity).
 		if evt, err := events.NewEvent("tenant.app_install_requested", "tenant-service", t.ID, payload); err == nil {
 			pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-				slog.Debug("funnel cart-install: event publish (best-effort)",
+				slog.Error("funnel cart-install: event publish failed",
 					"tenant_id", t.ID, "app", slug, "error", pubErr)
 			}
 			cancel()
@@ -601,7 +605,6 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 			SpendLimitMonth: t.SpendLimitMonth,
 			PrepaidAmount:   t.PrepaidAmount,
 		})
-	tenantCreatedPayload.Apps = t.Apps // CTL-205: provisioning names what it installs from the cart
 	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload); err == nil {
 		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {

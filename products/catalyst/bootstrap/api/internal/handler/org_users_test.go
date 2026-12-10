@@ -82,11 +82,11 @@ func (f *fakeEmitter) EmitOrgUserDeleted(_ context.Context, r store.UserProvisio
 func newTestHandlerWithOrg(t *testing.T) (*Handler, *fakeKC, *fakeApplier, *fakeEmitter, func(req newapi.CreateUserRequest, status int, body string)) {
 	t.Helper()
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:                 "console.acme.otech.example",
 		TenantID:             "tenant-acme",
 		KeycloakRealmURL:     "https://kc.acme.otech.example/realms/org-acme",
@@ -98,7 +98,7 @@ func newTestHandlerWithOrg(t *testing.T) (*Handler, *fakeKC, *fakeApplier, *fake
 	}); err != nil {
 		t.Fatalf("put tenant: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:             "console.otech.example",
 		TenantID:         "tenant-otech",
 		TenantKind:       store.TenantKindOTECH,
@@ -138,7 +138,7 @@ func newTestHandlerWithOrg(t *testing.T) (*Handler, *fakeKC, *fakeApplier, *fake
 	em := &fakeEmitter{}
 
 	h := &Handler{log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
-	h.SetTenantRegistry(reg)
+	h.SetTenantIndex(reg)
 	h.SetOrgDeps(OrgDeps{
 		UserProvisionStore:    ups,
 		NewAPIClient:          napi,

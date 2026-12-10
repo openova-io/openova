@@ -96,14 +96,14 @@ func (f *fakeTenantEmitter) EmitOrganizationDeleted(_ context.Context, r store.O
 	return nil
 }
 
-func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *store.TenantRegistry) {
+func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *TenantIndex) {
 	t.Helper()
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {
 		t.Fatalf("tenant store: %v", err)
 	}
-	registry, err := store.NewTenantRegistry(dir)
+	registry, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("tenant registry: %v", err)
 	}
@@ -111,13 +111,12 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 	dns := &fakeDNS{}
 	emitter := &fakeTenantEmitter{}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	h.SetTenantRegistry(registry)
+	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
 		GitOps:           gitops,
 		DNS:              dns,
 		Events:           emitter,
-		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
 		OTECHIngressIPv4: "192.0.2.10",
 		MaxRetryCount:    5,
@@ -1501,14 +1500,14 @@ var _ = readAll
 // newTestHandlerWithMultiDomainPool spins up a Handler whose Organization
 // deps include a 2-entry org-pool (omani.works ready + omani.trade
 // ready) plus a primary OTECHFQDN — exercising the full #828 path.
-func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *store.TenantRegistry) {
+func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *TenantIndex) {
 	t.Helper()
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {
 		t.Fatalf("tenant store: %v", err)
 	}
-	registry, err := store.NewTenantRegistry(dir)
+	registry, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("tenant registry: %v", err)
 	}
@@ -1516,13 +1515,12 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 	dns := &fakeDNS{}
 	emitter := &fakeTenantEmitter{}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	h.SetTenantRegistry(registry)
+	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
 		GitOps:           gitops,
 		DNS:              dns,
 		Events:           emitter,
-		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
 		OTECHIngressIPv4: "192.0.2.10",
 		ParentDomains:    pool,

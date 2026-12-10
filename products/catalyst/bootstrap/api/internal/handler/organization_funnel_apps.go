@@ -124,7 +124,7 @@ var errNoInitialApplicationRenderer = errors.New("the GitOps writer renders no o
 
 // InstallInitialApplications commits the initial Applications list picks for
 // the plan of rec (orgintake.InitialApplicationsOf for the console pipeline,
-// orgintake.RouteApplicationsOf for the storefront's internal route) through the
+// the names orgintake.HandleCreate and HandleApplications pass for the storefront) through the
 // console's create function, the overlay templates' Helm values as parameters. A
 // file there is Present; one not committed yet is Waiting with the reason.
 func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.OrganizationProvisionRecord, list func(plan string) ([]string, error)) (orgintake.Applications, error) {

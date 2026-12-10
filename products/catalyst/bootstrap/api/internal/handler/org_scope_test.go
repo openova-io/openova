@@ -330,18 +330,18 @@ func TestOrgScopeGuard_OrgScoped_ReadsMergedSidebarOnly(t *testing.T) {
 
 func TestResolveOrgScope_OrgHost(t *testing.T) {
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.demo.omani.homes",
 		TenantID:   "7283eb4a",
 		TenantKind: store.TenantKindOrg,
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	h := &Handler{log: quietLog(), tenantRegistry: reg}
+	h := &Handler{log: quietLog(), tenants: reg}
 
 	// Org host → Org scope.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/pin/verify", nil)
@@ -371,18 +371,18 @@ func TestResolveOrgScope_OrgHost(t *testing.T) {
 // cookie sailed straight through to /deployments — the live god-mode leak.
 func TestOrgScopeGuard_HostAnchored_StaleAdminCookieOnOrgHost_Denied(t *testing.T) {
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.demo.omani.homes",
 		TenantID:   "7283eb4a",
 		TenantKind: store.TenantKindOrg,
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	h := &Handler{log: quietLog(), tenantRegistry: reg}
+	h := &Handler{log: quietLog(), tenants: reg}
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/4635277cae4ffed9", nil)
@@ -402,18 +402,18 @@ func TestOrgScopeGuard_HostAnchored_StaleAdminCookieOnOrgHost_Denied(t *testing.
 // Sovereign's OWN console host (tenant_kind=otech) is untouched.
 func TestOrgScopeGuard_HostAnchored_AdminOnSovereignHost_Passthrough(t *testing.T) {
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.omantel.biz",
 		TenantID:   "4635277cae4ffed9",
 		TenantKind: store.TenantKindOTECH,
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	h := &Handler{log: quietLog(), tenantRegistry: reg}
+	h := &Handler{log: quietLog(), tenants: reg}
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/4635277cae4ffed9", nil)
@@ -449,20 +449,17 @@ func TestOrgComplianceRoutes_AreOnTheOrgAllowlist(t *testing.T) {
 	}
 }
 
-// orgScopeTwoOrgs is a handler whose registry knows the console hosts of the
-// Organizations acme and demo.
+// orgScopeTwoOrgs is a handler whose console index knows the console hosts of
+// the Organizations acme and demo.
 func orgScopeTwoOrgs(t *testing.T) *Handler {
 	t.Helper()
-	reg, err := store.NewTenantRegistry(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := NewTenantIndex()
 	for _, o := range []string{"acme", "demo"} {
-		if err := reg.Put(store.TenantRegistration{Host: "console." + o + ".omani.homes", TenantID: "id-" + o, TenantKind: store.TenantKindOrg}); err != nil {
+		if err := seedIndex(reg, store.TenantRegistration{Host: "console." + o + ".omani.homes", TenantID: "id-" + o, TenantKind: store.TenantKindOrg}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &Handler{log: quietLog(), tenantRegistry: reg}
+	return &Handler{log: quietLog(), tenants: reg}
 }
 
 // orgScopeRequest is a request on host (none when empty) with the session claims.

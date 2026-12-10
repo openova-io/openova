@@ -100,14 +100,14 @@ type orgScope struct {
 // A host that is NOT in the registry, OR is registered as tenant_kind=otech
 // (the Sovereign's own console), is NOT Org-scoped.
 func (h *Handler) resolveOrgScope(r *http.Request) (orgScope, bool) {
-	if h == nil || h.tenantRegistry == nil {
+	if h == nil || h.tenants == nil {
 		return orgScope{}, false
 	}
 	host := requestHost(r)
 	if host == "" {
 		return orgScope{}, false
 	}
-	t, ok := h.tenantRegistry.Get(host)
+	t, ok := h.tenants.Get(host)
 	if !ok || t.TenantKind != store.TenantKindOrg {
 		return orgScope{}, false
 	}

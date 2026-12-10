@@ -176,3 +176,20 @@ func TestLaunchTenant_LegacyTenantEmitsNoPurchaseKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestLaunchTenant_TheCartIsNotOnTenantCreated — since CTL-207 the
+// provisioning service installs nothing from the cart and catalyst-api
+// commits every initial Application of the plan, so no reader of
+// tenant.created takes the cart: the event carries no `apps`.
+func TestLaunchTenant_TheCartIsNotOnTenantCreated(t *testing.T) {
+	prod := &recordingProducer{}
+	h := &Handler{Producer: prod}
+	h.launchTenant(context.Background(), &store.Tenant{
+		ID: "tid", Slug: "acme", Subdomain: "acme", OwnerEmail: "o@acme.example",
+		Apps: []string{"wordpress", "openclaw"}, PackageSKU: "plan.m", OrderID: "order-1",
+	})
+	created := eventsByType(prod.published, "tenant.created")
+	if len(created) != 1 || strings.Contains(string(created[0].Data), `"apps"`) {
+		t.Fatalf("want one tenant.created without the cart, got %d: %v", len(created), created)
+	}
+}

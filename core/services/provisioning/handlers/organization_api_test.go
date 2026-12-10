@@ -15,13 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/openova-io/openova/core/services/provisioning/gitops"
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
@@ -285,40 +283,5 @@ func TestTenantCreated_FullTenantStructDecode(t *testing.T) {
 	}
 	if c := api.calls(); len(c) != 1 || c[0].body["slug"] != "acme" || c[0].body["commerce"] != nil || pub.byType("provision.org_created") == nil {
 		t.Fatalf("calls = %v, events = %v", c, pub.events())
-	}
-}
-
-// TestTenantCreated_InstalledByProvisioningIsWhatTheWriterInstalls — from the
-// same cart, installedByProvisioning names exactly the products the per-Org
-// writer renders an app-<x>.yaml for (a Deployment, or a HelmRelease with the
-// ones it implies), so catalyst-api commits no second install of them (CTL-205).
-func TestTenantCreated_InstalledByProvisioningIsWhatTheWriterInstalls(t *testing.T) {
-	for _, c := range []struct{ cart, want []string }{
-		{nil, nil},
-		{[]string{"wordpress"}, []string{"wordpress"}},
-		{[]string{"openclaw", "umami", "postgres"}, []string{"newapi", "openclaw", "umami"}},
-		{[]string{"stalwart-mail", "agenity", "ghost", "no-such-app"}, []string{"agenity", "ghost", "stalwart-mail"}},
-	} {
-		h, api, _ := apiHarness(t, http.StatusCreated, `{"status":"accepted"}`)
-		p := orderPayload
-		p.Apps = c.cart
-		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err != nil {
-			t.Fatal(err)
-		}
-		files, _ := gitops.NewManifestGenerator("clusters/sov/org-tenants").GeneratePerOrgAppsTree("acme", "m", c.cart)
-		var writer, sent []string
-		for path := range files {
-			if name, ok := strings.CutPrefix(filepath.Base(path), "app-"); ok {
-				writer = append(writer, strings.TrimSuffix(name, ".yaml"))
-			}
-		}
-		slices.Sort(writer)
-		ids, _ := api.calls()[0].body["installedByProvisioning"].([]any)
-		for _, id := range ids {
-			sent = append(sent, id.(string))
-		}
-		if !slices.Equal(writer, c.want) || !slices.Equal(sent, c.want) {
-			t.Errorf("cart %v: the writer installs %v, the request names %v, want both %v", c.cart, writer, sent, c.want)
-		}
 	}
 }

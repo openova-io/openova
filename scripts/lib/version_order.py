@@ -2,8 +2,8 @@
 """version_order.py - the release writer's one version comparison (FND-018).
 
 Every step of .github/workflows/blueprint-release.yaml that compares two
-versions calls this file, and scripts/sync-funnel-pin.py imports its two
-functions, so that every site of a release compares versions the same way.
+versions calls this file, so that every site of a release compares versions
+the same way.
 
   python3 scripts/lib/version_order.py <present> <published> [--site <text>]
   python3 scripts/lib/version_order.py --self-test

@@ -161,7 +161,7 @@ func TestPinVerify_HintCarriesOrgSlugForOrgScopedSession(t *testing.T) {
 	// An Org console host registered as tenant_kind=org is what makes
 	// HandlePinVerify mint an Org-SCOPED session (resolveOrgScope), which is
 	// the only session shape that has a slug to hand the marketplace.
-	h.tenantRegistry = orgRegistry(t, "console.acme.omantel.biz", "acme")
+	h.tenants = orgRegistry(t, "console.acme.omantel.biz", "acme")
 	h.pinStore.put("owner@acme.test", "123456", "req-1")
 
 	req := httptest.NewRequest(http.MethodPost,

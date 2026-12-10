@@ -1790,10 +1790,9 @@ spec:
       cloud:
         provider: '${PROVIDER:-}'
       # defaultStorageClass — the storage class of this Sovereign (CLD-030),
-      # from the kit key SOVEREIGN_CNPG_STORAGE_CLASS. The chart passes it to
-      # the provisioning service, which names it on the PVCs of every
-      # per-Organization CNPG pair. Empty when the key is absent: the
-      # cluster's default class applies then.
+      # from the kit key SOVEREIGN_CNPG_STORAGE_CLASS. No chart template reads
+      # it since CTL-207 deleted the provisioning service's renderer; every
+      # per-Organization CNPG pair takes the cluster's default class.
       defaultStorageClass: '${SOVEREIGN_CNPG_STORAGE_CLASS:-}'
       # SOV-330: the parent's kept decision (ORG_DNS, ORG_POOL_DOMAINS), the issuer
       # of the own zone, and the mode that alone renders the pool-domain manager's URL.

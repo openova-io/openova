@@ -9,7 +9,7 @@ import (
 
 // initialApplications is the one list of the Applications a new Organization
 // gets, by the catalog plan its file names in spec.planSlug. Both doors read
-// it: the internal route of the storefront (RouteApplicationsOf) and the
+// it: the internal route of the storefront (HandleCreate) and the
 // console pipeline (handler.InstallInitialApplications). Each name is an Application
 // of the Organization, rendered from the Blueprint "bp-<name>" with the values
 // of the overlay template of that name (handler.funnelApplicationFiles).
@@ -36,13 +36,12 @@ func InitialApplicationsOf(plan string) ([]string, error) {
 	return out, nil
 }
 
-// cartProducts is the one table from the catalogue id of every product the
-// provisioning service can install from a cart (its per-Org writer,
-// core/services/provisioning/gitops) to the initial Application that is the
-// same product, "" for none. One product gets one install in an Organization:
-// the provisioning service's when this order's cart names it (another Helm
-// release and other values than the Application's, two routes for one host
-// if both ran), the route's otherwise. The console door commits all five.
+// cartProducts is the one table from the catalogue id of every product of the
+// storefront to the Application that is the same product, "" for a product
+// with no Application on this Sovereign. A day-2 install or uninstall of the
+// provisioning service names the catalogue id (HandleApplications); the
+// Organization's initial Applications are the same Applications, so a product
+// the Organization already runs is never installed a second time.
 var cartProducts = map[string]string{
 	"agenity": "agenity", "newapi": "newapi", "openclaw": "openclaw",
 	"stalwart-mail": "stalwart-tenant", "wordpress": "wordpress-tenant",
@@ -51,37 +50,33 @@ var cartProducts = map[string]string{
 	"redis": "", "rocket-chat": "", "umami": "", "uptime-kuma": "", "vaultwarden": "",
 }
 
-// ErrUnknownProduct is an id of installedByProvisioning that is not in cartProducts.
-var ErrUnknownProduct = errors.New("is not a product the provisioning service installs")
+// ErrUnknownProduct is a catalogue id with no Application on this Sovereign.
+var ErrUnknownProduct = errors.New("has no Application on this Sovereign")
 
-// RouteApplicationsOf returns the initial Applications of plan the storefront
-// route commits: InitialApplicationsOf without the products of installed, the
-// catalogue ids the provisioning service installs itself from this order's
-// cart (none when installed is empty).
-func RouteApplicationsOf(plan string, installed []string) ([]string, error) {
-	names, err := InitialApplicationsOf(plan)
-	if err != nil {
-		return nil, err
+// ApplicationOf returns the Application of the catalogue id product. A product
+// with none, or not in the catalogue, is ErrUnknownProduct with a sentence
+// that names the products that install.
+func ApplicationOf(product string) (string, error) {
+	if app := cartProducts[product]; app != "" {
+		return app, nil
 	}
-	own := map[string]bool{}
-	for _, id := range installed {
-		app, ok := cartProducts[id]
-		if !ok {
-			return nil, fmt.Errorf("%q %w (%s)", id, ErrUnknownProduct, strings.Join(Products(), ", "))
-		}
-		own[app] = true
-	}
-	out := []string{}
-	for _, n := range names {
-		if !own[n] {
-			out = append(out, n)
-		}
-	}
-	return out, nil
+	return "", fmt.Errorf("%q %w; the products that install are %s", product, ErrUnknownProduct, strings.Join(Products(), ", "))
 }
 
-// Products are the catalogue ids of cartProducts, sorted.
+// Products are the catalogue ids that have an Application, sorted.
 func Products() []string {
+	out := []string{}
+	for id, app := range cartProducts {
+		if app != "" {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Catalogue are all the catalogue ids of cartProducts, sorted.
+func Catalogue() []string {
 	out := make([]string, 0, len(cartProducts))
 	for id := range cartProducts {
 		out = append(out, id)

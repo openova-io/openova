@@ -84,7 +84,7 @@ func newOrgManageFixture(t *testing.T, seed ...runtime.Object) orgManageFixture 
 	keepWhileFinalized(client)
 	h.dynamicFactory = factory
 	h.SetCatalogClient(newFakeCatalog(sampleWordpressBlueprint()))
-	h.SetTenantRegistry(orgAppTestRegistry(t))
+	h.SetTenantIndex(orgAppTestRegistry(t))
 	dep := installUserAccessDeployment(t, h, "dep-org-manage")
 	// The local Sovereign deployment of an Organization request; a
 	// SOVEREIGN_FQDN other than the deployment's keeps the client on the

@@ -34,18 +34,17 @@ func newOrgTenantHandlerWithDynamic(t *testing.T) (*Handler, *dynamicfake.FakeDy
 	if err != nil {
 		t.Fatalf("tenant store: %v", err)
 	}
-	registry, err := store.NewTenantRegistry(dir)
+	registry, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("tenant registry: %v", err)
 	}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	h.SetTenantRegistry(registry)
+	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
 		GitOps:           &fakeGitOps{},
 		DNS:              &fakeDNS{},
 		Events:           &fakeTenantEmitter{},
-		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
 		OTECHIngressIPv4: "192.0.2.10",
 		MaxRetryCount:    5,

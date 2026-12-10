@@ -177,7 +177,7 @@ var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // guarantees, and only the second one holds for readers this package does not
 // own. temp+rename gives every reader either the previous complete document or
 // the new one. Every other durable store here already does this — store.Save,
-// jobs.Store, k8scache/snapshot, store/tenant_registry, store/user_provision,
+// jobs.Store, k8scache/snapshot, store/user_provision,
 // providers/huawei/eip_blocklist_store — and writeFileAtomic0600 is this
 // package's existing implementation. Its `.<name>.*.tmp` temp files match
 // neither the `.yaml`/`.yml` suffix the region scanners require nor the
