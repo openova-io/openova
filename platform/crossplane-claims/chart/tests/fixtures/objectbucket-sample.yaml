@@ -1,0 +1,17 @@
+# ObjectBucket sample fixture (contract C6, CLD-221): the bucket of the
+# Context media of the consumer namespace o1, epoch 1, as a writer fills the
+# pack's template infra/providers/<pack>/workspaces/objectbucket.yaml.
+apiVersion: compose.openova.io/v1alpha1
+kind: ObjectBucket
+metadata:
+  name: o1-media
+  namespace: catalyst-infra
+  labels:
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    catalyst.openova.io/change-id: sample-0001
+spec:
+  binding:
+    path: mounted/data/o1/shared/binding-media/e1
+  versioning: false
+  retentionDays: 30

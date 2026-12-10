@@ -37,4 +37,6 @@ spec:
   bootstrap: {userDataLimitBytes: 32768}
   identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
-  day2: {contracts: [virtualmachine]}
+  # objectbucket: the unit day2/objectbucket and the Composition
+  # objectbucket-native of the pack's overlay (CLD-221).
+  day2: {contracts: [virtualmachine, objectbucket]}

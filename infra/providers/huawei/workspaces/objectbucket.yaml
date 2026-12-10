@@ -1,0 +1,36 @@
+# A bucket of the cloud's Object Storage Service, the template a writer fills
+# (contract C6, sections Compositions and selection and Single writer;
+# CLD-221). The writer is bp-object-bucket-managed (SVC-290), one object per
+# Context of object-storage v1: it fills __NAME__ (the bucket's name, a DNS
+# label unique in catalyst-infra, such as <namespace>-<alias>),
+# __NAMESPACE__ (the consumer's namespace), __ALIAS__ (the consumer's alias)
+# and __EPOCH__ (the binding's epoch, 1 or more), versioning and retentionDays
+# as the Context's fields (not both: a bucket that keeps every version does
+# not expire objects), and adds under metadata the label
+# app.kubernetes.io/managed-by: flux and the annotation
+# catalyst.openova.io/change-id. The Composition objectbucket-native of the
+# pack (clusters/_template/providers/huawei/compositions/objectbucket-native.yaml)
+# makes it the unit Workspace of the module day2/objectbucket, whose variable
+# files carry the facts, the cloud credential and the bootstrap inputs. The
+# definition of the kind is bp-crossplane-claims'
+# (platform/crossplane-claims/chart/templates/xrds/objectbucket.yaml); until it
+# is installed the API server refuses this object.
+#
+# The object lives in catalyst-infra, the namespace of those variable files (a
+# Workspace reads a variable file only from its own namespace); the consumer's
+# namespace is the one spec.binding.path names. The names state-canary and
+# sovereign-base, and the name of any Workspace of the namespace, are not a
+# bucket's. The module writes the binding of object-storage v1 to
+# spec.binding.path. Deleting it deletes the binding, then the bucket, its key
+# and its user; the cloud refuses to delete a bucket that holds an object
+# (BucketNotEmpty), and the Workspace stays until the bucket is emptied.
+apiVersion: compose.openova.io/v1alpha1
+kind: ObjectBucket
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  binding:
+    path: mounted/data/__NAMESPACE__/shared/binding-__ALIAS__/e__EPOCH__
+  versioning: false
+  retentionDays: 0

@@ -759,7 +759,8 @@ func TestKit(t *testing.T) {
 		{"the kit's canary with its marker changed", create(edited(canary, changedMarker)), false},
 	}
 	paths, _ := filepath.Glob(filepath.Join(packs, "*", "workspaces", "*.yaml")) // the pattern is valid; seen counts the files
-	sample := []string{"__NAME__", "np-a1b2", "__FLAVOR__", "s6.large.2", "__REPLICAS__", "2", "__ZONE__", "zone-a", "__IMAGE__", "ubuntu-24"}
+	sample := []string{"__NAME__", "np-a1b2", "__FLAVOR__", "s6.large.2", "__REPLICAS__", "2", "__ZONE__", "zone-a", "__IMAGE__", "ubuntu-24",
+		"__NAMESPACE__", "shop", "__ALIAS__", "media", "__EPOCH__", "1"}
 	fill := strings.NewReplacer(append([]string{"${GITOPS_REPO_URL}", u, "${GITOPS_REVISION}", revision}, sample...)...)
 	seen := map[bool]int{} // by "is the base"
 	substituted := func(name string, o *unstructured.Unstructured) {

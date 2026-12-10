@@ -192,7 +192,7 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"hetzner": {"HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/virtualmachine-native", "HelmRelease flux-system/bp-huawei-evs-csi"},
 		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native"},
 	}
 	for pack, ids := range want {
@@ -546,6 +546,150 @@ func TestProviderPack_OverlaySubstitution(t *testing.T) {
 			if out := mcSubstitute(t, string(text), vars); strings.Contains(out, "${") {
 				t.Errorf("%s %v: a placeholder is left after substitution", pack, ppGet(d, "metadata", "name"))
 			}
+		}
+	}
+}
+
+// The files of the OpenBao login of the unit module objectbucket (CLD-221).
+const (
+	ppRuntime    = ppTree + "/infrastructure/providers/base/provider-opentofu.yaml"
+	ppCrossplane = ppKit + "/04-crossplane.yaml"
+	ppBaoValues  = "platform/openbao/chart/values.yaml"
+	ppBaoConfig  = "platform/openbao/chart/templates/_config.tpl"
+	ppOBVars     = "infra/providers/huawei/day2/objectbucket/variables.tf"
+	ppOBProvider = "infra/providers/huawei/day2/objectbucket/versions.tf"
+)
+
+var (
+	ppProducerAud = regexp.MustCompile(`\(dict "name" \(printf "producer-%s" \.name\) "sa" \.sa "ns" \.ns .*"aud" "([^"]*)"\)`)
+	ppTokenFile   = regexp.MustCompile(`(?s)variable "openbao_token_file" \{[^}]*?default\s*=\s*"([^"]*)"`)
+	ppLoginRole   = regexp.MustCompile(`(?s)auth_login \{\s*path = "auth/kubernetes/login"\s*parameters = \{\s*role = "([^"]*)"\s*jwt  = trimspace\(file\(var\.openbao_token_file\)\)\s*\}`)
+)
+
+// ppNamed is the entry of list whose field name is name, or nil.
+func ppNamed(list any, name string) map[string]any {
+	l, _ := list.([]any)
+	for _, e := range l {
+		if m, ok := e.(map[string]any); ok && m["name"] == name {
+			return m
+		}
+	}
+	return nil
+}
+
+// ppTokenWiring lists what breaks the chain by which the vault provider of
+// the unit module objectbucket logs in to OpenBao: the service account the
+// DeploymentRuntimeConfig names in Crossplane's namespace, the token it
+// projects with an audience and a file, the producer of bp-openbao bound to
+// that account, its role and its audience, and the file and role the module
+// logs in with.
+func ppTokenWiring(files map[string][]byte) []string {
+	var bad []string
+	docs, err := ppDocs(files[ppRuntime])
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", ppRuntime, err)}
+	}
+	var drc map[string]any
+	for _, d := range docs {
+		if d["kind"] == "DeploymentRuntimeConfig" && ppGet(d, "metadata", "name") == "provider-opentofu" {
+			drc = d
+		}
+	}
+	sa, _ := ppGet(drc, "spec", "serviceAccountTemplate", "metadata", "name").(string)
+	pod := ppGet(drc, "spec", "deploymentTemplate", "spec", "template", "spec")
+	mount, _ := ppNamed(ppGet(ppNamed(ppGet(map[string]any{"s": pod}, "s", "containers"), "package-runtime"), "volumeMounts"), "openbao-token")["mountPath"].(string)
+	var tokens []map[string]any
+	if srcs, ok := ppGet(ppNamed(ppGet(map[string]any{"s": pod}, "s", "volumes"), "openbao-token"), "projected", "sources").([]any); ok {
+		for _, s := range srcs {
+			if tok, ok := ppGet(map[string]any{"s": s}, "s", "serviceAccountToken").(map[string]any); ok {
+				tokens = append(tokens, tok)
+			}
+		}
+	}
+	if sa == "" || mount == "" || len(tokens) != 1 {
+		return []string{fmt.Sprintf("%s: the DeploymentRuntimeConfig provider-opentofu names the service account %q, mounts the volume openbao-token at %q and projects %d tokens; want an account, a mount and one token", ppRuntime, sa, mount, len(tokens))}
+	}
+	aud, _ := tokens[0]["audience"].(string)
+	file, _ := tokens[0]["path"].(string)
+
+	docs, err = ppDocs(files[ppCrossplane])
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", ppCrossplane, err)}
+	}
+	var ns string
+	for _, d := range docs {
+		if d["kind"] == "HelmRelease" && ppGet(d, "metadata", "name") == "bp-crossplane" {
+			ns, _ = ppGet(d, "spec", "targetNamespace").(string)
+		}
+	}
+
+	var values map[string]any
+	if err := yaml.Unmarshal(files[ppBaoValues], &values); err != nil {
+		return []string{fmt.Sprintf("%s: %v", ppBaoValues, err)}
+	}
+	var producers []string
+	var paths []any
+	for _, p := range func() []any { l, _ := values["producers"].([]any); return l }() {
+		if m, ok := p.(map[string]any); ok && m["serviceAccount"] == sa && m["namespace"] == ns {
+			name, _ := m["name"].(string)
+			producers = append(producers, name)
+			paths, _ = m["paths"].([]any)
+		}
+	}
+	if len(producers) != 1 || fmt.Sprint(paths) != "[+/shared/binding-*]" {
+		bad = append(bad, fmt.Sprintf("%s: the producers bound to %s/%s are %q, with the paths %v; want one, that writes +/shared/binding-*", ppBaoValues, ns, sa, producers, paths))
+		producers = append(producers, "")
+	}
+	if m := ppProducerAud.FindSubmatch(files[ppBaoConfig]); m == nil || string(m[1]) != aud {
+		bad = append(bad, fmt.Sprintf("%s: the role of a producer binds the audience %q; the token has %q", ppBaoConfig, m, aud))
+	}
+	if m := ppTokenFile.FindSubmatch(files[ppOBVars]); m == nil || string(m[1]) != mount+"/"+file {
+		bad = append(bad, fmt.Sprintf("%s: the module reads the token from %q; the pod mounts it at %s/%s", ppOBVars, m, mount, file))
+	}
+	if m := ppLoginRole.FindSubmatch(files[ppOBProvider]); m == nil || string(m[1]) != "producer-"+producers[0] {
+		bad = append(bad, fmt.Sprintf("%s: the module logs in with the file openbao_token_file as the role %q; want producer-%s", ppOBProvider, m, producers[0]))
+	}
+	return bad
+}
+
+// TestProviderPack_ObjectBucketTokenWiring: the vault provider of the unit
+// module objectbucket logs in with the file and as the role that the
+// provider's DeploymentRuntimeConfig and bp-openbao's producer make for it,
+// and a change to any one link breaks the chain.
+func TestProviderPack_ObjectBucketTokenWiring(t *testing.T) {
+	files := map[string][]byte{}
+	for _, f := range []string{ppRuntime, ppCrossplane, ppBaoValues, ppBaoConfig, ppOBVars, ppOBProvider} {
+		b, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f] = b
+	}
+	if bad := ppTokenWiring(files); len(bad) != 0 {
+		t.Errorf("the login of the module objectbucket is broken:\n%s", strings.Join(bad, "\n"))
+	}
+	for _, c := range []struct{ file, from, to string }{
+		{ppRuntime, "    metadata:\n      name: provider-opentofu\n  deploymentTemplate:", "    metadata:\n      name: provider-opentofu-x\n  deploymentTemplate:"},
+		{ppRuntime, "mountPath: /var/run/secrets/openova/openbao\n", "mountPath: /var/run/secrets/openova/bao\n"},
+		{ppRuntime, "audience: openbao\n", "audience: vault\n"},
+		{ppRuntime, "expirationSeconds: 3600\n                      path: token\n", "expirationSeconds: 3600\n                      path: jwt\n"},
+		{ppCrossplane, "targetNamespace: crossplane-system", "targetNamespace: crossplane"},
+		{ppBaoValues, "    serviceAccount: provider-opentofu\n    namespace: crossplane-system\n", "    serviceAccount: provider-opentofu\n    namespace: crossplane\n"},
+		{ppBaoValues, "  - name: provider-opentofu\n", "  - name: opentofu\n"},
+		{ppBaoConfig, `"policies" (list (printf "producer-%s" .name)) "ttl" "15m" "max" "1h" "aud" "openbao"`, `"policies" (list (printf "producer-%s" .name)) "ttl" "15m" "max" "1h" "aud" "vault"`},
+		{ppOBVars, `default     = "/var/run/secrets/openova/openbao/token"`, `default     = "/var/run/secrets/openova/openbao/jwt"`},
+		{ppOBProvider, `role = "producer-provider-opentofu"`, `role = "producer-opentofu"`},
+	} {
+		changed := map[string][]byte{}
+		for f, b := range files {
+			changed[f] = b
+		}
+		changed[c.file] = bytes.Replace(files[c.file], []byte(c.from), []byte(c.to), 1)
+		if bytes.Equal(changed[c.file], files[c.file]) {
+			t.Fatalf("%s has no %q to change", c.file, c.from)
+		}
+		if len(ppTokenWiring(changed)) == 0 {
+			t.Errorf("%s with %q for %q: the chain is not broken", c.file, c.to, c.from)
 		}
 	}
 }

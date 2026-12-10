@@ -16,3 +16,4 @@ resources:
   - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml
   - compositions/nodepool-native.yaml
   - compositions/virtualmachine-native.yaml
+  - compositions/objectbucket-native.yaml

@@ -4,7 +4,8 @@
 # (at most 63), spec's and status's properties, required lists and rules,
 # spec.crossplane and status.conditions, which Crossplane adds and this model
 # leaves open, storage on the referenceable version and the status
-# subresource. The API-server tests (tests/nodepool-apiserver.sh and
+# subresource. The API-server tests (tests/nodepool-apiserver.sh,
+# tests/objectbucket-apiserver.sh and
 # products/catalyst/chart/tests/intent-lock.sh) install it with
 # `yq --from-file`, so that the API server, not a reading of the file, judges
 # every rule of the definition. It is a model: it is not Crossplane's code.

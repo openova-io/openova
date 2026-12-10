@@ -55,7 +55,7 @@ One row for each pack, in the order of the folder names.
 |---|---|---|
 | pack.yaml | spec.contractVersion | `1` |
 | pack.yaml | spec.charts | `huawei-evs-csi` |
-| pack.yaml | spec.tofuProviders | `registry.opentofu.org/hashicorp/aws`, `registry.opentofu.org/hashicorp/random`, `registry.opentofu.org/hashicorp/time`, `registry.opentofu.org/huaweicloud/huaweicloud` |
+| pack.yaml | spec.tofuProviders | `registry.opentofu.org/hashicorp/aws`, `registry.opentofu.org/hashicorp/random`, `registry.opentofu.org/hashicorp/time`, `registry.opentofu.org/hashicorp/vault`, `registry.opentofu.org/huaweicloud/huaweicloud` |
 | pack.yaml | spec.leakTokens | `huawei`, `huaweicloud`, `myhuaweicloud`, `hcso`, `evs`, `elb`, `eip`, `ecs`, `cce`, `hcs`, `obs` |
 | profile.yaml | spec.contractVersion | `1` |
 | profile.yaml | spec.requiresInstallation | `true` |
@@ -73,7 +73,7 @@ One row for each pack, in the order of the folder names.
 | profile.yaml | spec.bootstrap.userDataLimitBytes | `32768` |
 | profile.yaml | spec.capabilities.multiRegion | `true` |
 | profile.yaml | spec.capabilities.multiCloudRegion | `false` |
-| profile.yaml | spec.day2.contracts | `virtualmachine` |
+| profile.yaml | spec.day2.contracts | `virtualmachine`, `objectbucket` |
 
 ## Pack local
 

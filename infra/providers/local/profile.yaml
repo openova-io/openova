@@ -29,4 +29,15 @@ spec:
   bootstrap: {userDataLimitBytes: 0}
   identity: {mode: minted}
   capabilities: {multiRegion: true, multiCloudRegion: false}
+  # No objectbucket (CLD-221): a local Sovereign's buckets are SeaweedFS
+  # buckets of the one release bp-object-bucket. A key scoped to one bucket
+  # can be made only from the SeaweedFS namespace, so one instance serves
+  # every consumer (platform/object-bucket/chart/values.yaml, lines 1-4); it
+  # makes one bucket and key per Context of its list buckets, which nothing
+  # but the install API writes (same file, lines 6-17); a Context taken out of
+  # the list loses its key and binding and keeps its bucket
+  # (platform/object-bucket/chart/templates/jobs.yaml, lines 9-13 and 38-47).
+  # A composed object cannot drive that release bucket by bucket, so the pack
+  # has no unit module and no Composition objectbucket-native, and gate CLD-G18
+  # runs on the cloud only.
   day2: {contracts: [virtualmachine]}
