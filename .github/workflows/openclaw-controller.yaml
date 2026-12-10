@@ -24,8 +24,8 @@
 #      chart version is undeliverable to Flux).
 #   6. Dispatches blueprint-release so a fresh bp-openclaw:<semver> OCI
 #      artifact carries the real controller tag. Its release writer moves the
-#      catalog-seed pins and the funnel pin of bp-openclaw in one commit;
-#      this workflow writes neither (FND-027).
+#      catalog-seed pins of bp-openclaw in one commit; this workflow writes
+#      none of them (FND-027).
 #
 # Output: ghcr.io/openova-io/openova/openclaw-controller:<sha>
 #

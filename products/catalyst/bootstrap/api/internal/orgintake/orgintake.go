@@ -2,11 +2,12 @@
 // through which the storefront's provisioning service creates the
 // Organization of an order (CTL-205). The route writes Git and nothing else:
 // the file of the Organization through the commit path of package intent
-// (intent.CreateOrganization), and then the files of its initial Applications
-// but the products the provisioning service installs from this order's cart,
-// named in installedByProvisioning (RouteApplicationsOf), through the console's create function
+// (intent.CreateOrganization), and then the files of all its initial
+// Applications (InitialApplicationsOf), through the console's create function
 // (handler.InstallInitialApplications, which commits with intent.CreateApplications).
-// Flux applies both.
+// Flux applies both. The provisioning service writes no Git: a day-2 install
+// or uninstall of a product is POST or DELETE on
+// /api/v1/internal/organizations/{id}/applications (HandleApplications).
 //
 // Who may call it. Only the provisioning service: its ServiceAccount token as
 // `Authorization: Bearer`, judged by a TokenReview of the cluster
@@ -71,21 +72,29 @@ var (
 	labelRE  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 )
 
-// Route is the handler of POST /api/v1/internal/organizations.
+// Route is the handler of POST /api/v1/internal/organizations and of the
+// day-2 Application route of one Organization (HandleApplications).
 type Route struct {
 	log     *slog.Logger
 	core    func() (kubernetes.Interface, error)
 	orgs    func(context.Context) (intent.Deps, error)
 	install func(context.Context, store.OrganizationProvisionRecord, func(string) ([]string, error)) (Applications, error)
 	getenv  func(string) string
+	apps    intent.DepsFunc
 }
 
 // New returns the route. core gives the client of the TokenReview; orgs the
 // dependencies of the Organization routes; install commits the initial
-// Applications the list function picks (handler.InstallInitialApplications).
+// Applications the list function picks (handler.InstallInitialApplications);
+// apps are the dependencies of the Applications of an Organization, which the
+// day-2 uninstall and the earlier pipeline's check use. apps is a parameter,
+// not an option, so a caller cannot build the route without it: a route
+// without one answers every day-2 uninstall, and an install of LegacyProduct,
+// 503 intent-not-ready.
 func New(log *slog.Logger, core func() (kubernetes.Interface, error), orgs func(context.Context) (intent.Deps, error),
-	install func(context.Context, store.OrganizationProvisionRecord, func(string) ([]string, error)) (Applications, error), getenv func(string) string) *Route {
-	return &Route{log: log, core: core, orgs: orgs, install: install, getenv: getenv}
+	install func(context.Context, store.OrganizationProvisionRecord, func(string) ([]string, error)) (Applications, error),
+	apps intent.DepsFunc, getenv func(string) string) *Route {
+	return &Route{log: log, core: core, orgs: orgs, install: install, apps: apps, getenv: getenv}
 }
 
 // request is the body of the route. Commerce is kept as the bytes that came.
@@ -100,9 +109,17 @@ type request struct {
 	TenantID     string          `json:"tenantID"`
 	EventID      string          `json:"eventID"`
 	Commerce     json.RawMessage `json:"commerce"`
-	// InstalledByProvisioning: the catalogue ids the provisioning service
-	// installs itself from this order's cart (RouteApplicationsOf).
-	InstalledByProvisioning []string `json:"installedByProvisioning"`
+	// InstalledByProvisioning is accepted and ignored (tolerant reader,
+	// CTL-207). The provisioning service of every bp-catalyst-platform
+	// before the first one that carries CTL-207 (1.4.2690 and earlier when
+	// this was written) sends the products it installed itself from the
+	// cart; since CTL-207 it installs nothing, so this route commits every
+	// initial Application whatever the field says. catalyst-api rolls
+	// first, so for one roll an old provisioning service still calls it.
+	// Remove the field in the release after the first one that carries
+	// CTL-207, once that release runs on every Sovereign; an unknown field
+	// is refused again.
+	InstalledByProvisioning json.RawMessage `json:"installedByProvisioning,omitempty"`
 }
 
 // Answer is the body of a 200, 201 or 202.
@@ -144,7 +161,7 @@ func (rt *Route) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ans.PlanSlug = req.PlanSlug
-	ans.Applications = rt.applications(r.Context(), d, file, req, names)
+	ans.Applications = rt.applications(r.Context(), d, file, req.PlanSlug, names)
 	ans.Complete = ans.Applications.Complete()
 	status := http.StatusCreated
 	switch {
@@ -245,11 +262,7 @@ func (rt *Route) parse(w http.ResponseWriter, r *http.Request) (request, *unstru
 		refuse(w, status, code, msg+"; nothing was committed")
 		return req, nil, nil, false
 	}
-	names, err := RouteApplicationsOf(req.PlanSlug, req.InstalledByProvisioning)
-	if errors.Is(err, ErrUnknownProduct) {
-		refuse(w, http.StatusUnprocessableEntity, "unknown-product", "installedByProvisioning: "+err.Error()+": the route cannot tell which initial Application is the same product; nothing was committed")
-		return req, nil, nil, false
-	}
+	names, err := InitialApplicationsOf(req.PlanSlug)
 	if err != nil {
 		refuse(w, http.StatusUnprocessableEntity, "unknown-plan", err.Error()+": an Organization is not created without its initial Applications; nothing was committed")
 		return req, nil, nil, false
@@ -395,10 +408,10 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 	return nil, ans, false
 }
 
-// applications commits names, the initial Applications of the order's plan
-// the route commits (RouteApplicationsOf), for the Organization of file once
-// its namespace is in the informer cache.
-func (rt *Route) applications(ctx context.Context, d intent.Deps, file *unstructured.Unstructured, req request, names []string) Applications {
+// applications commits names (the initial Applications of plan, or the one
+// Application of a day-2 install) for the Organization of file once its
+// namespace is in the informer cache.
+func (rt *Route) applications(ctx context.Context, d intent.Deps, file *unstructured.Unstructured, plan string, names []string) Applications {
 	waitAll := func(reason string) Applications {
 		out := Applications{}
 		for _, n := range names {
@@ -424,8 +437,8 @@ func (rt *Route) applications(ctx context.Context, d intent.Deps, file *unstruct
 	}
 	apps, err := rt.install(ctx, store.OrganizationProvisionRecord{
 		OrganizationID: tenant, Subdomain: file.GetName(), ParentDomain: parent, DomainMode: store.OrganizationDomainFreeSubdomain,
-		AdminEmail: owner, CompanyName: display, OTECHFQDN: d.FQDN, TenantNamespace: file.GetName(), PlanSlug: req.PlanSlug,
-	}, func(plan string) ([]string, error) { return RouteApplicationsOf(plan, req.InstalledByProvisioning) })
+		AdminEmail: owner, CompanyName: display, OTECHFQDN: d.FQDN, TenantNamespace: file.GetName(), PlanSlug: plan,
+	}, func(string) ([]string, error) { return names, nil })
 	if err != nil {
 		return waitAll(err.Error())
 	}

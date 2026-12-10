@@ -26,8 +26,6 @@
       "platform/self-sovereign-cutover/chart/templates/secondary-mirror-script-configmap.yaml": 1
     },
     "gitea_calls": {
-      "core/services/provisioning/github/client.go": 2,
-      "core/services/provisioning/handlers/consumer.go": 4
     }
   },
   "schema": "openova.io/guard-baseline/v1"

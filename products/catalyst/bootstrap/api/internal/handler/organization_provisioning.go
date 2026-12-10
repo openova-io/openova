@@ -21,16 +21,17 @@
 //     from the overlay of step 1; the pipeline checks none of them, and the
 //     organization-controller's identity step registers the console
 //     callback of the Organization (CTL-203, condition IdentityReady).
-//  7. A row in the host → tenant registry (consumed by the
-//     public `/api/v1/tenant/discover` endpoint per #802) so the
+//  7. The console host in the Organization console index (package
+//     orgconsole, derived from the record at tenant_registered and read
+//     by the public `/api/v1/tenant/discover` endpoint per #802) so the
 //     SPA's first hit on `console.<org-host>` resolves to the new
 //     tenant.
 //
 // State machine: see store.OrganizationProvisionState. Each step is
 // independently idempotent; the orchestrator persists the row at every
 // state transition so a Pod restart never strands a half-provisioned
-// tenant. A record held at tenant_registered is re-run by the
-// tenant-registry pass (tenant_registry_reconcile.go, orgpromote).
+// tenant. A record held at tenant_registered is re-run by the console
+// index pass (orgconsole.Run, then orgpromote).
 //
 // HTTP surface:
 //
@@ -68,6 +69,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgdelete"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -146,7 +148,6 @@ type OrganizationDeps struct {
 	GitOps           OrganizationGitOpsWriter
 	DNS              OrganizationDNSChecker
 	Events           OrganizationEventEmitter
-	TenantRegistry   *store.TenantRegistry
 	OTECHFQDN        string
 	OTECHIngressIPv4 string
 	// ParentDomains — the multi-domain pool config (epic #825 / MD-1
@@ -1202,14 +1203,6 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		intent.WriteRefusal(w, err)
 		return
 	}
-	if deps.TenantRegistry != nil {
-		host := deriveConsoleHost(rec)
-		if host != "" {
-			if err := deps.TenantRegistry.Delete(host); err != nil {
-				h.log.Warn("org-tenant: registry delete best-effort failed", "err", err)
-			}
-		}
-	}
 	// #4459 — the per-Org DNS records are deleted by the organization-controller's
 	// teardown (teardownTenantDNS) when the Organization the delete above removes
 	// goes, the one writer of those records since CTL-202.
@@ -1218,6 +1211,11 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 	rec.LastError = ""
 	if err := deps.Store.Put(rec); err != nil {
 		h.log.Warn("org-tenant: persist deleted failed", "err", err)
+	}
+	// The record at deleted drops the console host from the index at once,
+	// though Flux has yet to prune the Organization object.
+	if _, _, err := h.tenants.Rebuild(r.Context(), h.tenantSources()); err != nil {
+		h.log.Warn("org-tenant: console index rebuild after delete failed", "err", err)
 	}
 	if deps.Events != nil {
 		if err := deps.Events.EmitOrganizationDeleted(r.Context(), rec); err != nil {
@@ -1418,39 +1416,21 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 	}
 
 	// Step 6 — tenant_registered.
+	// The record at tenant_registered IS the registration: the console index
+	// derives the host from it (package orgconsole), so the step checks the
+	// record can name its console and rebuilds the index.
 	if rec.State == store.STSKeycloakClientsProvisioned {
-		if deps.TenantRegistry != nil {
-			host := deriveConsoleHost(rec)
-			if host == "" {
-				return failTerminal(rec, "registry", "could not derive console host")
-			}
-			// Realm URL — uses the same parent zone as the console host
-			// (multi-domain Sovereign per #825). Falls back to
-			// OTECHFQDN for single-domain back-compat (#804).
-			realmZone := strings.TrimSpace(rec.ParentDomain)
-			if realmZone == "" {
-				realmZone = rec.OTECHFQDN
-			}
-			realmURL := fmt.Sprintf("https://keycloak.%s.%s/realms/%s",
-				rec.Subdomain, realmZone, "org-"+rec.Subdomain)
-			reg := store.TenantRegistration{
-				Host:                  host,
-				TenantID:              rec.OrganizationID,
-				TenantKind:            store.TenantKindOrg,
-				KeycloakRealmURL:      realmURL,
-				KeycloakClientID:      "catalyst-ui",
-				OrganizationNamespace: rec.TenantNamespace,
-				OrgKeycloakAdminURL:   fmt.Sprintf("http://keycloak-%s.%s.svc:8080", rec.Subdomain, rec.TenantNamespace),
-				OrgKeycloakRealmName:  "org-" + rec.Subdomain,
-			}
-			if err := deps.TenantRegistry.Put(reg); err != nil {
-				return failTransient(rec, "registry", err)
-			}
+		if _, ok := orgconsole.FromRecord(rec, deriveConsoleHost(rec)); !ok {
+			return failTerminal(rec, "registry", "could not derive console host")
 		}
 		rec.State = store.STSTenantRegistered
 		rec.LastError = ""
 		rec.RetryCount = 0
 		rec = persist(rec)
+		if _, _, err := h.tenants.Rebuild(ctx, h.tenantSources()); err != nil {
+			h.log.Warn("org-tenant: console index rebuild failed — the next event retries",
+				"org", rec.OrganizationID, "err", err)
+		}
 	}
 
 	// Step 7 — done.
@@ -1458,7 +1438,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// #3687 master root — commit the canonical Organization before the
 		// pipeline reports DONE (CTL-180: its file in Git, which Flux
 		// applies). Everything above provisioned the per-tenant substrate
-		// (vCluster overlay, DNS, Keycloak clients, registry row); the
+		// (vCluster overlay, DNS, Keycloak clients, console host); the
 		// org-controller + every operator day-2 surface (Dashboard / Showback
 		// / Users) key off this Organization. Best-effort + idempotent (a
 		// file that exists = success): a failed commit logs loud but does NOT
@@ -1473,7 +1453,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 
 		// #5501 — THE TERMINAL GATE. Everything above this line is a
 		// SUBMIT: an overlay committed to Git, DNS rrsets written, Keycloak
-		// clients created, a registry row persisted, the Organization CR
+		// clients created, the console host checked, the Organization CR
 		// POSTed. None of it observes that the Org's boundary exists — the
 		// boundary is authored downstream by the org-controller reconciling
 		// the CR this step just minted, which takes minutes. Stamping
@@ -1486,9 +1466,10 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// unobservable — holds the record at STSTenantRegistered, the
 		// highest NON-terminal state, meaning exactly "every side effect
 		// the orchestrator owns is committed; the substrate has not been
-		// confirmed". The tenant-registry pass (orgpromote) re-runs this
-		// step every minute while the Org's CR exists; both finalisers
-		// above are idempotent, so each pass simply re-ensures them.
+		// confirmed". The console index pass (orgconsole.Run, then
+		// orgpromote) re-runs this step on each Organization or namespace
+		// event while the Org's CR exists; both finalisers above are
+		// idempotent, so each pass simply re-ensures them.
 		phase, ready := h.observeOrgBoundary(ctx, rec)
 		rec.BoundaryPhase = phase
 		if !ready {
@@ -1528,7 +1509,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 
 // ReconcileAllPending re-runs the pipeline for every non-terminal record.
 // Nothing in production calls it (no NATS heartbeat was ever wired); the
-// re-run that does happen is the tenant-registry pass, which re-runs only the
+// re-run that does happen is the console index pass, which re-runs only the
 // records held at tenant_registered whose Organization CR exists (orgpromote).
 func (h *Handler) ReconcileAllPending(ctx context.Context) {
 	deps := h.orgTenantDeps

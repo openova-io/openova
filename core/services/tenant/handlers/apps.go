@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -25,6 +26,8 @@ import (
 //   - 409 capacity  — install would exceed plan limits; body includes
 //                     upgrade_suggestion with the next tier's slug
 //   - 501           — catalog client unavailable at startup
+//   - 503 not queued — the event bus did not take the change; nothing
+//                     changed, Retry-After asks the caller to try again
 func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.PathValue("id")
 	if _, ok := h.requireOwnerOrAdmin(w, r, tenantID); !ok {
@@ -164,9 +167,8 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		tenant = fresh
 	}
 
-	// Hand the K8s work off to provisioning. HTTP is the primary path —
-	// works even when the event bus is down. The event is fired as a
-	// best-effort notification for any future observers.
+	// Hand the change to provisioning: the event carries it (queueDayTwo),
+	// the HTTP call is the fast path.
 	deploySlugs := make([]string, 0, len(toDeploy))
 	for _, id := range toDeploy {
 		if a, ok := byID[id]; ok {
@@ -192,15 +194,20 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		// same TLD as the per-Org console (console==apps invariant).
 		"parent_domain": tenant.ParentDomain,
 	}
-	if err := h.callProvisioning(r.Context(), "/provisioning/apps/install", payload); err != nil {
-		slog.Error("install: provisioning HTTP call", "error", err, "tenant_id", tenantID)
+	installEvent := func() (*events.Event, error) {
+		return events.NewEvent("tenant.app_install_requested", "tenant-service", tenantID, payload)
 	}
-	if evt, err := events.NewEvent("tenant.app_install_requested", "tenant-service", tenantID, payload); err == nil {
-		pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Debug("install: event publish (best-effort)", "error", pubErr, "tenant_id", tenantID)
+	if err := h.queueDayTwo(r.Context(), installEvent, "/provisioning/apps/install", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+		slog.Error("install: the change is not queued", "error", err, "tenant_id", tenantID)
+		// Nothing carries the change: undo the mark, so the retry the 503
+		// asks for is not answered "already_installed" without an event.
+		for _, id := range toDeploy {
+			if undoErr := h.Store.RemoveAppFromTenant(context.Background(), tenantID, id); undoErr != nil {
+				slog.Error("install: undo the installing mark", "error", undoErr, "tenant_id", tenantID, "app_id", id)
+			}
 		}
+		notQueued(w)
+		return
 	}
 
 	respond.OK(w, map[string]any{
@@ -213,7 +220,8 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 
 // UninstallApp handles DELETE /tenant/orgs/{id}/apps/{slug} — removes an app
 // from an existing workspace. If other installed apps depend on this one and
-// the caller hasn't set ?force=true, responds 409 listing the dependents.
+// the caller hasn't set ?force=true, responds 409 listing the dependents. A
+// change the event bus does not take answers 503 and leaves the state as read.
 func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.PathValue("id")
 	slug := r.PathValue("slug")
@@ -319,18 +327,54 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		"idempotency_key": idempotencyKey,
 		"apps":            postApps,
 	}
-	if err := h.callProvisioning(r.Context(), "/provisioning/apps/uninstall", payload); err != nil {
-		slog.Error("uninstall: provisioning HTTP call", "error", err, "tenant_id", tenantID)
+	uninstallEvent := func() (*events.Event, error) {
+		return events.NewEvent("tenant.app_uninstall_requested", "tenant-service", tenantID, payload)
 	}
-	if evt, err := events.NewEvent("tenant.app_uninstall_requested", "tenant-service", tenantID, payload); err == nil {
-		pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Debug("uninstall: event publish (best-effort)", "error", pubErr, "tenant_id", tenantID)
+	if err := h.queueDayTwo(r.Context(), uninstallEvent, "/provisioning/apps/uninstall", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+		slog.Error("uninstall: the change is not queued", "error", err, "tenant_id", tenantID)
+		// Nothing carries the change: put the state back as it was read.
+		undo := h.Store.ClearAppState(context.Background(), tenantID, target.ID)
+		if prev := tenant.AppStates[target.ID]; prev != "" {
+			undo = h.Store.SetAppState(context.Background(), tenantID, target.ID, prev)
 		}
+		if undo != nil {
+			slog.Error("uninstall: undo the uninstalling mark", "error", undo, "tenant_id", tenantID, "app_id", target.ID)
+		}
+		notQueued(w)
+		return
 	}
 
 	respond.OK(w, map[string]any{"status": "queued", "apps": tenant.Apps, "app_states": tenant.AppStates})
+}
+
+// queueDayTwo hands a day-2 change to provisioning. The event is the change's
+// durable carrier: provisioning's subscriber retries it while catalyst-api is
+// unavailable (its rule for a transient failure), so a failure to publish it
+// is an error returned to the caller, and the HTTP fast path is not taken —
+// nothing is queued. Then the HTTP call, which provisioning dedups with the
+// event by idempotency_key; its failure leaves the event to carry the change.
+// newEvent builds the event: each caller's closure names the event type as a
+// literal at its NewEvent call, where the service-model guard reads it.
+func (h *Handler) queueDayTwo(ctx context.Context, newEvent func() (*events.Event, error), path, authorization, tenantID string, payload map[string]any) error {
+	evt, err := newEvent()
+	if err != nil {
+		return fmt.Errorf("build the day-2 event: %w", err)
+	}
+	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := h.Producer.Publish(pubCtx, "org.tenant.events", evt); err != nil {
+		return fmt.Errorf("publish %s: %w", evt.Type, err)
+	}
+	if err := h.callProvisioning(ctx, path, authorization, payload); err != nil {
+		slog.Error("day-2: the provisioning HTTP fast path failed; the event carries the change", "error", err, "tenant_id", tenantID, "event", evt.Type)
+	}
+	return nil
+}
+
+// notQueued answers a day-2 change that queueDayTwo could not queue.
+func notQueued(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	respond.Error(w, http.StatusServiceUnavailable, "the change is not queued: the event bus did not take it; nothing changed, try again")
 }
 
 // UninstallPreview handles GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview.

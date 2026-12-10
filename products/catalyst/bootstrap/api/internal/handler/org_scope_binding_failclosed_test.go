@@ -45,9 +45,9 @@ import (
 // slug (`orgSlugFromHost` returns "" for both — the leading label is not one
 // of console/api/marketplace/auth), plus one ordinary console-host Org used as
 // the control.
-func failClosedRegistry(t *testing.T) *store.TenantRegistry {
+func failClosedRegistry(t *testing.T) *TenantIndex {
 	t.Helper()
-	reg, err := store.NewTenantRegistry(t.TempDir())
+	reg, err := newTestTenantIndex(t.TempDir())
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
@@ -71,7 +71,7 @@ func failClosedRegistry(t *testing.T) *store.TenantRegistry {
 			OrganizationNamespace: "org-demo-uuid",
 		},
 	} {
-		if err := reg.Put(r); err != nil {
+		if err := seedIndex(reg, r); err != nil {
 			t.Fatalf("put %s: %v", r.Host, err)
 		}
 	}
@@ -89,7 +89,7 @@ func failClosedInstall(t *testing.T, host string, claims *auth.Claims) *httptest
 	}
 	t.Setenv("SOVEREIGN_FQDN", "omantel.biz")
 	h := &Handler{log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
-	h.SetTenantRegistry(failClosedRegistry(t))
+	h.SetTenantIndex(failClosedRegistry(t))
 	rec := httptest.NewRecorder()
 	h.HandleOrgApplicationInstall(rec, req)
 	return rec

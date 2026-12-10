@@ -8,10 +8,9 @@
 // 1c56518035a83e03, cutoverComplete=true) 2026-08-06, the count of live
 // HTTPRoute hostnames matching `*.<org>.<SovereignFQDN>` was ZERO. Per-Org
 // apps are served on the Organization's POOL domain — agenity.uatco.omani.homes,
-// wordpress.uatco.omani.homes, console.uatco.omani.homes — because the org
-// GitOps overlay derives every per-Org host from
-// `console.<subdomain>.<parentDomain>` (organization_gitops.go:~820:
-// `owHost := strings.Replace(host, "console.", "openclaw.", 1)`).
+// wordpress.uatco.omani.homes, console.uatco.omani.homes — because every
+// per-Org host was derived from `console.<subdomain>.<parentDomain>` (the
+// legacy org overlay, deleted by CTL-207, replaced "console." by the app name).
 //
 // So the console's Open button emitted a well-formed URL with no HTTPRoute,
 // no DNS record and no certificate behind it. That is UAT rows 110/112/114:
@@ -32,7 +31,7 @@
 // domain suffix, derived from the SAME three Organization CR fields every
 // other per-Org surface in this package reads — spec.slug,
 // spec.tenantPublic.parentDomain, spec.tenantPublic.subdomain — via
-// orgConsoleTLSRecordFromOrgCR / tenantRegistrationFromOrgCR:
+// orgConsoleTLSRecordFromOrgCR / orgconsole.FromOrgCR:
 //
 //	pool Org (tenantPublic.parentDomain set): <subdomain|slug>.<parentDomain>
 //	                                          → uatco.omani.homes
@@ -60,7 +59,7 @@ import (
 
 // orgDomainFromOrgCR derives the Organization's domain suffix from a single
 // Organization CR, mirroring orgConsoleTLSRecordFromOrgCR +
-// tenantRegistrationFromOrgCR field-for-field so all three agree on the host
+// orgconsole.FromOrgCR field-for-field so all three agree on the host
 // shape. Returns "" when the CR carries no pool parent (the caller applies the
 // Sovereign-apex fallback) — never a partially substituted string.
 func orgDomainFromOrgCR(obj *unstructured.Unstructured) string {
@@ -85,6 +84,13 @@ func orgDomainFromOrgCR(obj *unstructured.Unstructured) string {
 		return ""
 	}
 	return subdomain + "." + parentDomain
+}
+
+// nestedString reads a string field of an object; absent or not a string
+// reads "".
+func nestedString(obj map[string]any, fields ...string) string {
+	s, _, _ := unstructured.NestedString(obj, fields...)
+	return s
 }
 
 // orgCRMatchesSlug reports whether an Organization CR is the one identified by

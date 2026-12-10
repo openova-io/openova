@@ -35,6 +35,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/newapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -346,6 +347,7 @@ func main() {
 	// per the legacy contract.
 	ctx := context.Background()
 	homeCore := mustHomeCoreClient(log)
+	var orgWatch orgconsole.Source // the Organization console index's events; set once the cache runs
 	k8sFactory, err := k8scache.FactoryFromEnv(ctx, log, homeCore)
 	if err != nil {
 		log.Warn("k8scache: factory init failed; data plane disabled",
@@ -359,6 +361,7 @@ func main() {
 		} else {
 			sar := k8scache.NewSARCache()
 			setK8sCache(log, h, k8sFactory, sar, env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),
 			)
@@ -608,24 +611,15 @@ func main() {
 		}
 	}
 
-	// Wire the tenant registry — flat-file store at
-	// CATALYST_DEPLOYMENTS_DIR/-tenant-registry.json. Per ADR-0001 §6
-	// the catalyst-api is the host process for the unified-rbac slice
-	// until it is split out as its own deployable unit.
+	// The Organization console index — host → Organization, read by
+	// /tenant/discover and the Org scope. It is derived from the Organization
+	// objects and the pipeline records, never stored (CTL-207 deleted the
+	// flat-file tenant registry, the second store of the same answer).
+	h.SetTenantIndex(handler.NewTenantIndex())
 	{
 		dir := os.Getenv("CATALYST_DEPLOYMENTS_DIR")
 		if dir == "" {
 			dir = "/var/lib/catalyst/deployments"
-		}
-		if reg, err := store.NewTenantRegistry(dir); err != nil {
-			log.Warn("tenant-registry: init failed; /tenant/discover will return 503",
-				"err", err,
-			)
-		} else {
-			h.SetTenantRegistry(reg)
-			log.Info("tenant-registry: loaded",
-				"hosts", len(reg.List()),
-			)
 		}
 
 		// User-provision-state store (ADR-0003 §3.4). Hosted in the
@@ -692,7 +686,6 @@ func main() {
 		} else {
 			tdeps := handler.OrganizationDeps{
 				Store:            orgTenantStore,
-				TenantRegistry:   nil, // overwritten below from h.tenantRegistry
 				OTECHFQDN:        os.Getenv("CATALYST_OTECH_FQDN"),
 				OTECHIngressIPv4: os.Getenv("CATALYST_OTECH_INGRESS_IPV4"),
 				// Multi-domain Sovereign pool (epic #825 / MD-3 #828).
@@ -724,15 +717,7 @@ func main() {
 			// The pipeline checks no identity client: the organization-controller
 			// registers the Organization's console callback (CTL-203, condition
 			// IdentityReady).
-			// Pull the tenant registry the Organization-user wiring just set so
-			// the pipeline can register console.<host> on completion.
 			h.SetOrganizationDeps(tdeps)
-			// Re-wire registry now that the Handler has it.
-			if reg, err := store.NewTenantRegistry(dir); err == nil {
-				tdeps.TenantRegistry = reg
-				h.SetTenantRegistry(reg)
-				h.SetOrganizationDeps(tdeps)
-			}
 			log.Info("org-tenant: pipeline wired",
 				"otech_fqdn", tdeps.OTECHFQDN,
 				"max_retry", tdeps.MaxRetryCount,
@@ -740,19 +725,14 @@ func main() {
 		}
 	}
 
-	// #4179 (criterion 4d) — reconcile the tenant registry from Organization
-	// CRs so a MARKETPLACE-funnel-created Org's console host
-	// (console.<slug>.<parentDomain>) is a registered tenant_kind=org host.
-	// Without this row, /auth/org-handover → resolveOrgScope refuses the
-	// session with `invalid audience: not an org console host` and the
-	// customer never lands signed-in. The BSS pipeline writes this row at
-	// Step 6, but the marketplace funnel (tenant-service → provisioning-service
-	// → Org CR) never runs that pipeline — so catalyst-api reconciles its own
-	// registry FROM the Org CRs (the one object both doors create), covering
-	// both doors with a single source of truth (same consolidation as #4236
-	// DNS + #4242 TLS). Async + best-effort: never blocks readiness, retries
-	// on a ticker, and a no-op when the registry/dynamic-client isn't wired.
-	go h.ReconcileTenantRegistryFromOrgCRs(context.Background())
+	// #4179 (criterion 4d) — rebuild the Organization console index from the
+	// Organization objects (the one object both doors create) so a funnel
+	// Org's console host is a tenant_kind=org host and /auth/org-handover
+	// accepts its session; the same pass promotes the pipeline records held at
+	// tenant_registered. Async + best-effort: never blocks readiness. No poll:
+	// one pass at start, then one per burst of Organization and namespace
+	// events of the informer cache (one pass only when the cache is not wired).
+	go orgconsole.Run(context.Background(), orgWatch, h.ReconcileOrgConsolesOnce)
 
 	// #6027 — the CREDENTIAL of the per-region console writes. The
 	// organization-controller can only write into a peer region if a kubeconfig

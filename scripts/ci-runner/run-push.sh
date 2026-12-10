@@ -147,7 +147,7 @@ plan_release() {
       sites=""
       for f in $(grep -l -E "chart: *$name\$" clusters/_template/bootstrap-kit/*.yaml 2> /dev/null); do sites="$sites $f"; done
       [ -f "$path/blueprint.yaml" ] && sites="$sites $path/blueprint.yaml"
-      for f in products/catalyst/chart/templates/catalog-seed/blueprints.yaml products/catalyst/bootstrap/api/internal/catalog/blueprints.json products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts core/services/provisioning/gitops/helmrelease_apps.go; do
+      for f in products/catalyst/chart/templates/catalog-seed/blueprints.yaml products/catalyst/bootstrap/api/internal/catalog/blueprints.json products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts; do
         grep -q -F "$name" "$f" 2> /dev/null && sites="$sites $f"
       done
       echo "    its release commit on main ('deploy($name): lockstep ... -> $next [skip ci]') moves $cy and:$sites"

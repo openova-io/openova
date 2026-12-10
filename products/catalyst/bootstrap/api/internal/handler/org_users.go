@@ -127,7 +127,7 @@ func (h *Handler) SetOrgDeps(deps OrgDeps) { h.orgDeps = deps }
 // unknown; 422 if the resolved tenant is not Organization-tier (otech-tier
 // admins use the existing UserAccess CRD surface).
 func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (store.TenantRegistration, bool) {
-	if h.tenantRegistry == nil {
+	if h.tenants == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "tenant-registry-unavailable",
 		})
@@ -145,7 +145,7 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	if i := strings.IndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}
-	t, ok := h.tenantRegistry.Get(host)
+	t, ok := h.tenants.Get(host)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "tenant-not-registered",

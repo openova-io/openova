@@ -87,8 +87,7 @@ permissions:
   packages: write
   id-token: write              # for cosign keyless signing
   # actions: write — #6262 reads this run's sibling job outcomes, and the step
-  # "Provisioning image: dispatch its build" starts services-build.yaml (FND-027),
-  # and "Release writer: release main again" starts this workflow (FND-046).
+  # "Release writer: release main again" starts this workflow (FND-046).
   actions: write
 
 jobs:
@@ -1344,17 +1343,13 @@ jobs:
       #      products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts),
       #      regenerated with the seed from the already-bumped blueprint.yaml by
       #      scripts/generate-catalog.py.
-      #   6. the funnel pin, DefaultHRAppChartVersions in
-      #      core/services/provisioning/gitops/helmrelease_apps.go — only for a
-      #      chart a funnel app installs (bp-openclaw, bp-newapi,
-      #      bp-stalwart-tenant, bp-agenity); a no-op for every other chart
-      #      (#7829). Written by scripts/sync-funnel-pin.py in the same step.
+      #   (A sixth site, the funnel pin of the provisioning service (#7829),
+      #   went with that service's renderer in CTL-207.)
       #
       # Since the #4432/R21 catalog-seed display-drift guards and the #5520
       # regenerate-and-prove-no-diff gate landed, omitting sites 4+5 REDDENS main
       # on every deploy-bot bump (issue #5583) and cascades that red into every
-      # open PR; omitting site 6 reddens TestDefaultHRAppPins_MatchCatalogSeed
-      # (#7829). Writing them here makes one bump = one atomically-green commit.
+      # open PR. Writing them here makes one bump = one atomically-green commit.
       #
       # 🛑 THE SITES ARE GUARDED. `scripts/check-release-lockstep-writer.py`
       # (workflow: check-release-lockstep-writer.yaml) EXECUTES the steps below —
@@ -1379,14 +1374,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # (4b) The funnel pin: the entry of DefaultHRAppChartVersions in
-          # core/services/provisioning/gitops/helmrelease_apps.go for the funnel
-          # app whose generator installs CHART_NAME (#7829). The drift test
-          # TestDefaultHRAppPins_MatchCatalogSeed requires it to equal the seed
-          # pin. Only that one entry, never a version back (FND-018), a no-op for
-          # a chart with no entry, exit 2 on a file shape it does not know.
-          python3 scripts/sync-funnel-pin.py "${CHART_NAME}" "${CHART_VERSION}"
-
           # (4) + (5) Regenerate the seed and the committed catalog from the
           # (already-bumped) blueprint.yaml sources (SVC-160). Deterministic — the
           # generator #5520's drift gate runs with --check. The seed's versions
@@ -1394,13 +1381,13 @@ jobs:
           # (FND-018); the umbrella's own card renders {{ .Chart.Version }}.
           python3 scripts/generate-catalog.py
 
-          # Did any of the four managed files actually move? Emit `bumped` so
+          # Did any of the three managed files actually move? Emit `bumped` so
           # the commit step stages them — and so a seed-only change (a chart
           # seeded but absent from the kit whose blueprint.yaml was already at
           # spec.version) can still drive a commit.
-          SEED_FILES="products/catalyst/chart/templates/catalog-seed/blueprints.yaml products/catalyst/bootstrap/api/internal/catalog/blueprints.json products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts core/services/provisioning/gitops/helmrelease_apps.go"
+          SEED_FILES="products/catalyst/chart/templates/catalog-seed/blueprints.yaml products/catalyst/bootstrap/api/internal/catalog/blueprints.json products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts"
           if git diff --quiet -- $SEED_FILES; then
-            echo "INFO: catalog-seed + generated catalog + funnel pin already in sync for ${CHART_NAME}=${CHART_VERSION} — no-op."
+            echo "INFO: catalog-seed + generated catalog already in sync for ${CHART_NAME}=${CHART_VERSION} — no-op."
             echo "bumped=false" >> "$GITHUB_OUTPUT"
           else
             echo "catalog-seed / generated catalog updated for ${CHART_NAME}=${CHART_VERSION}."
@@ -1464,14 +1451,12 @@ jobs:
           # FND-046: the commit this job checked out, and packaged as CHART_VERSION.
           checkout="$(git rev-parse HEAD)"
 
-          # The three catalog-seed / generated-catalog files (#5583) and the
-          # funnel pin (#7829), all written by the sync_seed step. Kept as vars
-          # so both the initial stage and the retry re-apply reference the
-          # identical set.
+          # The three catalog-seed / generated-catalog files (#5583), all
+          # written by the sync_seed step. Kept as vars so both the initial
+          # stage and the retry re-apply reference the identical set.
           SEED_SEED="products/catalyst/chart/templates/catalog-seed/blueprints.yaml"
           SEED_JSON="products/catalyst/bootstrap/api/internal/catalog/blueprints.json"
           SEED_TS="products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts"
-          SEED_FUNNEL="core/services/provisioning/gitops/helmrelease_apps.go"
 
           # Idempotent reset-and-rewrite on push conflict — parallel
           # matrix jobs (multiple Blueprints bumped in one push) can race
@@ -1541,23 +1526,19 @@ jobs:
             sed -i -E "s|^  version: .*\$|  version: ${CHART_VERSION}|" "$bp"
             return 0
           }
-          # Re-apply the funnel pin + seed and catalog regeneration for THIS chart
+          # Re-apply the seed and catalog regeneration for THIS chart
           # after a `git reset --hard origin/main` (retry path only) — the reset
           # wipes the sync_seed step's working-tree edits, so a retry commit
           # would otherwise drop sites 4+5 and re-introduce exactly the #5583
-          # red. The helper is idempotent and generate-catalog.py is deterministic,
-          # so this converges to the same final state on every attempt. Returns 0
-          # iff the managed files ended up changed vs origin/main.
+          # red. generate-catalog.py is deterministic, so this converges to the
+          # same final state on every attempt. Returns 0 iff the managed files
+          # ended up changed vs origin/main.
           resync_seed() {
-            if ! python3 scripts/sync-funnel-pin.py "${CHART_NAME}" "${CHART_VERSION}" --quiet; then
-              echo "::error title=funnel pin resync failed::sync-funnel-pin.py errored on retry for ${CHART_NAME}=${CHART_VERSION}" >&2
-              return 2
-            fi
             if ! python3 scripts/generate-catalog.py >/dev/null; then
               echo "::error title=catalog regen failed::generate-catalog.py errored on retry for ${CHART_NAME}=${CHART_VERSION}" >&2
               return 2
             fi
-            if git diff --quiet -- "$SEED_SEED" "$SEED_JSON" "$SEED_TS" "$SEED_FUNNEL"; then
+            if git diff --quiet -- "$SEED_SEED" "$SEED_JSON" "$SEED_TS"; then
               return 1
             fi
             return 0
@@ -1637,7 +1618,7 @@ jobs:
             git add "${BP_FILE}"
           fi
           if [ "${SEED_BUMPED}" = "true" ]; then
-            git add "$SEED_SEED" "$SEED_JSON" "$SEED_TS" "$SEED_FUNNEL"
+            git add "$SEED_SEED" "$SEED_JSON" "$SEED_TS"
           fi
           if [ "${CHART_BUMPED}" = "true" ] && [ -n "${CHART_FILE}" ]; then
             git add "${CHART_FILE}"
@@ -1704,13 +1685,6 @@ jobs:
           while :; do
             if git push origin HEAD:main; then
               echo "Pushed lockstep bump for ${CHART_NAME}=${CHART_VERSION} (pin=${PIN_BUMPED}, blueprint=${BP_BUMPED}, seed=${SEED_BUMPED}) at push attempt ${i} of ${attempts}"
-              # FND-027: say whether the commit that landed moved the funnel pin.
-              # Written once, after the one push that succeeded, also on a retry.
-              if git diff --quiet HEAD~1 HEAD -- "$SEED_FUNNEL"; then
-                echo "funnel_moved=false" >> "$GITHUB_OUTPUT"
-              else
-                echo "funnel_moved=true" >> "$GITHUB_OUTPUT"
-              fi
               exit 0
             fi
             if [ "$i" -ge "$attempts" ]; then
@@ -1757,7 +1731,7 @@ jobs:
             # origin/main already carries this chart's seed sync.
             if [ "${SEED_BUMPED}" = "true" ]; then
               if resync_seed; then
-                git add "$SEED_SEED" "$SEED_JSON" "$SEED_TS" "$SEED_FUNNEL"
+                git add "$SEED_SEED" "$SEED_JSON" "$SEED_TS"
                 did_seed=1
               fi
             fi
@@ -1810,25 +1784,6 @@ jobs:
           set -euo pipefail
           gh workflow run blueprint-release.yaml --repo "${GITHUB_REPOSITORY}" --ref main -f blueprint="${CHART_PATH#*/}" -f tree="${CHART_PATH%%/*}"
           echo "blueprint-release dispatched for ${CHART_PATH} @ main (FND-046)"
-
-      # FND-027: the funnel pin DefaultHRAppChartVersions is compiled into the
-      # provisioning image (core/services/provisioning/main.go), and only
-      # services-build.yaml builds that image. The commit above ends its first
-      # line with [skip ci], so its push starts no build. When that commit moved
-      # the funnel pin, this step dispatches services-build.yaml on main, once
-      # per job. A dispatch made with the job token starts a run, as in the job
-      # umbrella-follow.
-      - name: "Provisioning image: dispatch its build when the funnel pin moved"
-        id: dispatch_provisioning
-        if: steps.chart.outputs.skip != 'true' && steps.lockstep_push.outputs.funnel_moved == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh workflow run services-build.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main
-          echo "services-build dispatched @ main: the release commit of ${{ steps.chart.outputs.name }} moved DefaultHRAppChartVersions (FND-027)"
 
       - name: Summary
         if: steps.chart.outputs.skip != 'true' && steps.chart.outputs.publish != 'false'

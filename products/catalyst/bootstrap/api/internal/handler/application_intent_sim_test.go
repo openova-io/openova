@@ -55,6 +55,9 @@ func (f *fluxSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Resul
 	}
 	apps := f.cluster().Resource(ApplicationGVR()).Namespace(c.Repo.Owner)
 	for _, fc := range c.Files {
+		if !strings.HasPrefix(fc.Path, "intent/") {
+			continue // the earlier pipeline's files (vcluster/...) are not Applications
+		}
 		name := strings.TrimSuffix(path.Base(fc.Path), ".yaml")
 		if cur, gerr := apps.Get(ctx, name, metav1.GetOptions{}); fc.Op == gitwrite.OpDelete && f.hold && gerr == nil {
 			_ = unstructured.SetNestedField(cur.Object, "2026-12-02T08:00:00Z", "metadata", "deletionTimestamp")
@@ -448,14 +451,14 @@ func TestApplicationDeleteAnswersOnceTheDeletionIsObserved(t *testing.T) {
 func TestOrgApplicationInstallCommitsToTheOrganizationsRepository(t *testing.T) {
 	h, client, sim, _ := intentFixture(t, false)
 	t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "dep-intent")
-	reg, err := store.NewTenantRegistry(t.TempDir())
+	reg, err := newTestTenantIndex(t.TempDir())
 	if err == nil {
-		err = reg.Put(store.TenantRegistration{Host: "console.acme.omani.homes", TenantID: "acme-uuid", TenantKind: store.TenantKindOrg, OrganizationNamespace: "acme"})
+		err = seedIndex(reg, store.TenantRegistration{Host: "console.acme.omani.homes", TenantID: "acme-uuid", TenantKind: store.TenantKindOrg, OrganizationNamespace: "acme"})
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.SetTenantRegistry(reg)
+	h.SetTenantIndex(reg)
 	raw, _ := json.Marshal(installWP)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/org/applications", bytes.NewReader(raw))
 	req.Header.Set("X-Tenant-Host", "console.acme.omani.homes")

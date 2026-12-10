@@ -71,6 +71,11 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// commits the Organization's file with the order's commerce block, once
 	// per order, and the files of the plan's initial Applications.
 	r.Post("/api/v1/internal/organizations", d.orgIntake.HandleCreate)
+	// CTL-207: the day-2 install and uninstall of one product of an Organization.
+	r.Post("/api/v1/internal/organizations/{id}/applications", d.orgIntake.HandleApplications)
+	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", d.orgIntake.HandleApplications)
+	// CTL-207: the deletion of an Organization when its tenant is deleted.
+	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
 	r.Post("/api/v1/internal/organizations/{id}/suspend", h.HandleInternalSuspendOrganization)
 	r.Post("/api/v1/internal/organizations/{id}/resume", h.HandleInternalResumeOrganization)
 	// #6971 — the BSS spend-limit stop on a grow Organization: the same

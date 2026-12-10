@@ -23,8 +23,9 @@
 // reported as UNOBSERVED (empty phase, ready=false), never as ready. An
 // Organization whose substrate nobody could look at is not a provisioned
 // Organization, and publishing terminal success for it is the exact defect
-// this file exists to remove. The held record is re-run by the tenant-registry
-// pass (orgpromote) while its CR exists, until the boundary is observed Ready.
+// this file exists to remove. The held record is re-run by the console index
+// pass (orgconsole.Run, then orgpromote) while its CR exists, until the
+// boundary is observed Ready.
 
 package handler
 

@@ -36,11 +36,11 @@ func orgHandoverTestSetup(t *testing.T) (*Handler, []byte) {
 		t.Fatalf("handoverjwt.New: %v", err)
 	}
 
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.demo.omani.homes",
 		TenantID:   "7283eb4a",
 		TenantKind: store.TenantKindOrg,
@@ -53,7 +53,7 @@ func orgHandoverTestSetup(t *testing.T) (*Handler, []byte) {
 		log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
 		handoverSigner: signer,
 		orgJWTSecret:   orgSecret,
-		tenantRegistry: reg,
+		tenants:        reg,
 	}
 	return h, orgSecret
 }
@@ -162,8 +162,8 @@ func TestAuthOrgHandover_HappyPath(t *testing.T) {
 
 // TestAuthOrgHandover_OnDemandRegistersFunnelOrg is the #3376 terminal-step
 // race assertion: a fresh MARKETPLACE funnel stranger lands on org-handover
-// BEFORE the 60s tenant-registry reconcile tick has registered their console
-// host. The registry starts EMPTY; only the Organization CR exists. The handler
+// BEFORE the console index, rebuilt on the Organization watch's events, has
+// their console host. The index starts EMPTY; only the Organization CR exists. The handler
 // must do an on-demand single-host sync, register the host, and STILL land the
 // stranger signed-in (302 + Org-scoped cookie) — not bounce them to /login with
 // `invalid audience`.
@@ -180,7 +180,7 @@ func TestAuthOrgHandover_OnDemandRegistersFunnelOrg(t *testing.T) {
 	}
 
 	// EMPTY registry — the periodic reconcile has not run for this funnel Org.
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestAuthOrgHandover_OnDemandRegistersFunnelOrg(t *testing.T) {
 		handoverSigner: signer,
 		orgJWTSecret:   orgSecret,
 	}
-	h.SetTenantRegistry(reg)
+	h.SetTenantIndex(reg)
 	h.SetOrganizationDeps(OrganizationDeps{OTECHFQDN: "omantel.biz"})
 	// The Organization CR for the funnel Org DOES exist on the apiserver.
 	h.SetSovereignDepsFactory(orgCRDepsFactory(orgCR("g4wpsso", "omani.works", "", "tnt-g4")))
@@ -227,7 +227,7 @@ func TestAuthOrgHandover_OnDemandRegistersFunnelOrg(t *testing.T) {
 
 // orgCRDepsFactory returns a SovereignDepsFactory backed by a fake dynamic
 // client seeded with the given Organization CRs (mirrors the wiring in
-// tenant_registry_reconcile_test.go's newRegistryReconcileHandler).
+// org_tenant_index_test.go's newRegistryReconcileHandler).
 func orgCRDepsFactory(orgs ...*unstructured.Unstructured) SovereignDepsFactory {
 	scheme := runtime.NewScheme()
 	gvrToList := map[schema.GroupVersionResource]string{

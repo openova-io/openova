@@ -3,6 +3,8 @@ DELETE /api/v1/auth/session handler.(*Handler).HandleAuthLogout-fm 1
 DELETE /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).DeleteUserAccess-fm 2
 DELETE /api/v1/deployments/{id} handler.(*Handler).DeleteDeployment-fm 3
 DELETE /api/v1/deployments/{id}/release-subdomain handler.(*Handler).ReleaseSubdomain-fm 3
+DELETE /api/v1/internal/organizations/{id} orgintake.(*Route).HandleDelete-fm 1
+DELETE /api/v1/internal/organizations/{id}/applications/{product} orgintake.(*Route).HandleApplications-fm 1
 DELETE /api/v1/org/applications/{name} Confine.(closure) 2
 DELETE /api/v1/org/billing/vouchers/revoke/{code} handler.(*Handler).HandleRevokeOrgBillingVoucher-fm 2
 DELETE /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceDelete-fm 2
@@ -215,6 +217,7 @@ POST /api/v1/internal/cutover/trigger handler.(*Handler).HandleCutoverInternalTr
 POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImport-fm 1
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
+POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
 POST /api/v1/internal/organizations/{id}/overage-resume handler.(*Handler).HandleInternalOverageResumeOrganization-fm 1
 POST /api/v1/internal/organizations/{id}/overage-stop handler.(*Handler).HandleInternalOverageStopOrganization-fm 1
 POST /api/v1/internal/organizations/{id}/resume handler.(*Handler).HandleInternalResumeOrganization-fm 1

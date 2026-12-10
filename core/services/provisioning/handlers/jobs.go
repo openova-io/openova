@@ -28,7 +28,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	jobs, err := h.Store.ListJobsByTenant(r.Context(), tenantID, limit)
+	jobs, err := h.jobs().ListJobsByTenant(r.Context(), tenantID, limit)
 	if err != nil {
 		slog.Error("list jobs", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to list jobs")
@@ -37,21 +37,82 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, jobs)
 }
 
-// newInstallJob seeds an install Job with the three standard steps the UI
-// renders: git commit, pod ready, reconciliation complete. The caller marks
-// each step running/completed as it progresses.
-//
-// Dedup contract (issue #71): when data.IdempotencyKey is set we use
-// CreateJobIfAbsent; if another writer already claimed the key we return nil
-// to signal the caller to skip. An empty IdempotencyKey falls back to the
-// old unbounded CreateJob for backward compat with events published before
-// the tenant-service fix rolled out — the call still succeeds but does NOT
-// dedup. The deploy sequence (tenant → provisioning) rolls the producer out
-// before the consumer relies on the key, so empty keys should only appear
-// during the transitional window.
+// jobStore is the part of the store the day-2 Jobs use.
+type jobStore interface {
+	CreateJobIfAbsent(ctx context.Context, j *store.Job) error
+	GetJobByIdempotencyKey(ctx context.Context, key string) (*store.Job, error)
+	ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error)
+	UpdateJob(ctx context.Context, id string, j *store.Job) error
+	UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step store.JobStep) error
+	ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]store.Job, error)
+}
+
+func (h *Handler) jobs() jobStore {
+	if h.Jobs != nil {
+		return h.Jobs
+	}
+	return h.Store
+}
+
+// day2AttemptLease is how long a running attempt holds its Job: a delivery
+// that finds the first step running and the Job moved within the lease naks
+// (the attempt is still asking catalyst-api); after it, the attempt is taken
+// to have died with its process and the Job is claimed again.
+const day2AttemptLease = 20 * time.Minute
+
+// jobCompleted: the change of j is done — the Job ended (succeeded or
+// failed), or its first step completed (catalyst-api committed the change and
+// the wait runs). Only a completed Job drops a redelivery as a duplicate.
+func jobCompleted(j *store.Job) bool {
+	return j.Status == "succeeded" || j.Status == "failed" || len(j.Steps) == 0 || j.Steps[0].Status == "completed"
+}
+
+// openJob takes the Job of one day-2 change (keyed by its IdempotencyKey, one
+// per click, carried by both transports, issue #71) for one attempt of its
+// first step. fresh is created with that step running when no Job has the
+// key. drop: the Job is completed and this dispatch is a duplicate. An error
+// leaves the change to a later delivery: the Job could not be read, or
+// another attempt holds it.
+func (h *Handler) openJob(ctx context.Context, fresh *store.Job) (job *store.Job, drop bool, err error) {
+	now := time.Now().UTC()
+	fresh.Status = "running"
+	fresh.Steps[0].Status, fresh.Steps[0].StartedAt = "running", now
+	err = h.jobs().CreateJobIfAbsent(ctx, fresh)
+	if err == nil {
+		return fresh, false, nil
+	}
+	if !errors.Is(err, store.ErrJobExists) {
+		return nil, false, err
+	}
+	job, err = h.jobs().GetJobByIdempotencyKey(ctx, fresh.IdempotencyKey)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case job == nil:
+		return nil, false, fmt.Errorf("the Job of %s cannot be read", fresh.IdempotencyKey)
+	case jobCompleted(job):
+		return job, true, nil
+	case job.Steps[0].Status == "running" && now.Sub(job.UpdatedAt) < day2AttemptLease:
+		return nil, false, fmt.Errorf("%s %s in %s: another attempt is asking catalyst-api; asked again later", job.Kind, job.AppSlug, job.TenantSlug)
+	}
+	claimed, err := h.jobs().ClaimJob(ctx, job.ID, job.UpdatedAt)
+	if err != nil {
+		return nil, false, err
+	}
+	if !claimed {
+		return nil, false, fmt.Errorf("%s %s in %s: another delivery took the Job first; asked again later", job.Kind, job.AppSlug, job.TenantSlug)
+	}
+	job.Status = "running"
+	job.Steps[0].Status, job.Steps[0].StartedAt = "running", now
+	return job, false, nil
+}
+
+// newInstallJob is a new install Job with the three steps the UI renders:
+// the change committed, the pods ready, the install complete. openJob stores
+// it.
 func (h *Handler) newInstallJob(ctx context.Context, data appChangeData) *store.Job {
 	appName := h.resolveSingleAppName(ctx, data.AppID, data.AppSlug)
-	job := &store.Job{
+	return &store.Job{
 		TenantID:       data.TenantID,
 		TenantSlug:     data.TenantSlug,
 		Kind:           "install",
@@ -66,27 +127,13 @@ func (h *Handler) newInstallJob(ctx context.Context, data appChangeData) *store.
 			{Name: "Installation complete", Status: "pending"},
 		},
 	}
-	if data.IdempotencyKey != "" {
-		if err := h.Store.CreateJobIfAbsent(ctx, job); err != nil {
-			if errors.Is(err, store.ErrJobExists) {
-				return nil
-			}
-			slog.Error("create install job (dedup)", "error", err, "tenant_id", data.TenantID)
-		}
-		return job
-	}
-	if err := h.Store.CreateJob(ctx, job); err != nil {
-		slog.Error("create install job", "error", err, "tenant_id", data.TenantID)
-	}
-	return job
 }
 
 // newUninstallJob mirrors newInstallJob for the uninstall path. purged and
 // retained list which backing-service slugs will / will not be dropped.
-// Same dedup contract as newInstallJob.
 func (h *Handler) newUninstallJob(ctx context.Context, data appChangeData, purged, retained []string) *store.Job {
 	appName := h.resolveSingleAppName(ctx, data.AppID, data.AppSlug)
-	job := &store.Job{
+	return &store.Job{
 		TenantID:         data.TenantID,
 		TenantSlug:       data.TenantSlug,
 		Kind:             "uninstall",
@@ -103,19 +150,6 @@ func (h *Handler) newUninstallJob(ctx context.Context, data appChangeData, purge
 			{Name: "Uninstall complete", Status: "pending"},
 		},
 	}
-	if data.IdempotencyKey != "" {
-		if err := h.Store.CreateJobIfAbsent(ctx, job); err != nil {
-			if errors.Is(err, store.ErrJobExists) {
-				return nil
-			}
-			slog.Error("create uninstall job (dedup)", "error", err, "tenant_id", data.TenantID)
-		}
-		return job
-	}
-	if err := h.Store.CreateJob(ctx, job); err != nil {
-		slog.Error("create uninstall job", "error", err, "tenant_id", data.TenantID)
-	}
-	return job
 }
 
 // markJobStep updates one step of a Job and bumps Status / Progress. When
@@ -140,7 +174,7 @@ func (h *Handler) markJobStep(ctx context.Context, job *store.Job, idx int, stat
 		step.DoneAt = time.Now().UTC()
 	}
 	job.Steps[idx] = step
-	if err := h.Store.UpdateJobStep(ctx, job.ID, idx, step); err != nil {
+	if err := h.jobs().UpdateJobStep(ctx, job.ID, idx, step); err != nil {
 		slog.Error("update job step", "job_id", job.ID, "idx", idx, "error", err)
 	}
 }
@@ -170,7 +204,7 @@ func (h *Handler) finalizeJob(ctx context.Context, job *store.Job, status, messa
 			}
 		}
 	}
-	if err := h.Store.UpdateJob(ctx, job.ID, job); err != nil {
+	if err := h.jobs().UpdateJob(ctx, job.ID, job); err != nil {
 		slog.Error("update job", "job_id", job.ID, "error", err)
 	}
 }

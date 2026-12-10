@@ -8,7 +8,7 @@ counts:
   G3.wizard-groups-entries: 0
   G3.hand-seed-blueprints: 0
   G3.storefront-seed-rows: 31
-  G3.provisioning-map-keys: 15
+  G3.provisioning-map-keys: 0
   G4.bp-literal-lines-api: 39
   G4.bp-literal-lines-controllers: 20
   G5.card-category: 1
@@ -21,7 +21,7 @@ counts:
   G8.slots-without-ring: 0
   G8.ring-edges-outside: 0
   G9.wizard-ids-without-chart: 0
-  G9.raw-image-apps: 12
+  G9.raw-image-apps: 0
   G9.coming-soon-rows: 13
   G9.system-rows-external-chart: 3
 lists:

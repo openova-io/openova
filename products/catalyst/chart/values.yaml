@@ -68,10 +68,10 @@ global:
   orgPoolDomains: ""
   # defaultStorageClass — the storage class of this Sovereign (CLD-030).
   # The bootstrap-kit slot 13 sets it from the kit key
-  # SOVEREIGN_CNPG_STORAGE_CLASS. The provisioning Deployment passes it as
-  # DEFAULT_STORAGE_CLASS, and the per-Organization CNPG pair names it on
-  # the PVCs of both sides. Empty: the field is left out and the cluster's
-  # default class applies.
+  # SOVEREIGN_CNPG_STORAGE_CLASS. No template reads it since CTL-207 deleted
+  # the provisioning service's renderer (DEFAULT_STORAGE_CLASS); the
+  # per-Organization CNPG pair takes the cluster's default class until its
+  # owning story names the class again.
   defaultStorageClass: ""
   # cloud — the provider pack and the installation of the Sovereign that the
   # catalyst-api runs on (contract C2: infra/providers/<pack>/profile.yaml).
@@ -80,7 +80,6 @@ global:
   # bootstrap-kit slot 13 sets it from the ${PROVIDER} substitute. installation:
   # metadata.name of the installation document, kept in the ConfigMap
   # catalyst-system/cloud-installation-<name>; empty = the pack profile alone.
-  # global.defaultStorageClass above is the provisioning service's own value.
   cloud:
     provider: ""
     installation: ""
@@ -2287,23 +2286,6 @@ orgServices:
       # the spine; the #3763 lesson).
       patPollAttempts: 60
       patPollIntervalSeconds: 5
-    # ─── Provisioning service GitOps env (issues #940 + #944) ──────────
-    # The Organization provisioning service Deployment env block is rendered from
-    # these keys. Every value is operator-overridable per Inviolable
-    # Principle #4. Defaults are topology-aware:
-    #   - Sovereign install (global.sovereignFQDN non-empty) defaults
-    #     gitBasePath to clusters/<sovereignFQDN>/org-tenants and points
-    #     git.{apiURL,owner} at the local Gitea bp-gitea installs.
-    #   - Catalyst-Zero install (global.sovereignFQDN empty) keeps the
-    #     legacy contabo-mkt write target.
-    #
-    # gitBasePath: filesystem prefix under the cloned repo root. When
-    # non-empty, takes precedence over the topology default. The
-    # provisioning binary's startup guard (validateGitBasePath in
-    # core/services/provisioning/main.go) rejects values that don't
-    # start with `clusters/<SOVEREIGN_FQDN>/` on Sovereigns — the
-    # cross-cluster pollution defence (#944 critical).
-    gitBasePath: ""
     # tenantParentDomain (#3859, Refs #3376): the Sovereign's tenant-pool
     # parent domain that seeds spec.tenantPublic.{parentDomain,subdomain} on
     # every per-Org Organization CR → the per-Org console + app HTTPRoutes
@@ -2318,84 +2300,6 @@ orgServices:
     tenantParentDomain: ""
     # seededPoolDomains (SOV-330): the pool domains the parent seeds (global.orgPoolDomains).
     seededPoolDomains: omani.homes,omani.rest,omani.trade,omani.works
-    # vclusterImageRegistry (#3760, Refs #3376 #3754): the Sovereign-local
-    # Harbor host the per-tenant vCluster images pull through (proxy-cache).
-    # vcluster 0.33.x renders TWO ghcr.io images in the StatefulSet
-    # initContainers — the loft-sh/kubernetes k8s distro AND the
-    # loft-sh/vcluster-oss syncer — both DENIED by the harbor-proxy-pull
-    # Kyverno ClusterPolicy (Enforce, */proxy-*/* glob). The provisioning
-    # generator re-tags both to `<registry>/proxy-ghcr/loft-sh/...`, lockstep
-    # with bp-dmz/mgmt/rtz-vcluster (without it the tenant vCluster
-    # StatefulSet is blocked and the tenant's app never runs). Default
-    # harbor.openova.io for bootstrap; cutover Step-04 (ADR-0002) flips it to
-    # harbor.<sovereign-fqdn> post-handover. Operator-overridable (Principle #4).
-    vclusterImageRegistry: "harbor.openova.io"
-    # githubToken: Secret name + key the Deployment reads GITHUB_TOKEN
-    # from. Defaults match the chart-emitted
-    # templates/org-services/provisioning-github-token.yaml output
-    # (issue #866). Operator may swap to a per-Sovereign ExternalSecret
-    # by setting both fields here.
-    githubToken:
-      secretName: provisioning-github-token
-      secretKey: GITHUB_TOKEN
-    # waitForCutoverToken: gate the provisioning Pod on the GITHUB_TOKEN in
-    # provisioning-github-token being a Gitea token Gitea ACCEPTS — a DATA
-    # probe (#3376, Refs #3689), NOT the old annotation probe (#2002/TBD-V11).
-    # Without this gate, the Pod could start with a token Gitea rejects →
-    # 401 on the FIRST tenant Org CR creation. The init container GETs
-    # ${giteaInternalURL}/api/v1/user with the token and proceeds only on
-    # HTTP 200.
-    #
-    # WHY a DATA probe and not the annotation: the previous gate polled for
-    # `catalyst.openova.io/token-source: self-sovereign-cutover-step-09`,
-    # but that contract was SPLIT (the cutover Step-09 mint Job's re-run
-    # no-op path exits BEFORE stamping the annotation since #3122 made the
-    # bootstrap token a valid PAT, and the chart's bootstrap branch strips
-    # it) → the Pod stuck Init:0/1 forever on a fully cut-over Sovereign
-    # (hw150). Validating the token directly is immune to both: the
-    # bootstrap catalyst-gitea-token PAT and the cutover-minted token are
-    # BOTH real 200-valid Gitea tokens, so the Pod boots zero-touch on a
-    # fresh prov AND a cut-over Sovereign.
-    #
-    # On Sovereigns: leave enabled. On Catalyst-Zero (contabo): set
-    # enabled=false in clusters/contabo-mkt/ overlay — there the
-    # SealedSecret-provisioned token is already valid, so the gate is a
-    # harmless one-shot 200 either way, but disabling skips the init.
-    waitForCutoverToken:
-      enabled: true
-      # image: kubectl/curl client used by the init container. Default tracks
-      # platform/self-sovereign-cutover/chart/values.yaml's kubectl image
-      # so a platform-wide bump only needs to land in one place at a time.
-      image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
-      # giteaInternalURL: the in-cluster Gitea REST base the probe hits.
-      # Same default as the rest of the Organization bundle's Gitea coordinates.
-      giteaInternalURL: "http://gitea-http.gitea.svc.cluster.local:3000"
-      # intervalSeconds + timeoutSeconds: poll cadence + wall-clock cap.
-      # Default 10s × 180 iters = 1800s (30m) — covers the slowest cutover
-      # observed on Hetzner cold-start (~18 min) with 12 min safety margin.
-      # The Pod stays in Init: until a valid token lands; failing closed is
-      # the correct behaviour because serving 401s blocks every tenant journey.
-      intervalSeconds: 10
-      timeoutSeconds: 1800
-    # git.{apiURL,owner,repo,branch}: Git host coordinates. The
-    # provisioning binary uses GITHUB_API_URL when non-empty (Sovereign
-    # path → in-cluster Gitea REST API) and otherwise falls back to the
-    # canonical https://api.github.com (contabo path). All four values
-    # are operator-overridable.
-    git:
-      apiURL: ""
-      owner: ""
-      repo: openova
-      # branch: leave empty to inherit topology-aware default from the
-      # provisioning Deployment template (TBD-C18e, 2026-05-18):
-      #   - Sovereign install (global.sovereignFQDN non-empty) → "org-tenants"
-      #   - Catalyst-Zero install (global.sovereignFQDN empty)  → "main"
-      # The dedicated `org-tenants` branch on Sovereigns prevents the
-      # cutover-gitea-mirror Job's force-push of main from clobbering
-      # per-tenant overlays committed by this service. The paired
-      # Flux GitRepository (openova-org-tenants) + Kustomization read
-      # the same branch.
-      branch: ""
 
 # ─── Catalog (qa-loop iter-16 Fix #65) ─────────────────────────────────
 # `openova-catalog` Flux HelmRepository — the named source ref every

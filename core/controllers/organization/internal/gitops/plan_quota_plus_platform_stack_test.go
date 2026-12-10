@@ -10,11 +10,10 @@
 //     bp-stalwart-tenant: includedStack, plan_quota_included_test.go).
 //     The list is read from the source, not restated.
 //  2. PIN — every figure in platformStack equals what its Source sets today:
-//     the BSS door's HelmRelease values (parsed out of organization_gitops.go),
-//     the funnel's newapi values (parsed out of helmrelease_apps.go, lockstep
-//     with the BSS door) and the chart defaults (values.yaml of bp-newapi,
-//     bp-openclaw and bp-agenity, plus the inline init container in bp-newapi's
-//     deployment.yaml). Each pod's container inventory is checked against its
+//     the BSS door's HelmRelease values (parsed out of organization_gitops.go,
+//     since CTL-207 the only door that renders them) and the chart defaults
+//     (values.yaml of bp-newapi, bp-openclaw and bp-agenity, plus the inline
+//     init container in bp-newapi's deployment.yaml). Each pod's container inventory is checked against its
 //     template, so a new sidecar cannot land in the quota unaccounted, and the
 //     one container modelled as unsized is proven unsized.
 //  3. FIGURES — the derived per-plan overhead, pinned by value; the figures are
@@ -95,7 +94,6 @@ func repoRoot(t *testing.T) string {
 // 2026 TestPlatformStack_PinnedToSources was red on main for a day after an
 // agenity chart change that did not run this workflow).
 var pinnedSources = []string{
-	"core/services/provisioning/gitops/helmrelease_apps.go",
 	"platform/newapi/chart/Chart.yaml",
 	"platform/newapi/chart/templates/000-external-secrets-webhook-readiness-job.yaml",
 	"platform/newapi/chart/templates/admin-sso-seed-job.yaml",
@@ -552,12 +550,6 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 	if v := scalarAt(t, na, "valkey", "enabled"); v != "false" {
 		t.Errorf("BSS door bp-newapi valkey.enabled = %q — a valkey pod would be a platform workload platformStack does not carry", v)
 	}
-	funnel := readRepo(t, "core", "services", "provisioning", "gitops", "helmrelease_apps.go")
-	fn := helmReleaseValues(t, goRawString(t, funnel, "func generateNewAPIHR("))
-	sameShape(t, wlNewAPI+" newapi (funnel door)", naPod.Containers[0], shapeAt(t, fn, "newapi", "resources"))
-	if v := scalarAt(t, fn, "valkey", "enabled"); v != "false" {
-		t.Errorf("funnel bp-newapi valkey.enabled = %q — a valkey pod would be a platform workload platformStack does not carry", v)
-	}
 	nv := yamlFile(t, "platform", "newapi", "chart", "values.yaml")
 	if v := scalarAt(t, nv, "sandboxBridge", "enabled"); v != "true" {
 		t.Errorf("sandboxBridge.enabled = %q — platformStack models the sandbox-bridge sidecar as rendered", v)
@@ -631,12 +623,11 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 		t.Errorf("openovaMCP.enabled = %q — the tool-identity sidecar and its init render only under it, so platformStack would overstate the pod", v)
 	}
 	sameShape(t, wlAgenity+" tool-identity", ag.Containers[1], shapeAt(t, av, "toolIdentity", "resources"))
-	// The agenity figures are the chart's defaults only while neither door
-	// overrides them: the BSS door (orgTenantBPAgenity, also the funnel's
-	// Application parameters) and the per-Org door (generateAgenityHR).
+	// The agenity figures are the chart's defaults only while the BSS door
+	// (orgTenantBPAgenity, also the funnel's Application parameters) does not
+	// override them.
 	for door, vals := range map[string]map[string]any{
 		"BSS door orgTenantBPAgenity": helmReleaseValues(t, goRawString(t, bss, "const orgTenantBPAgenity = ")),
-		"per-Org generateAgenityHR":   helmReleaseValues(t, goRawString(t, funnel, "func generateAgenityHR(")),
 	} {
 		for _, p := range [][]string{{"resources"}, {"toolIdentity", "resources"}, {"openovaMCP", "enabled"}, {"oidcGate", "resources"}} {
 			if _, set := dig(vals, p...); set {

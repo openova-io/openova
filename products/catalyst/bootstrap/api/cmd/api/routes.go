@@ -67,7 +67,7 @@ func buildRouter(d routeDeps) chi.Router {
 	d.tokens = agenttoken.New(h.GetHandoverSigner(), jobauth.InCluster, h.AuditBus(), log)
 	d.providers = providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster))
 	d.modelKeys = modelkeys.New(log, os.Getenv("CATALYST_OPENBAO_ADDR"), (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)
-	d.orgIntake = orgintake.New(log, jobauth.InCluster, orgIntakeIntent.deps, h.InstallInitialApplications, os.Getenv)
+	d.orgIntake = orgintake.New(log, jobauth.InCluster, orgIntakeIntent.deps, h.InstallInitialApplications, orgIntakeApps.deps, os.Getenv)
 	streamBus := orgstream.NewBus() // one bus subscription per process (CTL-710)
 	streamBus.Start(log, strings.TrimSpace(os.Getenv("CATALYST_NATS_URL")))
 	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)

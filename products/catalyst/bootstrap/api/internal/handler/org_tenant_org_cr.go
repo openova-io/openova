@@ -1,7 +1,8 @@
 // org_tenant_org_cr.go — the Organization record of the Organization funnel
 // comes from Git (CTL-180). The funnel (POST /api/v1/organizations →
 // runOrganizationPipeline) provisions a vCluster GitOps overlay, DNS,
-// Keycloak and a tenant-registry row, and the canonical Organization
+// Keycloak and the console host of the Organization console index (package
+// orgconsole, derived from the record), and the canonical Organization
 // (orgs.openova.io/v1) that the org-controller reconciles into the per-Org
 // vCluster, Keycloak group and Gitea org, and that every day-2 surface of the
 // console keys off (#3687).
@@ -24,11 +25,14 @@ import (
 	"regexp"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgpromote"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -38,6 +42,52 @@ import (
 // `/apis/orgs.openova.io/v1/organizations`.
 func organizationGVR() schema.GroupVersionResource {
 	return schema.GroupVersionResource{Group: "orgs.openova.io", Version: "v1", Resource: "organizations"}
+}
+
+// TenantIndex is the Organization console index (package orgconsole): derived
+// from the pipeline records and the Organization objects, never stored.
+type TenantIndex = orgconsole.Index
+
+// NewTenantIndex returns an empty console index.
+func NewTenantIndex() *TenantIndex { return orgconsole.New() }
+
+// SetTenantIndex wires the console index the console routes resolve hosts by.
+func (h *Handler) SetTenantIndex(x *TenantIndex) { h.tenants = x }
+
+// tenantSources names what the index is derived from: the pipeline records
+// and, when the Sovereign client is wired, the Organization objects.
+func (h *Handler) tenantSources() orgconsole.Sources {
+	src := orgconsole.Sources{ConsoleHost: deriveConsoleHost}
+	if s := h.orgTenantDeps.Store; s != nil {
+		src.Records = s.List
+	}
+	if deps, err := h.sovereignDepsFor(); err == nil && deps != nil && deps.dyn != nil {
+		src.Organizations = func(ctx context.Context) ([]unstructured.Unstructured, error) {
+			list, err := deps.dyn.Resource(organizationGVR()).Namespace("").List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return list.Items, nil
+		}
+	}
+	return src
+}
+
+// ReconcileOrgConsolesOnce is one pass: rebuild the index, then re-run the
+// held records whose Organization is now ready. orgconsole.Run calls it at
+// start and on each burst of Organization and namespace events.
+func (h *Handler) ReconcileOrgConsolesOnce(ctx context.Context) {
+	if h == nil || h.tenants == nil {
+		return
+	}
+	items, listed, err := h.tenants.Rebuild(ctx, h.tenantSources())
+	if err != nil {
+		h.log.Warn("org-console-index: rebuild failed; the previous index stays, the next event retries", "err", err)
+		return
+	}
+	if s := h.orgTenantDeps.Store; listed && s != nil {
+		orgpromote.Run(ctx, s.ListPending(), items, s.Get, h.runOrganizationPipeline)
+	}
 }
 
 // orgSlugRE mirrors the provisioning-side guard (organization_create.go's
@@ -56,7 +106,7 @@ func (h *Handler) SetOrganizationIntent(f func(context.Context) (intent.Deps, er
 // createOrgOrganizationCR commits the Organization of a completed provision
 // record (intent.CreateOrganization) and waits up to the sync wait for Flux to
 // apply it. Best-effort: a failure is logged and does NOT fail the pipeline,
-// whose step 7 runs again (the tenant-registry pass, a reconcile) while the
+// whose step 7 runs again (the console index pass, a reconcile) while the
 // record is held, and the vCluster/DNS/Keycloak it provisioned stay valid. A
 // file of the slug, or a live Organization of the slug without one, is
 // success and is kept as it is, as AlreadyExists was.

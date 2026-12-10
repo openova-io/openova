@@ -5,15 +5,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/openova-io/openova/core/services/provisioning/gitguard"
-	ghclient "github.com/openova-io/openova/core/services/provisioning/github"
-	"github.com/openova-io/openova/core/services/provisioning/gitops"
 	"github.com/openova-io/openova/core/services/provisioning/handlers"
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -34,11 +30,10 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8084")
-	gitBasePath := getEnv("GIT_BASE_PATH", "clusters/contabo-mkt/tenants")
 	sovereignFQDN := getEnv("SOVEREIGN_FQDN", "")
 	catalogURL := getEnv("CATALOG_URL", "http://catalog.org-services.svc.cluster.local:8082")
 	// Per-Sovereign org-pool parent zone (e.g. "omani.homes"), the base of
-	// the apps pool (gitops.ResolveParentDomain). Per
+	// the apps pool (handlers.ResolveParentDomain). Per
 	// docs/INVIOLABLE-PRINCIPLES.md #4 this is never hardcoded; every
 	// Sovereign picks its own pool zone via env.
 	tenantParentDomain := getEnv("TENANT_PARENT_DOMAIN", "")
@@ -47,37 +42,6 @@ func main() {
 	// presents to it.
 	catalystAPIURL := getEnv("CATALYST_API_URL", handlers.DefaultCatalystAPIURL)
 	catalystAPITokenFile := getEnv("CATALYST_API_TOKEN_FILE", handlers.DefaultServiceAccountIdentityFile)
-
-	// GitHub API credentials for committing manifests.
-	githubToken := getEnv("GITHUB_TOKEN", "")
-	githubOwner := getEnv("GITHUB_OWNER", "openova-io")
-	githubRepo := getEnv("GITHUB_REPO", "openova-private")
-
-	// ── Cross-cluster pollution guard (issue #944, CRITICAL) ─────────
-	// Validate GIT_BASE_PATH against SOVEREIGN_FQDN at startup. Failure
-	// is fail-loud — the binary refuses to start so an operator notices
-	// the misconfiguration the moment the Pod fails readiness rather
-	// than after alice signups have leaked into a foreign cluster's
-	// tree.
-	if err := gitguard.ValidateBasePath(gitBasePath, sovereignFQDN); err != nil {
-		slog.Error("FATAL: GIT_BASE_PATH validation failed",
-			"git_base_path", gitBasePath,
-			"sovereign_fqdn", sovereignFQDN,
-			"error", err)
-		os.Exit(1)
-	}
-	slog.Info("git base path validated against sovereign fqdn",
-		"git_base_path", gitBasePath,
-		"sovereign_fqdn", sovereignFQDN)
-
-	// ── Placeholder token guard (issue #940) ─────────────────────────
-	// Reject leaked placeholder Secret bytes at startup so the operator
-	// sees the failure before alice signups start hitting "401 Bad
-	// credentials" buried in service logs.
-	if err := gitguard.ValidateGitHubToken(githubToken); err != nil {
-		slog.Error("FATAL: GITHUB_TOKEN validation failed", "error", err)
-		os.Exit(1)
-	}
 
 	// Connect to MongoDB (FerretDB).
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -122,7 +86,7 @@ func main() {
 	}
 	defer publisher.Close()
 
-	// Initialize store, manifest generator, GitHub client, and handler.
+	// Initialize the store and the handler.
 	provisionStore := store.New(client, mongoDBName)
 
 	// Ensure the unique IdempotencyKey index backing the job-dedup guarantee
@@ -137,7 +101,7 @@ func main() {
 	// Ensure the partial unique index on (tenant_id, in-flight status) backing
 	// the provision-dedup guarantee (#3744) so a credit-covered checkout that
 	// fires the create entrypoint twice (event + HTTP) can't race itself into a
-	// failed tenant via a duplicate Gitea commit on the shared org-tenants branch.
+	// failed tenant via two workflows.
 	if err := provisionStore.EnsureProvisionIndexes(idxCtx); err != nil {
 		idxCancel()
 		slog.Error("failed to create provision indexes", "error", err)
@@ -145,150 +109,24 @@ func main() {
 	}
 	idxCancel()
 	slog.Info("provisioning job + provision indexes ensured")
-	generator := gitops.NewManifestGenerator(gitBasePath)
-	// SOV-183: the bp-* HelmRepositories take their chart source and pull
-	// Secret from the variables document. Read it now and keep it current.
-	gitops.StartVariablesWatch(context.Background())
-	// #3760 (Refs #3376 #3754) MIRROR-EVERYTHING: the Sovereign-local Harbor
-	// host the per-tenant vCluster images pull through. Without proxying, the
-	// harbor-proxy-pull Kyverno ClusterPolicy DENIES the vCluster StatefulSet
-	// (its loft-sh/kubernetes + loft-sh/vcluster-oss initContainers) and the
-	// tenant's app never runs. Default harbor.openova.io; cutover Step-04
-	// flips it to harbor.<sovereign-fqdn>.
-	generator.RegistryMirror = getEnv("VCLUSTER_IMAGE_REGISTRY", "harbor.openova.io")
-
-	// CLD-030: the storage class of this Sovereign, named on the PVCs of the
-	// per-Organization CNPG pair. The chart sets DEFAULT_STORAGE_CLASS from
-	// global.defaultStorageClass, which the bootstrap kit sets from
-	// SOVEREIGN_CNPG_STORAGE_CLASS. Empty: the field is left out and the
-	// cluster's default class applies.
-	generator.DefaultStorageClass = getEnv("DEFAULT_STORAGE_CLASS", "")
-
-	// #4706 — pin the per-Org HelmRelease-shaped apps' chart versions so a
-	// funnel Org never installs off a floating `version: "*"` (one mis-tagged
-	// ghcr artifact broke every Org install; majors could jump ungated).
-	// Defaults = the current catalog-seed pins; operators override via env.
-	// A missing/malformed entry falls back to "*" (never fatal).
-	// UAT row 234 (Refs #4307) — the default now lives in the gitops package as
-	// gitops.DefaultHRAppChartVersions, guarded in lockstep with the
-	// catalog-seed delivery pins. It used to be an inline literal that fell two
-	// versions behind bp-stalwart-tenant (0.1.13 vs the seed's 0.1.15, missing
-	// the 0.1.14 §854 nodePort fix that Kyverno denies the install without) and
-	// five behind bp-openclaw, with nothing able to notice.
-	generator.HelmReleaseAppVersions = gitops.ParseHRAppVersions(getEnv(
-		"CATALYST_HR_APP_CHART_VERSIONS", gitops.DefaultHRAppChartVersions))
-
-	// #4282/#4275 CROSS-REGION STANDBY: the flux-system Secret name holding
-	// region-B's (the STANDBY region's) host-cluster kubeconfig. The per-Org
-	// active-hot-standby bp-cnpg-pair is now split-side — the primary HR lands
-	// in region A (host Flux's own cluster), the REPLICA HR is installed THROUGH
-	// this kubeconfig INTO region B, where the openova.io/region=<replica_region>
-	// nodes the standby's node-affinity requires actually live. Without this the
-	// standby Cluster landed in region A → 0/N node match → pgbasebackup Pending
-	// forever + no standby for the region-kill pillar (#4275). Empty falls back
-	// to the deterministic default `sovereign-replica-region-kubeconfig` the
-	// bootstrap mirrors region-B's kubeconfig into.
-	generator.ReplicaRegionKubeSecret = getEnv("CATALYST_REPLICA_REGION_KUBECONFIG_SECRET", "")
-
-	// #4272/#4307: the per-Sovereign org-pool parent zone (e.g. "omani.homes")
-	// the funnel stamps onto the HelmRelease-shaped per-Org app hostnames
-	// (bp-openclaw → openclaw.<slug>.<parent>, bp-stalwart-tenant →
-	// mail.<slug>.<parent>). Same TENANT_PARENT_DOMAIN env the Handler reads
-	// for the apps pool (AppsParentDomain) — wired through the generator so the
-	// openclaw/stalwart overlays emit the correct console-isolation hostnames.
-	// Empty falls back to the catalog-canon default pool inside the generator.
-	generator.ParentDomain = tenantParentDomain
-
-	// #4272: the per-Sovereign apex domain (e.g. "omantel.biz") + the shared
-	// Keycloak realm name. On a Sovereign whose per-Org Keycloak realm is
-	// DISABLED (the default — CATALYST_PER_ORG_REALM_ENABLED=false → no
-	// keycloak.<slug>.<parent> host is ever provisioned, so that host is
-	// NXDOMAIN), the HelmRelease-shaped per-Org apps (bp-openclaw #4272,
-	// bp-stalwart-tenant #4307) MUST point their OIDC issuer at the resolvable
-	// SHARED realm fronted at auth.<fqdn> — the SAME issuer the console + every
-	// other app uses — or openclaw's controller /readyz (which fetches the
-	// issuer's JWKS) hangs at 503 forever. SOVEREIGN_FQDN is the same env the
-	// git-base-path guard + KC-broker URL read; CATALYST_KC_REALM defaults to
-	// "sovereign" (platform/keycloak/blueprint.yaml realm: sovereign). Empty
-	// SOVEREIGN_FQDN (Catalyst-Zero) leaves the generator on the legacy per-Org
-	// realm host — harmless on a cluster that genuinely runs per-Org realms.
-	generator.SovereignFQDN = sovereignFQDN
-	generator.SharedRealmName = getEnv("CATALYST_KC_REALM", "sovereign")
-
-	// #4761: the Flux GitRepository CR name the funnel-door `tenant-<slug>-apps`
-	// Kustomization resolves its sourceRef against — the Gitea mono-repo that
-	// holds the apps tree. Previously hardcoded (flux-system #4785 → then
-	// openova-org-tenants #4798), which left the Kustomization permanently FALSE
-	// (`GitRepository "<name>" not found`) on any Sovereign that names the repo
-	// differently. Now wired from env; empty falls back to the post-#4798 default
-	// (openova-org-tenants) inside the generator so existing provs are unchanged.
-	generator.AppsSyncSourceRepo = getEnv("CATALYST_APPS_SYNC_SOURCE_REPO", "")
-
-	// ── Git host coordinates (issue #940) ────────────────────────────
-	// On Sovereigns the canonical Git target is the local Gitea (the
-	// cutover step flipped the Sovereign's GitRepository CR to point
-	// there). The provisioning binary's GitHub-Data-API client targets
-	// whatever GITHUB_API_URL specifies — Gitea exposes a GitHub-
-	// compatible Git Data API at /api/v1, so the wire format is
-	// unchanged. Empty value falls back to https://api.github.com (the
-	// contabo path).
-	githubAPIURL := getEnv("GITHUB_API_URL", "")
-	githubBranch := getEnv("GITHUB_BRANCH", "main")
-
-	var gc *ghclient.Client
-	if githubToken != "" {
-		gc = ghclient.NewClientWithAPIURL(githubToken, githubOwner, githubRepo, githubAPIURL)
-		slog.Info("GitHub client configured", "owner", githubOwner, "repo", githubRepo, "api_url_set", githubAPIURL != "", "branch", githubBranch)
-	} else {
-		slog.Warn("GITHUB_TOKEN not set — provisioning will fail to commit manifests")
-	}
-
-	// #4384 — Sovereign per-Org commit target. On a Sovereign the funnel/day-2
-	// cart install commits the customer's purchased Applications into the
-	// per-Org `<slug>/catalyst-tenant` repo's `vcluster/apps/` tree (the one
-	// the org-controller bootstrapped + wired a Flux Kustomization for) instead
-	// of the global catalog repo (GITHUB_OWNER/GITHUB_REPO = openova/openova),
-	// which is the WRONG target for per-Org apps on a Sovereign and 404'd on
-	// the empty-SHA tree path. Default ON when SOVEREIGN_FQDN is set (the same
-	// signal that flips the chart's git coordinates to the local Gitea);
-	// explicitly overridable via TENANT_GITOPS_PER_ORG (true|false).
-	perOrgGitops := sovereignFQDN != ""
-	if v := getEnv("TENANT_GITOPS_PER_ORG", ""); v != "" {
-		perOrgGitops = strings.EqualFold(strings.TrimSpace(v), "true")
-	}
-	perOrgRepoName := getEnv("TENANT_GITOPS_REPO", "catalyst-tenant")
-	// The per-Org repo tracks `main` (the org-controller's per-Org Flux
-	// GitRepository ref.branch) — NOT the global GITHUB_BRANCH (`org-tenants`
-	// on a Sovereign, the cutover-mirror-protected branch of openova/openova).
-	perOrgBranch := getEnv("TENANT_GITOPS_BRANCH", "main")
 
 	h := &handlers.Handler{
-		Store:              provisionStore,
-		Producer:           publisher,
-		Generator:          generator,
-		GitHubClient:       gc,
-		CatalogURL:         catalogURL,
-		GitBasePath:        gitBasePath,
-		SovereignFQDN:      sovereignFQDN,
-		GitBranch:          githubBranch,
-		// #4421: the EFFECTIVE apps pool — same gitops.ResolveParentDomain the
-		// generator uses (TENANT_PARENT_DOMAIN, defaulting to omani.homes).
-		// Resolved here so the Org-CR DNS-writer pool the tenant.created handler
-		// stamps always equals the pool the apps-HTTPRoute renders under.
-		AppsParentDomain: gitops.ResolveParentDomain(tenantParentDomain),
+		Store:         provisionStore,
+		Producer:      publisher,
+		CatalogURL:    catalogURL,
+		SovereignFQDN: sovereignFQDN,
+		// #4421: the EFFECTIVE apps pool (TENANT_PARENT_DOMAIN, defaulting to
+		// omani.homes) the tenant.created handler stamps on the Organization.
+		AppsParentDomain: handlers.ResolveParentDomain(tenantParentDomain),
 		// #4999: served org-pool TLD set (env TENANT_POOL_DOMAINS; nil → the
-		// apps pool only, SOV-330) so the tenant.created consumer + the apps
-		// generator HONOR the customer's chosen served pool TLD.
-		PoolDomains:    handlers.PoolDomainsFromEnv(),
+		// apps pool only, SOV-330) so the tenant.created consumer HONORS the
+		// customer's chosen served pool TLD.
+		PoolDomains:     handlers.PoolDomainsFromEnv(),
 		OrganizationAPI: &handlers.OrganizationAPI{URL: catalystAPIURL, TokenFile: catalystAPITokenFile},
-		PerOrgGitops:   perOrgGitops,
-		PerOrgRepoName:   perOrgRepoName,
-		PerOrgBranch:     perOrgBranch,
+		// The tenant service says who may change an Organization (caller.go).
+		TenantURL: getEnv("TENANT_URL", handlers.DefaultTenantURL),
 	}
 	slog.Info("catalyst-api client wired (CTL-205)", "url", catalystAPIURL, "token_file", catalystAPITokenFile)
-	slog.Info("per-Org gitops commit target wired (#4384)",
-		"per_org_gitops", perOrgGitops, "per_org_repo", perOrgRepoName,
-		"per_org_branch", perOrgBranch, "sovereign_fqdn_set", sovereignFQDN != "")
 
 	// Start event consumer in a background goroutine. The subscriber
 	// reads from NATS. Event types map to canonical NATS subjects
@@ -306,6 +144,9 @@ func main() {
 			"tenant.app_uninstall_requested",
 			"order.placed",
 		},
+		// A day-2 change catalyst-api answers transiently is redelivered
+		// until Day2GiveUpAfter has passed (runDay2Job).
+		RedeliverFor: handlers.Day2GiveUpAfter,
 	})
 	if err != nil {
 		slog.Error("failed to create event subscriber", "error", err)
@@ -332,23 +173,11 @@ func main() {
 		"group", "provisioning",
 	)
 
-	// No kubeconfig mirror reconciler (issue #104) any more: the funnel no
-	// longer copies the vCluster kubeconfig, so a pod killed mid-provision
-	// cannot strand it. The Organization's boundary tree produces it in every
-	// region (core/controllers/organization/internal/gitops/region_local.go).
-	// Pod-truth reconciler (issue #115): advances stuck provision steps +
-	// clears 'installing' app_states when apps are actually Ready. Essential
-	// for the case where a pod restart orphans the in-memory workflow mid-
-	// provision — without this the UI sits on "INSTALLING" while the pods
-	// are happily running.
-	h.StartPodTruthReconciler(consumerCtx)
-	// Pending-install self-heal reconciler (#4404): re-attempts day-2 cart
-	// installs whose step-0 commit could not land because the funnel raced the
-	// org-controller's per-Org Gitea org/repo create and the in-line retry
-	// budget exhausted before the repo appeared. Drains the parked installs
-	// once the repo exists so a slow per-Org create never drops the purchased
-	// app. Reuses consumerCtx so the goroutine stops cleanly on shutdown.
-	h.StartPendingInstallReconciler(consumerCtx)
+	// No reconciler polls the cluster any more. The provision steps are the
+	// workflow's own record (runProvisioningWorkflow); a step stranded by a Pod
+	// roll is recovered by the stale-provision reap of the next order
+	// (dedupProvisionCreate), and a day-2 change is one idempotent call to
+	// catalyst-api, so there is nothing left to re-attempt.
 
 	// Build the main mux.
 	mux := http.NewServeMux()
@@ -356,19 +185,9 @@ func main() {
 	// Health check — no middleware.
 	mux.HandleFunc("GET /healthz", health.Handler())
 
-	// Provisioning routes — public status endpoints + JWT-protected admin endpoints.
-	provisionRoutes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth(jwtSecret)
-
-	mux.Handle("/provisioning/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Admin and start endpoints require JWT.
-		if strings.HasPrefix(r.URL.Path, "/provisioning/admin/") || r.URL.Path == "/provisioning/start" {
-			jwtMiddleware(provisionRoutes).ServeHTTP(w, r)
-			return
-		}
-		// Status and tenant lookups are public (used by frontend polling).
-		provisionRoutes.ServeHTTP(w, r)
-	}))
+	// Provisioning routes: the admin, start and day-2 change endpoints require
+	// a JWT; status and tenant lookups are public (handlers.Serve).
+	mux.Handle("/provisioning/", handlers.Serve(h.Routes(), jwtSecret))
 
 	// Apply global middleware chain.
 	handler := middleware.Chain(

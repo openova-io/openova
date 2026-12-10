@@ -4,8 +4,6 @@ import (
 	"context"
 	"net/http"
 	"testing"
-
-	"github.com/openova-io/openova/core/services/provisioning/gitops"
 )
 
 // TestResolveOrgParentDomain_4999 pins the #4999 behavior (superseding the #4421
@@ -117,7 +115,7 @@ func TestResolveOrgParentDomain_4999(t *testing.T) {
 func TestResolveParentDomain_ConsoleAppsLockstep_4999(t *testing.T) {
 	// Empty env: apps generator defaults to omani.homes; an empty pick stamps the
 	// SAME pool on the Org CR.
-	appsPool := gitops.ResolveParentDomain("")
+	appsPool := ResolveParentDomain("")
 	if appsPool != "omani.homes" {
 		t.Fatalf("apps generator default pool = %q; want omani.homes", appsPool)
 	}
@@ -132,7 +130,7 @@ func TestResolveParentDomain_ConsoleAppsLockstep_4999(t *testing.T) {
 	}
 
 	// Explicit apps env flows through unchanged when the pick is empty.
-	if got := gitops.ResolveParentDomain("omani.trade"); got != "omani.trade" {
+	if got := ResolveParentDomain("omani.trade"); got != "omani.trade" {
 		t.Errorf("ResolveParentDomain(omani.trade) = %q; want omani.trade", got)
 	}
 	if got := resolveOrgParentDomain("omani.trade", nil, ""); got != "omani.trade" {

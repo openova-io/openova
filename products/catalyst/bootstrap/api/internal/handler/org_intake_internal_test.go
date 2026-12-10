@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +32,8 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -96,7 +99,7 @@ func newIntakeFixture(t *testing.T) *intakeFixture {
 		return d, err
 	}
 	f.rt = orgintake.New(silentLogger(), func() (kubernetes.Interface, error) { return f.core, nil }, orgs,
-		h.InstallInitialApplications, func(k string) string { return f.env[k] })
+		h.InstallInitialApplications, h.appIntent, func(k string) string { return f.env[k] })
 	return f
 }
 
@@ -312,7 +315,6 @@ func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {
 		{"a block that fails the Organization's schema", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","commerce":{"orderID":"o","overageMode":"sometimes"}}`, "schema-invalid", http.StatusUnprocessableEntity},
 		{"an unknown plan", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"flexi","tenantID":"t"}`, "unknown-plan", http.StatusUnprocessableEntity},
 		{"no plan", `{"slug":"zeta","ownerEmail":"o@z.example","tenantID":"t"}`, "unknown-plan", http.StatusUnprocessableEntity},
-		{"a product of the cart the table does not know", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","installedByProvisioning":["wordpress","no-such-app"]}`, "unknown-product", http.StatusUnprocessableEntity},
 		{"a slug that fails the rule", `{"slug":"1zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "invalid-slug", http.StatusUnprocessableEntity},
 		{"no owner", `{"slug":"zeta","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
 		{"no tenant", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m"}`, "invalid-tenant-id", http.StatusUnprocessableEntity},
@@ -410,79 +412,240 @@ func TestInternalOrgCreate_EveryRegionOfAMultiRegionOrganization(t *testing.T) {
 	}
 }
 
-// TestInternalOrgCreate_OneInstallPerProduct — one install per product,
-// decided by this order's cart: the route commits no initial Application of a
-// product the provisioning service names in installedByProvisioning (it
-// installs that one itself) and commits every other one; the same order again
-// commits nothing more.
-func TestInternalOrgCreate_OneInstallPerProduct(t *testing.T) {
-	cases := []struct {
-		name string
-		cart []any
-		left string // the initial Application of the cart's product, "" for none
-	}{
-		{"a cart naming none of the five", []any{"umami", "ghost"}, ""},
-		{"no cart", nil, ""},
-		{"wordpress", []any{"wordpress", "umami"}, "wordpress-tenant"},
-		{"stalwart-mail", []any{"stalwart-mail"}, "stalwart-tenant"},
-		{"agenity", []any{"agenity"}, "agenity"},
-		{"newapi", []any{"newapi"}, "newapi"},
-		{"openclaw", []any{"openclaw"}, "openclaw"},
+// TestInternalOrgCreate_EveryOrderGetsAllInitialApplications — the route
+// commits every initial Application of the plan whatever the order's cart:
+// the provisioning service installs nothing itself. The field that once
+// named its own installs (installedByProvisioning) is the tolerant reader's:
+// an old provisioning service (bp-catalyst-platform 1.4.2690 and earlier)
+// still sends it during the roll, so it is accepted and never read, whatever
+// it holds. The field goes in the release after the first one carrying
+// CTL-207; this test then asserts the refusal again.
+func TestInternalOrgCreate_EveryOrderGetsAllInitialApplications(t *testing.T) {
+	want := []any{"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"}
+	olds := map[string]any{
+		"none":                  nil,
+		"wordpress":             []any{"wordpress"},
+		"every product":         []any{"wordpress", "openclaw", "stalwart-mail", "agenity", "newapi"},
+		"an unknown product":    []any{"wordpress", "no-such-app"},
+		"not a list":            "wordpress",
+		"an empty list":         []any{},
+		"an object, never read": map[string]any{"wordpress": true},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, field := range olds {
+		t.Run(name, func(t *testing.T) {
 			f := newIntakeFixture(t)
 			f.controllerRan(t, "zeta")
 			body := order("zeta", "order-1", "m")
-			if tc.cart != nil {
-				body["installedByProvisioning"] = tc.cart
-			}
-			want := []any{}
-			for _, n := range initialNames {
-				if n != tc.left {
-					want = append(want, n)
-				}
+			if name != "none" {
+				body["installedByProvisioning"] = field
 			}
 			code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false)
 			apps, _ := ans["applications"].(map[string]any)
-			_, _, err := f.app.Read(context.Background(), gitwrite.OrgIntent("zeta"), intent.TenantRepo("zeta"), intent.ApplicationPath(tc.left))
-			if code != http.StatusCreated || !reflect.DeepEqual(apps["committed"], want) || f.appCommits("zeta") != len(want) || (tc.left != "" && err == nil) {
-				t.Fatalf("%d %v; %d Application commits; want 201 committing %v and no file of %q", code, ans, f.appCommits("zeta"), want, tc.left)
-			}
-			if again, a2 := f.call(t, provisioningBearer, intakeJSON(t, body), false); again != http.StatusOK || f.appCommits("zeta") != len(want) || f.orgCommits() != 1 {
-				t.Fatalf("the same order again: %d %v; %d Application, %d Organization commits", again, a2, f.appCommits("zeta"), f.orgCommits())
+			if code != http.StatusCreated || !reflect.DeepEqual(apps["committed"], want) || f.appCommits("zeta") != len(want) || f.orgCommits() != 1 {
+				t.Fatalf("installedByProvisioning %v: %d %v; %d Organization and %d Application commits; want 201 committing %v", field, code, ans, f.orgCommits(), f.appCommits("zeta"), want)
 			}
 		})
 	}
 }
 
 // TestInternalOrgCreate_EveryProductOfTheCatalogueIsInTheTable — every app the
-// catalogue seed marks deployable, and every app the provisioning service's
-// writer renders, is an id of orgintake's table, so no real cart is refused;
-// every initial Application of each plan is the product of exactly one id, so
-// a cart naming it leaves exactly that one out.
+// catalogue seed marks deployable is an id of orgintake's table, so no day-2
+// change of a real product is refused as unknown to the catalogue; every
+// initial Application of each plan is the Application of exactly one product.
 func TestInternalOrgCreate_EveryProductOfTheCatalogueIsInTheTable(t *testing.T) {
 	ids := literalKeys(t, "core/services/catalog/handlers/seed.go", "DeployableAppSlugs")
-	ids = append(ids, literalKeys(t, "core/services/provisioning/gitops/apps.go", "KnownApps")...)
-	ids = append(ids, literalKeys(t, "core/services/provisioning/gitops/helmrelease_apps.go", "helmReleaseAppSlugs")...)
+	if len(ids) == 0 {
+		t.Fatal("the catalogue seed lists no deployable app: the test reads nothing")
+	}
 	for _, id := range ids {
-		if !slices.Contains(orgintake.Products(), id) {
-			t.Errorf("the catalogue's %q is not in orgintake's table: a cart naming it is refused", id)
+		if !slices.Contains(orgintake.Catalogue(), id) {
+			t.Errorf("the catalogue's %q is not in orgintake's table", id)
 		}
 	}
 	for _, plan := range orgintake.Plans() {
 		names, _ := orgintake.InitialApplicationsOf(plan)
 		for _, n := range names {
 			var of []string
-			for _, id := range orgintake.Products() {
-				if left, err := orgintake.RouteApplicationsOf(plan, []string{id}); err != nil || !slices.Contains(left, n) {
+			for _, id := range orgintake.Catalogue() {
+				if app, err := orgintake.ApplicationOf(id); err == nil && app == n {
 					of = append(of, id)
 				}
 			}
 			if len(of) != 1 {
-				t.Errorf("plan %s: the initial Application %s is the product of %v, want exactly one id", plan, n, of)
+				t.Errorf("plan %s: the initial Application %s is the Application of %v, want exactly one product", plan, n, of)
 			}
 		}
+	}
+}
+
+// day2 serves a day-2 change of product in Organization slug through the
+// routes as cmd/api registers them.
+func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, body []byte) (int, map[string]any) {
+	t.Helper()
+	r := chi.NewRouter()
+	r.Post("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
+	r.Put("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
+	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", f.rt.HandleApplications)
+	path := "/api/v1/internal/organizations/" + slug + "/applications"
+	if method == http.MethodDelete {
+		path += "/" + product
+	} else if body == nil {
+		body = intakeJSON(t, map[string]any{"product": product})
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	out := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("the answer is not JSON: %q", rec.Body.String())
+	}
+	return rec.Code, out
+}
+
+// TestInternalOrgApplications_OneApplicationPerProduct — per product of the
+// storefront that has an Application (a wordpress order gets
+// wordpress-tenant, a stalwart-mail order stalwart-tenant): a day-2 install
+// of a product the Organization already runs commits nothing (200 present);
+// an uninstall deletes the Application's file (202) and a second one finds
+// nothing (200 absent); an install then commits the file once (201) and an
+// install again nothing more (200 present).
+func TestInternalOrgApplications_OneApplicationPerProduct(t *testing.T) {
+	for product, app := range map[string]string{"wordpress": "wordpress-tenant", "stalwart-mail": "stalwart-tenant",
+		"openclaw": "openclaw", "agenity": "agenity", "newapi": "newapi"} {
+		t.Run(product, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			f.controllerRan(t, "zeta")
+			if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+				t.Fatalf("the order: %d %v", code, ans)
+			}
+			fileThere := func() bool {
+				_, _, err := f.app.Read(context.Background(), gitwrite.OrgIntent("zeta"), intent.TenantRepo("zeta"), intent.ApplicationPath(app))
+				return err == nil
+			}
+			n := f.appCommits("zeta")
+			for i, s := range []struct {
+				method  string
+				code    int
+				status  string
+				commits int
+				file    bool
+			}{
+				{http.MethodPost, http.StatusOK, "present", 0, true},
+				{http.MethodDelete, http.StatusAccepted, "", 1, false},
+				{http.MethodDelete, http.StatusOK, "absent", 0, false},
+				{http.MethodPost, http.StatusCreated, "committed", 1, true},
+				{http.MethodPost, http.StatusOK, "present", 0, true},
+			} {
+				code, ans := f.day2(t, s.method, "zeta", product, provisioningBearer, nil)
+				got := f.appCommits("zeta") - n
+				if code != s.code || (s.status != "" && ans["status"] != s.status) || got != s.commits || fileThere() != s.file {
+					t.Fatalf("step %d, %s %s: %d %v, %d commits, file there %v; want %d %q, %d commits, file there %v",
+						i, s.method, product, code, ans, got, fileThere(), s.code, s.status, s.commits, s.file)
+				}
+				n += got
+			}
+		})
+	}
+}
+
+// TestInternalOrgApplications_Refusals — what the day-2 route refuses, each
+// with its code and nothing committed.
+func TestInternalOrgApplications_Refusals(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	n := f.appCommits("zeta")
+	for _, c := range []struct {
+		name, method, slug, product, auth string
+		body                              []byte
+		code                              string
+		want                              int
+	}{
+		{"a product without an Application", http.MethodPost, "zeta", "ghost", provisioningBearer, nil, "unknown-product", http.StatusUnprocessableEntity},
+		{"an uninstall of a product not in the catalogue", http.MethodDelete, "zeta", "no-such-app", provisioningBearer, nil, "unknown-product", http.StatusUnprocessableEntity},
+		{"no product", http.MethodPost, "zeta", "", provisioningBearer, nil, "unknown-product", http.StatusUnprocessableEntity},
+		{"an Organization that has no file", http.MethodPost, "omega", "wordpress", provisioningBearer, nil, "no-organization", http.StatusNotFound},
+		{"an uninstall in an Organization that has no file", http.MethodDelete, "omega", "wordpress", provisioningBearer, nil, "no-organization", http.StatusNotFound},
+		{"a slug that fails the rule", http.MethodPost, "1zeta", "wordpress", provisioningBearer, nil, "invalid-slug", http.StatusUnprocessableEntity},
+		{"an unknown field", http.MethodPost, "zeta", "", provisioningBearer, []byte(`{"product":"wordpress","plan":"m"}`), "invalid-body", http.StatusBadRequest},
+		{"no bearer", http.MethodPost, "zeta", "wordpress", "", nil, "missing-bearer", http.StatusUnauthorized},
+		{"another method", http.MethodPut, "zeta", "wordpress", provisioningBearer, nil, "method-not-allowed", http.StatusMethodNotAllowed},
+	} {
+		if code, ans := f.day2(t, c.method, c.slug, c.product, c.auth, c.body); code != c.want || ans["error"] != c.code || f.appCommits("zeta") != n {
+			t.Errorf("%s: %d %v, %d commits; want %d %s and none", c.name, code, ans, f.appCommits("zeta")-n, c.want, c.code)
+		}
+	}
+}
+
+// TestInternalOrgApplications_UninstallOfALiveApplication — an uninstall of
+// an Application the platform owns is refused (409 platform-owned): nothing is
+// committed and the object stays. An Application that runs without a file is
+// adopted and removed (202): Flux prunes the object and no file is left.
+func TestInternalOrgApplications_UninstallOfALiveApplication(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	ctx := context.Background()
+	apps := f.dyn.Resource(ApplicationGVR()).Namespace("zeta")
+	live, err := apps.Get(ctx, "newapi", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the order did not apply the Application newapi: %v", err)
+	}
+	copyOf := func(owned bool) *unstructured.Unstructured {
+		o := live.DeepCopy()
+		o.SetResourceVersion("")
+		o.SetUID("")
+		labels := map[string]string{}
+		for k, v := range o.GetLabels() {
+			labels[k] = v
+		}
+		delete(labels, "apps.openova.io/bootstrap-owned")
+		if owned {
+			labels["apps.openova.io/bootstrap-owned"] = "true"
+		}
+		o.SetLabels(labels)
+		return o
+	}
+	fileThere := func() bool {
+		_, _, err := f.app.Read(ctx, gitwrite.OrgIntent("zeta"), intent.TenantRepo("zeta"), intent.ApplicationPath("newapi"))
+		return err == nil
+	}
+	if code, ans := f.day2(t, http.MethodDelete, "zeta", "newapi", provisioningBearer, nil); code != http.StatusAccepted {
+		t.Fatalf("the uninstall of the order's newapi: %d %v", code, ans)
+	}
+	if _, err := apps.Get(ctx, "newapi", metav1.GetOptions{}); !apierrors.IsNotFound(err) || fileThere() {
+		t.Fatalf("after the uninstall the object is still there (%v) or the file (%v)", err, fileThere())
+	}
+
+	if _, err := apps.Create(ctx, copyOf(true), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	n := f.appCommits("zeta")
+	if code, ans := f.day2(t, http.MethodDelete, "zeta", "newapi", provisioningBearer, nil); code != http.StatusConflict || ans["error"] != "platform-owned" || f.appCommits("zeta") != n {
+		t.Fatalf("the uninstall of the platform's newapi: %d %v, %d commits; want 409 platform-owned and none", code, ans, f.appCommits("zeta")-n)
+	}
+	if _, err := apps.Get(ctx, "newapi", metav1.GetOptions{}); err != nil || fileThere() {
+		t.Fatalf("the platform's newapi was touched: %v, file there %v", err, fileThere())
+	}
+
+	if err := apps.Delete(ctx, "newapi", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apps.Create(ctx, copyOf(false), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if code, ans := f.day2(t, http.MethodDelete, "zeta", "newapi", provisioningBearer, nil); code != http.StatusAccepted || f.appCommits("zeta") == n {
+		t.Fatalf("the uninstall of a newapi without a file: %d %v, %d commits; want 202 and a commit", code, ans, f.appCommits("zeta")-n)
+	}
+	if _, err := apps.Get(ctx, "newapi", metav1.GetOptions{}); !apierrors.IsNotFound(err) || fileThere() {
+		t.Fatalf("the newapi without a file is still there (%v) or a file was left (%v)", err, fileThere())
 	}
 }
 
@@ -575,9 +738,8 @@ func TestInternalOrgCreate_ACommerceBlockWithoutAnOrder(t *testing.T) {
 func TestInstallInitialApplications_ThePlanPicksThem(t *testing.T) {
 	for _, plan := range []string{"s", "m", "l", "xl"} {
 		names, err := orgintake.InitialApplicationsOf(plan)
-		route, rerr := orgintake.RouteApplicationsOf(plan, nil)
-		if err != nil || !reflect.DeepEqual(names, initialNames) || rerr != nil || !reflect.DeepEqual(route, initialNames) {
-			t.Fatalf("plan %s: %v %v; the route's %v %v", plan, names, err, route, rerr)
+		if err != nil || !reflect.DeepEqual(names, initialNames) {
+			t.Fatalf("plan %s: %v %v", plan, names, err)
 		}
 	}
 	f := newIntakeFixture(t)
