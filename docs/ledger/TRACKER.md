@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-10T22:30:07Z` |
+| Last refreshed | `2026-12-10T22:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -319,6 +319,7 @@ flowchart LR
 | 2026-12-10T15:24 | [#10157](https://github.com/openova-io/openova/pull/10157) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:19 | [#10156](https://github.com/openova-io/openova/pull/10156) | #7087 | docs(ledger): plan update |
 | 2026-12-10T15:14 | [#10155](https://github.com/openova-io/openova/pull/10155) | #7087 | docs(ledger): plan update |
+| 2026-12-10T22:41 | [#10154](https://github.com/openova-io/openova/pull/10154) | #10148 | feat(svc): managed object storage and the capability swap te |
 | 2026-12-10T14:51 | [#10153](https://github.com/openova-io/openova/pull/10153) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:41 | [#10152](https://github.com/openova-io/openova/pull/10152) | #10151 | feat(postgresinstance): unit module day2/postgresinstance, C |
 | 2026-12-10T14:31 | [#10150](https://github.com/openova-io/openova/pull/10150) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T10:35 | [#10136](https://github.com/openova-io/openova/pull/10136) | #7087 | docs(ledger): plan update |
 | 2026-12-10T10:03 | [#10135](https://github.com/openova-io/openova/pull/10135) | #7087 | docs(ledger): plan update |
 | 2026-12-10T09:57 | [#10134](https://github.com/openova-io/openova/pull/10134) | #7087 | docs(ledger): plan update |
-| 2026-12-10T18:43 | [#10133](https://github.com/openova-io/openova/pull/10133) | #10131 | refactor(billing): price every quote and order from the comm |
 
 ---
 
