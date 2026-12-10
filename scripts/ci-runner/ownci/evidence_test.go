@@ -120,6 +120,8 @@ func TestASkipByTheJobsOwnIfOrASkippedNeedIsSuccess(t *testing.T) {
 // cleanup-error: act could not remove pin-sync-audit's container ("Error while stop job
 // container: context deadline exceeded"), stopped the later stages and exited 1:
 // manifest-validation and kind-reconciliation never started (pull request 9475, 2c268f821e).
+// act stopped only in a cleanup, and without the workflow file the runner cannot read their if:
+// after the run again they are the runner's error (final for the run), never a failure.
 func TestAJobActNeverStartedRunsOnceMoreThenIsAnError(t *testing.T) {
 	jobs := []*selJob{
 		{ID: "pin-sync-audit", Name: "pin-sync-audit"},
@@ -145,8 +147,8 @@ func TestAJobActNeverStartedRunsOnceMoreThenIsAnError(t *testing.T) {
 	}
 	for _, c := range []string{"manifest-validation", "kind-reconciliation"} {
 		s, d := stateOf(t, dir, c)
-		if s != "error" || !strings.HasPrefix(d, "did not run") {
-			t.Errorf("%s: %s %q, want error \"did not run\"", c, s, d)
+		if s != "error" || !strings.HasPrefix(d, runnerErrorNote) || !strings.Contains(d, "act stopped in a container cleanup") {
+			t.Errorf("%s: %s %q, want the runner's error", c, s, d)
 		}
 		if strings.Contains(d, "stop job container") {
 			t.Errorf("%s quotes the error of another job: %q", c, d)
