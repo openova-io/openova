@@ -19812,7 +19812,7 @@ packages:
   size: S
   lane: SPIKE
   depends_on: [FND-061]
-  after: [FND-070, FND-079, FND-201, SOV-148, SOV-321, SOV-722, SOV-724, SOV-750, SEC-227, SEC-251, SEC-335, NET-252, NET-253, NET-270, NET-280, NET-330, SVC-250, CTL-170, CTL-620, BSS-S1, AIP-030, AIP-031, AIP-250, INF-020, INF-210, INF-350, INF-710, MIG-030, PRD-050, PRD-061]
+  after: [FND-070, FND-079, FND-201, SOV-148, SOV-321, SOV-722, SOV-724, SOV-750, SEC-227, SEC-251, SEC-335, NET-252, NET-253, NET-270, NET-280, NET-330, SVC-250, CTL-170, CTL-620, BSS-S1, AIP-030, AIP-031, AIP-250, INF-020, INF-210, INF-350, INF-710, MIG-030, ACC-201, PRD-050, PRD-061]
   touches:
   - docs/ledger/plan/spikes/
   - docs/ledger/plan/spikes/SEC-271.md
@@ -19967,7 +19967,7 @@ packages:
   size: M
   lane: SPIKE
   depends_on: []
-  after: [FND-070, FND-079, FND-201, SOV-148, SOV-321, SOV-722, SOV-724, SOV-750, SEC-227, SEC-251, SEC-335, NET-252, NET-253, NET-270, NET-280, NET-330, SVC-250, CTL-170, CTL-620, BSS-S1, AIP-030, AIP-031, AIP-250, INF-020, INF-210, INF-350, INF-710, MIG-030, PRD-050, PRD-061]
+  after: [FND-070, FND-079, FND-201, SOV-148, SOV-321, SOV-722, SOV-724, SOV-750, SEC-227, SEC-251, SEC-335, NET-252, NET-253, NET-270, NET-280, NET-330, SVC-250, CTL-170, CTL-620, BSS-S1, AIP-030, AIP-031, AIP-250, INF-020, INF-210, INF-350, INF-710, MIG-030, ACC-201, PRD-050, PRD-061]
   touches:
   - docs/ledger/plan/spikes/
   - docs/ledger/plan/spikes/SEC-280.md
@@ -45975,16 +45975,18 @@ packages:
   acceptance:
   - id: A1
     run: "test -s docs/ledger/plan/spikes/ACC-201.md && grep -q '^## Evidence' docs/ledger/plan/spikes/ACC-201.md"
+  - id: A2
+    run: "sha256sum docs/ledger/plan/spikes/ACC-201.md | cut -d' ' -f1 | grep -qx f09373af45cf6e0fc138deee238ebfc446a871623765af16df944e809ae0cd53"
+  - id: A3
+    run: "n=\"$(grep -c -x -E 'frame: (within|over) limits' docs/ledger/plan/spikes/ACC-201.md)\" && test \"$n\" = 1"
   rollback: revert
   adr: null
   due: null
-  budget:
-    files: 5
-    lines: 800
+  budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Results for typed-line reconstruction, typescript extraction, redaction, rule and model precision and recall on 20 scripted sessions, in-Sovereign alias, frame rendering cost.
+  delivers: The repository holds the result of the lab test on 20 scripted sessions that scores the six items of text for review (typed lines from the key events, terminal text from the typescript, the three redactions, the precision and recall of rules and model, an alias inside the Sovereign, the cost of one frame), gives the decision each item leads to, and states that the model was not measured because no real model is behind the gateway.
 - id: ACC-202
   title: Rule file, matcher, findings
   area: ACC
