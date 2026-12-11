@@ -283,6 +283,7 @@ PUT /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).PutCloudInitLog-fm
 PUT /api/v1/deployments/{id}/kubeconfig handler.(*Handler).PutKubeconfig-fm 1
 PUT /api/v1/org/applications/{name} Confine.(closure) 2
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 2
+PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 2
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
 PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2
