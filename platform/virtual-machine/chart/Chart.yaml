@@ -1,0 +1,22 @@
+apiVersion: v2
+name: bp-virtual-machine
+version: 0.1.0
+appVersion: "0.1.0"
+description: |
+  One virtual machine on the Sovereign's cloud, as an Application of the
+  Organization: the chart renders one VirtualMachine composite resource
+  (compose.openova.io/v1alpha1, definition virtualmachine.yaml of
+  bp-crossplane-claims) in the Application's namespace, and the definition's
+  default Composition, the one the pack of the region's cloud installs, makes
+  the machine (docs/adr/0031-infrastructure-plane.md).
+type: application
+keywords: [catalyst, blueprint, virtual-machine, infrastructure, crossplane]
+annotations:
+  # Every template is Catalyst-authored: no upstream subchart.
+  catalyst.openova.io/no-upstream: "true"
+  # With the default values (no flavor, no image) the chart renders nothing;
+  # chart/tests/render.sh renders the VirtualMachine.
+  catalyst.openova.io/smoke-render-mode: default-off
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

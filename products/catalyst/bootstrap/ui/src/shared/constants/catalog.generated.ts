@@ -4532,6 +4532,31 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-virtual-machine",
+    "slug": "virtual-machine",
+    "title": "Virtual machine",
+    "summary": "One virtual machine on the Sovereign's cloud, declared in Git and operated by the platform.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "infrastructure",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vllm",
     "slug": "vllm",
     "title": "vLLM",
@@ -4849,6 +4874,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
   "platform/velero/blueprint.yaml",
+  "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",
   "platform/vpa/blueprint.yaml",
   "platform/wordpress-tenant/blueprint.yaml"
