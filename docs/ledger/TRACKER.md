@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T21:45:04Z` |
+| Last refreshed | `2026-12-11T22:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9781](https://github.com/openova-io/openova/issues/9781) | CMP-072 Mode change from the screen | Other |
 | [#9783](https://github.com/openova-io/openova/issues/9783) | ACC-107 Broker, tunnel and client page: a pod session from the browser | Other |
 | [#9789](https://github.com/openova-io/openova/issues/9789) | CTL-415 Identity values reach every Application of a customer Organization | Other |
 | [#9793](https://github.com/openova-io/openova/issues/9793) | CLD-173 Facts for unit modules: day2_facts, the facts ConfigMap, the join token | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10256](https://github.com/openova-io/openova/issues/10256) | NET-171 Organization fence: two labelled exceptions for the open-banking product | Other |
 | [#10263](https://github.com/openova-io/openova/issues/10263) | PRD-308 Route that stores a user-supplied credential for an Application | Other |
 | [#10267](https://github.com/openova-io/openova/issues/10267) | AIP-204 The agent platform's cluster mode in the kit, and the writer of an Organ | Other |
+| [#10273](https://github.com/openova-io/openova/issues/10273) | PRD-301 MCP tools for agents | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T21:49 | [#10272](https://github.com/openova-io/openova/pull/10272) | #7087 | docs(ledger): plan update |
+| 2026-12-11T21:45 | [#10271](https://github.com/openova-io/openova/pull/10271) | #7087 | docs(ledger): plan update |
 | 2026-12-11T21:41 | [#10270](https://github.com/openova-io/openova/pull/10270) | #7087 | docs(ledger): plan update |
 | 2026-12-11T21:29 | [#10269](https://github.com/openova-io/openova/pull/10269) | #7087 | docs(ledger): plan update |
 | 2026-12-11T21:00 | [#10266](https://github.com/openova-io/openova/pull/10266) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T12:31 | [#10233](https://github.com/openova-io/openova/pull/10233) | #7087 | docs(ledger): plan update |
 | 2026-12-11T12:02 | [#10232](https://github.com/openova-io/openova/pull/10232) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:58 | [#10231](https://github.com/openova-io/openova/pull/10231) | #7087 | docs(ledger): plan update |
-| 2026-12-11T11:31 | [#10230](https://github.com/openova-io/openova/pull/10230) | #7087 | docs(ledger): plan update |
-| 2026-12-11T18:29 | [#10229](https://github.com/openova-io/openova/pull/10229) | #10227 | feat(virtual-machine): Blueprint bp-virtual-machine; the INF |
 
 ---
 
