@@ -74,12 +74,13 @@ checks:
 - id: ACC-G07
   title: SSH certificate session
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: SSH certificate session
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-131
 - id: ACC-G08
   title: Database session without a visible credential

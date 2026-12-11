@@ -11,7 +11,10 @@ their lines (platform/plane-isolation/chart/values.yaml lines 100 to 206),
 each of which has its egress rule in its own allow file or is not yet under
 default deny: catalyst-system, sso-bridge, cert-manager, org-services,
 seaweedfs, axon, powerdns, powerdns-admin, shared-data and crossplane-system
-of this region; external-secrets-system, the OpenBao pods of the peer region
+of this region; guacamole of this region, which that entry does not name (the
+access controller's login and SSH roles, bp-guacamole values.yaml line 131;
+its egress rule is the controller's pods entry of allow/guacamole.yaml);
+external-secrets-system, the OpenBao pods of the peer region
 (templates/peer-trust.yaml lines 85 to 128) and the birth Jobs of chargeback,
 gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),
 of either region; the Organizations by their label openova.io/tier, of
@@ -44,7 +47,7 @@ sso-configure-deployment.yaml line 219).
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
   - fromEndpoints:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}

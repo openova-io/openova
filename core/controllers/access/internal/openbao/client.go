@@ -34,17 +34,51 @@ type Client struct {
 // Post calls path (below /v1/) with in as its JSON body and decodes the
 // answer into out, logged in.
 func (c *Client) Post(ctx context.Context, path string, in, out any) error {
+	return c.do(ctx, http.MethodPost, path, in, out)
+}
+
+// Write writes in at path (below /v1/), logged in. OpenBao answers a write of
+// a role with 204 and no body.
+func (c *Client) Write(ctx context.Context, path string, in any) error {
+	return c.do(ctx, http.MethodPost, path, in, nil)
+}
+
+// Delete deletes path (below /v1/), logged in; a path that is already gone is
+// no error. OpenBao answers 404 for a path that holds nothing, and 403 for one
+// this login is not served at all: a region whose OpenBao has no SSH engine
+// mounted, so no role of a target can be there. A 403 is believed from a fresh
+// login alone: the kept token may have expired, so the delete is sent once more
+// after a new login, and a second 403 is "already gone".
+func (c *Client) Delete(ctx context.Context, path string) error {
+	status, err := c.send(ctx, http.MethodDelete, path, nil, nil)
+	if status == http.StatusForbidden {
+		status, err = c.send(ctx, http.MethodDelete, path, nil, nil)
+	}
+	if status == http.StatusForbidden || status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	_, err := c.send(ctx, method, path, in, out)
+	return err
+}
+
+// send sends one request logged in and returns OpenBao's status; a 403 drops
+// the kept token, so the next request logs in afresh.
+func (c *Client) send(ctx context.Context, method, path string, in, out any) (int, error) {
 	token, err := c.login(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	status, err := c.post(ctx, path, token, in, out)
+	status, err := c.call(ctx, method, path, token, in, out)
 	if status == http.StatusForbidden {
 		c.mu.Lock()
 		c.token = ""
 		c.mu.Unlock()
 	}
-	return err
+	return status, err
 }
 
 func (c *Client) now() time.Time {
@@ -79,7 +113,7 @@ func (c *Client) login(ctx context.Context) (string, error) {
 			LeaseDuration int64  `json:"lease_duration"`
 		} `json:"auth"`
 	}
-	if _, err := c.post(ctx, "auth/kubernetes/login", "", map[string]string{"role": c.Role, "jwt": strings.TrimSpace(string(jwt))}, &out); err != nil {
+	if _, err := c.call(ctx, http.MethodPost, "auth/kubernetes/login", "", map[string]string{"role": c.Role, "jwt": strings.TrimSpace(string(jwt))}, &out); err != nil {
 		return "", fmt.Errorf("openbao login as role %s: %w", c.Role, err)
 	}
 	if out.Auth.ClientToken == "" {
@@ -89,16 +123,24 @@ func (c *Client) login(ctx context.Context) (string, error) {
 	return c.token, nil
 }
 
-func (c *Client) post(ctx context.Context, path, token string, in, out any) (int, error) {
-	body, err := json.Marshal(in)
+// call sends one request; a nil in sends no body. The answer is 200 with JSON
+// for out, or, when out is nil, 204 with none; to a delete, also 404.
+func (c *Client) call(ctx context.Context, method, path, token string, in, out any) (int, error) {
+	var body io.Reader = http.NoBody
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return 0, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Addr, "/")+"/v1/"+path, body)
 	if err != nil {
 		return 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Addr, "/")+"/v1/"+path, bytes.NewReader(body))
-	if err != nil {
-		return 0, err
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("X-Vault-Token", token)
 	}
@@ -111,8 +153,12 @@ func (c *Client) post(ctx context.Context, path, token string, in, out any) (int
 	if err != nil {
 		return resp.StatusCode, fmt.Errorf("%s: %w", path, err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("%s answered %d: %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
+	switch {
+	case out == nil && (resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK ||
+		(method == http.MethodDelete && resp.StatusCode == http.StatusNotFound)):
+		return resp.StatusCode, nil
+	case out == nil || resp.StatusCode != http.StatusOK:
+		return resp.StatusCode, fmt.Errorf("%s %s answered %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return resp.StatusCode, fmt.Errorf("%s answered no JSON: %w", path, err)

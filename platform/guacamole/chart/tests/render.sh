@@ -15,9 +15,11 @@
 #      the exec proxy's authority: the key ca.crt alone of its mirrored Secret;
 #      the recordings (ACC-111): the binding's files and the OpenBao token;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
-#   5. the ClusterRole reads the targets and grants, writes their status and the
-#      sessions, and reads pods and namespaces; it creates and deletes none of
-#      a session's objects: only the namespaced Role does;
+#   5. the ClusterRole reads the targets and grants, writes their status, the
+#      targets alone (their finalizer, ACC-131) and the sessions, reads pods and
+#      namespaces, and creates and deletes a session's pod, mount class and
+#      policy in any namespace (a session of kind ssh runs beside its target);
+#      the namespaced Role holds the lease and the events alone;
 #   6. the writer lock names Flux and the controller, and its binding denies;
 #   7. access.enabled=false renders only the Application;
 #   8. the top-level keys of values.yaml, and the access values of slot 52;
@@ -82,7 +84,8 @@ render() { # <out> [helm args...]
 }
 STUB="$(printf '%s\n' "CiliumClusterwideNetworkPolicy /access-session-base" "Service guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
-  "ValidatingAdmissionPolicyBinding /access-kinds-writers" "ValidatingAdmissionPolicyBinding /access-session-pods")"
+  "ValidatingAdmissionPolicy /access-session-token" "ValidatingAdmissionPolicyBinding /access-kinds-writers" \
+  "ValidatingAdmissionPolicyBinding /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-token")"
 # 1. No digest yet.
 render "$TMP/no-digest.yaml" --set access.controller.image.digest=
 same "the objects of slot 52 with no digest" "$(objects "$TMP/no-digest.yaml")" "$(printf '%s\n' "Application guacamole/guacamole" "$STUB" | LC_ALL=C sort)"
@@ -97,7 +100,8 @@ same "the objects of the values of slot 52" "$(objects "$TMP/slot-render.yaml")"
   "SecretProviderClass guacamole/access-recordings" \
   "Service guacamole/access-controller" "ServiceAccount guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
-  "ValidatingAdmissionPolicyBinding /access-kinds-writers" "ValidatingAdmissionPolicyBinding /access-session-pods")"
+  "ValidatingAdmissionPolicy /access-session-token" "ValidatingAdmissionPolicyBinding /access-kinds-writers" \
+  "ValidatingAdmissionPolicyBinding /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-token")"
 same "the HelmRelease the Application names" \
   "$(yq -N 'select(.kind == "Application") | .spec.helmRelease.namespace + "/" + .spec.helmRelease.name' "$TMP/slot-render.yaml")" \
   "flux-system/bp-guacamole"
@@ -194,14 +198,12 @@ echo "PASS: the digest latest fails the render"
 # 5. The ClusterRole.
 same "the rules of the ClusterRole" "$(yq -N 'select(.kind == "ClusterRole") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
   "$(printf '%s\n' "access.openova.io|accesstargets,accessgrants|get,list,watch" \
-    "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "|serviceaccounts|get,create" \
-    "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch" "|namespaces|get")"
-same "the rules of the ClusterRole that create or delete a session's pod, mount class or policy" \
-  "$(yq -N 'select(.kind == "ClusterRole") | .rules[] | (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml" |
-    { grep -E '(^|,)(pods|secretproviderclasses|ciliumnetworkpolicies)[,|]' || true; } | { grep -c -E '\|(.*,)?(create|delete|\*)(,|$)' || true; })" "0"
+    "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "access.openova.io|accesstargets|patch" \
+    "|serviceaccounts|get,create" "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch" \
+    "|pods|create,delete" "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" \
+    "cilium.io|ciliumnetworkpolicies|get,create,delete" "|namespaces|get")"
 same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
-  "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch" "|events|create,patch" "|pods|create,delete" \
-    "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" "cilium.io|ciliumnetworkpolicies|get,create,delete")"
+  "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch" "|events|create,patch")"
 
 # 6. The writer lock.
 yq 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-kinds-writers")' "$TMP/slot-render.yaml" > "$TMP/vap.yaml"
@@ -244,9 +246,10 @@ same "the end reasons of the definition and of the controller" "$(yq -N '.spec.v
 
 # 10. The fence of the session pods (ACC-108).
 FENCE="$(printf '%s\n' "CiliumClusterwideNetworkPolicy /access-session-base" "ValidatingAdmissionPolicy /access-session-pods" \
-  "ValidatingAdmissionPolicyBinding /access-session-pods")"
+  "ValidatingAdmissionPolicy /access-session-token" "ValidatingAdmissionPolicyBinding /access-session-pods" \
+  "ValidatingAdmissionPolicyBinding /access-session-token")"
 # fence <render file>: the objects of the fence in it.
-fence() { objects "$1" | { grep -E ' /access-session-(base|pods)$' || true; }; }
+fence() { objects "$1" | { grep -E ' /access-session-(base|pods|token)$' || true; }; }
 same "the fence values of slot 52" "$(yq -N -o=json -I=0 '.access.session' "$TMP/raw-values.yaml")" '{"admissionPolicy":true,"basePolicy":true}'
 same "the fence values of values.yaml" \
   "$(yq -N -o=json -I=0 '.access.session | {"admissionPolicy": .admissionPolicy, "basePolicy": .basePolicy}' "$chart_dir/values.yaml")" \
@@ -261,7 +264,8 @@ render "$TMP/no-admission.yaml" --set access.session.admissionPolicy=false
 same "the fence with admissionPolicy false" "$(fence "$TMP/no-admission.yaml")" "CiliumClusterwideNetworkPolicy /access-session-base"
 render "$TMP/no-base.yaml" --set access.session.basePolicy=false
 same "the fence with basePolicy false" "$(fence "$TMP/no-base.yaml")" \
-  "$(printf '%s\n' "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods")"
+  "$(printf '%s\n' "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicy /access-session-token" \
+    "ValidatingAdmissionPolicyBinding /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-token")"
 render "$TMP/fence-secondary.yaml" --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary
 same "the fence in a mesh secondary" "$(fence "$TMP/fence-secondary.yaml")" "$FENCE"
 # The admission policy: fails closed, no parameter, every update path of a pod, the controller by name.
@@ -275,6 +279,14 @@ same "the controller the session-pod policy names" "$(yq -N '.spec.variables[] |
 same "the binding of the session-pod policy" \
   "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "access-session-pods") | .spec' "$TMP/slot-render.yaml")" \
   '{"policyName":"access-session-pods","validationActions":["Deny"]}'
+# The policy of the session account's token (ACC-131): fails closed, CREATE of the token of every account.
+yq 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-session-token")' "$TMP/slot-render.yaml" > "$TMP/token-vap.yaml"
+same "the failure policy of the session-token policy" "$(yq '.spec.failurePolicy' "$TMP/token-vap.yaml")" "Fail"
+same "the requests the session-token policy matches" "$(yq -N -o=json -I=0 '.spec.matchConstraints' "$TMP/token-vap.yaml")" \
+  '{"resourceRules":[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["serviceaccounts/token"]}]}'
+same "the binding of the session-token policy" \
+  "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "access-session-token") | .spec' "$TMP/slot-render.yaml")" \
+  '{"policyName":"access-session-token","validationActions":["Deny"]}'
 # The session images of the slot, literals of the expression, the ones the controller gets.
 images_rule() { yq -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-session-pods") | .spec.validations[] | select(.message == "every container of a session pod runs the image the chart names for it") | .expression' "$1"; }
 G="$(yq -N '.access.session.images.guacd.repository + "@" + .access.session.images.guacd.digest' "$chart_dir/values.yaml")"

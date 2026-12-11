@@ -10,14 +10,22 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// KindPod is the one target kind of this version: a set of pods entered
-// through the Kubernetes API.
-const KindPod = "pod"
+// The target kinds of this version.
+const (
+	// KindPod is a set of pods entered through the Kubernetes API.
+	KindPod = "pod"
+	// KindSSH is a machine entered over SSH with a short-lived certificate
+	// that the OpenBao SSH engine signs for each session (ACC-131).
+	KindSSH = "ssh"
+)
 
 // Condition types of an AccessTarget.
 const (
 	ConditionReady               = "Ready"
 	ConditionServiceAccountReady = "ServiceAccountReady"
+	// ConditionRoleReady: the OpenBao role that issues the
+	// target's credentials is written (kind ssh).
+	ConditionRoleReady = "CredentialRoleReady"
 )
 
 // Phases of an AccessGrant, and the reasons of phase Invalid.
@@ -50,12 +58,42 @@ type AccessTargetSpec struct {
 	Kind        string       `json:"kind"`
 	DisplayName string       `json:"displayName,omitempty"`
 	Pod         *PodTarget   `json:"pod,omitempty"`
+	SSH         *SSHTarget   `json:"ssh,omitempty"`
 	Policy      TargetPolicy `json:"policy,omitempty"`
 }
 
 // PodTarget names the pods of the target's own namespace that may be entered.
 type PodTarget struct {
 	Selector map[string]string `json:"selector"`
+}
+
+// SSHTarget names a machine and the accounts on it a grant may name. The
+// machine trusts the OpenBao SSH engine's certificate authority for user
+// certificates; a session's certificate names one of the principals and lives
+// five minutes.
+type SSHTarget struct {
+	Host       string   `json:"host"`
+	Port       int32    `json:"port,omitempty"`
+	Principals []string `json:"principals"`
+	// HostKey is the machine's key as a known_hosts line; empty, guacd
+	// accepts the key the machine presents.
+	HostKey string `json:"hostKey,omitempty"`
+}
+
+// DefaultSSHPort is the port the definition gives ssh.port when it is absent.
+const DefaultSSHPort = 22
+
+// SSHPort returns the target's port, or DefaultSSHPort when it is absent.
+func (s *SSHTarget) SSHPort() int32 {
+	if s.Port == 0 {
+		return DefaultSSHPort
+	}
+	return s.Port
+}
+
+// Allows reports whether account is one of the target's principals.
+func (s *SSHTarget) Allows(account string) bool {
+	return account != "" && slices.Contains(s.Principals, account)
 }
 
 // TargetPolicy holds the rules of a target that this version reads.
@@ -125,8 +163,11 @@ const AnnotationApprovalForced = "access.openova.io/approval-forced"
 
 // AccessTargetStatus is written by the target reconciler.
 type AccessTargetStatus struct {
-	ObservedGeneration int64              `json:"observedGeneration,omitempty"`
-	Conditions         []metav1.Condition `json:"conditions,omitempty"`
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// OpenbaoRole is the OpenBao SSH role that signs the target's
+	// certificates (kind ssh), once written.
+	OpenbaoRole string             `json:"openbaoRole,omitempty"`
+	Conditions  []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // The definition defaults policy.approval.required to true, policy.approval.count
@@ -200,6 +241,20 @@ func (t *AccessTarget) Retention() (int32, []string) {
 // BreakGlassAllowed reports whether a session may open on the target without a grant.
 func (t *AccessTarget) BreakGlassAllowed() bool {
 	return t.Spec.Policy.BreakGlass.Allowed == nil || *t.Spec.Policy.BreakGlass.Allowed
+}
+
+// OffersAccount reports whether a grant or a session may name account on the
+// target: a target of kind pod offers no account, one of kind ssh offers its
+// principals and a grant or session on it names one of them, and a kind this
+// version does not know offers nothing.
+func (t *AccessTarget) OffersAccount(account string) bool {
+	switch t.Spec.Kind {
+	case KindPod:
+		return account == ""
+	case KindSSH:
+		return t.Spec.SSH != nil && t.Spec.SSH.Allows(account)
+	}
+	return false
 }
 
 // AccessTargetList is a list of targets.
@@ -292,6 +347,11 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 		p := *in.Spec.Pod
 		p.Selector = maps.Clone(p.Selector)
 		out.Spec.Pod = &p
+	}
+	if in.Spec.SSH != nil {
+		s := *in.Spec.SSH
+		s.Principals = slices.Clone(s.Principals)
+		out.Spec.SSH = &s
 	}
 	if r := in.Spec.Policy.Approval.Required; r != nil {
 		v := *r

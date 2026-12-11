@@ -1,19 +1,26 @@
 {{- /*
 guacamole: bp-guacamole (kit slot 52), the access controller, HTTP on 8080.
-The session pods it starts in this namespace carry the label
-access.openova.io/session, which no allow object selects: their rules are the
-session fence of the access plane (ACC-104, ACC-108); until it is in place a
-session pod has DNS only (two rows of
-platform/network-policies/audit/intended-denials.yaml). Written from the charts, not yet from a measured
-flow report: the 24-hour audit run is its proof
-(platform/network-policies/audit/README.md).
+The session pods it starts carry the label access.openova.io/session "true",
+which no allow object selects; a session pod runs in this namespace or, for a
+target of kind ssh, in the target's namespace (ACC-131). Their own rules are
+the session fence of the access plane, bp-guacamole's CiliumClusterwideNetworkPolicy
+access-session-base (templates/policy-session-base.yaml): from the controller
+on 8443, to the controller on 8081, and DNS (two rows of
+platform/network-policies/audit/intended-denials.yaml). Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
 In: the kubelet probes 8080. The access controller alone (a pods entry) takes
 the broker's routes on 8080 from the guacamole gate's pods (slot 13c; ACC-107)
-of either region (the cluster key). The broker's tunnel to a session pod
-(8443) is the same-namespace rule; the pod's side is bp-guacamole's fence.
+of either region (the cluster key), and the reports and recording chunks of
+the session pods on 8081 (internal/agent), by the session label alone in this
+region's cluster (rule 2 of _README.tpl: the label is fenced by admission).
+The broker's tunnel to a session pod on 8443 (internal/broker/tunnel.go) is
+the controller's egress by the same label.
 Out: the bus, nats-jetstream.nats-system.svc:4222 (--nats-url, the audit
 events of the sessions); the API server (the access kinds, the session pods,
-the leader election); for the controller alone, the realm's key document by
+the leader election); for the controller alone, OpenBao on 8200
+(--openbao-address, bp-guacamole values.yaml line 131: the controller's login
+and the SSH roles of the targets of kind ssh, ACC-111 and ACC-131), and the realm's key document by
 which the broker verifies the gate's token (decision A7): auth.<sovereignFQDN>
 on 443 by its DNS name (an address outside the cluster) and through the
 in-cluster gateway, as powerdns-admin: ingress is the gateway VIP's identity,
@@ -29,8 +36,14 @@ pods:
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
-{{- with .Values.sovereignFQDN }}
+      - fromEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
     egress:
+      - toEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
+        toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
       - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [ingress, host, remote-node]

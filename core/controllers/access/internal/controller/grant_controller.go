@@ -77,8 +77,7 @@ func Phase(g *accessv1.AccessGrant, target *accessv1.AccessTarget, now time.Time
 		return accessv1.PhaseInvalid, accessv1.ReasonSelfApproval, nil
 	case twice:
 		return accessv1.PhaseInvalid, accessv1.ReasonDuplicateApprover, nil
-	case target.Spec.Kind != accessv1.KindPod || g.Spec.Account != "":
-		// A target of kind pod offers no account; it is the only kind.
+	case !target.OffersAccount(g.Spec.Account):
 		return accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed, nil
 	case g.Spec.Suspended:
 		return accessv1.PhaseSuspended, "", nil

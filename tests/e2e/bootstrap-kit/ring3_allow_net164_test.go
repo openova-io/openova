@@ -214,7 +214,9 @@ var n164Edges = []n164Edge{
 	// A session pod of the access plane to the exec proxy's access leg (kind
 	// pod); its egress is judged by its fence: no allow object selects it.
 	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
-	// The broker's tunnel to a session pod's agent (ACC-107): the namespace rule, its fence.
+	// The broker's tunnel to a session pod's agent (ACC-107): the access
+	// controller's pods entry, by the session label in any namespace of this
+	// region's cluster (ACC-131), and the session pod's fence.
 	{from: "guacamole/app.kubernetes.io/name=access-controller", to: "guacamole/access.openova.io/session=true", port: 8443},
 	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
 	{from: "catalyst-system", to: "nats-system", port: 4222},

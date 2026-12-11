@@ -153,7 +153,9 @@ func (r *SessionReconciler) start(ctx context.Context, s *accessv1.AccessSession
 	// pod beside a session pod for another. A stale read of the session fails
 	// this write, and nothing is created. The place of the recording is stored
 	// with it, so the ingest knows it before the agent sends its first chunk.
-	if s.Status.TargetPod == nil || s.Status.Recording == nil {
+	// Only a session of kind pod enters a pod; the others record none.
+	needPod := kind == accessv1.KindPod
+	if (needPod && s.Status.TargetPod == nil) || s.Status.Recording == nil {
 		if s.Status.Recording == nil {
 			prefix, why, err := r.prefix(ctx, s)
 			if err != nil || why != "" {
@@ -165,7 +167,7 @@ func (r *SessionReconciler) start(ctx context.Context, s *accessv1.AccessSession
 			}
 			s.Status.Recording = &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix}
 		}
-		if s.Status.TargetPod == nil {
+		if needPod && s.Status.TargetPod == nil {
 			s.Status.TargetPod = &accessv1.TargetPod{Name: host.Name, Container: host.Container}
 		}
 		if err := r.Status().Update(ctx, s); err != nil {
@@ -252,12 +254,15 @@ func (r *SessionReconciler) plan(ctx context.Context, s *accessv1.AccessSession)
 	case !known || len(k.Validate(&t)) > 0:
 		return why("kind %s is unknown or its target is not valid", t.Spec.Kind)
 	}
-	host, err := r.hostPod(ctx, &t, s.Status.TargetPod)
-	if err != nil {
-		return fail(err)
-	}
-	if host.Name == "" {
-		return why("no Ready pod matches the target")
+	var host kinds.HostPod
+	if t.Spec.Kind == accessv1.KindPod { // the other kinds enter no pod of the target
+		var err error
+		if host, err = r.hostPod(ctx, &t, s.Status.TargetPod); err != nil {
+			return fail(err)
+		}
+		if host.Name == "" {
+			return why("no Ready pod matches the target")
+		}
 	}
 	env := r.Env
 	if b, err := os.ReadFile(r.ProxyCAFile); err == nil {
@@ -416,40 +421,18 @@ func (r *SessionReconciler) getGrant(ctx context.Context, s *accessv1.AccessSess
 
 // close removes the pod first; once it is gone, the mount class, then the
 // policy; then it seals the recording; then the session is Closed, or Failed
-// when it never started.
+// when it never started. The objects are in the pod's namespace; a session
+// that ended before its pod was stored may have left some in the controller's
+// namespace (kind pod) or in its own (the kinds whose pod runs beside the
+// target), so both are cleared.
 func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession, now time.Time) (time.Duration, error) {
-	key := types.NamespacedName{Namespace: r.Env.AccessNamespace, Name: kinds.Name(s)}
+	namespaces := []string{r.Env.AccessNamespace, s.Namespace}
 	if s.Status.PodRef != nil {
-		key.Namespace = s.Status.PodRef.Namespace
+		namespaces = []string{s.Status.PodRef.Namespace}
 	}
-	var pod corev1.Pod
-	if err := r.Reader.Get(ctx, key, &pod); err == nil {
-		left := s.Status.EndedAt.Add(closeWait).Sub(now)
-		if pod.DeletionTimestamp == nil || left <= 0 {
-			opts := []client.DeleteOption{}
-			if left <= 0 {
-				opts = append(opts, client.GracePeriodSeconds(0))
-			}
-			if err := r.Delete(ctx, &pod, opts...); client.IgnoreNotFound(err) != nil {
-				return 0, err
-			}
-		}
-		return max(left, 0), nil // the pod's deletion wakes the reconciler
-	} else if !apierrors.IsNotFound(err) {
-		return 0, err
-	}
-	for _, gvk := range []string{"secrets-store.csi.x-k8s.io/v1/SecretProviderClass", "cilium.io/v2/CiliumNetworkPolicy"} {
-		o := &unstructured.Unstructured{}
-		o.SetAPIVersion(gvk[:strings.LastIndex(gvk, "/")])
-		o.SetKind(gvk[strings.LastIndex(gvk, "/")+1:])
-		o.SetNamespace(key.Namespace)
-		o.SetName(key.Name)
-		if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
-			return 0, err
-		}
-		// The policy is removed only once the mount class is gone.
-		if err := r.Reader.Get(ctx, key, o); !apierrors.IsNotFound(err) {
-			return 0, fmt.Errorf("session %s: %s %s is not gone yet (%v)", client.ObjectKeyFromObject(s), o.GetKind(), key, err)
+	for _, ns := range slices.Compact(namespaces) {
+		if wait, gone, err := r.clear(ctx, s, types.NamespacedName{Namespace: ns, Name: kinds.Name(s)}, now); !gone || err != nil {
+			return wait, err
 		}
 	}
 	if done, retry, err := r.seal(ctx, s, now); !done || err != nil {
@@ -463,6 +446,43 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 		s.Status.Phase = accessv1.PhaseFailed
 	}
 	return r.TTL, nil
+}
+
+// clear removes the session's objects named key in key's namespace: the pod
+// first, and once it is gone the mount class, then the policy. gone holds
+// when none is left there; until then wait is how long to wait.
+func (r *SessionReconciler) clear(ctx context.Context, s *accessv1.AccessSession, key types.NamespacedName, now time.Time) (time.Duration, bool, error) {
+	var pod corev1.Pod
+	if err := r.Reader.Get(ctx, key, &pod); err == nil {
+		left := s.Status.EndedAt.Add(closeWait).Sub(now)
+		if pod.DeletionTimestamp == nil || left <= 0 {
+			opts := []client.DeleteOption{}
+			if left <= 0 {
+				opts = append(opts, client.GracePeriodSeconds(0))
+			}
+			if err := r.Delete(ctx, &pod, opts...); client.IgnoreNotFound(err) != nil {
+				return 0, false, err
+			}
+		}
+		return max(left, 0), false, nil // the pod's deletion wakes the reconciler
+	} else if !apierrors.IsNotFound(err) {
+		return 0, false, err
+	}
+	for _, gvk := range []string{"secrets-store.csi.x-k8s.io/v1/SecretProviderClass", "cilium.io/v2/CiliumNetworkPolicy"} {
+		o := &unstructured.Unstructured{}
+		o.SetAPIVersion(gvk[:strings.LastIndex(gvk, "/")])
+		o.SetKind(gvk[strings.LastIndex(gvk, "/")+1:])
+		o.SetNamespace(key.Namespace)
+		o.SetName(key.Name)
+		if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+			return 0, false, err
+		}
+		// The policy is removed only once the mount class is gone.
+		if err := r.Reader.Get(ctx, key, o); !apierrors.IsNotFound(err) {
+			return 0, false, fmt.Errorf("session %s: %s %s is not gone yet (%v)", client.ObjectKeyFromObject(s), o.GetKind(), key, err)
+		}
+	}
+	return 0, true, nil
 }
 
 // sendClosed sends session_closed and waits for the acknowledgement. Its id

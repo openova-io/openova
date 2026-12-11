@@ -141,7 +141,11 @@ func TestPodShape(t *testing.T) {
 // and only that.
 func TestPlans_NoSecretInParams(t *testing.T) {
 	credential := []string{"client-cert", "client-key", "private-key", "public-key", "password", "passphrase"}
-	for name, p := range map[string]Plan{accessv1.KindPod: podPlan(t)} {
+	sshPlan, err := (ssh{}).Plan(sshTarget(accessv1.SSHTarget{Host: "192.0.2.10", Principals: []string{"ops"}, HostKey: knownHostLine}), sshSession("ops"), HostPod{}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]Plan{accessv1.KindPod: podPlan(t), accessv1.KindSSH: sshPlan} {
 		files := map[string]bool{}
 		for _, o := range p.Objects {
 			files[o.Name] = true
