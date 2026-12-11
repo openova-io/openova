@@ -36872,7 +36872,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-104, BSS-105, BSS-109]
-  after: [SOV-760, NET-041, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-330, CTL-345, CTL-710, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-050, BSS-141, BSS-201, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [SOV-760, NET-041, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-330, CTL-345, CTL-710, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-050, BSS-141, BSS-201, BSS-202, AIP-120, AIP-160, AIP-181, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - core/services/catalog/handlers/routes.go
   - core/services/catalog/handlers/handlers.go
@@ -37649,7 +37649,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-070, CTL-207, SVC-150, SVC-170]
-  after: [CLD-144, NET-041, SVC-166, SVC-220, SVC-360]
+  after: [CLD-144, NET-041, SVC-166, SVC-220, SVC-360, AIP-181]
   touches:
   - scripts/generate-catalog.py
   - core/services/catalog/handlers/storefront.generated.json
@@ -39887,6 +39887,9 @@ packages:
   depends_on: [AIP-140, CTL-207, SVC-170]
   after: []
   touches:
+  - core/controllers/organization/internal/controller/organization_controller.go
+  - core/controllers/organization/internal/controller/platform_scope_credit_e2e_test.go
+  - core/controllers/organization/internal/controller/platform_scope_gate.go
   - core/controllers/organization/internal/controller/platform_scope_gate_7067_test.go
   - core/controllers/organization/internal/gitops/manifests.go
   - core/controllers/organization/internal/gitops/manifests_test.go
@@ -39895,14 +39898,20 @@ packages:
   - core/controllers/organization/internal/gitops/plan_quota_platform_scope_7067_test.go
   - core/controllers/organization/internal/gitops/plan_quota_plus_platform_stack_test.go
   - core/controllers/organization/internal/gitops/platform_scope.go
+  - core/controllers/organization/internal/gitops/platform_scope_render_e2e_test.go
   - core/controllers/organization/internal/gitops/testdata/plan-quota/l-capped.yaml
   - core/controllers/organization/internal/gitops/testdata/plan-quota/m-capped.yaml
   - core/controllers/organization/internal/gitops/testdata/plan-quota/s-capped.yaml
   - core/controllers/organization/internal/gitops/testdata/plan-quota/xl-capped.yaml
   - core/controllers/pkg/render/manifests.go
   - core/controllers/pkg/render/manifests_test.go
+  - core/services/catalog/handlers/retired_products_test.go
+  - core/services/catalog/handlers/seed.go
+  - core/services/catalog/handlers/seed_test.go
+  - core/services/provisioning/handlers/consumer.go
   - core/services/provisioning/handlers/day2_application_test.go
   - core/services/provisioning/handlers/handlers.go
+  - core/services/provisioning/handlers/organization_api.go
   - core/services/provisioning/handlers/product_table_parity_test.go
   - docs/ARCHITECTURE.md
   - docs/generated/components.md
@@ -39911,6 +39920,7 @@ packages:
   - docs/ledger/plan/found/AIP-181.md
   - platform/newapi/blueprint.yaml
   - platform/openclaw/blueprint.yaml
+  - products/catalyst/bootstrap/api/cmd/api/applications_intent_wire_test.go
   - products/catalyst/bootstrap/api/cmd/api/main.go
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/api/internal/handler/blueprint_hostname_org_domain_5389_test.go
@@ -39923,6 +39933,9 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/organization_provisioning_test.go
   - products/catalyst/bootstrap/api/internal/handler/orgtenant_newapi_plan_quota_row232_test.go
   - products/catalyst/bootstrap/api/internal/handler/orgtenant_newapi_pod_quota_arithmetic_6324_test.go
+  - products/catalyst/bootstrap/api/internal/intent/applications.go
+  - products/catalyst/bootstrap/api/internal/intent/applications_test.go
+  - products/catalyst/bootstrap/api/internal/orgintake/applications_route.go
   - products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go
   - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/InstancesSection.topology-gate.test.tsx
   - products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts
@@ -39930,6 +39943,7 @@ packages:
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/baselines/api-structure.json
   - scripts/service-model-baseline.yaml
+  - tests/e2e/org-platform-scope/run.sh
   resources: []
   flips: []
   implements: []
@@ -39939,13 +39953,17 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail\nout=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestInstallInitialApplications_ThePlanPicksThem|TestInternalOrgCreate_EveryOrderGetsAllInitialApplications|TestInternalOrgApplications_Refusals|TestRenderOrganizationOverlay_FreeSubdomain_AllChartsPresent)$' ./internal/handler/)\"\nfor t in TestInstallInitialApplications_ThePlanPicksThem TestInternalOrgCreate_EveryOrderGetsAllInitialApplications TestInternalOrgApplications_Refusals TestRenderOrganizationOverlay_FreeSubdomain_AllChartsPresent; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\ntest \"$(grep -c -E '^[[:space:]]+\"(s|m|l|xl)\": +\\{\"agenity\", \"stalwart-tenant\", \"wordpress-tenant\"\\},$' products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go)\" = 4\nif grep -q -E '\"bp-(newapi|openclaw)\\.yaml\"' products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go; then exit 1; fi"
+    run: "set -o pipefail\ntest \"$(grep -c -E '^[[:space:]]+\"(s|m|l|xl)\": +\\{\"agenity\", \"stalwart-tenant\", \"wordpress-tenant\"\\},$' products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go)\" = 4 || exit 1\nif grep -q -E '\"bp-(newapi|openclaw)\\.yaml\"' products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go; then exit 1; fi\nif grep -q -E 'CATALYST_ORG_BP_(NEWAPI|OPENCLAW)_VER' products/catalyst/bootstrap/api/cmd/api/main.go; then exit 1; fi\ngrep -q -x -F 'var ErrRetired = errors.New(intent.RetiredSentence)' products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go || exit 1\nout=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestInstallInitialApplications_ThePlanPicksThem|TestInternalOrgCreate_EveryOrderGetsAllInitialApplications|TestInternalOrgApplications_Refusals|TestInternalOrgApplications_RetiringProducts|TestRenderOrganizationOverlay_FreeSubdomain_AllChartsPresent)$' ./internal/handler/)\"\nfor t in TestInstallInitialApplications_ThePlanPicksThem TestInternalOrgCreate_EveryOrderGetsAllInitialApplications TestInternalOrgApplications_Refusals TestInternalOrgApplications_RetiringProducts TestRenderOrganizationOverlay_FreeSubdomain_AllChartsPresent; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done"
   - id: A2
-    run: "set -o pipefail\n(cd core/controllers && go test -count=1 ./organization/internal/gitops/ ./organization/internal/controller/ ./pkg/render/ > /dev/null)\ngrep -q -E '^[[:space:]]+InstanceReleases: +\\[\\]string\\{\"bp-keycloak\", \"bp-agenity\"\\},$' core/controllers/organization/internal/gitops/platform_scope.go\ngrep -q -E '^[[:space:]]+ChartNames: +\\[\\]string\\{\"bp-agenity\", \"bp-oidc-gate\"\\},$' core/controllers/organization/internal/gitops/platform_scope.go"
+    run: "set -o pipefail\ngrep -q -x -F 'var RetiringApplications = []string{\"newapi\", \"openclaw\"}' products/catalyst/bootstrap/api/internal/intent/applications.go || exit 1\nout=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestAdoptApplicationsRemovesTheRetiredFilesInOneCommit|TestApplicationIntentRetriesAFailedRemovalAtTheNextStart)$' ./internal/intent/ ./cmd/api/)\"\nfor t in TestAdoptApplicationsRemovesTheRetiredFilesInOneCommit TestApplicationIntentRetriesAFailedRemovalAtTheNextStart; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done"
   - id: A3
-    run: "set -o pipefail\nout=\"$(cd core/services/provisioning && go test -count=1 -v -run '^(TestDay2Products|TestOrgAppPodMatches|TestProductTables_AgreeWithCatalystAPI|TestProductTables_ProductsWithoutApplication)$' ./handlers/)\"\nfor t in TestDay2Products TestOrgAppPodMatches TestProductTables_AgreeWithCatalystAPI TestProductTables_ProductsWithoutApplication; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\nif grep -q -E '^[[:space:]]+\"(newapi|openclaw)\": +\"(newapi|openclaw)\",$' core/services/provisioning/handlers/handlers.go; then exit 1; fi"
+    run: "set -o pipefail\ngrep -q -E '^[[:space:]]+InstanceReleases: +\\[\\]string\\{\"bp-keycloak\", \"bp-agenity\"\\},$' core/controllers/organization/internal/gitops/platform_scope.go || exit 1\ngrep -q -E '^[[:space:]]+ChartNames: +\\[\\]string\\{\"bp-agenity\", \"bp-oidc-gate\"\\},$' core/controllers/organization/internal/gitops/platform_scope.go || exit 1\ngrep -q -E '^[[:space:]]+newapiRelease += \"bp-newapi\"$' core/controllers/organization/internal/gitops/platform_scope.go || exit 1\ngrep -q -E '^[[:space:]]+openclawRelease += \"bp-openclaw\"$' core/controllers/organization/internal/gitops/platform_scope.go || exit 1\nout=\"$(cd core/controllers && go test -count=1 -v -run '^(TestPlatformScope_EmptyListsRenderNoCondition|TestPlatformQuota_RetiringRowsWhileTheyExist|TestPlatformQuota_CreditUnknownFloorsAtLive|TestRetiringReleaseOf|TestPlatformStack_SurgeMatchesController|TestPlatformTransients_PinnedToSources|TestReconcile_7067_ClasslessCredit_UnwedgesAcmewalk307)$' ./organization/internal/gitops/ ./organization/internal/controller/)\"\nfor t in TestPlatformScope_EmptyListsRenderNoCondition TestPlatformQuota_RetiringRowsWhileTheyExist TestPlatformQuota_CreditUnknownFloorsAtLive TestRetiringReleaseOf TestPlatformStack_SurgeMatchesController TestPlatformTransients_PinnedToSources TestReconcile_7067_ClasslessCredit_UnwedgesAcmewalk307; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\n(cd core/controllers && go test -count=1 ./organization/internal/gitops/ ./organization/internal/controller/ ./pkg/render/ > /dev/null) || exit 1"
   - id: A4
-    run: "set -o pipefail\nfor b in newapi openclaw; do grep -q -x -F '  lifecycle: deprecated' \"platform/$b/blueprint.yaml\" || exit 1; grep -q -x -F '  visibility: unlisted' \"platform/$b/blueprint.yaml\" || exit 1; done\npython3 scripts/generate-catalog.py --check > /dev/null\nfor f in organization_newapi_catalyst_integration_test.go orgtenant_newapi_plan_quota_row232_test.go orgtenant_newapi_pod_quota_arithmetic_6324_test.go; do test ! -e \"products/catalyst/bootstrap/api/internal/handler/$f\" || exit 1; grep -q -x -F \"products/catalyst/bootstrap/api/internal/handler/$f\" docs/ledger/deleted-paths.txt || exit 1; done"
+    run: "set -o pipefail\ngrep -q -x -F 'const retiredSentence = \"this product is retired: the model plane of the Sovereign replaces it\"' core/services/provisioning/handlers/handlers.go || exit 1\ngrep -q -x -F 'var retiredProducts = map[string]string{' core/services/provisioning/handlers/handlers.go || exit 1\nif grep -q -F 'per-user-pod' core/services/provisioning/handlers/handlers.go; then exit 1; fi\nout=\"$(cd core/services/provisioning && go test -count=1 -v -run '^(TestDay2Products|TestOrgAppPodMatches|TestProductTables_AgreeWithCatalystAPI|TestProductTables_ProductsWithoutApplication)$' ./handlers/)\"\nfor t in TestDay2Products TestOrgAppPodMatches TestProductTables_AgreeWithCatalystAPI TestProductTables_ProductsWithoutApplication; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done"
+  - id: A5
+    run: "set -o pipefail\ngrep -q -E '^[[:space:]]+\"openclaw\": +retiredByTheModelPlane,$' core/services/catalog/handlers/seed.go || exit 1\ngrep -q -E '^[[:space:]]+\"newapi\": +retiredByTheModelPlane,$' core/services/catalog/handlers/seed.go || exit 1\nout=\"$(cd core/services/catalog && go test -count=1 -v -run '^(TestRetiredProductIsNotDeployable|TestNoSeededRowRelatesToARetiredProduct|TestDeployableAppSlugs_StalwartEnabledOpenclawRetired|TestDeployableAppSlugs_StableShape)$' ./handlers/)\"\nfor t in TestRetiredProductIsNotDeployable TestNoSeededRowRelatesToARetiredProduct TestDeployableAppSlugs_StalwartEnabledOpenclawRetired TestDeployableAppSlugs_StableShape; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done"
+  - id: A6
+    run: "set -o pipefail\nfor b in newapi openclaw; do grep -q -x -F '  lifecycle: deprecated' \"platform/$b/blueprint.yaml\" || exit 1; grep -q -x -F '  visibility: unlisted' \"platform/$b/blueprint.yaml\" || exit 1; done\npython3 scripts/generate-catalog.py --check > /dev/null || exit 1\nfor f in organization_newapi_catalyst_integration_test.go orgtenant_newapi_plan_quota_row232_test.go orgtenant_newapi_pod_quota_arithmetic_6324_test.go; do test ! -e \"products/catalyst/bootstrap/api/internal/handler/$f\" || exit 1; grep -q -x -F \"products/catalyst/bootstrap/api/internal/handler/$f\" docs/ledger/deleted-paths.txt || exit 1; done"
   rollback: revert
   adr: null
   due: null
@@ -39953,9 +39971,9 @@ packages:
     files: 60
     lines: 3400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The Organization funnel of catalyst-api, the platform scope of the organization controller and the product table of the provisioning service no longer write, wait for, exempt or map bp-newapi and bp-openclaw per Organization, and both Blueprints are marked deprecated and unlisted with the generated catalogues regenerated by their writer.
+  delivers: The Organization funnel of catalyst-api no longer writes bp-newapi and bp-openclaw per Organization, and its Application intent removes both from an existing Organization; the organization controller and the provisioning service recognise them as retiring releases until they are gone; both Blueprints are marked deprecated and unlisted, the storefront no longer offers them, and the generated catalogues are regenerated by their writer.
 - id: AIP-182
   title: Delete the gateway client, per-user key issuing and the administrator-token seed
   area: AIP
