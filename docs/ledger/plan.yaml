@@ -27710,6 +27710,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/cloudprofile/services_test.go
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
   - tests/acceptance/sovereign/internal/suite/check_svc_postgres.go
   - tests/acceptance/sovereign/internal/suite/check_svc_postgres_swap_test.go
   - tests/acceptance/sovereign/internal/suite/check_svc_swap.go
@@ -27739,7 +27740,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The definition PostgresInstance admits one managed PostgreSQL server of the cloud and refuses what the cloud cannot change in place, the Blueprint bp-postgres-managed renders one per Application with one database per Context, the Huawei profile offers the service, and the gate check SVC-G05 moves one consumer from bp-postgres to bp-postgres-managed and back.
 - id: SVC-340
