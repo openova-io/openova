@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T00:00:06Z` |
+| Last refreshed | `2026-12-11T00:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9710](https://github.com/openova-io/openova/issues/9710) | CMP-150 Regions and producers: the Clusters view | Other |
 | [#9715](https://github.com/openova-io/openova/issues/9715) | PRD-212 Allow file for namespace model-serving | Other |
 | [#9717](https://github.com/openova-io/openova/issues/9717) | CMP-098 Sensor to the current line | Other |
 | [#9718](https://github.com/openova-io/openova/issues/9718) | NET-327 Bootstrap kit profile for a managed cluster | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10163](https://github.com/openova-io/openova/issues/10163) | CTL-208 Delete the org-tenants Flux source | Other |
 | [#10171](https://github.com/openova-io/openova/issues/10171) | NET-183 Close the old entry | Other |
 | [#10174](https://github.com/openova-io/openova/issues/10174) | AIP-241 Correlator: template, schema, prompt, evaluation set, and the evaluation | Other |
+| [#10179](https://github.com/openova-io/openova/issues/10179) | CLD-151 Huawei plug-in chart; the route job leaves the shared network chart | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T00:10 | [#10178](https://github.com/openova-io/openova/pull/10178) | #7087 | docs(ledger): plan update |
 | 2026-12-10T23:46 | [#10177](https://github.com/openova-io/openova/pull/10177) | #7087 | docs(ledger): plan update |
 | 2026-12-10T23:40 | [#10176](https://github.com/openova-io/openova/pull/10176) | #7087 | docs(ledger): plan update |
 | 2026-12-10T23:23 | [#10173](https://github.com/openova-io/openova/pull/10173) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T20:22 | [#10143](https://github.com/openova-io/openova/pull/10143) | #10142 | feat(cortex): publish bp-cortex with an upload-only Blueprin |
 | 2026-12-10T12:44 | [#10141](https://github.com/openova-io/openova/pull/10141) | #7087 | docs(ledger): plan update |
 | 2026-12-10T12:03 | [#10140](https://github.com/openova-io/openova/pull/10140) | #7087 | docs(ledger): plan update |
-| 2026-12-10T11:21 | [#10139](https://github.com/openova-io/openova/pull/10139) | #7087 | docs(ledger): plan update |
 
 ---
 
