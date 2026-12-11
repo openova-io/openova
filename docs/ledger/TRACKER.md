@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T02:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-11T03:00:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T02:54 | [#10192](https://github.com/openova-io/openova/pull/10192) | #7087 | docs(ledger): plan update |
 | 2026-12-11T02:19 | [#10191](https://github.com/openova-io/openova/pull/10191) | #7087 | docs(ledger): plan update |
 | 2026-12-11T02:14 | [#10190](https://github.com/openova-io/openova/pull/10190) | #7087 | docs(ledger): plan update |
 | 2026-12-11T01:52 | [#10188](https://github.com/openova-io/openova/pull/10188) | #7087 | docs(ledger): plan update |
@@ -325,6 +326,7 @@ flowchart LR
 | 2026-12-10T19:25 | [#10167](https://github.com/openova-io/openova/pull/10167) | #7087 | docs(ledger): plan update |
 | 2026-12-10T19:03 | [#10166](https://github.com/openova-io/openova/pull/10166) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:50 | [#10165](https://github.com/openova-io/openova/pull/10165) | #7087 | docs(ledger): plan update |
+| 2026-12-11T02:48 | [#10164](https://github.com/openova-io/openova/pull/10164) | #10163 | refactor(organization): delete the org-tenants Flux source;  |
 | 2026-12-10T18:35 | [#10162](https://github.com/openova-io/openova/pull/10162) | #7087 | docs(ledger): plan update |
 | 2026-12-10T17:29 | [#10160](https://github.com/openova-io/openova/pull/10160) | #7087 | docs(ledger): plan update |
 | 2026-12-10T17:22 | [#10159](https://github.com/openova-io/openova/pull/10159) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-10T22:41 | [#10154](https://github.com/openova-io/openova/pull/10154) | #10148 | feat(svc): managed object storage and the capability swap te |
 | 2026-12-10T14:51 | [#10153](https://github.com/openova-io/openova/pull/10153) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:41 | [#10152](https://github.com/openova-io/openova/pull/10152) | #10151 | feat(postgresinstance): unit module day2/postgresinstance, C |
-| 2026-12-10T14:31 | [#10150](https://github.com/openova-io/openova/pull/10150) | #7087 | docs(ledger): plan update |
-| 2026-12-10T14:11 | [#10149](https://github.com/openova-io/openova/pull/10149) | #7087 | docs(ledger): plan update |
 
 ---
 
