@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T17:45:03Z` |
+| Last refreshed | `2026-12-11T18:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9773](https://github.com/openova-io/openova/issues/9773) | BSS-150 Provider modules follow a setting | Other |
 | [#9774](https://github.com/openova-io/openova/issues/9774) | CLD-163 Installation literals leave shared charts and scripts | Other |
 | [#9780](https://github.com/openova-io/openova/issues/9780) | CLD-146 Hetzner values leave the shared network slot; storage driver name from t | Other |
 | [#9781](https://github.com/openova-io/openova/issues/9781) | CMP-072 Mode change from the screen | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10245](https://github.com/openova-io/openova/issues/10245) | AIP-181 Remove the per-Organization gateway and the proxy shell from the funnel | Other |
 | [#10247](https://github.com/openova-io/openova/issues/10247) | PRD-210 The release train installs the AI hub and declares product-ai-hub | Other |
 | [#10252](https://github.com/openova-io/openova/issues/10252) | ACC-132 Kind database: PostgreSQL command-line workbench | Other |
+| [#10256](https://github.com/openova-io/openova/issues/10256) | NET-171 Organization fence: two labelled exceptions for the open-banking product | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T17:47 | [#10255](https://github.com/openova-io/openova/pull/10255) | #7087 | docs(ledger): plan update |
 | 2026-12-11T17:28 | [#10254](https://github.com/openova-io/openova/pull/10254) | #7087 | docs(ledger): plan update |
 | 2026-12-11T17:10 | [#10251](https://github.com/openova-io/openova/pull/10251) | #7087 | docs(ledger): plan update |
 | 2026-12-11T17:00 | [#10250](https://github.com/openova-io/openova/pull/10250) | #10247 | test(release): the release train installs the AI hub and dec |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T10:09 | [#10216](https://github.com/openova-io/openova/pull/10216) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:05 | [#10215](https://github.com/openova-io/openova/pull/10215) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:34 | [#10213](https://github.com/openova-io/openova/pull/10213) | #7087 | docs(ledger): plan update |
-| 2026-12-11T09:25 | [#10212](https://github.com/openova-io/openova/pull/10212) | #7087 | docs(ledger): plan update |
 
 ---
 
