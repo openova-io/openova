@@ -319,6 +319,16 @@ cilium:
           - SYS_ADMIN
           - NET_BIND_SERVICE
         keepCapNetBindService: true
+    # The Coraza filter file, placed on the edge nodes by the coraza-filter
+    # DaemonSet (catalystOverlay.corazaFilter), read here from the node,
+    # read-only, at the path the placer writes. The render fails when this
+    # item is missing or writable while the placer is on.
+    extraHostPathMounts:
+      - name: coraza-filter
+        mountPath: /var/lib/openova/coraza-filter
+        hostPath: /var/lib/openova/coraza-filter
+        hostPathType: DirectoryOrCreate
+        readOnly: true
 
   # L2 LoadBalancer announcements (alternative to MetalLB for bare-metal)
   l2announcements:
@@ -624,3 +634,30 @@ catalystOverlay:
     # alpine/k8s toolbox (bash + kubectl + jq), proxied — same image/tag as the
     # VPC route reconciler of the cloud's controller chart.
     image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0"
+
+  # The Coraza filter file on every edge node (templates/coraza-filter.yaml):
+  # coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0), the file
+  # /plugin.wasm of its image, placed at
+  # <hostPath>/coraza-proxy-wasm-<version>.wasm only when its SHA-256 is
+  # sha256. cilium-envoy mounts hostPath read-only (cilium.envoy
+  # .extraHostPathMounts, the same path). No front listener is written here.
+  corazaFilter:
+    enabled: true
+    version: "0.6.0"
+    # ghcr.io/corazawaf/coraza-proxy-wasm:0.6.0 through the registry mirror,
+    # by the digest of its image index (one linux/amd64 image).
+    image: "harbor.openova.io/proxy-ghcr/corazawaf/coraza-proxy-wasm@sha256:d66f944831428ea27039207fa4019bea55f9ea0a876d7b0dc8cc7c9e385fa4b1"
+    # SHA-256 of /plugin.wasm in that image, 18565738 bytes: the module of the
+    # coraza-proxy-wasm 0.6.0 release.
+    sha256: "f36e710529167482df820b790981230092da098d26d21aebb16f1d9c8c4e26d5"
+    hostPath: /var/lib/openova/coraza-filter
+    # The program that places the file. The sovereign-ops build moves this tag
+    # with its other pins.
+    placer:
+      repository: "ghcr.io/openova-io/openova/sovereign-ops"
+      tag: "f6f603d"  # sovereign-ops pin
+    # The placer image is in the private project openova-io of the Sovereign's
+    # registry after the cutover: the pod pulls it with ghcr-pull, which the
+    # reflector mirrors into kube-system.
+    imagePullSecrets:
+      - name: ghcr-pull

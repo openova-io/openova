@@ -107,6 +107,9 @@ jobs:
       # fails the job instead of pushing nothing.
       # SOV-240: cutover step 05 (upstream-flip) runs it too; its pin in the
       # cutover chart values moves with it, one line marked sovereign-ops pin.
+      # NET-254: the coraza-filter DaemonSet of bp-cilium runs its file-place
+      # on the edge nodes; its pin in the cilium chart values moves with it,
+      # one line marked sovereign-ops pin.
       - name: Pin the image in the slot of the Sovereign object writer
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -121,11 +124,15 @@ jobs:
           test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$v")" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$v"
           grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$v"
+          c=platform/cilium/chart/values.yaml
+          test "$(grep -c '^      tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$c")" = 1
+          sed -i "s/^      tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/      tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$c"
+          grep -x "      tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$c"
 
       - name: Push the pin
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml platform/self-sovereign-cutover/chart/values.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer and cutover step 05 (Refs SOV-175 SOV-240)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, cutover step 05 and the Coraza filter placer (Refs SOV-175 SOV-240 NET-254)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}

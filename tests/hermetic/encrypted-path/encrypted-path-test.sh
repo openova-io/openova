@@ -9,10 +9,11 @@
 # kube-proxy replacement), substituted with the slot's defaults as Flux does. The test sets the
 # substitutes every provider pack writes that it needs (CILIUM_K8S_SERVICE_HOST,
 # CILIUM_NATIVE_ROUTING_CIDR, CLUSTER_MESH_NAME, CLUSTER_MESH_ID) and HUBBLE_ENABLED=false (Hubble's
-# UI needs the kit's sign-in and Gateway), and values-test.yaml changes four values the test cluster
+# UI needs the kit's sign-in and Gateway), and values-test.yaml changes five values the test cluster
 # cannot carry: no mesh API server (one cluster, so no Service of type LoadBalancer), no Gateway API
-# (its definitions are another slot) and so no watchdog of it, and images by tag (they are loaded
-# into the machines once instead of pulled by each).
+# (its definitions are another slot) and so no watchdog of it, images by tag (they are loaded
+# into the machines once instead of pulled by each), and no Coraza filter placer (it runs on edge
+# nodes only, the machines are none, and its image is not public, so the runner cannot pull it).
 #
 # Two cases, each on fresh machines, both with the slot as it is (CILIUM_MTU unset, Cilium gets the
 # slot's default):
@@ -352,6 +353,8 @@ cilium:
       useDigest: false
 catalystOverlay:
   gatewayApiWatchdog:
+    enabled: false
+  corazaFilter:
     enabled: false
 EOF
   helm template cilium "$WORK/chart" --namespace kube-system --kube-version "${K3S_VERSION%%+*}" --skip-tests \
