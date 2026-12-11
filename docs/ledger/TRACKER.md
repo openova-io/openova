@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T14:45:04Z` |
+| Last refreshed | `2026-12-11T15:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T14:46 | [#10241](https://github.com/openova-io/openova/pull/10241) | #7087 | docs(ledger): plan update |
 | 2026-12-11T14:43 | [#10240](https://github.com/openova-io/openova/pull/10240) | #7087 | docs(ledger): plan update |
 | 2026-12-11T14:21 | [#10239](https://github.com/openova-io/openova/pull/10239) | #7087 | docs(ledger): plan update |
 | 2026-12-11T14:36 | [#10238](https://github.com/openova-io/openova/pull/10238) | #10234 | feat(cloud-controller): load-balancer members and route runs |
@@ -332,11 +333,10 @@ flowchart LR
 | 2026-12-11T09:11 | [#10209](https://github.com/openova-io/openova/pull/10209) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:52 | [#10208](https://github.com/openova-io/openova/pull/10208) | #10207 | refactor(agents-service-management): the investigator agent, |
 | 2026-12-11T08:59 | [#10206](https://github.com/openova-io/openova/pull/10206) | #7087 | docs(ledger): plan update |
+| 2026-12-11T14:55 | [#10205](https://github.com/openova-io/openova/pull/10205) | #10204 | test(fingate): authorisation conformance workflow against Ke |
 | 2026-12-11T08:38 | [#10203](https://github.com/openova-io/openova/pull/10203) | #7087 | docs(ledger): plan update |
 | 2026-12-11T07:18 | [#10202](https://github.com/openova-io/openova/pull/10202) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:55 | [#10201](https://github.com/openova-io/openova/pull/10201) | #10200 | feat(access): kind ssh with signed certificates (ACC-131) |
-| 2026-12-11T05:49 | [#10199](https://github.com/openova-io/openova/pull/10199) | #7087 | docs(ledger): plan update |
-| 2026-12-11T05:16 | [#10196](https://github.com/openova-io/openova/pull/10196) | #7087 | docs(ledger): plan update |
 
 ---
 
