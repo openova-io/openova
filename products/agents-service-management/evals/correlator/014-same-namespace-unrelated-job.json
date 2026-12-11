@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "job-failed", "entity": "cronjob/shop/sitemap", "title": "sitemap job failed: template sitemap.xml.tmpl not found", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 3}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "shop-db primary is down", "severity": 1, "entities": ["cluster/shop/shop-db"], "openedAt": "2026-12-01T09:55:00Z", "score": 0.5}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.8, "severity": 3}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "Both fail in the namespace shop at the same time.", "confidence": 0.6, "severity": 1}]}
+  ],
+  "notes": "Same namespace, different cause: a missing template file is not the database being down. New, at the floor 3."
+}

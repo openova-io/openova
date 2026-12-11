@@ -1,0 +1,26 @@
+{{- /*
+The prompts and the answer schemas of the agents, one key per agent. A prompt
+is a template of the values organizationName, timeZone and language; a schema
+is the file as it is.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-prompts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "agent-prompts" "ctx" .) | nindent 4 }}
+data:
+  correlator.md: |
+    {{- tpl (.Files.Get "files/correlator.md") . | trim | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-schemas
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "agent-schemas" "ctx" .) | nindent 4 }}
+data:
+  correlator.json: |
+    {{- .Files.Get "files/correlator.json" | trim | nindent 4 }}

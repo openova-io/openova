@@ -634,6 +634,12 @@ jobs:
       - name: 'product-reads-only | G-P6: what a product chart renders with its default and test values holds no ClusterRole, ClusterRoleBinding or binding to a ClusterRole, no wildcard and no verb but get, list and watch'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/product-reads-only
+      - name: 'agent-eval | Tests of the evaluation runner (every rule of --validate can fail, the copied guard patterns hold the corpus of the records)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/agent-eval
+      - name: 'agent-eval | every case of the correlator evaluation set is a request as the records build it and every listed answer one the records take as it is'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

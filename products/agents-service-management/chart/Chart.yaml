@@ -1,0 +1,30 @@
+apiVersion: v2
+name: bp-agents-service-management
+description: |
+  agents-service-management — the agents of service management that
+  ops-records asks as bounded judges, as kagent objects of the operations
+  Organization: an AgentTemplate and an Agent per agent, with the prompt and
+  the answer schema of each in the ConfigMaps agent-prompts and agent-schemas.
+type: application
+# 0.1.0 (AIP-241): first release — the correlator: AgentTemplate + Agent
+# (Harness kagent-default, the model alias of modelAlias, a strict answer
+# schema, the read tools of the RemoteMCPServer ops-records) + the ConfigMaps
+# agent-prompts (correlator.md) and agent-schemas (correlator.json).
+version: 0.1.0
+appVersion: 0.1.0
+keywords:
+  - agents
+  - kagent
+  - service-management
+  - ops-records
+  - openova-blueprint
+maintainers:
+  - name: OpenOva
+    url: https://github.com/openova-io/openova
+sources:
+  - https://github.com/openova-io/openova
+# Opt out of the hollow-chart guard (Blueprint-Release workflow / #181):
+# first-party product chart of Catalyst-authored kagent objects — no bundled
+# upstream Helm subchart.
+annotations:
+  catalyst.openova.io/no-upstream: "true"

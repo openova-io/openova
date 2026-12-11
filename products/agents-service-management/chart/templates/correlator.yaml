@@ -1,0 +1,51 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The correlator: ops-records asks it, for one batch of new signals of a cluster,
+which open incident each group of signals belongs to, or whether the group
+opens a new incident or is only watched. Its prompt is agent-prompts
+correlator.md, its answer schema agent-schemas correlator.json (strict), and
+its tools the read tools of the Organization's RemoteMCPServer ops-records.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: correlator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "correlator" "ctx" .) | nindent 4 }}
+spec:
+  description: Decides which open incident each group of new signals belongs to, or opens or watches it.
+  modelConfig:
+    name: {{ .Values.modelAlias }}
+  systemPromptFrom:
+    name: agent-prompts
+    key: correlator.md
+  outputSchemaFrom:
+    name: agent-schemas
+    key: correlator.json
+  outputSchemaStrict: true
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: ops-records
+        tools:
+          - get_incident
+          - get_incident_timeline
+          - list_signals
+          - search_problems
+        requireApproval: false
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: correlator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "correlator" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: correlator

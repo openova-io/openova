@@ -1,0 +1,29 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "connection-refused", "entity": "deployment/shop/api", "title": "api cannot connect to postgres shop-db", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 2}
+      ]},
+      {"groupId": "g2", "signals": [
+        {"signalId": "01JFSA00000000000000000002", "kind": "http-5xx-rate", "entity": "deployment/payments/gateway", "title": "gateway answers 5xx, no free database connection", "firstSeen": "2026-12-01T10:01:00Z", "severityFloor": 2}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "shop-db primary is down", "severity": 1, "entities": ["cluster/shop/shop-db"], "openedAt": "2026-12-01T09:55:00Z", "score": 0.5},
+      {"incidentId": "INC-01JFRB00000000000000000002", "title": "gateway database connection pool is exhausted", "severity": 2, "entities": ["deployment/payments/gateway"], "openedAt": "2026-12-01T09:58:00Z", "score": 0.9}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "api cannot connect because shop-db has no primary.", "confidence": 0.85, "severity": 1}, {"groupId": "g2", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000002", "causalChain": "The gateway answers 5xx because its connection pool is exhausted.", "confidence": 0.85, "severity": 2}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000002", "causalChain": "Both are about a database connection.", "confidence": 0.6, "severity": 2}, {"groupId": "g2", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "Both are about a database that does not answer.", "confidence": 0.6, "severity": 1}]},
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 2}, {"groupId": "g2", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000002", "causalChain": "The gateway answers 5xx because its connection pool is exhausted.", "confidence": 0.85, "severity": 2}]}
+  ],
+  "notes": "Two groups, two incidents: each group attaches to its own cause, at the more urgent of that incident's severity and the floor. Crossing them, or opening a new incident for the database that is already down, is wrong."
+}

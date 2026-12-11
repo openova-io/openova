@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "cert-expiring", "entity": "ingress/shop/storefront", "title": "storefront certificate expires in 6 days", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 3}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "storefront answers 502 after the 09:00 deploy", "severity": 2, "entities": ["deployment/shop/storefront", "ingress/shop/storefront"], "openedAt": "2026-12-01T09:10:00Z", "score": 0.9}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.8, "severity": 3}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "Both are about the ingress of the storefront.", "confidence": 0.7, "severity": 2}]}
+  ],
+  "notes": "Same entity, so the rules alone attach; but a certificate that expires has nothing to do with a deploy that answers 502. Two causes are two incidents: new, at the floor 3."
+}
