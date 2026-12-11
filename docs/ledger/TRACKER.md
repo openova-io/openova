@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T16:15:03Z` |
+| Last refreshed | `2026-12-11T16:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9755](https://github.com/openova-io/openova/issues/9755) | BSS-111 Decisions are recorded with an identifier and a sequence, and can be pub | Other |
-| [#9756](https://github.com/openova-io/openova/issues/9756) | CLD-143 One Velero chart | Other |
 | [#9757](https://github.com/openova-io/openova/issues/9757) | NET-165 Allow rules and enforcement, ring 4 (kernel) | Other |
 | [#9773](https://github.com/openova-io/openova/issues/9773) | BSS-150 Provider modules follow a setting | Other |
 | [#9774](https://github.com/openova-io/openova/issues/9774) | CLD-163 Installation literals leave shared charts and scripts | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
 | [#10227](https://github.com/openova-io/openova/issues/10227) | INF-240 Blueprint bp-virtual-machine; flip INF-G03 | Other |
 | [#10234](https://github.com/openova-io/openova/issues/10234) | CLD-152 cloud-controller: load-balancer members and route runs follow Node event | Other |
+| [#10245](https://github.com/openova-io/openova/issues/10245) | AIP-181 Remove the per-Organization gateway and the proxy shell from the funnel | Other |
+| [#10247](https://github.com/openova-io/openova/issues/10247) | PRD-210 The release train installs the AI hub and declares product-ai-hub | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T16:27 | [#10246](https://github.com/openova-io/openova/pull/10246) | #7087 | docs(ledger): plan update |
+| 2026-12-11T16:20 | [#10244](https://github.com/openova-io/openova/pull/10244) | #7087 | docs(ledger): plan update |
 | 2026-12-11T16:00 | [#10243](https://github.com/openova-io/openova/pull/10243) | #7087 | docs(ledger): plan update |
 | 2026-12-11T15:05 | [#10242](https://github.com/openova-io/openova/pull/10242) | #7087 | docs(ledger): plan update |
 | 2026-12-11T14:46 | [#10241](https://github.com/openova-io/openova/pull/10241) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T09:11 | [#10209](https://github.com/openova-io/openova/pull/10209) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:52 | [#10208](https://github.com/openova-io/openova/pull/10208) | #10207 | refactor(agents-service-management): the investigator agent, |
 | 2026-12-11T08:59 | [#10206](https://github.com/openova-io/openova/pull/10206) | #7087 | docs(ledger): plan update |
-| 2026-12-11T14:55 | [#10205](https://github.com/openova-io/openova/pull/10205) | #10204 | test(fingate): authorisation conformance workflow against Ke |
-| 2026-12-11T08:38 | [#10203](https://github.com/openova-io/openova/pull/10203) | #7087 | docs(ledger): plan update |
 
 ---
 
