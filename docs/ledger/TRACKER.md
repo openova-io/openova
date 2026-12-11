@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T12:30:08Z` |
+| Last refreshed | `2026-12-11T12:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9749](https://github.com/openova-io/openova/issues/9749) | CTL-204 Console certificate as a step of the organization-controller | Other |
 | [#9755](https://github.com/openova-io/openova/issues/9755) | BSS-111 Decisions are recorded with an identifier and a sequence, and can be pub | Other |
 | [#9756](https://github.com/openova-io/openova/issues/9756) | CLD-143 One Velero chart | Other |
 | [#9757](https://github.com/openova-io/openova/issues/9757) | NET-165 Allow rules and enforcement, ring 4 (kernel) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10219](https://github.com/openova-io/openova/issues/10219) | SVC-300 Catalogue choices on the Sovereign kind and the admin screen | Other |
 | [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
 | [#10227](https://github.com/openova-io/openova/issues/10227) | INF-240 Blueprint bp-virtual-machine; flip INF-G03 | Other |
+| [#10234](https://github.com/openova-io/openova/issues/10234) | CLD-152 cloud-controller: load-balancer members and route runs follow Node event | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T12:43 | [#10236](https://github.com/openova-io/openova/pull/10236) | #7087 | docs(ledger): plan update |
+| 2026-12-11T12:35 | [#10235](https://github.com/openova-io/openova/pull/10235) | #7087 | docs(ledger): plan update |
+| 2026-12-11T12:31 | [#10233](https://github.com/openova-io/openova/pull/10233) | #7087 | docs(ledger): plan update |
 | 2026-12-11T12:02 | [#10232](https://github.com/openova-io/openova/pull/10232) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:58 | [#10231](https://github.com/openova-io/openova/pull/10231) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:31 | [#10230](https://github.com/openova-io/openova/pull/10230) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-11T03:35 | [#10193](https://github.com/openova-io/openova/pull/10193) | #7087 | docs(ledger): plan update |
 | 2026-12-11T02:54 | [#10192](https://github.com/openova-io/openova/pull/10192) | #7087 | docs(ledger): plan update |
 | 2026-12-11T02:19 | [#10191](https://github.com/openova-io/openova/pull/10191) | #7087 | docs(ledger): plan update |
-| 2026-12-11T02:14 | [#10190](https://github.com/openova-io/openova/pull/10190) | #7087 | docs(ledger): plan update |
-| 2026-12-11T06:28 | [#10189](https://github.com/openova-io/openova/pull/10189) | #10187 | feat(console): operations pages for incidents, an incident w |
-| 2026-12-11T01:52 | [#10188](https://github.com/openova-io/openova/pull/10188) | #7087 | docs(ledger): plan update |
 
 ---
 
