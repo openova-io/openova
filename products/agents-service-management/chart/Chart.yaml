@@ -15,7 +15,7 @@ type: application
 # ops-records (not add_incident_note) + investigator.md and investigator.json
 # in the ConfigMaps. The chart version is release-owned (FND-011): the release
 # writer of blueprint-release.yaml bumps it after the merge.
-version: 0.1.0
+version: 0.1.1
 appVersion: 0.2.0
 keywords:
   - agents
