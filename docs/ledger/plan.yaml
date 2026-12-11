@@ -40357,7 +40357,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The chart bp-agents-service-management renders the correlator as a kagent AgentTemplate and Agent with its prompt and its strict answer schema, the correlator's evaluation set holds 22 cases, and the Go command agent-eval validates an evaluation set offline and runs it against an agent over A2A.
 - id: AIP-242
