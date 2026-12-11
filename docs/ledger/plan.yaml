@@ -37105,6 +37105,8 @@ packages:
   touches:
   - clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml
   - docs/ledger/gates.yaml
+  - docs/ledger/plan/done/BSS-122.yaml
+  - docs/ledger/plan/found/BSS-122.md
   - products/chargeback/README.md
   - products/chargeback/chart/Chart.yaml
   - products/chargeback/chart/DESIGN.md
@@ -37123,14 +37125,21 @@ packages:
   - products/chargeback/internal/api/gateways_integration_test.go
   - products/chargeback/internal/api/respond.go
   - products/chargeback/internal/api/statements.go
+  - products/chargeback/internal/api/wallet_decides_integration_test.go
   - products/chargeback/internal/api/wallet_integration_test.go
   - products/chargeback/internal/commercial/intents.go
   - products/chargeback/internal/config/config.go
   - products/chargeback/internal/config/config_test.go
   - products/chargeback/internal/settle/settle.go
+  - products/chargeback/internal/store/accountcredit.go
+  - products/chargeback/internal/store/accountcredit_guard_test.go
+  - products/chargeback/internal/store/accountcredit_integration_test.go
   - products/chargeback/internal/store/collections.go
+  - products/chargeback/internal/store/contracts.go
+  - products/chargeback/internal/store/export_test.go
   - products/chargeback/internal/store/invoicing.go
   - products/chargeback/internal/store/models.go
+  - products/chargeback/internal/store/selfservice.go
   - products/chargeback/internal/store/statements.go
   - products/chargeback/internal/store/store.go
   - products/chargeback/internal/store/wallet_guard_integration_test.go
@@ -37146,7 +37155,7 @@ packages:
     expect: "1 1"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd products/chargeback && go vet ./cmd/chargeback ./internal/adapter/openova ./internal/api ./internal/config ./internal/settle && go test -count=1 ./internal/config ./internal/settle && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestWalletGatewayWiring|TestWalletDebitSettlesTheWholeBalanceOnce|TestWalletDebitAnswers|TestWalletDebitCombinations|TestWalletHasNoCallbackCardOrFeed|TestOrgSyncOrderID|TestWalletProviderCombinations)$' ./cmd/chargeback ./internal/adapter/openova ./internal/config | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 7"
+    run: "set -o pipefail; cd products/chargeback && go vet ./cmd/chargeback ./internal/adapter/openova ./internal/api ./internal/config ./internal/settle ./internal/store && go test -count=1 ./internal/config ./internal/settle && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestWalletGatewayWiring|TestWalletDebitSettlesTheWholeBalanceOnce|TestWalletDebitAnswers|TestWalletDebitCombinations|TestWalletHasNoCallbackCardOrFeed|TestOrgSyncOrderID|TestWalletProviderCombinations|TestAccountCreditHasOneWriter)$' ./cmd/chargeback ./internal/adapter/openova ./internal/config ./internal/store | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 8"
   - id: A2
     run: "set -o pipefail; bash scripts/helm-dep.sh build products/chargeback/chart >/dev/null && out=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true --set adapter.billingHook.walletProvider=commerce --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085)\" && v=\"$(printf '%s\\n' \"$out\" | yq '[.spec.template.spec.volumes[] | select(.projected.sources[].serviceAccountToken.audience == \"billing-wallet\") | .name] | join(\",\")')\" && k=\"$(printf '%s\\n' \"$out\" | yq '.spec.template.spec.containers[] | select(.env[].name == \"WALLET_PROVIDER\") | [([.env[] | select(.name == \"WALLET_PROVIDER\") | .value] | join(\",\")), ([.env[] | select(.name == \"BILLING_HOOK_BEARER_FILE\") | .value] | join(\",\")), ([.volumeMounts[] | select(.mountPath == \"/var/run/secrets/billing-wallet\") | .name] | join(\",\"))] | join(\" \")')\" && test -n \"$v\" && test \"$k\" = \"commerce /var/run/secrets/billing-wallet/token $v\" && def=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true)\" && p=\"$(printf '%s\\n' \"$def\" | yq '[.spec.template.spec.containers[].env[] | select(.name == \"WALLET_PROVIDER\") | .value] | join(\",\")')\" && n=\"$(printf '%s\\n' \"$def\" | yq '[(.spec.template.spec.volumes // [])[] | select(.projected.sources[].serviceAccountToken.audience == \"billing-wallet\")] | length')\" && test \"$p\" = internal && test \"$n\" = 0"
   - id: A3
@@ -37154,7 +37163,7 @@ packages:
   - id: A4
     run: "set -o pipefail; b=\"$(awk '$0 == \"- id: BSS-G07\" {f = 1; next} /^- id: / {f = 0} f' docs/ledger/gates.yaml)\" && printf '%s\\n' \"$b\" | grep -q -x -F '  state: expected-fail' && printf '%s\\n' \"$b\" | grep -q -x -F '  implementation: tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go' && printf '%s\\n' \"$b\" | grep -q -x -F '  delivered_by: BSS-122' && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: BSS-122') && cd tests/acceptance/sovereign && go vet ./internal/suite && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestPaidStatementCheck$' ./internal/suite | grep -c -E '^--- PASS: TestPaidStatementCheck ')\" && test \"$n\" = 1"
   - id: A5
-    run: "set -o pipefail; test -n \"${CHARGEBACK_TEST_DATABASE_URL:-}\" || { echo \"CHARGEBACK_TEST_DATABASE_URL is not set: the PostgreSQL tests cannot run\" >&2; exit 1; }; cd products/chargeback && names='TestIntegrationWalletSettlesTheIssuedInvoice TestIntegrationWalletBooksADebitBillingAlreadyTook TestIntegrationWalletShortOfCreditLeavesTheInvoiceOpen TestIntegrationWalletOrganizationWithoutAnOrderStaysOpen TestIntegrationWalletTopUpBelongsToCommerce TestIntegrationWalletRecordedPaymentSettlesOnlyOpenInvoices TestIntegrationWalletOnlyTheWalletBooksASettledAnswer TestIntegrationWalletReissueAfterATopUpBooksAndResumes TestIntegrationWalletRefundedPaymentIsNotBookedTwice TestIntegrationWalletBillingFailureLeavesTheInvoiceIssued TestIntegrationWalletIntentCollectsAfterADecline TestIntegrationWalletExternalGatewaySettledKeepsTheRecordRoute TestIntegrationWalletLabelIsWrittenOnlyByTheBooking TestIntegrationPrepaidWalletDebitOnIssueAndTopUpCredit TestIntegrationWalletGuardHoldsEveryWriter TestIntegrationIssueSpendsNoEngineCreditOfAWalletOrganization' && out=\"$(NO_COLOR=1 go test -count=1 -p 1 -v -run \"^($(printf '%s' \"$names\" | tr ' ' '|'))\\$\" ./internal/api ./internal/store)\" && ! printf '%s\\n' \"$out\" | grep -q -E '^ *--- (FAIL|SKIP): ' && for t in $names; do printf '%s\\n' \"$out\" | grep -q -E \"^--- PASS: $t \" || { echo \"did not pass: $t\" >&2; exit 1; }; done"
+    run: "set -o pipefail; w=.github/workflows/build-chargeback.yaml; d=products/chargeback/internal; names='TestIntegrationWalletSettlesTheIssuedInvoice TestIntegrationWalletBooksADebitBillingAlreadyTook TestIntegrationWalletShortOfCreditLeavesTheInvoiceOpen TestIntegrationWalletOrganizationWithoutAnOrderStaysOpen TestIntegrationWalletTopUpBelongsToCommerce TestIntegrationWalletRecordedPaymentSettlesOnlyOpenInvoices TestIntegrationWalletOnlyTheWalletBooksASettledAnswer TestIntegrationWalletReissueAfterATopUpBooksAndResumes TestIntegrationWalletRefundedPaymentIsNotBookedTwice TestIntegrationWalletBillingFailureLeavesTheInvoiceIssued TestIntegrationWalletIntentCollectsAfterADecline TestIntegrationWalletExternalGatewaySettledKeepsTheRecordRoute TestIntegrationWalletLabelIsWrittenOnlyByTheBooking TestIntegrationPrepaidWalletDebitOnIssueAndTopUpCredit TestIntegrationWalletGuardHoldsEveryWriter TestIntegrationIssueSpendsNoEngineCreditOfAWalletOrganization TestIntegrationWalletAccountCreditIsRefusedWhereItIsWritten TestIntegrationWalletBookingHoldsTheStatementLock TestIntegrationWalletBookingRefusesWhatIsNotTheWalletsDebit TestIntegrationWalletSettledWithoutAReferenceBooksNothing TestIntegrationWalletRefusesAnotherCurrencyBeforeAskingBilling'; for t in $names; do n=\"$(cat $d/api/*_integration_test.go $d/store/*_integration_test.go | grep -c -E \"^func $t\\(t \\*testing\\.T\\) \\{\\$\")\" || true; test \"$n\" = 1 || { echo \"not declared exactly once: $t ($n)\" >&2; exit 1; }; done; rc=0; grep -q -E '^//(go:build| \\+build) ' $d/api/*_test.go $d/store/*_test.go || rc=$?; test \"$rc\" = 1 || { echo \"a build constraint hides tests of internal/api or internal/store\" >&2; exit 1; }; test \"$(awk '/^func Open\\(/ {f = 1} f && /^\\t\\tRequire\\(t\\)$/ {r = 1} f && /t\\.Skipf\\(/ {print r + 0; exit}' $d/testdb/testdb.go)\" = 1 && grep -q -x -F '\tif os.Getenv(EnvVar) == \"\" && os.Getenv(\"CI\") != \"\" {' $d/testdb/testdb.go && grep -q -F 't.Fatalf(\"%s is not set, and CI is' $d/testdb/testdb.go && grep -q -x -F '        image: postgres:16-alpine' $w && grep -q -x -F '          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable' $w && grep -q -x -F '          cd products/chargeback' $w && grep -q -x -F '          go test -count=1 -p 1 ./...' $w"
   rollback: revert
   adr: null
   due: null
@@ -37162,7 +37171,7 @@ packages:
     files: 60
     lines: 5200
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: On a Sovereign the engine settles each issued invoice of a billed Organization by one debit of the wallet of the order that created it, and books one wallet payment only when billing has taken the money.
 - id: BSS-123
