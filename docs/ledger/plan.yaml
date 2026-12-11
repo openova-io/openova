@@ -27700,7 +27700,7 @@ packages:
   due: null
   budget:
     files: 80
-    lines: 6500
+    lines: 7800
   repeatable: false
   ticket_rev: 1
   dropped: false
