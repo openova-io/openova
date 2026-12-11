@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T11:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-11T11:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9747](https://github.com/openova-io/openova/issues/9747) | CMP-082 Decisions screen and the request dialogs | Other |
 | [#9749](https://github.com/openova-io/openova/issues/9749) | CTL-204 Console certificate as a step of the organization-controller | Other |
 | [#9755](https://github.com/openova-io/openova/issues/9755) | BSS-111 Decisions are recorded with an identifier and a sequence, and can be pub | Other |
 | [#9756](https://github.com/openova-io/openova/issues/9756) | CLD-143 One Velero chart | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10214](https://github.com/openova-io/openova/issues/10214) | NET-184 A load balancer per region | Other |
 | [#10219](https://github.com/openova-io/openova/issues/10219) | SVC-300 Catalogue choices on the Sovereign kind and the admin screen | Other |
 | [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
+| [#10227](https://github.com/openova-io/openova/issues/10227) | INF-240 Blueprint bp-virtual-machine; flip INF-G03 | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T11:27 | [#10228](https://github.com/openova-io/openova/pull/10228) | #7087 | docs(ledger): plan update |
+| 2026-12-11T11:21 | [#10226](https://github.com/openova-io/openova/pull/10226) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:13 | [#10225](https://github.com/openova-io/openova/pull/10225) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:45 | [#10222](https://github.com/openova-io/openova/pull/10222) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:34 | [#10221](https://github.com/openova-io/openova/pull/10221) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T04:44 | [#10184](https://github.com/openova-io/openova/pull/10184) | #10183 | feat(postgres): the PostgresInstance definition, bp-postgres |
 | 2026-12-11T01:03 | [#10182](https://github.com/openova-io/openova/pull/10182) | #7087 | docs(ledger): plan update |
 | 2026-12-11T00:50 | [#10181](https://github.com/openova-io/openova/pull/10181) | #7087 | docs(ledger): plan update |
-| 2026-12-11T05:42 | [#10180](https://github.com/openova-io/openova/pull/10180) | #10179 | refactor(huawei): bp-huawei-cloud-controller carries the VPC |
-| 2026-12-11T00:10 | [#10178](https://github.com/openova-io/openova/pull/10178) | #7087 | docs(ledger): plan update |
 
 ---
 
