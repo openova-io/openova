@@ -14,6 +14,7 @@
 #   55-bp-hcloud-ccm-source.yaml (control plane and node pools): left out
 #   55a-bp-hcloud-csi-source.yaml (storage class): left out
 #   55b-bp-huawei-evs-csi-source.yaml (storage class): left out
+#   55c-bp-huawei-cloud-controller-source.yaml (control plane and node pools): left out
 # A slot left out installs what the managed service runs itself. The
 # field kind of the class file decides these slots and no other: every
 # other slot is kept. A Flux Kustomization applies this folder with the

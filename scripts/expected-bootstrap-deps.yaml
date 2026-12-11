@@ -779,6 +779,17 @@ slots:
     depends_on: [bp-reflector]
     wave: present
 
+  # ---- Slot 55c — bp-huawei-cloud-controller (CLD-151). The Huawei cloud
+  # controller: the VPC route reconciler of the nodes' pod address ranges,
+  # moved unchanged out of bp-cilium. Only the Huawei provider overlay lists
+  # the release. No dependsOn: the image is a public toolbox through the
+  # registry proxy (no pull secret), and cloud-credentials is seeded by
+  # cloud-init before Flux.
+  - slot: 55c
+    name: bp-huawei-cloud-controller
+    depends_on: []
+    wave: present
+
   # ---- Slot 60 — bp-vcluster-helmrepo (convergence blocker #2 —
   # per-Organization vCluster source install on Sovereign).
   # Pre-stages the upstream loft-sh vcluster Helm chart source on the

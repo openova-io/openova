@@ -1,0 +1,95 @@
+# bp-huawei-cloud-controller — Catalyst bootstrap-kit slot 55c (CLD-151).
+# The Huawei plug-in of the cloud controller: on Huawei Cloud Stack no cloud
+# controller manager runs, so this release reconciles one VPC route per node,
+# the node's pod address range to the node's ECS, in the cluster's own VPC
+# route table (chart template vpc-podcidr-route-reconciler.yaml). The job used
+# to live in bp-cilium behind the substitute HUAWEI_VPC_ROUTES_ENABLED; it
+# moved here so the shared network chart holds no Huawei wiring.
+#
+# The release part of slot 55c. The shared kit does not list this file: the
+# overlay of the Huawei provider pack, clusters/_template/providers/huawei/
+# kustomization.yaml, lists it, and the Flux Kustomization provider-pack
+# applies that overlay on a Huawei Sovereign only. A release in an overlay is
+# always on: no suspend flag, and the chart's enabled value is fixed true.
+# Its chart source is the source part,
+# 55c-bp-huawei-cloud-controller-source.yaml, which the kit applies on every
+# cloud. The managed cluster class (cce-standard-vpc) runs the service's own
+# cloud controller: its kit profile lists neither part.
+#
+# The objects keep the names, the namespace kube-system and the component
+# label they had in bp-cilium, so the kube-system network policy of
+# bp-network-policies selects them as before; their labels
+# app.kubernetes.io/name and catalyst.openova.io/blueprint name this chart.
+# On a Sovereign that ran the job in bp-cilium, this release installs once
+# bp-cilium's upgrade has removed the old objects (until then Helm refuses
+# objects another release owns, and the install retries); the routes already
+# in the VPC route table stay in place meanwhile, and the first pass of the
+# new job adds the route of any node that joined in between.
+#
+# The cloud domain, the region and the credentials are required values of the
+# chart with no default: the domain comes from the Sovereign's variable
+# CLOUD_API_DOMAIN (or its former key on a Sovereign older than CLD-162), the
+# region and the credentials from Secret flux-system/cloud-credentials through
+# valuesFrom, so plaintext never lands in this manifest. A missing value fails
+# the release with its name.
+#
+# No prune protection: the kit never listed this release, so it is not one of
+# the releases the provider-pack migration moves out of the kit
+# (clusters/_template/root/base-primary/provider-pack.yaml), and Flux removes
+# it if the overlay stops listing it.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-huawei-cloud-controller
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "55c"
+    catalyst.openova.io/ring: provider
+spec:
+  interval: 15m
+  releaseName: huawei-cloud-controller
+  targetNamespace: kube-system
+  install:
+    timeout: 15m
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: bp-huawei-cloud-controller
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-huawei-cloud-controller
+        namespace: flux-system
+  values:
+    enabled: true
+    # The cloud's API domain — the installation document's, substituted from
+    # the cloud-init (CLOUD_API_DOMAIN, CLD-162) with no default value. A
+    # Sovereign whose first boot came before CLD-162 holds the same value
+    # under its former key, read here only when the new key is absent.
+    cloud: ${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}
+  valuesFrom:
+    # The region: the key main.tf writes into cloud-credentials on every Huawei
+    # Sovereign, old and new, the source the job read in bp-cilium. Not in
+    # spec.values: Flux lets spec.values override valuesFrom.
+    - kind: Secret
+      name: cloud-credentials
+      valuesKey: huawei-region
+      targetPath: huaweiRegion
+    - kind: Secret
+      name: cloud-credentials
+      valuesKey: huawei-ak
+      targetPath: huaweiAccessKey
+    - kind: Secret
+      name: cloud-credentials
+      valuesKey: huawei-sk
+      targetPath: huaweiSecretKey
+    - kind: Secret
+      name: cloud-credentials
+      valuesKey: huawei-project-id
+      targetPath: huaweiProjectId

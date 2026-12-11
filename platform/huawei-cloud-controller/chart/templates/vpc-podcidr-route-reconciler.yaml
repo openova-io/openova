@@ -34,31 +34,31 @@ WHY A CronJob AND NOT tofu:
   `#4656` description marker — foreign route entries are never touched.
 
 CREDS: the same flux-system/cloud-credentials AK/SK the EVS CSI uses, lifted
-by the slot-01 HelmRelease via valuesFrom (huawei-ak / huawei-sk /
-huawei-project-id / huawei-region) — plaintext never lands in git. The HCS
+by the slot-55c HelmRelease via valuesFrom (huawei-ak / huawei-sk /
+huawei-project-id), and the region from the same Secret's key huawei-region;
+the cloud domain comes from the release's ${CLOUD_API_DOMAIN} (on an older
+Sovereign, ${HUAWEI_CLOUD_DOMAIN}). All five are required values with no
+default — plaintext never lands in git. The HCS
 API endpoint derives as https://vpc.<region>.<cloud>/ exactly like
 platform/huawei-evs-csi (cloud.go newServiceClient); TLS is `curl -k` because
 the on-prem HCS CA is not in the standard trust store (parity with the tofu
 provider's `insecure = true`, infra/providers/huawei/versions.tf).
 
 OPERATOR GATE (per docs/PRINCIPLES.md #4 — the chart never auto-enables):
-  Enabled per-provider via the HelmRelease overlay substitute
-  HUAWEI_VPC_ROUTES_ENABLED (true on no-CCM Huawei via
-  infra/providers/_shared/cloudinit-control-plane.tftpl, unset/false on
-  Hetzner where pod routing rides the wireguard node mesh and no VPC route
-  table exists).
+  `enabled` defaults to false. The Huawei provider overlay lists the slot-55c
+  release, which sets it to true; a Sovereign on another cloud never installs
+  this chart, so pod routing there is untouched.
 */}}
-{{- $rr := dig "vpcPodcidrRouteReconciler" (dict) (.Values.catalystOverlay | default dict) }}
-{{- if and $rr.enabled $rr.huaweiAccessKey }}
+{{- if .Values.enabled }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: vpc-podcidr-route-reconciler
   namespace: kube-system
   labels:
-    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/name: bp-huawei-cloud-controller
     app.kubernetes.io/component: vpc-podcidr-route-reconciler
-    catalyst.openova.io/blueprint: bp-cilium
+    catalyst.openova.io/blueprint: bp-huawei-cloud-controller
     catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -66,7 +66,7 @@ kind: ClusterRole
 metadata:
   name: vpc-podcidr-route-reconciler
   labels:
-    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/name: bp-huawei-cloud-controller
     app.kubernetes.io/component: vpc-podcidr-route-reconciler
 rules:
   # Read-only: node names, InternalIPs and spec.podCIDR are the reconciler's
@@ -80,7 +80,7 @@ kind: ClusterRoleBinding
 metadata:
   name: vpc-podcidr-route-reconciler
   labels:
-    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/name: bp-huawei-cloud-controller
     app.kubernetes.io/component: vpc-podcidr-route-reconciler
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -97,15 +97,15 @@ metadata:
   name: vpc-podcidr-route-reconciler-credentials
   namespace: kube-system
   labels:
-    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/name: bp-huawei-cloud-controller
     app.kubernetes.io/component: vpc-podcidr-route-reconciler
 type: Opaque
 stringData:
-  HW_AK: {{ $rr.huaweiAccessKey | quote }}
-  HW_SK: {{ $rr.huaweiSecretKey | quote }}
-  HW_PROJECT_ID: {{ $rr.huaweiProjectId | quote }}
-  HW_REGION: {{ $rr.huaweiRegion | quote }}
-  HW_CLOUD: {{ (default "kom4dc.nationalcloud.om" $rr.cloud) | quote }}
+  HW_AK: {{ required "huaweiAccessKey is required (Secret cloud-credentials key huawei-ak)" .Values.huaweiAccessKey | quote }}
+  HW_SK: {{ required "huaweiSecretKey is required (Secret cloud-credentials key huawei-sk)" .Values.huaweiSecretKey | quote }}
+  HW_PROJECT_ID: {{ required "huaweiProjectId is required (Secret cloud-credentials key huawei-project-id)" .Values.huaweiProjectId | quote }}
+  HW_REGION: {{ required "huaweiRegion is required (Secret flux-system/cloud-credentials key huawei-region, lifted by the release of kit slot 55c through valuesFrom)" .Values.huaweiRegion | quote }}
+  HW_CLOUD: {{ required "cloud is required (the release sets it from CLOUD_API_DOMAIN)" .Values.cloud | quote }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -113,7 +113,7 @@ metadata:
   name: vpc-podcidr-route-reconciler-script
   namespace: kube-system
   labels:
-    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/name: bp-huawei-cloud-controller
     app.kubernetes.io/component: vpc-podcidr-route-reconciler
 data:
   reconcile.sh: |
@@ -238,9 +238,9 @@ metadata:
   name: vpc-podcidr-route-reconciler
   namespace: kube-system
   labels:
-    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/name: bp-huawei-cloud-controller
     app.kubernetes.io/component: vpc-podcidr-route-reconciler
-    catalyst.openova.io/blueprint: bp-cilium
+    catalyst.openova.io/blueprint: bp-huawei-cloud-controller
     catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
 spec:
   replicas: 1
@@ -248,12 +248,12 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: bp-cilium
+      app.kubernetes.io/name: bp-huawei-cloud-controller
       app.kubernetes.io/component: vpc-podcidr-route-reconciler
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: bp-cilium
+        app.kubernetes.io/name: bp-huawei-cloud-controller
         app.kubernetes.io/component: vpc-podcidr-route-reconciler
     spec:
       serviceAccountName: vpc-podcidr-route-reconciler
@@ -261,7 +261,7 @@ spec:
         - name: reconcile
           # alpine/k8s toolbox (bash + kubectl + jq + curl; openssl apk-added at runtime #4875),
           # dockerhub-proxied per MIRROR-EVERYTHING.
-          image: {{ (default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0" $rr.image) | quote }}
+          image: {{ (default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0" .Values.image) | quote }}
           # #5339 — reconcile in a loop instead of one-shot-per-CronJob-tick.
           # reconcile.sh is `set -e` and exits after one pass; `|| echo` keeps the
           # loop alive across transient VPC-API/kubectl errors so a single failed
@@ -278,7 +278,7 @@ spec:
               done
           env:
             - name: RECONCILE_INTERVAL_SECONDS
-              value: {{ (default 30 $rr.intervalSeconds) | quote }}
+              value: {{ (default 30 .Values.intervalSeconds) | quote }}
           envFrom:
             - secretRef:
                 name: vpc-podcidr-route-reconciler-credentials

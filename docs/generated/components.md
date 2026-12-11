@@ -46,6 +46,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/harbor | bp-harbor | bp-harbor | unlisted | 19 |
 | platform/hcloud-ccm | bp-hcloud-ccm | bp-hcloud-ccm | unlisted | 55 |
 | platform/hcloud-csi | bp-hcloud-csi | bp-hcloud-csi | unlisted | 55a |
+| platform/huawei-cloud-controller | bp-huawei-cloud-controller | bp-huawei-cloud-controller | unlisted | 55c |
 | platform/huawei-evs-csi | bp-huawei-evs-csi | bp-huawei-evs-csi | unlisted | 55b |
 | platform/k8s-ws-proxy | bp-k8s-ws-proxy | bp-k8s-ws-proxy | unlisted | 51 |
 | platform/kagent | bp-kagent | bp-kagent | unlisted | - |

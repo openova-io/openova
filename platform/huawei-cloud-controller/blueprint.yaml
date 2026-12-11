@@ -1,0 +1,85 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-huawei-cloud-controller
+  annotations:
+    catalyst.openova.io/provider: huawei
+spec:
+  version: 1.0.0
+  card:
+    title: Huawei cloud controller
+    summary: |
+      The Huawei plug-in of the cloud controller of a Sovereign on Huawei
+      Cloud Stack: the VPC route reconciler of the pod address ranges, one
+      route per node in the cluster's own VPC route table. Bootstrap-kit slot
+      55c, listed only by the Huawei provider overlay, installs it.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+        default: false
+        description: Master gate. Default off; the release of bootstrap-kit slot 55c sets it true on Huawei Sovereigns only.
+      cloud:
+        type: string
+        default: ""
+        description: The cloud's API domain, required when enabled; the release sets it from CLOUD_API_DOMAIN.
+      huaweiRegion:
+        type: string
+        default: ""
+        description: The region, required when enabled; the release lifts it from Secret flux-system/cloud-credentials, key huawei-region.
+      huaweiAccessKey:
+        type: string
+        default: ""
+        description: Huawei IAM access key, required when enabled. Plaintext never on the CR — Flux valuesFrom flux-system/cloud-credentials.
+      huaweiSecretKey:
+        type: string
+        default: ""
+        description: Huawei IAM secret key, required when enabled. Plaintext never on the CR — Flux valuesFrom.
+      huaweiProjectId:
+        type: string
+        default: ""
+        description: Huawei project id, required when enabled. Flux valuesFrom cloud-credentials.
+      image:
+        type: string
+        default: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0
+        description: The toolbox image the reconcile script runs in.
+      intervalSeconds:
+        type: integer
+        default: 30
+        description: Seconds between two reconcile passes.
+  placementSchema:
+    modes: [single-region, active-active, active-hotstandby]
+    default: single-region
+    minRegions: 1
+    maxRegions: 5
+  manifests:
+    chart: ./chart
+  depends: []
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported:
+      - singleton
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters:
+            - A
+            - B
+          roles:
+            A: singleton
+            B: singleton
+  multiInstance:
+    enabled: false

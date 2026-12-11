@@ -9,7 +9,7 @@ spec:
   module: infra/providers/huawei
   overlay: clusters/_template/providers/huawei
   adapter: products/catalyst/bootstrap/api/internal/providers/huawei
-  charts: [huawei-evs-csi]
+  charts: [huawei-evs-csi, huawei-cloud-controller]
   bootstrapUnits: [provisioner-access]
   tofuProviders:
     - source: registry.opentofu.org/hashicorp/aws

@@ -75,7 +75,6 @@ var mcNamed = []struct {
 	{"cilium.encryption.enabled", false},
 	{"cilium.gatewayAPI.hostNetwork.enabled", true},
 	{"cilium.gatewayAPI.hostNetwork.nodes.matchLabels", map[string]any{"catalyst.openova.io/node-role": "edge"}},
-	{"catalystOverlay.vpcPodcidrRouteReconciler.enabled", false},
 }
 
 // mcBuildText builds a kustomization folder as Flux's kustomize-controller
@@ -301,9 +300,6 @@ func TestManagedCilium_ValuesAreTheReferenceSlotsExceptTheNamedFields(t *testing
 		{"cilium.endpointRoutes.enabled", func(v map[string]any) { mcDelete(v, "cilium.endpointRoutes.enabled") }},
 		{"cilium.encryption.enabled", func(v map[string]any) { mcSet(v, "cilium.encryption.enabled", true) }},
 		{"cilium.k8sServicePort", func(v map[string]any) { mcSet(v, "cilium.k8sServicePort", 6443) }},
-		{"catalystOverlay.vpcPodcidrRouteReconciler.enabled", func(v map[string]any) {
-			mcSet(v, "catalystOverlay.vpcPodcidrRouteReconciler.enabled", "${HUAWEI_VPC_ROUTES_ENABLED:=false}")
-		}},
 		{"cilium.hubble.relay.enabled", func(v map[string]any) { mcSet(v, "cilium.hubble.relay.enabled", false) }},
 		{"cilium.bpf", func(v map[string]any) { mcSet(v, "cilium.bpf.masquerade", false) }},
 	} {
@@ -619,21 +615,46 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 	if env := mcAgentEnv(t, rd); fmt.Sprint(env) != "map[KUBERNETES_SERVICE_HOST:"+mcAPI+" KUBERNETES_SERVICE_PORT:6443]" {
 		t.Errorf("the reference render's agent reaches %v: the comparison measures nothing", env)
 	}
-	// The class keeps the per-node route job off even where the variables of
-	// the reference cloud turn it on for the reference class.
-	vars["HUAWEI_VPC_ROUTES_ENABLED"] = "true"
-	for _, d := range mcRender(t, helmBin, chart, mcValues(t, managedText, vars)) {
-		if strings.Contains(mcID(d), "vpc-podcidr") {
-			t.Errorf("the class renders %s", mcID(d))
+	// The per-node route job is not part of the network chart on any class: it
+	// is the chart bp-huawei-cloud-controller (slot 55c), which the class's kit
+	// profile does not list (CLD-151). The check reads the templates, not a
+	// render: a template behind a switch that both renders leave off renders
+	// nothing and would pass. The control: the same scan finds the job in the
+	// chart it moved to, or it measures nothing.
+	if f := mcRouteJobTemplates(t, filepath.Join(root, mcChart, "templates")); len(f) != 0 {
+		t.Errorf("the network chart holds the route job of the Huawei cloud in %v", f)
+	}
+	if f := mcRouteJobTemplates(t, filepath.Join(root, "platform", "huawei-cloud-controller", "chart", "templates")); len(f) == 0 {
+		t.Error("the chart bp-huawei-cloud-controller holds no route job: the scan of the network chart measures nothing")
+	}
+}
+
+// mcRouteObject is an object of the per-node route job by its name; a comment
+// that mentions the job is no object.
+var mcRouteObject = regexp.MustCompile(`(?m)^\s*name:\s*["']?vpc-podcidr`)
+
+// mcRouteJobTemplates returns the files under dir that define an object of
+// the per-node route job.
+func mcRouteJobTemplates(t *testing.T, dir string) []string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
 		}
+		b, err := os.ReadFile(p) //nolint:gosec // a template of the repository, under a folder named by the test
+		if err != nil {
+			return err
+		}
+		if mcRouteObject.Match(b) {
+			found = append(found, filepath.Base(p))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	routeJob := false
-	for _, d := range mcRender(t, helmBin, chart, mcValues(t, referenceText, vars)) {
-		routeJob = routeJob || strings.Contains(mcID(d), "vpc-podcidr")
-	}
-	if !routeJob {
-		t.Error("the reference render with the route job on renders no route job: its absence on the class measures nothing")
-	}
+	return found
 }
 
 // ---------------------------------------------------------------- the scripts

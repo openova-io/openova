@@ -150,6 +150,8 @@ spec:
        namespace: hcloud-csi, justification: "HOST-MINIMUM §4 — cloud block-storage CSI; the durable default StorageClass (#3971)"}
     - {file: 55b-bp-huawei-evs-csi.yaml, hr: bp-huawei-evs-csi, vcluster: host, target: host,
        namespace: huawei-evs-csi, justification: "HOST-MINIMUM §4 — Huawei EVS block-storage CSI; the durable default StorageClass on HCS (#3971 follow-up)"}
+    - {file: 55c-bp-huawei-cloud-controller.yaml, hr: bp-huawei-cloud-controller, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM — Huawei cloud controller; the VPC routes of the nodes' pod address ranges"}
     - {file: 60-bp-vcluster-helmrepo.yaml, hr: bp-vcluster-helmrepo, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — vCluster chart source (org-controller per-Organization vClusters)"}
     - {file: 62-bp-continuum.yaml, hr: bp-continuum, vcluster: host, target: host,
