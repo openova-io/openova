@@ -42632,6 +42632,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/check-machine-plane.py
   - scripts/upstream-literals-baseline.txt
   - tests/acceptance/sovereign/internal/suite/check_inf_g03.go
   - tests/acceptance/sovereign/internal/suite/check_inf_g03_test.go
@@ -42644,7 +42645,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=platform/virtual-machine/chart; helm lint \"$c\" > /dev/null && out=\"$(helm template vm \"$c\" --namespace org --set flavor=s6.large.2 --set image=ubuntu-24.04)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F -e 'kind: VirtualMachine' -e '  name: vm' -e '  namespace: org' -e '    helm.sh/resource-policy: keep' -e '  flavor: s6.large.2')\" = 5 && off=\"$(helm template vm \"$c\" --namespace org --set flavor=s6.large.2 --set image=ubuntu-24.04 --set deletionProtection=false)\" && test \"$(printf '%s\\n' \"$off\" | grep -c -F 'resource-policy')\" = 0 && none=\"$(helm template vm \"$c\" --namespace org)\" && test -z \"$none\" && test \"$(grep -c -x -F '  regionPinned: true' platform/virtual-machine/blueprint.yaml)\" = 1"
+    run: "set -o pipefail; c=platform/virtual-machine/chart; helm lint \"$c\" > /dev/null && out=\"$(helm template vm \"$c\" --namespace org --set flavor=s6.large.2 --set image=ubuntu-24.04)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F -e 'kind: VirtualMachine' -e '  name: vm' -e '  namespace: org' -e '    helm.sh/resource-policy: keep' -e '  flavor: s6.large.2')\" = 5 && off=\"$(helm template vm \"$c\" --namespace org --set flavor=s6.large.2 --set image=ubuntu-24.04 --set deletionProtection=false)\" && test \"$(printf '%s\\n' \"$off\" | grep -c -F 'resource-policy')\" = 0 && none=\"$(helm template vm \"$c\" --namespace org)\" && test -z \"$none\" && test \"$(grep -c -x -F -e '  regionPinned: true' -e '  visibility: unlisted' platform/virtual-machine/blueprint.yaml)\" = 2"
   - id: A2
     run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && go test -count=1 -v -run '^TestINFG03' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -F -e '--- PASS: TestINFG03Walk/a_local_machine_is_made,_stopped,_kept,_started_and_removed' -e '--- PASS: TestINFG03Walk/a_Huawei_machine_is_made,_stopped,_kept,_started_and_removed')\" = 2 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0"
   - id: A3
@@ -42656,7 +42657,7 @@ packages:
     files: 30
     lines: 3400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Blueprint bp-virtual-machine installs one virtual machine as an Application of an Organization, pinned to its region and kept on removal when deletion protection is on, and the check of the virtual machine walks that install, two edits, a refused move and the removal by the console's API.
 - id: INF-250
