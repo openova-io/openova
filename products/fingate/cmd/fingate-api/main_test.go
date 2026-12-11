@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	ledgerv1 "github.com/openova-io/openova/products/fingate/api/ledger/v1"
+	"github.com/openova-io/openova/products/fingate/internal/authz"
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
 	"github.com/openova-io/openova/products/fingate/internal/ledgertest"
 	"github.com/openova-io/openova/products/fingate/internal/store"
@@ -141,6 +143,29 @@ func (a *authority) issue(t *testing.T, serial int64, usage x509.ExtKeyUsage) (t
 		t.Fatal(err)
 	}
 	return pair, certPEM, keyPEM
+}
+
+// issueRSA returns a server certificate for 127.0.0.1 with an RSA key, and the key, both PEM: the
+// FAPI cipher suites of TLS 1.2 need a server key of RSA.
+func (a *authority) issueRSA(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(4), Subject: pkix.Name{CommonName: "fingate-api test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, &key.PublicKey, a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
 func write(t *testing.T, dir, name string, data []byte) string {
@@ -249,12 +274,31 @@ func newSigner(t *testing.T) *signer {
 func (s *signer) mint(t *testing.T, thumbprint, consentID string) string {
 	t.Helper()
 	now := time.Now()
-	h, _ := json.Marshal(map[string]string{"alg": "PS256", "typ": "JWT", "kid": "k1"})
 	claims := map[string]any{"iss": issuer, "aud": "https://" + host, "exp": now.Add(5 * time.Minute).Unix(),
 		"iat": now.Unix(), "client_id": clientID, "scope": "openid accounts", "cnf": map[string]string{"x5t#S256": thumbprint}}
 	if consentID != "" {
 		claims[token.ConsentClaim] = consentID
 	}
+	return s.sign(t, claims)
+}
+
+// consentStep signs the token of Keycloak's consent step: the realm's issuer, the audience and
+// the subject of package authz, a lifetime of authz.MaxLifetime. change replaces claims.
+func (s *signer) consentStep(t *testing.T, change map[string]any) string {
+	t.Helper()
+	now := time.Now()
+	claims := map[string]any{"iss": issuer, "aud": authz.Audience, "sub": authz.Subject, "azp": authz.Subject,
+		"iat": now.Unix(), "exp": now.Add(authz.MaxLifetime).Unix()}
+	for k, v := range change {
+		claims[k] = v
+	}
+	return s.sign(t, claims)
+}
+
+// sign signs the claims with PS256 and the key of the key set.
+func (s *signer) sign(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	h, _ := json.Marshal(map[string]string{"alg": "PS256", "typ": "JWT", "kid": "k1"})
 	c, _ := json.Marshal(claims)
 	in := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(c)
 	d := sha256.Sum256([]byte(in))
@@ -292,22 +336,28 @@ func (f *fakeTable) Close() {}
 
 // started is one running program.
 type started struct {
-	api, health string
-	client      *fake.Clientset
-	store       *store.Memory
-	table       *fakeTable
-	out         *lines
-	stop        func() int
+	api, authz, health string
+	client             *fake.Clientset
+	store              *store.Memory
+	table              *fakeTable
+	out                *lines
+	stop               func() int
 }
 
 // start writes the files of a valid start into dir and runs the program with them. ledgerCA is
-// the authority the program trusts for the certificate of the ledger adapter.
+// the authority the program trusts for the certificate of the ledger adapter. A test that wants
+// a server certificate of its own writes tls.crt and tls.key into dir first.
 func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, configMapData map[string]string) *started {
 	t.Helper()
-	_, serverCert, serverKey := ca.issue(t, 2, x509.ExtKeyUsageServerAuth)
+	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	if _, err := os.Stat(certFile); err != nil {
+		_, serverCert, serverKey := ca.issue(t, 2, x509.ExtKeyUsageServerAuth)
+		write(t, dir, "tls.crt", serverCert)
+		write(t, dir, "tls.key", serverKey)
+	}
 	jwksCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sig.srv.Certificate().Raw})
-	args := []string{"--listen", "127.0.0.1:0", "--health-listen", "127.0.0.1:0",
-		"--cert-file", write(t, dir, "tls.crt", serverCert), "--key-file", write(t, dir, "tls.key", serverKey),
+	args := []string{"--listen", "127.0.0.1:0", "--authz-listen", "127.0.0.1:0", "--health-listen", "127.0.0.1:0",
+		"--cert-file", certFile, "--key-file", keyFile,
 		"--client-ca-file", write(t, dir, "client-ca.crt", ca.pem),
 		"--database-url-file", write(t, dir, "database-url", []byte("postgres://unused.invalid/fingate\n")),
 		"--namespace", testNS, "--profiles-dir", "../../profiles",
@@ -320,7 +370,7 @@ func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, confi
 			t.Fatal(err)
 		}
 	}
-	addrs := make(chan [2]string, 1)
+	addrs := make(chan [3]string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	code := make(chan int, 1)
 	go func() {
@@ -328,12 +378,12 @@ func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, confi
 			kube:      func() (kubernetes.Interface, error) { return s.client, nil },
 			openStore: func(context.Context, string) (database, error) { return memory{s.store}, nil },
 			openTable: func(context.Context, string) (table, error) { return s.table, nil },
-			listening: func(a, h net.Addr) { addrs <- [2]string{a.String(), h.String()} },
+			listening: func(a, z, h net.Addr) { addrs <- [3]string{a.String(), z.String(), h.String()} },
 		})
 	}()
 	select {
 	case a := <-addrs:
-		s.api, s.health = a[0], a[1]
+		s.api, s.authz, s.health = a[0], a[1], a[2]
 	case c := <-code:
 		cancel()
 		t.Fatalf("run returned %d before it listened:\n%s", c, s.out.text())
@@ -523,6 +573,162 @@ func TestRunServesTheRoutesWithMutualTLS(t *testing.T) {
 	}
 }
 
+// The listener of --authz-listen, apart from the resource server's, serves the internal
+// authorisation API to Keycloak's consent step over TLS without a client certificate: it answers
+// the consent step's token, reading the consents of the program's store and the customers of its
+// ledger, and refuses any other token with 401. The resource server refuses the consent step's token.
+func TestRunServesTheAuthorisationAPIToTheConsentStep(t *testing.T) {
+	ca, sig := newAuthority(t, partnerCA), newSigner(t)
+	ledgerCA := newAuthority(t, "ledger authority")
+	target := newLedger(t, ledgerCA)
+	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
+	thumb := token.Thumbprint(clientPair.Certificate[0])
+	// Go's server refuses TLS 1.0 and 1.1 by itself; tls10server=1 lifts that, so that only the
+	// listener's own floor can refuse them.
+	t.Setenv("GODEBUG", strings.TrimPrefix(os.Getenv("GODEBUG")+",tls10server=1", ","))
+	dir := t.TempDir()
+	serverCert, serverKey := ca.issueRSA(t)
+	write(t, dir, "tls.crt", serverCert)
+	write(t, dir, "tls.key", serverKey)
+	s := start(t, dir, ca, ledgerCA, sig, map[string]string{definitions.DataKey: definitionsDoc(thumb, "approved", host, target)})
+	s.out.waitFor(t, "fingate-api: serving the resource server on "+s.api+" with mutual TLS, profile rw-4.0.0, host "+host+
+		", ledger "+target+"; the authorisation API on "+s.authz+" with TLS; health on "+s.health)
+	partner := tlsClient(ca, clientPair)
+	resp, body := call(t, partner, http.MethodPost, "https://"+s.api+consents, sig.mint(t, thumb, ""), consentBody)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		Data struct {
+			ConsentID string `json:"ConsentId"`
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Data.ConsentID == "" {
+		t.Fatalf("create: %s", body)
+	}
+	id := created.Data.ConsentID
+	consentStep := tlsClient(ca, tls.Certificate{}) // Keycloak presents no client certificate
+	base := "https://" + s.authz + "/internal/v1/authorisations/"
+	read := base + id + "?client_id=" + clientID
+
+	// The consent step's token reads the consent the resource server created, and names its
+	// customer through the ledger adapter of the definitions.
+	resp, body = call(t, consentStep, http.MethodGet, read, sig.consentStep(t, nil), "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"consentId":"`+id+`"`) || !strings.Contains(body, `"state":"awaiting"`) {
+		t.Fatalf("read: %d %s", resp.StatusCode, body)
+	}
+	resp, body = call(t, consentStep, http.MethodPost, base+id+"/customer", sig.consentStep(t, nil),
+		`{"identity":{"scheme":"kit","subject":"alice","attributes":{}}}`)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"customerId":"cust-alice"`) || !strings.Contains(body, `"id":"acc-1001"`) {
+		t.Fatalf("customer: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := call(t, consentStep, http.MethodGet, base+"unknown?client_id="+clientID, sig.consentStep(t, nil), ""); resp.StatusCode != http.StatusNotFound ||
+		!strings.Contains(body, "consent-not-found") {
+		t.Fatalf("unknown consent: %d %s", resp.StatusCode, body)
+	}
+
+	// Any other token is refused with 401 and the challenge, the resource server's included.
+	for name, jws := range map[string]string{
+		"no token":                       "",
+		"a token of the resource server": sig.mint(t, thumb, id),
+		"another subject":                sig.consentStep(t, map[string]any{"sub": clientID}),
+		"a lifetime of ten minutes":      sig.consentStep(t, map[string]any{"exp": time.Now().Add(10 * time.Minute).Unix()}),
+		"another issuer":                 sig.consentStep(t, map[string]any{"iss": "https://sso.bank.example/realms/other"}),
+		"another key":                    newSigner(t).consentStep(t, nil),
+	} {
+		resp, body := call(t, consentStep, http.MethodGet, read, jws, "")
+		if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != token.Challenge || strings.Contains(body, id) {
+			t.Errorf("%s: %d %q %s", name, resp.StatusCode, resp.Header.Get("WWW-Authenticate"), body)
+		}
+	}
+	// A refusal reaches the program's log: the listener is given its log function.
+	s.out.waitFor(t, `fingate-api: authz: GET "/internal/v1/authorisations/`+id+`": `)
+
+	// The listener's floor is TLS 1.2 and it speaks only the two FAPI cipher suites of TLS 1.2.
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.cert)
+	hello := func(lowest, highest, suite uint16) error {
+		cfg := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		// The client offers exactly the versions under test, TLS 1.1 included.
+		cfg.MinVersion, cfg.MaxVersion = lowest, highest
+		if suite != 0 {
+			cfg.CipherSuites = []uint16{suite}
+		}
+		conn, err := tls.Dial("tcp", s.authz, cfg)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}
+	if err := hello(tls.VersionTLS10, tls.VersionTLS11, 0); err == nil || !strings.Contains(err.Error(), "protocol version not supported") {
+		t.Errorf("TLS 1.1 on the authorisation listener: %v", err)
+	}
+	var spoken []string
+	for _, c := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+		if slices.Contains(c.SupportedVersions, tls.VersionTLS12) && hello(tls.VersionTLS12, tls.VersionTLS12, c.ID) == nil {
+			spoken = append(spoken, c.Name)
+		}
+	}
+	slices.Sort(spoken)
+	if want := []string{"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"}; !slices.Equal(spoken, want) {
+		t.Errorf("the authorisation listener speaks %v over TLS 1.2, want %v", spoken, want)
+	}
+
+	// The authorisation listener asks for no client certificate: of the five values of
+	// tls.ClientAuthType only NoClientCert sends no certificate request, so a client whose
+	// GetClientCertificate is never called met ClientAuth == tls.NoClientCert. The resource
+	// server's listener keeps tls.RequireAndVerifyClientCert with the partner authority: it asks
+	// for a certificate of that authority and refuses both a client without a certificate
+	// (VerifyClientCertIfGiven takes it) and one with a certificate of another authority
+	// (RequireAnyClientCert takes it).
+	other, _, _ := ledgerCA.issue(t, 3, x509.ExtKeyUsageClientAuth)
+	handshake := func(address string, cert *tls.Certificate) (asked bool, authorities [][]byte, err error) {
+		cfg := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		// Over TLS 1.2 the server refuses a client certificate inside the handshake; over TLS 1.3
+		// only after the client's handshake has ended.
+		cfg.MaxVersion = tls.VersionTLS12
+		cfg.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			asked, authorities = true, info.AcceptableCAs
+			if cert == nil {
+				return &tls.Certificate{}, nil
+			}
+			return cert, nil
+		}
+		conn, err := tls.Dial("tcp", address, cfg)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return asked, authorities, err
+	}
+	if asked, _, err := handshake(s.authz, nil); asked || err != nil {
+		t.Errorf("the authorisation listener asked for a client certificate: %v, handshake: %v", asked, err)
+	}
+	asked, authorities, err := handshake(s.api, &clientPair)
+	if !asked || err != nil || !slices.ContainsFunc(authorities, func(name []byte) bool { return string(name) == string(ca.cert.RawSubject) }) {
+		t.Errorf("the resource server with the partner's certificate: asked %v, %d authorities, handshake: %v", asked, len(authorities), err)
+	}
+	for name, cert := range map[string]*tls.Certificate{"no certificate": nil, "a certificate of another authority": &other} {
+		if _, _, err := handshake(s.api, cert); err == nil {
+			t.Errorf("the resource server's listener took a client with %s", name)
+		}
+	}
+
+	// The listener serves only the authorisation API: a route of the resource server is not there.
+	if resp, body := call(t, consentStep, http.MethodGet, "https://"+s.authz+accounts, sig.consentStep(t, nil), ""); resp.StatusCode != http.StatusNotFound ||
+		!strings.Contains(body, "no-route") {
+		t.Fatalf("a resource route on the authorisation listener: %d %s", resp.StatusCode, body)
+	}
+
+	// The resource server's listener refuses the consent step's token.
+	if resp, body := call(t, partner, http.MethodGet, "https://"+s.api+consents+"/"+id, sig.consentStep(t, nil), ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the consent step's token on the resource server: %d %s", resp.StatusCode, body)
+	}
+
+	if code := s.stop(); code != 0 || !strings.Contains(s.out.text(), "fingate-api: stopped\n") {
+		t.Fatalf("stop: exit %d\n%s", code, s.out.text())
+	}
+}
+
 // The program trusts only the authorities of --ledger-ca-file for the ledger adapter: with
 // another authority there, the adapter's certificate is refused and a read of the ledger is a
 // server error, while the consent operations, which do not read the ledger, still answer.
@@ -563,7 +769,7 @@ func TestRunRefusesABadStart(t *testing.T) {
 	good := map[string]string{"--cert-file": write(t, dir, "tls.crt", cert), "--key-file": write(t, dir, "tls.key", key),
 		"--client-ca-file": write(t, dir, "ca.crt", ca.pem), "--database-url-file": write(t, dir, "db", []byte("postgres://x.invalid/db")),
 		"--namespace": testNS, "--profiles-dir": "../../profiles", "--issuer": issuer, "--jwks-url": "https://sso.bank.example/certs",
-		"--listen": "127.0.0.1:0", "--health-listen": "127.0.0.1:0"}
+		"--listen": "127.0.0.1:0", "--authz-listen": "127.0.0.1:0", "--health-listen": "127.0.0.1:0"}
 	empty, noPEM := write(t, dir, "empty", []byte("\n")), write(t, dir, "nopem", []byte("not a certificate\n"))
 	cases := []struct {
 		name   string
@@ -580,6 +786,7 @@ func TestRunRefusesABadStart(t *testing.T) {
 		{"ledger authority without a certificate", map[string]string{"--ledger-ca-file": noPEM}, nil, "holds no PEM certificate"},
 		{"empty database address", map[string]string{"--database-url-file": empty}, nil, "is empty"},
 		{"empty ConfigMap name", map[string]string{"--definitions-configmap": ""}, nil, "--definitions-configmap is empty"},
+		{"authorisation address", map[string]string{"--authz-listen": "bad-address"}, nil, "bad-address"},
 		{"argument", nil, []string{"extra"}, `unexpected argument "extra"`},
 	}
 	for _, c := range cases {

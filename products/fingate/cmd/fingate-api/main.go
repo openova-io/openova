@@ -15,7 +15,7 @@
 //	    --database-url-file <file> --namespace <namespace> --profiles-dir <folder>
 //	    --issuer <https address> --jwks-url <https address> [--issuer-ca-file <ca.crt>]
 //	    [--ledger-ca-file <ca.crt>] [--definitions-configmap fingate-definitions]
-//	    [--listen :8443] [--health-listen :8080]
+//	    [--listen :8443] [--authz-listen :8081] [--health-listen :8080]
 //
 // The certificate, the key and the authority bundles are PEM files, as a certificate issuer
 // mounts them. The server certificate and key are read again on the first handshake after either
@@ -35,6 +35,13 @@
 // the definitions that changes one of them is refused, and a restart applies it. TLS 1.2 is
 // limited to the cipher suites that FAPI 1.0 Advanced permits and Go implements; TLS 1.3 is
 // allowed.
+//
+// The listener of --authz-listen, apart from the resource server's, serves the internal
+// authorisation API of package authz: the address that Keycloak's consent step dials to read a
+// consent and name its customer. It serves TLS with the same server
+// certificate and the same cipher suites, and asks no client certificate: the caller proves itself
+// by the consent step's own token, and any other token, the resource server's included, is
+// refused with 401. The resource server's listener in turn refuses the consent step's token.
 //
 // The health listener answers GET /healthz with 200 while the program runs, and GET /readyz with
 // 200 only while the resource server serves and the database answers, 503 otherwise. The ledger
@@ -74,6 +81,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/products/fingate/internal/api"
+	"github.com/openova-io/openova/products/fingate/internal/authz"
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
 	"github.com/openova-io/openova/products/fingate/internal/ledgerclient"
 	"github.com/openova-io/openova/products/fingate/internal/profile"
@@ -106,7 +114,7 @@ type deps struct {
 	kube      func() (kubernetes.Interface, error)                    // nil: the in-cluster client
 	openStore func(ctx context.Context, url string) (database, error) // nil: store.OpenPostgres
 	openTable func(ctx context.Context, url string) (table, error)    // nil: registrar.OpenTable
-	listening func(api, health net.Addr)                              // called when both addresses are bound
+	listening func(api, authz, health net.Addr)                       // called when the three addresses are bound
 }
 
 func main() {
@@ -258,6 +266,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	fs := flag.NewFlagSet("fingate-api", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8443", "the address of the resource server, served with mutual TLS")
+	authzListen := fs.String("authz-listen", ":8081", "the address of the internal authorisation API that Keycloak's consent step dials, served with TLS")
 	healthListen := fs.String("health-listen", ":8080", "the address of /healthz and /readyz, plain HTTP")
 	certFile := fs.String("cert-file", "", "the PEM file of the server certificate; required")
 	keyFile := fs.String("key-file", "", "the PEM file of the certificate's private key; required")
@@ -333,13 +342,18 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		return usage(err)
 	}
 	defer func() { _ = apiLis.Close() }()
+	authzLis, err := net.Listen("tcp", *authzListen)
+	if err != nil {
+		return usage(err)
+	}
+	defer func() { _ = authzLis.Close() }()
 	healthLis, err := net.Listen("tcp", *healthListen)
 	if err != nil {
 		return usage(err)
 	}
 	defer func() { _ = healthLis.Close() }()
 	if d.listening != nil {
-		d.listening(apiLis.Addr(), healthLis.Addr())
+		d.listening(apiLis.Addr(), authzLis.Addr(), healthLis.Addr())
 	}
 
 	openStore := d.openStore
@@ -396,7 +410,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	})
 	errorLog := log.New(stderr, "fingate-api: ", 0)
 	healthSrv := &http.Server{Handler: health, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog}
-	served := make(chan error, 2)
+	served := make(chan error, 3)
 	go func() { served <- healthSrv.Serve(healthLis) }()
 	defer func() { _ = healthSrv.Close() }()
 
@@ -416,8 +430,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if err != nil {
 		return usage(fmt.Errorf("profile %s: %w", defs.Profile, err))
 	}
+	keys := token.HTTPKeySource(jwksClient, *jwksURL)
 	checker, err := token.New(token.Config{Profile: prof, Issuer: *issuer, Audience: "https://" + defs.Host,
-		Keys: token.HTTPKeySource(jwksClient, *jwksURL), Partners: holder, Consents: api.Consents{Store: db}, Table: tbl, Namespace: *namespace})
+		Keys: keys, Partners: holder, Consents: api.Consents{Store: db}, Table: tbl, Namespace: *namespace})
 	if err != nil {
 		return usage(err)
 	}
@@ -426,18 +441,26 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		return usage(err)
 	}
 	defer func() { _ = ledgerConn.Close() }()
+	ledger := ledgerclient.New(ledgerConn, 0)
 	srv, err := api.New(api.Config{Profile: prof, Documents: os.DirFS(dir), Definitions: holder, Checker: checker, Store: db,
-		Ledger: ledgerclient.New(ledgerConn, 0)})
+		Ledger: ledger})
+	if err != nil {
+		return usage(err)
+	}
+	authzSrv, err := authz.New(authz.Config{Profile: prof, Issuer: *issuer, Keys: keys, Store: db, Ledger: ledger, Logf: logf})
 	if err != nil {
 		return usage(err)
 	}
 	apiSrv := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, CipherSuites: fapiSuites, GetCertificate: kp.getCertificate,
 			ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs}}
+	authzHTTP := &http.Server{Handler: authzSrv, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, CipherSuites: fapiSuites, GetCertificate: kp.getCertificate}}
 	go func() { served <- apiSrv.ServeTLS(apiLis, "", "") }()
+	go func() { served <- authzHTTP.ServeTLS(authzLis, "", "") }()
 	ready.Store(true)
-	logf("serving the resource server on %s with mutual TLS, profile %s, host %s, ledger %s; health on %s",
-		apiLis.Addr(), defs.Profile, defs.Host, ledgerText(defs.Ledger), healthLis.Addr())
+	logf("serving the resource server on %s with mutual TLS, profile %s, host %s, ledger %s; the authorisation API on %s with TLS; health on %s",
+		apiLis.Addr(), defs.Profile, defs.Host, ledgerText(defs.Ledger), authzLis.Addr(), healthLis.Addr())
 	select {
 	case err := <-served:
 		logf("%v", err)
@@ -448,6 +471,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	sctx, cancel := context.WithTimeout(context.Background(), stopGrace)
 	defer cancel()
 	_ = apiSrv.Shutdown(sctx)
+	_ = authzHTTP.Shutdown(sctx)
 	_ = healthSrv.Shutdown(sctx)
 	logf("stopped")
 	return 0

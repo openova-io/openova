@@ -1,0 +1,235 @@
+name: fingate — authorisation conformance (PRD-505)
+
+# Runs the FAPI 1.0 Advanced (final) plan of the OpenID conformance suite, as PRD-040 recorded it,
+# against the authorisation server and resource server of the open-banking product:
+#
+#   Keycloak 26.3.3    the realm "conformance", built by products/fingate/conformance from the
+#                      chart's realm profile (platform/keycloak/chart/templates/fapi-realm-profile.yaml),
+#                      with the consent extension platform/keycloak/extensions/fapi-consent;
+#   fingate-api        the resource server on :7443 (mutual TLS) and the internal authorisation API
+#                      that the consent step dials on 127.0.0.1:8081, its own listener;
+#   the sandbox ledger fingate-sandbox-ledger on 127.0.0.1:7444, first checked by the ledger kit;
+#   PostgreSQL         the registrar's client rows and fingate-api's consents;
+#   kind               only for the ConfigMap fingate-definitions that fingate-api watches; the
+#                      program runs on the runner with the token of a service account.
+#
+# The suite (release-v5.3.4, one patch: the Open Banking UK profile accepts pushed authorisation
+# requests, as PRD-040 ran it) runs in docker compose (products/fingate/conformance/suite-compose.yaml).
+# Four plans: p2 = plain FAPI, p3 = Open Banking UK, each with private_key_jwt (pkjwt) and
+# tls_client_auth (mtls) clients.
+#
+# The verdict is products/fingate/conformance/expectations.yaml: a plan is red on a module that did
+# not finish, a failure PRD-040 did not record, a warning from a condition PRD-040 did not record,
+# or another number of modules. The job uploads each module's log and each plan's HTML export, and
+# the logs of every server; it never uploads the run folder, which holds the private keys.
+#
+# Started by hand only: one run takes hours, and the result is a statement about the product, not
+# about one pull request.
+
+on:
+  workflow_dispatch:
+    inputs:
+      plans:
+        description: the plans to run, comma separated
+        type: string
+        default: p2-pkjwt,p2-mtls,p3-pkjwt,p3-mtls
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fingate-conformance
+  cancel-in-progress: false
+
+env:
+  KEYCLOAK_IMAGE: quay.io/keycloak/keycloak:26.3.3@sha256:6a7217a100bd3e5de4063a27a538ef999a3c5a88c4b4ec0ffc0a642aee7b2597
+  SUITE_REPO: https://gitlab.com/openid/conformance-suite.git
+  SUITE_TAG: release-v5.3.4
+  SUITE_COMMIT: 23353b36957d6466010de767c812d2c91ed37638
+  MAVEN_IMAGE: maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+  PLANS: ${{ inputs.plans }}
+
+jobs:
+  conformance:
+    name: FAPI 1.0 Advanced — Keycloak, fingate-api and the sandbox ledger
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+        env:
+          POSTGRES_USER: fingate
+          POSTGRES_PASSWORD: fingate
+          POSTGRES_DB: fingate
+        options: >-
+          --health-cmd "pg_isready -U fingate"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 127.0.0.1:5432:5432
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/fingate/go.mod
+          cache-dependency-path: products/fingate/go.sum
+
+      - name: Folders
+        run: |
+          set -euo pipefail
+          {
+            echo "BIN=${RUNNER_TEMP}/bin"
+            echo "RUN=${RUNNER_TEMP}/run"
+            echo "SUITE_DIR=${RUNNER_TEMP}/conformance-suite"
+            echo "EVIDENCE=${RUNNER_TEMP}/evidence"
+            echo "LOGS=${RUNNER_TEMP}/evidence/logs"
+          } >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/bin" "${RUNNER_TEMP}/evidence/logs"
+
+      - name: Build fingate-api, the sandbox ledger, the ledger kit and the conformance program
+        working-directory: products/fingate
+        run: go build -o "$BIN/" ./cmd/fingate-api ./cmd/fingate-sandbox-ledger ./cmd/fingate-ledger-conformance ./conformance
+
+      - name: Build the consent extension
+        run: |
+          set -euo pipefail
+          docker run --rm --network none \
+            -v "$PWD/platform/keycloak/extensions/fapi-consent:/src:ro" \
+            --entrypoint /bin/bash "$KEYCLOAK_IMAGE" /src/build.sh > "$BIN/fapi-consent.jar"
+          sha256sum "$BIN/fapi-consent.jar"
+
+      - name: Fetch, patch and build the conformance suite
+        run: |
+          set -euo pipefail
+          git clone --quiet --branch "$SUITE_TAG" "$SUITE_REPO" "$SUITE_DIR"
+          got="$(git -C "$SUITE_DIR" rev-parse HEAD)"
+          if [ "$got" != "$SUITE_COMMIT" ]; then echo "::error::${SUITE_TAG} is ${got}, not ${SUITE_COMMIT}"; exit 1; fi
+          plan="$SUITE_DIR/src/main/java/net/openid/conformance/fapi1advancedfinal/FAPI1AdvancedFinalTestPlan.java"
+          grep -n -F 'if (par || jarm) {' "$plan"
+          sed -i 's/if (par || jarm) {/if (jarm) {/' "$plan"
+          if grep -q -F 'if (par || jarm) {' "$plan"; then echo "::error::the patch of ${plan} did not apply"; exit 1; fi
+          grep -n -F 'if (jarm) {' "$plan"
+          docker run --rm -v "$SUITE_DIR:/src" -w /src "$MAVEN_IMAGE" mvn -B -q -DskipTests package
+          ls -l "$SUITE_DIR/target/fapi-test-suite.jar"
+
+      - name: Names of the servers
+        run: echo "127.0.0.1 sso.fingate.test rs.fingate.test ledger.fingate.test" | sudo tee -a /etc/hosts
+
+      - name: Certificates, realm, definitions, client rows and plans
+        run: |
+          "$BIN/conformance" setup --out "$RUN" \
+            --realm-profile platform/keycloak/chart/templates/fapi-realm-profile.yaml
+
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0, the commit of v1
+        with:
+          cluster_name: fingate-conformance
+          version: v0.33.0
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+
+      - name: The definitions ConfigMap and fingate-api's service account
+        run: |
+          set -euo pipefail
+          kubectl create namespace conformance
+          kubectl -n conformance create configmap fingate-definitions --from-file=definitions.yaml="$RUN/definitions.yaml"
+          kubectl -n conformance create serviceaccount fingate-api
+          kubectl -n conformance create role fingate-definitions --verb=get,list,watch --resource=configmaps
+          kubectl -n conformance create rolebinding fingate-definitions --role=fingate-definitions --serviceaccount=conformance:fingate-api
+          kubectl -n conformance auth can-i watch configmaps --as=system:serviceaccount:conformance:fingate-api
+          # fingate-api reads the API server as a Pod does: the token and the authority in the
+          # service-account folder, the address in KUBERNETES_SERVICE_HOST and _PORT.
+          server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+          case "$server" in https://127.0.0.1:*) ;; *) echo "::error::the API server is ${server}, not on 127.0.0.1"; exit 1;; esac
+          sa=/var/run/secrets/kubernetes.io/serviceaccount
+          sudo mkdir -p "$sa"
+          kubectl -n conformance create token fingate-api --duration=6h | sudo tee "$sa/token" > /dev/null
+          kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d | sudo tee "$sa/ca.crt" > /dev/null
+          sudo chmod 0644 "$sa/token" "$sa/ca.crt"
+          {
+            echo "KUBERNETES_SERVICE_HOST=127.0.0.1"
+            echo "KUBERNETES_SERVICE_PORT=${server##*:}"
+          } >> "$GITHUB_ENV"
+
+      - name: Register the suite's clients
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' 'postgres://fingate:fingate@127.0.0.1:5432/fingate?sslmode=disable' > "$RUN/database-url"
+          "$BIN/conformance" register --out "$RUN" --database-url-file "$RUN/database-url"
+
+      - name: Start the sandbox ledger and check it with the ledger kit
+        run: |
+          set -euo pipefail
+          nohup "$BIN/fingate-sandbox-ledger" --listen 127.0.0.1:7444 \
+            --cert-file "$RUN/pki/server.pem" --key-file "$RUN/pki/server.key" > "$LOGS/ledger.log" 2>&1 &
+          "$BIN/fingate-sandbox-ledger" --print-kit-fixture > "$RUN/ledger-fixture.json"
+          for _ in $(seq 30); do (exec 3<> /dev/tcp/127.0.0.1/7444) 2> /dev/null && break; sleep 1; done
+          "$BIN/fingate-ledger-conformance" --target ledger.fingate.test:7444 \
+            --fixture "$RUN/ledger-fixture.json" --ca-file "$RUN/pki/server-ca.pem"
+
+      - name: Start Keycloak
+        run: |
+          set -euo pipefail
+          k=/opt/keycloak
+          # On the host network the container reads the runner's /etc/hosts, which names
+          # rs.fingate.test, the consent step's address of the authorisation API.
+          docker run -d --name keycloak --network host --user "$(id -u):0" \
+            -v "$BIN/fapi-consent.jar:$k/providers/fapi-consent.jar:ro" \
+            -v "$RUN/realm.json:$k/data/import/realm.json:ro" \
+            -v "$RUN/oidf.json:$k/conf/oidf.json:ro" \
+            -v "$RUN/pki:$k/conf/pki:ro" \
+            "$KEYCLOAK_IMAGE" start-dev --import-realm \
+            --http-port=9180 --https-port=9443 \
+            --https-certificate-file="$k/conf/pki/server.pem" \
+            --https-certificate-key-file="$k/conf/pki/server.key" \
+            --hostname=https://sso.fingate.test:9443 \
+            --truststore-paths="$k/conf/pki/server-ca.pem,$k/conf/pki/partner-ca.pem" \
+            --https-client-auth=request \
+            --spi-authenticator-fapi-consent-authz-url=https://rs.fingate.test:8081 \
+            --spi-authenticator-fapi-consent-identity-scheme=kit \
+            --spi-well-known-openid-configuration-openid-configuration-override="$k/conf/oidf.json" \
+            --spi-well-known-openid-configuration-include-client-scopes=true \
+            --spi-login-protocol-openid-connect-allow-multiple-audiences-for-jwt-client-authentication=true
+          "$BIN/conformance" wait --ca-file "$RUN/pki/server-ca.pem" --timeout 5m \
+            https://sso.fingate.test:9443/realms/conformance/.well-known/openid-configuration
+
+      - name: Start fingate-api
+        run: |
+          set -euo pipefail
+          nohup "$BIN/fingate-api" --listen :7443 --authz-listen 127.0.0.1:8081 --health-listen 127.0.0.1:9080 \
+            --cert-file "$RUN/pki/server.pem" --key-file "$RUN/pki/server.key" \
+            --client-ca-file "$RUN/pki/partner-ca.pem" --database-url-file "$RUN/database-url" \
+            --namespace conformance --profiles-dir products/fingate/profiles \
+            --issuer https://sso.fingate.test:9443/realms/conformance \
+            --jwks-url https://sso.fingate.test:9443/realms/conformance/protocol/openid-connect/certs \
+            --issuer-ca-file "$RUN/pki/server-ca.pem" --ledger-ca-file "$RUN/pki/server-ca.pem" \
+            > "$LOGS/fingate-api.log" 2>&1 &
+          "$BIN/conformance" wait --ca-file "$RUN/pki/server-ca.pem" --timeout 2m \
+            http://127.0.0.1:9080/readyz https://rs.fingate.test:8081/
+
+      - name: Start the conformance suite
+        run: |
+          set -euo pipefail
+          docker compose -f products/fingate/conformance/suite-compose.yaml up -d --build
+          "$BIN/conformance" wait --timeout 10m http://127.0.0.1:8080/api/runner/available
+
+      - name: Run the plans and judge them against PRD-040
+        run: |
+          "$BIN/conformance" run --out "$RUN" --suite http://127.0.0.1:8080 \
+            --expectations products/fingate/conformance/expectations.yaml \
+            --evidence "$EVIDENCE" --plans "$PLANS"
+
+      - name: Logs of the servers
+        if: always()
+        run: |
+          docker logs keycloak > "$LOGS/keycloak.log" 2>&1 || true
+          docker compose -f products/fingate/conformance/suite-compose.yaml logs --no-color > "$LOGS/suite.log" 2>&1 || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fingate-conformance-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 30
