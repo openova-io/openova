@@ -48815,7 +48815,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'Gate checks PRD-G05 and PRD-G06 are registered in the conformance suite at expected-fail and run in cloud: PRD-G05 walks a partner application through the open-banking sandbox journey with a token bound to its certificate and a consent the customer gives, and PRD-G06 proves that fingate refuses each token that breaks one rule with that rule, while a token that breaks none is served.'
 - id: PRD-507
