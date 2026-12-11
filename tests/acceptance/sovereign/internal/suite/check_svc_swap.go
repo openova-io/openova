@@ -59,6 +59,10 @@ import (
 //
 // The check writes two commits per move to the Organization's intent
 // repository; the Organization is removed at the end when it was created.
+//
+// The journey is the same for every capability with an in-cluster and a
+// managed implementation; an svcSwapCase holds what differs. SVC-G02 is
+// svcSwapG02; SVC-G05, the PostgreSQL swap, is in check_svc_postgres.go.
 const svcSwapID = "SVC-G02"
 
 const (
@@ -75,13 +79,6 @@ const (
 	// svcSwapContext selects the ObjectBuckets bp-object-bucket-managed
 	// renders for the Contexts of alias objects of the Organization.
 	svcSwapContext = "catalyst.openova.io/context-namespace=" + svcSwapOrg + ",catalyst.openova.io/context-alias=" + svcSwapAlias
-
-	// In catalyst-api, with its Git host and token, svcSwapRead reads the file
-	// $1 of the Organization's intent repository on main and svcSwapWrite
-	// commits the change on stdin to it; each prints the answer, then a line
-	// with the HTTP status.
-	svcSwapRead  = `curl -sS -w '\n%{http_code}' -H "Authorization: token $CATALYST_GITEA_TOKEN" "$CATALYST_GITEA_URL/api/v1/repos/` + svcSwapOrg + "/" + intentRepoName + `/contents/$1?ref=main"`
-	svcSwapWrite = `curl -sS -w '\n%{http_code}' -X POST -H "Authorization: token $CATALYST_GITEA_TOKEN" -H 'Content-Type: application/json' --data-binary @- "$CATALYST_GITEA_URL/api/v1/repos/` + svcSwapOrg + "/" + intentRepoName + `/contents"`
 
 	// svcSwapBaoLogin, in the OpenBao server, logs in through the role $role
 	// with the service account token $jwt; a login that fails prints one line
@@ -106,16 +103,6 @@ export BAO_TOKEN="$token"
   esac; fi
 done
 ` + svcSwapBaoRevoke
-	// svcSwapBaoWrite writes a binding at $1 with check-and-set at version 0,
-	// the write of every writer of a binding, and prints one line: "refused"
-	// (the path holds a version), "written", "denied" or "error ...".
-	svcSwapBaoWrite = svcSwapBaoLogin + `if out=$(bao kv put -mount=mounted -cas=0 "$1" provider=` + svcSwapID + ` 2>&1); then echo written
-else case "$out" in
-  *"check-and-set parameter did not match the current version"*) echo refused ;;
-  *"Code: 403"*) echo denied ;;
-  *) echo "error $(echo "$out" | tr '\n' ' ' | cut -c1-200)" ;;
-esac; fi
-` + svcSwapBaoRevoke
 
 	// svcSwapProducer is the producer identity of the bindings (bp-openbao,
 	// producers): role producer-binding, the service account object-bucket of
@@ -125,8 +112,73 @@ esac; fi
 	svcSwapNoProvider = "(no key provider)"
 )
 
-// svcSwapPath is the consumer's binding path, at any epoch.
-var svcSwapPath = regexp.MustCompile(`^mounted/data/` + svcSwapOrg + `/shared/binding-` + svcSwapAlias + `/e[1-9][0-9]*$`)
+// svcSwapCase is what one swap check is about: its identifier, the
+// Organization, the consumer Application and its alias, the capability, its
+// in-cluster and managed implementations, the key under spec.parameters of
+// the Contexts of both (their contextSchema.valuesKey) and the composites the
+// managed implementation creates for a Context.
+type svcSwapCase struct {
+	id, org, app, consumer, alias, capability string
+	inCluster, managed                        string
+	contexts                                  string
+	left                                      svcSwapLeft
+}
+
+// svcSwapLeft finds the composites of the managed implementation for the
+// consumer's Context: the resource listed in every namespace with the label
+// selector, of which the items of says count (every item when of is nil);
+// kind names them in a message and evidence is the key of the one left.
+type svcSwapLeft struct {
+	resource, selector, kind, evidence string
+	of                                 func(cs svcSwapCase, item kube.Object) bool
+}
+
+// svcSwapG02 is the object storage swap.
+var svcSwapG02 = svcSwapCase{id: svcSwapID, org: svcSwapOrg, app: svcSwapApp, consumer: svcSwapConsumer, alias: svcSwapAlias,
+	capability: "object-storage", inCluster: svcSwapInCluster, managed: svcSwapManaged, contexts: "buckets",
+	left: svcSwapLeft{resource: svcSwapBuckets, selector: svcSwapContext, kind: "ObjectBucket", evidence: "left_bucket"}}
+
+// backing is the backing element that binds the alias to a new instance of
+// the implementation impl.
+func (s svcSwapCase) backing(impl string) []map[string]any {
+	return []map[string]any{{"capability": s.capability, "alias": s.alias, "implementation": impl, "mode": "create"}}
+}
+
+// isContext says whether e is the consumer's Context.
+func (s svcSwapCase) isContext(e kube.Object) bool {
+	return e.Str("name") == s.app && e.Str("alias") == s.alias && e.Str("consumer", "namespace") == s.org
+}
+
+// path matches the consumer's binding path, at any epoch.
+func (s svcSwapCase) path() *regexp.Regexp {
+	return regexp.MustCompile(`^mounted/data/` + regexp.QuoteMeta(s.org) + `/shared/binding-` + regexp.QuoteMeta(s.alias) + `/e[1-9][0-9]*$`)
+}
+
+// svcSwapReadIn and svcSwapWriteIn run in catalyst-api, with its Git host and
+// token: the first reads the file $1 of the intent repository of org on main,
+// the second commits the change on stdin to it; each prints the answer, then
+// a line with the HTTP status.
+func svcSwapReadIn(org string) string {
+	return `curl -sS -w '\n%{http_code}' -H "Authorization: token $CATALYST_GITEA_TOKEN" "$CATALYST_GITEA_URL/api/v1/repos/` + org + "/" + intentRepoName + `/contents/$1?ref=main"`
+}
+
+func svcSwapWriteIn(org string) string {
+	return `curl -sS -w '\n%{http_code}' -X POST -H "Authorization: token $CATALYST_GITEA_TOKEN" -H 'Content-Type: application/json' --data-binary @- "$CATALYST_GITEA_URL/api/v1/repos/` + org + "/" + intentRepoName + `/contents"`
+}
+
+// svcSwapBaoWriteAs writes a binding at $1 with check-and-set at version 0,
+// the write of every writer of a binding, with the key provider id, and
+// prints one line: "refused" (the path holds a version), "written", "denied"
+// or "error ...".
+func svcSwapBaoWriteAs(id string) string {
+	return svcSwapBaoLogin + `if out=$(bao kv put -mount=mounted -cas=0 "$1" provider=` + id + ` 2>&1); then echo written
+else case "$out" in
+  *"check-and-set parameter did not match the current version"*) echo refused ;;
+  *"Code: 403"*) echo denied ;;
+  *) echo "error $(echo "$out" | tr '\n' ' ' | cut -c1-200)" ;;
+esac; fi
+` + svcSwapBaoRevoke
+}
 
 type svcSwapWaits struct{ moved, proof, every time.Duration }
 
@@ -146,35 +198,39 @@ type svcSwapGit interface {
 	commit(ctx context.Context, region kube.Region, message string, files ...svcSwapFile) (sha string, err error)
 }
 
+// svcSwapOpenBao reads and writes the bindings of the case in OpenBao.
+type svcSwapOpenBao interface {
+	// providers returns the key provider of the binding at each path, ""
+	// when the path holds no version and svcSwapNoProvider when its binding
+	// holds no key provider.
+	providers(ctx context.Context, region kube.Region, paths ...string) (map[string]string, error)
+	// overwrite writes a binding at path as the producer of the bindings, with
+	// check-and-set at version 0, and answers "refused" or "written".
+	overwrite(ctx context.Context, region kube.Region, path string) (string, error)
+}
+
 type svcSwapCheck struct {
 	kubectl kubectlFunc
 	ensure  func(ctx context.Context, cc *CheckContext, slug string) error
 	install func(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error
 	remove  func(ctx context.Context, cc *CheckContext, slug string) error
 	git     svcSwapGit
-	// providers returns the key provider of the binding at each path, ""
-	// when the path holds no version and svcSwapNoProvider when its binding
-	// holds no key provider.
-	providers func(ctx context.Context, region kube.Region, paths ...string) (map[string]string, error)
-	// overwrite writes a binding at path as the producer of the bindings, with
-	// check-and-set at version 0, and answers "refused" or "written".
-	overwrite func(ctx context.Context, region kube.Region, path string) (string, error)
-	waits     svcSwapWaits
+	bao     svcSwapOpenBao
+	waits   svcSwapWaits
+	cs      svcSwapCase
+}
+
+// svcSwapFor is the swap check of cs on the cluster, with the waits.
+func svcSwapFor(cs svcSwapCase, waits svcSwapWaits) svcSwapCheck {
+	return svcSwapCheck{kubectl: kube.Region.Run, ensure: EnsureOrganization, install: InstallBlueprintBacked, remove: RemoveOrganization,
+		git: svcSwapGitHost{kubectl: kube.Region.Run, cs: cs}, bao: svcSwapBao{kubectl: kube.Region.Run, cs: cs}, waits: waits, cs: cs}
 }
 
 func init() {
-	bao := svcSwapBao{kubectl: kube.Region.Run}
-	RegisterCheck(svcSwapCheck{kubectl: kube.Region.Run, ensure: EnsureOrganization, install: InstallBlueprintBacked, remove: RemoveOrganization,
-		git: svcSwapGitHost{kubectl: kube.Region.Run}, providers: bao.providers, overwrite: bao.overwrite, waits: svcSwapDefaultWaits})
+	RegisterCheck(svcSwapFor(svcSwapG02, svcSwapDefaultWaits))
 }
 
-func (svcSwapCheck) ID() string { return svcSwapID }
-
-// svcSwapBacking is the backing element that binds the alias to a new
-// instance of the implementation impl.
-func svcSwapBacking(impl string) []map[string]any {
-	return []map[string]any{{"capability": "object-storage", "alias": svcSwapAlias, "implementation": impl, "mode": "create"}}
-}
+func (c svcSwapCheck) ID() string { return c.cs.id }
 
 // svcSwapState is what one step leaves the next: the provider Application
 // that holds the consumer's Context and its binding path, during a move the
@@ -193,29 +249,30 @@ func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		return errors.New("the run has no region")
 	}
 	region := cc.Regions[0]
+	cs := c.cs
 	n := 0
 	step := func(name string, fn func(ev Evidence) error) bool {
 		n++
-		return checkStep(rec, svcSwapID, n, name, fn)
+		return checkStep(rec, cs.id, n, name, fn)
 	}
 	tried := false
 	at := &svcSwapState{}
-	ok := step("an Application "+svcSwapApp+" of "+svcSwapConsumer+" whose alias "+svcSwapAlias+" is backed by a new "+svcSwapInCluster+" is Ready in Organization "+svcSwapOrg, func(ev Evidence) error {
+	ok := step("an Application "+cs.app+" of "+cs.consumer+" whose alias "+cs.alias+" is backed by a new "+cs.inCluster+" is Ready in Organization "+cs.org, func(ev Evidence) error {
 		tried = true
-		if err := c.ensure(ctx, cc, svcSwapOrg); err != nil {
+		if err := c.ensure(ctx, cc, cs.org); err != nil {
 			return err
 		}
-		ev["organization"], ev["application"], ev["blueprint"], ev["backing"] = svcSwapOrg, svcSwapApp, svcSwapConsumer, svcSwapBacking(svcSwapInCluster)
-		return c.install(ctx, cc, svcSwapOrg, svcSwapConsumer, svcSwapApp, nil, svcSwapBacking(svcSwapInCluster))
+		ev["organization"], ev["application"], ev["blueprint"], ev["backing"] = cs.org, cs.app, cs.consumer, cs.backing(cs.inCluster)
+		return c.install(ctx, cc, cs.org, cs.consumer, cs.app, nil, cs.backing(cs.inCluster))
 	})
-	ok = ok && step("the function test of "+svcSwapApp+" passes on its binding, a Context of "+svcSwapInCluster+" whose binding "+svcSwapInCluster+" wrote; a second write there is refused", func(ev Evidence) error {
+	ok = ok && step("the function test of "+cs.app+" passes on its binding, a Context of "+cs.inCluster+" whose binding "+cs.inCluster+" wrote; a second write there is refused", func(ev Evidence) error {
 		return c.served(ctx, region, ev, at)
 	})
-	for _, m := range []struct{ from, to string }{{svcSwapInCluster, svcSwapManaged}, {svcSwapManaged, svcSwapInCluster}} {
-		ok = ok && step("a commit gives the Context of "+svcSwapApp+" to a new Application of "+m.to+" at the next epoch and binds "+svcSwapApp+" to it", func(ev Evidence) error {
+	for _, m := range []struct{ from, to string }{{cs.inCluster, cs.managed}, {cs.managed, cs.inCluster}} {
+		ok = ok && step("a commit gives the Context of "+cs.app+" to a new Application of "+m.to+" at the next epoch and binds "+cs.app+" to it", func(ev Evidence) error {
 			return c.move(ctx, region, ev, at, m.from, m.to)
 		})
-		ok = ok && step(m.to+" wrote the binding at the new path, a second write there is refused, and the function test of "+svcSwapApp+" passes on it, with a binding at every sample", func(ev Evidence) error {
+		ok = ok && step(m.to+" wrote the binding at the new path, a second write there is refused, and the function test of "+cs.app+" passes on it, with a binding at every sample", func(ev Evidence) error {
 			return c.switched(ctx, region, ev, at, m.from, m.to)
 		})
 		ok = ok && step("a commit takes the Context from "+m.from+": the old path is gone, the binding of "+m.to+" at the new path is kept, with a binding at every sample", func(ev Evidence) error {
@@ -223,11 +280,11 @@ func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		})
 	}
 	if tried {
-		step("the Organization "+svcSwapOrg+" is removed", func(ev Evidence) error {
-			ev["organization"] = svcSwapOrg
+		step("the Organization "+cs.org+" is removed", func(ev Evidence) error {
+			ev["organization"] = cs.org
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Minute)
 			defer cancel()
-			return c.remove(cleanup, cc, svcSwapOrg)
+			return c.remove(cleanup, cc, cs.org)
 		})
 	}
 	return nil
@@ -238,16 +295,16 @@ func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 // then wants the function test to pass.
 func (c svcSwapCheck) served(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState) error {
 	if _, err := poll(ctx, c.waits.moved, c.waits.every, func() (bool, string, error) {
-		holder, path, pending, err := c.bound(ctx, region, ev, svcSwapInCluster, svcSwapManaged, false)
+		holder, path, pending, err := c.bound(ctx, region, ev, c.cs.inCluster, c.cs.managed, false)
 		if err != nil || pending != "" {
 			return false, pending, err
 		}
-		providers, err := c.providers(ctx, region, path)
+		providers, err := c.bao.providers(ctx, region, path)
 		if err != nil {
 			return false, err.Error(), nil
 		}
 		ev["providers"] = providers
-		if pending, err := svcSwapProvidedBy(providers[path], path, svcSwapInCluster); err != nil || pending != "" {
+		if pending, err := svcSwapProvidedBy(providers[path], path, c.cs.inCluster); err != nil || pending != "" {
 			return false, pending, err
 		}
 		at.holder, at.path = holder, path
@@ -255,7 +312,7 @@ func (c svcSwapCheck) served(ctx context.Context, region kube.Region, ev Evidenc
 	}); err != nil {
 		return err
 	}
-	if err := c.held(ctx, region, ev, at.path, svcSwapInCluster); err != nil {
+	if err := c.held(ctx, region, ev, at.path, c.cs.inCluster); err != nil {
 		return err
 	}
 	return c.proof(ctx, region, ev, at, nil)
@@ -280,7 +337,7 @@ func svcSwapProvidedBy(provider, path, impl string) (string, error) {
 // measured is retried.
 func (c svcSwapCheck) held(ctx context.Context, region kube.Region, ev Evidence, path, impl string) error {
 	_, err := poll(ctx, c.waits.moved, c.waits.every, func() (bool, string, error) {
-		answer, err := c.overwrite(ctx, region, path)
+		answer, err := c.bao.overwrite(ctx, region, path)
 		if err != nil {
 			return false, "the second write on " + path + " is not measured: " + err.Error(), nil
 		}
@@ -288,7 +345,7 @@ func (c svcSwapCheck) held(ctx context.Context, region kube.Region, ev Evidence,
 		if answer != "refused" {
 			return false, "", fmt.Errorf("a second write on %s, which holds the binding of %s, was %s; one binding path has one writer", path, impl, answer)
 		}
-		providers, err := c.providers(ctx, region, path)
+		providers, err := c.bao.providers(ctx, region, path)
 		if err != nil {
 			return false, err.Error(), nil
 		}
@@ -312,9 +369,10 @@ func (c svcSwapCheck) move(ctx context.Context, region kube.Region, ev Evidence,
 		return fmt.Errorf("the binding path %q has no epoch", at.path)
 	}
 	at.next = at.path[:i] + "/e" + strconv.Itoa(epoch+1)
-	at.newHolder = svcSwapApp + "-" + svcSwapAlias + "-e" + strconv.Itoa(epoch+1)
+	cs := c.cs
+	at.newHolder = cs.app + "-" + cs.alias + "-e" + strconv.Itoa(epoch+1)
 	ev["from"], ev["to"], ev["holder"], ev["path"], ev["new_holder"], ev["new_path"] = from, to, at.holder, at.path, at.newHolder, at.next
-	consumer, consumerSHA, err := c.git.read(ctx, region, svcSwapIntent(svcSwapApp))
+	consumer, consumerSHA, err := c.git.read(ctx, region, svcSwapIntent(cs.app))
 	if err != nil {
 		return err
 	}
@@ -328,14 +386,14 @@ func (c svcSwapCheck) move(ctx context.Context, region kube.Region, ev Evidence,
 		return fmt.Errorf("the Blueprint %s has no spec.version: %v", to, err)
 	}
 	var moved map[string]any
-	buckets, _ := kube.Object(old).Get("spec", "parameters", "buckets").([]any)
-	for _, b := range buckets {
-		if e, ok := b.(map[string]any); ok && svcSwapIsContext(e) {
+	held, _ := kube.Object(old).Get("spec", "parameters", cs.contexts).([]any)
+	for _, b := range held {
+		if e, ok := b.(map[string]any); ok && cs.isContext(e) {
 			moved = svcSwapCopy(e)
 		}
 	}
 	if moved == nil {
-		return fmt.Errorf("the file %s holds no Context of %s", svcSwapIntent(at.holder), svcSwapApp)
+		return fmt.Errorf("the file %s holds no Context of %s", svcSwapIntent(at.holder), cs.app)
 	}
 	binding, _ := moved["binding"].(map[string]any)
 	if binding == nil {
@@ -346,7 +404,7 @@ func (c svcSwapCheck) move(ctx context.Context, region kube.Region, ev Evidence,
 	spec, _ := old["spec"].(map[string]any)
 	spec = svcSwapCopy(spec)
 	spec["blueprintRef"] = map[string]any{"name": to, "version": version}
-	spec["parameters"] = map[string]any{"buckets": []any{moved}}
+	spec["parameters"] = map[string]any{cs.contexts: []any{moved}}
 	labels := map[string]any{}
 	if l, ok := kube.Object(old).Get("metadata", "labels").(map[string]any); ok {
 		for k, v := range l {
@@ -360,15 +418,15 @@ func (c svcSwapCheck) move(ctx context.Context, region kube.Region, ev Evidence,
 		}
 	}
 	holder := map[string]any{"apiVersion": old["apiVersion"], "kind": old["kind"],
-		"metadata": map[string]any{"name": at.newHolder, "namespace": svcSwapOrg, "labels": labels}, "spec": spec}
-	bind, ok := kube.Object(consumer).Get("spec", "parameters", "bindings", svcSwapAlias).(map[string]any)
+		"metadata": map[string]any{"name": at.newHolder, "namespace": cs.org, "labels": labels}, "spec": spec}
+	bind, ok := kube.Object(consumer).Get("spec", "parameters", "bindings", cs.alias).(map[string]any)
 	if !ok {
-		return fmt.Errorf("the file %s has no binding %s", svcSwapIntent(svcSwapApp), svcSwapAlias)
+		return fmt.Errorf("the file %s has no binding %s", svcSwapIntent(cs.app), cs.alias)
 	}
 	bind["path"] = at.next
-	sha, err := c.git.commit(ctx, region, fmt.Sprintf("SVC-G02: the Context of %s at %s on %s, an Application of %s", svcSwapApp, at.next, at.newHolder, to),
+	sha, err := c.git.commit(ctx, region, fmt.Sprintf("%s: the Context of %s at %s on %s, an Application of %s", cs.id, cs.app, at.next, at.newHolder, to),
 		svcSwapFile{op: "create", path: svcSwapIntent(at.newHolder), content: holder},
-		svcSwapFile{op: "update", path: svcSwapIntent(svcSwapApp), sha: consumerSHA, content: consumer})
+		svcSwapFile{op: "update", path: svcSwapIntent(cs.app), sha: consumerSHA, content: consumer})
 	ev["commit"] = sha
 	return err
 }
@@ -391,7 +449,7 @@ func (c svcSwapCheck) switched(ctx context.Context, region kube.Region, ev Evide
 			return false, pending, err
 		}
 		if holder != at.newHolder || path != at.next {
-			return false, "", fmt.Errorf("%s is bound through %s at %s; want %s at %s", svcSwapApp, holder, path, at.newHolder, at.next)
+			return false, "", fmt.Errorf("%s is bound through %s at %s; want %s at %s", c.cs.app, holder, path, at.newHolder, at.next)
 		}
 		return true, "", nil
 	}); err != nil {
@@ -415,20 +473,21 @@ func (c svcSwapCheck) release(ctx context.Context, region kube.Region, ev Eviden
 	if err != nil {
 		return err
 	}
+	cs := c.cs
 	params, _ := kube.Object(old).Get("spec", "parameters").(map[string]any)
-	buckets, _ := params["buckets"].([]any)
+	held, _ := params[cs.contexts].([]any)
 	kept := []any{}
-	for _, b := range buckets {
-		if e, ok := b.(map[string]any); ok && svcSwapIsContext(e) {
+	for _, b := range held {
+		if e, ok := b.(map[string]any); ok && cs.isContext(e) {
 			continue
 		}
 		kept = append(kept, b)
 	}
-	if params == nil || len(kept) == len(buckets) {
-		return fmt.Errorf("the file %s holds no Context of %s", svcSwapIntent(at.holder), svcSwapApp)
+	if params == nil || len(kept) == len(held) {
+		return fmt.Errorf("the file %s holds no Context of %s", svcSwapIntent(at.holder), cs.app)
 	}
-	params["buckets"] = kept
-	commit, err := c.git.commit(ctx, region, fmt.Sprintf("SVC-G02: the Context of %s leaves %s, an Application of %s", svcSwapApp, at.holder, from),
+	params[cs.contexts] = kept
+	commit, err := c.git.commit(ctx, region, fmt.Sprintf("%s: the Context of %s leaves %s, an Application of %s", cs.id, cs.app, at.holder, from),
 		svcSwapFile{op: "update", path: svcSwapIntent(at.holder), sha: sha, content: old})
 	ev["commit"] = commit
 	if err != nil {
@@ -447,7 +506,7 @@ func (c svcSwapCheck) release(ctx context.Context, region kube.Region, ev Eviden
 			return false, pending, err
 		}
 		if holder != at.newHolder || path != at.next {
-			return false, "", fmt.Errorf("%s is bound through %s at %s; want %s at %s", svcSwapApp, holder, path, at.newHolder, at.next)
+			return false, "", fmt.Errorf("%s is bound through %s at %s; want %s at %s", cs.app, holder, path, at.newHolder, at.next)
 		}
 		if pending, err := c.removed(ctx, region, ev, at.holder, from); err != nil || pending != "" {
 			return false, pending, err
@@ -468,7 +527,7 @@ func (c svcSwapCheck) release(ctx context.Context, region kube.Region, ev Eviden
 // holds the binding of from nor the new path the one of to; a read that fails
 // is a pending sample.
 func (c svcSwapCheck) sample(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState, from, to string) (map[string]string, string, error) {
-	providers, err := c.providers(ctx, region, at.path, at.next)
+	providers, err := c.bao.providers(ctx, region, at.path, at.next)
 	if err != nil {
 		return nil, err.Error(), nil
 	}
@@ -481,13 +540,9 @@ func (c svcSwapCheck) sample(ctx context.Context, region kube.Region, ev Evidenc
 		}
 	}
 	if providers[at.path] != from && providers[at.next] != to {
-		return nil, "", fmt.Errorf("neither the binding of %s at %s nor the one of %s at %s is there: %s has no binding", from, at.path, to, at.next, svcSwapApp)
+		return nil, "", fmt.Errorf("neither the binding of %s at %s nor the one of %s at %s is there: %s has no binding", from, at.path, to, at.next, c.cs.app)
 	}
 	return providers, "", nil
-}
-
-func svcSwapIsContext(e kube.Object) bool {
-	return e.Str("name") == svcSwapApp && e.Str("alias") == svcSwapAlias && e.Str("consumer", "namespace") == svcSwapOrg
 }
 
 func svcSwapCopy(v map[string]any) map[string]any {
@@ -497,13 +552,14 @@ func svcSwapCopy(v map[string]any) map[string]any {
 	return out
 }
 
-// bound reads the Applications of the Organization: the consumer binds
-// object-storage v1 under its alias at its binding path, exactly one
+// bound reads the Applications of the Organization: the consumer binds the
+// capability at contract v1 under its alias at its binding path, exactly one
 // Application of to holds a Context of the consumer at that path, and, unless
 // moving, none of from does. It returns the holder and the path, or why the
 // move is not visible yet.
 func (c svcSwapCheck) bound(ctx context.Context, region kube.Region, ev Evidence, to, from string, moving bool) (holder, path, pending string, err error) {
-	out, err := c.kubectl(region, ctx, nil, "-n", svcSwapOrg, "get", svcSwapApps, "-o", "json")
+	cs := c.cs
+	out, err := c.kubectl(region, ctx, nil, "-n", cs.org, "get", svcSwapApps, "-o", "json")
 	if err != nil {
 		return "", "", err.Error(), nil
 	}
@@ -511,21 +567,21 @@ func (c svcSwapCheck) bound(ctx context.Context, region kube.Region, ev Evidence
 		Items []kube.Object `json:"items"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
-		return "", "", "", fmt.Errorf("the Applications of %s are not JSON: %v", svcSwapOrg, err)
+		return "", "", "", fmt.Errorf("the Applications of %s are not JSON: %v", cs.org, err)
 	}
 	var consumer kube.Object
 	holders := map[string][]string{}
 	contexts := map[string]kube.Object{}
 	for _, a := range list.Items {
-		if a.Name() == svcSwapApp {
+		if a.Name() == cs.app {
 			consumer = a
 		}
 		blueprint := a.Str("spec", "blueprintRef", "name")
 		if blueprint != to && blueprint != from {
 			continue
 		}
-		for _, e := range a.Objects("spec", "parameters", "buckets") {
-			if svcSwapIsContext(e) {
+		for _, e := range a.Objects("spec", "parameters", cs.contexts) {
+			if cs.isContext(e) {
 				holders[blueprint] = append(holders[blueprint], a.Name())
 				contexts[a.Name()] = e
 			}
@@ -533,28 +589,28 @@ func (c svcSwapCheck) bound(ctx context.Context, region kube.Region, ev Evidence
 	}
 	ev["holders"] = holders
 	if consumer == nil {
-		return "", "", "", fmt.Errorf("no Application %s in namespace %s", svcSwapApp, svcSwapOrg)
+		return "", "", "", fmt.Errorf("no Application %s in namespace %s", cs.app, cs.org)
 	}
-	b, _ := consumer.Get("spec", "parameters", "bindings", svcSwapAlias).(map[string]any)
+	b, _ := consumer.Get("spec", "parameters", "bindings", cs.alias).(map[string]any)
 	bind := kube.Object(b)
 	path = bind.Str("path")
 	ev["binding"] = b
-	if bind.Str("capability") != "object-storage" || bind.Str("contract") != "v1" || bind.Str("mountPath") != "/bindings/"+svcSwapAlias || !svcSwapPath.MatchString(path) {
-		return "", "", "", fmt.Errorf("the binding %s of %s is %v; want capability object-storage, contract v1, mountPath /bindings/%s and a path %s", svcSwapAlias, svcSwapApp, b, svcSwapAlias, svcSwapPath)
+	if bind.Str("capability") != cs.capability || bind.Str("contract") != "v1" || bind.Str("mountPath") != "/bindings/"+cs.alias || !cs.path().MatchString(path) {
+		return "", "", "", fmt.Errorf("the binding %s of %s is %v; want capability %s, contract v1, mountPath /bindings/%s and a path %s", cs.alias, cs.app, b, cs.capability, cs.alias, cs.path())
 	}
 	switch got := holders[to]; {
 	case len(got) > 1:
-		return "", "", "", fmt.Errorf("%d Applications of %s hold a Context of %s: %v; want one", len(got), to, svcSwapApp, got)
+		return "", "", "", fmt.Errorf("%d Applications of %s hold a Context of %s: %v; want one", len(got), to, cs.app, got)
 	case len(got) == 0:
-		return "", "", fmt.Sprintf("no Application of %s holds a Context of %s", to, svcSwapApp), nil
+		return "", "", fmt.Sprintf("no Application of %s holds a Context of %s", to, cs.app), nil
 	case len(holders[from]) > 0 && !moving:
-		return "", "", fmt.Sprintf("%v of %s still hold a Context of %s", holders[from], from, svcSwapApp), nil
+		return "", "", fmt.Sprintf("%v of %s still hold a Context of %s", holders[from], from, cs.app), nil
 	}
 	holder = holders[to][0]
 	e := contexts[holder]
 	ev["holder"], ev["context"] = holder, map[string]any(e)
-	if e.Str("capability") != "object-storage" || e.Str("contract") != "v1" || e.Str("binding", "path") != path {
-		return "", "", "", fmt.Errorf("the Context %s of %s names capability %q contract %q path %q; want object-storage, v1 and %s", svcSwapApp, holder, e.Str("capability"), e.Str("contract"), e.Str("binding", "path"), path)
+	if e.Str("capability") != cs.capability || e.Str("contract") != "v1" || e.Str("binding", "path") != path {
+		return "", "", "", fmt.Errorf("the Context %s of %s names capability %q contract %q path %q; want %s, v1 and %s", cs.app, holder, e.Str("capability"), e.Str("contract"), e.Str("binding", "path"), cs.capability, path)
 	}
 	return holder, path, "", nil
 }
@@ -562,9 +618,10 @@ func (c svcSwapCheck) bound(ctx context.Context, region kube.Region, ev Evidence
 // removed says why the previous holder, an Application of from, has not
 // applied the removal of the consumer's Context yet, or "" when it has: each
 // of its HelmReleases is Ready at its generation and, for the managed
-// implementation, no ObjectBucket of the Context is left.
+// implementation, no composite of the Context is left.
 func (c svcSwapCheck) removed(ctx context.Context, region kube.Region, ev Evidence, holder, from string) (string, error) {
-	out, err := c.kubectl(region, ctx, nil, "-n", svcSwapOrg, "get", svcSwapReleases, "-l", secAppAppLabel+"="+holder, "-o", "json")
+	cs := c.cs
+	out, err := c.kubectl(region, ctx, nil, "-n", cs.org, "get", svcSwapReleases, "-l", secAppAppLabel+"="+holder, "-o", "json")
 	if err != nil {
 		return err.Error(), nil
 	}
@@ -589,23 +646,25 @@ func (c svcSwapCheck) removed(ctx context.Context, region kube.Region, ev Eviden
 			return fmt.Sprintf("%s is not Ready: %s", hr.Name(), nonEmpty(message, "no Ready condition")), nil
 		}
 	}
-	if from != svcSwapManaged {
+	if from != cs.managed {
 		return "", nil
 	}
-	out, err = c.kubectl(region, ctx, nil, "get", svcSwapBuckets, "-A", "-l", svcSwapContext, "-o", "json")
+	out, err = c.kubectl(region, ctx, nil, "get", cs.left.resource, "-A", "-l", cs.left.selector, "-o", "json")
 	if err != nil {
 		return err.Error(), nil
 	}
-	var buckets struct {
+	var composites struct {
 		Items []kube.Object `json:"items"`
 	}
-	if err := json.Unmarshal(out, &buckets); err != nil {
-		return "", fmt.Errorf("the ObjectBuckets of %s are not JSON: %v", svcSwapOrg, err)
+	if err := json.Unmarshal(out, &composites); err != nil {
+		return "", fmt.Errorf("the %ss of %s are not JSON: %v", cs.left.kind, cs.org, err)
 	}
-	if len(buckets.Items) > 0 {
-		left := buckets.Items[0]
-		ev["left_bucket"] = left.Namespace() + "/" + left.Name()
-		return fmt.Sprintf("the ObjectBucket %s/%s of the Context is still there", left.Namespace(), left.Name()), nil
+	for _, left := range composites.Items {
+		if cs.left.of != nil && !cs.left.of(cs, left) {
+			continue
+		}
+		ev[cs.left.evidence] = left.Namespace() + "/" + left.Name()
+		return fmt.Sprintf("the %s %s/%s of the Context is still there", cs.left.kind, left.Namespace(), left.Name()), nil
 	}
 	return "", nil
 }
@@ -623,7 +682,7 @@ func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence
 				return false, "", err
 			}
 		}
-		out, err := c.kubectl(region, ctx, nil, "-n", svcSwapOrg, "get", svcSwapReleases, "-l", secAppAppLabel+"="+svcSwapApp, "-o", "json")
+		out, err := c.kubectl(region, ctx, nil, "-n", c.cs.org, "get", svcSwapReleases, "-l", secAppAppLabel+"="+c.cs.app, "-o", "json")
 		if err != nil {
 			return false, err.Error(), nil
 		}
@@ -631,10 +690,10 @@ func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence
 			Items []kube.Object `json:"items"`
 		}
 		if err := json.Unmarshal(out, &list); err != nil {
-			return false, "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", svcSwapApp, err)
+			return false, "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", c.cs.app, err)
 		}
 		if len(list.Items) == 0 {
-			return false, fmt.Sprintf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, svcSwapApp, svcSwapOrg), nil
+			return false, fmt.Sprintf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, c.cs.app, c.cs.org), nil
 		}
 		pending := ""
 		for _, hr := range list.Items {
@@ -667,16 +726,19 @@ func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence
 
 // svcSwapGitHost reads and commits through catalyst-api, with its Git host
 // and token; a file read is decoded from YAML by kubectl on the client side.
-type svcSwapGitHost struct{ kubectl kubectlFunc }
+type svcSwapGitHost struct {
+	kubectl kubectlFunc
+	cs      svcSwapCase
+}
 
 func (g svcSwapGitHost) read(ctx context.Context, region kube.Region, path string) (map[string]any, string, error) {
-	out, err := g.kubectl(region, ctx, nil, "-n", "catalyst-system", "exec", "deploy/catalyst-api", "--", "sh", "-c", svcSwapRead, "sh", path)
+	out, err := g.kubectl(region, ctx, nil, "-n", "catalyst-system", "exec", "deploy/catalyst-api", "--", "sh", "-c", svcSwapReadIn(g.cs.org), "sh", path)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s of %s/%s: %v", path, svcSwapOrg, intentRepoName, err)
+		return nil, "", fmt.Errorf("read %s of %s/%s: %v", path, g.cs.org, intentRepoName, err)
 	}
 	answer, status := cldG04Status(out)
 	if status != "200" {
-		return nil, "", fmt.Errorf("read %s of %s/%s: HTTP %s %s", path, svcSwapOrg, intentRepoName, status, cldG04Short(answer))
+		return nil, "", fmt.Errorf("read %s of %s/%s: HTTP %s %s", path, g.cs.org, intentRepoName, status, cldG04Short(answer))
 	}
 	var file struct {
 		Content string `json:"content"`
@@ -727,9 +789,9 @@ func (g svcSwapGitHost) commit(ctx context.Context, region kube.Region, message 
 	if err != nil {
 		return "", err
 	}
-	out, err := g.kubectl(region, ctx, bytes.NewReader(body), "-n", "catalyst-system", "exec", "-i", "deploy/catalyst-api", "--", "sh", "-c", svcSwapWrite)
+	out, err := g.kubectl(region, ctx, bytes.NewReader(body), "-n", "catalyst-system", "exec", "-i", "deploy/catalyst-api", "--", "sh", "-c", svcSwapWriteIn(g.cs.org))
 	if err != nil {
-		return "", fmt.Errorf("commit to %s/%s: %v", svcSwapOrg, intentRepoName, err)
+		return "", fmt.Errorf("commit to %s/%s: %v", g.cs.org, intentRepoName, err)
 	}
 	answer, status := cldG04Status(out)
 	var done struct {
@@ -738,7 +800,7 @@ func (g svcSwapGitHost) commit(ctx context.Context, region kube.Region, message 
 		} `json:"commit"`
 	}
 	if status != "201" || json.Unmarshal(answer, &done) != nil || done.Commit.SHA == "" {
-		return "", fmt.Errorf("commit to %s/%s: HTTP %s %s", svcSwapOrg, intentRepoName, status, cldG04Short(answer))
+		return "", fmt.Errorf("commit to %s/%s: HTTP %s %s", g.cs.org, intentRepoName, status, cldG04Short(answer))
 	}
 	return done.Commit.SHA, nil
 }
@@ -749,23 +811,26 @@ func (g svcSwapGitHost) commit(ctx context.Context, region kube.Region, message 
 // writes a binding with a token of the producer's service account and the
 // producer role, whose policy creates below mounted/data/+/shared/binding-*
 // and reads no value.
-type svcSwapBao struct{ kubectl kubectlFunc }
+type svcSwapBao struct {
+	kubectl kubectlFunc
+	cs      svcSwapCase
+}
 
 func (b svcSwapBao) providers(ctx context.Context, region kube.Region, paths ...string) (map[string]string, error) {
-	lines, err := b.run(ctx, region, svcSwapOrg, "default", "workload", svcSwapBaoRead, paths...)
+	lines, err := b.run(ctx, region, b.cs.org, "default", "workload", svcSwapBaoRead, paths...)
 	if err != nil {
 		return nil, err
 	}
-	return svcSwapProviders(lines, paths)
+	return svcSwapProviders(b.cs.org, lines, paths)
 }
 
 func (b svcSwapBao) overwrite(ctx context.Context, region kube.Region, path string) (string, error) {
-	lines, err := b.run(ctx, region, svcSwapProducerNS, svcSwapProducerSA, svcSwapProducerRole, svcSwapBaoWrite, path)
+	lines, err := b.run(ctx, region, svcSwapProducerNS, svcSwapProducerSA, svcSwapProducerRole, svcSwapBaoWriteAs(b.cs.id), path)
 	return svcSwapWritten(lines, err, path)
 }
 
 // run logs in through role with a token of the service account ns/sa, runs
-// script on args, one line of answer per arg (svcSwapBaoWrite: one in all), and
+// script on args, one line of answer per arg (svcSwapBaoWriteAs: one in all), and
 // returns the lines; a failed login or revoke is an error, the lines before a
 // failed revoke are returned with it.
 func (b svcSwapBao) run(ctx context.Context, region kube.Region, ns, sa, role, script string, args ...string) ([]string, error) {
@@ -805,8 +870,9 @@ func svcSwapLines(out []byte, role string) ([]string, error) {
 	return lines, nil
 }
 
-// svcSwapProviders parses the lines of svcSwapBaoRead, one per path.
-func svcSwapProviders(lines, paths []string) (map[string]string, error) {
+// svcSwapProviders parses the lines of svcSwapBaoRead, one per path, read
+// with the workload role of org.
+func svcSwapProviders(org string, lines, paths []string) (map[string]string, error) {
 	if len(lines) != len(paths) {
 		return nil, fmt.Errorf("OpenBao answered %d lines for %d paths: %q", len(lines), len(paths), lines)
 	}
@@ -820,7 +886,7 @@ func svcSwapProviders(lines, paths []string) (map[string]string, error) {
 		case strings.HasPrefix(line, "ok ") && strings.TrimSpace(line[3:]) != "":
 			providers[p] = strings.TrimSpace(line[3:])
 		case line == "denied":
-			return nil, fmt.Errorf("the workload role of %s may not read %s", svcSwapOrg, p)
+			return nil, fmt.Errorf("the workload role of %s may not read %s", org, p)
 		default:
 			return nil, fmt.Errorf("the key provider of %s: %s", p, line)
 		}
@@ -828,7 +894,7 @@ func svcSwapProviders(lines, paths []string) (map[string]string, error) {
 	return providers, nil
 }
 
-// svcSwapWritten parses the answer of svcSwapBaoWrite on path: "refused" or
+// svcSwapWritten parses the answer of svcSwapBaoWriteAs on path: "refused" or
 // "written". A write OpenBao accepted is "written" even when the revoke
 // after it failed: the path holds a version more.
 func svcSwapWritten(lines []string, err error, path string) (string, error) {

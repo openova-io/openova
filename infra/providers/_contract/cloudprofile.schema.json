@@ -228,6 +228,16 @@
                 "available": {"type": "boolean"},
                 "reason": {"type": "string", "minLength": 1, "description": "Why the service is not offered, shown where the implementation is refused."}
               }
+            },
+            "postgresinstances": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["available"],
+              "description": "The cloud's managed PostgreSQL service, used by bp-postgres-managed. Reader: capability.CloudServices (SVC-330).",
+              "properties": {
+                "available": {"type": "boolean"},
+                "reason": {"type": "string", "minLength": 1, "description": "Why the service is not offered, shown where the implementation is refused."}
+              }
             }
           }
         },

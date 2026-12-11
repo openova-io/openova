@@ -1,0 +1,13 @@
+# Read by scripts/check-no-nodeports.sh and chart/tests/render.sh only. At its defaults this chart
+# renders nothing (no Context), so the guard renders it a second time with these values, in namespace
+# default, and scans that render for a NodePort. One Context switches on the chart's one template;
+# namespace is default because a release with Contexts must run in the namespace this value names.
+namespace: default
+databases:
+  - name: probe
+    capability: postgres
+    contract: v1
+    alias: database
+    consumer: {blueprint: bp-capability-probe, application: probe, namespace: acme, mode: shared}
+    binding:
+      path: mounted/data/acme/shared/binding-database/e1

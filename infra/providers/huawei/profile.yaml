@@ -37,9 +37,10 @@ spec:
   bootstrap: {userDataLimitBytes: 32768}
   identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
-  # The Object Storage Service of the cloud (bp-object-bucket-managed). An installation without it
-  # sets services.objectbuckets {available: false, reason: ...}.
-  services: {objectbuckets: {available: true}}
+  # The Object Storage Service of the cloud (bp-object-bucket-managed) and its managed PostgreSQL
+  # service (bp-postgres-managed; offered per the lab outcome docs/ledger/plan/spikes/SVC-315.md).
+  # An installation without one sets services.<key> {available: false, reason: ...}.
+  services: {objectbuckets: {available: true}, postgresinstances: {available: true}}
   # objectbucket: the unit day2/objectbucket and the Composition
   # objectbucket-native of the pack's overlay (CLD-221). postgresinstance: the
   # unit day2/postgresinstance and the Composition postgresinstance-native

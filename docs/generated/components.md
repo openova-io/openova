@@ -80,6 +80,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/opentelemetry-operator | bp-opentelemetry-operator | bp-opentelemetry-operator | unlisted | 19c |
 | platform/plane-isolation | bp-plane-isolation | bp-plane-isolation | unlisted | 26b |
 | platform/postgres | bp-postgres | bp-postgres | listed | 16a, 16c, 16d |
+| platform/postgres-managed | bp-postgres-managed | bp-postgres-managed | unlisted | - |
 | platform/powerdns | bp-powerdns | bp-powerdns | unlisted | 11 |
 | platform/powerdns-admin | bp-powerdns-admin | bp-powerdns-admin | unlisted | 11a |
 | platform/qa-app | bp-qa-app | bp-qa-app | unlisted | - |

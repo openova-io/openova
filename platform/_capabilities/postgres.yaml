@@ -10,7 +10,7 @@ metadata:
 spec:
   title: PostgreSQL database
   defaultImplementation: bp-postgres
-  compositeKind: PostgresDatabase
+  compositeKind: PostgresInstance
   contracts:
     - version: v1
       status: current

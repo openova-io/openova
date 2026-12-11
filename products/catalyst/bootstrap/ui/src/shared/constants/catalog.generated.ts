@@ -3385,6 +3385,40 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-postgres-managed",
+    "slug": "postgres-managed",
+    "title": "PostgreSQL (managed)",
+    "summary": "One server of the cloud's own PostgreSQL service, with one database and one owner role per consumer.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": true,
+    "contextSchema": {
+      "kind": "db",
+      "valuesKey": "databases",
+      "needs": [
+        "name"
+      ],
+      "produces": [
+        "binding"
+      ]
+    },
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-powerdns",
     "slug": "powerdns",
     "title": "PowerDNS",
@@ -4749,6 +4783,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/opentelemetry/blueprint.yaml",
   "platform/ops-records/blueprint.yaml",
   "platform/plane-isolation/blueprint.yaml",
+  "platform/postgres-managed/blueprint.yaml",
   "platform/postgres/blueprint.yaml",
   "platform/powerdns-admin/blueprint.yaml",
   "platform/powerdns/blueprint.yaml",

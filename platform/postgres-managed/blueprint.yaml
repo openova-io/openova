@@ -1,0 +1,34 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-postgres-managed
+spec:
+  version: 0.1.0
+  class: data-service
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: PostgreSQL (managed)
+    summary: One server of the cloud's own PostgreSQL service, with one database and one owner role per consumer.
+  provides:
+    - capability: postgres
+      contract: v1
+      implementation: cloud-native
+  shareable: true
+  contextSchema:
+    kind: db
+    valuesKey: databases
+    needs: [name]
+    produces: [binding]
+  # One PostgresInstance per Application in catalyst-infra (chart value namespace), where the pack's
+  # Composition finds its variable files; one server serves every consumer, as in-cluster.
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: '{{.AppName}}-{{.InstanceID}}'
+    isolationLevel: namespace
+  manifests:
+    chart: bp-postgres-managed
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}
