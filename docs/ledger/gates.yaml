@@ -2075,23 +2075,25 @@ checks:
 - id: PRD-G05
   title: Open-banking sandbox journey
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Open-banking sandbox journey
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_fingate.go
   implemented_by: PRD-506
   delivered_by: PRD-507
 - id: PRD-G06
   title: Open-banking token negatives
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Open-banking token negatives
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_fingate.go
   implemented_by: PRD-506
   delivered_by: PRD-507
 - id: PRD-G07
