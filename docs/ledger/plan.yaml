@@ -27708,8 +27708,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 80
-    lines: 7800
+    files: 90
+    lines: 8800
   repeatable: false
   ticket_rev: 2
   dropped: false
