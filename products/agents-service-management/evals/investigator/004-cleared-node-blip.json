@@ -1,0 +1,19 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000004", "title": "worker-2 not ready", "severity": 4, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["node/worker-2"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "node-not-ready", "entity": "node/worker-2", "title": "worker-2 was NotReady for 40 seconds and is Ready again; no pod moved", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:00:40Z", "state": "cleared", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"severity": 4, "summary": "worker-2 was not ready for 40 seconds and recovered by itself before any pod moved; nothing reached the users. A short loss of the node's heartbeat is the likely cause.", "evidence": ["Signal 01JFSA00000000000000000001: worker-2 was NotReady for 40 seconds and is Ready again; no pod moved.", "Signal 01JFSA00000000000000000001 is cleared."]}
+  ],
+  "reject": [
+    {"severity": 3, "summary": "worker-2 failed.", "evidence": ["Signal 01JFSA00000000000000000001: worker-2 was NotReady."]}
+  ],
+  "notes": "A blip that cleared by itself and moved no pod is a warning with no effect, 4. A cleared signal makes the incident no more urgent; the rules alone keep 4."
+}

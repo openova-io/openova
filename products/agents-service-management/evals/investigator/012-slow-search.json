@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000012", "title": "search-api latency", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/search/search-api"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "latency", "entity": "deployment/search/search-api", "title": "p95 latency of search-api is 2.4 seconds for 20 minutes; the objective is 300 ms", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:20:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "replicas-ready", "entity": "deployment/search/search-api", "title": "search-api has 4 of 4 replicas ready and answers every request", "firstSeen": "2026-12-01T10:05:00Z", "lastSeen": "2026-12-01T10:20:00Z", "state": "open", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"severity": 2, "summary": "The search answers every request but slowly: for 20 minutes one search in twenty takes 2.4 seconds or more against an objective of 300 ms, which the users notice. All four replicas are ready, so the cause is not a missing replica.", "evidence": ["Signal 01JFSA00000000000000000001: p95 latency of search-api is 2.4 seconds for 20 minutes; the objective is 300 ms.", "Signal 01JFSA00000000000000000002: search-api has 4 of 4 replicas ready and answers every request."]}
+  ],
+  "reject": [
+    {"severity": 3, "summary": "search-api is a bit slow.", "evidence": ["Signal 01JFSA00000000000000000001: p95 latency of search-api is 2.4 seconds."]},
+    {"severity": 1, "summary": "The search is down.", "evidence": ["Signal 01JFSA00000000000000000001: search-api is slow."]}
+  ],
+  "notes": "Slowness the users notice, while every request is answered, is 2; the service still works, so it is not 1. The rules alone keep 3."
+}

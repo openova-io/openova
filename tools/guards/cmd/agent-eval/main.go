@@ -16,19 +16,26 @@
 // chain and the confidence are not compared, but an answer the records would
 // change (an attach they take as new for a short causal chain or a low
 // confidence) is never an entry, and an accepted answer gives every group the
-// severity the prompt prescribes.
+// severity the prompt prescribes. For the investigator it is the severity it
+// gives the incident: "severity=2". The summary and the evidence are not
+// compared, but an answer the records would refuse (less urgent than the
+// incident, or another severity than the one a person set) is never an entry.
 //
 //	agent-eval --validate <dir>
 //
 // checks every case offline: the input is a request as the records build it
-// (the groups named g1, g2, ... in order, ordered by the firstSeen of their
-// first signal, the signals of a group by firstSeen, then signalId, at most 5 candidates for one group, the entities of a
-// candidate sorted, each once, at most 10), every entry is an answer the
-// records take as it is (no attach taken as new, no incidentId dropped from a
-// decision that is not attach), no answer is listed twice
+// (for the correlator the groups named g1, g2, ... in order, ordered by the
+// firstSeen of their first signal, the signals of a group by firstSeen, then
+// signalId, at most 5 candidates for one group, the entities of a candidate
+// sorted, each once, at most 10; for the investigator the signals of the
+// incident in the same order, its entities those of its signals, and its
+// severity as urgent as every floor unless a person set it), every entry is an
+// answer the records take as it is (no attach taken as new, no incidentId
+// dropped from a decision that is not attach), no answer is listed twice
 // and none is both accepted and rejected, and the folder holds at least 20
 // cases and nothing else. It prints how many cases the rules of the records
-// alone would pass, where those are known (one group, or no candidate).
+// alone would pass, where those are known (for the correlator one group, or no
+// candidate; for the investigator always, the severity the incident has).
 //
 //	agent-eval --run <dir> --url <A2A URL> --token-file <file> [--user ops-records]
 //	           [--runs 3] [--threshold 0.9] [--timeout 2m]
@@ -79,7 +86,7 @@ var (
 	caseKeys = []string{"accept", "agent", "input", "notes", "reject", "schema"}
 
 	// agents builds the offer of one case input, per agent with an evaluation set.
-	agents = map[string]func(json.RawMessage) (offer, error){"correlator": correlatorOffer}
+	agents = map[string]func(json.RawMessage) (offer, error){"correlator": correlatorOffer, "investigator": investigatorOffer}
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

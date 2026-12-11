@@ -1,0 +1,20 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000007", "title": "storefront-tls renewal failing", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["certificate/shop/storefront-tls"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "certificate-renewal-failed", "entity": "certificate/shop/storefront-tls", "title": "the renewal of storefront-tls failed 5 times; the certificate authority refuses the order", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T11:00:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "certificate-expiry", "entity": "certificate/shop/storefront-tls", "title": "storefront-tls expires in 3 hours", "firstSeen": "2026-12-01T10:30:00Z", "lastSeen": "2026-12-01T11:00:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 2, "summary": "The certificate of the storefront expires in 3 hours and every renewal fails because the certificate authority refuses the order; when it expires, the browsers of the users refuse the storefront. A person must fix the renewal within hours.", "evidence": ["Signal 01JFSA00000000000000000001: the renewal of storefront-tls failed 5 times; the certificate authority refuses the order.", "Signal 01JFSA00000000000000000002: storefront-tls expires in 3 hours."]}
+  ],
+  "reject": [
+    {"severity": 3, "summary": "A certificate renewal fails.", "evidence": ["Signal 01JFSA00000000000000000001: the renewal of storefront-tls failed 5 times."]}
+  ],
+  "notes": "The storefront still works, but it stops within hours unless a person acts: 2. The rules alone keep 3."
+}
