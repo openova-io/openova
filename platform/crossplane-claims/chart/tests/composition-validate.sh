@@ -3,12 +3,13 @@
 #
 # This is the chart-level lint+template+kubectl-dry-run pass that runs
 # against every render of bp-crossplane-claims' templates/xrds +
-# templates/compositions + templates/crds directory tree. The four XRDs are
+# templates/compositions + templates/crds directory tree. The five XRDs are
 # the cloud-agnostic XCloudAdoption adoption seam, NodePool (contract C6,
-# CLD-175), VirtualMachine (contract C6, INF-230) and ObjectBucket (contract
-# C6, CLD-221), and the default render ships one Composition,
-# opentofu-cloud-adoption: the NodePool, VirtualMachine and ObjectBucket
-# Compositions are the provider overlay's
+# CLD-175), VirtualMachine (contract C6, INF-230), ObjectBucket (contract
+# C6, CLD-221) and PostgresInstance (contract C6, SVC-330), and the default
+# render ships one Composition, opentofu-cloud-adoption: the NodePool,
+# VirtualMachine, ObjectBucket and PostgresInstance Compositions are the
+# provider overlay's
 # (clusters/_template/providers/<pack>/compositions/). CLD-023 deleted the six
 # Hetzner-only day-2 kinds (RegionClaim, ClusterClaim, NodePoolClaim,
 # LoadBalancerClaim, PeeringClaim, NodeActionClaim), their Compositions and
@@ -25,12 +26,18 @@
 #
 # Verifies, in order:
 #   1. `helm template` renders without error (no Go-template breakage).
-#   2. The render contains exactly 4 XRDs (XCloudAdoption, NodePool,
-#      VirtualMachine, ObjectBucket) — UserAccess is NO LONGER an XRD.
-#   2b. NodePool's default Composition is defaults.nodepool and
-#      ObjectBucket's is defaults.objectbucket, and a value that is empty or
-#      not a DNS label refuses the render with a sentence.
+#   2. The render contains exactly 5 XRDs (XCloudAdoption, NodePool,
+#      VirtualMachine, ObjectBucket, PostgresInstance) — UserAccess is NO
+#      LONGER an XRD.
+#   2b. NodePool's default Composition is defaults.nodepool, ObjectBucket's
+#      is defaults.objectbucket and PostgresInstance's is
+#      defaults.postgresinstance, and a value that is empty or not a DNS label
+#      refuses the render with a sentence.
 #   2c. The same for VirtualMachine and defaults.virtualmachine.
+#   2d. The overlay's Composition postgresinstance-native validates against
+#      the PostgresInstance definition: its kind and default, every field of
+#      spec read, every field of status written from an output of the module,
+#      and the keys of status.databases[] are those of the module's output.
 #   3. The render contains the 1 expected default Composition by name,
 #      AND no useraccess Composition renders (removed Refs #4773).
 #   3e. None of the six deleted day-2 kinds renders (CLD-023).
@@ -77,19 +84,19 @@ helm template smoke-cp . --skip-tests > "$TMP/render.yaml" 2> "$TMP/render.err" 
 }
 echo "  PASS"
 
-echo "[composition-validate] Case 2: render contains 4 XRDs"
+echo "[composition-validate] Case 2: render contains 5 XRDs"
 # The cloud-agnostic XCloudAdoption (the OpenTofu→Crossplane adoption seam,
 # ADR-0011 / #4002), NodePool (contract C6, CLD-175), VirtualMachine
-# (contract C6, INF-230) and ObjectBucket (contract C6, CLD-221). UserAccess
-# is NO LONGER an XRD — it is a plain CRD (Refs #4773) so it never spawns an
-# XUserAccess composite.
+# (contract C6, INF-230), ObjectBucket (contract C6, CLD-221) and
+# PostgresInstance (contract C6, SVC-330). UserAccess is NO LONGER an XRD —
+# it is a plain CRD (Refs #4773) so it never spawns an XUserAccess composite.
 XRD_COUNT="$(grep -c '^kind: CompositeResourceDefinition$' "$TMP/render.yaml" || true)"
-if [ "$XRD_COUNT" -ne 4 ]; then
-  echo "FAIL: expected 4 XRDs, found $XRD_COUNT" >&2
+if [ "$XRD_COUNT" -ne 5 ]; then
+  echo "FAIL: expected 5 XRDs, found $XRD_COUNT" >&2
   grep -E '^(kind|  name): ' "$TMP/render.yaml" | head -40 >&2
   exit 1
 fi
-for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io objectbuckets.compose.openova.io; do
+for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io; do
   if ! grep -q "^  name: $name$" "$TMP/render.yaml"; then
     echo "FAIL: XRD $name not found in render" >&2
     exit 1
@@ -97,7 +104,7 @@ for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virt
 done
 echo "  PASS ($XRD_COUNT XRDs)"
 
-echo "[composition-validate] Case 2b: the default Composition of NodePool and ObjectBucket is defaults.<contract>"
+echo "[composition-validate] Case 2b: the default Composition of NodePool, ObjectBucket and PostgresInstance is defaults.<contract>"
 # Contract C6: spec.defaultCompositionRef of a definition is the value
 # defaults.<contract>, <contract>-native unless a Sovereign sets another.
 # default_of CONTRACT KIND: one definition, judged on its own key.
@@ -128,7 +135,8 @@ default_of() {
 }
 default_of nodepool NodePool
 default_of objectbucket ObjectBucket
-echo "  PASS (defaults nodepool-native and objectbucket-native, overridable, empty and non-DNS refused)"
+default_of postgresinstance PostgresInstance
+echo "  PASS (defaults nodepool-native, objectbucket-native and postgresinstance-native, overridable, empty and non-DNS refused)"
 
 echo "[composition-validate] Case 2c: VirtualMachine's default Composition is defaults.virtualmachine"
 # Contract C6, as Case 2b: virtualmachine-native unless a Sovereign sets another.
@@ -159,6 +167,50 @@ for bad in '' 'Virtualmachine_Native'; do
   fi
 done
 echo "  PASS (default virtualmachine-native, overridable, empty and non-DNS refused)"
+
+echo "[composition-validate] Case 2d: the overlay's Composition postgresinstance-native validates against the PostgresInstance definition"
+# The Composition of the provider overlay composes the definition's kind and
+# is its default; it reads every field of spec and no other; it writes every
+# field of status and no other, each from an output of the module
+# infra/providers/huawei/day2/postgresinstance; and the keys of the module's
+# output databases are the keys of status.databases[]. Crossplane prunes a
+# status field the definition does not declare, so the module's answer would
+# not reach the PostgresInstance that CLD-G19 reads.
+REPO_DIR="$(cd "$CHART_DIR/../../.." && pwd)"
+PG_COMP="$REPO_DIR/clusters/_template/providers/huawei/compositions/postgresinstance-native.yaml"
+PG_OUT="$REPO_DIR/infra/providers/huawei/day2/postgresinstance/outputs.tf"
+PG_SCHEMA='.spec.versions[0].schema.openAPIV3Schema.properties'
+PG_PATCHES='.spec.pipeline[].input.resources[].patches[]'
+helm template smoke-cp . --skip-tests --show-only templates/xrds/postgresinstance.yaml > "$TMP/pg-xrd.yaml"
+# same WHAT A B: the sorted lines of the files A and B are equal.
+same() {
+  if [ "$(LC_ALL=C sort -u "$2" | tr '\n' ' ')" != "$(LC_ALL=C sort -u "$3" | tr '\n' ' ')" ] || [ ! -s "$2" ]; then
+    echo "FAIL: $1: the Composition or the module has '$(LC_ALL=C sort -u "$2" | tr '\n' ' ')', the definition '$(LC_ALL=C sort -u "$3" | tr '\n' ' ')'" >&2
+    exit 1
+  fi
+}
+want="$(yq '.spec.group + "/" + (.spec.versions[] | select(.referenceable) | .name) + " " + .spec.names.kind + " " + .spec.defaultCompositionRef.name' "$TMP/pg-xrd.yaml")"
+got="$(yq '.spec.compositeTypeRef.apiVersion + " " + .spec.compositeTypeRef.kind + " " + .metadata.name' "$PG_COMP")"
+if [ "$got" != "$want" ]; then
+  echo "FAIL: the Composition composes '$got', the definition is '$want'" >&2
+  exit 1
+fi
+yq "$PG_SCHEMA.spec.properties | keys | .[]" "$TMP/pg-xrd.yaml" > "$TMP/pg-spec.txt"
+yq '['"$PG_PATCHES"' | ((select(.type == "FromCompositeFieldPath") | .fromFieldPath), (select(.type == "CombineFromComposite") | .combine.variables[].fromFieldPath))] | .[] | select(test("^spec[.]")) | sub("^spec[.]"; "") | sub("[^A-Za-z0-9_].*$"; "")' "$PG_COMP" > "$TMP/pg-reads.txt"
+same "the fields of spec read" "$TMP/pg-reads.txt" "$TMP/pg-spec.txt"
+yq "$PG_SCHEMA.status.properties | keys | .[]" "$TMP/pg-xrd.yaml" > "$TMP/pg-status.txt"
+yq "$PG_PATCHES"' | select(.type == "ToCompositeFieldPath" or .type == "CombineToComposite") | .toFieldPath | sub("^status[.]"; "") | sub("[^A-Za-z0-9_].*$"; "")' "$PG_COMP" > "$TMP/pg-writes.txt"
+same "the fields of status written" "$TMP/pg-writes.txt" "$TMP/pg-status.txt"
+for out in $(yq "$PG_PATCHES"' | select(.type == "ToCompositeFieldPath") | .fromFieldPath | sub("^status[.]atProvider[.]outputs[.]"; "")' "$PG_COMP"); do
+  if ! grep -q "^output \"$out\" {" "$PG_OUT"; then
+    echo "FAIL: the Composition copies the output '$out', which $PG_OUT does not have" >&2
+    exit 1
+  fi
+done
+awk '/^output "databases" \{/,/^\}/' "$PG_OUT" | sed -n 's/^    \([A-Za-z_][A-Za-z0-9_]*\) *= .*/\1/p' > "$TMP/pg-out-keys.txt"
+yq "$PG_SCHEMA.status.properties.databases.items.properties | keys | .[]" "$TMP/pg-xrd.yaml" > "$TMP/pg-status-keys.txt"
+same "the keys of status.databases[]" "$TMP/pg-out-keys.txt" "$TMP/pg-status-keys.txt"
+echo "  PASS (compositeTypeRef, default, $(wc -l < "$TMP/pg-reads.txt") fields of spec read, $(wc -l < "$TMP/pg-writes.txt") of status written from module outputs, status.databases[] keys $(LC_ALL=C sort "$TMP/pg-status-keys.txt" | paste -sd ' '))"
 
 echo "[composition-validate] Case 3: render contains the 1 expected default Composition"
 # Explicit-name check (qa-loop iter-16 Fix #89, post PR #1309).
@@ -264,16 +316,17 @@ fi
 echo "  PASS (no Kyverno policy)"
 
 echo "[composition-validate] Case 4: every expected CR kind is present"
-# CloudAdoption is the XRD claim kind; NodePool, VirtualMachine and
-# ObjectBucket are namespaced composite kinds of contract C6; UserAccess is a
-# plain CRD kind (Refs #4773). The grep asserts the kind string is present in
-# the render regardless of which resource declares it.
+# CloudAdoption is the XRD claim kind; NodePool, VirtualMachine, ObjectBucket
+# and PostgresInstance are namespaced composite kinds of contract C6;
+# UserAccess is a plain CRD kind (Refs #4773). The grep asserts the kind
+# string is present in the render regardless of which resource declares it.
 EXPECTED_KINDS=(
   UserAccess
   CloudAdoption
   NodePool
   VirtualMachine
   ObjectBucket
+  PostgresInstance
 )
 for kind in "${EXPECTED_KINDS[@]}"; do
   if ! grep -q "kind: $kind$" "$TMP/render.yaml"; then

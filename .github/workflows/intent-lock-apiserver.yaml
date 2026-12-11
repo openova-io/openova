@@ -14,9 +14,10 @@
 # definition. The test of the definition VirtualMachine
 # (tests/e2e/bootstrap-kit, TestVirtualMachineRules) runs next, also before
 # the lock: the API server judges each row of its refusal table. The
-# ObjectBucket definition's API-server test runs after it, on the same server.
-# The tests reach the API server with the kubectl inside the container. No
-# port is published and no Service is created.
+# ObjectBucket definition's API-server test runs after it, on the same server,
+# and the PostgresInstance definition's after that (SVC-330). The tests reach
+# the API server with the kubectl inside the container. No port is published
+# and no Service is created.
 name: intent-lock-apiserver
 
 on:
@@ -36,6 +37,9 @@ on:
       - 'tests/e2e/bootstrap-kit/virtualmachine_rules_inf230_test.go'
       - 'platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh'
       - 'platform/crossplane-claims/chart/tests/fixtures/objectbucket-sample.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/postgresinstance.yaml'
+      - 'platform/crossplane-claims/chart/tests/postgresinstance-apiserver.sh'
+      - 'platform/crossplane-claims/chart/tests/fixtures/postgresinstance-sample.yaml'
       - '.github/workflows/intent-lock-apiserver.yaml'
       - 'scripts/helm-dep.sh'
   workflow_dispatch:
@@ -101,6 +105,11 @@ jobs:
         env:
           KUBECTL: docker exec -i lock-k3s kubectl
         run: bash platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh platform/crossplane-claims/chart --apiserver
+
+      - name: The PostgresInstance definition on the API server
+        env:
+          KUBECTL: docker exec -i lock-k3s kubectl
+        run: bash platform/crossplane-claims/chart/tests/postgresinstance-apiserver.sh platform/crossplane-claims/chart --apiserver
 
       - name: The chart test of the lock, render and API server
         env:

@@ -1,0 +1,31 @@
+# bp-postgres-managed: one server of the cloud's own PostgreSQL service, with one database and one
+# owner role per Context (docs/adr/0020, S4, S7 and S9). The chart writes one PostgresInstance
+# (platform/crossplane-claims/chart/templates/xrds/postgresinstance.yaml); the pack of the region's
+# cloud composes it into a Workspace of its module day2/postgresinstance, which makes the server, the
+# databases and the roles and writes each binding.
+
+# The Contexts of this Application, in the canonical shape the install API writes into
+# spec.parameters.databases. Nothing else writes this list. At most 64.
+#   - name: <consumer Application>              the database and its owner are <name>_<8 hex>
+#     capability: postgres                      must be postgres
+#     contract: v1                              must be v1
+#     alias: <requires[].alias of the consumer>
+#     consumer: {blueprint: <name>, application: <name>, namespace: <ns>, mode: shared}
+#     binding:
+#       path: mounted/data/<consumer.namespace>/shared/binding-<alias>/e<N>
+databases: []
+
+# The server, the fields of the definition PostgresInstance. The render refuses what the definition
+# refuses. version and region never change once the server is made; storageGiB only grows;
+# highAvailability never goes from true back to false.
+server:
+  version: "17"              # 15, 16 or 17
+  size: small                # small, medium or large: the pack maps it to a flavor of its cloud
+  storageGiB: 40             # 10 to 4000
+  highAvailability: false    # true: a standby in a second zone
+  backupRetentionDays: 7     # 1 to 35
+  region: ""                 # empty: the region of the pack's variable files
+
+# The release must run in this namespace when it has a Context: a PostgresInstance lives in the
+# namespace of the pack's variable files, where its Composition puts the Workspace.
+namespace: catalyst-infra

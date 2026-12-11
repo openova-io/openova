@@ -15,26 +15,44 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
+// swapFixture is what the fake knows of one swap case: the case, the literal
+// kubectl line that lists the composites of the managed implementation, and the
+// composite that implementation creates for a Context at a binding path.
+type swapFixture struct {
+	cs       svcSwapCase
+	leftLine string
+	leftover func(path string) obj
+}
+
+// swapG02 is the object storage swap: an ObjectBucket labelled with the
+// Context's namespace and alias.
+var swapG02 = swapFixture{cs: svcSwapG02,
+	leftLine: "get objectbuckets.compose.openova.io -A -l catalyst.openova.io/context-namespace=gate-svc-g02,catalyst.openova.io/context-alias=objects -o json",
+	leftover: func(string) obj {
+		return obj{"metadata": obj{"namespace": "catalyst-infra", "name": "ob-svc-g02-0a1b2c3d"}}
+	}}
+
 // swapFake is the Organization of the check: its intent repository (the
 // Applications, each at a version), the key provider of the binding at each
-// path in OpenBao, the HelmReleases of each Application and the ObjectBuckets
+// path in OpenBao, the HelmReleases of each Application and the composites
 // of the managed implementation. A commit does what Flux and the providers do:
 // a provider creates the binding of a Context it receives where no version is
 // (check-and-set at version 0), and deletes every version of the binding of a
 // Context it loses.
 type swapFake struct {
-	apps     []obj
-	versions map[string]int
-	bao      map[string]string
-	hrs      map[string][]obj
-	buckets  []obj
-	calls    []string
-	writes   []string
-	removed  int
-	commits  int
-	reads    int
-	revision int
-	refuseAt int
+	swapFixture
+	apps       []obj
+	versions   map[string]int
+	bao        map[string]string
+	hrs        map[string][]obj
+	composites []obj
+	calls      []string
+	writes     []string
+	removed    int
+	commits    int
+	reads      int
+	revision   int
+	refuseAt   int
 	// after changes the Organization once the install (commits 0) or a commit
 	// is done; onRead before each read of the key providers; write, when set,
 	// answers the second write instead of OpenBao's check-and-set.
@@ -43,17 +61,25 @@ type swapFake struct {
 	write  func(f *swapFake, path string) (string, error)
 }
 
-func newSwapFake() *swapFake {
-	return &swapFake{versions: map[string]int{}, bao: map[string]string{}, hrs: map[string][]obj{}}
+func newSwapFake() *swapFake { return newSwapFakeOf(swapG02) }
+
+func newSwapFakeOf(fx swapFixture) *swapFake {
+	return &swapFake{swapFixture: fx, versions: map[string]int{}, bao: map[string]string{}, hrs: map[string][]obj{}}
 }
 
-func swapPath(epoch int) string {
-	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/e%d", svcSwapOrg, svcSwapAlias, epoch)
+func swapPath(epoch int) string { return swapPathOf(svcSwapG02, epoch) }
+
+func swapPathOf(cs svcSwapCase, epoch int) string {
+	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/e%d", cs.org, cs.alias, epoch)
 }
 
 // swapHolders are the provider Applications of the journey: the install
 // route's <consumer>-<alias>, then one per move, named for its epoch.
-var swapHolders = []string{svcSwapApp + "-" + svcSwapAlias, svcSwapApp + "-" + svcSwapAlias + "-e2", svcSwapApp + "-" + svcSwapAlias + "-e3"}
+var swapHolders = swapHoldersOf(svcSwapG02)
+
+func swapHoldersOf(cs svcSwapCase) []string {
+	return []string{cs.app + "-" + cs.alias, cs.app + "-" + cs.alias + "-e2", cs.app + "-" + cs.alias + "-e3"}
+}
 
 func (f *swapFake) app(name string) obj {
 	for _, a := range f.apps {
@@ -65,38 +91,49 @@ func (f *swapFake) app(name string) obj {
 }
 
 func swapApp(name, blueprint string, params obj) obj {
+	return swapAppOf(svcSwapG02, name, blueprint, params)
+}
+
+func swapAppOf(cs svcSwapCase, name, blueprint string, params obj) obj {
 	return obj{"apiVersion": "apps.openova.io/v1alpha1", "kind": "Application",
-		"metadata": obj{"name": name, "namespace": svcSwapOrg, "labels": obj{"catalyst.openova.io/blueprint": blueprint, "catalyst.openova.io/app": name, "gate": svcSwapApp}},
+		"metadata": obj{"name": name, "namespace": cs.org, "labels": obj{"catalyst.openova.io/blueprint": blueprint, "catalyst.openova.io/app": name, "gate": cs.app}},
 		"spec":     obj{"blueprintRef": obj{"name": blueprint, "version": "1.0.0"}, "parameters": params}}
 }
 
-func swapContext(path string) obj {
-	return obj{"name": svcSwapApp, "capability": "object-storage", "contract": "v1", "alias": svcSwapAlias,
-		"consumer": obj{"blueprint": svcSwapConsumer, "application": svcSwapApp, "namespace": svcSwapOrg, "mode": "shared"},
+func swapContext(path string) obj { return swapContextOf(svcSwapG02, path) }
+
+func swapContextOf(cs svcSwapCase, path string) obj {
+	return obj{"name": cs.app, "capability": cs.capability, "contract": "v1", "alias": cs.alias,
+		"consumer": obj{"blueprint": cs.consumer, "application": cs.app, "namespace": cs.org, "mode": "shared"},
 		"binding":  obj{"path": path}}
 }
 
 // swapProviderHR is the HelmRelease of a provider, Ready at its generation.
-func swapProviderHR(name string, generation int) obj {
-	return obj{"metadata": obj{"namespace": svcSwapOrg, "name": name, "generation": generation},
+func swapProviderHR(org, name string, generation int) obj {
+	return obj{"metadata": obj{"namespace": org, "name": name, "generation": generation},
 		"status": obj{"observedGeneration": generation, "conditions": kubeConditions("Ready", "True")}}
 }
 
 // swapConsumerHR is the consumer's HelmRelease at a revision whose function
 // test has the phase given.
 func swapConsumerHR(revision int, phase string) obj {
-	return proofsWith(proofsHR(svcSwapOrg, svcSwapApp, svcSwapConsumer, map[string]string{svcSwapApp + "-function-test": phase}), func(o obj) {
+	return swapConsumerHROf(svcSwapG02, revision, phase)
+}
+
+func swapConsumerHROf(cs svcSwapCase, revision int, phase string) obj {
+	return proofsWith(proofsHR(cs.org, cs.app, cs.consumer, map[string]string{cs.app + "-function-test": phase}), func(o obj) {
 		proofsStatus(o)["history"].([]any)[0].(obj)["version"] = revision
 	})
 }
 
-func (f *swapFake) buckets_(name string) []any {
-	b, _ := f.app(name)["spec"].(obj)["parameters"].(obj)["buckets"].([]any)
+// held is the Contexts an Application holds, under the key of the case.
+func (f *swapFake) held(name string) []any {
+	b, _ := f.app(name)["spec"].(obj)["parameters"].(obj)[f.cs.contexts].([]any)
 	return b
 }
 
-func (f *swapFake) setBuckets(name string, b ...any) {
-	f.app(name)["spec"].(obj)["parameters"].(obj)["buckets"] = b
+func (f *swapFake) setHeld(name string, b ...any) {
+	f.app(name)["spec"].(obj)["parameters"].(obj)[f.cs.contexts] = b
 }
 
 // upgrade is one upgrade of the HelmRelease of an Application, applied and Ready.
@@ -105,25 +142,27 @@ func (f *swapFake) upgrade(name string) {
 	if hrs := f.hrs[name]; len(hrs) > 0 {
 		gen = hrs[0]["metadata"].(obj)["generation"].(int) + 1
 	}
-	f.hrs[name] = []obj{swapProviderHR(name, gen)}
+	f.hrs[name] = []obj{swapProviderHR(f.cs.org, name, gen)}
 }
 
 func (f *swapFake) consumerBinding() obj {
-	return f.app(svcSwapApp)["spec"].(obj)["parameters"].(obj)["bindings"].(obj)[svcSwapAlias].(obj)
+	return f.app(f.cs.app)["spec"].(obj)["parameters"].(obj)["bindings"].(obj)[f.cs.alias].(obj)
 }
 
 func (f *swapFake) install(_ context.Context, _ *CheckContext, org, bp, name string, values map[string]any, backing []map[string]any) error {
+	cs := f.cs
 	impl, _ := backing[0]["implementation"].(string)
 	f.calls = append(f.calls, "install "+org+" "+bp+" "+name+" "+impl)
-	if values != nil || !reflect.DeepEqual(backing, svcSwapBacking(svcSwapInCluster)) {
+	if values != nil || !reflect.DeepEqual(backing, []map[string]any{{"capability": cs.capability, "alias": cs.alias, "implementation": cs.inCluster, "mode": "create"}}) {
 		return fmt.Errorf("values %v and backing %v", values, backing)
 	}
 	f.revision = 1
-	f.apps = append(f.apps, swapApp(name, bp, obj{"bindings": obj{svcSwapAlias: obj{"capability": "object-storage", "contract": "v1", "path": swapPath(1), "mountPath": "/bindings/" + svcSwapAlias}}}),
-		swapApp(swapHolders[0], impl, obj{"buckets": []any{swapContext(swapPath(1))}}))
-	f.bao[swapPath(1)] = impl
-	f.upgrade(swapHolders[0])
-	f.hrs[name] = []obj{swapConsumerHR(f.revision, "Succeeded")}
+	e1 := swapPathOf(cs, 1)
+	f.apps = append(f.apps, swapAppOf(cs, name, bp, obj{"bindings": obj{cs.alias: obj{"capability": cs.capability, "contract": "v1", "path": e1, "mountPath": "/bindings/" + cs.alias}}}),
+		swapAppOf(cs, swapHoldersOf(cs)[0], impl, obj{cs.contexts: []any{swapContextOf(cs, e1)}}))
+	f.bao[e1] = impl
+	f.upgrade(swapHoldersOf(cs)[0])
+	f.hrs[name] = []obj{swapConsumerHROf(cs, f.revision, "Succeeded")}
 	if f.after != nil {
 		f.after(f)
 	}
@@ -152,9 +191,9 @@ func (f *swapFake) read(_ context.Context, _ kube.Region, path string) (map[stri
 }
 
 // swapPaths are the binding paths of the Contexts an Application holds.
-func swapPaths(a obj) map[string]bool {
+func swapPaths(a obj, key string) map[string]bool {
 	paths := map[string]bool{}
-	for _, e := range kube.Object(a).Objects("spec", "parameters", "buckets") {
+	for _, e := range kube.Object(a).Objects("spec", "parameters", key) {
 		paths[e.Str("binding", "path")] = true
 	}
 	return paths
@@ -187,30 +226,30 @@ func (f *swapFake) commit(_ context.Context, _ kube.Region, _ string, files ...s
 				}
 			}
 		}
-		if name == svcSwapApp {
-			if kube.Object(after).Str("spec", "parameters", "bindings", svcSwapAlias, "path") != kube.Object(before).Str("spec", "parameters", "bindings", svcSwapAlias, "path") {
+		if name == f.cs.app {
+			if kube.Object(after).Str("spec", "parameters", "bindings", f.cs.alias, "path") != kube.Object(before).Str("spec", "parameters", "bindings", f.cs.alias, "path") {
 				f.revision++
-				f.hrs[svcSwapApp] = []obj{swapConsumerHR(f.revision, "Succeeded")}
+				f.hrs[f.cs.app] = []obj{swapConsumerHROf(f.cs, f.revision, "Succeeded")}
 			}
 			continue
 		}
 		impl := kube.Object(after).Str("spec", "blueprintRef", "name")
-		had, has := swapPaths(before), swapPaths(after)
+		had, has := swapPaths(before, f.cs.contexts), swapPaths(after, f.cs.contexts)
 		for p := range has {
 			if !had[p] {
 				if f.bao[p] == "" {
 					f.bao[p] = impl
 				}
-				if impl == svcSwapManaged {
-					f.buckets = []obj{{"metadata": obj{"namespace": "catalyst-infra", "name": "ob-svc-g02-0a1b2c3d"}}}
+				if impl == f.cs.managed {
+					f.composites = []obj{f.leftover(p)}
 				}
 			}
 		}
 		for p := range had {
 			if !has[p] {
 				delete(f.bao, p)
-				if impl == svcSwapManaged {
-					f.buckets = nil
+				if impl == f.cs.managed {
+					f.composites = nil
 				}
 			}
 		}
@@ -244,36 +283,36 @@ func (f *swapFake) overwrite(_ context.Context, _ kube.Region, path string) (str
 	if f.bao[path] != "" {
 		return "refused", nil
 	}
-	f.bao[path] = svcSwapID
+	f.bao[path] = f.cs.id
 	return "written", nil
 }
 
 // swapAccepts is an OpenBao that writes over a version.
 func swapAccepts(f *swapFake, path string) (string, error) {
-	f.bao[path] = svcSwapID
+	f.bao[path] = f.cs.id
 	return "written", nil
 }
 
 func (f *swapFake) kubectl(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
 	line := strings.Join(args, " ")
 	switch {
-	case line == "-n "+svcSwapOrg+" get "+svcSwapApps+" -o json":
+	case line == "-n "+f.cs.org+" get applications.apps.openova.io -o json":
 		return json.Marshal(obj{"items": f.apps})
-	case strings.HasPrefix(line, "-n "+svcSwapOrg+" get "+svcSwapReleases+" -l "+secAppAppLabel+"=") && strings.HasSuffix(line, " -o json"):
+	case strings.HasPrefix(line, "-n "+f.cs.org+" get helmreleases.helm.toolkit.fluxcd.io -l catalyst.openova.io/app=") && strings.HasSuffix(line, " -o json"):
 		app := line[strings.LastIndex(line, "=")+1 : strings.LastIndex(line, " -o json")]
 		return json.Marshal(obj{"items": f.hrs[app]})
-	case line == "get "+svcSwapBuckets+" -A -l catalyst.openova.io/context-namespace=gate-svc-g02,catalyst.openova.io/context-alias=objects -o json":
-		return json.Marshal(obj{"items": f.buckets})
-	case line == "get "+svcSwapBlueprint+" "+svcSwapManaged+" -o jsonpath={.spec.version}":
+	case line == f.leftLine:
+		return json.Marshal(obj{"items": f.composites})
+	case line == "get blueprints.catalyst.openova.io "+f.cs.managed+" -o jsonpath={.spec.version}":
 		return []byte("0.2.0"), nil
-	case line == "get "+svcSwapBlueprint+" "+svcSwapInCluster+" -o jsonpath={.spec.version}":
+	case line == "get blueprints.catalyst.openova.io "+f.cs.inCluster+" -o jsonpath={.spec.version}":
 		return []byte("1.4.0"), nil
 	}
 	return nil, errors.New("unexpected kubectl " + line)
 }
 
 func swapCheck(f *swapFake) svcSwapCheck {
-	return svcSwapCheck{kubectl: f.kubectl, install: f.install, git: f, providers: f.providers, overwrite: f.overwrite,
+	return svcSwapCheck{cs: f.cs, kubectl: f.kubectl, install: f.install, git: f, bao: f,
 		ensure: func(_ context.Context, _ *CheckContext, slug string) error {
 			f.calls = append(f.calls, "ensure "+slug)
 			return nil
@@ -315,8 +354,8 @@ func TestSvcSwapJourney(t *testing.T) {
 		!reflect.DeepEqual(labels, map[string]any{"catalyst.openova.io/blueprint": svcSwapManaged, "catalyst.openova.io/app": swapHolders[1], "gate": svcSwapApp}) {
 		t.Errorf("the managed holder has blueprintRef %v and labels %v", ref, labels)
 	}
-	if left := len(f.buckets_(swapHolders[0])) + len(f.buckets_(swapHolders[1])); left != 0 || len(f.buckets_(swapHolders[2])) != 1 {
-		t.Errorf("Contexts left on the old holders %d, on the last %v", left, f.buckets_(swapHolders[2]))
+	if left := len(f.held(swapHolders[0])) + len(f.held(swapHolders[1])); left != 0 || len(f.held(swapHolders[2])) != 1 {
+		t.Errorf("Contexts left on the old holders %d, on the last %v", left, f.held(swapHolders[2]))
 	}
 }
 
@@ -394,16 +433,16 @@ func TestSvcSwapFailures(t *testing.T) {
 		}), steps: switched, want: "neither the binding of bp-object-bucket at " + e1},
 		{name: "the commit is refused", refuseAt: 1, steps: moved, want: "HTTP 409 the branch main moved"},
 		// The move itself.
-		{name: "the old holder keeps the Context", after: at(2, func(f *swapFake) { f.setBuckets(old, swapContext(e1)) }),
+		{name: "the old holder keeps the Context", after: at(2, func(f *swapFake) { f.setHeld(old, swapContext(e1)) }),
 			steps: released, want: "[" + old + "] of bp-object-bucket still hold a Context of svc-g02"},
-		{name: "the new implementation holds no Context", after: at(1, func(f *swapFake) { f.setBuckets(holder) }),
+		{name: "the new implementation holds no Context", after: at(1, func(f *swapFake) { f.setHeld(holder) }),
 			steps: switched, want: "timed out after 50ms; last observed: no Application of bp-object-bucket-managed holds a Context of svc-g02"},
 		{name: "two holders of the new implementation", after: at(1, func(f *swapFake) {
 			f.apps = append(f.apps, swapApp("other", svcSwapManaged, obj{"buckets": []any{swapContext(e2)}}))
 		}), steps: switched, want: "2 Applications of bp-object-bucket-managed hold a Context of svc-g02: [" + holder + " other]; want one"},
-		{name: "the Context at another path", after: at(1, func(f *swapFake) { f.setBuckets(holder, swapContext(swapPath(9))) }),
+		{name: "the Context at another path", after: at(1, func(f *swapFake) { f.setHeld(holder, swapContext(swapPath(9))) }),
 			steps: switched, want: `path "` + swapPath(9) + `"; want object-storage, v1 and ` + e2},
-		{name: "the Context of another contract", after: at(1, func(f *swapFake) { f.buckets_(holder)[0].(obj)["contract"] = "v2" }),
+		{name: "the Context of another contract", after: at(1, func(f *swapFake) { f.held(holder)[0].(obj)["contract"] = "v2" }),
 			steps: switched, want: `contract "v2"`},
 		{name: "the old holder is not Ready", after: at(2, func(f *swapFake) { f.hrs[old][0]["status"].(obj)["conditions"] = kubeConditions("Ready", "False") }),
 			steps: released, want: old + " is not Ready"},
@@ -414,7 +453,7 @@ func TestSvcSwapFailures(t *testing.T) {
 		{name: "the old holder has no HelmRelease", after: at(2, func(f *swapFake) { delete(f.hrs, old) }),
 			steps: released, want: "no HelmRelease labelled catalyst.openova.io/app=" + old + ": the removal of the Context is not measured"},
 		{name: "an ObjectBucket is left after the move back", after: at(4, func(f *swapFake) {
-			f.buckets = []obj{{"metadata": obj{"namespace": "catalyst-infra", "name": "ob-svc-g02-0a1b2c3d"}}}
+			f.composites = []obj{{"metadata": obj{"namespace": "catalyst-infra", "name": "ob-svc-g02-0a1b2c3d"}}}
 		}), steps: backReleased, want: "the ObjectBucket catalyst-infra/ob-svc-g02-0a1b2c3d of the Context is still there"},
 		{name: "the function test is not run again", after: at(1, func(f *swapFake) { f.hrs[svcSwapApp] = []obj{swapConsumerHR(1, "Succeeded")} }),
 			steps: switched, want: "svc-g02 is at revision 1, not newer than 1 before the move"},
@@ -486,7 +525,7 @@ func TestSvcSwapLines(t *testing.T) {
 // TestSvcSwapProviders: the answer of the read, one line per path.
 func TestSvcSwapProviders(t *testing.T) {
 	paths := []string{swapPath(1), swapPath(2), swapPath(3)}
-	got, err := svcSwapProviders([]string{"ok bp-object-bucket", "absent", "nokey"}, paths)
+	got, err := svcSwapProviders(svcSwapOrg, []string{"ok bp-object-bucket", "absent", "nokey"}, paths)
 	if want := map[string]string{paths[0]: svcSwapInCluster, paths[1]: "", paths[2]: svcSwapNoProvider}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("providers %v %v, want %v", got, err, want)
 	}
@@ -500,7 +539,7 @@ func TestSvcSwapProviders(t *testing.T) {
 		{[]string{"ok ", "absent"}, "the key provider of " + paths[0] + ": ok "},
 		{[]string{"ok a", "ok c", "absent"}, "OpenBao answered 3 lines for 2 paths"},
 	} {
-		if _, err := svcSwapProviders(tc.lines, paths[:2]); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := svcSwapProviders(svcSwapOrg, tc.lines, paths[:2]); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%q: %v, want %q", tc.lines, err, tc.want)
 		}
 	}
@@ -548,12 +587,12 @@ func TestSvcSwapReaders(t *testing.T) {
 		}
 		line := strings.Join(args, " ")
 		switch {
-		case line == "-n catalyst-system exec deploy/catalyst-api -- sh -c "+svcSwapRead+" sh intent/applications/svc-g02.yaml":
+		case line == "-n catalyst-system exec deploy/catalyst-api -- sh -c "+svcSwapReadIn(svcSwapOrg)+" sh intent/applications/svc-g02.yaml":
 			content := base64.StdEncoding.EncodeToString([]byte("kind: Application\nmetadata: {name: svc-g02}\n"))
 			return []byte(`{"content":"` + content[:8] + `\n` + content[8:] + `","sha":"s1"}` + "\n200"), nil
 		case line == "create --dry-run=client -o json -f -" && in == "kind: Application\nmetadata: {name: svc-g02}\n":
 			return []byte(`{"kind":"Application","metadata":{"name":"svc-g02"}}`), nil
-		case line == "-n catalyst-system exec -i deploy/catalyst-api -- sh -c "+svcSwapWrite:
+		case line == "-n catalyst-system exec -i deploy/catalyst-api -- sh -c "+svcSwapWriteIn(svcSwapOrg):
 			body = in
 			return []byte(`{"commit":{"sha":"c1"}}` + "\n" + status), nil
 		case line == "-n openbao get pods -l "+secScopeBaoPods+" --field-selector=status.phase=Running -o jsonpath={.items[*].metadata.name}":
@@ -571,7 +610,7 @@ func TestSvcSwapReaders(t *testing.T) {
 		}
 		return nil, errors.New("unexpected kubectl " + line)
 	}
-	g := svcSwapGitHost{kubectl: kubectl}
+	g := svcSwapGitHost{kubectl: kubectl, cs: svcSwapG02}
 	doc, sha, err := g.read(context.Background(), kube.Region{}, "intent/applications/svc-g02.yaml")
 	if err != nil || sha != "s1" || kube.Object(doc).Name() != "svc-g02" {
 		t.Fatalf("read: %v %q %v", doc, sha, err)
@@ -594,7 +633,14 @@ func TestSvcSwapReaders(t *testing.T) {
 	if _, err := g.commit(context.Background(), kube.Region{}, "m"); err == nil || !strings.Contains(err.Error(), "HTTP 409") {
 		t.Errorf("a refused commit: %v", err)
 	}
-	bao := svcSwapBao{kubectl: kubectl}
+	// The bindings are read and written by the registered check's own OpenBao
+	// client, with only its kubectl replaced.
+	registered, _ := registry["SVC-G02"].(svcSwapCheck)
+	bao, ok := registered.bao.(svcSwapBao)
+	if !ok || bao.kubectl == nil {
+		t.Fatalf("the registered SVC-G02 has no OpenBao client: %#v", registered.bao)
+	}
+	bao.kubectl = kubectl
 	providers, err := bao.providers(context.Background(), kube.Region{}, swapPath(1), swapPath(2))
 	if want := map[string]string{swapPath(1): svcSwapInCluster, swapPath(2): ""}; err != nil || !reflect.DeepEqual(providers, want) {
 		t.Errorf("providers %v %v, want %v", providers, err, want)
@@ -610,7 +656,7 @@ func TestSvcSwapReaders(t *testing.T) {
 	if answer, err := bao.overwrite(context.Background(), kube.Region{}, swapPath(1)); answer != "refused" || err != nil {
 		t.Errorf("the second write: %q %v", answer, err)
 	}
-	for _, want := range []string{"jwt='d.e.f'", "role='producer-binding'", "-cas=0", "'gate-svc-g02/shared/binding-objects/e1'"} {
+	for _, want := range []string{"jwt='d.e.f'", "role='producer-binding'", "-cas=0", "provider=SVC-G02", "'gate-svc-g02/shared/binding-objects/e1'"} {
 		if !strings.Contains(write, want) {
 			t.Errorf("the write script has no %q: %q", want, write)
 		}

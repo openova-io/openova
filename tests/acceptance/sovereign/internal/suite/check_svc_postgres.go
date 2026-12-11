@@ -54,6 +54,44 @@ func init() {
 
 func (svcPGCheck) ID() string { return svcPGID }
 
+// Check SVC-G05, the PostgreSQL swap (SVC-330): the journey of SVC-G02
+// (check_svc_swap.go) on postgres v1. One consumer is installed on the
+// in-cluster implementation bp-postgres, moved to the managed implementation
+// bp-postgres-managed, a PostgresInstance of the cloud's database service,
+// and moved back; its function test runs the postgres-v1 probe on the keys
+// mounted at /bindings/database.
+//
+// A PostgresInstance carries no label of the Context: bp-postgres-managed
+// renders one per release, in catalyst-infra, labelled with its Blueprint,
+// and names the binding path of each Context in spec.databases[].binding.path.
+// The one left after the move back is one whose databases name a binding path
+// of the consumer's alias.
+//
+// The waits are 40 minutes: a create on the cloud takes about 6 minutes, and
+// the reconcile of the Composition and the write of the binding come after
+// it. The second write is done as the producer identity of SVC-G02 (role
+// producer-binding, the service account object-bucket of seaweedfs), whose
+// policy covers the binding paths of every Organization.
+var svcSwapG05 = svcSwapCase{id: "SVC-G05", org: "gate-svc-g05", app: "svc-g05", consumer: "bp-capability-probe", alias: "database",
+	capability: "postgres", inCluster: "bp-postgres", managed: "bp-postgres-managed", contexts: "databases",
+	left: svcSwapLeft{resource: "postgresinstances.compose.openova.io", selector: "catalyst.openova.io/blueprint=bp-postgres-managed",
+		kind: "PostgresInstance", evidence: "left_instance", of: svcSwapPGOf}}
+
+// svcSwapPGOf says whether the PostgresInstance item holds a database bound
+// at a path of the case's consumer alias, at any epoch.
+func svcSwapPGOf(cs svcSwapCase, item kube.Object) bool {
+	for _, d := range item.Objects("spec", "databases") {
+		if cs.path().MatchString(d.Str("binding", "path")) {
+			return true
+		}
+	}
+	return false
+}
+
+func init() {
+	RegisterCheck(svcSwapFor(svcSwapG05, svcSwapWaits{moved: 40 * time.Minute, proof: 40 * time.Minute, every: 10 * time.Second}))
+}
+
 // svcPGBacking is the backing element of each consumer: the first creates
 // a new instance, the second reuses it.
 func svcPGBacking(app string) []map[string]any {
