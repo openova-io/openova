@@ -1,0 +1,45 @@
+schema: openova.io/plan-wrong/v1
+id: AIP-204
+ticket_rev: 1
+base_commit: 362ff06ae967e4c4824eec4a30d964997f184fc9
+stage: check
+ref: Every constrained workload keeps cluster DNS
+command: |
+    # PR 10268, head 070f49add32e6f81310c29379b027da1e1f1ef74. The checks report as commit statuses whose
+    # logs sit on the CI host, so each red check was reproduced locally on the head commit:
+    python3 scripts/check-netpol-egress-completeness.py --table
+    python3 scripts/generate-catalog.py --check
+    cd tests/e2e/bootstrap-kit && go test -count=1
+    cd products/catalyst/bootstrap/api && go test -count=1 ./internal/intent/
+expected: |
+    the check finishes green
+actual: |
+    Four checks are red. Each is caused by this change and each fix is a path outside field 14:
+    1. Every constrained workload keeps cluster DNS:
+       FAIL: platform/kagent/chart carries policy templates but does not render: Use --debug flag to render out invalid YAML
+       Slot 86 puts the chart in scope in namespace ate-system; rendered there with only
+       networkPolicy.enabled=true the chart's own guard refuses it:
+       Error: execution error at (bp-kagent/templates/validate/first/validate.yaml:11:4): an Organization release
+       cannot be in ate-system, the namespace of the shared Substrate: install it in the Organization's namespace
+       Missing path: scripts/check-netpol-egress-completeness.py (a RENDER_VALUES entry for platform/kagent/chart
+       with the cluster-mode values of slot 86).
+    2. regenerate and prove no diff:
+       products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts is stale; run python3
+       scripts/generate-catalog.py and commit the result
+       (the diff adds id bp-kagent, slug kagent, file 86-bp-kagent.yaml, order 86, ring ai).
+       Missing path: products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+    3. manifest-validation (kind-reconciliation is skipped because of it):
+       --- FAIL: TestKitProfile_CommittedIsGenerated
+       kit_profile_net327_test.go:663: clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
+       differs from the profile that infra/providers/huawei/cluster-classes/cce-standard-vpc.yaml derives
+       --- FAIL: TestKitProfile_InstallsAsFlux
+       kit_profile_net327_test.go:740: clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc lacks
+       HelmRelease flux-system/bp-kagent (and bp-kagent-atelet, bp-kagent-crds)
+       Missing path: clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
+    4. test:
+       --- FAIL: TestSchemasMatchSources
+       validate_test.go:156: crds/schemas.json differs from the definition files [... products/catalyst/chart/crds/organization.yaml ...];
+       run: INTENT_WRITE_SCHEMAS=1 go test ./internal/intent/ -run '^TestSchemasMatchSources$'
+       Missing path: products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
+    The checks acceptance, scope and precondition are green; plan.py accept passed A1-A6.
+reported_at: 2026-12-11T21:54:58Z
