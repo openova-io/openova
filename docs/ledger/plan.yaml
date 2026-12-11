@@ -40477,21 +40477,32 @@ packages:
   depends_on: [AIP-241]
   after: [FND-011]
   touches:
+  - docs/ledger/plan/done/AIP-242.yaml
+  - docs/ledger/plan/found/AIP-242.md
   - products/agents-service-management/**
+  - tools/guards/cmd/agent-eval/**
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -f products/agents-service-management/chart/templates/correlator.yaml && test ! -e products/agents-service-management/chart/templates/investigator.yaml; echo $?"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && bash products/agents-service-management/chart/tests/render.sh products/agents-service-management/chart > /dev/null && out=\"$(helm template t products/agents-service-management/chart --namespace ops | yq -N 'select(.kind == \"AgentTemplate\" and .metadata.name == \"investigator\") | .spec.outputSchemaFrom.key')\" && test \"$out\" = investigator.json"
+  - id: A2
+    run: "out=\"$(cd tools/guards && NO_COLOR=1 go test -count=1 -v -run '^(TestInvestigatorOfferRefuses|TestInvestigatorOfferTakes|TestInvestigatorQuestion|TestValidateInvestigation|TestInvestigatorJudgeAndRule|TestTheInvestigatorSet)$' ./cmd/agent-eval/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
+  - id: A3
+    run: "(cd tools/guards && go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/investigator > /dev/null) && python3 scripts/check-agent-plane.py --self-test > /dev/null && python3 scripts/check-agent-plane.py > /dev/null"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Second exemplar agent with its evaluation set
+  delivers: The chart bp-agents-service-management renders the investigator as a kagent AgentTemplate and Agent with its prompt, its strict answer schema and only the read tools of ops-records, its evaluation set holds 22 cases, and the Go command agent-eval validates that set offline and runs it against the agent over A2A.
 - id: AIP-243
   title: Scribe; the Blueprint file; the evaluation check
   area: AIP
