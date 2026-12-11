@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T01:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-11T02:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9717](https://github.com/openova-io/openova/issues/9717) | CMP-098 Sensor to the current line | Other |
 | [#9718](https://github.com/openova-io/openova/issues/9718) | NET-327 Bootstrap kit profile for a managed cluster | Other |
 | [#9721](https://github.com/openova-io/openova/issues/9721) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 | [#9723](https://github.com/openova-io/openova/issues/9723) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10174](https://github.com/openova-io/openova/issues/10174) | AIP-241 Correlator: template, schema, prompt, evaluation set, and the evaluation | Other |
 | [#10179](https://github.com/openova-io/openova/issues/10179) | CLD-151 Huawei plug-in chart; the route job leaves the shared network chart | Other |
 | [#10183](https://github.com/openova-io/openova/issues/10183) | SVC-330 Native PostgreSQL | Other |
+| [#10187](https://github.com/openova-io/openova/issues/10187) | AIP-228 Console pages: incident list, incident with timeline and actions, judgem | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T01:52 | [#10188](https://github.com/openova-io/openova/pull/10188) | #7087 | docs(ledger): plan update |
+| 2026-12-11T01:45 | [#10186](https://github.com/openova-io/openova/pull/10186) | #7087 | docs(ledger): plan update |
 | 2026-12-11T01:18 | [#10185](https://github.com/openova-io/openova/pull/10185) | #7087 | docs(ledger): plan update |
 | 2026-12-11T01:03 | [#10182](https://github.com/openova-io/openova/pull/10182) | #7087 | docs(ledger): plan update |
 | 2026-12-11T00:50 | [#10181](https://github.com/openova-io/openova/pull/10181) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-10T14:11 | [#10149](https://github.com/openova-io/openova/pull/10149) | #7087 | docs(ledger): plan update |
 | 2026-12-10T13:50 | [#10147](https://github.com/openova-io/openova/pull/10147) | #7087 | docs(ledger): plan update |
 | 2026-12-10T13:44 | [#10146](https://github.com/openova-io/openova/pull/10146) | #7087 | docs(ledger): plan update |
-| 2026-12-10T13:36 | [#10145](https://github.com/openova-io/openova/pull/10145) | #7087 | docs(ledger): plan update |
-| 2026-12-10T13:09 | [#10144](https://github.com/openova-io/openova/pull/10144) | #7087 | docs(ledger): plan update |
 
 ---
 
