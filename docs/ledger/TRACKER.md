@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T07:15:04Z` |
+| Last refreshed | `2026-12-11T07:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T07:18 | [#10202](https://github.com/openova-io/openova/pull/10202) | #7087 | docs(ledger): plan update |
 | 2026-12-11T05:49 | [#10199](https://github.com/openova-io/openova/pull/10199) | #7087 | docs(ledger): plan update |
 | 2026-12-11T05:16 | [#10196](https://github.com/openova-io/openova/pull/10196) | #7087 | docs(ledger): plan update |
 | 2026-12-11T04:26 | [#10195](https://github.com/openova-io/openova/pull/10195) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T19:03 | [#10166](https://github.com/openova-io/openova/pull/10166) | #7087 | docs(ledger): plan update |
 | 2026-12-10T18:50 | [#10165](https://github.com/openova-io/openova/pull/10165) | #7087 | docs(ledger): plan update |
 | 2026-12-11T02:48 | [#10164](https://github.com/openova-io/openova/pull/10164) | #10163 | refactor(organization): delete the org-tenants Flux source;  |
-| 2026-12-10T18:35 | [#10162](https://github.com/openova-io/openova/pull/10162) | #7087 | docs(ledger): plan update |
 
 ---
 
