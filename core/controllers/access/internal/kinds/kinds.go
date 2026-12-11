@@ -58,9 +58,13 @@ type Object struct {
 
 // EgressRule is one egress rule of a session's network policy, in Cilium's
 // field names (core/controllers does not depend on Cilium's Go module).
+// A rule names its peers one way: pods by label (toEndpoints), one address
+// (toCIDR) or one DNS name (toFQDNs); the other two stay out of the JSON.
 type EgressRule struct {
-	ToEndpoints []map[string]map[string]string   `json:"toEndpoints"` // [{"matchLabels": {...}}]
-	ToPorts     []map[string][]map[string]string `json:"toPorts"`     // [{"ports": [{"port", "protocol"}]}]
+	ToEndpoints []map[string]map[string]string   `json:"toEndpoints,omitempty"` // [{"matchLabels": {...}}]
+	ToCIDR      []string                         `json:"toCIDR,omitempty"`      // ["192.0.2.10/32"]
+	ToFQDNs     []map[string]string              `json:"toFQDNs,omitempty"`     // [{"matchName": "host.example"}]
+	ToPorts     []map[string][]map[string]string `json:"toPorts"`               // [{"ports": [{"port", "protocol"}]}]
 }
 
 // Plan is everything that differs between kinds.
@@ -99,9 +103,9 @@ func Get(name string) (Kind, bool) {
 }
 
 // Name is the name of every object of a session: access-<session UID>. The
-// objects of the sessions of every namespace share the controller's
-// namespace, and two sessions never share a UID, so an object found under
-// this name is always the session's own.
+// objects of a session live in its plan's PodNamespace (the controller's
+// namespace for kind pod, the target's for kind ssh), and two sessions never
+// share a UID, so an object found under this name is always the session's own.
 func Name(s *accessv1.AccessSession) string { return "access-" + string(s.UID) }
 
 // Rule is an egress rule to the pods of a namespace with a label, on a TCP port.

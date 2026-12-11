@@ -48,7 +48,13 @@ It stops the render when the rules break the rule template (_README.tpl):
     term with the key io.cilium.k8s.namespace.labels.openova.io/tier, the
     operator In and at least one value; the Organization controller and the
     API set the label on each Organization namespace, and only the Flux
-    account may set it);
+    account may set it), and is not the selector of the session pods of the
+    access plane: a matchLabels of exactly the one label access.openova.io/session with the
+    value "true" and no matchExpressions, accepted without a namespace because
+    that label is fenced by admission (only the access controller sets it and
+    nobody changes it on a running pod, bp-guacamole
+    templates/admission-session-pods.yaml), so its holders are as narrow as a
+    namespace;
   - an entity other than ingress, kube-apiserver, host and remote-node, but
     world in the ingress of a pods entry (the internet as the caller of a
     public listener, such as the name servers on port 53) and cluster there
@@ -181,8 +187,10 @@ decides that the namespace is enforced.
 {{- $byTerm = true -}}
 {{- end -}}
 {{- end -}}
-{{- if not (or $byLabel $byTerm) -}}
-{{- fail (printf "%s names an endpoint selector without a namespace (the label io.kubernetes.pod.namespace, or the namespace label openova.io/tier of the Organizations)" $at) -}}
+{{- $ml := $sel.matchLabels | default dict -}}
+{{- $bySession := and (eq (len $ml) 1) (kindIs "string" (get $ml "access.openova.io/session")) (eq (get $ml "access.openova.io/session") "true") (not $sel.matchExpressions) -}}
+{{- if not (or $byLabel $byTerm $bySession) -}}
+{{- fail (printf "%s names an endpoint selector without a namespace (the label io.kubernetes.pod.namespace, the namespace label openova.io/tier of the Organizations, or the session label access.openova.io/session \"true\" alone)" $at) -}}
 {{- end -}}
 {{- end -}}
 {{- $ents := concat ($rule.fromEntities | default list) ($rule.toEntities | default list) -}}

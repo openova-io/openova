@@ -265,12 +265,20 @@ in any namespace may ask role access-exec-self of pki/ for an exec
 certificate, whose URI name must carry the pod's own namespace;
 access-session-platform: a session pod of namespace guacamole may ask role
 access-exec, for any namespace; access-binder: the access controller signs
-and verifies with transit key access-recordings. The ssh/ lines of
-access-session and access-binder join with ACC-131, not here. */ -}}
+and verifies with transit key access-recordings. ACC-131, with the SSH
+authority (engines.ssh): access-session may also be issued a certificate by
+the SSH role of a target of its own namespace (acc.<namespace>.<target>, the
+identity template), and access-binder writes and removes those roles, the ones
+named acc.* and no other. */ -}}
 {{- define "openbao.policy.access-session" -}}
 path "pki/issue/access-exec-self" {
   capabilities = ["update"]
 }
+{{- if .boot.ssh }}
+path "ssh/issue/acc.{{ .ns }}.*" {
+  capabilities = ["update"]
+}
+{{- end }}
 {{ end -}}
 {{- define "openbao.policy.access-session-platform" -}}
 path "pki/issue/access-exec" {
@@ -284,6 +292,11 @@ path "transit/sign/access-recordings" {
 path "transit/verify/access-recordings" {
   capabilities = ["update"]
 }
+{{- if .boot.ssh }}
+path "ssh/roles/acc.*" {
+  capabilities = ["create", "update", "delete"]
+}
+{{- end }}
 {{ end -}}
 
 {{- /* The namespace's External Secrets identity: creates values below its own

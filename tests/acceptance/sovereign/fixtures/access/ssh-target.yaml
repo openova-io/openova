@@ -1,0 +1,192 @@
+# Fixture of check ACC-G07 (products/catalyst/bootstrap/ui/e2e/gate/access/acc-g07.spec.ts); the check fills in
+# ${NAMESPACE}, ${IMAGE}, ${CA} (the region's SSH authority, GET /v1/ssh/public_key of OpenBao) and
+# ${HOST_KEY} (the known_hosts line of the machine), and applies the part machine before the part target.
+#
+# The machine: an sshd that trusts the authority for user certificates and nothing else (no authorized_keys,
+# no password), lets in the account gate alone (it runs as that account, uid 10001), forwards nothing, logs the
+# key id of each certificate it accepts and hands the shell the certificate it took (ExposeAuthInfo). Its host
+# key is made when the pod starts. A session pod reaches it by its own policy here, since the egress the
+# controller writes for a host name (toFQDNs) matches no endpoint inside the cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: acc-g07-sshd
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g07-sshd
+    acc-g07/part: machine
+data:
+  sshd_config: |
+    Port 2222
+    HostKey /run/sshd/host_key
+    PidFile none
+    TrustedUserCAKeys /etc/ssh/gate/ca.pub
+    AuthorizedKeysFile none
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    DisableForwarding yes
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    UsePAM no
+    StrictModes no
+    PrintMotd no
+    PrintLastLog no
+    ExposeAuthInfo yes
+    LogLevel VERBOSE
+  ca.pub: |
+    ${CA}
+  passwd: |
+    root:x:0:0:root:/root:/bin/sh
+    gate:x:10001:10001:gate:/tmp:/bin/sh
+  group: |
+    root:x:0:
+    gate:x:10001:
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: acc-g07-sshd
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g07-sshd
+    acc-g07/part: machine
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: host-key
+      image: ${IMAGE}
+      command: [ssh-keygen, -q, -t, ed25519, -N, "", -C, acc-g07, -f, /run/sshd/host_key]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      volumeMounts:
+        - {name: run, mountPath: /run/sshd}
+        - {name: gate, mountPath: /etc/passwd, subPath: passwd}
+        - {name: gate, mountPath: /etc/group, subPath: group}
+  containers:
+    - name: sshd
+      image: ${IMAGE}
+      command: [/usr/sbin/sshd.pam, -D, -e, -f, /etc/ssh/gate/sshd_config]
+      ports:
+        - {name: ssh, containerPort: 2222, protocol: TCP}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      readinessProbe:
+        tcpSocket: {port: 2222}
+        periodSeconds: 5
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      volumeMounts:
+        - {name: run, mountPath: /run/sshd}
+        - {name: tmp, mountPath: /tmp}
+        - {name: gate, mountPath: /etc/ssh/gate}
+        - {name: gate, mountPath: /etc/passwd, subPath: passwd}
+        - {name: gate, mountPath: /etc/group, subPath: group}
+  volumes:
+    - {name: run, emptyDir: {}}
+    - {name: tmp, emptyDir: {}}
+    - name: gate
+      configMap:
+        name: acc-g07-sshd
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acc-g07-sshd
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g07-sshd
+    acc-g07/part: machine
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: acc-g07-sshd
+  ports:
+    - {name: ssh, port: 2222, targetPort: 2222, protocol: TCP}
+---
+# The session pod's way to this machine. The machine is a pod of the cluster,
+# and the controller's rule to a target of kind ssh names the target's host by
+# toFQDNs, which Cilium matches against addresses outside the cluster only and
+# never against a pod's endpoint: without this policy the session pod would not
+# reach the machine. So the check proves the certificate and the login here, and
+# the path through the controller's toFQDNs rule is proven against a machine
+# outside the cluster in the validation phase (docs/ledger/plan/found/ACC-131.md).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g07-session-to-sshd
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g07-sshd
+    acc-g07/part: machine
+spec:
+  endpointSelector:
+    matchLabels:
+      access.openova.io/session: "true"
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: acc-g07-sshd
+      toPorts:
+        - ports:
+            - {port: "2222", protocol: TCP}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g07-sshd-from-session
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g07-sshd
+    acc-g07/part: machine
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: acc-g07-sshd
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            access.openova.io/session: "true"
+      toPorts:
+        - ports:
+            - {port: "2222", protocol: TCP}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: g07-ssh
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g07/part: target
+spec:
+  kind: ssh
+  displayName: Gate check ACC-G07
+  ssh:
+    host: acc-g07-sshd.${NAMESPACE}.svc.cluster.local
+    port: 2222
+    principals: [gate, ops]
+    hostKey: "${HOST_KEY}"
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 1h

@@ -40,14 +40,18 @@
 #       spelling, a range of every port, an entity other than ingress,
 #       kube-apiserver, host and remote-node, a range wider than /8 or /16,
 #       an open DNS wildcard, an endpoint selector without a namespace (nor
-#       the Organizations by their label openova.io/tier, operator In), a
+#       the Organizations by their label openova.io/tier, operator In, nor
+#       the session pods by the label access.openova.io/session "true"
+#       alone: that label with another value, with a second label or with a
+#       term, and another label, are refused), a
 #       key outside the rule template, the entity world outside the ingress
 #       of a pods entry, a pods entry that is no list entry, names no pod
 #       label, names the namespace, has a term whose operator is not In,
 #       holds no rule or a broken rule), and renders each rule of the list
 #       accepted.txt, an ordinary port, an ordinary port range and a pods
-#       entry admitting the world on 53 among them, and one admitting the
-#       cluster on 53 (the entity cluster in egress is refused).
+#       entry admitting the world on 53 among them, one admitting the
+#       cluster on 53 (the entity cluster in egress is refused), and the
+#       session label alone, in a rule and in a pods entry.
 #   R6  An entry of enforcedNamespaces that is not a namespace name, a
 #       namespace named twice, or a value that is not a list (a string,
 #       false, 0, an empty string, a map) stops the render; so does a
@@ -401,6 +405,12 @@ pod-world-egress|names the entity world;|pods: [{matchLabels: {app: dns}, egress
 pod-all|names the entity all;|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [all], @P@}]}]
 pod-no-port|pods entry 0: egress rule 0 names no port|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [host]}]}]
 pod-cluster-egress|names the entity cluster;|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [cluster], @P@}]}]
+session-false|without a namespace|egress: [{toEndpoints: [{matchLabels: {access.openova.io/session: "false"}}], @P@}]
+session-bool|without a namespace|egress: [{toEndpoints: [{matchLabels: {access.openova.io/session: true}}], @P@}]
+session-second-label|without a namespace|ingress: [{fromEndpoints: [{matchLabels: {access.openova.io/session: "true", app: web}}], @P@}]
+session-term|without a namespace|egress: [{toEndpoints: [{matchLabels: {access.openova.io/session: "true"}, matchExpressions: [{key: app, operator: Exists}]}], @P@}]
+session-cluster-term|without a namespace|egress: [{toEndpoints: [{matchLabels: {access.openova.io/session: "true"}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}], @P@}]
+other-label|without a namespace|egress: [{toEndpoints: [{matchLabels: {access.openova.io/session-uid: "true"}}], @P@}]
 EOF
 # The rules of R5 that the helper must render: <name>|<rules>.
 sed "s/@P@/$P/g" > "$TMP/accepted.txt" <<'EOF'
@@ -415,6 +425,8 @@ port-range|egress: [{toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: g
 pod-world|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
 pod-term|pods: [{matchExpressions: [{key: app, operator: In, values: [a, b]}], egress: [{toFQDNs: [{matchName: "git.upstream.example"}], @P@}]}]
 pod-cluster|pods: [{matchLabels: {k8s-app: kube-dns}, ingress: [{fromEntities: [cluster], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
+session|egress: [{toEndpoints: [{matchLabels: {access.openova.io/session: "true"}}], @P@}]
+pod-session|pods: [{matchLabels: {app: ctl}, ingress: [{fromEndpoints: [{matchLabels: {access.openova.io/session: "true"}}], toPorts: [{ports: [{port: "8081", protocol: TCP}]}]}], egress: [{toEndpoints: [{matchLabels: {access.openova.io/session: "true"}}], toPorts: [{ports: [{port: "8443", protocol: TCP}]}]}]}]
 EOF
 
 # The values of cloudDrivers that must stop the render, with net-drv
@@ -804,7 +816,10 @@ mutant peer-ok        R5 "$H" 's|{{- if not \$named -}}|{{- if false -}}|'
 mutant key-ok         R5 "$H" 's|{{- else if ne \$key "toPorts" -}}|{{- else if false -}}|'
 mutant entity-ok      R5 "$H" 's|{{- if not (has \. (list "ingress" "kube-apiserver" "host" "remote-node")) -}}|{{- if has . (list "world" "all") -}}|'
 mutant entity-narrow  R5 "$H" 's|(list "ingress" "kube-apiserver" "host" "remote-node")|(list "ingress" "host" "remote-node")|'
-mutant selector-ok    R5 "$H" 's|{{- if not (or \$byLabel \$byTerm) -}}|{{- if false -}}|'
+mutant selector-ok    R5 "$H" 's|{{- if not (or \$byLabel \$byTerm \$bySession) -}}|{{- if false -}}|'
+mutant session-any    R5 "$H" 's|(eq (len \$ml) 1) (kindIs "string" (get \$ml "access.openova.io/session")) (eq (get \$ml "access.openova.io/session") "true")|(eq (len $ml) 1)|'
+mutant session-value  R5 "$H" 's|(eq (get \$ml "access.openova.io/session") "true")|true|'
+mutant session-alone  R5 "$H" 's|(eq (len \$ml) 1)|true|'
 mutant range-width    R5 "$H" 's|{{- if or (eq \$cidr "") (lt \$len \$min) -}}|{{- if has $cidr (list "0.0.0.0/0" "::/0") -}}|'
 mutant fqdn-ok        R5 "$H" 's|{{- if or (contains "\*" \$name) (not (contains "\." \$name)) -}}|{{- if eq $name "*" -}}|'
 mutant port-spelling  R5 "$H" 's|(not (regexMatch "^\[1-9\]|(not (regexMatch "^[0-9]|'
@@ -822,9 +837,9 @@ mutant drv-ungated    R4 "$C" 's|{{- if and \$root\.Values\.enabled (has \$d\.na
 mutant drv-no-kubelet R4 "$C" 's|^  - fromEntities: \[host\]$|  - fromEntities: [ingress]|'
 mutant drv-twice-ok   R6 "$C" 's|{{- if hasKey \$seen \$d\.namespace }}|{{- if false }}|'
 
-if [ "$mutants" != "38" ]; then
-  echo "FAIL: self-test ran $mutants changed copies, expected 38." >&2
+if [ "$mutants" != "41" ]; then
+  echo "FAIL: self-test ran $mutants changed copies, expected 41." >&2
   exit 1
 fi
-echo "  PASS: self-test, 38 changed copies of the chart each fail their rule"
+echo "  PASS: self-test, 41 changed copies of the chart each fail their rule"
 echo "[render] all green."

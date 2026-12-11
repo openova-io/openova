@@ -32,13 +32,14 @@ type openRequest struct {
 	BreakGlassReason string `json:"breakGlassReason"`
 }
 
-// opening is what the checks allow, or their refusal.
+// opening is what the checks allow, or their refusal. account is the grant's,
+// or for break-glass the one the body names.
 type opening struct {
-	target         *accessv1.AccessTarget
-	grant, reason  string
-	notAfter       time.Time
-	status         int
-	code, sentence string
+	target                 *accessv1.AccessTarget
+	grant, reason, account string
+	notAfter               time.Time
+	status                 int
+	code, sentence         string
 }
 
 func refuse(status int, code, format string, a ...any) opening {
@@ -68,7 +69,7 @@ func (b *Broker) open(w http.ResponseWriter, r *http.Request) {
 	}
 	openingID, t := natsbus.NewID(), o.target
 	s := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Annotations: map[string]string{AnnotationOpening: openingID}},
-		Spec: accessv1.AccessSessionSpec{TargetRef: accessv1.LocalRef{Name: t.Name}, Subject: accessv1.Subject{Email: id.Email},
+		Spec: accessv1.AccessSessionSpec{TargetRef: accessv1.LocalRef{Name: t.Name}, Subject: accessv1.Subject{Email: id.Email}, Account: o.account,
 			NotAfter: metav1.NewTime(o.notAfter.UTC().Truncate(time.Second)), Controls: t.SessionControls(o.reason != ""), ClientAddress: id.Address}}
 	s.Spec.RetentionDays, s.Spec.ReviewerGroups = t.Retention()
 	if o.grant != "" {
@@ -77,7 +78,7 @@ func (b *Broker) open(w http.ResponseWriter, r *http.Request) {
 		s.Spec.BreakGlass = &accessv1.BreakGlass{Reason: o.reason}
 	}
 	if err := b.send(r.Context(), events.SubjectSessionOpened, openingID, events.SessionOpened{OpeningID: openingID, Namespace: s.Namespace,
-		Target: t.Name, Kind: t.Spec.Kind, Grant: o.grant, Subject: id.Email, ClientAddress: id.Address, BreakGlass: o.reason != "",
+		Target: t.Name, Kind: t.Spec.Kind, Grant: o.grant, Subject: id.Email, Account: o.account, ClientAddress: id.Address, BreakGlass: o.reason != "",
 		NotAfter: events.Time(s.Spec.NotAfter.Time)}); err != nil {
 		fail(w, http.StatusServiceUnavailable, "audit-unavailable", "the opening of the session was not recorded, so it was not opened: "+err.Error())
 		return
@@ -122,9 +123,11 @@ func (b *Broker) check(ctx context.Context, id Identity, req openRequest) openin
 			return refuse(http.StatusForbidden, "no-active-grant", "your grant %s/%s is %s, not Active", req.Namespace, req.Grant, g.Status.Phase)
 		case req.Target != "" && req.Target != g.Spec.TargetRef.Name:
 			return refuse(http.StatusForbidden, "not-in-grant", "your grant %s/%s names the target %s, not %s", req.Namespace, req.Grant, g.Spec.TargetRef.Name, req.Target)
+		case req.Account != "" && req.Account != g.Spec.Account:
+			return refuse(http.StatusForbidden, "not-in-grant", "your grant %s/%s names the account %q, not %q", req.Namespace, req.Grant, g.Spec.Account, req.Account)
 		}
-		req.Target, o.grant, o.notAfter = g.Spec.TargetRef.Name, g.Name, g.Spec.Window.NotAfter.Time
-	} else if o.reason = strings.TrimSpace(req.BreakGlassReason); !id.In(b.BreakGlassGroup) {
+		req.Target, o.grant, o.notAfter, o.account = g.Spec.TargetRef.Name, g.Name, g.Spec.Window.NotAfter.Time, g.Spec.Account
+	} else if o.reason, o.account = strings.TrimSpace(req.BreakGlassReason), req.Account; !id.In(b.BreakGlassGroup) {
 		return refuse(http.StatusForbidden, "break-glass-not-allowed", "only a member of %s may open a session without a grant", b.BreakGlassGroup)
 	} else if n := utf8.RuneCountInString(o.reason); n < 10 || n > 500 {
 		return refuse(http.StatusBadRequest, "break-glass-reason", "a session without a grant needs a reason of 10 to 500 characters")
@@ -141,8 +144,8 @@ func (b *Broker) check(ctx context.Context, id Identity, req openRequest) openin
 		return refuse(http.StatusForbidden, "break-glass-not-allowed", "the target %s/%s allows no session without a grant", req.Namespace, req.Target)
 	case !meta.IsStatusConditionTrue(t.Status.Conditions, accessv1.ConditionReady) || derr != nil:
 		return refuse(http.StatusServiceUnavailable, "target-not-ready", "the target %s/%s is not Ready", req.Namespace, req.Target)
-	case req.Account != "":
-		return refuse(http.StatusBadRequest, "bad-body", "a target of kind %s offers no account", t.Spec.Kind)
+	case !t.OffersAccount(o.account):
+		return refuse(http.StatusForbidden, "account-not-offered", "the target %s/%s of kind %s offers %s, not the account %q", req.Namespace, req.Target, t.Spec.Kind, offered(&t), o.account)
 	}
 	if end := b.Now().Add(longest); o.grant == "" || end.Before(o.notAfter) {
 		o.notAfter = end
@@ -162,6 +165,14 @@ func (b *Broker) check(ctx context.Context, id Identity, req openRequest) openin
 	}
 	o.target = &t
 	return o
+}
+
+// offered names the accounts a target offers, for a refusal's sentence.
+func offered(t *accessv1.AccessTarget) string {
+	if t.Spec.Kind == accessv1.KindSSH && t.Spec.SSH != nil && len(t.Spec.SSH.Principals) > 0 {
+		return "the accounts " + strings.Join(t.Spec.SSH.Principals, ", ")
+	}
+	return "no account"
 }
 
 // send returns once the stream acknowledged the event.

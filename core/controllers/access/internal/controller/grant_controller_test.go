@@ -76,6 +76,20 @@ func TestPhaseRules(t *testing.T) {
 	}
 	notForced := grant("g", in, out)
 	notForced.Annotations = map[string]string{accessv1.AnnotationApprovalForced: "false"}
+	// ACC-131: a target of kind ssh offers its principals, and a grant on it
+	// names one of them; a target of a kind this version does not know offers
+	// no account at all.
+	sshTarget := func(change func(*accessv1.AccessTarget)) *accessv1.AccessTarget {
+		tg := target(true, 1, "1h")
+		tg.Spec.Kind, tg.Spec.Pod, tg.Spec.SSH = accessv1.KindSSH, nil, &accessv1.SSHTarget{Host: "192.0.2.10", Principals: []string{"ops", "deploy"}}
+		change(tg)
+		return tg
+	}
+	as := func(account string) *accessv1.AccessGrant {
+		g := grant("g", in, out, approver)
+		g.Spec.Account = account
+		return g
+	}
 	for name, c := range map[string]struct {
 		g             *accessv1.AccessGrant
 		t             *accessv1.AccessTarget
@@ -103,6 +117,13 @@ func TestPhaseRules(t *testing.T) {
 		"forced, none required, approved":     {forced(approver), target(false, 1, "1h"), t0, accessv1.PhaseActive, ""},
 		"forced, two required, one approval":  {forced(approver), target(false, 2, "1h"), t0, accessv1.PhasePending, ""},
 		"forced annotation false: none":       {notForced, target(false, 1, "1h"), t0, accessv1.PhaseActive, ""},
+		"ssh: a principal":                    {as("ops"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseActive, ""},
+		"ssh: the second principal":           {as("deploy"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseActive, ""},
+		"ssh: an account not a principal":     {as("root"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"ssh: no account":                     {as(""), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"ssh: no ssh block":                   {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.SSH = nil }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"an unknown kind: an account":         {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "rdp" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"an unknown kind: no account":         {as(""), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "rdp" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 	} {
 		// One subtest per row, so a check can name the row it needs (ACC-121).
 		t.Run(name, func(t *testing.T) {

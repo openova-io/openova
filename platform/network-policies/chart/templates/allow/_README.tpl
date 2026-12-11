@@ -40,7 +40,10 @@ The rules of an allow file:
      is a namespace, by the label io.kubernetes.pod.namespace in each endpoint
      selector; the namespaces of the Organizations, whose names are not fixed,
      by their namespace label openova.io/tier (the key
-     io.cilium.k8s.namespace.labels.openova.io/tier, operator In); one of the
+     io.cilium.k8s.namespace.labels.openova.io/tier, operator In); the session
+     pods of the access plane, by the one label access.openova.io/session "true"
+     alone, without a namespace, because that label is fenced by admission and
+     its holders are as narrow as a namespace; one of the
      entities ingress, kube-apiserver, host and remote-node (and, in the
      ingress of a pods entry, world and cluster: rule 6); a range; or, for
      egress, a DNS name. A peer that may run in the other region also names

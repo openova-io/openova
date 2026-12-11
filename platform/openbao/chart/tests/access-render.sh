@@ -3,10 +3,12 @@
 # in the desired state of the reconciler (ConfigMap openbao-config-desired).
 #
 #   A1  policies, word for word: access-session (update on
-#       pki/issue/access-exec-self), access-session-platform (update on
+#       pki/issue/access-exec-self and, ACC-131, on ssh/issue/acc.<the
+#       caller's own namespace>.*), access-session-platform (update on
 #       pki/issue/access-exec), access-binder (update on
-#       transit/sign/access-recordings and transit/verify/access-recordings);
-#       none of them names ssh/ or sys/.
+#       transit/sign/access-recordings and transit/verify/access-recordings,
+#       and, ACC-131, create, update and delete on ssh/roles/acc.*); none of
+#       them names sys/, and no other ssh/ path.
 #   A2  auth roles of kubernetes/, payloads exactly: access-session (service
 #       account access-session, any namespace, policies workload and
 #       access-session), access-session-platform (access-session of
@@ -27,6 +29,8 @@
 #       covers the PKI roles and the transit key it writes.
 #   A6  chart defaults (pki off): policies and auth roles, no PKI role of the
 #       access plane; transit off: no transit key.
+#   A7  the SSH authority off (engines.ssh absent): the three policies name no
+#       ssh/ path, the rest of each word for word.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -75,18 +79,27 @@ render primary --set pki.enabled=true --set pki.regionRole=primary
 render secondary --set pki.enabled=true --set pki.regionRole=secondary
 render defaults
 render notransit --set engines.transit=null
+render nossh --set engines.ssh=null
 
-P_SESSION='path "pki/issue/access-exec-self" {
+P_SESSION_BASE='path "pki/issue/access-exec-self" {
+  capabilities = ["update"]
+}'
+P_SESSION="$P_SESSION_BASE"'
+path "ssh/issue/acc.{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}.*" {
   capabilities = ["update"]
 }'
 P_PLATFORM='path "pki/issue/access-exec" {
   capabilities = ["update"]
 }'
-P_BINDER='path "transit/sign/access-recordings" {
+P_BINDER_BASE='path "transit/sign/access-recordings" {
   capabilities = ["update"]
 }
 path "transit/verify/access-recordings" {
   capabilities = ["update"]
+}'
+P_BINDER="$P_BINDER_BASE"'
+path "ssh/roles/acc.*" {
+  capabilities = ["create", "update", "delete"]
 }'
 R_SESSION='{"bound_service_account_names":["access-session"],"bound_service_account_namespaces":["*"],"policies":["workload","access-session"],"ttl":"5m","max_ttl":"10m","audience":"openbao"}'
 R_PLATFORM='{"bound_service_account_names":["access-session"],"bound_service_account_namespaces":["guacamole"],"policies":["access-session-platform"],"ttl":"5m","max_ttl":"10m","audience":"openbao"}'
@@ -110,8 +123,8 @@ for pair in "access-session:$P_SESSION" "access-session-platform:$P_PLATFORM" "a
   name="${pair%%:*}"; want="${pair#*:}"
   got="$(policy_of "$d" "$name")"
   [ "$got" = "$want" ] && pass "policy $name, word for word" || fail "policy $name is: $got"
-  n="$(grep -cE 'ssh/|sys/' <<<"$got" || true)"
-  [ "$n" = 0 ] && pass "policy $name names no ssh/ and no sys/ path" || fail "policy $name has $n lines on ssh/ or sys/"
+  n="$(grep -cE 'sys/' <<<"$got" || true)"
+  [ "$n" = 0 ] && pass "policy $name names no sys/ path" || fail "policy $name has $n lines on sys/"
 done
 
 echo "[bp-openbao] A2: the three auth roles"
@@ -150,5 +163,13 @@ n="$(grep -cF 'transit/keys/access-recordings' "$tmp/notransit/manifest" || true
 m="$(grep -cF 'write auth/kubernetes/role/access-binder' "$tmp/notransit/manifest" || true)"
 [ "$n" = 0 ] && [ "$m" = 1 ] && pass "transit off: no key access-recordings, role access-binder stays" || fail "transit off: $n key ops, $m role ops"
 
+echo "[bp-openbao] A7: the SSH authority off"
+d="$tmp/nossh"
+for pair in "access-session:$P_SESSION_BASE" "access-session-platform:$P_PLATFORM" "access-binder:$P_BINDER_BASE"; do
+  name="${pair%%:*}"; want="${pair#*:}"
+  got="$(policy_of "$d" "$name")"
+  [ "$got" = "$want" ] && pass "SSH off: policy $name, word for word, no ssh/ path" || fail "SSH off: policy $name is: $got"
+done
+
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao access plane"; exit 1; fi
-echo "PASS: bp-openbao access plane — three policies, three auth roles, two PKI roles and the transit key of ACC-105, no ssh/ line"
+echo "PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), three auth roles, two PKI roles and the transit key of ACC-105"

@@ -100,7 +100,7 @@ func main() {
 	flag.StringVar(&region, "region-id", "", "Id of this region (chart value access.regionID).")
 	flag.StringVar(&natsURL, "nats-url", "", "NATS URL of the stream CATALYST_ORG (chart value access.nats.url).")
 	flag.StringVar(&sessionNS, "session-namespace", "", "Namespace of the session pods of kind pod and of the lease: the release namespace.")
-	flag.StringVar(&denied, "denied-target-namespaces", "", "Comma-separated namespaces a target of kind pod may not be in.")
+	flag.StringVar(&denied, "denied-target-namespaces", "", "Comma-separated namespaces a target may not be in.")
 	flag.StringVar(&internalAddr, "internal-address", ":8081", "Address of the internal port: the reports of the session agents.")
 	flag.StringVar(&recordingLimit, "recording-volume-size-limit", "2Gi", "Size limit of a session pod's recording volume.")
 	flag.StringVar(&proxyCAFile, "proxy-ca-file", "", "The exec proxy's own authority, a public certificate, read at each session start; without it no session of kind pod starts.")
@@ -137,12 +137,13 @@ func main() {
 			deniedList = append(deniedList, ns)
 		}
 	}
-	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
-		DeniedNamespaces: deniedList}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	fatal((&controller.GrantReconciler{Client: mgr.GetClient(), Events: pub, Source: source, Now: time.Now}).SetupWithManager(mgr),
 		"set up the grant reconciler", 1)
 	sessions, err := setupSessions(mgr, sessionNS, internalAddr, recordingLimit, proxyCAFile, ttlDays, rec, os.Getenv)
 	fatal(err, "set up the session reconciler", 1)
+	// The SSH roles of the targets of kind ssh are written with the same login, checked by setupSessions.
+	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
+		DeniedNamespaces: deniedList, Roles: rec.client()}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	sessions.Events, sessions.Source, sessions.Sovereign, sessions.Region = pub, source, fqdn, region
 	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, breakGlassGroup, maxPerGrant, idleMinutes, tok)
 	fatal(err, "set up the broker", 1)
@@ -230,7 +231,13 @@ func (c *recordingFlags) open() (recording.S3, openbao.Transit, error) {
 	if c.keyVersion < 1 {
 		return recording.S3{}, openbao.Transit{}, fmt.Errorf("--transit-key-version %d is not a version of the transit key: the versions count from 1", c.keyVersion)
 	}
-	return recording.S3{Dir: c.bindingDir}, openbao.Transit{Client: &openbao.Client{Addr: c.openbaoAddr, Role: c.openbaoRole, TokenFile: c.tokenFile}, Key: c.transitKey, Version: c.keyVersion}, nil
+	return recording.S3{Dir: c.bindingDir}, openbao.Transit{Client: c.client(), Key: c.transitKey, Version: c.keyVersion}, nil
+}
+
+// client is the controller's own OpenBao login: it signs the manifests and
+// writes the SSH roles of the targets of kind ssh.
+func (c *recordingFlags) client() *openbao.Client {
+	return &openbao.Client{Addr: c.openbaoAddr, Role: c.openbaoRole, TokenFile: c.tokenFile}
 }
 
 // verifier gives the store and what checks the signature of a manifest: the

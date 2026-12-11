@@ -153,8 +153,12 @@ func (g *sessRig) session(t *testing.T) *accessv1.AccessSession {
 	return &s
 }
 
-// exists lists which of the session's three objects the cluster holds.
-func (g *sessRig) exists() []string {
+// exists lists which of the session's three objects the cluster holds in the
+// controller's namespace.
+func (g *sessRig) exists() []string { return g.existsAt(podKey) }
+
+// existsAt lists which of the session's three objects the cluster holds at key.
+func (g *sessRig) existsAt(key types.NamespacedName) []string {
 	out := []string{}
 	for _, kind := range all3 {
 		var o client.Object = &corev1.Pod{}
@@ -163,7 +167,7 @@ func (g *sessRig) exists() []string {
 			u.SetGroupVersionKind(gvs[kind].WithKind(kind))
 			o = u
 		}
-		if g.c.Get(context.Background(), podKey, o) == nil {
+		if g.c.Get(context.Background(), key, o) == nil {
 			out = append(out, kind)
 		}
 	}

@@ -16,6 +16,9 @@
 // TestEveryRuleHasARow drops each validation in turn and requires a row to
 // turn red, so no rule is without a row that needs it.
 //
+// session_token_test.go evaluates the policy access-session-token (ACC-131)
+// the same way, on TokenRequests for the session account.
+//
 // The workflow remote-key-scope-cel.yaml runs this package when the chart
 // changes.
 package accesssessionpods
@@ -107,6 +110,13 @@ var (
 // the policy and its binding.
 func render(t *testing.T, extra ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
+	return renderPolicy(t, template, policyName, extra...)
+}
+
+// renderPolicy renders the chart's template file tmpl and returns the policy
+// named name and its binding.
+func renderPolicy(t *testing.T, tmpl, name string, extra ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+	t.Helper()
 	// As tests/render.sh: the dependencies are built once, when charts/ holds none.
 	depsOnce.Do(func() {
 		if built, _ := filepath.Glob(filepath.Join(chartDir, "charts", "*.tgz")); len(built) == 0 {
@@ -116,7 +126,7 @@ func render(t *testing.T, extra ...string) (*admissionregistrationv1.ValidatingA
 	if depsErr != nil {
 		t.Fatalf("sh %s build %s: %v\n%s", helmDep, chartDir, depsErr, depsOut)
 	}
-	args := append([]string{"template", release, chartDir, "--namespace", releaseNS, "--show-only", template,
+	args := append([]string{"template", release, chartDir, "--namespace", releaseNS, "--show-only", tmpl,
 		"--set", "access.session.images.guacd.digest=" + guacdSHA, "--set", "access.session.images.agent.digest=" + agentSHA}, extra...)
 	cmd := exec.Command("helm")
 	cmd.Args = append(cmd.Args, args...)
@@ -141,7 +151,7 @@ func render(t *testing.T, extra ...string) (*admissionregistrationv1.ValidatingA
 			t.Fatalf("the render is not YAML: %v", err)
 		}
 		u := unstructured.Unstructured{Object: doc}
-		if doc == nil || u.GetName() != policyName {
+		if doc == nil || u.GetName() != name {
 			continue
 		}
 		switch u.GetKind() {
@@ -153,11 +163,11 @@ func render(t *testing.T, extra ...string) (*admissionregistrationv1.ValidatingA
 			err = runtime.DefaultUnstructuredConverter.FromUnstructuredWithValidation(doc, bind, true)
 		}
 		if err != nil {
-			t.Fatalf("%s %s does not decode as admissionregistration.k8s.io/v1: %v", u.GetKind(), policyName, err)
+			t.Fatalf("%s %s does not decode as admissionregistration.k8s.io/v1: %v", u.GetKind(), name, err)
 		}
 	}
 	if pol == nil || bind == nil {
-		t.Fatalf("the render holds no ValidatingAdmissionPolicy or no binding named %s", policyName)
+		t.Fatalf("the render holds no ValidatingAdmissionPolicy or no binding named %s", name)
 	}
 	// The API server's defaults (SetDefaults_ValidatingAdmissionPolicy): every
 	// namespace and object, equivalent resources.
@@ -312,7 +322,9 @@ func edit(p *corev1.Pod, f func(p *corev1.Pod)) *corev1.Pod {
 	return q
 }
 
-func create(user string, p *corev1.Pod) request { return request{op: admission.Create, user: user, obj: p} }
+func create(user string, p *corev1.Pod) request {
+	return request{op: admission.Create, user: user, obj: p}
+}
 
 func update(sub, user string, old *corev1.Pod, f func(p *corev1.Pod)) request {
 	return request{op: admission.Update, sub: sub, user: user, old: old, obj: edit(old, f)}
@@ -541,20 +553,28 @@ func rows(t *testing.T) []row {
 			})
 		}), sayEphMount},
 		row{"a debug container that mounts tmp", update("ephemeralcontainers", admin, running, func(p *corev1.Pod) {
-			addDebug(p, func(e *corev1.EphemeralContainer) { e.VolumeMounts = []corev1.VolumeMount{{Name: "tmp", MountPath: "/x"}} })
+			addDebug(p, func(e *corev1.EphemeralContainer) {
+				e.VolumeMounts = []corev1.VolumeMount{{Name: "tmp", MountPath: "/x"}}
+			})
 		}), sayEphMount},
 		row{"a debug container that joins the agent's processes", update("ephemeralcontainers", admin, running, func(p *corev1.Pod) {
 			addDebug(p, func(e *corev1.EphemeralContainer) { e.TargetContainerName = "agent" })
 		}), sayEphTarget},
 		row{"a privileged debug container", update("ephemeralcontainers", admin, running, func(p *corev1.Pod) {
-			addDebug(p, func(e *corev1.EphemeralContainer) { e.SecurityContext.Privileged, e.SecurityContext.AllowPrivilegeEscalation = &yes, nil })
+			addDebug(p, func(e *corev1.EphemeralContainer) {
+				e.SecurityContext.Privileged, e.SecurityContext.AllowPrivilegeEscalation = &yes, nil
+			})
 		}), sayEphPriv},
 		row{"a debug container that adds SYS_PTRACE, as kubectl debug --profile=general adds it", update("ephemeralcontainers", admin, running, func(p *corev1.Pod) {
-			addDebug(p, func(e *corev1.EphemeralContainer) { e.SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_PTRACE"} })
+			addDebug(p, func(e *corev1.EphemeralContainer) {
+				e.SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_PTRACE"}
+			})
 		}), sayEphPriv},
 		row{"a debug container with a mount on an ordinary pod", update("ephemeralcontainers", admin, ordinary(), func(p *corev1.Pod) {
 			p.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
-			addDebug(p, func(e *corev1.EphemeralContainer) { e.VolumeMounts = []corev1.VolumeMount{{Name: "v", MountPath: "/v"}} })
+			addDebug(p, func(e *corev1.EphemeralContainer) {
+				e.VolumeMounts = []corev1.VolumeMount{{Name: "v", MountPath: "/v"}}
+			})
 		}), ""},
 	)
 	return out

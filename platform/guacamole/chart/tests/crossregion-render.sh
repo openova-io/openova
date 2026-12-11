@@ -43,7 +43,8 @@ CONTROLLER="$(printf '%s\n' "ClusterRole /bp-guacamole-access-controller" "Clust
   "SecretProviderClass guacamole/access-recordings")"
 ALWAYS="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmissionPolicy /access-kinds-writers" \
   "ValidatingAdmissionPolicyBinding /access-kinds-writers" "CiliumClusterwideNetworkPolicy /access-session-base" \
-  "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods")"
+  "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods" \
+  "ValidatingAdmissionPolicy /access-session-token" "ValidatingAdmissionPolicyBinding /access-session-token")"
 APP="Application guacamole/guacamole"
 
 # render <case> <want objects> <helm args...>: the full sorted list of objects is <want>.

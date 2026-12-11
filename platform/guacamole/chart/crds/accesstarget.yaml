@@ -29,7 +29,8 @@ spec:
           description: |
             AccessTarget says what a person may reach in a session, and under which rules
             (ADR-0033). It is desired state: Flux applies it from Git, and the access
-            controller writes only its status. Its grants live in the same namespace.
+            controller writes only its status and, for kind ssh, the finalizer that holds it
+            until its OpenBao SSH role is removed. Its grants live in the same namespace.
           required: [spec]
           properties:
             apiVersion: {type: string}
@@ -41,11 +42,13 @@ spec:
               x-kubernetes-validations:
                 - rule: "(self.kind == 'pod') == has(self.pod)"
                   message: spec.pod is required when spec.kind is pod, and forbidden otherwise
+                - rule: "(self.kind == 'ssh') == has(self.ssh)"
+                  message: spec.ssh is required when spec.kind is ssh, and forbidden otherwise
               properties:
                 kind:
                   type: string
-                  enum: [pod]
-                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API.
+                  enum: [pod, ssh]
+                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session.
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.kind is immutable}
                 displayName: {type: string, minLength: 1, maxLength: 80, description: The name the console shows. Default the object's name.}
@@ -59,6 +62,34 @@ spec:
                       maxProperties: 8
                       additionalProperties: {type: string, maxLength: 63}
                       description: Labels of the pods that may be entered, among the pods of the target's own namespace and no other.
+                # ACC-131: the controller writes the OpenBao SSH role acc.<namespace>.<name> from it.
+                ssh:
+                  type: object
+                  required: [host, principals]
+                  description: |
+                    A machine that trusts the OpenBao SSH engine's certificate authority for user
+                    certificates. A session's certificate names one of the principals, lives five
+                    minutes, carries the session's UID as its key identifier and allows no forwarding.
+                  properties:
+                    host:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                      description: The machine, an IPv4 address or a DNS name.
+                    port: {type: integer, format: int32, minimum: 1, maximum: 65535, default: 22, description: The machine's SSH port.}
+                    principals:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: set
+                      items: {type: string, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]{0,31}$'}
+                      description: The accounts on the machine a grant may name; a session is signed for one of them.
+                    hostKey:
+                      type: string
+                      maxLength: 8192
+                      pattern: '^[^\r\n]*$'
+                      description: The machine's key as one known_hosts line; absent, the session accepts the key the machine presents.
                 policy:
                   type: object
                   default: {}
@@ -97,12 +128,13 @@ spec:
               type: object
               properties:
                 observedGeneration: {type: integer, format: int64}
+                openbaoRole: {type: string, maxLength: 512, description: 'The OpenBao SSH role that signs the certificates of a target of kind ssh, once written.'}
                 conditions:
                   type: array
                   maxItems: 8
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
-                  description: Ready and ServiceAccountReady.
+                  description: Ready, ServiceAccountReady and, for kind ssh, CredentialRoleReady.
                   items:
                     type: object
                     required: [type, status, lastTransitionTime, reason, message]

@@ -1021,6 +1021,39 @@ A snapshot is encrypted under the seal key and is of no use without it. With sea
 
 **The restore drill (SEC-181).** With `restoreDrill.enabled` (it needs `backup.enabled`; the kit switches both on in slot 08), CronJob `openbao-restore-drill` proves steps 3 to 5 before every backup, `restoreDrill.leadMinutes` (5) ahead of it. As service account `openbao-config` it logs in with role `openbao-config-admin` and mints a token through token role `sec-g10-drill`: policy `sec-g10-drill` only, which reads and writes `secret/data/sec-g10-drill/canary` and nothing else, at most 15 minutes, not renewable. It writes a fresh random canary there, waits at most `restoreDrill.waitSeconds` (540) for this region's first snapshot in the bucket that is newer than the write, restores it into a scratch OpenBao in its own pod (the store's seal stanza and the node's seal file, storage in the pod, listening on `127.0.0.1` only; never the live store), and reads the canary back with the same token, which the restored store knows. It then revokes its login, and with it the token, and writes ConfigMap `openbao/openbao-restore-drill`: the snapshot's key and time, the SHA-256 digests of the value written and of the value read, the token's lifetime and any error. Gate check SEC-G10 reads that record in every region: no record, a snapshot older than 7 hours, digests that differ or a token over 15 minutes fail. A failed drill is a failed Job: `kubectl -n openbao logs job/<name>` and `kubectl -n openbao get configmap openbao-restore-drill -o yaml`. The bucket's key pair reaches namespace `openbao` as the reflector's copy of `flux-system/object-storage`.
 
+### 2.19 A machine reached by SSH with a signed certificate (ACC-131)
+
+An AccessTarget of kind `ssh` (ADR-0033) opens a terminal on a machine outside the cluster's pods. No key or password of the machine is stored: each session gets its own key pair and a user certificate signed by the region's SSH authority of OpenBao (`ssh/`).
+
+1. On the machine, trust the authority for user certificates. Its public key is read without a token from the OpenBao of the region the sessions run in, `GET /v1/ssh/public_key`. Each region has its own authority: a machine that sessions of two regions reach holds one line per region. In `sshd_config`:
+   ```
+   TrustedUserCAKeys /etc/ssh/openova-ca.pub
+   ```
+   The machine maps a certificate's principal to the local account of the same name; create the accounts the target offers.
+2. Declare the target in the namespace that owns it:
+   ```yaml
+   apiVersion: access.openova.io/v1alpha1
+   kind: AccessTarget
+   metadata: {name: db-1, namespace: acme}
+   spec:
+     kind: ssh
+     ssh:
+       host: db-1.acme.internal      # a host name or an IPv4 address
+       port: 22                      # 22 when absent
+       principals: [ops, deploy]     # the accounts a grant may name
+       hostKey: "[db-1.acme.internal]:22 ssh-ed25519 AAAA..."   # a known_hosts line; absent, any key is accepted
+     policy:
+       approval: {required: true, count: 1}
+       maxDuration: 1h
+   ```
+3. A grant names one of the principals in `spec.account`. A grant whose account the target does not offer turns `Invalid` with reason `AccountNotAllowed`; a session request that names another account than its grant is refused, and a break-glass request must name one of the principals.
+
+What the access controller does: while the target is valid it writes OpenBao role `ssh/roles/acc.<namespace>.<target>` on every pass of the target and, after the role's first successful write, puts the finalizer `access.openova.io/ssh-role` on the target. A pass runs on an event of the target (or a retry after a failed one), never on a timer: a role changed or removed in OpenBao by hand is put back at the target's next event, not before. It shows the role's name in `status.openbaoRole` and sets the condition `CredentialRoleReady`. When the target turns invalid the role is removed, `status.openbaoRole` is cleared and the condition names what is wrong; when the target is deleted the role is removed first and the finalizer after it, so no role outlives its target. A target that stays in deletion could not have its role removed: the controller's log names the role and OpenBao's answer (most often OpenBao not answering), and the removal is retried.
+
+What a session gets: a certificate for exactly one principal (the account), valid five minutes, whose key id is the session's UID (sshd logs it as `Accepted certificate ID "<uid>"`), with the extension `permit-pty` only: no port, agent or X11 forwarding. The role allows any critical option (OpenBao has no value that allows none), but the session's request asks for none, so the certificate carries none. The certificate is used at the connection only; the open session does not need it again. The session pod may reach `host:port` and nothing else: the controller's policy allows an IPv4 address as a `/32` and a host name by DNS name. A name-based rule does not match the pods of the cluster itself, so a machine that runs as a pod needs its own network policy that admits the session pods (label `access.openova.io/session: "true"`).
+
+When a session fails to connect: `kubectl -n <namespace> get accesstarget <name> -o yaml` shows whether the role is written; the machine's sshd log shows a refused certificate (wrong authority, a principal it does not know, or a clock more than a few minutes off); a host key mismatch is refused by the session before any login.
+
 ---
 
 ## §3 — Blueprint authoring

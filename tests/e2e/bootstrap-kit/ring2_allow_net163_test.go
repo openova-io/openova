@@ -820,6 +820,71 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, n164Parse(t, "dns:auth.t99.omani.works"), "local", 443, "TCP") {
 		t.Error("allow-guacamole does not admit the access controller to auth.<fqdn> on 443; the broker reads the realm's key document there")
 	}
+	// ACC-131: the access controller alone logs in to OpenBao on 8200 and writes
+	// the SSH roles of the targets (--openbao-address); a plain pod of the
+	// namespace, a session pod among them, does not reach it, and the ingress of
+	// allow-openbao admits namespace guacamole.
+	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, n164Parse(t, "openbao"), "local", 8200, "TCP") {
+		t.Error("allow-guacamole does not admit the access controller to OpenBao on 8200; the controller logs in there and writes the SSH roles")
+	}
+	if n164Admits(n163Policy(t, raw["guacamole"]), n164End{ns: "guacamole"}.podLabels("local"), false, n164Parse(t, "openbao"), "local", 8200, "TCP") {
+		t.Error("allow-guacamole admits every pod of guacamole to OpenBao on 8200; only the access controller dials it")
+	}
+	if p, ok := allow["openbao"]; ok && !n162Admits(p.Spec.Ingress, true, "guacamole", 8200, false, "") {
+		t.Error("the ingress of allow-openbao does not admit namespace guacamole on 8200; the access controller logs in there")
+	}
+	// ACC-131: the access controller dials a session pod's tunnel on 8443 and
+	// takes its reports on 8081 by the session label alone, in this region's
+	// cluster: a session of kind ssh runs its pod in the target's namespace.
+	// Nothing else reaches by that label: another pod of that namespace, a
+	// session pod of the peer region, another port, a plain guacamole pod.
+	sess := n164Parse(t, "acme/access.openova.io/session=true")
+	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, sess, "local", 8443, "TCP") {
+		t.Error("allow-guacamole does not admit the access controller to a session pod of another namespace on 8443; the broker's tunnel dials it there")
+	}
+	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, true, sess, "local", 8081, "TCP") {
+		t.Error("allow-guacamole does not admit a session pod of another namespace to the access controller on 8081; the pod sends its reports there")
+	}
+	for _, c := range []struct {
+		what    string
+		subject map[string]string
+		ingress bool
+		peer    n164End
+		cluster string
+		port    int
+	}{
+		{"a plain pod of the target's namespace on 8443", ctl, false, n164Parse(t, "acme/app=web"), "local", 8443},
+		{"a session pod of the peer region on 8443", ctl, false, sess, "peer", 8443},
+		{"a session pod on 22", ctl, false, sess, "local", 22},
+		{"a plain pod of the target's namespace on 8081", ctl, true, n164Parse(t, "acme/app=web"), "local", 8081},
+		{"a session pod of the peer region on 8081", ctl, true, sess, "peer", 8081},
+		{"a session pod on 8080", ctl, true, sess, "local", 8080},
+		{"a plain guacamole pod to a session pod on 8443", n164End{ns: "guacamole"}.podLabels("local"), false, sess, "local", 8443},
+	} {
+		if n164Admits(n163Policy(t, raw["guacamole"]), c.subject, c.ingress, c.peer, c.cluster, c.port, "TCP") {
+			t.Errorf("allow-guacamole admits %s; the session label admits the access controller's tunnel and reports alone", c.what)
+		}
+	}
+	var sessEgress, sessIngress int
+	for _, s := range n163Policy(t, raw["guacamole"]).all() {
+		for _, r := range s.Egress {
+			for _, e := range r.ToEndpoints {
+				if _, ok := e.MatchLabels["access.openova.io/session"]; ok {
+					sessEgress++
+				}
+			}
+		}
+		for _, r := range s.Ingress {
+			for _, e := range r.FromEndpoints {
+				if _, ok := e.MatchLabels["access.openova.io/session"]; ok {
+					sessIngress++
+				}
+			}
+		}
+	}
+	if sessEgress != 1 || sessIngress != 1 {
+		t.Errorf("allow-guacamole names the session pods in %d egress and %d ingress selectors; the access controller's pods entry names them once each", sessEgress, sessIngress)
+	}
 	// A row from namespace chargeback to the bus is admitted by the ingress of
 	// allow-nats-system, by the labels of its dial Pod, exactly when it expects
 	// allow: the engine's row passes, the renderer's is dropped.
