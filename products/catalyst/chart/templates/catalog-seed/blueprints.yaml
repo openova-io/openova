@@ -4552,6 +4552,144 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-virtual-machine
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: infrastructure
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Virtual machine
+    summary: One virtual machine on the Sovereign's cloud, declared in Git and operated by the platform.
+  regionPinned: true
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [flavor, image]
+    properties:
+      flavor:
+        type: string
+        maxLength: 63
+        pattern: ^[a-z0-9]+([.][a-z0-9]+)*$
+        description: Flavor of the machine, one the cloud's module accepts. A change resizes it.
+      image:
+        type: string
+        maxLength: 63
+        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+        description: Key of the image catalogue, ConfigMap machine-images of the Application's namespace. Changes only when stateless is true before and after.
+      stateless:
+        type: boolean
+        default: false
+        description: Whether the machine may be destroyed and recreated from a new image.
+      powerState:
+        type: string
+        enum: [Running, Stopped]
+        default: Running
+      zone:
+        type: string
+        maxLength: 63
+        pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+        default: ""
+        description: Availability zone; empty is the zone of the region. Fixed at creation.
+      rootDiskGiB:
+        type: integer
+        minimum: 1
+        maximum: 1024
+        default: 40
+        description: Size of the system disk in GiB. Only grows.
+      dataDisks:
+        type: array
+        maxItems: 23
+        default: []
+        description: Data disks. Each only grows.
+        items:
+          type: object
+          additionalProperties: false
+          required: [name, sizeGiB]
+          properties:
+            name:
+              type: string
+              maxLength: 15
+              pattern: ^[a-z][a-z0-9-]*$
+            sizeGiB:
+              type: integer
+              minimum: 10
+              maximum: 32768
+      privateAddress:
+        type: string
+        pattern: ^(((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?$
+        default: ""
+        description: IPv4 address in the region's subnet; empty is one the cloud assigns. Fixed at creation.
+      ingress:
+        type: array
+        maxItems: 64
+        uniqueItems: true
+        default: []
+        description: Inbound rules of the machine's own security group.
+        items:
+          type: object
+          additionalProperties: false
+          required: [protocol, port, from]
+          properties:
+            protocol:
+              type: string
+              enum: [tcp, udp]
+            port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+            from:
+              type: string
+              pattern: ^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$
+      userDataSecretRef:
+        type: object
+        additionalProperties: false
+        default: {}
+        description: The first-boot cloud-config, a Secret of the Application's namespace. Empty is no start-up data.
+        properties:
+          name:
+            type: string
+            maxLength: 253
+            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+          key:
+            type: string
+            maxLength: 253
+            pattern: ^[-._a-zA-Z0-9]+$
+        dependentRequired:
+          name: [key]
+          key: [name]
+      deletionProtection:
+        type: boolean
+        default: true
+        description: true keeps the VirtualMachine, and so the machine, when the Application is removed.
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
+    isolationLevel: namespace
+  manifests:
+    chart: bp-virtual-machine
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-virtual-machine
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-vllm
   labels:
     catalyst.openova.io/managed-by: catalog-seed

@@ -1,0 +1,136 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-virtual-machine
+spec:
+  version: 0.1.0
+  class: infrastructure
+  lifecycle: experimental
+  # unlisted keeps it out of the catalogue a User picks from (ListedBlueprints keeps only
+  # listed: products/catalyst/bootstrap/api/internal/catalog/catalog.go line 249) while the
+  # install route still takes it by name: no story of the plan writes a machine's inputs into an
+  # Organization's namespace, so a machine installed as an Application cannot become ready there
+  # (docs/ledger/plan/found/INF-240.md line 5). Listed only once one named writer writes them.
+  visibility: unlisted
+  card:
+    title: Virtual machine
+    summary: One virtual machine on the Sovereign's cloud, declared in Git and operated by the platform.
+  # A machine lives in one region: the install and edit routes take it as a singleton in one
+  # region and refuse a change of its region (docs/adr/0031-infrastructure-plane.md).
+  regionPinned: true
+  # The values of chart/values.yaml, with the rules of the definition VirtualMachine
+  # (platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml); chart/tests/render.sh B4
+  # fails when a bound, a pattern, a required list or a default of the two differs. The empty flavor
+  # and image the patterns refuse need no minLength.
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [flavor, image]
+    properties:
+      flavor:
+        type: string
+        maxLength: 63
+        pattern: '^[a-z0-9]+([.][a-z0-9]+)*$'
+        description: Flavor of the machine, one the cloud's module accepts. A change resizes it.
+      image:
+        type: string
+        maxLength: 63
+        pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+        description: Key of the image catalogue, ConfigMap machine-images of the Application's namespace. Changes only when stateless is true before and after.
+      stateless:
+        type: boolean
+        default: false
+        description: Whether the machine may be destroyed and recreated from a new image.
+      powerState:
+        type: string
+        enum: [Running, Stopped]
+        default: Running
+      zone:
+        type: string
+        maxLength: 63
+        pattern: '^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$'
+        default: ""
+        description: Availability zone; empty is the zone of the region. Fixed at creation.
+      rootDiskGiB:
+        type: integer
+        minimum: 1
+        maximum: 1024
+        default: 40
+        description: Size of the system disk in GiB. Only grows.
+      dataDisks:
+        type: array
+        maxItems: 23
+        default: []
+        description: Data disks. Each only grows.
+        items:
+          type: object
+          additionalProperties: false
+          required: [name, sizeGiB]
+          properties:
+            name:
+              type: string
+              maxLength: 15
+              pattern: '^[a-z][a-z0-9-]*$'
+            sizeGiB:
+              type: integer
+              minimum: 10
+              maximum: 32768
+      privateAddress:
+        type: string
+        pattern: '^(((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))?$'
+        default: ""
+        description: IPv4 address in the region's subnet; empty is one the cloud assigns. Fixed at creation.
+      ingress:
+        type: array
+        maxItems: 64
+        # The definition's list-map keys are the whole rule (protocol, port, from): a second equal
+        # rule is refused here as there.
+        uniqueItems: true
+        default: []
+        description: Inbound rules of the machine's own security group.
+        items:
+          type: object
+          additionalProperties: false
+          required: [protocol, port, from]
+          properties:
+            protocol:
+              type: string
+              enum: [tcp, udp]
+            port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+            from:
+              type: string
+              pattern: '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$'
+      userDataSecretRef:
+        type: object
+        additionalProperties: false
+        default: {}
+        description: The first-boot cloud-config, a Secret of the Application's namespace. Empty is no start-up data.
+        properties:
+          name:
+            type: string
+            maxLength: 253
+            pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+          key:
+            type: string
+            maxLength: 253
+            pattern: '^[-._a-zA-Z0-9]+$'
+        dependentRequired:
+          name: [key]
+          key: [name]
+      deletionProtection:
+        type: boolean
+        default: true
+        description: true keeps the VirtualMachine, and so the machine, when the Application is removed.
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: '{{.AppName}}-{{.InstanceID}}'
+    isolationLevel: namespace
+  manifests:
+    chart: bp-virtual-machine
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}

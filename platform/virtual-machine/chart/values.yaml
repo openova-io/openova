@@ -1,0 +1,34 @@
+# Values of one virtual machine. The install and edit routes write them as the
+# Application's parameters, checked against the Blueprint's configSchema first;
+# an edit sends every value, because the parameters it sends replace the ones
+# stored. A first render with no flavor and no image renders nothing (the release
+# workflow renders these defaults); an upgrade without both fails.
+
+# Flavor of the machine, one the pack's module accepts. A change resizes it.
+flavor: ""
+# Key of the image catalogue, ConfigMap machine-images of the Application's
+# namespace. Changes only when stateless is true before and after.
+image: ""
+# Whether the machine may be destroyed and recreated from a new image.
+stateless: false
+# Running or Stopped.
+powerState: Running
+# Availability zone; empty is the zone of the region. Fixed at creation.
+zone: ""
+# Size of the system disk in GiB, 1 to 1024. Only grows.
+rootDiskGiB: 40
+# Data disks, each {name, sizeGiB}: name 1 to 15 lower-case letters, digits and
+# dashes starting with a letter, sizeGiB 10 to 32768. Only grow.
+dataDisks: []
+# IPv4 address in the region's subnet; empty is one the cloud assigns.
+# Fixed at creation.
+privateAddress: ""
+# Inbound rules of the machine's own security group, each {protocol, port,
+# from}: tcp or udp, one port, one IPv4 CIDR.
+ingress: []
+# The first-boot cloud-config, {name, key} of a Secret of the Application's
+# namespace. Empty is no start-up data.
+userDataSecretRef: {}
+# true keeps the VirtualMachine, and so the machine, when the Application is
+# removed: Helm leaves an object annotated helm.sh/resource-policy keep.
+deletionProtection: true

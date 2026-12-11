@@ -17,25 +17,27 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
 // g03World is the region of gate check CLD-G04's fake with a machine in place
 // of a pool: the definition, the Composition, the ConfigMaps (with the image
-// catalogue machine-images), the commits and the reads of the Git host are
-// g04World's; the VirtualMachine, its Workspace, the dial Pods and the
-// container engine are this world's. A committed file is applied after
-// g04World's lag of reads, as Flux and Crossplane would.
+// catalogue machine-images) and the lag of reads are g04World's; the console
+// of the Sovereign, the VirtualMachine, its Workspace, the dial Pods and the
+// container engine are this world's. An install, edit or delete the console
+// accepts is applied after g04World's lag of reads, as Flux, Helm and
+// Crossplane would.
 type g03World struct {
 	*g04World
 
-	vmExists       bool   // a VirtualMachine of every name exists before the walk
 	vmNotReady     bool   // the VirtualMachine is Ready=False
-	vmStays        bool   // the VirtualMachine stays after the file is deleted
-	stuck          bool   // a change after the first is never applied
+	vmStays        bool   // the VirtualMachine stays after the Application is deleted
+	stuck          bool   // an edit is never applied
 	power          string // the powerState the VirtualMachine reports, "" for the one asked
 	providerPrefix string // the pack the providerId names, "" for the provider's
 	noCloudID      bool   // the VirtualMachine reports no cloudId
@@ -47,12 +49,33 @@ type g03World struct {
 	noControl      bool   // the dial Pod cannot reach the cluster DNS
 	podNotReady    bool   // the dial Pod is never Ready
 	deleteFails    bool   // the dial Pod cannot be deleted
+	vmDeleteFails  bool   // the walk's own delete of the VirtualMachine fails
+	keepStays      bool   // the keep annotation stays after the edit to deletionProtection false
 	containerStays bool   // the engine keeps the machine's containers after the delete
 	volumeStays    bool   // the engine keeps the data disk's volume after the delete
 	engineDown     bool   // the container engine does not answer
 
+	installStatus                        int    // the console's answer to the install; 0 for the right one
+	editStatus, moveStatus, deleteStatus int    // the console's answer to an edit, a move, a delete; 0 for the right one
+	moveCode                             string // the code of the console's refusal of a move, "" for placement-immutable
+	moveField                            string // the field of the console's refusal of a move, "" for placement
+	orgDeleteStatus                      int    // the console's answer to the Organization's delete; 0 for 204
+	noHeader                             bool   // the console's answer to an edit names no change
+
+	mu                     sync.Mutex // the console answers on a goroutine of its own
+	org                    string     // the Organization the console made
+	orgMade, orgGone       bool
+	orgWithMachine         bool     // the Organization's delete was asked while its VirtualMachine or Workspace existed
+	installed              bool     // the Application is installed
+	wantPower, specPower   string   // the powerState of the last edit accepted; of the VirtualMachine's spec
+	wantKeep, keep         bool     // deletionProtection of the last edit accepted; the keep annotation
+	pendingDelete, deleted bool     // the Application is deleted; the walk deleted the VirtualMachine itself
+	edits                  int      // the edits that passed the configSchema
+	wrongEdits             []string // the edits whose whole body is not the one the walk must send
+	wrongMoves             []string // the moves whose whole body is not the one the walk must send
+	stale                  int      // the reads that saw a change the console accepted not applied yet
+
 	vm              bool   // the VirtualMachine exists
-	changeID        string // the change the VirtualMachine applied
 	machine         string // the name the module gives the machine
 	running, volume bool   // the machine runs; the volume of its data disk exists
 	cloudID         string // the identifier of the running container or server
@@ -80,6 +103,13 @@ func newG03World(t *testing.T, pack string) *g03World {
 		"base": map[string]any{"refs": map[string]any{"native": "harbor.openova.io/openova/base:1.0"}},
 		"g03":  map[string]any{"refs": map[string]any{"native": g03Image}},
 	}}
+	t.Cleanup(func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, wrong := range append(w.wrongEdits, w.wrongMoves...) {
+			t.Error(wrong)
+		}
+	})
 	return w
 }
 
@@ -87,12 +117,14 @@ func (w *g03World) kubectl(r kube.Region, ctx context.Context, stdin io.Reader, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if r.ID != "region-a" {
 		w.t.Errorf("asked region %s; the check runs in the first region", r.ID)
 	}
 	joined := strings.Join(args, " ")
 	switch {
-	case len(args) == 8 && args[0] == "get" && (args[1] == infG03Machines || args[1] == cldG04Workspaces) && strings.Join(args[3:], " ") == "-n catalyst-infra --ignore-not-found -o json":
+	case len(args) == 8 && args[0] == "get" && (args[1] == infG03Machines || args[1] == cldG04Workspaces) && strings.Join(args[3:], " ") == "-n "+w.org+" --ignore-not-found -o json":
 		if err := w.readG03(r, joined); err != nil {
 			return nil, err
 		}
@@ -134,53 +166,76 @@ func (w *g03World) kubectl(r kube.Region, ctx context.Context, stdin io.Reader, 
 		}
 		w.pods = slices.DeleteFunc(w.pods, func(p string) bool { return p == args[4] })
 		return nil, nil
+	case len(args) == 7 && args[0] == "delete" && args[1] == infG03Machines && args[2] == w.named && strings.Join(args[3:], " ") == "-n "+w.org+" --ignore-not-found --wait=false":
+		w.deleted = true
+		if w.vmDeleteFails {
+			return nil, errors.New("kubectl: Error from server (Forbidden): virtualmachines.compose.openova.io is forbidden")
+		}
+		w.keep = false
+		w.gone()
+		return []byte("virtualmachine deleted\n"), nil
 	}
 	return w.g04World.kubectl(r, ctx, stdin, args...)
 }
 
-// readG03 is g04World.read with the machine's apply.
+func (w *g03World) newMachine() {
+	if !w.containerStays {
+		w.containers = slices.DeleteFunc(w.containers, func(id string) bool { return id == w.cloudID })
+	}
+	w.made++
+	w.cloudID = g03ID(w.made)
+	w.containers = append(w.containers, w.cloudID)
+	w.address = fmt.Sprintf("10.0.9.%d", w.made)
+}
+
+// g03ID is the identifier of the n-th container or server, 64 hexadecimal
+// digits as the engine's.
+func g03ID(n int) string { return fmt.Sprintf("%064x", n) }
+
+// readG03 is g04World.read with the machine's apply: after the install, the
+// first failing reads get no answer.
 func (w *g03World) readG03(r kube.Region, joined string) error {
-	if len(w.commits) > 0 && w.failing > 0 {
+	if w.installed && w.failing > 0 {
 		w.failing--
 		return fmt.Errorf("[%s] kubectl %s: exit status 1: %s", r.ID, joined, g04TLS)
 	}
 	if w.reads++; w.pending && w.reads > w.lag {
 		w.pending = false
 		w.applyG03()
+	} else if w.pending {
+		w.stale++
 	}
 	return nil
 }
 
-// applyG03 applies the last commit: the VirtualMachine of the file, its
-// Workspace of the same name, and the machine; the local pack replaces the
-// container on each change of power, a server keeps its identity.
+// accept records a change the console answered with status: one it committed
+// to Git without applying it (202, products/catalyst/bootstrap/api/internal/
+// intent/applications.go line 560, Answer) is applied a lag later than one it
+// applied itself.
+func (w *g03World) accept(status int) {
+	w.pending, w.reads = true, 0
+	if status == http.StatusAccepted {
+		w.reads = -w.lag
+	}
+}
+
+// applyG03 applies the last change the console accepted, as Flux, Helm and
+// Crossplane would: the local pack replaces the container on each change of
+// power, a server keeps its identity.
 func (w *g03World) applyG03() {
-	cm := w.commits[len(w.commits)-1]
-	if cm.operation == "delete" {
-		w.vm, w.workspace = w.vm && w.vmStays, w.workspace && w.wsStays
-		if w.vm || w.workspace {
-			return
-		}
-		w.running, w.volume = false, w.volumeStays
-		if !w.containerStays {
-			w.containers = nil
+	if w.pendingDelete {
+		if !w.keep {
+			w.gone()
 		}
 		return
 	}
-	if w.vm && w.stuck {
+	if w.vm && w.stuck && w.edits > 0 {
 		return
 	}
-	v, err := bornLocalYAML([]byte(cm.content))
-	doc, _ := v.(map[string]any)
-	if err != nil || doc == nil {
-		w.t.Errorf("the committed file is no VirtualMachine (%v): %s", err, cm.content)
-		return
-	}
-	o := kube.Object(doc)
-	name, running := o.Name(), o.Str("spec", "powerState") == infG03Running
+	running := w.wantPower == infG03Running
 	switch {
 	case !w.vm:
-		w.machine = g03Prefix + "-vm-catalyst-infra-" + name
+		w.machine = infG03Instance(g03Prefix, w.org, w.named)
 		w.newMachine()
 		if w.joins {
 			w.base = append(w.base, cldG04Node{name: w.machine, uid: "u-vm", ready: true})
@@ -194,28 +249,27 @@ func (w *g03World) applyG03() {
 			w.newMachine()
 		}
 	}
-	w.vm, w.workspace, w.named, w.running, w.volume = true, true, name, running, true
-	w.changeID = o.Str("metadata", "annotations", infG03Change)
+	w.vm, w.workspace, w.volume = true, true, true
+	w.specPower, w.keep, w.running = w.wantPower, w.wantKeep || (w.keepStays && w.keep), running
 }
 
-func (w *g03World) newMachine() {
-	if !w.containerStays {
-		w.containers = slices.DeleteFunc(w.containers, func(id string) bool { return id == w.cloudID })
+// gone removes the VirtualMachine and its Workspace, unless they stay.
+func (w *g03World) gone() {
+	w.vm, w.workspace = w.vm && w.vmStays, w.workspace && w.wsStays
+	if w.vm || w.workspace {
+		return
 	}
-	w.made++
-	w.cloudID = g03ID(w.made)
-	w.containers = append(w.containers, w.cloudID)
-	w.address = fmt.Sprintf("10.0.9.%d", w.made)
+	w.running, w.volume = false, w.volumeStays
+	if !w.containerStays {
+		w.containers = nil
+	}
 }
 
 // vmJSON is the VirtualMachine: Crossplane copies the Workspace's outputs to
-// its status. Only the machine of the committed file exists.
+// its status. Only the machine of the Application exists.
 func (w *g03World) vmJSON(name string) []byte {
 	if !w.vm || name != w.named {
-		if w.vmExists {
-			return g04JSON(w.t, map[string]any{"metadata": map[string]any{"name": name, "namespace": "catalyst-infra"}})
-		}
-		return nil
+		return nil // --ignore-not-found prints nothing
 	}
 	ready := g04Condition("Ready", "True", "Available", "")
 	if w.vmNotReady {
@@ -232,170 +286,389 @@ func (w *g03World) vmJSON(name string) []byte {
 	if w.noAddress || (w.provider == "local" && !w.running) {
 		address = ""
 	}
-	return g04JSON(w.t, map[string]any{
-		"metadata": map[string]any{"name": name, "namespace": "catalyst-infra", "annotations": map[string]any{infG03Change: w.changeID}},
+	meta := map[string]any{"name": name, "namespace": w.org}
+	if w.keep {
+		meta["annotations"] = map[string]any{infG03Keep: "keep"}
+	}
+	return g04JSON(w.t, map[string]any{"metadata": meta, "spec": map[string]any{"powerState": w.specPower},
 		"status": map[string]any{"conditions": []any{g04Condition("Synced", "True", "ReconcileSuccess", ""), ready},
 			"powerState": cmp.Or(w.power, power), "cloudId": cloudID, "providerId": cmp.Or(w.providerPrefix, w.provider) + ":" + cloudID, "privateAddress": address}})
 }
 
-// g03ID is the identifier of the n-th container or server, 64 hexadecimal
-// digits as the engine's.
-func g03ID(n int) string { return fmt.Sprintf("%064x", n) }
+// console answers the console API as catalyst-api does for the walk: the
+// Organization, its Environment, the install, the edits, the move and the
+// removal of the Application. A question it does not know fails the test.
+func (w *g03World) console(rw http.ResponseWriter, req *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		w.t.Errorf("the console could not read %s %s: %v", req.Method, req.URL.Path, err)
+	}
+	body := map[string]any{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			w.t.Errorf("the body of %s %s is not JSON: %v", req.Method, req.URL.Path, err)
+		}
+	}
+	reply := func(status int, change string, v any) {
+		rw.Header().Set("Content-Type", "application/json")
+		if change != "" {
+			rw.Header().Set(infG03ChangeHeader, change)
+		}
+		rw.WriteHeader(status)
+		if status != http.StatusNoContent {
+			_ = json.NewEncoder(rw).Encode(v)
+		}
+	}
+	const apps = "/api/v1/sovereigns/dep-1/applications"
+	path, method := req.URL.Path, req.Method
+	switch {
+	case method == http.MethodGet && path == "/api/v1/organizations":
+		items := []any{}
+		if w.orgMade && !w.orgGone {
+			items = append(items, map[string]any{"org_tenant_id": "id-1", "subdomain": w.org, "state": "done"})
+		}
+		reply(http.StatusOK, "", map[string]any{"items": items})
+	case method == http.MethodPost && path == "/api/v1/organizations":
+		w.org, _ = body["subdomain"].(string)
+		w.orgMade = true
+		reply(http.StatusAccepted, "", map[string]any{"org_tenant_id": "id-1", "state": "done"})
+	case method == http.MethodDelete && path == "/api/v1/organizations/id-1":
+		w.orgWithMachine = w.orgWithMachine || w.vm || w.workspace
+		if w.orgDeleteStatus != 0 {
+			reply(w.orgDeleteStatus, "", map[string]any{"error": "boom"})
+			return
+		}
+		w.orgGone = true
+		reply(http.StatusNoContent, "", nil)
+	case method == http.MethodGet && strings.HasPrefix(path, "/api/v1/organizations/"):
+		if w.orgGone || !w.orgMade {
+			reply(http.StatusNotFound, "", map[string]any{"error": "org-tenant-not-found"})
+			return
+		}
+		reply(http.StatusOK, "", map[string]any{})
+	case method == http.MethodGet && w.org != "" && path == "/api/v1/refs/organizations/"+w.org+"/environments":
+		reply(http.StatusOK, "", map[string]any{"environments": []any{map[string]any{"name": w.org + "-prod"}}})
+	case method == http.MethodPost && path == "/catalyst/v1/apps/instances":
+		want := map[string]any{"blueprint": infG03Blueprint, "org": w.org, "environment": w.org + "-prod", "name": body["name"],
+			"topology": "singleton", "placement": map[string]any{"regions": []string{"region-a"}},
+			"values": map[string]any{"dataDisks": []any{map[string]any{"name": infG03Disk, "sizeGiB": infG03DiskGiB}},
+				"deletionProtection": false, "flavor": "m7n.xlarge.8", "image": "g03", "powerState": infG03Running}}
+		if got, want := string(g04JSON(w.t, body)), string(g04JSON(w.t, want)); got != want {
+			w.t.Errorf("the install asks\n%s\nwant\n%s", got, want)
+		}
+		if w.installStatus != 0 {
+			reply(w.installStatus, "", map[string]any{"error": "boom"})
+			return
+		}
+		w.named, _ = body["name"].(string)
+		w.wantPower, w.wantKeep, w.installed, w.pending, w.reads = infG03Running, false, true, true, 0
+		reply(http.StatusCreated, "", map[string]any{})
+	case method == http.MethodGet && path == apps:
+		reply(http.StatusOK, "", map[string]any{"items": []any{}})
+	case strings.HasPrefix(path, apps+"/"):
+		name := strings.TrimPrefix(path, apps+"/")
+		if w.named == "" || name != w.named || req.URL.Query().Get("namespace") != w.org {
+			reply(http.StatusNotFound, "", map[string]any{})
+			return
+		}
+		params, edit := body["parameters"].(map[string]any)
+		switch {
+		case method == http.MethodGet:
+			reply(http.StatusOK, "", map[string]any{"name": name, "namespace": w.org,
+				"conditions": []any{g04Condition("Ready", "True", "Available", "")}})
+		case method == http.MethodPut && edit:
+			// The edit route checks an edit's parameters against the
+			// Blueprint's configSchema and writes nothing when they fail it
+			// (products/catalyst/bootstrap/api/internal/handler/
+			// applications_update.go lines 537-570): an edit of only the two
+			// fields it changes lacks the required flavor and image and is
+			// refused with 400.
+			for _, required := range []string{"flavor", "image"} {
+				if params[required] == nil {
+					reply(http.StatusBadRequest, "", map[string]any{"error": "invalid-parameters", "applied": false,
+						"detail": "parameters do not satisfy Blueprint.spec.configSchema", "errors": []string{"missing property '" + required + "'"}})
+					return
+				}
+			}
+			status := cmp.Or(w.editStatus, http.StatusOK)
+			w.edits++
+			// The edit route replaces the parameters wholesale: each edit
+			// sends them all, the first to stop and keep the machine, the
+			// second to start it.
+			power, protect := infG03Stopped, true
+			if w.edits > 1 {
+				power, protect = infG03Running, false
+			}
+			want := map[string]any{"parameters": map[string]any{"dataDisks": []any{map[string]any{"name": infG03Disk, "sizeGiB": infG03DiskGiB}},
+				"deletionProtection": protect, "flavor": "m7n.xlarge.8", "image": "g03", "powerState": power}}
+			// An edit the route accepts can still be one the walk must not
+			// send (an optional value left out resets to its default): it is
+			// recorded, and each recorded one fails the test at its end.
+			if got, want := string(g04JSON(w.t, body)), string(g04JSON(w.t, want)); w.edits > 2 || got != want {
+				w.wrongEdits = append(w.wrongEdits, fmt.Sprintf("edit %d asks\n%s\nwant\n%s", w.edits, got, want))
+			}
+			change := ""
+			if !w.noHeader {
+				change = "chg-" + strconv.Itoa(w.edits)
+			}
+			if status < 300 {
+				w.wantPower, _ = params["powerState"].(string)
+				w.wantKeep, _ = params["deletionProtection"].(bool)
+				w.accept(status)
+			}
+			reply(status, change, map[string]any{})
+		case method == http.MethodPut:
+			// A placement without a mode is refused before the region is
+			// read (applications_update.go line 1101); a body naming the
+			// region the Application already runs in changes nothing and is
+			// accepted (regionpin.go lines 149-157, ChangeNone); only a body
+			// naming another region is refused with 422 placement-immutable.
+			placement, _ := body["placement"].(map[string]any)
+			if mode, _ := placement["mode"].(string); mode == "" {
+				reply(http.StatusBadRequest, "", map[string]any{"error": "placement.mode is required when placement is set"})
+				return
+			}
+			if regions, _ := placement["regions"].([]any); len(regions) == 1 && regions[0] == "region-a" {
+				reply(http.StatusOK, "", map[string]any{})
+				return
+			}
+			// The walk's move is exactly a singleton in the one other region:
+			// a body with another mode or another list of regions is refused
+			// and recorded, and each recorded one fails the test at its end.
+			want := map[string]any{"placement": map[string]any{"mode": "singleton", "regions": []any{"region-b"}}}
+			if got, want := string(g04JSON(w.t, body)), string(g04JSON(w.t, want)); got != want {
+				w.wrongMoves = append(w.wrongMoves, fmt.Sprintf("the move asks\n%s\nwant\n%s", got, want))
+				reply(http.StatusBadRequest, "", map[string]any{"error": "not the walk's move"})
+				return
+			}
+			reply(cmp.Or(w.moveStatus, http.StatusUnprocessableEntity), "", map[string]any{"code": cmp.Or(w.moveCode, infG03Pinned), "field": cmp.Or(w.moveField, "placement")})
+		case method == http.MethodDelete:
+			status := cmp.Or(w.deleteStatus, http.StatusOK)
+			if status < 300 {
+				w.pendingDelete = true
+				w.accept(status)
+			}
+			reply(status, "", map[string]any{})
+		default:
+			w.t.Errorf("the console was asked %s %s", method, path)
+			reply(http.StatusNotFound, "", map[string]any{})
+		}
+	default:
+		w.t.Errorf("the console was asked %s %s", method, path)
+		reply(http.StatusNotFound, "", map[string]any{})
+	}
+}
 
 func TestINFG03Registered(t *testing.T) {
 	c, ok := registry[infG03ID].(infG03Check)
 	if !ok || infG03ID != "INF-G03" {
 		t.Fatalf("the registry must hold the check INF-G03")
 	}
-	if c.kubectl == nil || c.engine == nil || c.git == nil || c.wait != 30*time.Minute || c.interval != 15*time.Second {
-		t.Errorf("the registered check waits %s every %s (kubectl set: %t, engine set: %t, git set: %t); want 30m0s every 15s", c.wait, c.interval, c.kubectl != nil, c.engine != nil, c.git != nil)
+	if c.kubectl == nil || c.engine == nil || c.wait != 30*time.Minute || c.interval != 15*time.Second {
+		t.Errorf("the registered check waits %s every %s (kubectl set: %t, engine set: %t); want 30m0s every 15s", c.wait, c.interval, c.kubectl != nil, c.engine != nil)
 	}
 }
 
+// TestINFG03Walk runs the walk against the console and the region of the fake:
+// each fault of the console, of Crossplane, of the machine, of the dial Pod and
+// of the container engine fails the step that meets it and no other step but
+// step 6, which fails by design whenever the deletionProtection true of step 3
+// may still be in force, and the walk removes what it made: the Organization
+// only once the machine is gone, never before.
 func TestINFG03Walk(t *testing.T) {
-	pathRE := regexp.MustCompile(`^clusters/t42\.omani\.works/regions/me-east-215-a/platform/infrastructure/virtualmachines/(g03-[0-9]{6}-[0-9a-f]{4})\.yaml$`)
-	cloud := "the suite reads the machines of the local pack's container engine only; it lists no servers of the cloud of the pack huawei"
-	walked := "create update update delete"
-	id1 := g03ID(1)
-	timedOut := `timed out after 100ms; last observed: the VirtualMachine of change "`
+	saved := fixtureWaits
+	t.Cleanup(func() { fixtureWaits = saved })
+	fixtureWaits.org, fixtureWaits.app, fixtureWaits.gone, fixtureWaits.every = 300*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond, time.Millisecond
+	const (
+		timedOut = `timed out after 100ms; last observed: the VirtualMachine of spec powerState "`
+		kept     = `deletionProtection true may still be in force (step 5 did not pass), so the walk deletes the VirtualMachine gate-g03-`
+		keeps    = `the walk keeps the Organization gate-g03-`
+		notOff   = `the edit to powerState Running with deletionProtection false is not applied yet`
+	)
+	module := func(pack string) string {
+		return "git::" + g04Gitea + "//infra/providers/" + pack + "/day2/virtualmachine?ref=v0.1.7"
+	}
 	rows := []struct {
 		name, pack  string
 		world       func(w *g03World)
-		want        string   // the status of steps 1 to 7
+		oneRegion   bool
+		want        string   // the status of steps 1 to 8
 		errs        []string // a part of the error of each failed step, in order
-		commits     string   // the operations committed
-		failedReads int      // the reads of step 2 that got no answer
-		noTemplate  bool     // the checkout has no template
+		failedReads int      // the reads of step 2 that failed
+		stale       int      // the reads that saw an accepted change not applied yet; 0 for any
 	}{
-		{name: "the local pack", pack: "local", want: "PPPPPPP", commits: walked},
-		{name: "the huawei pack", pack: "huawei", want: "PPPPPSP", commits: walked},
-		{name: "two reads get no answer", pack: "huawei", want: "PPPPPSP", commits: walked, failedReads: 2, world: func(w *g03World) { w.failing = 2 }},
-		{name: "the Workspace is not Synced", pack: "huawei", want: "PFSSPSP", commits: "create delete", world: func(w *g03World) { w.notSynced = true },
-			errs: []string{timedOut, `" is Synced=True (ReconcileSuccess: ), Ready=True (Available: ), status powerState "Running", cloudId "` + id1 + `", providerId "huawei:` + id1 + `", privateAddress "10.0.9.1"; the Workspace is Synced=False (ReconcileError: cannot run plan: boom), Ready=True (Available: ), composed by "g03-`}},
-		{name: "the Workspace is not Ready", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.wsNotReady = true },
-			errs: []string{`; the Workspace is Synced=True (ReconcileSuccess: ), Ready=False (Creating: )`}},
-		{name: "the VirtualMachine is not Ready", pack: "huawei", want: "PFSSPSP", commits: "create delete", world: func(w *g03World) { w.vmNotReady = true },
-			errs: []string{timedOut, `" is Synced=True (ReconcileSuccess: ), Ready=False (Creating: ), status powerState "Running"`}},
-		{name: "the Workspace names another composite", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.composite = "g03-other" },
-			errs: []string{`composed by "g03-other"`}},
-		{name: "a change after the first is not applied", pack: "local", want: "PPFSPPP", commits: "create update delete", world: func(w *g03World) { w.stuck = true },
-			errs: []string{timedOut, `status powerState "Running"`, `privateAddress "10.0.9.1"; the Workspace is Synced=True`, `; change `, ` is not applied yet`}},
-		{name: "the machine does not stop", pack: "huawei", want: "PPFSPSP", commits: "create update delete", world: func(w *g03World) { w.power = infG03Running },
-			errs: []string{`status powerState "Running", cloudId "` + id1 + `"`}},
-		{name: "the machine does not start", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.power = infG03Stopped },
-			errs: []string{`status powerState "Stopped"`}},
-		{name: "the providerId names another pack", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.providerPrefix = "docker" },
-			errs: []string{`providerId "docker:` + id1 + `"`}},
-		{name: "no cloudId", pack: "huawei", want: "PFSSPSP", commits: "create delete", world: func(w *g03World) { w.noCloudID = true },
-			errs: []string{`cloudId "", providerId "huawei:", privateAddress "10.0.9.1"`}},
-		{name: "no privateAddress", pack: "huawei", want: "PFSSPSP", commits: "create delete", world: func(w *g03World) { w.noAddress = true },
-			errs: []string{`providerId "huawei:` + id1 + `", privateAddress ""`}},
-		{name: "TCP 22 refuses", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.refused = true },
-			errs: []string{`; TCP 22 of 10.0.9.1 from a Pod of catalyst-infra: refused "nc: 10.0.9.1 (10.0.9.1:22): Connection refused" (the control dial to the cluster DNS: connected)`}},
-		{name: "TCP 22 does not answer after the machine is started again", pack: "huawei", want: "PPPFPSP", commits: walked, world: func(w *g03World) { w.sshOnce = true }, errs: []string{`; TCP 22 of 10.0.9.1 from a Pod of catalyst-infra: refused`}},
-		{name: "the dial Pod cannot reach the cluster DNS", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.noControl = true },
-			errs: []string{`TCP 22 of 10.0.9.1 from a Pod of catalyst-infra: connected "10.0.9.1 (10.0.9.1:22) open" (the control dial to the cluster DNS: timed-out)`}},
-		{name: "the dial Pod is not Ready", pack: "local", want: "PFSSPPP", commits: "create delete", world: func(w *g03World) { w.podNotReady = true }, errs: []string{`the dial Pod catalyst-infra/pol-dial-g03-`, `-1 is not Ready: kubectl: error: timed out waiting for the condition`}},
-		{name: "the dial Pod cannot be deleted", pack: "local", want: "PPPPFSP", commits: walked, world: func(w *g03World) { w.deleteFails = true }, errs: []string{`delete the dial Pod catalyst-infra/pol-dial-g03-`, `-1: kubectl: Error from server (Forbidden)`}},
-		{name: "the Workspace stays after the delete", pack: "local", want: "PPPPFSP", commits: walked, world: func(w *g03World) { w.wsStays = true },
-			errs: []string{`timed out after 100ms; last observed: the VirtualMachine does not exist; the Workspace is Synced=True`}},
-		{name: "the VirtualMachine stays after the delete", pack: "huawei", want: "PPPPFSP", commits: walked, world: func(w *g03World) { w.vmStays = true },
-			errs: []string{timedOut, `; the Workspace does not exist`}},
-		{name: "the engine keeps the machine's containers", pack: "local", want: "PPPPPFP", commits: walked, world: func(w *g03World) { w.containerStays = true },
-			errs: []string{`after the VirtualMachine is gone the container engine still answers for the machine catalyst-t42-0123abcd-vm-catalyst-infra-g03-`, `, want 404 for each: GET /containers/catalyst-t42-0123abcd-vm-catalyst-infra-g03-`,
-				`/json answers 200; GET /containers/` + id1 + `/json answers 200; GET /containers/` + id1[:63] + `2/json answers 200; GET /containers/` + id1[:63] + `3/json answers 200`}},
-		{name: "the engine keeps the data disk's volume", pack: "local", want: "PPPPPFP", commits: walked, world: func(w *g03World) { w.volumeStays = true }, errs: []string{`want 404 for each: GET /volumes/catalyst-t42-0123abcd-vm-catalyst-infra-g03-`, `-data answers 200`}},
-		{name: "the engine does not answer", pack: "local", want: "PPPPPFP", commits: walked, world: func(w *g03World) { w.engineDown = true }, errs: []string{`the container engine at unix:///var/run/docker.sock does not answer GET /containers/catalyst-t42-0123abcd-vm-catalyst-infra-g03-`}},
-		{name: "the machine joins the cluster", pack: "local", want: "PPPPPPF", commits: walked, world: func(w *g03World) { w.joins = true },
-			errs: []string{`the nodes of the region changed during the walk of the machine: gone [], added ["catalyst-t42-0123abcd-vm-catalyst-infra-g03-`}},
-		{name: "a node of the region goes", pack: "huawei", want: "PPPPPSF", commits: walked, world: func(w *g03World) { w.nodeGoes = true }, errs: []string{`the nodes of the region changed during the walk of the machine: gone ["sov-cp-0"], added []`}},
-		{name: "the Git host refuses the create", pack: "huawei", want: "PFSSPSP", commits: "", world: func(w *g03World) { w.answers["create"] = []string{"500"} },
-			errs: []string{`the Git host answers 500 to the create of clusters/t42.omani.works/regions/me-east-215-a/platform/infrastructure/virtualmachines/g03-`}},
-		{name: "the Git host refuses the delete", pack: "local", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.answers["delete"] = []string{"403"} }, errs: []string{"the Git host answers 403 to the delete of clusters/"}},
-		{name: "the file cannot be read before the delete", pack: "huawei", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.answers["read"] = []string{"500"} }, errs: []string{`.yaml, the Git host answers 500: "{\"message\":\"boom\"}"`}},
-		{name: "the contents answer names no blob", pack: "local", want: "PPPPFSP", commits: "create update update", world: func(w *g03World) { w.answers["read"] = []string{"200"} }, errs: []string{`.yaml names no blob: "{\"message\":\"boom\"}"`}},
-		{name: "the Git host's answer names no blob", pack: "huawei", want: "PFSSPSP", commits: "create delete", world: func(w *g03World) { w.strip = "file" }, errs: []string{`the Git host's answer names no blob of clusters/`}},
-		{name: "no PROVIDER", pack: "", want: "FSSSSSS", errs: []string{`PROVIDER of ConfigMap flux-system/sovereign-variables is "", not the name of a provider pack`}},
-		{name: "no SOVEREIGN_FQDN", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.vars["SOVEREIGN_FQDN"] = "t42" }, errs: []string{`SOVEREIGN_FQDN of ConfigMap flux-system/sovereign-variables is "t42", not a domain name`}},
-		{name: "the region folder of another Sovereign", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.folder = "./clusters/t41.omani.works/regions/me-east-215-a" }, errs: []string{`applies "./clusters/t41.omani.works/regions/me-east-215-a", want ./clusters/t42.omani.works/regions/<region-id>`}},
-		{name: "no ConfigMap infrastructure-facts", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.noConfigMap = "infrastructure-facts" }, errs: []string{`configmaps "infrastructure-facts" not found`}},
-		{name: "facts without region_code", pack: "local", want: "FSSSSSS", world: func(w *g03World) { delete(w.facts, "region_code") }, errs: []string{"the facts of ConfigMap catalyst-infra/infrastructure-facts have no region_code"}},
-		{name: "facts without image_ref", pack: "local", want: "FSSSSSS", world: func(w *g03World) { delete(w.facts, "image_ref") }, errs: []string{"the facts of ConfigMap catalyst-infra/infrastructure-facts have no image_ref"}},
-		{name: "no ConfigMap machine-images", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.noConfigMap = "machine-images" }, errs: []string{`configmaps "machine-images" not found`}},
-		{name: "an image_ref the catalogue has not", pack: "local", want: "FSSSSSS", world: func(w *g03World) { w.facts["image_ref"] = "harbor.openova.io/openova/other:1" },
-			errs: []string{`the image catalogue of ConfigMap catalyst-infra/machine-images has no image whose native reference is the image_ref "harbor.openova.io/openova/other:1" of the facts, keys ["base" "g03"]`}},
-		{name: "a worker flavor a VirtualMachine does not take", pack: "huawei", want: "FSSSSSS",
-			world: func(w *g03World) {
-				w.inputs["regions"] = []any{map[string]any{"code": "mea", "worker_size": "M7N_bad"}}
-			},
-			errs: []string{`the flavor "M7N_bad" of the bootstrap workers is not a flavor a VirtualMachine takes`}},
-		{name: "a worker flavor of 64 characters", pack: "local", want: "FSSSSSS",
-			world: func(w *g03World) {
-				w.inputs["regions"] = []any{map[string]any{"code": "mea", "worker_size": strings.Repeat("m", 64)}}
-			},
-			errs: []string{`is not a flavor a VirtualMachine takes`}},
-		{name: "the definition names no default Composition", pack: "local", want: "FSSSSSS", world: func(w *g03World) { w.defaultComp = "" }, errs: []string{`virtualmachines.compose.openova.io`}},
-		{name: "the default Composition is not installed", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.defaultComp = "virtualmachine-other" }, errs: []string{`not found`}},
-		{name: "the Composition of another pack", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.compPack = "local" },
+		// The install, two edits and the delete, each applied after a lag of
+		// 2 reads: 8 reads see a change not applied yet; a change the
+		// console commits without applying (202) takes a lag more each.
+		{name: "a local machine is made, stopped, kept, started and removed", pack: "local", want: "PPPPPPPP", stale: 8},
+		{name: "a Huawei machine is made, stopped, kept, started and removed", pack: "huawei", want: "PPPPPPSP"},
+		{name: "reads that fail do not end the wait", pack: "huawei", want: "PPPPPPSP", failedReads: 2, world: func(w *g03World) { w.failing = 2 }},
+		{name: "one region: no move is asked", pack: "local", want: "PPPSPPPP", oneRegion: true},
+		{name: "the console accepts the edits and the delete to apply later", pack: "local", want: "PPPPPPPP", stale: 14,
+			world: func(w *g03World) { w.editStatus, w.deleteStatus = http.StatusAccepted, http.StatusAccepted }},
+
+		{name: "the Workspace is not Synced", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.notSynced = true },
+			errs: []string{timedOut, `the Workspace is Synced=False (ReconcileError: cannot run plan: boom)`}},
+		{name: "the Workspace is not Ready", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.wsNotReady = true },
+			errs: []string{timedOut, `the Workspace is Synced=True (ReconcileSuccess: ), Ready=False (Creating: )`}},
+		{name: "the VirtualMachine is not Ready", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.vmNotReady = true },
+			errs: []string{timedOut, `Ready=False (Creating: ), status powerState "Running"`}},
+		{name: "the Workspace is another machine's", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.composite = "g03-other" },
+			errs: []string{timedOut, `composed by "g03-other"`}},
+		{name: "the machine does not run", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.power = infG03Stopped },
+			errs: []string{timedOut, `status powerState "Stopped"`}},
+		{name: "the providerId names another pack", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.providerPrefix = "docker" },
+			errs: []string{timedOut, `providerId "docker:` + g03ID(1)}},
+		{name: "no cloudId", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.noCloudID = true },
+			errs: []string{timedOut, `cloudId "", providerId "huawei:"`}},
+		{name: "no cloudId on the local pack", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.noCloudID = true },
+			errs: []string{timedOut, `cloudId "", providerId "local:"`}},
+		{name: "the console refuses the install", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.installStatus = http.StatusInternalServerError },
+			errs: []string{`POST /catalyst/v1/apps/instances g03-`, `HTTP 500 (want 201)`}},
+		{name: "no private address", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.noAddress = true },
+			errs: []string{timedOut, `privateAddress ""`}},
+		{name: "TCP 22 refuses", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.refused = true },
+			errs: []string{timedOut, `TCP 22 of 10.0.9.1 from a Pod of catalyst-infra: refused`}},
+		{name: "the dial Pod reaches no cluster DNS", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.noControl = true },
+			errs: []string{timedOut, `(the control dial to the cluster DNS: timed-out)`}},
+		{name: "the dial Pod is never Ready", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.podNotReady = true },
+			errs: []string{`the dial Pod catalyst-infra/pol-dial-g03-`, `is not Ready`}},
+
+		{name: "the edit is never applied", pack: "local", want: "PPFSSFSP", world: func(w *g03World) { w.stuck = true },
+			errs: []string{timedOut, `the edit to powerState Stopped with deletionProtection true is not applied yet`, kept}},
+		{name: "the machine does not stop", pack: "huawei", want: "PPFSSFSP", world: func(w *g03World) { w.power = infG03Running },
+			errs: []string{timedOut, `status powerState "Running"`, kept}},
+		{name: "the console refuses the edit", pack: "local", want: "PPFSSFSP", world: func(w *g03World) { w.editStatus = http.StatusInternalServerError },
+			errs: []string{`HTTP 500 (want 200 or 202)`, kept}},
+		{name: "the edit names no change", pack: "huawei", want: "PPFSSFSP", world: func(w *g03World) { w.noHeader = true },
+			errs: []string{`without the header Catalyst-Change-Id`, kept}},
+
+		{name: "the console moves the Application", pack: "local", want: "PPPFSFSP", world: func(w *g03World) { w.moveStatus = http.StatusOK },
+			errs: []string{`HTTP 200 code "placement-immutable" field "placement" (want 422 placement-immutable on placement)`, kept}},
+		{name: "the console refuses the move for another reason", pack: "huawei", want: "PPPFSFSP", world: func(w *g03World) { w.moveCode = "other" },
+			errs: []string{`code "other"`, kept}},
+		{name: "the console refuses the move on another field", pack: "local", want: "PPPFSFSP", world: func(w *g03World) { w.moveField = "regions" },
+			errs: []string{`code "placement-immutable" field "regions"`, kept}},
+
+		{name: "a local machine answers no more after a stop", pack: "local", want: "PPPPFFSP", world: func(w *g03World) { w.sshOnce = true },
+			errs: []string{`TCP 22 of 10.0.9.3 from a Pod of catalyst-infra: refused`, kept}},
+		{name: "a server answers no more after a stop", pack: "huawei", want: "PPPPFFSP", world: func(w *g03World) { w.sshOnce = true },
+			errs: []string{`TCP 22 of 10.0.9.1 from a Pod of catalyst-infra: refused`, kept}},
+
+		{name: "the dial Pod cannot be deleted", pack: "huawei", want: "PPPPPFSP", world: func(w *g03World) { w.deleteFails = true },
+			errs: []string{`delete the dial Pod catalyst-infra/pol-dial-g03-`}},
+		{name: "the Workspace stays", pack: "local", want: "PPPPPFSP", world: func(w *g03World) { w.wsStays = true },
+			errs: []string{`last observed: the VirtualMachine does not exist; the Workspace is Synced=True`, keeps}},
+		{name: "the VirtualMachine stays", pack: "huawei", want: "PPPPPFSP", world: func(w *g03World) { w.vmStays = true },
+			errs: []string{`; the Workspace does not exist`, keeps}},
+		{name: "the console refuses the delete", pack: "local", want: "PPPPPFSP", world: func(w *g03World) { w.deleteStatus = http.StatusInternalServerError },
+			errs: []string{`HTTP 500 (want 200, 202 or 404)`, keeps}},
+		{name: "deletionProtection true on removal: the walk deletes the machine, waits until it is gone, then removes the Organization", pack: "huawei", want: "PPPPFFSP",
+			world: func(w *g03World) { w.keepStays = true }, errs: []string{notOff, kept}},
+		{name: "the walk cannot delete the kept machine", pack: "local", want: "PPPPFFSP", world: func(w *g03World) { w.keepStays, w.vmDeleteFails = true, true },
+			errs: []string{notOff, kept, `virtualmachines.compose.openova.io is forbidden`, keeps}},
+		{name: "the kept machine never goes", pack: "huawei", want: "PPPPFFSP", world: func(w *g03World) { w.keepStays, w.vmStays = true, true },
+			errs: []string{notOff, kept, `; the Workspace does not exist`, keeps}},
+		{name: "the console refuses the Organization's delete", pack: "huawei", want: "PPPPPFSP", world: func(w *g03World) { w.orgDeleteStatus = http.StatusInternalServerError },
+			errs: []string{`DELETE /api/v1/organizations/id-1 (gate-g03-`, `HTTP 500`}},
+
+		{name: "the engine keeps the containers", pack: "local", want: "PPPPPPFP", world: func(w *g03World) { w.containerStays = true },
+			errs: []string{`after the VirtualMachine is gone the container engine still answers for the machine catalyst-t42-0123abcd-vm-gate-g03-`, `/json answers 200`}},
+		{name: "the engine keeps the volume", pack: "local", want: "PPPPPPFP", world: func(w *g03World) { w.volumeStays = true },
+			errs: []string{`after the VirtualMachine is gone the container engine still answers for the machine catalyst-t42-0123abcd-vm-gate-g03-`, `-data answers 200`}},
+		{name: "the engine does not answer", pack: "local", want: "PPPPPPFP", world: func(w *g03World) { w.engineDown = true },
+			errs: []string{`the container engine at unix:///var/run/docker.sock does not answer GET /containers/catalyst-t42-0123abcd-vm-gate-g03-`}},
+
+		{name: "the machine joins the cluster", pack: "local", want: "PPPPPPPF", world: func(w *g03World) { w.joins = true },
+			errs: []string{`gone [], added ["catalyst-t42-0123abcd-vm-gate-g03-`}},
+		{name: "a node goes", pack: "huawei", want: "PPPPPPSF", world: func(w *g03World) { w.nodeGoes = true },
+			errs: []string{`gone ["sov-cp-0"], added []`}},
+
+		{name: "no PROVIDER", pack: "", want: "FSSSSSSS", errs: []string{`PROVIDER of ConfigMap flux-system/sovereign-variables is ""`}},
+		{name: "no SOVEREIGN_FQDN", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) { w.vars["SOVEREIGN_FQDN"] = "t42" },
+			errs: []string{`SOVEREIGN_FQDN of ConfigMap flux-system/sovereign-variables is "t42", not a domain name`}},
+		{name: "no facts", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) { w.noConfigMap = "infrastructure-facts" }, errs: []string{`infrastructure-facts`}},
+		{name: "facts without region_code", pack: "local", want: "FSSSSSSS", world: func(w *g03World) { delete(w.facts, "region_code") },
+			errs: []string{`the facts of ConfigMap catalyst-infra/infrastructure-facts have no region_code`}},
+		{name: "facts without image_ref", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) { delete(w.facts, "image_ref") },
+			errs: []string{`the facts of ConfigMap catalyst-infra/infrastructure-facts have no image_ref`}},
+		{name: "a name_prefix that is no prefix", pack: "local", want: "FSSSSSSS", world: func(w *g03World) { w.facts["name_prefix"] = "Bad_" },
+			errs: []string{`give name_prefix "Bad_", not a prefix of resource names`}},
+		{name: "no image catalogue", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) { w.noConfigMap = "machine-images" }, errs: []string{`machine-images`}},
+		{name: "an image_ref the catalogue lacks", pack: "local", want: "FSSSSSSS", world: func(w *g03World) { w.facts["image_ref"] = "harbor.openova.io/openova/other:1" },
+			errs: []string{`has no image whose native reference is the image_ref "harbor.openova.io/openova/other:1" of the facts, keys ["base" "g03"]`}},
+		{name: "a worker flavor a VirtualMachine does not take", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) {
+			w.inputs["regions"] = []any{map[string]any{"code": "mea", "worker_size": "M7N_bad"}}
+		}, errs: []string{`"M7N_bad"`}},
+		{name: "a worker flavor of 64 characters", pack: "local", want: "FSSSSSSS", world: func(w *g03World) {
+			w.inputs["regions"] = []any{map[string]any{"code": "mea", "worker_size": strings.Repeat("m", 64)}}
+		}, errs: []string{`is not a flavor a VirtualMachine takes (`, `at most 63 characters)`}},
+		{name: "the definition names no default Composition", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) { w.defaultComp = "" },
+			errs: []string{`virtualmachines.compose.openova.io`}},
+		{name: "the default Composition is not installed", pack: "local", want: "FSSSSSSS", world: func(w *g03World) { w.defaultComp = "virtualmachine-other" },
+			errs: []string{`not found`}},
+		{name: "the Composition of another pack", pack: "huawei", want: "FSSSSSSS", world: func(w *g03World) { w.compPack = "local" },
 			errs: []string{`/infra/providers/local/day2/virtualmachine?ref=v0.1.7`}},
-		{name: "a Composition installed without substitution", pack: "local", want: "FSSSSSS", world: func(w *g03World) { w.raw = true }, errs: []string{`${GITOPS_REPO_URL}`}},
-		{name: "a VirtualMachine of the walk's name exists", pack: "local", want: "FSSSSSS", world: func(w *g03World) { w.vmExists = true },
-			errs: []string{`a VirtualMachine catalyst-infra/g03-`, ` exists: the walk writes a machine of a name no VirtualMachine or Workspace of the namespace has`}},
-		{name: "a Workspace of the walk's name exists", pack: "huawei", want: "FSSSSSS", world: func(w *g03World) { w.collide = true },
-			errs: []string{`a Workspace catalyst-infra/g03-`, ` exists: the walk writes`}},
-		{name: "the checkout has no template", pack: "huawei", want: "FSSSSSS", noTemplate: true, errs: []string{`the pack huawei has no virtual machine template`}},
+		{name: "the Composition as committed", pack: "local", want: "FSSSSSSS", world: func(w *g03World) { w.raw = true },
+			errs: []string{`${GITOPS_REPO_URL}`}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			w := newG03World(t, row.pack)
+			if row.pack == "" {
+				delete(w.vars, "PROVIDER")
+			}
 			if row.world != nil {
 				row.world(w)
 			}
-			root := cldG04Repo
-			if row.noTemplate {
-				root = t.TempDir()
+			srv := httptest.NewServer(http.HandlerFunc(w.console))
+			defer srv.Close()
+			engine := func(ctx context.Context, p string) (int, error) {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				return w.engine(ctx, p)
 			}
-			c := infG03Check{kubectl: w.kubectl, engine: w.engine, wait: 100 * time.Millisecond, interval: time.Millisecond}
-			r := runCheck(t, "inf-g03", c, &CheckContext{RepoRoot: root})
+			c := infG03Check{kubectl: w.kubectl, engine: engine, wait: 100 * time.Millisecond, interval: time.Millisecond}
+			regions := fakeRegions(t)
+			if row.oneRegion {
+				regions = regions[:1]
+			}
+			cc := &CheckContext{API: api.New(srv.URL, "s"), Deploy: &DeploymentInfo{ID: "dep-1"}, Regions: regions}
+			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
+			r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(c.ID(), StateExpectedFail)}}, []Check{c}, cc, true)
+			w.mu.Lock()
+			defer w.mu.Unlock()
 			got, skips := g04Statuses(r)
 			failed := failedSteps(r)
 			if got != row.want {
 				t.Fatalf("steps %s; want %s; failed %q; skipped %q", got, row.want, failed, skips)
 			}
-			ev := map[string]Evidence{}
-			for _, s := range r.run.Steps {
-				ev[s.ID] = s.Evidence
-			}
-			if row.want[0] == 'P' {
-				one := ev["INF-G03.1"]
-				got := fmt.Sprint(one["composition"], " ", one["module"], " ", one["image"], " ", one["image_ref"], " ", one["flavor"], " ", one["nodes"])
-				want := "virtualmachine-native git::" + g04Gitea + "//infra/providers/" + row.pack + "/day2/virtualmachine?ref=v0.1.7 g03 " + g03Image + " m7n.xlarge.8 3"
-				if got != want {
-					t.Errorf("step 1 records %s; want %s", got, want)
+			if len(row.errs) > 0 {
+				joined, at := strings.Join(failed, "\n"), 0
+				for _, part := range row.errs {
+					i := strings.Index(joined[at:], part)
+					if i < 0 {
+						t.Errorf("failed steps %q; want %q after offset %d", failed, part, at)
+						break
+					}
+					at += i + len(part)
 				}
+			} else if len(failed) > 0 {
+				t.Errorf("failed steps %q; the row names none", failed)
 			}
-			if row.want[1] == 'P' && fmt.Sprint(ev["INF-G03.2"]["failed_reads"]) != fmt.Sprint(row.failedReads) {
-				t.Errorf("step 2 records %v failed reads; want %d", ev["INF-G03.2"]["failed_reads"], row.failedReads)
-			}
-			if len(failed) > 0 && len(row.errs) == 0 {
-				t.Errorf("failed %q; the row names no error", failed)
-			}
-			joined, at := strings.Join(failed, "\n"), 0
-			for _, part := range row.errs {
-				i := strings.Index(joined[at:], part)
-				if i < 0 {
-					t.Errorf("failed steps %q; want %q after offset %d", failed, part, at)
-					break
-				}
-				at += i + len(part)
-			}
+			// A skipped step names why: one region, a pack of a cloud, or the
+			// last step before it that ran.
 			wantSkips, ran := []string{}, 0
 			for i, letter := range row.want {
 				switch {
 				case letter != 'S':
 					ran = i + 1
-				case i == 5 && row.want[4] == 'P':
-					wantSkips = append(wantSkips, "INF-G03.6: "+cloud)
+				case i == 3 && row.oneRegion:
+					wantSkips = append(wantSkips, "INF-G03.4: the run has one region: an edit that moves the Application to another region needs a second")
+				case i == 6 && row.want[5] == 'P':
+					wantSkips = append(wantSkips, "INF-G03.7: the suite reads the machines of the local pack's container engine only; it lists no servers of the cloud of the pack "+row.pack)
 				default:
 					wantSkips = append(wantSkips, fmt.Sprintf("INF-G03.%d: step %d must pass first", i+1, ran))
 				}
@@ -403,38 +676,80 @@ func TestINFG03Walk(t *testing.T) {
 			if strings.Join(skips, "|") != strings.Join(wantSkips, "|") {
 				t.Errorf("skipped %q; want %q", skips, wantSkips)
 			}
-			ops := []string{}
-			for _, cm := range w.commits {
-				ops = append(ops, cm.operation)
-			}
-			if strings.Join(ops, " ") != row.commits {
-				t.Errorf("commits %q; want %q", ops, row.commits)
-			}
 			if len(w.pods) != 0 && !w.deleteFails {
 				t.Errorf("dial Pods left: %q", w.pods)
 			}
 			if row.pack != "local" && len(w.asked) != 0 {
-				t.Errorf("the engine was asked %q on the pack %s", w.asked, row.pack)
+				t.Errorf("the engine was asked %q on the pack %q", w.asked, row.pack)
 			}
 			if row.want[0] == 'F' {
-				if len(w.commits)+len(w.pods)+len(w.dials) != 0 {
-					t.Errorf("step 1 failed, yet %d commits, dial Pods %q, dials %q", len(w.commits), w.pods, w.dials)
+				if len(w.created)+len(w.dials) != 0 || w.orgMade {
+					t.Errorf("step 1 failed, yet Pods %q, dials %q, an Organization made: %t", w.created, w.dials, w.orgMade)
 				}
 				return
 			}
-			// A walk whose steps 2 to 4 pass dials twice, each time the
-			// address of the machine as it runs: the local pack's second
-			// running container has the third address, the server keeps its
-			// first.
-			if row.want[1:4] == "PPP" {
-				want := map[string]string{"local": "10.0.9.1 10.0.9.3", "huawei": "10.0.9.1 10.0.9.1"}[row.pack]
-				if strings.Join(w.dials, " ") != want {
-					t.Errorf("dialed %q; want %s", w.dials, want)
+			ev := r.run.Steps[0].Evidence
+			if got, want := fmt.Sprint(ev["composition"], " ", ev["module"], " ", ev["image"], " ", ev["image_ref"], " ", ev["flavor"], " ", ev["nodes"]),
+				"virtualmachine-native "+module(row.pack)+" g03 "+g03Image+" m7n.xlarge.8 3"; got != want {
+				t.Errorf("step 1 read %q; want %q", got, want)
+			}
+			if got := r.run.Steps[1].Evidence["failed_reads"]; row.want[1] == 'P' && got != row.failedReads {
+				t.Errorf("step 2 counted %v failed reads; want %d", got, row.failedReads)
+			}
+			// Each edit that passes names the console's answer and its change;
+			// a move asks the second region; the delete names the answer.
+			for _, s := range []struct {
+				step   int
+				change string
+			}{{2, "chg-1"}, {4, "chg-2"}} {
+				ev := r.run.Steps[s.step].Evidence
+				if row.want[s.step] == 'P' && (ev["edit_status"] != cmp.Or(w.editStatus, http.StatusOK) || ev["change_id"] != s.change) {
+					t.Errorf("step %d answered %v naming the change %v; want %d naming %s", s.step+1, ev["edit_status"], ev["change_id"], cmp.Or(w.editStatus, http.StatusOK), s.change)
 				}
 			}
-			if row.want[5] == 'P' || (row.want[5] == 'F' && !w.engineDown) {
+			if to := r.run.Steps[3].Evidence["to"]; row.want[3] != 'S' && to != "region-b" {
+				t.Errorf("step 4 moved to %v; want region-b", to)
+			}
+			if ev := r.run.Steps[3].Evidence; row.want[3] == 'P' && (ev["edit_status"] != http.StatusUnprocessableEntity || ev["code"] != infG03Pinned || ev["field"] != "placement") {
+				t.Errorf("step 4 passed on HTTP %v code %v field %v; want 422 %s on placement", ev["edit_status"], ev["code"], ev["field"], infG03Pinned)
+			}
+			// A change the console committed without applying it (202) is
+			// waited for: the walk reads it not applied yet a lag longer.
+			if row.stale != 0 && w.stale != row.stale {
+				t.Errorf("the walk read a change accepted and not applied yet %d times; want %d", w.stale, row.stale)
+			}
+			if got := r.run.Steps[5].Evidence["delete_status"]; w.installStatus == 0 && got != cmp.Or(w.deleteStatus, http.StatusOK) {
+				t.Errorf("step 6 deleted with HTTP %v; want %d", got, cmp.Or(w.deleteStatus, http.StatusOK))
+			}
+			// The Organization's namespace holds the machine's inputs: the walk
+			// removes it only once the machine is gone, and never before.
+			machineGone := !w.vm && !w.workspace
+			if want := w.orgDeleteStatus == 0 && machineGone; w.orgGone != want || w.orgWithMachine {
+				t.Errorf("the Organization %s is removed: %t (asked while the machine existed: %t); want %t: the machine is gone: %t, the console answers its delete %d",
+					w.org, w.orgGone, w.orgWithMachine, want, machineGone, cmp.Or(w.orgDeleteStatus, http.StatusNoContent))
+			}
+			if got := r.run.Steps[5].Evidence["machine_gone"]; got != machineGone {
+				t.Errorf("step 6 recorded machine_gone %v; want %t", got, machineGone)
+			}
+			// The walk deletes the VirtualMachine itself only when the
+			// deletionProtection of step 3 may be in force.
+			if want := row.want[2] != 'S' && row.want[4] != 'P'; w.deleted != want {
+				t.Errorf("the walk deleted the VirtualMachine itself: %t; want %t", w.deleted, want)
+			}
+			if row.want[1] == 'P' && row.want[4] == 'P' {
+				want := map[string]string{"local": "10.0.9.1 10.0.9.3", "huawei": "10.0.9.1 10.0.9.1"}[row.pack]
+				if got := strings.Join(w.dials, " "); got != want {
+					t.Errorf("dialed %q; want %q", got, want)
+				}
+			}
+			switch {
+			case w.engineDown:
+				if want := []string{"/containers/" + w.machine + "/json"}; !slices.Equal(w.asked, want) {
+					t.Errorf("the engine was asked %q; want %q", w.asked, want)
+				}
+			case row.want[6] != 'S':
 				want := []string{"/containers/" + w.machine + "/json"}
-				for n := 1; n <= w.made; n++ {
+				for n := 1; n <= w.made && !w.noCloudID; n++ {
 					want = append(want, "/containers/"+g03ID(n)+"/json")
 				}
 				want = append(want, "/volumes/"+w.machine+"-data")
@@ -443,129 +758,101 @@ func TestINFG03Walk(t *testing.T) {
 				}
 			}
 			g03Evidence(t, w, r, row.pack, row.want)
-			g03Commits(t, w, row.pack, pathRE)
 		})
 	}
 }
 
-// g03Evidence checks the evidence of a walk whose step 1 passed: step 1 names
-// the machine, a passed step 2 records the outputs of the first machine, and
-// step 5 lists the dial Pods it deletes, one per walk that dialed.
+// g03Evidence checks the names of the walk, the machine step 2 saw and the
+// dial Pods step 6 removed.
 func g03Evidence(t *testing.T, w *g03World, r *runner, pack, want string) {
 	t.Helper()
-	ev := map[string]Evidence{}
-	for _, s := range r.run.Steps {
-		ev[s.ID] = s.Evidence
+	ev := r.run.Steps[0].Evidence
+	name, _ := ev["workspace"].(string)
+	if !regexp.MustCompile(`^g03-[0-9]{6}-[0-9a-f]{4}$`).MatchString(name) {
+		t.Fatalf("the walk's name is %q", name)
 	}
-	// The name of the walk is random; the machine's name is the module's rule
-	// on it, and the machine the world made, when it made one, has that name.
-	name := fmt.Sprint(ev["INF-G03.1"]["workspace"])
-	machine := g03Prefix + "-vm-catalyst-infra-" + name
-	if !regexp.MustCompile(`^g03-[0-9]{6}-[0-9a-f]{4}$`).MatchString(name) || fmt.Sprint(ev["INF-G03.1"]["machine"]) != machine || (w.machine != "" && w.machine != machine) {
-		t.Errorf("step 1 records Workspace %s, machine %v; the world made %q", name, ev["INF-G03.1"]["machine"], w.machine)
+	// A refused install leaves no Application of the walk's name.
+	wantNamed := name
+	if w.installStatus != 0 {
+		wantNamed = ""
+	}
+	if ev["organization"] != "gate-"+name || w.org != "gate-"+name || w.named != wantNamed {
+		t.Errorf("the Organization %v (made %q) and Application %q; want gate-%s and %q", ev["organization"], w.org, w.named, name, wantNamed)
+	}
+	machine := infG03Instance(g03Prefix, "gate-"+name, name)
+	if ev["machine"] != machine || (w.machine != "" && w.machine != machine) {
+		t.Errorf("the machine %v (made %q); want %s", ev["machine"], w.machine, machine)
 	}
 	if want[1] == 'P' {
-		got := fmt.Sprint(ev["INF-G03.2"]["power_state"], " ", ev["INF-G03.2"]["cloud_id"], " ", ev["INF-G03.2"]["provider_id"], " ", ev["INF-G03.2"]["private_address"])
-		if wantOut := "Running " + g03ID(1) + " " + pack + ":" + g03ID(1) + " 10.0.9.1"; got != wantOut {
-			t.Errorf("step 2 records the outputs %s; want %s", got, wantOut)
+		s := r.run.Steps[1].Evidence
+		if got, want := fmt.Sprint(s["power_state"], " ", s["cloud_id"], " ", s["provider_id"], " ", s["private_address"]), "Running "+g03ID(1)+" "+pack+":"+g03ID(1)+" 10.0.9.1"; got != want {
+			t.Errorf("step 2 saw %q; want %q", got, want)
 		}
 	}
 	wantPods := []string{}
 	if len(w.dials) > 0 || w.podNotReady {
-		wantPods = []string{"catalyst-infra/pol-dial-" + name + "-1"}
+		wantPods = append(wantPods, "catalyst-infra/pol-dial-"+name+"-1")
 	}
-	if pods, ok := ev["INF-G03.5"]["dial_pods"].([]string); !ok || !slices.Equal(pods, wantPods) || !slices.Equal(w.created, wantPods) {
-		t.Errorf("step 5 records the dial Pods %v, the Pods created are %q; want %q", ev["INF-G03.5"]["dial_pods"], w.created, wantPods)
-	}
-}
-
-// g03Commits checks the committed files: the path of the region folder, one
-// machine name in every commit, and the whole VirtualMachine of each commit.
-// The templates of the two packs are one file, so the pack changes nothing.
-func g03Commits(t *testing.T, w *g03World, _ string, pathRE *regexp.Regexp) {
-	t.Helper()
-	name := ""
-	power := []string{infG03Running, infG03Stopped, infG03Running}
-	for i, cm := range w.commits {
-		m := pathRE.FindStringSubmatch(cm.path)
-		if m == nil {
-			t.Fatalf("commit %d writes %q, not a virtual machine file of the region folder", i, cm.path)
-		}
-		if name == "" {
-			name = m[1]
-		}
-		if m[1] != name || len(cm.changeID) != 26 {
-			t.Errorf("commit %d: machine %s, change identifier %q; want %s and 26 characters", i, m[1], cm.changeID, name)
-		}
-		if cm.operation == "delete" {
-			continue
-		}
-		if i >= len(power) {
-			t.Errorf("commit %d is a %s; want the delete", i, cm.operation)
-			continue
-		}
-		tree, err := bornLocalYAML([]byte(cm.content))
-		if err != nil {
-			t.Errorf("commit %d is no YAML document: %v", i, err)
-			continue
-		}
-		want := map[string]any{"apiVersion": "compose.openova.io/v1alpha1", "kind": "VirtualMachine",
-			"metadata": map[string]any{"name": name, "namespace": "catalyst-infra",
-				"labels": map[string]any{"app.kubernetes.io/managed-by": "flux"}, "annotations": map[string]any{"catalyst.openova.io/change-id": cm.changeID}},
-			"spec": map[string]any{"powerState": power[i], "flavor": "m7n.xlarge.8", "image": "g03", "zone": "", "rootDisk": map[string]any{"sizeGiB": "40"},
-				"dataDisks": []any{map[string]any{"name": "data", "sizeGiB": "10"}}, "network": map[string]any{"privateAddress": "", "ingress": []any{}}}}
-		if got, wantJSON := string(g04JSON(t, tree)), string(g04JSON(t, want)); got != wantJSON {
-			t.Errorf("commit %d (%s) is\n%s\nwant\n%s", i, cm.operation, got, wantJSON)
-		}
+	pods, _ := r.run.Steps[5].Evidence["dial_pods"].([]string)
+	if !slices.Equal(pods, wantPods) || !slices.Equal(w.created, wantPods) {
+		t.Errorf("step 6 removed the dial Pods %q (made %q); want %q", pods, w.created, wantPods)
 	}
 }
 
-// TestINFG03State walks every combination of the conditions of the
-// VirtualMachine and of its Workspace, the machine that composed the
-// Workspace, the change the VirtualMachine applied and its status: it is in
-// the state asked only when every part is.
+// TestINFG03State holds the state the walk waits for to every combination of
+// the VirtualMachine's spec, annotation, conditions and status and of its
+// Workspace's conditions and composite.
 func TestINFG03State(t *testing.T) {
-	type part struct {
-		value string
-		good  bool
-	}
-	type pair struct {
-		synced, ready string
-		good          bool
-	}
-	pairs := []pair{{"True", "True", true}, {"False", "True", false}, {"True", "False", false}, {"", "True", false}, {"True", "", false}}
-	conditions := func(p pair) []any {
-		out := []any{}
-		for _, c := range []struct{ kind, status string }{{"Synced", p.synced}, {"Ready", p.ready}} {
-			if c.status != "" {
-				out = append(out, map[string]any{"type": c.kind, "status": c.status, "reason": "R" + c.kind})
-			}
+	const name, pack = "g03-150405-ab12", "huawei"
+	// The conditions of a resource: both True, Ready False, Synced False, or
+	// none at all.
+	conditions := func(kind string) []any {
+		switch kind {
+		case "ok":
+			return []any{g04Condition("Synced", "True", "ReconcileSuccess", ""), g04Condition("Ready", "True", "Available", "")}
+		case "not ready":
+			return []any{g04Condition("Synced", "True", "ReconcileSuccess", ""), g04Condition("Ready", "False", "Creating", "")}
+		case "not synced":
+			return []any{g04Condition("Synced", "False", "ReconcileError", "boom"), g04Condition("Ready", "True", "Available", "")}
 		}
-		return out
+		return nil
 	}
-	errs, runs := 0, 0
+	machine := func(spec string, keep bool, kind, power, cloud, provider, address string) kube.Object {
+		meta := map[string]any{"name": name}
+		if keep {
+			meta["annotations"] = map[string]any{infG03Keep: "keep"}
+		}
+		return kube.Object{"metadata": meta, "spec": map[string]any{"powerState": spec},
+			"status": map[string]any{"conditions": conditions(kind), "powerState": power, "cloudId": cloud, "providerId": provider, "privateAddress": address}}
+	}
+	workspace := func(kind, composite string) kube.Object {
+		return kube.Object{"metadata": map[string]any{"labels": map[string]any{cldG04Composite: composite}}, "status": map[string]any{"conditions": conditions(kind)}}
+	}
+	other := map[string]string{infG03Running: infG03Stopped, infG03Stopped: infG03Running}
+	n := 0
 	for _, want := range []string{infG03Running, infG03Stopped} {
-		other := map[string]string{infG03Running: infG03Stopped, infG03Stopped: infG03Running}[want]
-		for _, vmc := range pairs {
-			for _, wsc := range pairs {
-				for _, composite := range []part{{"m1", true}, {"m2", false}, {"", false}} {
-					for _, applied := range []part{{"C1", true}, {"C0", false}} {
-						for _, power := range []part{{want, true}, {other, false}, {"", false}} {
-							for _, cloud := range []part{{"abc", true}, {"", false}} {
-								for _, provider := range []part{{"huawei:" + cloud.value, true}, {"local:" + cloud.value, false}, {"huawei:zzz", false}} {
-									for _, address := range []part{{"10.0.0.5", true}, {"fd00::5", false}, {"", false}, {"10.0.0", false}} {
-										runs++
-										vm := kube.Object{"metadata": map[string]any{"annotations": map[string]any{"catalyst.openova.io/change-id": applied.value}},
-											"status": map[string]any{"conditions": conditions(vmc), "cloudId": cloud.value, "providerId": provider.value, "privateAddress": address.value, "powerState": power.value}}
-										ws := kube.Object{"metadata": map[string]any{"labels": map[string]any{"crossplane.io/composite": composite.value}}, "status": map[string]any{"conditions": conditions(wsc)}}
-										out, detail, done := infG03State("m1", "huawei", vm, ws, "C1", want)
-										wantDone := vmc.good && wsc.good && composite.good && applied.good && power.good && cloud.good && provider.good && (want == infG03Stopped || address.good)
-										wantOut := infG03Out{cloudID: cloud.value, providerID: provider.value, address: address.value, power: power.value}
-										notApplied := strings.HasSuffix(detail, "; change C1 is not applied yet")
-										if done != wantDone || out != wantOut || notApplied == applied.good || !strings.Contains(detail, `composed by "`+composite.value+`"`) {
-											if errs++; errs <= 10 {
-												t.Errorf("want %s, machine %+v, Workspace %+v of %q, change %s, status %+v: done %t, status %+v, %s; want done %t",
-													want, vmc, wsc, composite.value, applied.value, wantOut, done, out, detail, wantDone)
+		for _, keep := range []bool{false, true} {
+			for _, vmKind := range []string{"ok", "not ready", "not synced", "none"} {
+				for _, wsKind := range []string{"ok", "not ready"} {
+					for _, composite := range []string{name, "g03-other"} {
+						for _, spec := range []string{want, other[want]} {
+							for _, ann := range []bool{keep, !keep} {
+								for _, power := range []string{want, other[want]} {
+									for _, cloud := range []string{"id-1", ""} {
+										// The pack's prefix on the machine's own cloud
+										// id, on another cloud id, and another pack's.
+										for _, provider := range []string{pack + ":" + cloud, pack + ":id-2", "docker:" + cloud} {
+											for _, address := range []string{"10.0.9.1", "", "fd00::1", "10.0.9.256"} {
+												n++
+												out, detail, done := infG03State(name, pack, machine(spec, ann, vmKind, power, cloud, provider, address), workspace(wsKind, composite), want, keep)
+												applied := spec == want && ann == keep
+												wantDone := applied && vmKind == "ok" && wsKind == "ok" && composite == name && power == want && cloud != "" && provider == pack+":"+cloud &&
+													(want == infG03Stopped || address == "10.0.9.1")
+												suffix := fmt.Sprintf("; the edit to powerState %s with deletionProtection %t is not applied yet", want, keep)
+												if done != wantDone || strings.HasSuffix(detail, suffix) == applied || out != (infG03Out{cloudID: cloud, providerID: provider, address: address, power: power}) {
+													t.Errorf("want %s keep %t, VM %s spec %s keep %t power %s cloud %q provider %q address %q, Workspace %s of %s: %+v, %t, %q; want done %t",
+														want, keep, vmKind, spec, ann, power, cloud, provider, address, wsKind, composite, out, done, detail, wantDone)
+												}
 											}
 										}
 									}
@@ -577,35 +864,111 @@ func TestINFG03State(t *testing.T) {
 			}
 		}
 	}
-	if runs != 2*5*5*3*2*3*2*3*4 {
-		t.Errorf("%d combinations walked", runs)
+	if n != 12288 {
+		t.Errorf("%d combinations; want 12288", n)
 	}
-	vm := kube.Object{"metadata": map[string]any{"annotations": map[string]any{"catalyst.openova.io/change-id": "C1"}},
-		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False", "reason": "Creating", "message": "waiting"}},
-			"cloudId": "abc", "providerId": "local:abc", "privateAddress": "10.0.0.5", "powerState": "Running"}}
-	ws := kube.Object{"metadata": map[string]any{"labels": map[string]any{"crossplane.io/composite": "m1"}},
-		"status": map[string]any{"conditions": []any{map[string]any{"type": "Synced", "status": "True"}, map[string]any{"type": "Ready", "status": "True", "reason": "Available"}}}}
-	want := `the VirtualMachine of change "C1" is Synced=absent (: ), Ready=False (Creating: waiting), status powerState "Running", cloudId "abc", providerId "local:abc", privateAddress "10.0.0.5"; ` +
-		`the Workspace is Synced=True (: ), Ready=True (Available: ), composed by "m1"`
-	if _, detail, done := infG03State("m1", "local", vm, ws, "C1", infG03Running); done || detail != want {
-		t.Errorf("done %t, detail\n%s\nwant\n%s", done, detail, want)
-	}
-	// An empty want is the state of no VirtualMachine and no Workspace.
+	vm := machine(infG03Running, true, "ok", infG03Running, "id-1", "huawei:id-1", "10.0.9.1")
+	ws := workspace("ok", name)
+	const none = "the VirtualMachine does not exist; the Workspace does not exist"
 	for _, row := range []struct {
 		vm, ws kube.Object
 		want   string
+		keep   bool
 		done   bool
 		detail string
 	}{
-		{nil, nil, "", true, "the VirtualMachine does not exist; the Workspace does not exist"},
-		{vm, nil, "", false, ""},
-		{nil, ws, "", false, ""},
-		{nil, nil, infG03Running, false, "the VirtualMachine does not exist; the Workspace does not exist; change C1 is not applied yet"},
-		{nil, nil, infG03Stopped, false, "the VirtualMachine does not exist; the Workspace does not exist; change C1 is not applied yet"},
+		{nil, nil, "", false, true, none},
+		{vm, nil, "", false, false, ""},
+		{nil, ws, "", false, false, ""},
+		{nil, nil, infG03Running, false, false, none + "; the edit to powerState Running with deletionProtection false is not applied yet"},
+		{vm, ws, infG03Running, true, true, `the VirtualMachine of spec powerState "Running" and helm.sh/resource-policy "keep" is Synced=True (ReconcileSuccess: ), Ready=True (Available: ), ` +
+			`status powerState "Running", cloudId "id-1", providerId "huawei:id-1", privateAddress "10.0.9.1"; the Workspace is Synced=True (ReconcileSuccess: ), Ready=True (Available: ), composed by "` + name + `"`},
 	} {
-		if _, detail, done := infG03State("m1", "local", row.vm, row.ws, "C1", row.want); done != row.done || (row.detail != "" && detail != row.detail) {
-			t.Errorf("VirtualMachine %t, Workspace %t, want %q: done %t, %s", row.vm != nil, row.ws != nil, row.want, done, detail)
+		_, detail, done := infG03State(name, pack, row.vm, row.ws, row.want, row.keep)
+		if done != row.done || (row.detail != "" && detail != row.detail) {
+			t.Errorf("VM %t, Workspace %t, want %q keep %t: %t, %q; want %t, %q", row.vm != nil, row.ws != nil, row.want, row.keep, done, detail, row.done, row.detail)
 		}
+	}
+}
+
+// TestINFG03EditSendsEveryValue holds the edit route's whole-body check in the
+// fake console: an edit of only the two fields that change lacks the required
+// flavor and image and is refused with 400 invalid-parameters, nothing
+// applied, as the real route refuses it; the walk's edit of every value is
+// accepted and applied; an edit the route accepts but the walk must not send
+// (dataDisks left out, so reset to [] and the data disk deleted) is recorded
+// by the fake's whole-body comparison, which fails the test at its end.
+func TestINFG03EditSendsEveryValue(t *testing.T) {
+	const name = "g03-150405-ab12"
+	w := newG03World(t, "local")
+	w.org, w.named = "gate-"+name, name
+	srv := httptest.NewServer(http.HandlerFunc(w.console))
+	defer srv.Close()
+	cc := &CheckContext{API: api.New(srv.URL, "s")}
+	m := infG03Machine{flavor: "m7n.xlarge.8", image: "g03", org: w.org, name: name,
+		app: "/api/v1/sovereigns/dep-1/applications/" + name + "?namespace=" + w.org}
+	c := infG03Check{}
+	ev := Evidence{}
+	err := c.edit(context.Background(), cc, m, map[string]any{"parameters": map[string]any{"powerState": infG03Stopped, "deletionProtection": true}}, ev)
+	w.mu.Lock()
+	edits, pending := w.edits, w.pending
+	w.mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "HTTP 400 (want 200 or 202)") || !strings.Contains(err.Error(), "invalid-parameters") || edits != 0 || pending {
+		t.Errorf("an edit of two fields: %v, %d edits applied, pending %t; want HTTP 400 invalid-parameters and nothing applied", err, edits, pending)
+	}
+	ev = Evidence{}
+	err = c.edit(context.Background(), cc, m, map[string]any{"parameters": m.values(infG03Stopped, true)}, ev)
+	w.mu.Lock()
+	if err != nil || ev["change_id"] != "chg-1" || w.wantPower != infG03Stopped || !w.wantKeep || !w.pending {
+		t.Errorf("an edit of every value: %v, change %v, powerState %s, deletionProtection %t, pending %t; want accepted as chg-1 to Stopped and kept",
+			err, ev["change_id"], w.wantPower, w.wantKeep, w.pending)
+	}
+	w.mu.Unlock()
+	partial := m.values(infG03Running, false)
+	delete(partial, "dataDisks")
+	err = c.edit(context.Background(), cc, m, map[string]any{"parameters": partial}, Evidence{})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if wrong := w.wrongEdits; err != nil || len(wrong) != 1 || !strings.Contains(wrong[0], "edit 2 asks") {
+		t.Errorf("an edit without dataDisks: %v, recorded %q; want accepted, as the route accepts it, and recorded as not the walk's edit", err, wrong)
+	}
+	w.wrongEdits = nil
+}
+
+// TestINFG03MoveBody holds the fake console's whole-body comparison of the
+// move: the walk's move, a singleton in region-b, gets the refusal of a
+// region-pinned Blueprint; a move with another mode, or with a second region,
+// is refused and recorded as not the walk's move.
+func TestINFG03MoveBody(t *testing.T) {
+	const name = "g03-150405-ab12"
+	path := "/api/v1/sovereigns/dep-1/applications/" + name + "?namespace=gate-" + name
+	for _, tc := range []struct {
+		name      string
+		placement map[string]any
+		status    int
+		recorded  bool
+	}{
+		{"the walk's move", map[string]any{"mode": "singleton", "regions": []string{"region-b"}}, http.StatusUnprocessableEntity, false},
+		{"another mode", map[string]any{"mode": "active-active", "regions": []string{"region-b"}}, http.StatusBadRequest, true},
+		{"a second region", map[string]any{"mode": "singleton", "regions": []string{"region-b", "region-a"}}, http.StatusBadRequest, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newG03World(t, "local")
+			w.org, w.named = "gate-"+name, name
+			srv := httptest.NewServer(http.HandlerFunc(w.console))
+			defer srv.Close()
+			res, err := api.New(srv.URL, "s").Do(context.Background(), http.MethodPut, path, map[string]any{"placement": tc.placement})
+			status := 0
+			if res != nil {
+				status = res.Status
+			}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if err != nil || status != tc.status || (len(w.wrongMoves) == 1) != tc.recorded {
+				t.Errorf("a move with %v: %v, HTTP %d, recorded %q; want HTTP %d and recorded %t", tc.placement, err, status, w.wrongMoves, tc.status, tc.recorded)
+			}
+			w.wrongMoves = nil
+		})
 	}
 }
 
@@ -640,81 +1003,6 @@ func TestINFG03Image(t *testing.T) {
 		got, err := infG03Image(catalogue, ref)
 		if got != row.want || (err == nil) != (row.err == "") || (err != nil && !strings.HasSuffix(err.Error(), row.err)) {
 			t.Errorf("%s: %q, %v; want %q, %q", row.name, got, err, row.want, row.err)
-		}
-	}
-}
-
-// TestINFG03Render holds the file the writer commits from the template of a
-// pack, and every template and file the writer refuses.
-func TestINFG03Render(t *testing.T) {
-	b, err := os.ReadFile(filepath.Clean(filepath.Join(cldG04Repo, "infra", "providers", "huawei", "workspaces", "virtualmachine.yaml")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := infG03Machine{provider: "huawei", name: "g03-1", flavor: "m7n.xlarge.8", image: "g03", template: string(b)}
-	out, err := m.render(infG03Stopped, "C1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree, err := bornLocalYAML([]byte(out))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{"apiVersion": "compose.openova.io/v1alpha1", "kind": "VirtualMachine",
-		"metadata": map[string]any{"name": "g03-1", "namespace": "catalyst-infra",
-			"labels": map[string]any{"app.kubernetes.io/managed-by": "flux"}, "annotations": map[string]any{"catalyst.openova.io/change-id": "C1"}},
-		"spec": map[string]any{"powerState": "Stopped", "flavor": "m7n.xlarge.8", "image": "g03", "zone": "", "rootDisk": map[string]any{"sizeGiB": "40"},
-			"dataDisks": []any{map[string]any{"name": "data", "sizeGiB": "10"}}, "network": map[string]any{"privateAddress": "", "ingress": []any{}}}}
-	if string(g04JSON(t, tree)) != string(g04JSON(t, want)) {
-		t.Errorf("the file is\n%s\nwant\n%s", g04JSON(t, tree), g04JSON(t, want))
-	}
-	const refuses = "the template of the pack huawei makes a file the writer refuses: "
-	for _, row := range []struct{ name, old, new, want string }{
-		{"a second spec", "\nspec:\n", "\nspec:\n  zone: \"\"\nspec:\n", `the template of the pack huawei has 2 lines "spec:", want 1`},
-		{"a second metadata", "\nmetadata:\n", "\nmetadata:\n  name: x\nmetadata:\n", `the template of the pack huawei has 2 lines "metadata:", want 1`},
-		{"no empty list of data disks", "dataDisks: []", "dataDisks: [ ]", `the template of the pack huawei has 0 lines "dataDisks: []", want 1`},
-		{"a placeholder the writer does not know", "__ZONE__", "__REGION__", "the template of the pack huawei holds __REGION__, which the writer does not replace"},
-		{"a variable of the substitution", "namespace: catalyst-infra", "namespace: ${NS}", "the template of the pack huawei holds ${NS}, which the writer does not replace"},
-		{"another kind", "kind: VirtualMachine", "kind: NodePool", refuses + `it is a "NodePool" of "compose.openova.io/v1alpha1", not a VirtualMachine of compose.openova.io/v1alpha1`},
-		{"another namespace", "namespace: catalyst-infra", "namespace: acme", refuses + `it names the machine "g03-1" in "acme", not g03-1 in catalyst-infra`},
-		{"a fixed flavor", `"__FLAVOR__"`, `"s6.large.2"`, refuses + `it gives flavor "s6.large.2", image "g03" and powerState "Stopped", not "m7n.xlarge.8", "g03" and Stopped`},
-		{"a powerState of its own", "\nspec:\n", "\nspec:\n  powerState: Running\n", refuses + "it is not one YAML document the writer reads ("},
-	} {
-		if !strings.Contains(m.template, row.old) {
-			t.Fatalf("%s: the template has no %q", row.name, row.old)
-		}
-		bad := m
-		bad.template = strings.Replace(m.template, row.old, row.new, 1)
-		if _, err := bad.render(infG03Stopped, "C1"); err == nil || !strings.HasPrefix(err.Error(), row.want) {
-			t.Errorf("%s: %v; want %s", row.name, err, row.want)
-		}
-	}
-	// The file as the API server would take it.
-	for _, row := range []struct{ name, old, new, machine, power, change, want string }{
-		{"the file written", "", "", "g03-1", infG03Stopped, "C1", ""},
-		{"another change", "", "", "g03-1", infG03Stopped, "C2", `it gives the change "C1" and the manager "flux", not C2 and flux`},
-		{"another manager", "managed-by: flux", "managed-by: helm", "g03-1", infG03Stopped, "C1", `it gives the change "C1" and the manager "helm", not C1 and flux`},
-		{"another power", "", "", "g03-1", infG03Running, "C1", `it gives flavor "m7n.xlarge.8", image "g03" and powerState "Stopped", not "m7n.xlarge.8", "g03" and Running`},
-		{"another image", `image: "g03"`, `image: "g04"`, "g03-1", infG03Stopped, "C1", `it gives flavor "m7n.xlarge.8", image "g04" and powerState "Stopped"`},
-		{"another machine", "", "", "g03-2", infG03Stopped, "C1", `it names the machine "g03-1" in "catalyst-infra", not g03-2 in catalyst-infra`},
-		{"another version", "compose.openova.io/v1alpha1", "compose.openova.io/v1alpha2", "g03-1", infG03Stopped, "C1", `it is a "VirtualMachine" of "compose.openova.io/v1alpha2"`},
-		{"a disk of 20 GiB", "sizeGiB: 10", "sizeGiB: 20", "g03-1", infG03Stopped, "C1", `it gives the data disks [map[name:data sizeGiB:20]], not the one disk data of 10 GiB`},
-		{"a disk of another name", "- name: data", "- name: logs", "g03-1", infG03Stopped, "C1", `it gives the data disks [map[name:logs sizeGiB:10]]`},
-		{"two disks", "      sizeGiB: 10\n", "      sizeGiB: 10\n    - name: logs\n      sizeGiB: 10\n", "g03-1", infG03Stopped, "C1", `it gives the data disks [map[name:data sizeGiB:10] map[name:logs sizeGiB:10]]`},
-		{"no disk", "  dataDisks:\n    - name: data\n      sizeGiB: 10\n", "  dataDisks: []\n", "g03-1", infG03Stopped, "C1", `it gives the data disks [], not the one disk`},
-	} {
-		if !strings.Contains(out, row.old) {
-			t.Fatalf("%s: the file has no %q", row.name, row.old)
-		}
-		file := out
-		if row.old != "" {
-			file = strings.Replace(out, row.old, row.new, 1)
-		}
-		machine := m
-		machine.name = row.machine
-		err := machine.check(file, row.power, row.change)
-		if (err == nil) != (row.want == "") || (err != nil && !strings.HasPrefix(err.Error(), row.want)) {
-			t.Errorf("%s: %v; want %q", row.name, err, row.want)
 		}
 	}
 }
@@ -1018,66 +1306,6 @@ func TestINFG03Composition(t *testing.T) {
 	}
 }
 
-// TestINFG03Free holds the machine names the writer refuses: the reserved
-// names, before any read, a VirtualMachine or a Workspace of the name, and a
-// read that fails.
-func TestINFG03Free(t *testing.T) {
-	for _, name := range cldG04Reserved {
-		c := infG03Check{kubectl: func(kube.Region, context.Context, io.Reader, ...string) ([]byte, error) {
-			t.Errorf("the reserved name %s is read", name)
-			return nil, nil
-		}}
-		want := "the machine name " + name + " is reserved: the bootstrap writes the Workspace catalyst-infra/" + name + ", and a machine's Workspace takes the machine's name"
-		if err := c.free(context.Background(), kube.Region{}, name); err == nil || err.Error() != want {
-			t.Errorf("%s: %v; want %s", name, err, want)
-		}
-	}
-	for _, row := range []struct {
-		name     string
-		vm, ws   string
-		fail     string
-		want     string
-		resource []string
-	}{
-		{"free", "", "", "", "", []string{"virtualmachines.compose.openova.io", "workspaces.opentofu.m.upbound.io"}},
-		{"a VirtualMachine", `{"kind":"VirtualMachine"}`, "", "", "a VirtualMachine catalyst-infra/m1 exists: the walk writes a machine of a name no VirtualMachine or Workspace of the namespace has", []string{"virtualmachines.compose.openova.io"}},
-		{"a Workspace", "", `{"kind":"Workspace"}`, "", "a Workspace catalyst-infra/m1 exists: the walk writes a machine of a name no VirtualMachine or Workspace of the namespace has", []string{"virtualmachines.compose.openova.io", "workspaces.opentofu.m.upbound.io"}},
-		{"a read that fails", "", "", "virtualmachines.compose.openova.io", "boom", []string{"virtualmachines.compose.openova.io"}},
-	} {
-		read := []string{}
-		c := infG03Check{kubectl: func(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
-			read = append(read, args[1])
-			if want := []string{"get", args[1], "m1", "-n", "catalyst-infra", "--ignore-not-found", "-o", "json"}; !slices.Equal(args, want) {
-				t.Errorf("%s: kubectl %q; want %q", row.name, args, want)
-			}
-			switch args[1] {
-			case row.fail:
-				return nil, errors.New("boom")
-			case "virtualmachines.compose.openova.io":
-				return []byte(row.vm), nil
-			}
-			return []byte(row.ws), nil
-		}}
-		err := c.free(context.Background(), kube.Region{}, "m1")
-		if (err == nil) != (row.want == "") || (err != nil && err.Error() != row.want) || !slices.Equal(read, row.resource) {
-			t.Errorf("%s: %v after reading %q; want %q after %q", row.name, err, read, row.want, row.resource)
-		}
-	}
-}
-
-// TestINFG03NoCheckout holds that a run with no checkout of the tree fails
-// before any read or write.
-func TestINFG03NoCheckout(t *testing.T) {
-	c := infG03Check{kubectl: func(kube.Region, context.Context, io.Reader, ...string) ([]byte, error) {
-		t.Error("a run with no checkout reads the cluster")
-		return nil, nil
-	}}
-	cc := &CheckContext{Regions: []kube.Region{{ID: "region-a"}}}
-	if err := c.Run(context.Background(), cc, nil); err == nil || err.Error() != "the run has no checkout of the tree to read the virtual machine template from" {
-		t.Errorf("without a checkout: %v", err)
-	}
-}
-
 // dial is what the dial script prints in the Pod pod for the address to.
 func (w *g03World) dial(pod, to string) []byte {
 	if !slices.Contains(w.pods, pod) {
@@ -1192,8 +1420,8 @@ func TestINFG03Instance(t *testing.T) {
 	if got := infG03Name("20261207T150405Z-ab12"); got != "g03-150405-ab12" {
 		t.Errorf("infG03Name = %q; want g03-150405-ab12", got)
 	}
-	// The walk's own machine name, 55 characters, is kept whole.
-	if got := infG03Instance(g03Prefix, "catalyst-infra", "g03-150405-ab12"); got != "catalyst-t42-0123abcd-vm-catalyst-infra-g03-150405-ab12" {
+	// The walk's own machine name, 61 characters, is kept whole.
+	if got := infG03Instance(g03Prefix, "gate-g03-150405-ab12", "g03-150405-ab12"); got != "catalyst-t42-0123abcd-vm-gate-g03-150405-ab12-g03-150405-ab12" {
 		t.Errorf("the walk's machine is named %q", got)
 	}
 }
@@ -1250,37 +1478,18 @@ func TestINFG03Engine(t *testing.T) {
 }
 
 func TestINFG03NoRegion(t *testing.T) {
-	if err := (infG03Check{}).Run(context.Background(), &CheckContext{}, nil); err == nil || err.Error() != "the run has no region" {
-		t.Errorf("without a region: %v", err)
+	rows := []struct {
+		cc   *CheckContext
+		want string
+	}{
+		{&CheckContext{}, "the run has no region"},
+		{&CheckContext{Regions: fakeRegions(t)}, "the run has no console session to install the machine's Application with"},
+		{&CheckContext{Regions: fakeRegions(t), API: api.New("http://x", "s")}, "the run names no deployment, so the machine's Application cannot be read"},
 	}
-}
-
-func TestINFG03Remove(t *testing.T) {
-	// The delete is made also when the run is cancelled.
-	w := newG03World(t, "local")
-	w.files["clusters/x/a.yaml"] = g04File{content: "x", sha: "b9"}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	region := kube.Region{ID: "region-a"}
-	c := infG03Check{kubectl: w.kubectl}
-	ev := Evidence{}
-	if err := c.remove(ctx, region, infG03Machine{name: "g03-1", path: "clusters/x/a.yaml"}, ev); err != nil {
-		t.Fatalf("remove with a cancelled run: %v", err)
-	}
-	if len(w.files) != 0 || len(w.commits) != 1 || w.commits[0].operation != "delete" || ev["read_status"] != "200" || ev["commit"] != "c1" {
-		t.Errorf("after remove: files %v, commits %+v, evidence %v; want the file deleted in commit c1", w.files, w.commits, ev)
-	}
-	// A file that is not on main is nothing to delete.
-	if err := c.remove(context.Background(), region, infG03Machine{name: "g03-1", path: "clusters/x/a.yaml"}, ev); err != nil || len(w.commits) != 1 || ev["read_status"] != "404" {
-		t.Errorf("remove of a file not on main: %v, %d commits, read %v", err, len(w.commits), ev["read_status"])
-	}
-	// A read that answers neither 200 nor 404 is an error, and nothing is
-	// deleted: the file may still be there.
-	w.files["clusters/x/a.yaml"] = g04File{content: "x", sha: "b9"}
-	w.answers["read"] = []string{"500"}
-	err := c.remove(context.Background(), region, infG03Machine{name: "g03-1", path: "clusters/x/a.yaml"}, ev)
-	if err == nil || err.Error() != `reading clusters/x/a.yaml, the Git host answers 500: "{\"message\":\"boom\"}"` || len(w.commits) != 1 || len(w.files) != 1 || ev["read_status"] != "500" {
-		t.Errorf("remove when the read answers 500: %v, %d commits, files %v, read %v; want the error, no commit and the file kept", err, len(w.commits), w.files, ev["read_status"])
+	for _, row := range rows {
+		if err := (infG03Check{}).Run(context.Background(), row.cc, nil); err == nil || err.Error() != row.want {
+			t.Errorf("the run fails with %v; want %q", err, row.want)
+		}
 	}
 }
 

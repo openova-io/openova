@@ -1,0 +1,4 @@
+# The values the NodePort guard renders the chart with: a flavor and an image
+# switch it on, so the guard sees the one VirtualMachine it renders.
+flavor: s6.large.2
+image: ubuntu-24.04
