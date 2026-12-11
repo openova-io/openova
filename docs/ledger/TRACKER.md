@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T11:00:05Z` |
+| Last refreshed | `2026-12-11T11:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T11:13 | [#10225](https://github.com/openova-io/openova/pull/10225) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:45 | [#10222](https://github.com/openova-io/openova/pull/10222) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:34 | [#10221](https://github.com/openova-io/openova/pull/10221) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:20 | [#10218](https://github.com/openova-io/openova/pull/10218) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T00:50 | [#10181](https://github.com/openova-io/openova/pull/10181) | #7087 | docs(ledger): plan update |
 | 2026-12-11T05:42 | [#10180](https://github.com/openova-io/openova/pull/10180) | #10179 | refactor(huawei): bp-huawei-cloud-controller carries the VPC |
 | 2026-12-11T00:10 | [#10178](https://github.com/openova-io/openova/pull/10178) | #7087 | docs(ledger): plan update |
-| 2026-12-10T23:46 | [#10177](https://github.com/openova-io/openova/pull/10177) | #7087 | docs(ledger): plan update |
 
 ---
 
