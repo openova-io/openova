@@ -102,7 +102,7 @@
       "name": "postgres",
       "title": "PostgreSQL database",
       "defaultImplementation": "bp-postgres",
-      "compositeKind": "PostgresDatabase",
+      "compositeKind": "PostgresInstance",
       "contracts": [
         {
           "version": "v1",
@@ -172,6 +172,11 @@
           "blueprint": "bp-postgres",
           "contract": "v1",
           "implementation": "in-cluster"
+        },
+        {
+          "blueprint": "bp-postgres-managed",
+          "contract": "v1",
+          "implementation": "cloud-native"
         }
       ]
     }

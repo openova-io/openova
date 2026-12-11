@@ -1,0 +1,23 @@
+apiVersion: v2
+name: bp-postgres-managed
+version: 0.1.0
+appVersion: "0.1.0"
+description: |
+  The managed implementation of capability postgres, contract v1
+  (platform/_capabilities/postgres.yaml): one server of the cloud's own
+  PostgreSQL service for the Application, with one database and one owner role
+  for each Context. The chart writes one PostgresInstance (compose.openova.io);
+  the Composition the cloud's pack installs makes the server, the databases and
+  the roles and writes each binding to OpenBao. No password passes through
+  this chart.
+type: application
+keywords: [catalyst, blueprint, postgres, postgresql, managed, capability, crossplane]
+annotations:
+  # Every template is Catalyst-authored: no upstream subchart.
+  catalyst.openova.io/no-upstream: "true"
+  # With no Context (databases: []) the chart renders nothing;
+  # chart/tests/render.sh renders the PostgresInstance.
+  catalyst.openova.io/smoke-render-mode: default-off
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

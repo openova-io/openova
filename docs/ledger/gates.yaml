@@ -2604,12 +2604,13 @@ checks:
 - id: SVC-G05
   title: PostgreSQL swap
   owner: SVC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: PostgreSQL swap
+  implementation: tests/acceptance/sovereign/internal/suite/check_svc_postgres.go
   delivered_by: SVC-330
 - id: SVC-G06
   title: Blueprint proofs

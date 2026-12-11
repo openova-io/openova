@@ -151,7 +151,8 @@ type Spec struct {
 // Services says, per composite kind in the plural and lower case, whether the
 // cloud offers the kind's managed form. A kind with no entry is not offered.
 type Services struct {
-	ObjectBuckets *Service `json:"objectbuckets,omitempty"`
+	ObjectBuckets     *Service `json:"objectbuckets,omitempty"`
+	PostgresInstances *Service `json:"postgresinstances,omitempty"`
 }
 
 // Service is one entry of spec.services: available, and the reason when not.
@@ -161,8 +162,8 @@ type Service struct {
 }
 
 // Service returns the entry of spec.services for a composite kind (the kind
-// ObjectBucket reads spec.services.objectbuckets) and whether the profile has
-// one.
+// ObjectBucket reads spec.services.objectbuckets, PostgresInstance
+// spec.services.postgresinstances) and whether the profile has one.
 func (s Spec) Service(compositeKind string) (Service, bool) {
 	if s.Services == nil {
 		return Service{}, false
@@ -171,6 +172,8 @@ func (s Spec) Service(compositeKind string) (Service, bool) {
 	switch strings.ToLower(compositeKind) + "s" {
 	case "objectbuckets":
 		e = s.Services.ObjectBuckets
+	case "postgresinstances":
+		e = s.Services.PostgresInstances
 	}
 	if e == nil {
 		return Service{}, false
