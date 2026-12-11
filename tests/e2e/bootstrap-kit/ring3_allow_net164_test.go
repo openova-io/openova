@@ -101,7 +101,8 @@ var n164Parents = []string{"omani.works", "omani.homes"}
 // n164Edge is one flow from an end to an end, on the port and the protocol
 // (empty: TCP) the destination listens on. An end is a namespace, with pod
 // labels after a slash ("catalyst/cutover.openova.io/step=harbor-prewarm");
-// "org", a pod of an Organization; "entity:<name>"; "dns:<name>"; or
+// "org", a pod of an Organization, with pod labels after a slash
+// ("org/fingate.openova.io/listener=authz"); "entity:<name>"; "dns:<name>"; or
 // "ip:<address>". peer: the far end runs in the other region.
 type n164Edge struct {
 	from, to string
@@ -136,6 +137,7 @@ var n164Edges = []n164Edge{
 	{from: "keycloak", to: "openbao", port: 8200},
 	{from: "keycloak", to: "entity:kube-apiserver", port: 443},
 	{from: "keycloak", to: "entity:kube-apiserver", port: 6443},
+	{from: "keycloak", to: "org/fingate.openova.io/listener=authz", port: 8081, peer: true},
 	// oidc-gate: the gateway in front, Keycloak and the upstreams behind.
 	{from: "entity:ingress", to: "oidc-gate", port: 4180},
 	{from: "entity:host", to: "oidc-gate", port: 4180},
@@ -360,6 +362,7 @@ var n164ServicePods = map[string]string{
 	"catalyst-system/catalyst-api": "catalyst-system/app.kubernetes.io/name=catalyst-api",
 	"catalyst-system/k8s-ws-proxy": "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy",
 	"guacamole/access-controller":  "guacamole/app.kubernetes.io/name=access-controller",
+	"conformance/fingate-api":      "org/fingate.openova.io/listener=authz",
 }
 
 // n164Sel is an endpoint selector of a rendered rule.
@@ -449,11 +452,12 @@ func n164Parse(t *testing.T, s string) n164End {
 			t.Fatalf("the end %q holds no address", s)
 		}
 		return n164End{ip: ip}
-	case s == "org":
-		return n164End{ns: "conformance", org: true, labels: map[string]string{n164Tier: "org"}}
 	}
 	ns, rest, _ := strings.Cut(s, "/")
 	e := n164End{ns: ns, labels: map[string]string{}}
+	if ns == "org" {
+		e = n164End{ns: "conformance", org: true, labels: map[string]string{n164Tier: "org"}}
+	}
 	if rest != "" {
 		for _, kv := range strings.Split(rest, ",") {
 			k, v, ok := strings.Cut(kv, "=")
@@ -1442,14 +1446,31 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 						if !tier {
 							continue
 						}
+						// A pod of an Organization of the tier that carries the
+						// pod labels the selector names; the rule names them.
+						var only []string
+						for k, v := range sel.MatchLabels {
+							if n164Key(k) != n164Tier && n164Key(k) != n164NSLabel {
+								only = append(only, k+"="+v)
+							}
+						}
+						sort.Strings(only)
+						orgPod := func(tier, cluster string) map[string]string {
+							l := n164End{ns: "conformance", labels: map[string]string{n164Tier: tier}}.podLabels(cluster)
+							for _, kv := range only {
+								k, v, _ := strings.Cut(kv, "=")
+								l[k] = v
+							}
+							return l
+						}
 						var tiers []string
 						for _, tier := range []string{"org", "corporate"} {
-							if n164Matches(sel, n164End{ns: "conformance", labels: map[string]string{n164Tier: tier}}.podLabels("local")) {
+							if n164Matches(sel, orgPod(tier, "local")) {
 								tiers = append(tiers, tier)
 							}
 						}
 						regions := "local"
-						if n164Matches(sel, n164Parse(t, "org").podLabels("peer")) {
+						if n164Matches(sel, orgPod("org", "peer")) {
 							regions = "both"
 						}
 						var ports []string
@@ -1458,7 +1479,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 								ports = append(ports, pp.Port+"/"+pp.Protocol)
 							}
 						}
-						orgRules = append(orgRules, fmt.Sprintf("%s %s %s %s %s", ns, dir, strings.Join(ports, ","), strings.Join(tiers, ","), regions))
+						rule := fmt.Sprintf("%s %s %s %s %s", ns, dir, strings.Join(ports, ","), strings.Join(tiers, ","), regions)
+						if len(only) > 0 {
+							rule += " pods " + strings.Join(only, ",")
+						}
+						orgRules = append(orgRules, rule)
 					}
 				}
 			}
@@ -1466,9 +1491,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	}
 	sort.Strings(orgRules)
 	// The collector's rule on 4317 admits the traces of the agent runtimes of the
-	// Organizations (AIP-280).
-	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
-		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
+	// Organizations (AIP-280). Keycloak's egress rule on 8081 reaches the
+	// authorization listener of the open-banking product (NET-171), its pods
+	// alone.
+	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
+		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each and Keycloak's egress rule to the authorization listener, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
 	}
 
 	// 5. The cloud's API ranges: one rule, catalyst-system's, on 443 alone.

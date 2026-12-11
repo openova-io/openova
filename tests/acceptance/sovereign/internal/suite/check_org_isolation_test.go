@@ -681,7 +681,9 @@ func TestOrgIsolationCheck_SecondaryRegion(t *testing.T) {
 // check reads: the server of the kubeconfig, the additional Secret
 // tenant-<slug>-kubeconfig that the vCluster writes beside its default
 // vc-vcluster (the source of the flux-system mirror), the two mirrors, and the
-// label of synced Pods that both objects of the fence select.
+// label of synced Pods that the three objects of the fence select (the third,
+// org-fence-authz, only in an Organization that runs an authorization
+// listener, which the test Organizations of this check do not).
 func TestOrgIsolationCheck_Sources(t *testing.T) {
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "core", "controllers", "organization", "internal", "gitops", name)))
@@ -697,7 +699,7 @@ func TestOrgIsolationCheck_Sources(t *testing.T) {
 	}{
 		{manifests, "      server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
 		{manifests, "        - name: tenant-{{ .Slug }}-kubeconfig", 1},
-		{manifests, "      - key: " + isoManagedBy, 2},
+		{manifests, "      - key: " + isoManagedBy, 3},
 		{mirrors, "  name: tenant-{{ .Slug }}-kubeconfig", 2},
 		{mirrors, "  namespace: flux-system", 1},
 	} {
