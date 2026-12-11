@@ -37112,11 +37112,20 @@ packages:
   - products/chargeback/internal/api/account.go
   - products/chargeback/internal/api/account_integration_test.go
   - products/chargeback/internal/api/gateways_integration_test.go
+  - products/chargeback/internal/api/respond.go
   - products/chargeback/internal/api/statements.go
   - products/chargeback/internal/api/wallet_integration_test.go
+  - products/chargeback/internal/commercial/intents.go
   - products/chargeback/internal/config/config.go
   - products/chargeback/internal/config/config_test.go
   - products/chargeback/internal/settle/settle.go
+  - products/chargeback/internal/store/collections.go
+  - products/chargeback/internal/store/invoicing.go
+  - products/chargeback/internal/store/models.go
+  - products/chargeback/internal/store/statements.go
+  - products/chargeback/internal/store/store.go
+  - products/chargeback/internal/store/wallet_guard_integration_test.go
+  - products/chargeback/internal/store/walletbooking.go
   - tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go
   - tests/acceptance/sovereign/internal/suite/check_bss_paid_statement_test.go
   resources: []
@@ -37130,11 +37139,13 @@ packages:
   - id: A1
     run: "set -o pipefail; cd products/chargeback && go vet ./cmd/chargeback ./internal/adapter/openova ./internal/api ./internal/config ./internal/settle && go test -count=1 ./internal/config ./internal/settle && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestWalletGatewayWiring|TestWalletDebitSettlesTheWholeBalanceOnce|TestWalletDebitAnswers|TestWalletDebitCombinations|TestWalletHasNoCallbackCardOrFeed|TestOrgSyncOrderID|TestWalletProviderCombinations)$' ./cmd/chargeback ./internal/adapter/openova ./internal/config | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 7"
   - id: A2
-    run: "set -o pipefail; bash scripts/helm-dep.sh build products/chargeback/chart >/dev/null && out=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true --set adapter.billingHook.walletProvider=commerce --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -F -e '- name: WALLET_PROVIDER' -e 'value: \"commerce\"' -e '- name: BILLING_HOOK_BEARER_FILE' -e 'value: /var/run/secrets/billing-wallet/token' -e 'mountPath: /var/run/secrets/billing-wallet' -e 'audience: billing-wallet')\" = 6 && def=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true)\" && test \"$(printf '%s\\n' \"$def\" | grep -c -F 'value: \"internal\"')\" = 1 && rc=0 && { printf '%s\\n' \"$def\" | grep -q -F billing-wallet || rc=$?; } && test \"$rc\" = 1"
+    run: "set -o pipefail; bash scripts/helm-dep.sh build products/chargeback/chart >/dev/null && out=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true --set adapter.billingHook.walletProvider=commerce --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085)\" && v=\"$(printf '%s\\n' \"$out\" | yq '[.spec.template.spec.volumes[] | select(.projected.sources[].serviceAccountToken.audience == \"billing-wallet\") | .name] | join(\",\")')\" && k=\"$(printf '%s\\n' \"$out\" | yq '.spec.template.spec.containers[] | select(.env[].name == \"WALLET_PROVIDER\") | [([.env[] | select(.name == \"WALLET_PROVIDER\") | .value] | join(\",\")), ([.env[] | select(.name == \"BILLING_HOOK_BEARER_FILE\") | .value] | join(\",\")), ([.volumeMounts[] | select(.mountPath == \"/var/run/secrets/billing-wallet\") | .name] | join(\",\"))] | join(\" \")')\" && test -n \"$v\" && test \"$k\" = \"commerce /var/run/secrets/billing-wallet/token $v\" && def=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true)\" && p=\"$(printf '%s\\n' \"$def\" | yq '[.spec.template.spec.containers[].env[] | select(.name == \"WALLET_PROVIDER\") | .value] | join(\",\")')\" && n=\"$(printf '%s\\n' \"$def\" | yq '[(.spec.template.spec.volumes // [])[] | select(.projected.sources[].serviceAccountToken.audience == \"billing-wallet\")] | length')\" && test \"$p\" = internal && test \"$n\" = 0"
   - id: A3
     run: "rc=0; git grep -n -e callbackSecret -- clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml products/chargeback/chart/values.yaml products/chargeback/chart/templates/deployment.yaml || rc=$?; test \"$rc\" = 1 && test \"$(grep -c -F -e 'walletProvider: commerce' -e 'url: http://billing.org-services.svc.cluster.local:8085' clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml)\" = 2"
   - id: A4
     run: "set -o pipefail; b=\"$(awk '$0 == \"- id: BSS-G07\" {f = 1; next} /^- id: / {f = 0} f' docs/ledger/gates.yaml)\" && printf '%s\\n' \"$b\" | grep -q -x -F '  state: expected-fail' && printf '%s\\n' \"$b\" | grep -q -x -F '  implementation: tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go' && printf '%s\\n' \"$b\" | grep -q -x -F '  delivered_by: BSS-122' && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: BSS-122') && cd tests/acceptance/sovereign && go vet ./internal/suite && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestPaidStatementCheck$' ./internal/suite | grep -c -E '^--- PASS: TestPaidStatementCheck ')\" && test \"$n\" = 1"
+  - id: A5
+    run: "set -o pipefail; test -n \"${CHARGEBACK_TEST_DATABASE_URL:-}\" || { echo \"CHARGEBACK_TEST_DATABASE_URL is not set: the PostgreSQL tests cannot run\" >&2; exit 1; }; cd products/chargeback && names='TestIntegrationWalletSettlesTheIssuedInvoice TestIntegrationWalletBooksADebitBillingAlreadyTook TestIntegrationWalletShortOfCreditLeavesTheInvoiceOpen TestIntegrationWalletOrganizationWithoutAnOrderStaysOpen TestIntegrationWalletTopUpBelongsToCommerce TestIntegrationWalletRecordedPaymentSettlesOnlyOpenInvoices TestIntegrationWalletOnlyTheWalletBooksASettledAnswer TestIntegrationWalletReissueAfterATopUpBooksAndResumes TestIntegrationWalletRefundedPaymentIsNotBookedTwice TestIntegrationWalletBillingFailureLeavesTheInvoiceIssued TestIntegrationWalletIntentCollectsAfterADecline TestIntegrationWalletExternalGatewaySettledKeepsTheRecordRoute TestIntegrationWalletLabelIsWrittenOnlyByTheBooking TestIntegrationPrepaidWalletDebitOnIssueAndTopUpCredit TestIntegrationWalletGuardHoldsEveryWriter TestIntegrationIssueSpendsNoEngineCreditOfAWalletOrganization' && out=\"$(NO_COLOR=1 go test -count=1 -p 1 -v -run \"^($(printf '%s' \"$names\" | tr ' ' '|'))\\$\" ./internal/api ./internal/store)\" && ! printf '%s\\n' \"$out\" | grep -q -E '^ *--- (FAIL|SKIP): ' && for t in $names; do printf '%s\\n' \"$out\" | grep -q -E \"^--- PASS: $t \" || { echo \"did not pass: $t\" >&2; exit 1; }; done"
   rollback: revert
   adr: null
   due: null
@@ -37142,7 +37153,7 @@ packages:
     files: 60
     lines: 5200
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: On a Sovereign the engine settles each issued invoice of a billed Organization by one debit of the wallet of the order that created it, and books one wallet payment only when billing has taken the money.
 - id: BSS-123
@@ -37556,7 +37567,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-203, INF-240]
-  after: [FND-011, BSS-107]
+  after: [FND-011, BSS-107, BSS-122]
   touches:
   - products/chargeback/internal/adapter/openova/collector.go
   - products/chargeback/internal/adapter/openova/collector_vm.go
@@ -37756,7 +37767,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-202]
-  after: [FND-037, CLD-010, CLD-023, CLD-030, CLD-146, CLD-151, CLD-165, SOV-035, NET-184, NET-221, SVC-161, CTL-204, CTL-347, BSS-107, BSS-133, BSS-150]
+  after: [FND-037, CLD-010, CLD-023, CLD-030, CLD-146, CLD-151, CLD-165, SOV-035, NET-184, NET-221, SVC-161, CTL-204, CTL-347, BSS-107, BSS-122, BSS-133, BSS-150]
   touches:
   - products/chargeback/internal/store/store.go
   - products/chargeback/internal/store/cost.go
@@ -37788,7 +37799,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-201, BSS-203]
-  after: [CLD-107, SOV-760, SVC-300, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-150, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121]
+  after: [CLD-107, SOV-760, SVC-300, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-122, BSS-150, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121]
   touches:
   - products/chargeback/internal/federation/**
   - products/chargeback/internal/store/federation.go
