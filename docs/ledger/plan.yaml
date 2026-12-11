@@ -37146,6 +37146,7 @@ packages:
   - products/chargeback/internal/api/statements.go
   - products/chargeback/internal/api/wallet_decides_integration_test.go
   - products/chargeback/internal/api/wallet_integration_test.go
+  - products/chargeback/internal/api/wallet_minor_unit_integration_test.go
   - products/chargeback/internal/commercial/intents.go
   - products/chargeback/internal/config/config.go
   - products/chargeback/internal/config/config_test.go
@@ -37161,6 +37162,8 @@ packages:
   - products/chargeback/internal/store/selfservice.go
   - products/chargeback/internal/store/statements.go
   - products/chargeback/internal/store/store.go
+  - products/chargeback/internal/store/wallet_exact_integration_test.go
+  - products/chargeback/internal/store/wallet_exact_test.go
   - products/chargeback/internal/store/wallet_guard_integration_test.go
   - products/chargeback/internal/store/walletbooking.go
   - tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go
@@ -37190,7 +37193,7 @@ packages:
     files: 60
     lines: 6200
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: On a Sovereign the engine settles each issued invoice of a billed Organization by one debit of the wallet of the order that created it, and books one wallet payment only when billing has taken the money.
 - id: BSS-123
