@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T02:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-11T02:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T02:19 | [#10191](https://github.com/openova-io/openova/pull/10191) | #7087 | docs(ledger): plan update |
 | 2026-12-11T02:14 | [#10190](https://github.com/openova-io/openova/pull/10190) | #7087 | docs(ledger): plan update |
 | 2026-12-11T01:52 | [#10188](https://github.com/openova-io/openova/pull/10188) | #7087 | docs(ledger): plan update |
 | 2026-12-11T01:45 | [#10186](https://github.com/openova-io/openova/pull/10186) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T18:41 | [#10152](https://github.com/openova-io/openova/pull/10152) | #10151 | feat(postgresinstance): unit module day2/postgresinstance, C |
 | 2026-12-10T14:31 | [#10150](https://github.com/openova-io/openova/pull/10150) | #7087 | docs(ledger): plan update |
 | 2026-12-10T14:11 | [#10149](https://github.com/openova-io/openova/pull/10149) | #7087 | docs(ledger): plan update |
-| 2026-12-10T13:50 | [#10147](https://github.com/openova-io/openova/pull/10147) | #7087 | docs(ledger): plan update |
 
 ---
 
