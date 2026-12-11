@@ -25,19 +25,19 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 22:31 UTC on 11 Dec):
+**Today in five lines** (the 24 hours to 23:01 UTC on 11 Dec):
 
 1. **Fires:** none in the last 24 hours.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 16**, 58 points: SVC-290, NET-183, PRD-504, CTL-208, AIP-241, SVC-330, CLD-151, AIP-228, AIP-242, ACC-131, NET-254, PRD-506, CLD-152, PRD-505 and 2 more.
+4. **Plan tasks merged: 15**, 53 points: NET-183, PRD-504, CTL-208, AIP-241, SVC-330, CLD-151, AIP-228, AIP-242, ACC-131, NET-254, PRD-506, CLD-152, PRD-505, PRD-210 and 1 more.
 5. **On the environment:** no candidate, no wipe and no restore.
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 22:31 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 23:01 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
@@ -930,17 +930,17 @@ hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov
 
 ## Right now
 
-Measured from GitHub at 22:31 UTC on 11 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 23:01 UTC on 11 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
 | **Overall completion** | **79.8%** of the tasks are merged (873 of 1094). By effort that is 79.3% (654 of 825 agent-hours). Proven on a live environment: 3 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
-| **Estimated time still needed** | About **332 running hours** until every task is merged (about 14 days if the agents run day and night). About **332 running hours** until every task is also proven on an environment. Agent effort still to spend: about 170 agent-hours. |
-| How the estimate is made | Merged: 221 tasks are left; the last 12 hours merged 0.7 tasks an hour, lab results not counted, which gives 332 hours; the longest row of tasks that must follow one another is 15 long, at about 2 hours each, which gives 30 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
-| **Tokens used so far** | **22.7 billion** tokens, nearly all of them since 11 November: 0.4 billion to design the plan and 22.2 billion to carry it out so far. Of the total, 21.6 billion are re-reads of text the models had already read once, which is the cheap kind; 1003 million are text read for the first time and 111 million are text the models wrote. By model: Opus 5.5 13.9 billion, Fable 5.2 8.8 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $12,400. |
-| **Tokens still expected** | About **6 billion** more until every task is merged, which makes about 28 billion in all; 80% of that is spent. Basis: carrying out the plan has used 34 million tokens for each agent-hour of merged work, and 170 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **8%** of this week's allowance, 59 hours into the week (the week runs from 9 Dec 12:00 to 16 Dec 12:00 UTC). Over the last 1.5 hours the usage meter rose by 5 points. At that rise this account's allowance is used up around **13 Dec 02:00 UTC**, 3 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **6 accounts**; measured from the tokens of the last 24 hours it is 3.6. The work still to merge needs about 1.1 weekly allowances by the token measure. |
-| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 69 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
+| **Estimated time still needed** | About **379 running hours** until every task is merged (about 16 days if the agents run day and night). About **379 running hours** until every task is also proven on an environment. Agent effort still to spend: about 170 agent-hours. |
+| How the estimate is made | Merged: 221 tasks are left; the last 12 hours merged 0.6 tasks an hour, lab results not counted, which gives 379 hours; the longest row of tasks that must follow one another is 15 long, at about 2 hours each, which gives 30 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
+| **Tokens used so far** | **22.7 billion** tokens, nearly all of them since 11 November: 0.4 billion to design the plan and 22.3 billion to carry it out so far. Of the total, 21.6 billion are re-reads of text the models had already read once, which is the cheap kind; 1006 million are text read for the first time and 111 million are text the models wrote. By model: Opus 5.5 13.9 billion, Fable 5.2 8.8 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $12,400. |
+| **Tokens still expected** | About **6 billion** more until every task is merged, which makes about 29 billion in all; 80% of that is spent. Basis: carrying out the plan has used 34 million tokens for each agent-hour of merged work, and 170 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **10%** of this week's allowance, 59 hours into the week (the week runs from 9 Dec 12:00 to 16 Dec 12:00 UTC). Over the last 2.0 hours the usage meter rose by 7 points. At that rise this account's allowance is used up around **13 Dec 00:00 UTC**, 3 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **6 accounts**; measured from the tokens of the last 24 hours it is 0.2. The two do not agree: the tokens counted on this machine explain about 4% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 0.1 weekly allowances by the token measure. |
+| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 56 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
 | Tasks merged to the main branch | **873 of 1094** |
 | Tasks with a written ticket | 845 |
 | Being worked on by an agent now | ACC-132 ([#10253](https://github.com/openova-io/openova/pull/10253)), AIP-181 ([#10248](https://github.com/openova-io/openova/pull/10248)), AIP-204 ([#10268](https://github.com/openova-io/openova/pull/10268)), BSS-122 ([#10198](https://github.com/openova-io/openova/pull/10198)), CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-224, FND-107, FND-192, NET-055, NET-171 ([#10257](https://github.com/openova-io/openova/pull/10257)), NET-184 ([#10217](https://github.com/openova-io/openova/pull/10217)), PRD-301 ([#10274](https://github.com/openova-io/openova/pull/10274)), PRD-308 ([#10264](https://github.com/openova-io/openova/pull/10264)), PRD-800, SEC-127, SOV-338, SVC-300 ([#10220](https://github.com/openova-io/openova/pull/10220)) |
@@ -962,7 +962,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | **Work left** | **736 points**. Not yet merged, of 3,461 points in the plan; 2,725 merged. |
 | **Tasks not yet merged** | **221**. Of 1,094 tasks in the plan; 873 merged. |
 | **Scope growth** | **+39% in 29 days**. +974 points since the start, from 2,487 to 3,461; 267 tasks added, +722 points; 16 dropped, -50 points; 130 open tasks re-sized, +302 points; 34 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,452 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 11 Dec 22:31 UTC; not merged: 221 tasks, 736 points; merged, not deployed: 263 tasks, 1,033 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
+| **Not yet validated on the environment** | **3,452 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 11 Dec 23:01 UTC; not merged: 221 tasks, 736 points; merged, not deployed: 263 tasks, 1,033 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
 | **Projected end** | **24 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
 | **Velocity, last 3 days** | **60 points a day**. 181 points (43 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
@@ -1000,7 +1000,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 8 Dec | 3,452 | 908 | 0 | 0 | 0 | 0 | +0 |
 | 9 Dec | 3,458 | 847 | 0 | 14 | 67 | 0 | +6 |
 | 10 Dec | 3,458 | 784 | 0 | 15 | 63 | 0 | +0 |
-| 11 Dec, to 22:31 | 3,461 | 736 | 0 | 14 | 51 | 0 | +3 |
+| 11 Dec, to 23:01 | 3,461 | 736 | 0 | 14 | 51 | 0 | +3 |
 
 <details><summary>Rises of the scope by 10 points or more: 34 (the dots on the grey line)</summary>
 
@@ -1080,7 +1080,7 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 8 Dec | 24 | 0 | 0 | 0.006 | 8 | none merged | none merged |
 | 9 Dec | 24 | 14 | 67 | 2.510 | 27,212 | 179.3 | 37.5 |
 | 10 Dec | 24 | 15 | 63 | 2.003 | 21,074 | 133.5 | 31.8 |
-| 11 Dec, so far | 23 | 14 | 51 | 2.053 | 21,681 | 146.6 | 40.2 |
+| 11 Dec, so far | 23 | 14 | 51 | 2.100 | 22,121 | 150.0 | 41.2 |
 | Average of the last 72 hours | 72 | 43 | 60 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
@@ -1088,7 +1088,7 @@ How it is measured. Scope is the published plan on main as it stood at each of i
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 22:31 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 22:31 UTC on 11 December.
+Read from git and the gate records on main at 23:01 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 23:01 UTC on 11 December.
 
 | | Tasks |
 |---|---|
