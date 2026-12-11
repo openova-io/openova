@@ -9081,7 +9081,7 @@ packages:
   - id: A3
     run: "out=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run '^(TestHuaweiCloudController_ReleaseSetsEveryRequiredValue|TestProviderPack_.*|TestManagedCilium_.*|TestKitProfile_.*|TestNetworkPolicies_Ring4)$' ./...)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: ')\" = 25 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
   - id: A4
-    run: "grep -q -x -F -- '  - 55c-bp-huawei-cloud-controller-source.yaml' clusters/_template/bootstrap-kit/kustomization.yaml && ! grep -q -x -F -- '  - 55c-bp-huawei-cloud-controller.yaml' clusters/_template/bootstrap-kit/kustomization.yaml && grep -q -x -F -- '  - ../../bootstrap-kit/55c-bp-huawei-cloud-controller.yaml' clusters/_template/providers/huawei/kustomization.yaml && grep -q -x -F -- '    kustomize.toolkit.fluxcd.io/prune: disabled' clusters/_template/bootstrap-kit/55c-bp-huawei-cloud-controller.yaml && grep -q -x -F -- '  charts: [huawei-evs-csi, huawei-cloud-controller]' infra/providers/huawei/pack.yaml && out=\"$(cd tests/acceptance/sovereign && go test -count=1 -v -run '^TestCLDG01' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestCLDG01')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
+    run: "grep -q -x -F -- '  - 55c-bp-huawei-cloud-controller-source.yaml' clusters/_template/bootstrap-kit/kustomization.yaml && ! grep -q -x -F -- '  - 55c-bp-huawei-cloud-controller.yaml' clusters/_template/bootstrap-kit/kustomization.yaml && grep -q -x -F -- '  - ../../bootstrap-kit/55c-bp-huawei-cloud-controller.yaml' clusters/_template/providers/huawei/kustomization.yaml && ! grep -q -F -- 'kustomize.toolkit.fluxcd.io/prune' clusters/_template/bootstrap-kit/55c-bp-huawei-cloud-controller.yaml && grep -q -x -F -- '  charts: [huawei-evs-csi, huawei-cloud-controller]' infra/providers/huawei/pack.yaml && out=\"$(cd tests/acceptance/sovereign && go test -count=1 -v -run '^TestCLDG01' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestCLDG01')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- FAIL: ')\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -9089,9 +9089,9 @@ packages:
     files: 45
     lines: 1500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The new chart bp-huawei-cloud-controller carries the VPC pod-range route job of the Huawei cloud with its template unchanged, slot 55c installs it only through the Huawei provider overlay, and the Cilium chart and its kit slot 01 hold no Huawei wiring.
+  delivers: The new chart bp-huawei-cloud-controller carries the VPC pod-range route job of the Huawei cloud with its objects' names, namespace and component label unchanged, slot 55c installs it only through the Huawei provider overlay, and the Cilium chart and its kit slot 01 hold no Huawei wiring.
 - id: CLD-152
   title: 'cloud-controller: load-balancer members and route runs follow Node events'
   area: CLD
