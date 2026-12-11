@@ -35,6 +35,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
 	"github.com/openova-io/openova/core/controllers/organization/internal/intentroot"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	pcapi "github.com/openova-io/openova/core/controllers/pkg/apis/partnerclient/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -47,6 +48,7 @@ var scheme = runtime.NewScheme()
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(orgapi.AddToScheme(scheme))
+	utilruntime.Must(pcapi.AddToScheme(scheme))
 }
 
 func main() {
@@ -334,13 +336,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	liveKC := controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret)
 	r := &controller.Reconciler{
 		Client:                            mgr.GetClient(),
 		PodReader:                         mgr.GetAPIReader(),
 		ControllerServiceAccount:          strings.TrimSpace(os.Getenv("CATALYST_ORG_CONTROLLER_SERVICE_ACCOUNT")),
 		ControllerNamespace:               strings.TrimSpace(os.Getenv("POD_NAMESPACE")),
 		Log:                               log.WithName("reconciler"),
-		Keycloak:                          controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret),
+		Keycloak:                          liveKC,
 		PerOrgRealmEnabled:                perOrgRealmEnabled,
 		GiteaClient:                       giteaClient,
 		GitWriter:                         gitWriter,
@@ -392,6 +395,16 @@ func main() {
 	if err := r.SetupWithManager(mgr); err != nil {
 		log.Error(err, "setup reconciler")
 		os.Exit(1)
+	}
+	// A partner's client at the Organization's realm is made only here, from constants, on a
+	// PartnerClient request in the Organization's namespace: the requester holds no credential
+	// at the sign-in service.
+	if perOrgRealmEnabled {
+		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: liveKC, Log: log.WithName("partnerclient")}
+		if err := pcr.SetupWithManager(mgr); err != nil {
+			log.Error(err, "setup partnerclient")
+			os.Exit(1)
+		}
 	}
 
 	// CTL-130 — the one Gitea system webhook that pushes every commit to the

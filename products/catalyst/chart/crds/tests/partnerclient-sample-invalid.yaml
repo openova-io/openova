@@ -1,0 +1,11 @@
+apiVersion: orgs.openova.io/v1alpha1
+kind: PartnerClient
+metadata:
+  name: acme-wallet
+  namespace: bank
+spec:
+  partnerId: acme
+  applicationId: wallet
+  redirectUris:
+    - http://wallet.acme.omani.homes/*
+  state: active

@@ -47,6 +47,18 @@ rules:
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations/finalizers"]
     verbs: ["update"]
+  # A partner's request for a client at the Organization's realm: the controller reads it,
+  # holds its finalizer (on the object itself, as above) and writes the outcome to its status.
+  # It never creates or deletes a request; the requester does.
+  - apiGroups: ["orgs.openova.io"]
+    resources: ["partnerclients"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["orgs.openova.io"]
+    resources: ["partnerclients/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["orgs.openova.io"]
+    resources: ["partnerclients/finalizers"]
+    verbs: ["update"]
   - apiGroups: ["access.openova.io"]
     resources: ["useraccesses"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]

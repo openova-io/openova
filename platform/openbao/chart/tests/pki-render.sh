@@ -13,7 +13,10 @@
 #       before the auth roles cert-manager-pki (cert-manager/cert-manager,
 #       audience openbao) and pki-bootstrap (openbao/openbao-pki-bootstrap,
 #       audience openbao) that name them; the reconciler's grant gains exactly
-#       sys/mounts/pki, sys/mounts/pki-root and pki/roles/*.
+#       sys/mounts/pki, sys/mounts/pki-partner, sys/mounts/pki-root, pki/roles/*
+#       and pki-partner/roles/*. In every region pki-partner/ (8760h), the mount
+#       of partner client certificates only (PRD-504), is mounted before its one
+#       role, and the shared pki/ holds no partner role.
 #   P2  secondary: pki/, its two roles, policy pki-sign-internal and role
 #       cert-manager-pki with the same payloads, and nothing that needs the
 #       primary region's OpenBao: no line of the render names pki-root, and
@@ -32,8 +35,10 @@
 #       (ttlSecondsAfterFinished 0) and is no Helm hook (SEC-163).
 #   P5  the Job's script, run against a stand-in for the bao command: on an
 #       empty store it makes the root, then the intermediate, signs it with
-#       the root and sets exactly the signed certificate; a second run writes
-#       nothing; a store with a root gets only the intermediate; a listing
+#       the root and sets exactly the signed certificate, then the same for the
+#       partner intermediate of pki-partner/; a second run writes nothing; a
+#       store with a root gets only the two intermediates, a store with the root
+#       and pki/ only the partner intermediate; a listing
 #       refused, a listing that answers anything but the empty answer of the
 #       OpenBao 2.7.2 command, a login refused until the wait ends and an
 #       empty domain each end it with an error and no write; a login refused
@@ -198,7 +203,7 @@ SIGN_POLICY='path "pki/sign/internal-server" {
 path "pki/sign/mesh" {
   capabilities = ["create", "update"]
 }'
-BOOT_PATHS="pki-root/root/generate/internal pki-root/root/sign-intermediate pki/intermediate/generate/internal pki/intermediate/set-signed"
+BOOT_PATHS="pki-root/root/generate/internal pki-root/root/sign-intermediate pki/intermediate/generate/internal pki/intermediate/set-signed pki-partner/intermediate/generate/internal pki-partner/intermediate/set-signed"
 BOOT_POLICY=""
 for p in $BOOT_PATHS; do
   BOOT_POLICY+="path \"$p\" {"$'\n''  capabilities = ["create", "update"]'$'\n''}'$'\n'
@@ -226,6 +231,9 @@ grants() {
 common() {
   local d="$tmp/$1"
   same "$1: mount pki/" "$d/p/sys.mounts.pki.json" '{"type":"pki","config":{"max_lease_ttl":"8760h"}}'
+  same "$1: mount pki-partner/" "$d/p/sys.mounts.pki-partner.json" '{"type":"pki","config":{"max_lease_ttl":"8760h"}}'
+  before "$d" "secrets-mount sys/mounts/pki-partner" "write pki-partner/roles/fingate-partner" "$1: pki-partner/ is mounted before its role"
+  [ ! -e "$d/p/pki.roles.fingate-partner.json" ] && pass "$1: no partner role on the shared pki/" || fail "$1: pki/ holds the role fingate-partner"
   same "$1: role internal-server" "$d/p/pki.roles.internal-server.json" "$INTERNAL"
   same "$1: role mesh" "$d/p/pki.roles.mesh.json" "$MESH"
   same "$1: auth role cert-manager-pki" "$d/p/auth.kubernetes.role.cert-manager-pki.json" "$CM_ROLE"
@@ -253,9 +261,11 @@ for r in primary primary2; do
   before "$d" "write sys/policies/acl/pki-bootstrap" "write auth/kubernetes/role/pki-bootstrap" "$r: policy pki-bootstrap before role pki-bootstrap"
   got="$(policy_of "$d" openbao-config-admin | grep -F pki || true)"
   want='path "sys/mounts/pki" { capabilities = ["create", "update"] }
+path "sys/mounts/pki-partner" { capabilities = ["create", "update"] }
 path "sys/mounts/pki-root" { capabilities = ["create", "update"] }
-path "pki/roles/*" { capabilities = ["create", "update", "read"] }'
-  [ "$got" = "$want" ] && pass "$r: the reconciler's grant on the PKI is the two mounts and the roles of pki/" || fail "$r: the reconciler's grant on the PKI is: $got"
+path "pki/roles/*" { capabilities = ["create", "update", "read"] }
+path "pki-partner/roles/*" { capabilities = ["create", "update", "read"] }'
+  [ "$got" = "$want" ] && pass "$r: the reconciler's grant on the PKI is the three mounts and the roles of pki/ and pki-partner/" || fail "$r: the reconciler's grant on the PKI is: $got"
 done
 
 echo "[bp-openbao] P2: the secondary region renders nothing that needs the primary"
@@ -266,7 +276,7 @@ n="$(grep -c 'pki-root' "$tmp/secondary/render.yaml" || true)"
   || fail "secondary: policy pki-bootstrap is: $(policy_of "$tmp/secondary" pki-bootstrap)"
 script_of() { yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "openbao-pki-bootstrap-script") | .data["bootstrap.sh"]' "$1/render.yaml"; }
 script_of "$tmp/secondary" > "$tmp/secondary/bootstrap.sh"
-n="$(grep -cE 'pki/|pki-root/|DOMAIN' "$tmp/secondary/bootstrap.sh" || true)"
+n="$(grep -cE 'pki/|pki-root/|pki-partner/|DOMAIN' "$tmp/secondary/bootstrap.sh" || true)"
 grep -qF 'ssh/config/ca' "$tmp/secondary/bootstrap.sh" && [ "$n" = 0 ] && pass "secondary: the Job's script makes the SSH authority and names no PKI mount" \
   || fail "secondary: the Job's script names a PKI mount $n times or holds no SSH step"
 
@@ -281,7 +291,7 @@ helm template openbao "$chart_dir" --namespace openbao > "$tmp/def/render.yaml"
 desired "$tmp/def"
 n="$(grep -vF pki-bootstrap "$tmp/def/manifest" | grep -c pki || true)"; m="$(policy_of "$tmp/def" openbao-config-admin | grep -c pki || true)"
 script_of "$tmp/def" > "$tmp/def/bootstrap.sh"
-s="$(grep -cE 'pki/|pki-root/|DOMAIN' "$tmp/def/bootstrap.sh" || true)"
+s="$(grep -cE 'pki/|pki-root/|pki-partner/|DOMAIN' "$tmp/def/bootstrap.sh" || true)"
 grep -qF 'ssh/config/ca' "$tmp/def/bootstrap.sh" && [ -s "$tmp/def/manifest" ] && [ "$n" = 0 ] && [ "$m" = 0 ] && [ "$s" = 0 ] \
   && [ "$(policy_of "$tmp/def" pki-bootstrap)" = "$SSH_BOOT_POLICY" ] \
   && pass "defaults: no PKI op or grant; the Job and policy pki-bootstrap hold only the SSH authority" \
@@ -339,15 +349,16 @@ case "$1 $2" in
     [ "$(K=jwt arg "$@")" = the-jwt ] || { echo "Error writing data: no jwt" >&2; exit 2; }
     if [ "$LOGIN_FAILS" = all ] || [ "$n" -le "$LOGIN_FAILS" ]; then echo 'Error writing data to auth/kubernetes/login: Code: 400. Errors: * invalid role name "pki-bootstrap"' >&2; exit 2; fi
     echo s.fake ;;
-  "list pki-root/issuers" | "list pki/issuers")
+  "list pki-root/issuers" | "list pki/issuers" | "list pki-partner/issuers")
     m="${2%/issuers}"
     if [ "$LIST_ERR" = "$m" ]; then printf 'Error listing %s: Error making API request.\n\nURL: GET %s/v1/%s?list=true\nCode: 403. Errors:\n\n* permission denied\n' "$2" "$BAO_ADDR" "$2" >&2; exit 2; fi
     if [ "$LIST_ODD" = "$m" ]; then echo "$ODD_OUT" >&2; exit "$ODD_RC"; fi
     if [ -f "$ST/$m.issuer" ]; then printf 'Keys\n----\n0f1e2d\n'; else echo "No value found at $2" >&2; exit 2; fi ;;
   "write pki-root/root/generate/internal") touch "$ST/pki-root.issuer"; echo "certificate root" ;;
-  "write -field=csr") echo "CSR-$(cat "$ST/logins")" ;;
+  "write -field=csr") echo "CSR-${3%%/*}-$(cat "$ST/logins")" ;;
   "write -field=certificate") [ -f "$ST/pki-root.issuer" ] || exit 2; echo "SIGNED($(K=csr arg "$@"))" ;;
   "write pki/intermediate/set-signed") K=certificate arg "$@" > "$ST/set-signed"; touch "$ST/pki.issuer" ;;
+  "write pki-partner/intermediate/set-signed") K=certificate arg "$@" > "$ST/partner-set-signed"; touch "$ST/pki-partner.issuer" ;;
   # SEC-310: ssh/ empty is the answer of bao 2.7.2 to HTTP 400 "no default issuer currently configured".
   "read -field=public_key")
     [ "$3" = ssh/config/ca ] || { echo "unexpected: $*" >&2; exit 2; }
@@ -389,30 +400,40 @@ token=s.fake [list] [pki/issuers]
 token=s.fake [write] [-field=csr] [pki/intermediate/generate/internal] [common_name=$CN] [key_type=ec] [key_bits=256]
 token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/csr.pem] [common_name=$CN] [ttl=8760h]
 token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$tmp/run-s1/work/cert.pem]
+token=s.fake [list] [pki-partner/issuers]
+token=s.fake [write] [-field=csr] [pki-partner/intermediate/generate/internal] [common_name=$domain $region partner intermediate] [key_type=ec] [key_bits=256]
+token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/partner-csr.pem] [common_name=$domain $region partner intermediate] [ttl=8760h]
+token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$tmp/run-s1/work/partner-cert.pem]
 token=s.fake [read] [-field=public_key] [ssh/config/ca]
 token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [token] [revoke] [-self]
 EOF
 if [ "$(cat "$tmp/run-s1/rc")" = 0 ] && diff "$tmp/want1" "$STATE/calls" > "$tmp/diff1"; then pass "empty store: root, intermediate, signed by the root, set, then the SSH authority"; else fail "empty store: exit $(cat "$tmp/run-s1/rc"); $(cat "$tmp/diff1" "$tmp/run-s1/out")"; fi
-[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "SIGNED(CSR-1)" ] && pass "set-signed gets exactly the certificate the root signed" || fail "set-signed got: $(cat "$STATE/set-signed" 2>/dev/null)"
+[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-1)" ] && pass "set-signed gets exactly the certificate the root signed" || fail "set-signed got: $(cat "$STATE/set-signed" 2>/dev/null)"
+[ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-partner-1)" ] && pass "pki-partner/ set-signed gets exactly its own request, signed by the root" || fail "pki-partner/ set-signed got: $(cat "$STATE/partner-set-signed" 2>/dev/null)"
 # The paths the script writes, but the login (auth/kubernetes/login is a login path, served without a token).
-sed -n -E 's/^token=[^ ]+ \[write\] (\[-[^]]*\] )*\[([^]]*)\].*$/\2/p' "$STATE/calls" | grep -v -x -F "auth/kubernetes/login" | sort > "$tmp/written"
+sed -n -E 's/^token=[^ ]+ \[write\] (\[-[^]]*\] )*\[([^]]*)\].*$/\2/p' "$STATE/calls" | grep -v -x -F "auth/kubernetes/login" | sort -u > "$tmp/written"
 pol="$(policy_of "$tmp/primary" pki-bootstrap)"
 got=""
 while read -r w; do [ "$(grants "$pol" "$w" update)" = yes ] || got+=" $w"; done < "$tmp/written"
 [ -s "$tmp/written" ] && [ -z "$got" ] && pass "policy pki-bootstrap grants every path the script writes" || fail "policy pki-bootstrap does not grant:${got:- (no write seen)}"
 grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort > "$tmp/granted"
 diff "$tmp/granted" "$tmp/written" > /dev/null && pass "policy pki-bootstrap grants no path the script does not write" || fail "granted and written differ: $(diff "$tmp/granted" "$tmp/written" | tr '\n' ' ')"
-n="$(grep -c -E '^token=s\.fake \[list\] \[(pki|pki-root)/issuers\]$' "$STATE/calls" || true)"
+n="$(grep -c -E '^token=s\.fake \[list\] \[(pki|pki-root|pki-partner)/issuers\]$' "$STATE/calls" || true)"
 r="$(grep -F '[read]' "$STATE/calls" || true)"
-[ "$n" = 2 ] && [ "$r" = "token=s.fake [read] [-field=public_key] [ssh/config/ca]" ] && [ "$(grants "$pol" ssh/config/ca read)" = yes ] \
+[ "$n" = 3 ] && [ "$r" = "token=s.fake [read] [-field=public_key] [ssh/config/ca]" ] && [ "$(grants "$pol" ssh/config/ca read)" = yes ] \
   && pass "the script lists only the issuers/ lists, which need no grant, and reads only ssh/config/ca, which the policy grants" \
   || fail "the script lists $n times issuers/ and reads: ${r:-nothing}; calls: $(grep -E '\[(list|read)\]' "$STATE/calls" | tr '\n' ' ')"
 : > "$STATE/calls"; run s2
 [ "$(cat "$tmp/run-s2/rc")" = 0 ] && [ "$(writes)" = 0 ] && pass "a second run writes nothing" || fail "second run: exit $(cat "$tmp/run-s2/rc"), $(writes) writes"
 fresh st3; touch "$STATE/pki-root.issuer"; run s3
 n="$(grep -c 'root/generate' "$STATE/calls" || true)"
-[ "$(cat "$tmp/run-s3/rc")" = 0 ] && [ "$n" = 0 ] && [ -f "$STATE/pki.issuer" ] && pass "a store with a root gets only the intermediate" || fail "store with a root: exit $(cat "$tmp/run-s3/rc"), $n root writes"
+[ "$(cat "$tmp/run-s3/rc")" = 0 ] && [ "$n" = 0 ] && [ -f "$STATE/pki.issuer" ] && [ -f "$STATE/pki-partner.issuer" ] && pass "a store with a root gets only the two intermediates" || fail "store with a root: exit $(cat "$tmp/run-s3/rc"), $n root writes"
+# An installation made before pki-partner/: root and pki/ there, so only the partner intermediate is made.
+fresh st11; touch "$STATE/pki-root.issuer" "$STATE/pki.issuer"; run s11
+n="$(grep -c -E '\[write\] .*\[(pki-root/root/generate|pki/intermediate)' "$STATE/calls" || true)"
+[ "$(cat "$tmp/run-s11/rc")" = 0 ] && [ "$n" = 0 ] && [ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-partner-1)" ] \
+  && pass "a store with the root and pki/ gets only the partner intermediate" || fail "store with root and pki/: exit $(cat "$tmp/run-s11/rc"), $n other writes; $(cat "$tmp/run-s11/out")"
 refused() { # refused <case> <message> <label>: exit 1, the message, no write
   if [ "$(cat "$tmp/run-$1/rc")" = 1 ] && [ "$(writes)" = 0 ] && grep -qF "$2" "$tmp/run-$1/out"; then pass "$3"; else fail "$3: exit $(cat "$tmp/run-$1/rc"), $(writes) writes; $(cat "$tmp/run-$1/out")"; fi
 }

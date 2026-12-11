@@ -173,7 +173,7 @@ func readSample(t *testing.T, name string) *unstructured.Unstructured {
 // TestValidateSamples checks the chart's sample objects: every valid
 // sample passes and every invalid one fails.
 func TestValidateSamples(t *testing.T) {
-	for _, kind := range []string{"application", "blueprint", "continuum", "environment", "environmentpolicy", "organization", "sovereign"} {
+	for _, kind := range []string{"application", "blueprint", "continuum", "environment", "environmentpolicy", "organization", "partnerclient", "sovereign"} {
 		if errs := Validate(readSample(t, kind+"-sample-valid.yaml")); len(errs) != 0 {
 			t.Errorf("%s valid sample: %v", kind, errs)
 		}

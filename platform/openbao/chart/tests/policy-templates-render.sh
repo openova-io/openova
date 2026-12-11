@@ -373,9 +373,38 @@ refused() {
 }
 
 # T9: the PKI on in each region, and off
+# T10 the client certificate of an open-banking partner (PRD-504): with the
+#     PKI on, role pki-partner/roles/fingate-partner, on the mount of partner
+#     certificates only, signs only the common name
+#     <partner>.<application>.<namespace of the caller> and the URI name
+#     urn:openova:fingate-partner:<namespace of the caller>:<partner>.<application>
+#     (both templated, client only, stored, a named largest lifetime), never a
+#     name outside the caller's namespace, and the shared pki/ holds no partner
+#     role; policy fingate-registrar is that one sign path, nothing else: no
+#     revoke and no list on any mount, no transit key, no mounted path (the
+#     registrar holds no credential at the sign-in service); auth role
+#     fingate-registrar binds service account fingate-registrar to workload
+#     and fingate-registrar; the organization controller's producer role
+#     holds its producer policy alone.
+R_FINGATE="{\"allow_any_name\":false,\"allow_bare_domains\":false,\"allow_glob_domains\":false,\"allow_ip_sans\":false,\"allow_localhost\":false,\"allow_subdomains\":true,\"allow_wildcard_certificates\":false,\"allowed_domains\":[\"$NS\"],\"allowed_domains_template\":true,\"allowed_uri_sans\":[\"urn:openova:fingate-partner:$NS:*\"],\"allowed_uri_sans_template\":true,\"client_flag\":true,\"cn_validations\":[\"hostname\"],\"enforce_hostnames\":true,\"key_type\":\"any\",\"max_ttl\":\"8760h\",\"no_store\":false,\"require_cn\":true,\"server_flag\":false}"
+fingate() {
+  local r=$1 f
+  [ "$(payload "$r" pki-partner.roles.fingate-partner.json)" = "$R_FINGATE" ] || echo "T10 role fingate-partner $(payload "$r" pki-partner.roles.fingate-partner.json)"
+  [ -z "$(payload "$r" pki.roles.fingate-partner.json)" ] || echo "T10 the shared pki/ holds the role fingate-partner"
+  printf 'path "pki-partner/sign/fingate-partner" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-fg.hcl"
+  policy "$r" fingate-registrar > "$TMP/got-fg.hcl"
+  cmp -s "$TMP/want-fg.hcl" "$TMP/got-fg.hcl" || echo "T10 policy fingate-registrar: $(tr '\n' ' ' < "$TMP/got-fg.hcl")"
+  [ -z "$(policy "$r" registrar-recovery)" ] || echo "T10 policy registrar-recovery is rendered"
+  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.producer-organization-controller.json' | head -1)"
+  [ -n "$f" ] && jq -e '(.token_policies // .policies) == ["producer-organization-controller"]' "$f" > /dev/null 2>&1 \
+    || echo "T10 auth role producer-organization-controller: ${f:-missing} $(jq -c . "${f:-/dev/null}" 2>/dev/null)"
+  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.fingate-registrar.json' | head -1)"
+  [ -n "$f" ] && jq -e '.bound_service_account_names == ["fingate-registrar"] and (.token_policies // .policies) == ["workload","fingate-registrar"]' "$f" > /dev/null 2>&1 \
+    || echo "T10 auth role fingate-registrar: ${f:-missing} $(jq -c . "${f:-/dev/null}" 2>/dev/null)"
+}
 for reg in primary secondary; do
   render "$TMP/pki-$reg.yaml" --set pki.enabled=true --set pki.regionRole=$reg; extract "$TMP/pki-$reg.yaml" "$TMP/pki-$reg"
-  { partner "$TMP/pki-$reg"; names "$TMP/pki-$reg"; refusal "$TMP/pki-$reg"; } > "$TMP/t.txt"
+  { partner "$TMP/pki-$reg"; names "$TMP/pki-$reg"; refusal "$TMP/pki-$reg"; fingate "$TMP/pki-$reg"; } > "$TMP/t.txt"
   if [ ! -s "$TMP/t.txt" ]; then pass "T9 $reg: one role partner-client for every namespace, client only, at most 8760h; its one name the URI of the caller's namespace and service account, no other name; another service account and another namespace refused; only workload may sign with it"
   else fail "T9 $reg $(tr '\n' ';' < "$TMP/t.txt")"; fi
 done

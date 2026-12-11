@@ -23,7 +23,7 @@ import (
 const (
 	issuer   = "https://sso.bank.example/realms/open-banking"
 	audience = "https://api.bank.example"
-	client   = "acme-pay.wallet"
+	client   = "acme-pay.wallet.bank"
 )
 
 var (
@@ -31,7 +31,18 @@ var (
 	realmKey, roguekey *rsa.PrivateKey
 	pin                = Thumbprint([]byte("the client certificate"))
 	epoch              = time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	uris               = []string{PartnerURI("bank", "acme-pay", "wallet")}
 )
+
+// table is the registrar's table: the rows that are active and ready, by client and thumbprint.
+type table struct {
+	rows map[[2]string]bool
+	err  error
+}
+
+func (t *table) Active(_ context.Context, clientID, thumbprint string) (bool, error) {
+	return t.rows[[2]string{clientID, thumbprint}], t.err
+}
 
 func signingKeys(t *testing.T) {
 	t.Helper()
@@ -76,6 +87,7 @@ type world struct {
 	keySet   []map[string]any
 	partners partners
 	consents *consents
+	table    *table
 	checker  *Checker
 }
 
@@ -88,8 +100,9 @@ func newWorld(t *testing.T) *world {
 		State: "authorised", ExpiresAt: epoch.Add(24 * time.Hour),
 		Permissions: []string{"ReadAccountsBasic"}, Accounts: []string{"acc-1"}}}}
 	p := &profile.Profile{Security: profile.Security{SigningAlgorithms: []string{"PS256"}, ConsentCarrier: "intent-claim"}}
+	w.table = &table{rows: map[[2]string]bool{{client, pin}: true}}
 	c, err := New(Config{Profile: p, Issuer: issuer, Audience: audience, Partners: w.partners, Consents: w.consents,
-		Now: func() time.Time { return w.now },
+		Table: w.table, Namespace: "bank", Now: func() time.Time { return w.now },
 		Keys: func(context.Context) ([]byte, error) {
 			w.fetches++
 			return json.Marshal(map[string]any{"keys": w.keySet})
@@ -141,7 +154,7 @@ func mint(key *rsa.PrivateKey, header, claims map[string]any) string {
 
 // check runs Check with the given header, claims and operation, signed by the realm key.
 func (w *world) check(header, claims map[string]any, op Operation) error {
-	_, err := w.checker.Check(context.Background(), Request{JWS: mint(realmKey, header, claims), Thumbprint: pin, Operation: op})
+	_, err := w.checker.Check(context.Background(), Request{JWS: mint(realmKey, header, claims), Thumbprint: pin, URIs: uris, Operation: op})
 	return err
 }
 
@@ -192,7 +205,7 @@ func TestRuleT1(t *testing.T) {
 		"two parts":  segment(w.header()) + "." + segment(w.claims()),
 		"not base64": "***." + segment(w.claims()) + ".x",
 	} {
-		_, err := w.checker.Check(context.Background(), Request{JWS: compact, Thumbprint: pin, Operation: customerOp()})
+		_, err := w.checker.Check(context.Background(), Request{JWS: compact, Thumbprint: pin, URIs: uris, Operation: customerOp()})
 		wantRule(t, err, "T1")
 		if w.fetches != 0 {
 			t.Fatalf("%s: the key set was fetched %d times before the algorithm was refused", name, w.fetches)
@@ -204,23 +217,23 @@ func TestRuleT1(t *testing.T) {
 func TestRuleT2(t *testing.T) {
 	w := newWorld(t)
 	wantPass(t, w.check(w.header(), w.claims(), customerOp()))
-	_, err := w.checker.Check(context.Background(), Request{JWS: mint(roguekey, w.header(), w.claims()), Thumbprint: pin, Operation: customerOp()})
+	_, err := w.checker.Check(context.Background(), Request{JWS: mint(roguekey, w.header(), w.claims()), Thumbprint: pin, URIs: uris, Operation: customerOp()})
 	wantRule(t, err, "T2")
 	parts := strings.Split(mint(realmKey, w.header(), w.claims()), ".")
 	tampered := parts[0] + "." + segment(edit(w.claims(), map[string]any{"sub": "customer-2"})) + "." + parts[2]
-	_, err = w.checker.Check(context.Background(), Request{JWS: tampered, Thumbprint: pin, Operation: customerOp()})
+	_, err = w.checker.Check(context.Background(), Request{JWS: tampered, Thumbprint: pin, URIs: uris, Operation: customerOp()})
 	wantRule(t, err, "T2")
 	wantRule(t, w.check(edit(w.header(), nil, "kid"), w.claims(), customerOp()), "T2")
 	// An unknown key fetches the set again at most once a minute.
 	w.keySet = append(w.keySet, jwk("k2", &roguekey.PublicKey))
 	rotated := edit(w.header(), map[string]any{"kid": "k2"})
-	_, err = w.checker.Check(context.Background(), Request{JWS: mint(roguekey, rotated, w.claims()), Thumbprint: pin, Operation: customerOp()})
+	_, err = w.checker.Check(context.Background(), Request{JWS: mint(roguekey, rotated, w.claims()), Thumbprint: pin, URIs: uris, Operation: customerOp()})
 	wantRule(t, err, "T2")
 	if w.fetches != 1 {
 		t.Fatalf("an unknown key within a minute of the last fetch fetched the key set: %d fetches, want 1", w.fetches)
 	}
 	w.now = w.now.Add(RefreshInterval)
-	_, err = w.checker.Check(context.Background(), Request{JWS: mint(roguekey, rotated, w.claims()), Thumbprint: pin, Operation: customerOp()})
+	_, err = w.checker.Check(context.Background(), Request{JWS: mint(roguekey, rotated, w.claims()), Thumbprint: pin, URIs: uris, Operation: customerOp()})
 	wantPass(t, err)
 	if w.fetches != 2 {
 		t.Fatalf("want 2 fetches of the key set, got %d", w.fetches)
@@ -281,6 +294,39 @@ func TestRuleT7(t *testing.T) {
 	}
 	if w.consents.lookups != 1 {
 		t.Fatalf("a refused client reached the consent lookup: %d lookups, want 1", w.consents.lookups)
+	}
+}
+
+// TestRuleT7Table: the sign-in service authenticates a partner by its certificate's name and
+// never reads the registrar's table, so this API reads it at every call. A token obtained while
+// its row was active is refused at the next call once the row is revoked; a certificate pinned
+// and named but held by no active row is refused, and accepted once a row holds it; a table that
+// cannot be read refuses. The token is for this API alone: TestRuleT4 refuses any other audience.
+func TestRuleT7Table(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	before := Request{JWS: mint(realmKey, w.header(), w.claims()), Thumbprint: pin, URIs: uris, Operation: customerOp()}
+	if _, err := w.checker.Check(ctx, before); err != nil {
+		t.Fatalf("the token while its row is active: %v", err)
+	}
+	w.table.rows[[2]string{client, pin}] = false
+	_, err := w.checker.Check(ctx, before)
+	wantRule(t, err, "T7")
+
+	w = newWorld(t)
+	other := Thumbprint([]byte("a certificate no active row holds"))
+	w.partners[client] = Application{PartnerState: "approved", Pins: []string{pin, other}, Products: []string{"accounts"}}
+	unheld := Request{JWS: mint(realmKey, w.header(), edit(w.claims(), map[string]any{"cnf": map[string]any{"x5t#S256": other}})),
+		Thumbprint: other, URIs: uris, Operation: customerOp()}
+	_, err = w.checker.Check(ctx, unheld)
+	wantRule(t, err, "T7")
+	w.table.rows[[2]string{client, other}] = true
+	if _, err := w.checker.Check(ctx, unheld); err != nil {
+		t.Fatalf("the certificate once a row holds it: %v", err)
+	}
+	w.table.err = errors.New("connection reset")
+	if _, err := w.checker.Check(ctx, unheld); err == nil || !strings.Contains(err.Error(), "registrar table") {
+		t.Fatalf("an unreadable table: %v", err)
 	}
 }
 
@@ -412,7 +458,7 @@ func TestHTTPKeySource(t *testing.T) {
 func TestLookupFailureIsNoRule(t *testing.T) {
 	w := newWorld(t)
 	w.checker.cfg.Keys = func(context.Context) ([]byte, error) { return nil, errors.New("realm unreachable") }
-	_, err := w.checker.Check(context.Background(), Request{JWS: mint(realmKey, w.header(), w.claims()), Thumbprint: pin, Operation: customerOp()})
+	_, err := w.checker.Check(context.Background(), Request{JWS: mint(realmKey, w.header(), w.claims()), Thumbprint: pin, URIs: uris, Operation: customerOp()})
 	var e *Error
 	if err == nil || errors.As(err, &e) {
 		t.Fatalf("an unreachable key set must be an error that is not a rule, got %v", err)

@@ -13,7 +13,9 @@
 //	T5  exp is present and in the future; iat and nbf, when present, are at most 60 s ahead.
 //	T6  cnf carries x5t#S256 and it equals the thumbprint of the verified client certificate.
 //	T7  The client identifier names an application whose partner is approved and whose pins
-//	    contain that thumbprint.
+//	    contain that thumbprint; the identifier is of the server's Organization, the certificate's
+//	    one URI name is that client's partner URI, and the registrar's table holds the
+//	    thumbprint in the client's active row.
 //	T8  The scope holds every scope the document assigns to the operation.
 //	T9  Customer operations: the consent claim is present; the consent exists, belongs to the
 //	    client, is authorised and not expired, is of the operation's family, grants a needed
@@ -110,9 +112,23 @@ type Operation struct {
 
 // Request is one call to a resource path.
 type Request struct {
-	JWS        string // the compact JWS of the Authorization header, without "Bearer "
-	Thumbprint string // Thumbprint of the client certificate verified on this connection
+	JWS        string   // the compact JWS of the Authorization header, without "Bearer "
+	Thumbprint string   // Thumbprint of the client certificate verified on this connection
+	URIs       []string // the URI names of that certificate (rule T7)
 	Operation  Operation
+}
+
+// PartnerURI is the one URI name of a partner application's certificate. The partner authority's
+// role signs it only under the namespace of the caller, so it binds the certificate to one
+// Organization; rule T7 compares it with the client identifier and the namespace of the server.
+func PartnerURI(namespace, partnerID, applicationID string) string {
+	return "urn:openova:fingate-partner:" + namespace + ":" + partnerID + "." + applicationID
+}
+
+// Table is the registrar's table, the allow-list of partner certificates (rule T7): a
+// certificate is honoured only while the row of its client is active and holds its thumbprint.
+type Table interface {
+	Active(ctx context.Context, clientID, thumbprint string) (bool, error)
 }
 
 // Claims are the verified claims of a token.
@@ -163,8 +179,12 @@ type Config struct {
 	Audience string           // the resource server sets https://<parameters.host> (rule T4)
 	Keys     KeySource        // rule T2
 	Partners Partners         // rule T7; needed by Check, not by Verify
+	Table    Table            // rule T7; needed by Check, not by Verify
 	Consents Consents         // rule T9; needed by Check, not by Verify
-	Now      func() time.Time // nil: time.Now
+	// Namespace is the Organization's namespace: a client identifier and its certificate's URI
+	// must name it (rule T7); needed by Check, not by Verify.
+	Namespace string
+	Now       func() time.Time // nil: time.Now
 }
 
 // Checker applies the rules. It is safe for concurrent use.
@@ -238,8 +258,8 @@ func HTTPKeySource(client *http.Client, address string) KeySource {
 // Check applies rules T1 to T10 in order. The first failure ends the call.
 func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 	op := r.Operation
-	if c.cfg.Partners == nil || c.cfg.Consents == nil {
-		return Claims{}, errors.New("token: Check needs Partners and Consents")
+	if c.cfg.Partners == nil || c.cfg.Consents == nil || c.cfg.Table == nil || c.cfg.Namespace == "" {
+		return Claims{}, errors.New("token: Check needs Partners, Table, Consents and Namespace")
 	}
 	if len(op.Scopes) == 0 || op.Product == "" ||
 		(op.Grant != GrantClient && op.Grant != GrantCustomer) ||
@@ -283,6 +303,20 @@ func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 	}
 	if !slices.Contains(app.Pins, r.Thumbprint) {
 		return Claims{}, fail("T7", "the certificate is not pinned for client %q", cl.ClientID)
+	}
+	parts := strings.Split(cl.ClientID, ".")
+	if len(parts) != 3 || parts[2] != c.cfg.Namespace {
+		return Claims{}, fail("T7", "client %q is not of the Organization %q", cl.ClientID, c.cfg.Namespace)
+	}
+	if len(r.URIs) != 1 || r.URIs[0] != PartnerURI(c.cfg.Namespace, parts[0], parts[1]) {
+		return Claims{}, fail("T7", "the certificate does not name client %q of the Organization", cl.ClientID)
+	}
+	active, err := c.cfg.Table.Active(ctx, cl.ClientID, r.Thumbprint)
+	if err != nil {
+		return Claims{}, fmt.Errorf("token: registrar table: %w", err)
+	}
+	if !active {
+		return Claims{}, fail("T7", "no active registration of client %q holds the certificate", cl.ClientID)
 	}
 	// T8
 	for _, s := range op.Scopes {

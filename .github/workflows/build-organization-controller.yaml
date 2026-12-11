@@ -82,6 +82,11 @@ on:
       - 'products/catalyst/bootstrap/api/internal/handler/organization_gitops.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go'
       - 'tests/acceptance/sovereign/internal/suite/check_org_isolation.go'
+      # What the integration test TestIntegrationPartnerClient starts Keycloak
+      # with: the pinned version, the realm profile and the consent provider.
+      - 'platform/keycloak/chart/values.yaml'
+      - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
+      - 'platform/keycloak/extensions/fapi-consent/**'
   workflow_dispatch:
 
 env:
@@ -134,9 +139,139 @@ jobs:
         # plus the shared internal/ helpers it depends on.
         run: go vet ./organization/... ./internal/...
 
+      # The integration test of the partner registration runs against the
+      # Keycloak version the chart pins, with the consent provider built from
+      # the tree, as build-keycloak-fapi.yaml builds it. The test FAILS when CI
+      # is set and KEYCLOAK_IT_URL is not.
+      - name: Start the pinned Keycloak
+        env:
+          # How long a loaded runner may take to start Keycloak (start-dev builds
+          # first); the wait ends at once when the container has exited.
+          KC_WAIT_SECONDS: "540"
+        run: |
+          set -euo pipefail
+          # The runner image has no yq: the pinned release, checksum-verified, reads the pin.
+          d="$RUNNER_TEMP/yq"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $d/yq" | sha256sum -c -
+          chmod +x "$d/yq"
+          tag="$("$d/yq" -r '.keycloak.image.tag' platform/keycloak/chart/values.yaml)"
+          version="${tag%%-*}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the Keycloak version cannot be read from the chart's tag '${tag}'"
+            exit 1
+          fi
+          image="quay.io/keycloak/keycloak:${version}"
+          mkdir -p "$RUNNER_TEMP/kc"
+          # No bind mount: the steps may reach the HOST's docker daemon through its
+          # socket (our runner), and a mounted path is then read on the host, where
+          # the steps' files are not (the daemon mounts an empty directory there).
+          # Every file a container needs is copied in by docker cp, which streams
+          # through the client, between docker create and docker start.
+          build="kc-build-${GITHUB_RUN_ID}"
+          docker rm -f -v "$build" >/dev/null 2>&1 || true
+          docker create --name "$build" --network none --entrypoint /bin/bash "$image" /src/build.sh > /dev/null
+          rc=0
+          { docker cp platform/keycloak/extensions/fapi-consent "$build":/src &&
+            docker start -a "$build" > "$RUNNER_TEMP/kc/fapi-consent.jar"; } || rc=$?
+          docker rm -f -v "$build" >/dev/null 2>&1 || true
+          if [ "$rc" -ne 0 ] || [ ! -s "$RUNNER_TEMP/kc/fapi-consent.jar" ]; then
+            echo "::error::the consent provider was not built (exit code ${rc})"
+            exit 1
+          fi
+          secret="$(openssl rand -hex 24)"
+          echo "::add-mask::${secret}"
+          # Keycloak shares the network of whoever runs these steps and listens on
+          # loopback only. When this step's hostname names a container (a job
+          # container on its own network; build-capability-probe.yaml meets the
+          # same constraint), Keycloak joins that container's network namespace,
+          # whose 127.0.0.1 is the steps' 127.0.0.1. Otherwise it joins the host
+          # network: the steps run on the host, or in a job container on the
+          # host's network whose hostname is the host's (our runner). In both
+          # cases --http-host=127.0.0.1 keeps the bootstrap admin client off every
+          # other address, and the socket table check below fails the step if not.
+          name="kc-it-${GITHUB_RUN_ID}"
+          echo "KC_IT_CONTAINER=${name}" >> "$GITHUB_ENV"
+          docker rm -f -v "$name" >/dev/null 2>&1 || true
+          host="$(hostname)"
+          if docker inspect --type container "$host" > /dev/null 2>&1; then
+            net="container:${host}"
+            why="the hostname ${host} names a container, whose network namespace the steps share"
+          else
+            net=host
+            why="the hostname ${host} names no container, so the steps run on the host's network"
+          fi
+          kc_fail() {
+            echo "::error::$1"
+            echo "the container: $(docker inspect -f 'state {{.State.Status}}, exit code {{.State.ExitCode}}, network {{.HostConfig.NetworkMode}}' "$name" 2>&1 || true)"
+            docker logs --tail 60 "$name" 2>&1 || true
+            docker rm -f -v "$name" >/dev/null 2>&1 || true
+            exit 1
+          }
+          docker create --name "$name" --network "$net" \
+            -e KC_BOOTSTRAP_ADMIN_CLIENT_ID=it-admin -e KC_BOOTSTRAP_ADMIN_CLIENT_SECRET="$secret" \
+            "$image" start-dev --http-port=18480 --http-host=127.0.0.1 > /dev/null ||
+            kc_fail "the Keycloak container cannot be created"
+          docker cp "$RUNNER_TEMP/kc/fapi-consent.jar" "$name":/opt/keycloak/providers/fapi-consent.jar ||
+            kc_fail "the consent provider cannot be copied into the Keycloak container"
+          docker start "$name" > /dev/null || kc_fail "the Keycloak container does not start"
+          echo "Keycloak network: ${net} (${why})"
+          up=false
+          start=$SECONDS
+          next=30
+          while [ $((SECONDS - start)) -lt "$KC_WAIT_SECONDS" ]; do
+            if curl -fsS -o /dev/null http://127.0.0.1:18480/realms/master 2>/dev/null; then
+              up=true
+              break
+            fi
+            state="$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo missing)"
+            if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then
+              kc_fail "the Keycloak container (network ${net}) is ${state} after $((SECONDS - start))s, before it answered"
+            fi
+            if [ $((SECONDS - start)) -ge "$next" ]; then
+              echo "waiting for Keycloak: $((SECONDS - start))s of ${KC_WAIT_SECONDS}s, container ${state}"
+              next=$((next + 30))
+            fi
+            sleep 3
+          done
+          if [ "$up" != true ]; then
+            kc_fail "Keycloak (network ${net}) did not answer on 127.0.0.1:18480 within ${KC_WAIT_SECONDS}s"
+          fi
+          echo "Keycloak answered after $((SECONDS - start))s"
+          # The steps and Keycloak share one network namespace, so its socket
+          # table is this step's /proc/net/tcp and tcp6. Every LISTEN row (state
+          # 0A) on port 18480 (hex 4830) must be a loopback address: 127.0.0.1,
+          # ::1 or ::ffff:127.0.0.1. A wildcard or any other address fails.
+          tables=(/proc/net/tcp)
+          if [ -r /proc/net/tcp6 ]; then tables+=(/proc/net/tcp6); fi
+          read -r listening other < <(awk '$4 == "0A" && $2 ~ /:4830$/ {
+              n++
+              a = substr($2, 1, length($2) - 5)
+              if (a != "0100007F" && a != "00000000000000000000000001000000" && a != "0000000000000000FFFF00000100007F") o++
+            } END { print n + 0, o + 0 }' "${tables[@]}")
+          if [ "$listening" -eq 0 ] || [ "$other" -ne 0 ]; then
+            awk '$4 == "0A" && $2 ~ /:4830$/ { print "listening on " $2 }' "${tables[@]}"
+            kc_fail "Keycloak must listen on loopback only: ${listening} listener(s) on 18480, ${other} not on loopback"
+          fi
+          echo "Keycloak listens on loopback only (${listening} listener(s) on 18480, network ${net})"
+          {
+            echo "KEYCLOAK_IT_URL=http://127.0.0.1:18480"
+            echo "KEYCLOAK_IT_CLIENT_ID=it-admin"
+            echo "KEYCLOAK_IT_CLIENT_SECRET=${secret}"
+          } >> "$GITHUB_ENV"
+
       - name: Test
         working-directory: core/controllers
         run: go test -count=1 -race ./organization/... ./internal/...
+
+      - name: Remove the Keycloak
+        if: always()
+        run: |
+          if [ -n "${KC_IT_CONTAINER:-}" ]; then
+            docker logs --tail 50 "$KC_IT_CONTAINER" || true
+            docker rm -f -v "$KC_IT_CONTAINER" || true
+          fi
 
       - name: Login to GHCR
         if: github.event_name != 'pull_request'

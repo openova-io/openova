@@ -11,6 +11,10 @@ reconciler to bind that role, and then:
      with the root (1 year) and sets the signed certificate alone
      as pki/'s issuer, without the root, so that the ca.crt cert-manager writes
      is this intermediate.
+  2b. (PRD-504) the same for pki-partner/, the mount of open-banking partner
+     client certificates only ("<domain> <region> partner intermediate"), so
+     that fingate-api trusts partner certificates by that intermediate alone,
+     never by the shared one of pki/.
   3. (SEC-310, with engines.ssh, in every region) when ssh/ holds no
      authority: `bao write ssh/config/ca generate_signing_key=true`, the
      region's SSH certificate authority, whose key stays in OpenBao. ssh/ is
@@ -57,7 +61,8 @@ package adds.
 #!/bin/sh
 {{- if .pki }}
 # openbao-pki-bootstrap (SEC-250): the root in pki-root/ and this region's
-# intermediate in pki/, each only while its mount holds no issuer.
+# intermediates in pki/ and pki-partner/ (PRD-504), each only while its mount
+# holds no issuer.
 {{- end }}
 {{- if .ssh }}
 # openbao-pki-bootstrap (SEC-310): this region's SSH authority in ssh/, only
@@ -70,6 +75,7 @@ say() { echo "openbao-pki-bootstrap: $*"; }
 [ -n "${DOMAIN}" ] || die "pki.domain is empty"
 [ -n "${REGION}" ] || die "peerTrust.selfRegion is empty"
 CN="${DOMAIN} ${REGION} intermediate"
+PARTNER_CN="${DOMAIN} ${REGION} partner intermediate"
 {{- end }}
 
 # 1. Log in; the configuration reconciler binds role ${BAO_ROLE} on its first ticks.
@@ -109,6 +115,17 @@ else
   bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/csr.pem" common_name="${CN}" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/cert.pem"
   bao write pki/intermediate/set-signed certificate=@"${WORK_DIR}/cert.pem" > /dev/null
   say "set the intermediate \"${CN}\" in pki/, signed by the root"
+fi
+
+# 3b. PRD-504: this region's partner intermediate, once, the same way: its key
+# stays in pki-partner/, the mount of partner client certificates only.
+if has_issuers pki-partner; then
+  say "pki-partner/ holds its intermediate"
+else
+  bao write -field=csr pki-partner/intermediate/generate/internal common_name="${PARTNER_CN}" key_type=ec key_bits=256 > "${WORK_DIR}/partner-csr.pem"
+  bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/partner-csr.pem" common_name="${PARTNER_CN}" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/partner-cert.pem"
+  bao write pki-partner/intermediate/set-signed certificate=@"${WORK_DIR}/partner-cert.pem" > /dev/null
+  say "set the intermediate \"${PARTNER_CN}\" in pki-partner/, signed by the root"
 fi
 {{- end }}
 {{- if .ssh }}

@@ -45,14 +45,14 @@ func TestParseReadsTheExample(t *testing.T) {
 	if d.Profile != "rw-4.0.0" || d.Host != "api.bank.example" || d.Ledger.Target != "dns:///ledger-adapter:8443" {
 		t.Fatalf("parsed %+v", d)
 	}
-	app, ok := d.Application("acme-pay.wallet")
+	app, ok := d.Application("acme-pay.wallet.acme")
 	if !ok || app.PartnerState != "approved" || !slices.Equal(app.Pins, []string{pin}) || !slices.Equal(app.Products, []string{"accounts"}) {
 		t.Fatalf("acme-pay.wallet: %+v %v", app, ok)
 	}
-	if app, ok := d.Application("other-bank.app"); !ok || app.PartnerState != "suspended" || len(app.Pins) != 0 {
+	if app, ok := d.Application("other-bank.app.acme"); !ok || app.PartnerState != "suspended" || len(app.Pins) != 0 {
 		t.Fatalf("other-bank.app: %+v %v", app, ok)
 	}
-	for _, id := range []string{"acme-pay", "acme-pay.other", "nobody.wallet", "acme-pay.wallet.x", ""} {
+	for _, id := range []string{"acme-pay", "acme-pay.wallet", "acme-pay.other.acme", "nobody.wallet.acme", "acme-pay.wallet.", "acme-pay.wallet.acme.x", ""} {
 		if _, ok := d.Application(id); ok {
 			t.Errorf("client %q was found", id)
 		}
@@ -140,7 +140,7 @@ func TestParseRefusesTooManyPartners(t *testing.T) {
 
 func TestHolderAnswersThePartnerLookup(t *testing.T) {
 	var h Holder
-	if _, _, err := h.Application(context.Background(), "acme-pay.wallet"); !errors.Is(err, ErrNoDefinitions) {
+	if _, _, err := h.Application(context.Background(), "acme-pay.wallet.acme"); !errors.Is(err, ErrNoDefinitions) {
 		t.Fatalf("before the first Set: want ErrNoDefinitions, got %v", err)
 	}
 	d, err := Parse([]byte(good))
@@ -148,7 +148,7 @@ func TestHolderAnswersThePartnerLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Set(d)
-	if app, ok, err := h.Application(context.Background(), "acme-pay.wallet"); err != nil || !ok || app.PartnerState != "approved" {
+	if app, ok, err := h.Application(context.Background(), "acme-pay.wallet.acme"); err != nil || !ok || app.PartnerState != "approved" {
 		t.Fatalf("after Set: %+v %v %v", app, ok, err)
 	}
 	suspended, err := Parse([]byte(strings.Replace(good, "state: approved", "state: suspended", 1)))
@@ -156,7 +156,7 @@ func TestHolderAnswersThePartnerLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Set(suspended)
-	if app, _, _ := h.Application(context.Background(), "acme-pay.wallet"); app.PartnerState != "suspended" {
+	if app, _, _ := h.Application(context.Background(), "acme-pay.wallet.acme"); app.PartnerState != "suspended" {
 		t.Fatalf("a new Set takes effect on the next lookup: %+v", app)
 	}
 }

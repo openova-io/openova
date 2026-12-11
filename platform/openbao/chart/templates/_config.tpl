@@ -177,6 +177,22 @@ path "pki/sign/partner-client" {
 {{- end }}
 {{ end -}}
 
+{{- /* PRD-504 — the client registrar of bp-fingate (service account
+fingate-registrar in an Organization's namespace, role fingate-registrar,
+with the PKI on): exactly one path, the sign path of role fingate-partner
+of pki-partner/, the mount of partner certificates only; that role's names
+carry the caller's own namespace, so a registrar signs for its own
+Organization only. No revoke and no list on any mount: a partner certificate
+is honoured only while the registrar's table holds its thumbprint in an
+active row, so taking one back is the row's state. It holds no credential at
+the sign-in service: it asks for a partner's client with a PartnerClient
+object, which the organization controller answers. */ -}}
+{{- define "openbao.policy.fingate-registrar" -}}
+path "pki-partner/sign/fingate-partner" {
+  capabilities = ["update"]
+}
+{{ end -}}
+
 {{- /* SEC-290 — the binder Job of a database cluster (platform/secrets-lib,
 openova.dbBinder), with engines.db: it writes the connection of a cluster of
 its own namespace, the static and the dynamic roles of that namespace, and may
@@ -535,9 +551,10 @@ path "pki/sign/mesh" {
 {{ end -}}
 
 {{- /* SEC-250 — the PKI bootstrap Job (templates/pki-bootstrap-job.yaml), primary
-region only: exactly the four paths it writes. It makes the root inside
+region only: exactly the six paths it writes. It makes the root inside
 pki-root/ and this region's key and signing request inside pki/, has the root
-sign that request and sets the signed certificate in pki/. No glob, so neither
+sign that request and sets the signed certificate in pki/; PRD-504: the same
+for the partner intermediate in pki-partner/. No glob, so neither
 generate/exported (which returns the private key) nor cross-sign is granted.
 The Job also lists issuers/ of both mounts; the PKI engine serves that list
 without a token check (OpenBao 2.7.2 builtin/logical/pki/backend.go, the
@@ -546,7 +563,7 @@ in every region, also ssh/config/ca, which it reads to learn whether this
 region's SSH authority exists and writes once to make it. */ -}}
 {{- define "openbao.policy.pki-bootstrap" -}}
 {{- if .boot.pki -}}
-{{- range list "pki-root/root/generate/internal" "pki-root/root/sign-intermediate" "pki/intermediate/generate/internal" "pki/intermediate/set-signed" -}}
+{{- range list "pki-root/root/generate/internal" "pki-root/root/sign-intermediate" "pki/intermediate/generate/internal" "pki/intermediate/set-signed" "pki-partner/intermediate/generate/internal" "pki-partner/intermediate/set-signed" -}}
 path "{{ . }}" {
   capabilities = ["create", "update"]
 }
@@ -622,10 +639,12 @@ path "sys/mounts/{{ $name }}" { capabilities = ["create", "update"] }
 {{- $pki := include "openbao.pki" . | fromJson }}
 {{- if $pki.enabled }}
 path "sys/mounts/pki" { capabilities = ["create", "update"] }
+path "sys/mounts/pki-partner" { capabilities = ["create", "update"] }
 {{- if $pki.primary }}
 path "sys/mounts/pki-root" { capabilities = ["create", "update"] }
 {{- end }}
 path "pki/roles/*" { capabilities = ["create", "update", "read"] }
+path "pki-partner/roles/*" { capabilities = ["create", "update", "read"] }
 {{- end }}
 {{- if (include "openbao.bootstrap" . | fromJson).ssh }}
 path "ssh/roles/*" { capabilities = ["create", "update", "read"] }
@@ -776,6 +795,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $drill := (.Values.restoreDrill | default dict).enabled -}}
 {{- if $drill }}{{ $policies = append $policies "sec-g10-drill" }}{{ end -}}
 {{- if $pki.enabled }}{{ $policies = append $policies "pki-sign-internal" }}{{ end -}}
+{{- if $pki.enabled }}{{ $policies = append $policies "fingate-registrar" }}{{ end -}}
 {{- if $boot.render }}{{ $policies = append $policies "pki-bootstrap" }}{{ end -}}
 {{- if $db }}{{ $policies = append $policies "db-binder" }}{{ end -}}
 
@@ -796,6 +816,10 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
   (dict "name" "workload" "sa" "*" "ns" "*" "policies" (list "workload") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "eso-ns" "sa" "eso-reader" "ns" "*" "policies" (list "eso-ns") "ttl" "15m" "max" "1h")
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
+{{- /* PRD-504: the client registrar of bp-fingate in an Organization's
+namespace, with the PKI on: policy workload for its mounted files, policy
+fingate-registrar to sign a partner's certificate. */ -}}
+{{- if $pki.enabled }}{{ $roles = append $roles (dict "name" "fingate-registrar" "sa" "fingate-registrar" "ns" "*" "policies" (list "workload" "fingate-registrar") "ttl" "15m" "max" "1h" "aud" "openbao") }}{{ end -}}
 {{- /* SEC-200: the birth Job of any namespace. Its service account is
 <release>-secrets-birth (secrets-lib names it per release, so several releases
 install into one namespace), or secrets-birth, the name of a release whose
@@ -886,9 +910,12 @@ caller's namespace, never the account. */ -}}
 {{- range $name, $spec := $engines -}}
 {{- $ops = append $ops (dict "kind" "secrets-mount" "path" (printf "sys/mounts/%s" $name) "payload" $spec) -}}
 {{- end -}}
-{{- /* SEC-250: pki/ in every region, pki-root/ in the primary region only. */ -}}
+{{- /* SEC-250: pki/ in every region, pki-root/ in the primary region only.
+PRD-504: pki-partner/, the mount of partner client certificates only, in every
+region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- if $pki.enabled -}}
 {{- $ops = append $ops (dict "kind" "secrets-mount" "path" "sys/mounts/pki" "payload" (dict "type" "pki" "config" (dict "max_lease_ttl" $pki.intermediateTTL))) -}}
+{{- $ops = append $ops (dict "kind" "secrets-mount" "path" "sys/mounts/pki-partner" "payload" (dict "type" "pki" "config" (dict "max_lease_ttl" $pki.intermediateTTL))) -}}
 {{- if $pki.primary -}}
 {{- $ops = append $ops (dict "kind" "secrets-mount" "path" "sys/mounts/pki-root" "payload" (dict "type" "pki" "config" (dict "max_lease_ttl" $pki.rootTTL))) -}}
 {{- end -}}
@@ -959,6 +986,24 @@ name at all is signed, and the certificate then carries no name (OpenBao 2.7.2
 neither refuses it nor adds the URI name): a partner that checks the URI name
 refuses it. Policy workload grants the sign path. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/partner-client" "payload" (dict "allow_any_name" false "allowed_domains" (list) "allow_bare_domains" false "allow_subdomains" false "allow_glob_domains" false "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" false "require_cn" false "cn_validations" (list "email" "hostname") "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:partner-client:%s:%s" $idNs $idSa)) "client_flag" true "server_flag" false "key_type" "any" "max_ttl" "8760h" "no_store" false)) -}}
+{{- /* PRD-504: the one role of pki-partner/, the client certificate of an
+open-banking partner's application, which the client registrar of bp-fingate
+(service account fingate-registrar, policy fingate-registrar) signs for the
+partner, never for itself: client only, at most $partnerMaxTTL, any key the
+request carries. Its common name is
+<partner>.<application>.<namespace of the caller> and its one URI name
+urn:openova:fingate-partner:<namespace of the caller>:<partner>.<application>:
+the identity template puts the caller's own namespace, the Organization's,
+in both (allowed_domains_template and allowed_uri_sans_template, OpenBao
+2.7.2 internal/builtin/logical/pki/path_roles.go lines 111 and 202), so a registrar signs a partner of
+its own Organization only. No bare domain, glob, wildcard, localhost, IP
+address or email; the common name is required and must be a host name. The
+registrar takes both names from the verified record of the application.
+fingate-api trusts this mount's intermediate alone for partner certificates
+and honours one only while the registrar's table holds its thumbprint in an
+active row. */ -}}
+{{- $partnerMaxTTL := "8760h" -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki-partner/roles/fingate-partner" "payload" (dict "allow_any_name" false "allowed_domains" (list $idNs) "allowed_domains_template" true "allow_bare_domains" false "allow_subdomains" true "allow_glob_domains" false "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" true "require_cn" true "cn_validations" (list "hostname") "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:fingate-partner:%s:*" $idNs)) "client_flag" true "server_flag" false "key_type" "any" "max_ttl" $partnerMaxTTL "no_store" false)) -}}
 {{- end -}}
 {{- /* SEC-310: role node-admin of ssh/ signs user certificates for user
 catalyst only, 30 minutes unless the request names a ttl, at most 1h, with extension

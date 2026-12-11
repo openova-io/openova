@@ -20,10 +20,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +47,7 @@ const (
 	testNS   = "open-banking"
 	host     = "api.bank.example"
 	issuer   = "https://sso.bank.example/realms/open-banking"
-	clientID = "acme-pay.wallet"
+	clientID = "acme-pay.wallet." + testNS
 	consents = "/open-banking/v4.0/aisp/account-access-consents"
 	accounts = "/open-banking/v4.0/aisp/accounts"
 )
@@ -57,7 +59,15 @@ type authority struct {
 	pem  []byte
 }
 
-func newAuthority(t *testing.T, name string) *authority {
+// partnerCA and sharedCA are the common names of the two intermediates OpenBao makes in a region:
+// the partner one of pki-partner/ and the shared one of pki/.
+const (
+	partnerCA = "bank.example region-a partner intermediate"
+	sharedCA  = "bank.example region-a intermediate"
+)
+
+// newRoot returns a self-signed root authority.
+func newRoot(t *testing.T, name string) *authority {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -74,7 +84,35 @@ func newAuthority(t *testing.T, name string) *authority {
 	return &authority{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
-// issue returns a certificate for 127.0.0.1 with the usage given, and its key, both PEM.
+// newAuthority returns an intermediate authority with the common name given, under a root of its own.
+func newAuthority(t *testing.T, name string) *authority {
+	t.Helper()
+	return newRoot(t, name+" root").intermediate(t, name)
+}
+
+// intermediate returns an authority with the common name given that a signs.
+func (a *authority) intermediate(t *testing.T, name string) *authority {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, &key.PublicKey, a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	return &authority{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+// partnerURI is the URI name of the test partner's client certificates.
+var partnerURI, _ = url.Parse(token.PartnerURI(testNS, "acme-pay", "wallet"))
+
+// issue returns a certificate for 127.0.0.1 with the usage given, and its key, both PEM. A client
+// certificate carries the URI name of client acme-pay.wallet of the test Organization.
 func (a *authority) issue(t *testing.T, serial int64, usage x509.ExtKeyUsage) (tls.Certificate, []byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -85,6 +123,9 @@ func (a *authority) issue(t *testing.T, serial int64, usage x509.ExtKeyUsage) (t
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage},
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	if usage == x509.ExtKeyUsageClientAuth {
+		tmpl.URIs = []*url.URL{partnerURI}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, &key.PublicKey, a.key)
 	if err != nil {
 		t.Fatal(err)
@@ -241,11 +282,20 @@ func newLedger(t *testing.T, ca *authority) string {
 	return "dns:///" + lis.Addr().String()
 }
 
+// fakeTable is the registrar's table of a test: every row is active until the test takes them back.
+type fakeTable struct{ revoked atomic.Bool }
+
+func (f *fakeTable) Active(context.Context, string, string) (bool, error) {
+	return !f.revoked.Load(), nil
+}
+func (f *fakeTable) Close() {}
+
 // started is one running program.
 type started struct {
 	api, health string
 	client      *fake.Clientset
 	store       *store.Memory
+	table       *fakeTable
 	out         *lines
 	stop        func() int
 }
@@ -263,7 +313,7 @@ func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, confi
 		"--namespace", testNS, "--profiles-dir", "../../profiles",
 		"--issuer", issuer, "--jwks-url", sig.srv.URL + "/certs", "--issuer-ca-file", write(t, dir, "issuer-ca.crt", jwksCA),
 		"--ledger-ca-file", write(t, dir, "ledger-ca.crt", ledgerCA.pem)}
-	s := &started{client: fake.NewClientset(), store: store.NewMemory(nil), out: newLines()}
+	s := &started{client: fake.NewClientset(), store: store.NewMemory(nil), table: &fakeTable{}, out: newLines()}
 	if configMapData != nil {
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: definitions.ConfigMapName, Namespace: testNS}, Data: configMapData}
 		if _, err := s.client.CoreV1().ConfigMaps(testNS).Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
@@ -277,6 +327,7 @@ func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, confi
 		code <- run(ctx, args, s.out, deps{
 			kube:      func() (kubernetes.Interface, error) { return s.client, nil },
 			openStore: func(context.Context, string) (database, error) { return memory{s.store}, nil },
+			openTable: func(context.Context, string) (table, error) { return s.table, nil },
 			listening: func(a, h net.Addr) { addrs <- [2]string{a.String(), h.String()} },
 		})
 	}()
@@ -377,7 +428,7 @@ func (s *started) authorised(t *testing.T, partner *http.Client, sig *signer, th
 }
 
 func TestRunServesTheRoutesWithMutualTLS(t *testing.T) {
-	ca, other, sig := newAuthority(t, "partner authority"), newAuthority(t, "unknown authority"), newSigner(t)
+	ca, other, sig := newAuthority(t, partnerCA), newAuthority(t, "unknown authority"), newSigner(t)
 	ledgerCA := newAuthority(t, "ledger authority")
 	target := newLedger(t, ledgerCA)
 	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
@@ -394,8 +445,11 @@ func TestRunServesTheRoutesWithMutualTLS(t *testing.T) {
 	base := "https://" + s.api
 	partner := tlsClient(ca, clientPair)
 
-	// The handshake refuses a caller without a client certificate and one from an unknown authority.
-	for name, c := range map[string]*http.Client{"no certificate": tlsClient(ca, tls.Certificate{}), "unknown authority": tlsClient(ca, strangerPair)} {
+	// The handshake refuses a caller without a client certificate, one from an unknown authority and
+	// one of the shared authority of pki/, though it carries the partner's own URI name.
+	sharedPair, _, _ := newAuthority(t, sharedCA).issue(t, 5, x509.ExtKeyUsageClientAuth)
+	for name, c := range map[string]*http.Client{"no certificate": tlsClient(ca, tls.Certificate{}),
+		"unknown authority": tlsClient(ca, strangerPair), "shared authority": tlsClient(ca, sharedPair)} {
 		req, _ := http.NewRequest(http.MethodGet, base+consents+"/x", nil)
 		if resp, err := c.Do(req); err == nil {
 			_ = resp.Body.Close()
@@ -437,6 +491,16 @@ func TestRunServesTheRoutesWithMutualTLS(t *testing.T) {
 		t.Fatalf("accounts from the ledger: %d %s", resp.StatusCode, body)
 	}
 
+	// A row of the registrar's table taken back refuses the next call at once, and restored, serves it.
+	s.table.revoked.Store(true)
+	if resp, body := call(t, partner, http.MethodPost, base+consents, sig.mint(t, thumb, ""), consentBody); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("revoked row: %d %s", resp.StatusCode, body)
+	}
+	s.table.revoked.Store(false)
+	if resp, body := call(t, partner, http.MethodPost, base+consents, sig.mint(t, thumb, ""), consentBody); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("restored row: %d %s", resp.StatusCode, body)
+	}
+
 	// A suspended partner is refused on the next call.
 	s.updateDefinitions(t, definitionsDoc(thumb, "suspended", host, target))
 	s.out.waitFor(t, "fingate-api: definitions: loaded")
@@ -463,7 +527,7 @@ func TestRunServesTheRoutesWithMutualTLS(t *testing.T) {
 // another authority there, the adapter's certificate is refused and a read of the ledger is a
 // server error, while the consent operations, which do not read the ledger, still answer.
 func TestRunVerifiesTheLedgersCertificate(t *testing.T) {
-	ca, sig := newAuthority(t, "partner authority"), newSigner(t)
+	ca, sig := newAuthority(t, partnerCA), newSigner(t)
 	target := newLedger(t, newAuthority(t, "ledger authority"))
 	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
 	thumb := token.Thumbprint(clientPair.Certificate[0])
@@ -478,7 +542,7 @@ func TestRunVerifiesTheLedgersCertificate(t *testing.T) {
 }
 
 func TestRunWaitsForTheDefinitions(t *testing.T) {
-	ca, sig := newAuthority(t, "partner authority"), newSigner(t)
+	ca, sig := newAuthority(t, partnerCA), newSigner(t)
 	s := start(t, t.TempDir(), ca, ca, sig, map[string]string{definitions.DataKey: "profile: rw-4.0.0\n"})
 	s.out.waitFor(t, "fingate-api: definitions: refused")
 	if c := get(t, "http://"+s.health+"/readyz"); c != http.StatusServiceUnavailable {
@@ -494,7 +558,7 @@ func TestRunWaitsForTheDefinitions(t *testing.T) {
 
 func TestRunRefusesABadStart(t *testing.T) {
 	dir := t.TempDir()
-	ca := newAuthority(t, "partner authority")
+	ca := newAuthority(t, partnerCA)
 	_, cert, key := ca.issue(t, 2, x509.ExtKeyUsageServerAuth)
 	good := map[string]string{"--cert-file": write(t, dir, "tls.crt", cert), "--key-file": write(t, dir, "tls.key", key),
 		"--client-ca-file": write(t, dir, "ca.crt", ca.pem), "--database-url-file": write(t, dir, "db", []byte("postgres://x.invalid/db")),

@@ -295,7 +295,7 @@ func (s *Server) check(next http.Handler) http.Handler {
 				desc.Permissions = p.permissions(op.Key)
 			}
 		}
-		claims, err := s.cfg.Checker.Check(r.Context(), token.Request{JWS: bearer(r), Thumbprint: thumbprint(r), Operation: desc})
+		claims, err := s.cfg.Checker.Check(r.Context(), token.Request{JWS: bearer(r), Thumbprint: thumbprint(r), URIs: uris(r), Operation: desc})
 		if err != nil {
 			s.refuse(w, err)
 			return
@@ -326,6 +326,18 @@ func thumbprint(r *http.Request) string {
 		return ""
 	}
 	return token.Thumbprint(r.TLS.PeerCertificates[0].Raw)
+}
+
+// uris returns the URI names of the client certificate verified on this connection.
+func uris(r *http.Request) []string {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return nil
+	}
+	var out []string
+	for _, u := range r.TLS.PeerCertificates[0].URIs {
+		out = append(out, u.String())
+	}
+	return out
 }
 
 // refuse answers a failed token rule, or 500 when the check could not run.

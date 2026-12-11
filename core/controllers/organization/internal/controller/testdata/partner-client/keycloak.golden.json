@@ -1,0 +1,56 @@
+{
+  "access": {
+    "configure": true,
+    "manage": true,
+    "view": true
+  },
+  "alwaysDisplayInConsole": false,
+  "attributes": {
+    "access.token.lifespan": "300",
+    "access.token.signed.response.alg": "PS256",
+    "backchannel.logout.revoke.offline.tokens": "false",
+    "backchannel.logout.session.required": "true",
+    "client.secret.creation.time": "\u003cserver-chosen\u003e",
+    "id.token.signed.response.alg": "PS256",
+    "oauth2.device.authorization.grant.enabled": "false",
+    "oidc.ciba.grant.enabled": "false",
+    "openova.io/partner-client": "bank-one/acme-pay",
+    "pkce.code.challenge.method": "S256",
+    "realm_client": "false",
+    "request.object.signature.alg": "PS256",
+    "require.pushed.authorization.requests": "true",
+    "tls.client.certificate.bound.access.tokens": "true",
+    "token.endpoint.auth.signing.alg": "PS256",
+    "x509.allow.regex.pattern.comparison": "false",
+    "x509.subjectdn": "CN=acme.pay.bank-one"
+  },
+  "authenticationFlowBindingOverrides": {},
+  "bearerOnly": false,
+  "clientAuthenticatorType": "client-x509",
+  "clientId": "acme.pay.bank-one",
+  "consentRequired": false,
+  "defaultClientScopes": [
+    "basic"
+  ],
+  "directAccessGrantsEnabled": false,
+  "enabled": true,
+  "frontchannelLogout": false,
+  "fullScopeAllowed": false,
+  "id": "\u003cserver-chosen\u003e",
+  "implicitFlowEnabled": false,
+  "name": "acme.pay.bank-one",
+  "nodeReRegistrationTimeout": -1,
+  "notBefore": 0,
+  "optionalClientScopes": [],
+  "protocol": "openid-connect",
+  "publicClient": false,
+  "redirectUris": [
+    "https://pay.acme.example/cb",
+    "https://pay.acme.example/cb2"
+  ],
+  "secret": "\u003cserver-chosen\u003e",
+  "serviceAccountsEnabled": false,
+  "standardFlowEnabled": true,
+  "surrogateAuthRequired": false,
+  "webOrigins": []
+}
