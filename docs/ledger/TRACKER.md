@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T08:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-11T09:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9729](https://github.com/openova-io/openova/issues/9729) | SEC-229 The hand-over identity may write the cloud values into each reader's pre | Other |
 | [#9735](https://github.com/openova-io/openova/issues/9735) | CLD-162 The Huawei module and adapter take installation values as inputs | Other |
 | [#9739](https://github.com/openova-io/openova/issues/9739) | CTL-410 Application controller on controller-runtime | Other |
 | [#9740](https://github.com/openova-io/openova/issues/9740) | SOV-510 The catalogue is the verified kit artifact | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10197](https://github.com/openova-io/openova/issues/10197) | BSS-122 On a Sovereign the engine settles invoices from the wallet | Other |
 | [#10200](https://github.com/openova-io/openova/issues/10200) | ACC-131 Kind ssh with signed certificates | Other |
 | [#10204](https://github.com/openova-io/openova/issues/10204) | PRD-505 Authorisation conformance workflow | Other |
+| [#10207](https://github.com/openova-io/openova/issues/10207) | AIP-242 Investigator | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T08:59 | [#10206](https://github.com/openova-io/openova/pull/10206) | #7087 | docs(ledger): plan update |
 | 2026-12-11T08:38 | [#10203](https://github.com/openova-io/openova/pull/10203) | #7087 | docs(ledger): plan update |
 | 2026-12-11T07:18 | [#10202](https://github.com/openova-io/openova/pull/10202) | #7087 | docs(ledger): plan update |
 | 2026-12-11T05:49 | [#10199](https://github.com/openova-io/openova/pull/10199) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T20:03 | [#10168](https://github.com/openova-io/openova/pull/10168) | #7087 | docs(ledger): plan update |
 | 2026-12-10T19:25 | [#10167](https://github.com/openova-io/openova/pull/10167) | #7087 | docs(ledger): plan update |
 | 2026-12-10T19:03 | [#10166](https://github.com/openova-io/openova/pull/10166) | #7087 | docs(ledger): plan update |
-| 2026-12-10T18:50 | [#10165](https://github.com/openova-io/openova/pull/10165) | #7087 | docs(ledger): plan update |
 
 ---
 
