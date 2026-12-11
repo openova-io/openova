@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T10:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-11T10:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T10:09 | [#10216](https://github.com/openova-io/openova/pull/10216) | #7087 | docs(ledger): plan update |
+| 2026-12-11T10:05 | [#10215](https://github.com/openova-io/openova/pull/10215) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:34 | [#10213](https://github.com/openova-io/openova/pull/10213) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:25 | [#10212](https://github.com/openova-io/openova/pull/10212) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:11 | [#10209](https://github.com/openova-io/openova/pull/10209) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T03:26 | [#10175](https://github.com/openova-io/openova/pull/10175) | #10174 | refactor(agents-service-management): the correlator agent, i |
 | 2026-12-10T23:23 | [#10173](https://github.com/openova-io/openova/pull/10173) | #7087 | docs(ledger): plan update |
 | 2026-12-10T23:35 | [#10172](https://github.com/openova-io/openova/pull/10172) | #10171 | fix(huawei): only edge nodes are balancer members and the no |
-| 2026-12-10T22:59 | [#10170](https://github.com/openova-io/openova/pull/10170) | #7087 | docs(ledger): plan update |
-| 2026-12-10T20:12 | [#10169](https://github.com/openova-io/openova/pull/10169) | #7087 | docs(ledger): plan update |
 
 ---
 
