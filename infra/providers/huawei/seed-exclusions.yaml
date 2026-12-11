@@ -8,3 +8,8 @@ exclusions:
       Bootstrap-kit-owned — installs from slot 55b (55b-bp-huawei-evs-csi.yaml). Provider storage
       driver, selected by the deployment's cloud provider at provision time; never installed from
       the catalog.
+  - blueprint: bp-huawei-cloud-controller
+    reason: >-
+      Bootstrap-kit-owned — installs from slot 55c (55c-bp-huawei-cloud-controller.yaml), which only
+      the Huawei provider overlay lists. The cloud controller of a Huawei Sovereign (the VPC routes
+      of the nodes' pod address ranges); never installed from the catalog.

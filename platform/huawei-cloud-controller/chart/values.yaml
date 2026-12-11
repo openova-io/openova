@@ -1,0 +1,29 @@
+# bp-huawei-cloud-controller — the VPC route reconciler of the pod address
+# ranges on a Huawei Cloud Stack Sovereign (templates/vpc-podcidr-route-reconciler.yaml).
+
+# Master gate. Off by default: the chart renders nothing until the release of
+# kit slot 55c (listed only by the Huawei provider overlay) sets it true.
+enabled: false
+
+# alpine/k8s toolbox (bash + kubectl + jq + curl), proxied. This image does
+# not ship the openssl CLI: the reconcile script adds it at start (the Huawei
+# SDK-HMAC-SHA256 signer needs `openssl dgst`).
+image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0"
+
+# Seconds between two reconcile passes.
+intervalSeconds: 30
+
+# Required when enabled, no default. The cloud's API domain: the VPC endpoint
+# derives as https://vpc.<huaweiRegion>.<cloud>/ (the same derivation as the
+# value `cloud` of bp-huawei-evs-csi). The release sets it from
+# ${CLOUD_API_DOMAIN}.
+cloud: ""
+
+# Required when enabled, no default. The release lifts the three credentials
+# and the region from Secret flux-system/cloud-credentials (keys huawei-ak,
+# huawei-sk, huawei-project-id and huawei-region) through valuesFrom, so
+# plaintext never lands in git.
+huaweiAccessKey: ""
+huaweiSecretKey: ""
+huaweiProjectId: ""
+huaweiRegion: ""

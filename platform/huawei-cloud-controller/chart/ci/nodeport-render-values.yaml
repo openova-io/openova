@@ -1,0 +1,9 @@
+# Read by scripts/check-no-nodeports.sh and chart/tests/render.sh. At its defaults this chart
+# renders nothing (enabled false), so the guard renders it a second time with these values,
+# which switch on its one template and fill the required values with placeholders.
+enabled: true
+cloud: render-test.example.test
+huaweiAccessKey: render-test-ak
+huaweiSecretKey: render-test-sk
+huaweiProjectId: render-test-project
+huaweiRegion: render-test-region

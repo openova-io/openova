@@ -838,7 +838,7 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	for _, l := range []struct{ file, text, what string }{
 		{"platform/cilium/chart/templates/clustermesh-proxy-daemonset.yaml", "      hostNetwork: true", "the mesh proxy runs on the host network"},
 		{"platform/huawei-evs-csi/chart/templates/node-daemonset.yaml", "      hostNetwork: true", "the node plugin of the Huawei disk driver runs on the host network"},
-		{"platform/cilium/chart/templates/vpc-podcidr-route-reconciler.yaml", "        app.kubernetes.io/component: vpc-podcidr-route-reconciler", "the pods of the VPC route reconciler carry their label"},
+		{"platform/huawei-cloud-controller/chart/templates/vpc-podcidr-route-reconciler.yaml", "        app.kubernetes.io/component: vpc-podcidr-route-reconciler", "the pods of the VPC route reconciler carry their label"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy carry their label"},
 		{"platform/cert-manager-powerdns-webhook/chart/Chart.yaml", "name: bp-cert-manager-powerdns-webhook", "the solver's pods carry app.kubernetes.io/name=bp-cert-manager-powerdns-webhook"},
 		{"platform/hcloud-csi/chart/values.yaml", `network.openova.io/metadata-access: "true"`, "the node plugin of the Hetzner disk driver carries the metadata label"},

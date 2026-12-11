@@ -1,0 +1,17 @@
+# Slot 55c, source part: the chart source of the release in
+# 55c-bp-huawei-cloud-controller.yaml. The kit applies this file on every
+# cloud, so the source stays applied whether a Sovereign runs the release or
+# not. The release part is applied by the overlay of the Huawei provider pack
+# (clusters/_template/providers/huawei/kustomization.yaml), not by the kit.
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-huawei-cloud-controller
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}

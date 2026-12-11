@@ -291,8 +291,8 @@ resources:
   # + DMZ vCluster isolation). Slots 53/54. Both default-OFF; flip on
   # via NETBIRD_ENABLED=true / DMZ_VCLUSTER_ENABLED=true on the
   # bootstrap-kit Kustomization substitute.
-  # Slots 50 (above), 55, 55a and 55b: the cloud's own node autoscaler, cloud
-  # controller and block-storage drivers. Each slot file is split in two in
+  # Slots 50 (above), 55, 55a, 55b and 55c: the cloud's own node autoscaler,
+  # cloud controllers and block-storage drivers. Each slot file is split in two in
   # this folder. The source part (<slot>-source.yaml: the HelmRepository, and
   # for slot 50 its Namespace) is listed here and applied on every cloud. The
   # release part (<slot>.yaml: the HelmRelease alone, with its labels and the
@@ -304,6 +304,7 @@ resources:
   - 55-bp-hcloud-ccm-source.yaml
   - 55a-bp-hcloud-csi-source.yaml
   - 55b-bp-huawei-evs-csi-source.yaml
+  - 55c-bp-huawei-cloud-controller-source.yaml
   # #4291 Workstream C — slots 58 (bp-mgmt-vcluster) + 59 (bp-rtz-vcluster)
   # RETIRED. The mgmt + rtz planes are no longer vClusters: every component
   # (keycloak/gitea/harbor/grafana/openbao/guacamole/newapi/nats-system/loki/

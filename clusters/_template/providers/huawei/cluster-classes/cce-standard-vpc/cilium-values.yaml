@@ -8,8 +8,9 @@
 #     service's file, on every node and again after every upgrade that
 #     rewrites it (lab test NET-290, docs/ledger/plan/spikes/NET-290.md).
 #   - routingMode native over the cloud route table, which carries pod
-#     traffic between nodes: no direct node routes, and the chart's per-node
-#     route job (catalystOverlay.vpcPodcidrRouteReconciler) stays off.
+#     traffic between nodes: no direct node routes. The per-node route job
+#     is not in the Cilium chart: it is the chart bp-huawei-cloud-controller
+#     (kit slot 55c), which the class's kit profile does not list.
 #   - ipam.mode kubernetes: each node's range is Node.spec.podCIDR, which the
 #     pod range copier sets (pod-range-copier.yaml).
 #   - endpointRoutes.enabled, mandatory on this class: the service's node
@@ -56,6 +57,3 @@ spec:
           nodes:
             matchLabels:
               catalyst.openova.io/node-role: edge
-    catalystOverlay:
-      vpcPodcidrRouteReconciler:
-        enabled: false

@@ -1,0 +1,32 @@
+apiVersion: v2
+name: bp-huawei-cloud-controller
+# 1.0.0 (CLD-151): the Huawei plug-in of the cloud controller. It carries the
+# VPC route reconciler of the pod address ranges, moved unchanged out of
+# bp-cilium (templates/vpc-podcidr-route-reconciler.yaml of bp-cilium 1.4.x),
+# so the shared network chart holds no Huawei wiring. The objects keep their
+# names, their namespace kube-system and their component label; only the
+# chart labels name this chart. The cloud domain, the region and the
+# credentials are required values with no default: the release of kit slot
+# 55c sets the cloud domain from ${CLOUD_API_DOMAIN}, and the region and the
+# credentials from Secret flux-system/cloud-credentials.
+version: 1.0.0
+description: |
+  Catalyst-curated Blueprint for the Huawei cloud controller of a Sovereign
+  on Huawei Cloud Stack, where no cloud controller manager runs. It
+  reconciles one VPC route per node, the node's pod address range to the
+  node's ECS, in the cluster's own VPC route table, so traffic between the
+  regions reaches the node that owns the Pod. Default off: kit slot 55c,
+  which only the Huawei provider overlay lists, switches it on.
+type: application
+keywords: [catalyst, blueprint, huawei, hcs, vpc, routes, cloud-controller]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+
+annotations:
+  # Every template is Catalyst-authored: no upstream subchart.
+  catalyst.openova.io/no-upstream: "true"
+  # At its defaults (enabled false) the chart renders nothing on purpose: the
+  # release of slot 55c switches it on. chart/ci/nodeport-render-values.yaml
+  # and chart/tests/render.sh render it switched on.
+  catalyst.openova.io/smoke-render-mode: "default-off"

@@ -1552,6 +1552,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-huawei-cloud-controller",
+    "slug": "huawei-cloud-controller",
+    "title": "Huawei cloud controller",
+    "summary": "The Huawei plug-in of the cloud controller of a Sovereign on Huawei\nCloud Stack: the VPC route reconciler of the pod address ranges, one\nroute per node in the cluster's own VPC route table. Bootstrap-kit slot\n55c, listed only by the Huawei provider overlay, installs it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-huawei-evs-csi",
     "slug": "huawei-evs-csi",
     "title": "Huawei EVS CSI",
@@ -4750,6 +4791,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/harbor/blueprint.yaml",
   "platform/hcloud-ccm/blueprint.yaml",
   "platform/hcloud-csi/blueprint.yaml",
+  "platform/huawei-cloud-controller/blueprint.yaml",
   "platform/huawei-evs-csi/blueprint.yaml",
   "platform/k8s-ws-proxy/blueprint.yaml",
   "platform/kagent/blueprint.yaml",

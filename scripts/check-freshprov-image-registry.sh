@@ -223,7 +223,8 @@ fail() { echo "FAIL: $1" >&2; EXIT=1; }
 # values (Phase 2); with one it renders the release the way the kit installs
 # it: its release name, its target namespace and its values (--list-images;
 # the schema is not validated there: the values valuesFrom adds in the cluster,
-# a bucket name for one, are not in the render, and no image depends on them).
+# a bucket name for one, are in the render only as placeholders, and no image
+# depends on them).
 # Rendered manifests on stdout; empty output = the chart did not render.
 # Reports ok | depfail | empty | fail through RENDER_STATUS_FILE so callers can
 # say WHY a chart contributed nothing — "renders empty" (a master gate, the
@@ -348,8 +349,9 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # substitutes the kit (the model of scripts/check-kit-render-equivalence.sh,
 # run by `tools/guards/cmd/image-path subst`), a suspended release is skipped
 # (it installs nothing), and the chart is rendered with the release's name,
-# target namespace and values (valuesFrom names objects of the cluster and is
-# not read). So a chart that renders EMPTY at its defaults (a master gate the
+# target namespace and values (valuesFrom names objects of the cluster: their
+# content is not read, a placeholder stands at the targetPath of each entry
+# that is not optional). So a chart that renders EMPTY at its defaults (a master gate the
 # kit's values open: cert-manager, the Flux controllers, CNPG) and a component
 # only a kit variable switches on (the continuum controller) are in the set.
 # KIT_VALUE_SETS: the value sets, each a path under ROOT or several joined by
@@ -373,6 +375,15 @@ if [ "$LIST_MODE" = "1" ]; then
   export HELM_REPOSITORY_CONFIG="$LIST_TMP/repositories.yaml"
   mapfile -t KIT_FILES < <(yq -r '.resources[]' "$BK_DIR/kustomization.yaml")
   [ "${#KIT_FILES[@]}" -gt 0 ] || { echo "FATAL: $BK_DIR/kustomization.yaml lists no resource" >&2; exit 2; }
+  # The values of a release: spec.values, plus a placeholder string at the
+  # targetPath of each valuesFrom entry that is not optional and that spec.values
+  # leaves unset (Flux merges valuesFrom first and spec.values over it). Such an
+  # entry is always in the cluster, or the release does not install, so a chart
+  # may `required` it (the credentials of bp-huawei-cloud-controller, CLD-151);
+  # its content is not here, and no image depends on it. A targetPath with an
+  # index ([0]) and an entry without targetPath (a whole values document) are
+  # not modelled.
+  VALUES_FROM_PLACEHOLDERS='(.spec.values // {}) as $v | reduce ((.spec.valuesFrom // [])[] | select((.targetPath // "") | test("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$")) | select((.optional // false) | not)) as $f ($v; ($f.targetPath | split(".")) as $p | if (try getpath($p) catch true) == null then setpath($p; "valuesFrom \($f.kind)/\($f.name) \($f.valuesKey // "values.yaml")") else . end)'
   declare -A RENDERED_KEY=()
   LIST_EMPTY=(); LIST_FAILED=(); LIST_RENDERED=0; LIST_SUSPENDED=0; LIST_RELEASES=0
   : > "$LIST_TMP/images"
@@ -411,7 +422,7 @@ if [ "$LIST_MODE" = "1" ]; then
         chart="$(jq -r '.spec.chart.spec.chart // empty' <<<"$hr")"
         ns="$(jq -r '.spec.targetNamespace // .metadata.namespace // "default"' <<<"$hr")"
         release="$(jq -r 'if .spec.releaseName then .spec.releaseName elif .spec.targetNamespace then .spec.targetNamespace + "-" + .metadata.name else .metadata.name end' <<<"$hr")"
-        jq '.spec.values // {}' <<<"$hr" > "$LIST_TMP/values.json"
+        jq "$VALUES_FROM_PLACEHOLDERS" <<<"$hr" > "$LIST_TMP/values.json"
         dir="${CHART_DIR[$chart]:-}"
         if [ -z "$dir" ]; then LIST_FAILED+=("$f: no chart folder for '$chart'"); continue; fi
         key="$chart $release $ns $(sha256sum < "$LIST_TMP/values.json" | cut -c1-16)"

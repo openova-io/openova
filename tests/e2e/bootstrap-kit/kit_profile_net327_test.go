@@ -68,12 +68,13 @@ const (
 // role: no field of the class file decides it, and every profile keeps it. A
 // slot file named here that the kit no longer lists fails the derivation.
 var kpRoles = map[string]kpRole{
-	"01-cilium.yaml":                    kpNetwork,      // Cilium
-	"01a-gateway-api.yaml":              kpNetwork,      // the Gateway API CRDs that Cilium's operator reads at start
-	"50-cluster-autoscaler-source.yaml": kpControlPlane, // the source of a node autoscaler
-	"55-bp-hcloud-ccm-source.yaml":      kpControlPlane, // the source of a cloud controller manager
-	"55a-bp-hcloud-csi-source.yaml":     kpStorage,      // the source of a disk driver
-	"55b-bp-huawei-evs-csi-source.yaml": kpStorage,      // the source of a disk driver
+	"01-cilium.yaml":                             kpNetwork,      // Cilium
+	"01a-gateway-api.yaml":                       kpNetwork,      // the Gateway API CRDs that Cilium's operator reads at start
+	"50-cluster-autoscaler-source.yaml":          kpControlPlane, // the source of a node autoscaler
+	"55-bp-hcloud-ccm-source.yaml":               kpControlPlane, // the source of a cloud controller manager
+	"55a-bp-hcloud-csi-source.yaml":              kpStorage,      // the source of a disk driver
+	"55b-bp-huawei-evs-csi-source.yaml":          kpStorage,      // the source of a disk driver
+	"55c-bp-huawei-cloud-controller-source.yaml": kpControlPlane, // the source of a cloud controller
 }
 
 // kpFate is what a profile does with one slot file of the kit.

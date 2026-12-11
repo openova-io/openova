@@ -9,7 +9,6 @@
 .github/workflows/dod.yaml	9
 .github/workflows/preflight-bootstrap-kit.yaml	1
 .github/workflows/preflight-cloudinit-posix.yml	7
-clusters/_template/bootstrap-kit/01-cilium.yaml	13
 clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml	1
 clusters/_template/bootstrap-kit/34-velero.yaml	1
 clusters/_template/bootstrap-kit/kustomization.yaml	4
@@ -26,8 +25,6 @@ platform/cilium/chart/templates/clustermesh-proxy-daemonset.yaml	12
 platform/cilium/chart/templates/gateway-api-controller-watchdog.yaml	3
 platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml	1
 platform/cilium/chart/templates/sovereign-vip-lb-ipam-pool.yaml	11
-platform/cilium/chart/templates/vpc-podcidr-route-reconciler.yaml	24
-platform/cilium/chart/values.yaml	6
 platform/cnpg-pair/blueprint.yaml	5
 platform/cnpg-pair/chart/Chart.yaml	4
 platform/cnpg-pair/chart/templates/continuum.yaml	1
