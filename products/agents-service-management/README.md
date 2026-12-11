@@ -19,12 +19,24 @@ answers, per group, `attach` (to one offered incident), `new` or `watch`, with a
 confidence and a severity. Its read tools are `get_incident`, `get_incident_timeline`, `list_signals`
 and `search_problems` of the `ops-records` MCP server; it has no tool that changes anything.
 
+The second agent is the **investigator**. It receives one open incident and every signal of it, and
+answers the severity the incident should have (1 most urgent to 4), a summary of at most 600
+characters and one to eight facts of evidence. It never makes an incident less urgent, answers a
+severity a person set exactly as it is, and lets a cleared signal make nothing more urgent. Its read
+tools are every tool of the `ops-records` MCP server but `add_incident_note`, the one that writes:
+`get_incident`, `get_incident_timeline`, `get_problem`, `list_incidents`, `list_signals` and
+`search_problems`.
+
 | File | What it is |
 |---|---|
-| `chart/templates/correlator.yaml` | the `AgentTemplate` and the `Agent` |
-| `chart/files/correlator.md` | the prompt, in the ConfigMap `agent-prompts` |
-| `chart/files/correlator.json` | the answer schema, in the ConfigMap `agent-schemas` |
-| `evals/correlator/NNN-<slug>.json` | the evaluation set: 22 cases |
+| `chart/templates/correlator.yaml` | the `AgentTemplate` and the `Agent` of the correlator |
+| `chart/files/correlator.md` | its prompt, in the ConfigMap `agent-prompts` |
+| `chart/files/correlator.json` | its answer schema, in the ConfigMap `agent-schemas` |
+| `evals/correlator/NNN-<slug>.json` | its evaluation set: 22 cases |
+| `chart/templates/investigator.yaml` | the `AgentTemplate` and the `Agent` of the investigator |
+| `chart/files/investigator.md` | its prompt, in the ConfigMap `agent-prompts` |
+| `chart/files/investigator.json` | its answer schema, in the ConfigMap `agent-schemas` |
+| `evals/investigator/NNN-<slug>.json` | its evaluation set: 22 cases |
 
 ## Configuration
 
@@ -47,14 +59,19 @@ refused).
 
 Each case is one request, the accepted answers and the known wrong answers, under
 `evals/<agent>/` with the schema `openova.io/agent-eval/v1`. An agent needs at least
-20 valid cases. The runner reads the set with the same rules as `ops-records`: an
-`attach` with a causal chain under 12 characters or a confidence under 0.5 counts as
-`new`, and every severity must be the one the prompt gives.
+20 valid cases. For the correlator the runner reads the set with the same rules as
+`ops-records`: an `attach` with a causal chain under 12 characters or a confidence
+under 0.5 counts as `new`, and every severity must be the one the prompt gives. For
+the investigator the form of an answer is its severity (`severity=2`): an answer that
+makes the incident less urgent, changes a severity a person set, has a summary over 600
+characters or more than eight facts of evidence is invalid, neither accepted nor a known
+wrong answer. The rules alone keep the severity of the incident.
 
 ```bash
 cd tools/guards
-# check the set, offline: every case valid, and how many the rules alone already pass
+# check a set, offline: every case valid, and how many the rules alone already pass
 go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator
+go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/investigator
 # ask a running agent each case three times; a case passes on a majority of runs,
 # the set passes when at least 90 % of the cases pass
 go run ./cmd/agent-eval --run ../../products/agents-service-management/evals/correlator \

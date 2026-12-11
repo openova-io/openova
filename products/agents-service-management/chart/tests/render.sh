@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The render test of bp-agents-service-management (AIP-241): the correlator
-# Agent and AgentTemplate, the prompt and schema ConfigMaps, and the refusals
-# of the values. Run as: bash tests/render.sh <chart dir>
+# The render test of bp-agents-service-management (AIP-241, AIP-242): the Agent
+# and AgentTemplate of the correlator and of the investigator, the prompt and
+# schema ConfigMaps, and the refusals of the values.
+# Run as: bash tests/render.sh <chart dir>
 set -euo pipefail
 
 CHART="${1:?usage: render.sh <chart dir>}"
@@ -23,56 +24,82 @@ OUT="$(render)"
 doc() { printf '%s\n' "$OUT" | yq ea "select(.kind == \"$1\" and .metadata.name == \"$2\")" -; }
 
 expect "the kinds and names, and nothing else" \
-  "Agent/correlator AgentTemplate/correlator ConfigMap/agent-prompts ConfigMap/agent-schemas " \
+  "Agent/correlator Agent/investigator AgentTemplate/correlator AgentTemplate/investigator ConfigMap/agent-prompts ConfigMap/agent-schemas " \
   "$(printf '%s\n' "$OUT" | yq -N e 'select(. != null) | .kind + "/" + .metadata.name' - | LC_ALL=C sort | tr '\n' ' ')"
-for o in AgentTemplate/correlator Agent/correlator ConfigMap/agent-prompts ConfigMap/agent-schemas; do
+for o in AgentTemplate/correlator Agent/correlator AgentTemplate/investigator Agent/investigator ConfigMap/agent-prompts ConfigMap/agent-schemas; do
   k="${o%%/*}"; n="${o#*/}"
   expect "$o in the release namespace" "$NS" "$(doc "$k" "$n" | yq '.metadata.namespace' -)"
   expect "$o part of agents-service-management" "agents-service-management" \
     "$(doc "$k" "$n" | yq '.metadata.labels["app.kubernetes.io/part-of"]' -)"
 done
-expect "kagent API version" "api.kagent.dev/v1alpha3" "$(doc AgentTemplate correlator | yq '.apiVersion' -)"
-expect "the Agent API version" "api.kagent.dev/v1alpha3" "$(doc Agent correlator | yq '.apiVersion' -)"
+expect "the prompts, one per agent" "correlator.md,investigator.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
+expect "the schemas, one per agent" "correlator.json,investigator.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
 
-T="$(doc AgentTemplate correlator)"
-expect "modelConfig at defaults" "agent-default" "$(printf '%s\n' "$T" | yq '.spec.modelConfig.name' -)"
-expect "the prompt reference" "agent-prompts/correlator.md" \
-  "$(printf '%s\n' "$T" | yq '.spec.systemPromptFrom.name + "/" + .spec.systemPromptFrom.key' -)"
-expect "the schema reference" "agent-schemas/correlator.json" \
-  "$(printf '%s\n' "$T" | yq '.spec.outputSchemaFrom.name + "/" + .spec.outputSchemaFrom.key' -)"
-expect "the schema is strict" "true" "$(printf '%s\n' "$T" | yq '.spec.outputSchemaStrict' -)"
-expect "one tool binding" "1" "$(printf '%s\n' "$T" | yq '.spec.tools | length' -)"
-expect "the tool server" "RemoteMCPServer/ops-records" \
-  "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.server.kind + "/" + .spec.tools[0].mcp.server.name' -)"
-expect "the server has no apiGroup" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.server | has("apiGroup")' -)"
-expect "the read tools" "get_incident,get_incident_timeline,list_signals,search_problems" \
-  "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.tools | join(",")' -)"
-expect "no approval asked for reads" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.requireApproval' -)"
+# agent <name> <read tools> checks the AgentTemplate and the Agent of one agent.
+agent() {
+  local name="$1" tools="$2" T A
+  expect "$name: kagent API version" "api.kagent.dev/v1alpha3" "$(doc AgentTemplate "$name" | yq '.apiVersion' -)"
+  expect "$name: the Agent API version" "api.kagent.dev/v1alpha3" "$(doc Agent "$name" | yq '.apiVersion' -)"
+  T="$(doc AgentTemplate "$name")"
+  expect "$name: modelConfig at defaults" "agent-default" "$(printf '%s\n' "$T" | yq '.spec.modelConfig.name' -)"
+  expect "$name: the prompt reference" "agent-prompts/$name.md" \
+    "$(printf '%s\n' "$T" | yq '.spec.systemPromptFrom.name + "/" + .spec.systemPromptFrom.key' -)"
+  expect "$name: the schema reference" "agent-schemas/$name.json" \
+    "$(printf '%s\n' "$T" | yq '.spec.outputSchemaFrom.name + "/" + .spec.outputSchemaFrom.key' -)"
+  expect "$name: the schema is strict" "true" "$(printf '%s\n' "$T" | yq '.spec.outputSchemaStrict' -)"
+  expect "$name: one tool binding" "1" "$(printf '%s\n' "$T" | yq '.spec.tools | length' -)"
+  expect "$name: the tool server" "RemoteMCPServer/ops-records" \
+    "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.server.kind + "/" + .spec.tools[0].mcp.server.name' -)"
+  expect "$name: the server has no apiGroup" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.server | has("apiGroup")' -)"
+  expect "$name: the read tools" "$tools" "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.tools | join(",")' -)"
+  expect "$name: no approval asked for reads" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.requireApproval' -)"
+  A="$(doc Agent "$name")"
+  expect "$name: the harness" "kagent-default" "$(printf '%s\n' "$A" | yq '.spec.harnessRef.name' -)"
+  expect "$name: the template reference" "$name" "$(printf '%s\n' "$A" | yq '.spec.template.ref.name' -)"
+  # The schema ConfigMap carries the file byte for byte (less the final newline).
+  expect "$name: the schema ConfigMap is the file" "$(cat "$CHART/files/$name.json")" \
+    "$(doc ConfigMap agent-schemas | yq ".data[\"$name.json\"]" -)"
+}
+agent correlator "get_incident,get_incident_timeline,list_signals,search_problems"
+# Every tool of the ops-records MCP server but add_incident_note, the one that writes.
+agent investigator "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
 
-A="$(doc Agent correlator)"
-expect "the harness" "kagent-default" "$(printf '%s\n' "$A" | yq '.spec.harnessRef.name' -)"
-expect "the template reference" "correlator" "$(printf '%s\n' "$A" | yq '.spec.template.ref.name' -)"
+expect "the correlator schema requires all six keys" "groupId,decision,incidentId,causalChain,confidence,severity" \
+  "$(yq -p json '.properties.decisions.items.required | join(",")' "$CHART/files/correlator.json")"
+# The investigator schema, and the limits the evaluation runner holds an answer to
+# (maxSummary and maxEvidence of tools/guards/cmd/agent-eval/investigator.go).
+S="$CHART/files/investigator.json"
+expect "the investigator schema requires the three keys" "severity,summary,evidence" "$(yq -p json '.required | join(",")' "$S")"
+expect "the investigator schema takes no other key" "false" "$(yq -p json '.additionalProperties' "$S")"
+expect "the investigator severity is 1 to 4" "integer 1 4" \
+  "$(yq -p json '.properties.severity | .type + " " + (.minimum | tostring) + " " + (.maximum | tostring)' "$S")"
+expect "the investigator evidence is 1 to 8 strings, none empty" "array 1 8 string 1" \
+  "$(yq -p json '.properties.evidence | .type + " " + (.minItems | tostring) + " " + (.maxItems | tostring) + " " + .items.type + " " + (.items.minLength | tostring)' "$S")"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNNER="$HERE/../../../../tools/guards/cmd/agent-eval/investigator.go"
+expect "the runner holds the evidence to 8 items" "8" "$(sed -n 's/^\tmaxEvidence *= *\([0-9]*\).*/\1/p' "$RUNNER")"
+expect "the runner holds the summary to 600 characters" "600" "$(sed -n 's/^\tmaxSummary *= *\([0-9]*\).*/\1/p' "$RUNNER")"
 
-# The schema ConfigMap carries the file byte for byte (less the final newline).
-want_schema="$(cat "$CHART/files/correlator.json")"
-expect "the schema ConfigMap is the file" "$want_schema" \
-  "$(doc ConfigMap agent-schemas | yq '.data["correlator.json"]' -)"
-expect "the schema requires all six keys" "groupId,decision,incidentId,causalChain,confidence,severity" \
-  "$(printf '%s\n' "$want_schema" | yq -p json '.properties.decisions.items.required | join(",")' -)"
-
-P="$(doc ConfigMap agent-prompts | yq '.data["correlator.md"]' -)"
-case "$P" in *"{{"*|*"}}"*) fail "the prompt keeps template braces";; *) pass "the prompt has no template braces";; esac
-case "$P" in *"the Organization named in the organization field"*) pass "no name: the request names the Organization";; *) fail "no name: the request names the Organization";; esac
-case "$P" in *"in the UTC time zone"*) pass "the default time zone";; *) fail "the default time zone";; esac
-case "$P" in *"language en."*) pass "the default language";; *) fail "the default language";; esac
+for name in correlator investigator; do
+  P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
+  case "$P" in *"{{"*|*"}}"*) fail "$name: the prompt keeps template braces";; *) pass "$name: the prompt has no template braces";; esac
+  case "$P" in *"the Organization named in the organization field"*) pass "$name: no name: the request names the Organization";; *) fail "$name: no name: the request names the Organization";; esac
+  case "$P" in *"in the UTC time zone"*) pass "$name: the default time zone";; *) fail "$name: the default time zone";; esac
+  case "$P" in *"language en."*) pass "$name: the default language";; *) fail "$name: the default language";; esac
+done
+P="$(doc ConfigMap agent-prompts | yq '.data["investigator.md"]' -)"
+case "$P" in *"at most 600 characters"*) pass "the investigator prompt states the summary limit";; *) fail "the investigator prompt states the summary limit";; esac
+case "$P" in *"one to eight facts"*) pass "the investigator prompt states the evidence limit";; *) fail "the investigator prompt states the evidence limit";; esac
 
 OUT="$(render --set organizationName='Acme Retail' --set timeZone=Europe/Berlin --set language=de-CH --set modelAlias=fast-small)"
-P="$(doc ConfigMap agent-prompts | yq '.data["correlator.md"]' -)"
-case "$P" in *"service management of Acme Retail."*) pass "organizationName reaches the prompt";; *) fail "organizationName reaches the prompt";; esac
-case "$P" in *"organization field of each request"*) fail "a named Organization still points at the request";; *) pass "a named Organization does not point at the request";; esac
-case "$P" in *"Europe/Berlin time zone"*) pass "timeZone reaches the prompt";; *) fail "timeZone reaches the prompt";; esac
-case "$P" in *"language de-CH."*) pass "language reaches the prompt";; *) fail "language reaches the prompt";; esac
-expect "modelAlias reaches the modelConfig" "fast-small" "$(doc AgentTemplate correlator | yq '.spec.modelConfig.name' -)"
+for name in correlator investigator; do
+  P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
+  case "$P" in *"service management of Acme Retail."*) pass "$name: organizationName reaches the prompt";; *) fail "$name: organizationName reaches the prompt";; esac
+  case "$P" in *"organization field of each request"*) fail "$name: a named Organization still points at the request";; *) pass "$name: a named Organization does not point at the request";; esac
+  case "$P" in *"Europe/Berlin time zone"*) pass "$name: timeZone reaches the prompt";; *) fail "$name: timeZone reaches the prompt";; esac
+  case "$P" in *"language de-CH."*) pass "$name: language reaches the prompt";; *) fail "$name: language reaches the prompt";; esac
+  expect "$name: modelAlias reaches the modelConfig" "fast-small" "$(doc AgentTemplate "$name" | yq '.spec.modelConfig.name' -)"
+done
 
 # refuse <description> <message part> <helm args...>
 refuse() {
@@ -99,7 +126,6 @@ times() { local i out=""; for ((i = 0; i < $1; i++)); do out+="$2"; done; printf
 # enforces on an alias name (the regexMatch "..." $name of its templates/_helpers.tpl),
 # 2 to 32 characters, a letter first, no hyphen last. The comment above aliases: in the
 # values of bp-kagent states the same pattern and is compared as a second check.
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KAGENT="$HERE/../../../../platform/kagent/chart"
 kagent_enforced="$(sed -n 's/.*regexMatch "\([^"]*\)" \$name.*/\1/p' "$KAGENT/templates/_helpers.tpl")"
 kagent_comment="$(grep -B3 '^aliases:' "$KAGENT/values.yaml" | grep -o '\^[^ ]*\$' || true)"

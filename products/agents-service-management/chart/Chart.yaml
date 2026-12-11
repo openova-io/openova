@@ -10,8 +10,13 @@ type: application
 # (Harness kagent-default, the model alias of modelAlias, a strict answer
 # schema, the read tools of the RemoteMCPServer ops-records) + the ConfigMaps
 # agent-prompts (correlator.md) and agent-schemas (correlator.json).
+# appVersion 0.2.0 (AIP-242): the investigator: AgentTemplate + Agent, the
+# same Harness, model alias and strict schema, the six read tools of
+# ops-records (not add_incident_note) + investigator.md and investigator.json
+# in the ConfigMaps. The chart version is release-owned (FND-011): the release
+# writer of blueprint-release.yaml bumps it after the merge.
 version: 0.1.0
-appVersion: 0.1.0
+appVersion: 0.2.0
 keywords:
   - agents
   - kagent

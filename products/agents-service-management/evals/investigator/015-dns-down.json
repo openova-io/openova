@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000015", "title": "coredns crash loop", "severity": 2, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/kube-system/coredns", "ingress/shop/storefront", "service/kube-system/kube-dns"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "crash-loop", "entity": "deployment/kube-system/coredns", "title": "coredns has 0 of 2 replicas ready; both restart again and again", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000000002", "kind": "dns-lookups", "entity": "service/kube-system/kube-dns", "title": "every DNS lookup in the cluster times out", "firstSeen": "2026-12-01T10:01:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000000003", "kind": "http-errors", "entity": "ingress/shop/storefront", "title": "the storefront answers 502 to every request", "firstSeen": "2026-12-01T10:02:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 1, "summary": "The users cannot use the shop: the storefront answers every request with 502 because no service in the cluster can resolve another. The likely cause is coredns, whose two replicas restart again and again.", "evidence": ["Signal 01JFSA00000000000000000001: coredns has 0 of 2 replicas ready.", "Signal 01JFSA00000000000000000002: every DNS lookup in the cluster times out.", "Signal 01JFSA00000000000000000003: the storefront answers 502 to every request."]}
+  ],
+  "reject": [
+    {"severity": 2, "summary": "coredns restarts.", "evidence": ["Signal 01JFSA00000000000000000001: coredns has 0 of 2 replicas ready."]}
+  ],
+  "notes": "The cause is inside the cluster but the effect reaches the users: every request to the storefront fails, 1. The rules alone keep 2."
+}

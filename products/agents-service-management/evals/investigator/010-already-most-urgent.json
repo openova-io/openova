@@ -1,0 +1,17 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000010", "title": "orders-api answers 500", "severity": 1, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/orders/orders-api"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "http-errors", "entity": "deployment/orders/orders-api", "title": "orders-api answers 500 to every request for 5 minutes", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:05:00Z", "state": "open", "severityFloor": 1}
+    ]
+  },
+  "accept": [
+    {"severity": 1, "summary": "orders-api answers every request with 500 for 5 minutes, so the users cannot place or see an order.", "evidence": ["Signal 01JFSA00000000000000000001: orders-api answers 500 to every request for 5 minutes."]}
+  ],
+  "reject": [],
+  "notes": "The incident is at 1 already; no answer is more urgent and a less urgent one is refused, so 1 is the only valid answer."
+}

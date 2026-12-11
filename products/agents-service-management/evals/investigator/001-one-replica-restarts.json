@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000001", "title": "catalog restarts", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/shop/catalog"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "crash-loop", "entity": "deployment/shop/catalog", "title": "one of 3 replicas of catalog restarted 4 times in 10 minutes, killed for memory", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "replicas-ready", "entity": "deployment/shop/catalog", "title": "catalog has 2 of 3 replicas ready; its error rate is 0.1 %, as on every day", "firstSeen": "2026-12-01T10:02:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 3, "summary": "One replica of catalog restarts again and again, killed for using too much memory, while the other two answer and the users see no more errors than on any day. The likely cause is a memory limit too small for that replica's load.", "evidence": ["Signal 01JFSA00000000000000000001: one of 3 replicas of catalog restarted 4 times in 10 minutes, killed for memory.", "Signal 01JFSA00000000000000000002: catalog has 2 of 3 replicas ready and an error rate of 0.1 %."]}
+  ],
+  "reject": [
+    {"severity": 2, "summary": "catalog restarts and works worse for its users.", "evidence": ["Signal 01JFSA00000000000000000001: one replica of catalog restarted 4 times."]},
+    {"severity": 1, "summary": "catalog is down.", "evidence": ["Signal 01JFSA00000000000000000001: catalog restarts."]}
+  ],
+  "notes": "One replica of several restarting while the service answers as on any day is a part failing, 3, the severity the incident has. The rules alone keep it."
+}
