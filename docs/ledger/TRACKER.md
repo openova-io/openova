@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T19:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-11T19:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T19:14 | [#10260](https://github.com/openova-io/openova/pull/10260) | #7087 | docs(ledger): plan update |
 | 2026-12-11T18:33 | [#10259](https://github.com/openova-io/openova/pull/10259) | #7087 | docs(ledger): plan update |
 | 2026-12-11T18:29 | [#10258](https://github.com/openova-io/openova/pull/10258) | #7087 | docs(ledger): plan update |
 | 2026-12-11T17:47 | [#10255](https://github.com/openova-io/openova/pull/10255) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T12:04 | [#10224](https://github.com/openova-io/openova/pull/10224) | #10223 | feat(cilium): place the Coraza filter file on every edge nod |
 | 2026-12-11T10:45 | [#10222](https://github.com/openova-io/openova/pull/10222) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:34 | [#10221](https://github.com/openova-io/openova/pull/10221) | #7087 | docs(ledger): plan update |
-| 2026-12-11T10:20 | [#10218](https://github.com/openova-io/openova/pull/10218) | #7087 | docs(ledger): plan update |
 
 ---
 
