@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T17:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-11T17:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T17:28 | [#10254](https://github.com/openova-io/openova/pull/10254) | #7087 | docs(ledger): plan update |
 | 2026-12-11T17:10 | [#10251](https://github.com/openova-io/openova/pull/10251) | #7087 | docs(ledger): plan update |
 | 2026-12-11T17:00 | [#10250](https://github.com/openova-io/openova/pull/10250) | #10247 | test(release): the release train installs the AI hub and dec |
 | 2026-12-11T16:31 | [#10249](https://github.com/openova-io/openova/pull/10249) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T10:05 | [#10215](https://github.com/openova-io/openova/pull/10215) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:34 | [#10213](https://github.com/openova-io/openova/pull/10213) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:25 | [#10212](https://github.com/openova-io/openova/pull/10212) | #7087 | docs(ledger): plan update |
-| 2026-12-11T14:31 | [#10211](https://github.com/openova-io/openova/pull/10211) | #10210 | test(acceptance): gate checks for the open-banking sandbox j |
 
 ---
 
