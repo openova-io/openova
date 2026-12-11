@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T16:30:08Z` |
+| Last refreshed | `2026-12-11T16:45:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T16:31 | [#10249](https://github.com/openova-io/openova/pull/10249) | #7087 | docs(ledger): plan update |
 | 2026-12-11T16:27 | [#10246](https://github.com/openova-io/openova/pull/10246) | #7087 | docs(ledger): plan update |
 | 2026-12-11T16:20 | [#10244](https://github.com/openova-io/openova/pull/10244) | #7087 | docs(ledger): plan update |
 | 2026-12-11T16:00 | [#10243](https://github.com/openova-io/openova/pull/10243) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T14:31 | [#10211](https://github.com/openova-io/openova/pull/10211) | #10210 | test(acceptance): gate checks for the open-banking sandbox j |
 | 2026-12-11T09:11 | [#10209](https://github.com/openova-io/openova/pull/10209) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:52 | [#10208](https://github.com/openova-io/openova/pull/10208) | #10207 | refactor(agents-service-management): the investigator agent, |
-| 2026-12-11T08:59 | [#10206](https://github.com/openova-io/openova/pull/10206) | #7087 | docs(ledger): plan update |
 
 ---
 
