@@ -40352,7 +40352,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && test \"$(grep -c -x -E \"  path: '/ops(/incidents/[$]id|/judgements)?',\" src/app/router.tsx)\" = 3 && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/ops src/lib/useLiveQuery.test.tsx src/lib/liveStream.test.ts --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/ops/ops\\.test\\.tsx > ' \"$out\")\" = 20 && test \"$(grep -c -E '^ *✓ src/lib/(liveStream\\.test\\.ts > .+ > the operations stream reads the hints of event name incident|useLiveQuery\\.test\\.tsx > useLiveQuery .+ the operations stream \\(AIP-228\\) > )' \"$out\")\" = 4"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && test \"$(grep -c -x -E \"  path: '/ops(/incidents/[$]id|/judgements)?',\" src/app/router.tsx)\" = 3 && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/ops src/lib/useLiveQuery.test.tsx src/lib/liveStream.test.ts --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/ops/ops\\.test\\.tsx > (the incident list /ops > (reads the open incidents first|narrows by state)|an incident /ops/incidents/[$]id > (shows the incident, its timeline|acknowledge posts the action|a person sets the severity in a dialog|merge offers the other open and mitigated|detach posts the signal|a hint of the operations stream for this incident|a refusal of the tier shows in place)|the judgements /ops/judgements > lists the judgements|refusalSentence > shows the service sentence only)' \"$out\")\" = 11 && test \"$(grep -c -E '^ *✓ src/lib/(liveStream\\.test\\.ts > .+ > the operations stream reads the hints of event name incident|useLiveQuery\\.test\\.tsx > useLiveQuery .+ the operations stream \\(AIP-228\\) > )' \"$out\")\" = 4"
   - id: A2
     run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^TestAipG14(Check|CheckFails|NoRun)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: TestAipG14(Check|CheckFails|NoRun) ' <<<\"$out\")\" = 3 && test \"$(grep -c -E '^--- FAIL: ' <<<\"$out\")\" = 0"
   - id: A3
@@ -40364,7 +40364,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The sovereign-admin console serves the operations pages /ops (the incidents), /ops/incidents/$id (one incident with its timeline, its signals and its actions) and /ops/judgements (the judgements), which read again on the operations stream, the Blueprint bp-ops-records offers them as the menu candidate Operations, and gate check AIP-G14 proves their reads and an action on a Sovereign.
 - id: AIP-229
