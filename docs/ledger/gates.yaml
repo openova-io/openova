@@ -709,12 +709,13 @@ checks:
 - id: CLD-G08
   title: A new node is in both load-balancer pools within 2 minutes, with no call from the mothership
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A new node is in both load-balancer pools within 2 minutes, with no call from the mothership
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g08.go
   delivered_by: CLD-152
 - id: CLD-G09
   title: A per-Organization database volume is Bound with the profile's storage class

@@ -200,8 +200,7 @@ func (r secondaryKubeconfigResolution) specAuthoritative() bool {
 // secondaryKubeconfigsForCutover resolves regionKey → on-disk path for
 // every secondary region of dep, as the union of the in-memory
 // dep.secondaryKubeconfigPaths map and the on-disk `<depID>-<regionKey>.yaml`
-// files — the SAME union discoverSecondaryNodeInternalIPs (#5244) trusts,
-// immune to in-memory loss across catalyst-api restarts (#4000).
+// files, immune to in-memory loss across catalyst-api restarts (#4000).
 //
 // #5488 — when dep.ID is empty (a degraded record synthesized after a
 // catalyst-api restart), the on-disk fallback derives the deployment

@@ -148,9 +148,6 @@ func TestCloudCall_TheTableOfTheCallSites(t *testing.T) {
 			creds := map[string]string{}
 			return stamped(creds, StampRecordCloudCall(context.Background(), "huawei", s.named, creds))
 		}, deployment},
-		{"gateway and console ELB members (handler post_handover_gateway_elb.go: RecordCloudCall of the record)", func(s situation) (string, string, error) {
-			return stamped(RecordCloudCall(context.Background(), "huawei", Request{Provider: "huawei", Installation: s.named}, "access_key"))
-		}, deployment},
 		{"retry (handler retry.go: RecordInstallation of the record, then Provision)", func(s situation) (string, string, error) {
 			name, err := RecordInstallation(context.Background(), "huawei", s.named)
 			if err != nil {

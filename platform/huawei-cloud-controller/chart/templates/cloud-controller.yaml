@@ -1,0 +1,221 @@
+{{/*
+cloud-controller: the load-balancer members follow the Node events, from
+inside the Sovereign.
+
+The binary cloud-controller of the catalyst-api image watches the Nodes that
+match cloudController.memberSelector. On the add or delete of such a node, or a
+change of its internal address, it converges the members of the Sovereign's two
+load balancers, "gateway" (host ports 443/80) and "console" (8443/8080), to
+the internal addresses of those nodes through the cloud API. It runs no timer:
+a failed pass is retried by its work queue's backoff. After each pass it
+writes the ConfigMap cloud-controller-status in kube-system (keys gateway and
+console). The members are the edge nodes only, as tofu seeds them at the
+provisioning, so the selector defaults to the edge node label.
+
+It reads the same credential Secret as the route reconciler, mounted as one
+file per key, and runs on the pod network with no Service: nothing listens
+for traffic but the kubelet's health probes on 8081. One replica, and the Lease
+cloud-controller, so one writer works at a time.
+
+GATE: it renders only when the chart is switched on (enabled) AND
+cloudController.image is set; the image must carry /usr/local/bin/cloud-controller.
+*/}}
+{{- if and .Values.enabled .Values.cloudController.image }}
+{{- $cc := .Values.cloudController }}
+{{- $fqdn := required "cloudController.sovereignFQDN is required (the release sets it from SOVEREIGN_FQDN)" $cc.sovereignFQDN }}
+{{- $tls := toString (required "cloudController.cloudAPIInsecureTLS is required (the release sets it from CLOUD_API_INSECURE_TLS)" $cc.cloudAPIInsecureTLS) }}
+{{- if not (has $tls (list "true" "false")) }}
+{{- fail (printf "cloudController.cloudAPIInsecureTLS must be \"true\" or \"false\", not %q" $tls) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cloud-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+    catalyst.openova.io/blueprint: bp-huawei-cloud-controller
+    catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cloud-controller
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+rules:
+  # The member nodes and their internal addresses are the whole cluster-side
+  # input; the members themselves are written on the cloud API.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cloud-controller
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cloud-controller
+subjects:
+  - kind: ServiceAccount
+    name: cloud-controller
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+rules:
+  # Leader election. A create cannot be limited to a name.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["cloud-controller"]
+    verbs: ["get", "update"]
+  # The status ConfigMap, and no other.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["cloud-controller-status"]
+    verbs: ["get", "update"]
+  # The events of the leader election.
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  {{- with $cc.routeCronJob }}
+  # One Job of the route reconciler's CronJob per member change.
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    resourceNames: [{{ . | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-controller
+subjects:
+  - kind: ServiceAccount
+    name: cloud-controller
+    namespace: kube-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloud-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+    catalyst.openova.io/blueprint: bp-huawei-cloud-controller
+    catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bp-huawei-cloud-controller
+      app.kubernetes.io/component: cloud-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bp-huawei-cloud-controller
+        app.kubernetes.io/component: cloud-controller
+    spec:
+      serviceAccountName: cloud-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloud-controller
+          image: {{ $cc.image | quote }}
+          command: ["/usr/local/bin/cloud-controller"]
+          args:
+            - --provider=huawei
+            - {{ printf "--sovereign-fqdn=%s" $fqdn | quote }}
+            - --credentials-dir=/etc/catalyst/cloud-credentials
+            - {{ printf "--member-selector=%s" $cc.memberSelector | quote }}
+            - --cloud-api-insecure-tls={{ $tls }}
+            {{- with $cc.routeCronJob }}
+            - {{ printf "--route-cronjob=kube-system/%s" . | quote }}
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          volumeMounts:
+            - name: cloud-credentials
+              mountPath: /etc/catalyst/cloud-credentials
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        # The route reconciler's Secret, one file per key under the names the
+        # cloud adapter reads.
+        - name: cloud-credentials
+          secret:
+            secretName: vpc-podcidr-route-reconciler-credentials
+            items:
+              - key: HW_AK
+                path: access_key
+              - key: HW_SK
+                path: secret_key
+              - key: HW_PROJECT_ID
+                path: project_id
+              - key: HW_REGION
+                path: region
+              - key: HW_CLOUD
+                path: cloud_api_domain
+{{- end }}

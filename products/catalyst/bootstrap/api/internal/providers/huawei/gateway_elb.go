@@ -79,8 +79,9 @@ const (
 // member sets to the union of primaryIPs + peerIPs at the fixed gateway host
 // ports, and points each pool's health monitor at the same port.
 //
-// It is an exported method on *Provider (mirrors SweepOrphanEIPs) so the
-// handler reaches it via h.huaweiProvider("gateway-elb").
+// It is the lenient form: per-member failures and a missing pool do not fail
+// it. The cloud controller of the Sovereign calls the strict form,
+// ReconcileFrontDoor (front_door.go).
 //
 //   - primaryIPs are the PRIMARY region cluster's node InternalIPs — nodes in
 //     the ELB's own VPC, added as classic subnet members.
@@ -105,7 +106,7 @@ const (
 func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
 	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
 		gatewayELBNameSuffix, gatewayPoolHTTPSSuffix, gatewayPoolHTTPSuffix,
-		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, false /*softSkipMissing*/, progress)
+		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, elbMode{}, progress)
 }
 
 // ReconcileConsoleELBMembers converges the dedicated CONSOLE ELB's member set
@@ -122,7 +123,7 @@ func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds provide
 func (p *Provider) ReconcileConsoleELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
 	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
 		consoleELBNameSuffix, consolePoolHTTPSSuffix, consolePoolHTTPSuffix,
-		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, true /*softSkipMissing*/, progress)
+		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, elbMode{softSkipMissing: true}, progress)
 }
 
 // elbMember is one pool member as returned by the ELB v3 members-list
@@ -134,7 +135,26 @@ type elbMember struct {
 	SubnetID     string `json:"subnet_cidr_id"`
 }
 
-func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN, elbSuffix, poolHTTPSSuffix, poolHTTPSuffix string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale, softSkipMissing bool, progress func(msg string)) (int, error) {
+// elbMode holds the switches that differ between the callers of
+// reconcileELBMembers. The zero value is the behaviour of
+// ReconcileGatewayELBMembers.
+type elbMode struct {
+	// softSkipMissing: no load balancer with the name suffix is (0, nil).
+	softSkipMissing bool
+	// absentIsError: no load balancer with the name suffix is an error that
+	// wraps providers.ErrNoFrontDoor. It wins over softSkipMissing.
+	absentIsError bool
+	// keepPeerMembers: the caller knows the nodes of its own region only, so
+	// the sweep keeps every cross-VPC member (no subnet_cidr_id): those are
+	// the nodes of the other regions, which no caller here enumerated.
+	keepPeerMembers bool
+	// strict: a failed pool, member or health monitor call fails the whole
+	// call after the other pools ran, and so does a load balancer that has
+	// no pool with one of the two pool name suffixes.
+	strict bool
+}
+
+func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN, elbSuffix, poolHTTPSSuffix, poolHTTPSuffix string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, mode elbMode, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -182,7 +202,10 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		}
 	}
 	if gwELBID == "" {
-		if softSkipMissing {
+		if mode.absentIsError {
+			return 0, fmt.Errorf("gateway-elb: no ELB named *%s for %s (elbs=%d): %w", elbSuffix, sovereignFQDN, len(elbs), providers.ErrNoFrontDoor)
+		}
+		if mode.softSkipMissing {
 			// e.g. the console ELB on a console_isolation_enabled=false prov —
 			// there is nothing to reconcile, not a failure.
 			progress(fmt.Sprintf("gateway-elb: no ELB named *%s for %s — nothing to reconcile (soft-skip)", elbSuffix, sovereignFQDN))
@@ -214,6 +237,13 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 	if err := json.Unmarshal(lbResp, &lb); err != nil {
 		return 0, fmt.Errorf("gateway-elb: decode LB %s: %w", gwELBID, err)
 	}
+	// failures holds every failed call past this point; only mode.strict
+	// turns them into the error of the call.
+	var failures []string
+	fail := func(msg string) {
+		progress(msg)
+		failures = append(failures, msg)
+	}
 
 	// 2b. #5244 — peer-region members are cross-VPC IP-type members; the LB
 	// must have ip_target_enable on before their create is accepted. tofu sets
@@ -226,7 +256,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		putBody := []byte(`{"loadbalancer":{"ip_target_enable":true}}`)
 		pResp, pStat, pErr := doSignedRequest(client, hw, http.MethodPut, base+"/loadbalancers/"+gwELBID, putBody)
 		if pErr != nil || pStat >= 400 {
-			progress(fmt.Sprintf("gateway-elb: enable ip_target_enable on LB %s failed (status %d): %s — peer-region member adds skipped this cycle", gwELBID, pStat, snippet(pResp, 200)))
+			fail(fmt.Sprintf("gateway-elb: enable ip_target_enable on LB %s failed (status %d): %s — peer-region member adds skipped this cycle", gwELBID, pStat, snippet(pResp, 200)))
 			for ip := range crossVPC {
 				crossVPC[ip] = false // marker: known peer IP, but not addable now
 			}
@@ -235,7 +265,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		}
 	}
 
-	changed := 0
+	changed, doorPools := 0, 0
 	for _, pl := range lb.LoadBalancer.Pools {
 		// Fetch pool detail (name + healthmonitor_id). NOTE: the pool GET's
 		// inline `members` are ID-only STUBS on HCS (proven live on hw275 —
@@ -243,7 +273,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		// from the dedicated members-list endpoint below.
 		pResp, pStat, perr := doSignedRequest(client, hw, http.MethodGet, base+"/pools/"+pl.ID, nil)
 		if perr != nil || pStat >= 400 {
-			progress(fmt.Sprintf("gateway-elb: get pool %s failed (status %d): %v", pl.ID, pStat, perr))
+			fail(fmt.Sprintf("gateway-elb: get pool %s failed (status %d): %v", pl.ID, pStat, perr))
 			continue
 		}
 		var pool struct {
@@ -253,7 +283,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 			} `json:"pool"`
 		}
 		if err := json.Unmarshal(pResp, &pool); err != nil {
-			progress(fmt.Sprintf("gateway-elb: decode pool %s failed: %v", pl.ID, err))
+			fail(fmt.Sprintf("gateway-elb: decode pool %s failed: %v", pl.ID, err))
 			continue
 		}
 
@@ -268,6 +298,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 			// these two — but skip defensively rather than mis-port a member).
 			continue
 		}
+		doorPools++
 		if desired <= 0 {
 			continue
 		}
@@ -275,14 +306,14 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		// Fetch the pool's full member objects (address + port + subnet).
 		mResp, mStat, merr := doSignedRequest(client, hw, http.MethodGet, base+"/pools/"+pl.ID+"/members", nil)
 		if merr != nil || mStat >= 400 {
-			progress(fmt.Sprintf("gateway-elb: list members of pool %s failed (status %d): %v", pl.ID, mStat, merr))
+			fail(fmt.Sprintf("gateway-elb: list members of pool %s failed (status %d): %v", pl.ID, mStat, merr))
 			continue
 		}
 		var members struct {
 			Members []elbMember `json:"members"`
 		}
 		if err := json.Unmarshal(mResp, &members); err != nil {
-			progress(fmt.Sprintf("gateway-elb: decode members of pool %s failed: %v", pl.ID, err))
+			fail(fmt.Sprintf("gateway-elb: decode members of pool %s failed: %v", pl.ID, err))
 			continue
 		}
 
@@ -301,6 +332,12 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 				present[m.Address] = true
 				continue
 			}
+			// A cross-VPC member with an address at the pool's port is a node
+			// of another region; an empty address or another port is stale.
+			if mode.keepPeerMembers && m.SubnetID == "" && m.Address != "" && m.ProtocolPort == desired {
+				progress(fmt.Sprintf("gateway-elb: pool %s: cross-VPC member %q:%d belongs to another region — keeping", pool.Pool.Name, m.Address, m.ProtocolPort))
+				continue
+			}
 			if !sweepStale {
 				progress(fmt.Sprintf("gateway-elb: pool %s: member %q:%d not in the enumerated node set, but region enumeration was incomplete — keeping (adds-only cycle)", pool.Pool.Name, m.Address, m.ProtocolPort))
 				continue
@@ -308,7 +345,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 			// Stale member (node gone, wrong port, or empty address).
 			_, dStat, dErr := doSignedRequest(client, hw, http.MethodDelete, base+"/pools/"+pl.ID+"/members/"+m.ID, nil)
 			if dErr != nil || (dStat >= 400 && dStat != http.StatusNotFound) {
-				progress(fmt.Sprintf("gateway-elb: pool %s: delete stale member %s (%q:%d) failed (status %d): %v", pool.Pool.Name, m.ID, m.Address, m.ProtocolPort, dStat, dErr))
+				fail(fmt.Sprintf("gateway-elb: pool %s: delete stale member %s (%q:%d) failed (status %d): %v", pool.Pool.Name, m.ID, m.Address, m.ProtocolPort, dStat, dErr))
 				continue
 			}
 			progress(fmt.Sprintf("gateway-elb: pool %s: stale member %q:%d removed", pool.Pool.Name, m.Address, m.ProtocolPort))
@@ -333,7 +370,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 			body := gatewayMemberCreateBody(ip, desired, subnet)
 			cResp, cStat, cErr := doSignedRequest(client, hw, http.MethodPost, base+"/pools/"+pl.ID+"/members", body)
 			if cErr != nil || cStat >= 400 {
-				progress(fmt.Sprintf("gateway-elb: pool %s: add member %s:%d failed (status %d): %s", pool.Pool.Name, ip, desired, cStat, snippet(cResp, 200)))
+				fail(fmt.Sprintf("gateway-elb: pool %s: add member %s:%d failed (status %d): %s", pool.Pool.Name, ip, desired, cStat, snippet(cResp, 200)))
 				continue
 			}
 			kind := "member"
@@ -351,13 +388,21 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 			hmBody := []byte(fmt.Sprintf(`{"healthmonitor":{"monitor_port":%d}}`, desired))
 			hResp, hStat, hErr := doSignedRequest(client, hw, http.MethodPut, base+"/healthmonitors/"+pool.Pool.HealthMonitorID, hmBody)
 			if hErr != nil || hStat >= 400 {
-				progress(fmt.Sprintf("gateway-elb: pool %s: monitor repoint→%d failed (status %d): %s", pool.Pool.Name, desired, hStat, snippet(hResp, 200)))
+				fail(fmt.Sprintf("gateway-elb: pool %s: monitor repoint→%d failed (status %d): %s", pool.Pool.Name, desired, hStat, snippet(hResp, 200)))
 			} else {
 				progress(fmt.Sprintf("gateway-elb: pool %s: monitor →%d", pool.Pool.Name, desired))
 			}
 		}
 	}
 
+	if mode.strict {
+		if doorPools == 0 {
+			failures = append(failures, fmt.Sprintf("gateway-elb: LB %s has no pool named *%s or *%s", gwELBID, poolHTTPSSuffix, poolHTTPSuffix))
+		}
+		if len(failures) > 0 {
+			return changed, fmt.Errorf("gateway-elb: LB %s: %d failure(s): %s", gwELBID, len(failures), strings.Join(failures, "; "))
+		}
+	}
 	return changed, nil
 }
 

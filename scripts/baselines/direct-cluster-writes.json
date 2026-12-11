@@ -22,6 +22,13 @@
       "reason": "the inventory controller is the only writer of Machine objects and of the status of a MachineSource; both are observations of the cluster, never intent, and never go to Git"
     },
     {
+      "count": 3,
+      "metric": "K",
+      "owner": "CLD",
+      "path": "products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go",
+      "reason": "the cloud controller writes its own status ConfigMap and starts one Job of the route CronJob per member change; the status is an observation and the Job a run record, never intent, and never go to Git"
+    },
+    {
       "count": 6,
       "metric": "K",
       "owner": "INF",

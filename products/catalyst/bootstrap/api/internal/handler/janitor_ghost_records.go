@@ -104,6 +104,21 @@ func apiserverReachable(ctx context.Context, kcPath string) (reachable bool, pro
 	return true, true
 }
 
+// clientsetFromKubeconfigPath reads and parses a kubeconfig file into a
+// clientset with a short timeout (20s).
+func (h *Handler) clientsetFromKubeconfigPath(path string) (kubernetes.Interface, error) {
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	restCfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	restCfg.Timeout = 20 * time.Second
+	return kubernetes.NewForConfig(restCfg)
+}
+
 // cleanGhostRecords scans in-memory deployments for ghosts (live-claimed status
 // but apiserver persistently unreachable + old) and, in destructive mode,
 // reaps the record + kubeconfig + tofu workdir. Returns the number reaped

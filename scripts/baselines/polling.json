@@ -40,7 +40,6 @@
       "products/catalyst/bootstrap/api/internal/handler/handover_export_retry.go": 2,
       "products/catalyst/bootstrap/api/internal/handler/phase1_watch.go": 3,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/wipe.go": 1,
       "products/catalyst/bootstrap/api/internal/provisioner/provisioner.go": 1

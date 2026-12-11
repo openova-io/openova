@@ -84,6 +84,12 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /machine-controller ./
 # and goes out only as JSON on standard input and output (CLD-107).
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /provider-identity ./cmd/provider-identity \
     && upx -q --best --lzma /provider-identity
+# cloud-controller: keeps the members of the Sovereign's load balancers in
+# step with its nodes, from inside the Sovereign. The chart
+# bp-huawei-cloud-controller runs it from this image with the command
+# /usr/local/bin/cloud-controller (CLD-152).
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /cloud-controller ./cmd/cloud-controller \
+    && upx -q --best --lzma /cloud-controller
 
 # ---------- Stage 2: download + verify the OpenTofu CLI ----------
 # The catalyst-api Pod IS the OpenTofu runner — provisioner.runTofu() execs
@@ -152,6 +158,7 @@ COPY --from=build /catalyst-api /catalyst-api
 COPY --from=build /catalyst-dns /usr/local/bin/catalyst-dns
 COPY --from=build /machine-controller /usr/local/bin/machine-controller
 COPY --from=build /provider-identity /usr/local/bin/provider-identity
+COPY --from=build /cloud-controller /usr/local/bin/cloud-controller
 
 # Bundle the canonical OpenTofu module(s). provisioner.stageModule() copies these
 # .tf / .tftpl files into a per-deployment workdir at Launch; the path is
