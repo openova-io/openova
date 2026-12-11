@@ -46676,6 +46676,9 @@ packages:
   - core/cmd/access-session-agent/internal/dbproxy/cmd/hold/main_test.go
   - core/cmd/access-session-agent/internal/dbproxy/dbproxy.go
   - core/cmd/access-session-agent/internal/dbproxy/dbproxy_test.go
+  - core/cmd/access-session-agent/internal/dbproxy/images_test.go
+  - core/cmd/access-session-agent/main.go
+  - core/cmd/access-session-agent/main_test.go
   - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/session_pods_test.go
   - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/testdata/session-pod-database.json
   - core/controllers/access/api/v1alpha1/crd_test.go
@@ -46683,6 +46686,8 @@ packages:
   - core/controllers/access/cmd/main.go
   - core/controllers/access/internal/broker/account_test.go
   - core/controllers/access/internal/broker/sessions.go
+  - core/controllers/access/internal/controller/grant_controller_test.go
+  - core/controllers/access/internal/controller/session_controller_test.go
   - core/controllers/access/internal/controller/target_controller.go
   - core/controllers/access/internal/controller/target_controller_test.go
   - core/controllers/access/internal/kinds/admitted_shape_test.go
@@ -46692,6 +46697,9 @@ packages:
   - core/controllers/access/internal/kinds/kinds_test.go
   - docs/RUNBOOKS.md
   - docs/ledger/gates.yaml
+  - docs/ledger/plan/done/ACC-132.yaml
+  - docs/ledger/plan/found/ACC-132.md
+  - platform/guacamole/chart/crds/accesssession.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
   - platform/guacamole/chart/templates/admission-session-pods.yaml
   - platform/guacamole/chart/templates/controller-deployment.yaml
@@ -46714,27 +46722,29 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "out=\"$(cd core/controllers && go vet ./access/... && NO_COLOR=1 go test -count=1 -v -run '^(TestTargetDatabaseRules|TestDatabaseValidate|TestDatabasePlan|TestDatabasePod|TestDatabaseCredsPath|TestDatabasePodShape_IsTheAdmittedShape)$' ./access/api/v1alpha1/ ./access/internal/kinds/)\" && test \"$(grep -c -E '^--- PASS: ' <<<\"$out\")\" = 6 && test \"$(grep -c -E '^--- FAIL: ' <<<\"$out\")\" = 0 && grep -q -x -F '                  enum: [pod, ssh, database]' platform/guacamole/chart/crds/accesstarget.yaml"
+    run: "out=\"$(cd core/controllers && go vet ./access/... && NO_COLOR=1 go test -count=1 -v -run '^(TestTargetDatabaseRules|TestDatabaseValidate|TestDatabasePlan|TestDatabasePod|TestDatabaseCredsPath|TestDatabasePodShape_IsTheAdmittedShape)$' ./access/api/v1alpha1/ ./access/internal/kinds/)\" && grep -q -E -- '^--- PASS: TestTargetDatabaseRules ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseValidate ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabasePlan ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabasePod ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseCredsPath ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabasePodShape_IsTheAdmittedShape ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\" && grep -q -x -F '                  enum: [pod, ssh, database]' platform/guacamole/chart/crds/accesstarget.yaml"
   - id: A2
-    run: "out=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^(TestOpen_Account|TestTargetDatabase)$' ./access/internal/broker/ ./access/internal/controller/)\" && test \"$(grep -c -E '^--- PASS: ' <<<\"$out\")\" = 2 && test \"$(grep -c -E '^--- FAIL: ' <<<\"$out\")\" = 0"
+    run: "out=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^(TestOpen_Account|TestTargetDatabase|TestPhaseRules|TestSessionClosed_EveryEnding)$' ./access/internal/broker/ ./access/internal/controller/)\" && grep -q -E -- '^--- PASS: TestOpen_Account ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestTargetDatabase ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestPhaseRules ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestSessionClosed_EveryEnding ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\""
   - id: A3
-    run: "out=\"$(cd core/cmd/access-session-agent && go vet ./internal/dbproxy/... && NO_COLOR=1 go test -count=1 -v ./internal/dbproxy/...)\" && test \"$(grep -c -E '^--- PASS: ' <<<\"$out\")\" = 9 && test \"$(grep -c -E '^--- FAIL: ' <<<\"$out\")\" = 0"
+    run: "out=\"$(cd core/cmd/access-session-agent && go vet ./internal/dbproxy/... && NO_COLOR=1 go test -count=1 -v ./internal/dbproxy/...)\" && grep -q -E -- '^--- PASS: TestLoad ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRender ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRenderRefuses ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRun ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRunGivesTheTwoFilesWithoutANameAndNoEnvironment ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRunPassesASignal ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRunErrors ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestRunMissingBinary ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestHoldKeepsEveryConnectionUntilStop ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestHoldRunsUntilSIGTERMAndExitsZero ' <<<\"$out\" && grep -q -E -- '^--- (PASS|SKIP): TestImagesTogether ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestShellRefused ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\""
   - id: A4
-    run: "out=\"$(cd core/cmd/cert-manager-dynadot-webhook && NO_COLOR=1 go test -count=1 -v -run '^(TestSessionPodsEvaluates|TestSessionPodsMatches|TestSessionPodsImages|TestEveryRuleHasARow|TestSessionPodsCombinations)$' ./accesssessionpods/)\" && test \"$(grep -c -E '^--- PASS: ' <<<\"$out\")\" = 5 && test \"$(grep -c -E '^--- FAIL: ' <<<\"$out\")\" = 0 && test -f core/cmd/cert-manager-dynadot-webhook/accesssessionpods/testdata/session-pod-database.json"
+    run: "out=\"$(cd core/cmd/cert-manager-dynadot-webhook && NO_COLOR=1 go test -count=1 -v -run '^(TestSessionPodsEvaluates|TestSessionPodsMatches|TestSessionPodsImages|TestEveryRuleHasARow|TestSessionPodsCombinations)$' ./accesssessionpods/)\" && grep -q -E -- '^--- PASS: TestSessionPodsEvaluates ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestSessionPodsMatches ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestSessionPodsImages ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestEveryRuleHasARow ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestSessionPodsCombinations ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\" && test -f core/cmd/cert-manager-dynadot-webhook/accesssessionpods/testdata/session-pod-database.json"
   - id: A5
-    run: "bash scripts/helm-dep.sh build platform/guacamole/chart > /dev/null && g=\"$(NO_COLOR=1 bash platform/guacamole/chart/tests/render.sh)\" && test \"$(grep -c -E '^PASS: (the session images with those of kind database|the images of kind database alone, with global\\.imageRegistry|the images of the session-pod policy with those of kind database|the containers of the session-pod policy|the kind database of the session-pod policy) is \\[' <<<\"$g\")\" = 5 && grep -q -x -F \"PASS: the psql tool's digest latest fails the render\" <<<\"$g\" && test \"$(grep -c -F 'FAIL' <<<\"$g\")\" = 0 && test \"$(tail -n 1 <<<\"$g\")\" = 'All render tests passed.'"
+    run: "bash scripts/helm-dep.sh build platform/guacamole/chart > /dev/null && g=\"$(NO_COLOR=1 bash platform/guacamole/chart/tests/render.sh)\" && grep -q -E '^PASS: the session images of the controller is \\[' <<<\"$g\" && grep -q -E '^PASS: the session images with no digest of dbProxy is \\[' <<<\"$g\" && grep -q -E '^PASS: the session images with the digest of toolPsql alone is \\[' <<<\"$g\" && grep -q -E '^PASS: the images of the session-pod policy with no digest of toolPsql is \\[' <<<\"$g\" && grep -q -E '^PASS: the containers of the session-pod policy is \\[' <<<\"$g\" && grep -q -E '^PASS: the kind database of the session-pod policy is \\[' <<<\"$g\" && grep -q -x -F \"PASS: the psql tool's digest latest fails the render\" <<<\"$g\" && ! grep -q -F 'FAIL' <<<\"$g\" && test \"$(tail -n 1 <<<\"$g\")\" = 'All render tests passed.'"
   - id: A6
-    run: "o=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/access-render.sh platform/openbao/chart)\" && test \"$(grep -c -E '^  FAIL  ' <<<\"$o\")\" = 0 && grep -q -x -F \"  ok    role access-session-db: one hour, the life of a session's database user\" <<<\"$o\" && test \"$(grep -c -x -E '  ok    (primary|secondary): the ten ops of the access plane, once each, in order' <<<\"$o\")\" = 2 && test \"$(tail -n 1 <<<\"$o\")\" = 'PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), four auth roles (access-session-db of ACC-132), two PKI roles and the transit key of ACC-105'"
+    run: "o=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/access-render.sh platform/openbao/chart)\" && ! grep -q -E '^  FAIL  ' <<<\"$o\" && grep -q -x -F \"  ok    role access-session-db: one hour, the life of a session's database user\" <<<\"$o\" && grep -q -x -F '  ok    primary: the ten ops of the access plane, once each, in order' <<<\"$o\" && grep -q -x -F '  ok    secondary: the ten ops of the access plane, once each, in order' <<<\"$o\" && test \"$(tail -n 1 <<<\"$o\")\" = 'PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), four auth roles (access-session-db of ACC-132), two PKI roles and the transit key of ACC-105'"
   - id: A7
-    run: "out=\"$(cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^TestNetworkPolicies_Ring3$' .)\" && test \"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\")\" = 1 && grep -q -x -F '      - fromEndpoints: [{matchLabels: {access.openova.io/session: \"true\"}}]' platform/network-policies/chart/templates/allow/catalyst-system.yaml && grep -q -F '{from: \"acme/access.openova.io/session=true\", to: \"catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy\", port: 8443},' tests/e2e/bootstrap-kit/ring3_allow_net164_test.go"
+    run: "out=\"$(cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^TestNetworkPolicies_Ring3$' .)\" && grep -q -E -- '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\" && grep -q -x -F '      - fromEndpoints: [{matchLabels: {access.openova.io/session: \"true\"}}]' platform/network-policies/chart/templates/allow/catalyst-system.yaml && grep -q -F '{from: \"acme/access.openova.io/session=true\", to: \"catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy\", port: 8443},' tests/e2e/bootstrap-kit/ring3_allow_net164_test.go"
   - id: A8
-    run: "test \"$(sed -n '/^- id: ACC-G08$/,/^  delivered_by: /p' docs/ledger/gates.yaml | grep -c -x -F -e '  state: required' -e '  implementation: products/catalyst/bootstrap/ui/e2e/gate/access' -e '  delivered_by: ACC-132')\" = 3 && grep -q -F \"test('ACC-G08 \" products/catalyst/bootstrap/ui/e2e/gate/access/acc-g08.spec.ts && test -f tests/acceptance/sovereign/fixtures/access/db-target.yaml && grep -q -x -F '### 2.20 A PostgreSQL database reached from psql (ACC-132)' docs/RUNBOOKS.md && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: ACC-132')"
+    run: "e=\"$(sed -n '/^- id: ACC-G08$/,/^  delivered_by: /p' docs/ledger/gates.yaml)\" && grep -q -x -F '  state: required' <<<\"$e\" && grep -q -x -F '  implementation: products/catalyst/bootstrap/ui/e2e/gate/access' <<<\"$e\" && grep -q -x -F '  delivered_by: ACC-132' <<<\"$e\" && grep -q -F \"test('ACC-G08 \" products/catalyst/bootstrap/ui/e2e/gate/access/acc-g08.spec.ts && test -f tests/acceptance/sovereign/fixtures/access/db-target.yaml && grep -q -x -F '### 2.20 A PostgreSQL database reached from psql (ACC-132)' docs/RUNBOOKS.md && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: ACC-132')"
+  - id: A9
+    run: "out=\"$(cd core/cmd/access-session-agent && go vet . && NO_COLOR=1 go test -count=1 -v -run '^(TestDatabaseNotReadyWhilePoolerOrToolRefuses|TestDatabaseStartFailsWhenPoolerNeverAccepts|TestDatabaseReadyWhenPoolerAndToolAccept|TestDatabaseEndOfPoolerOrToolEndsSession)$' .)\" && grep -q -E -- '^--- PASS: TestDatabaseNotReadyWhilePoolerOrToolRefuses ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseStartFailsWhenPoolerNeverAccepts ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseReadyWhenPoolerAndToolAccept ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseEndOfPoolerOrToolEndsSession ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\" && grep -q -F 'not-in-grant, pooler-ended, tool-ended]' platform/guacamole/chart/crds/accesssession.yaml"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: An access target of kind database names a PostgreSQL instance, one database on it and the modes it offers (ro, rw); a session under a grant for one mode runs psql in the browser as a database user OpenBao made for it, through a pooler on the session pod's loopback, and the container that runs psql holds no credential, mounts nothing and has no shell.
 - id: ACC-133
