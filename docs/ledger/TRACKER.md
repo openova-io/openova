@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T05:45:04Z` |
+| Last refreshed | `2026-12-11T06:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9721](https://github.com/openova-io/openova/issues/9721) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 | [#9723](https://github.com/openova-io/openova/issues/9723) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 | [#9729](https://github.com/openova-io/openova/issues/9729) | SEC-229 The hand-over identity may write the cloud values into each reader's pre | Other |
 | [#9735](https://github.com/openova-io/openova/issues/9735) | CLD-162 The Huawei module and adapter take installation values as inputs | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10183](https://github.com/openova-io/openova/issues/10183) | SVC-330 Native PostgreSQL | Other |
 | [#10187](https://github.com/openova-io/openova/issues/10187) | AIP-228 Console pages: incident list, incident with timeline and actions, judgem | Other |
 | [#10197](https://github.com/openova-io/openova/issues/10197) | BSS-122 On a Sovereign the engine settles invoices from the wallet | Other |
+| [#10200](https://github.com/openova-io/openova/issues/10200) | ACC-131 Kind ssh with signed certificates | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T05:49 | [#10199](https://github.com/openova-io/openova/pull/10199) | #7087 | docs(ledger): plan update |
 | 2026-12-11T05:16 | [#10196](https://github.com/openova-io/openova/pull/10196) | #7087 | docs(ledger): plan update |
 | 2026-12-11T04:26 | [#10195](https://github.com/openova-io/openova/pull/10195) | #7087 | docs(ledger): plan update |
 | 2026-12-11T03:50 | [#10194](https://github.com/openova-io/openova/pull/10194) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T02:48 | [#10164](https://github.com/openova-io/openova/pull/10164) | #10163 | refactor(organization): delete the org-tenants Flux source;  |
 | 2026-12-10T18:35 | [#10162](https://github.com/openova-io/openova/pull/10162) | #7087 | docs(ledger): plan update |
 | 2026-12-10T17:29 | [#10160](https://github.com/openova-io/openova/pull/10160) | #7087 | docs(ledger): plan update |
-| 2026-12-10T17:22 | [#10159](https://github.com/openova-io/openova/pull/10159) | #7087 | docs(ledger): plan update |
 
 ---
 
