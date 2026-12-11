@@ -780,6 +780,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	} else if credit.Pods > 0 {
 		r.Log.Info("classless platform credit on plan-quota", "org", org.Spec.Slug, "credit", credit.String())
 	}
+	// NET-171 — the fence's exception org-fence-authz follows the
+	// Organization's declared state: it is rendered while
+	// spec.tenantPublic.passthroughHosts holds the open-banking label, and
+	// removed when it no longer does. No pod is read: the policy itself admits
+	// the sign-in service only to pods labelled
+	// fingate.openova.io/listener=authz, so it opens nothing while none runs.
+	authzListener := gitops.DeclaresAuthzListener(org.Spec.TenantPublic.PassthroughHosts)
 	tenantInputs, err := r.orgTenantInputs(ctx, &org)
 	if errors.Is(err, errRetiredSourceLive) {
 		return fail(retiredSourceHoldReason, err.Error())
@@ -813,6 +820,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterHelmRepoNamespace: r.VClusterHelmRepoNamespace,
 		VClusterImageRegistry:     r.VClusterImageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
+		AuthzListener:             authzListener,
 	})
 	if err != nil {
 		return fail("ManifestRenderFailed", err.Error())
@@ -825,6 +833,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// The manifests are committed in one commit per scope: the intent
 	// placeholder with org-intent, every other file with org-rendered.
 	var renderedFiles, intentFiles []gitwrite.FileChange
+	retired := gitops.RetiredHostAppsDocs(manifests) // NET-171: deleted in both trees and unindexed in this commit
+	var listedRetired []string                       // the retired docs the shared index still lists: only these are deleted
 	paths := make([]string, 0, len(manifests))
 	for path := range manifests {
 		paths = append(paths, path)
@@ -875,7 +885,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					return fail("GitopsWriteFailed",
 						fmt.Sprintf("decode %s: %s", path, derr))
 				}
-				merge := gitops.MergeHostAppsKustomizationIndex
+				if path == gitops.SharedHostAppsDir+"/kustomization.yaml" {
+					for _, doc := range retired {
+						if gitops.IndexLists(string(existingBytes), doc) {
+							listedRetired = append(listedRetired, doc)
+						}
+					}
+				}
+				merge := func(o, c string) (string, bool) { return gitops.MergeHostAppsIndexWithout(o, c, retired) }
 				if path == "vcluster/apps/kustomization.yaml" {
 					merge = gitops.MergeAppsKustomizationIndex
 				}
@@ -900,6 +917,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		} else {
 			renderedFiles = append(renderedFiles, f)
 		}
+	}
+	// The deletes and the index edit that drops the entry go in ONE commit, so
+	// the shared index lists a retired doc exactly while its files exist: a
+	// steady state without the doc reads no file of it.
+	for _, doc := range listedRetired {
+		renderedFiles = append(renderedFiles, gitwrite.FileChange{Path: gitops.SharedHostAppsDir + "/" + doc, Op: gitwrite.OpDelete},
+			gitwrite.FileChange{Path: gitops.RegionBaselineHostAppsDir + "/" + doc, Op: gitwrite.OpDelete})
 	}
 	if r.GitWriter == nil {
 		return fail("GitopsWriteFailed", "no commit library configured (GitWriter)")

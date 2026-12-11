@@ -236,7 +236,7 @@ func TestESOStores_MergedIntoAnExistingIndex(t *testing.T) {
 	existing := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n" +
 		"  - app-wordpress-hostroute.yaml\n  - ciliumnetworkpolicy.yaml\n  - org-fence-api.yaml\n  - org-fence.yaml\n  - provisioning-rbac.yaml\n"
 	out := esoRender(t, "acme", "m")
-	merged, changed := MergeHostAppsKustomizationIndex(existing, string(out[SharedHostAppsDir+"/kustomization.yaml"]))
+	merged, changed := MergeHostAppsIndexWithout(existing, string(out[SharedHostAppsDir+"/kustomization.yaml"]), nil)
 	if !changed {
 		t.Fatalf("merge into an index without %s reported no change", esoStoresDoc)
 	}

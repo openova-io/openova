@@ -36,11 +36,11 @@ func MergeAppsKustomizationIndex(existing, rendered string) (merged string, chan
 	return mergeKustomizationResources(existing, rendered, []string{ciliumNetworkPolicyDoc})
 }
 
-// MergeHostAppsKustomizationIndex merges the controller's rendered
-// `vcluster/host-apps/kustomization.yaml` baseline into the existing (possibly
-// funnel-merged) index.
-func MergeHostAppsKustomizationIndex(existing, rendered string) (merged string, changed bool) {
-	return mergeKustomizationResources(existing, rendered, nil)
+// IndexLists reports whether the kustomization document index lists doc among
+// its resources (NET-171: the retired docs the controller deletes).
+func IndexLists(index, doc string) bool {
+	_, listed := parseKustomizationResources(index)[doc]
+	return listed
 }
 
 // mergeKustomizationResources unions the resource entries of `existing` and

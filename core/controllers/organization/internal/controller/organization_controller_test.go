@@ -224,6 +224,13 @@ type giteaServer struct {
 	// assert zero post-steady-state writes.
 	createOrgs, createRepos, createFiles, updateFiles int
 
+	// batches records every batch commit that landed, one "op key" entry per
+	// file; reads counts the GETs of each file key (NET-171: the deletes and
+	// the index edit land in one commit, and a steady state reads no retired
+	// file).
+	batches [][]string
+	reads   map[string]int
+
 	server *httptest.Server
 }
 
@@ -239,6 +246,7 @@ func newGiteaServer(t *testing.T) *giteaServer {
 		repos:       map[string]gitea.Repo{},
 		files:       map[string]fileEntry{},
 		collideOnce: map[string]bool{},
+		reads:       map[string]int{},
 	}
 	gs.server = httptest.NewServer(http.HandlerFunc(gs.handle))
 	t.Cleanup(gs.server.Close)
@@ -331,6 +339,12 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var written []map[string]string
+		batch := make([]string, 0, len(body.Files))
+		for _, f := range body.Files {
+			key := ownerRepo + "/" + f.Path
+			batch = append(batch, f.Operation+" "+key)
+		}
+		g.batches = append(g.batches, batch)
 		for _, f := range body.Files {
 			key := ownerRepo + "/" + f.Path
 			switch f.Operation {
@@ -429,6 +443,7 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 
 		switch r.Method {
 		case http.MethodGet:
+			g.reads[key]++
 			f, ok := g.files[key]
 			if !ok {
 				http.Error(w, "not found", http.StatusNotFound)

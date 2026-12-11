@@ -34,7 +34,14 @@ token, userinfo and certificate endpoints of the identity provider
 catalyst-pin); the shared PostgreSQL of namespace shared-data, of either
 region, on 5432 (externalDatabase.host of slot 09 when
 SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER is false); OpenBao on 8200 (the seed and
-birth Jobs); the API server (the seed and birth Jobs).
+birth Jobs); the API server (the seed and birth Jobs); on 8081, of either
+region, the authorization listener of the open-banking product in an
+Organization, its pods alone by their label fingate.openova.io/listener=authz
+(the consent step of the realm asks it for the grant, authz-url of
+platform/keycloak/extensions/fapi-consent; the listener of
+products/fingate/cmd/fingate-api). The Organization's fence admits Keycloak
+on that port only where the controller of the Organizations finds such a pod
+(org-fence-authz).
 Beside it the chart's NetworkPolicies keycloak and keycloak-postgresql of the
 bundled charts select the Keycloak and PostgreSQL pods and let every source
 in on 8080 and 5432 and every flow out; Cilium admits the union, so for those
@@ -64,5 +71,7 @@ egress:
     toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {fingate.openova.io/listener: authz}, matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

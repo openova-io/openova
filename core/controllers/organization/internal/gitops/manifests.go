@@ -159,6 +159,15 @@ type Inputs struct {
 	// Empty = DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
 
+	// AuthzListener (NET-171) is true when the Organization declares the
+	// open-banking product (DeclaresAuthzListener: its
+	// spec.tenantPublic.passthroughHosts holds "fingate"), whose authorization
+	// listener Keycloak's consent step dials on 8081. It renders the exception
+	// org-fence-authz (orgFenceAuthzTemplate) and takes the pods labelled
+	// fingate.openova.io/listener=authz out of the fence's own selector. False
+	// renders neither.
+	AuthzListener bool
+
 	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
 	// Certificate of a signup-funnel Organization (org_tenant.go); nil
 	// renders neither.
@@ -1857,11 +1866,51 @@ func ParseOrgFenceAllowNamespaces(value string) ([]string, error) {
 }
 
 // orgFenceDoc and orgFenceAPIDoc are the host-apps-tree filenames of the two
-// fence objects.
+// fence objects; orgFenceAuthzDoc that of the exception for the authorization
+// listener of the open-banking product (NET-171).
 const (
-	orgFenceDoc    = "org-fence.yaml"
-	orgFenceAPIDoc = "org-fence-api.yaml"
+	orgFenceDoc      = "org-fence.yaml"
+	orgFenceAPIDoc   = "org-fence-api.yaml"
+	orgFenceAuthzDoc = "org-fence-authz.yaml"
 )
+
+// AuthzProductHost is the label of spec.tenantPublic.passthroughHosts that the
+// open-banking product's install writes for the Organization (NET-171): while
+// the Organization declares it, the fence's exception org-fence-authz is
+// rendered.
+const AuthzProductHost = "fingate"
+
+// DeclaresAuthzListener reports whether the Organization's passthrough hosts
+// declare the open-banking product, whose authorization listener the
+// exception admits the sign-in service to. It reads the declared state only:
+// the policy itself selects the listener's pods, so it opens nothing while
+// none runs.
+func DeclaresAuthzListener(passthroughHosts []string) bool {
+	for _, host := range passthroughHosts {
+		if host == AuthzProductHost {
+			return true
+		}
+	}
+	return false
+}
+
+// RetiredHostAppsDocs names the host-apps documents an earlier render may have
+// written and this one leaves out: the exception of an Organization that no
+// longer declares the open-banking product (NET-171).
+func RetiredHostAppsDocs(files map[string][]byte) (retired []string) {
+	if _, ok := files[SharedHostAppsDir+"/"+orgFenceAuthzDoc]; !ok {
+		retired = append(retired, orgFenceAuthzDoc)
+	}
+	return retired
+}
+
+// MergeHostAppsIndexWithout merges the controller's rendered
+// `vcluster/host-apps/kustomization.yaml` baseline into the existing (possibly
+// funnel-merged) index, less the retired documents, which the union never
+// prunes.
+func MergeHostAppsIndexWithout(existing, rendered string, retired []string) (string, bool) {
+	return mergeKustomizationResources(existing, rendered, retired)
+}
 
 const orgFenceTemplate = `apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -1879,6 +1928,12 @@ spec:
         operator: Exists
       - key: access.openova.io/session
         operator: DoesNotExist
+{{- if .AuthzListener }}
+      - key: fingate.openova.io/listener
+        operator: NotIn
+        values:
+          - "authz"
+{{- end }}
   enableDefaultDeny:
     ingress: false
     egress: false
@@ -1894,7 +1949,11 @@ spec:
               values:
                 - {{ .Slug | quote }}
                 - "flux-system"
-  egressDeny:
+` + orgFenceEgressDeny
+
+// orgFenceEgressDeny is the egress part of the fence, which org-fence and its
+// exception org-fence-authz both carry.
+const orgFenceEgressDeny = `  egressDeny:
     - toEndpoints:
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace
@@ -1930,6 +1989,87 @@ spec:
         - host
         - remote-node
 `
+
+// orgFenceAuthzTemplate (NET-171) is the fence's exception for the
+// authorization listener of the open-banking product: the pods synced out of
+// the vCluster with the label fingate.openova.io/listener=authz, which org-fence
+// leaves out of its selector while this object stands; while no such pod runs
+// it admits nothing, so a label alone, in an Organization that does not
+// declare the product, opens nothing. Keycloak's consent step
+// asks the listener for the grant on 8081 (authz-url of
+// platform/keycloak/extensions/fapi-consent; the listener of
+// products/fingate/cmd/fingate-api), so it admits the namespace keycloak, of
+// either region, on 8081/TCP and denies it every other port; every other
+// namespace but the Organization's own and flux-system stays denied as by
+// org-fence, and the egress is org-fence's. A deny wins over every allow, so the
+// ingress allow is what the synced default-deny NetworkPolicy of the vCluster
+// needs to let Keycloak in.
+const orgFenceAuthzTemplate = `apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: org-fence-authz
+  namespace: {{ .AppNamespace }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    catalyst.openova.io/component: org-fence
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: vcluster.loft.sh/managed-by
+        operator: Exists
+      - key: access.openova.io/session
+        operator: DoesNotExist
+      - key: fingate.openova.io/listener
+        operator: In
+        values:
+          - "authz"
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: keycloak
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .Slug | quote }}
+                - "flux-system"
+                - "keycloak"
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: keycloak
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "1"
+              endPort: 8080
+              protocol: ANY
+            - port: "8082"
+              endPort: 65535
+              protocol: ANY
+            - port: "8081"
+              protocol: UDP
+            - port: "8081"
+              protocol: SCTP
+` + orgFenceEgressDeny
 
 const orgFenceAPITemplate = `apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -2340,6 +2480,10 @@ type renderView struct {
 	FenceExemptions     []fenceExemption
 	AgentRuntimeCallers []agentRuntimeCaller
 	AgentRuntimeAPIPort int
+
+	// NET-171. AuthzListener is Inputs.AuthzListener: the fence leaves the
+	// authorization listener's pods to org-fence-authz.
+	AuthzListener bool
 }
 
 // limitRangeDefaults derives the per-container defaults the LimitRange seeds
@@ -2482,6 +2626,8 @@ func Render(in Inputs) (map[string][]byte, error) {
 		FenceExemptions:     fenceExemptions(in.OrgFenceAllowNamespaces),
 		AgentRuntimeCallers: agentRuntimeCallers,
 		AgentRuntimeAPIPort: agentRuntimeAPIPort,
+
+		AuthzListener: in.AuthzListener,
 	}
 	if retired {
 		view.RetiredPlan = RetiredPlanFlexi
@@ -2624,7 +2770,15 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Kustomization's `kustomize build ./vcluster/host-apps` enumerates the CNP
 	// + provisioning RBAC + the fence + the External Secrets reader
 	// deterministically.
-	view.HostAppsResources = sortedResources([]string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, esoStoresDoc})
+	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, esoStoresDoc}
+	// NET-171 — the fence's exception for the authorization listener of the
+	// open-banking product, only in an Organization that declares the product
+	// (orgFenceAuthzTemplate).
+	if view.AuthzListener {
+		files["vcluster/host-apps/"+orgFenceAuthzDoc] = orgFenceAuthzTemplate
+		hostAppsResources = append(hostAppsResources, orgFenceAuthzDoc)
+	}
+	view.HostAppsResources = sortedResources(hostAppsResources)
 	files["vcluster/host-apps/kustomization.yaml"] = hostAppsKustomizationTemplate
 	// ADR-0015 D1 (Refs #7067) — the controller-owned baseline copies the
 	// non-home regions reconcile instead of the funnel-shared trees, and the

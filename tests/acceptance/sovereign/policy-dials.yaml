@@ -220,6 +220,27 @@
   {"name": "catalyst-system-to-gateway-http", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 80}, "expect": "deny"},
   {"name": "default-to-org-gateway", "from": {"namespace": "default"}, "to": {"namespace": "org-services", "service": "gateway", "port": 8080}, "expect": "deny"},
   {"name": "reflector-to-gateway", "from": {"namespace": "reflector"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+# NET-171: the consent step of the realm asks the authorization listener of the
+# open-banking product in an Organization for the grant, on 8081. Keycloak's
+# allow file admits the flow out to the pods with the label
+# fingate.openova.io/listener=authz, and the policy org-fence-authz, which the
+# controller of the Organizations renders only in an Organization whose
+# spec.tenantPublic.passthroughHosts holds fingate, admits Keycloak in to those
+# pods on that port only and denies every other namespace. So Keycloak to the
+# listener on another port (8443), to a pod of the product without the label
+# (fingate-sandbox-ledger) on 8081, and to a labelled pod of an Organization
+# that does not declare the product (conformance-undeclared) stays denied.
+# The rows need the Organization conformance declaring the product with the
+# listener running as its Service fingate-api, and the Organization
+# conformance-undeclared running a labelled fingate-api; nothing on main
+# creates them yet (the open-banking install story does), so until then the
+# rows fail here, and TestOrgFenceAuthz_DialRows of
+# core/controllers/organization/internal/gitops proves each on the render.
+  {"name": "keycloak-to-org-authz-listener", "from": {"namespace": "keycloak"}, "to": {"namespace": "conformance", "service": "fingate-api", "port": 8081}, "expect": "allow"},
+  {"name": "keycloak-to-org-authz-listener-other-port", "from": {"namespace": "keycloak"}, "to": {"namespace": "conformance", "service": "fingate-api", "port": 8443}, "expect": "deny"},
+  {"name": "keycloak-to-org-unlabelled-pod-authz-port", "from": {"namespace": "keycloak"}, "to": {"namespace": "conformance", "service": "fingate-sandbox-ledger", "port": 8081}, "expect": "deny"},
+  {"name": "keycloak-to-undeclared-org-authz-listener", "from": {"namespace": "keycloak"}, "to": {"namespace": "conformance-undeclared", "service": "fingate-api", "port": 8081}, "expect": "deny"},
+  {"name": "default-to-org-authz-listener", "from": {"namespace": "default"}, "to": {"namespace": "conformance", "service": "fingate-api", "port": 8081}, "expect": "deny"},
 # NET-165: ring 4, the kernel namespaces. ROWS OF A RING NOT YET ENFORCED, as
 # those of ring 3: kit slot 26 lists the namespaces only after the 24-hour
 # audit run (NET-166, kube-system last), and until then their deny rows
