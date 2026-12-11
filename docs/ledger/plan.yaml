@@ -22868,7 +22868,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-151, CLD-171, SOV-151, SOV-175, SOV-240, SOV-260, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, AIP-226, AIP-321, INF-050, INF-160, ACC-104, ACC-107, ACC-108, ACC-111, PRD-208, PRD-212, PRD-306]
+  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-151, CLD-171, SOV-151, SOV-175, SOV-240, SOV-260, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, AIP-226, AIP-321, INF-050, INF-160, ACC-104, ACC-107, ACC-108, ACC-111, ACC-131, PRD-208, PRD-212, PRD-306]
   touches:
   - platform/plane-isolation/**
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
@@ -46280,6 +46280,8 @@ packages:
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
   after: [FND-011]
   touches:
+  - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/session_pods_test.go
+  - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/session_token_test.go
   - core/controllers/access/api/v1alpha1/crd_test.go
   - core/controllers/access/api/v1alpha1/types.go
   - core/controllers/access/cmd/main.go
@@ -46301,13 +46303,24 @@ packages:
   - docs/RUNBOOKS.md
   - docs/ledger/gates.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
+  - platform/guacamole/chart/templates/admission-session-token.yaml
   - platform/guacamole/chart/templates/controller-rbac.yaml
+  - platform/guacamole/chart/tests/crossregion-render.sh
   - platform/guacamole/chart/tests/render.sh
+  - platform/guacamole/chart/tests/upgrade-cleanup-render.sh
+  - platform/network-policies/audit/intended-denials.yaml
+  - platform/network-policies/chart/templates/allow/_README.tpl
+  - platform/network-policies/chart/templates/allow/_helpers.tpl
+  - platform/network-policies/chart/templates/allow/guacamole.yaml
+  - platform/network-policies/chart/templates/allow/openbao.yaml
+  - platform/network-policies/chart/tests/render.sh
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/access-render.sh
   - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   - products/catalyst/bootstrap/ui/e2e/gate/access/acc-g07.spec.ts
   - tests/acceptance/sovereign/fixtures/access/ssh-target.yaml
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   resources: []
   flips: [ACC-G07]
   implements: []
@@ -46321,11 +46334,15 @@ packages:
   - id: A2
     run: "out=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^(TestOpen_Account|TestSessionSSH_Start|TestSessionSSH_CloseBesideTheTarget|TestSessionSSH_DeletedBeforeThePod|TestTargetSSH_EveryCombination|TestTargetSSH_EveryPassWritesTheRole|TestTargetSSH_Deleted)$' ./access/internal/broker/ ./access/internal/controller/)\" && test \"$(grep -c -E '^--- PASS: ' <<<\"$out\")\" = 7 && test \"$(grep -c -E '^--- FAIL: ' <<<\"$out\")\" = 0 && (cd core/controllers && go test -count=1 ./access/... > /dev/null)"
   - id: A3
-    run: "bash scripts/helm-dep.sh build platform/guacamole/chart > /dev/null && g=\"$(NO_COLOR=1 bash platform/guacamole/chart/tests/render.sh)\" && test \"$(grep -c -x -F -e 'access.openova.io|accesstargets|update' -e '|pods|create,delete' -e 'cilium.io|ciliumnetworkpolicies|get,create,delete' -e '|events|create,patch]' <<<\"$g\")\" = 4 && test \"$(grep -c -F 'FAIL' <<<\"$g\")\" = 0"
+    run: "bash scripts/helm-dep.sh build platform/guacamole/chart > /dev/null && g=\"$(NO_COLOR=1 bash platform/guacamole/chart/tests/render.sh)\" && test \"$(grep -c -x -F -e 'access.openova.io|accesstargets|patch' -e '|pods|create,delete' -e 'cilium.io|ciliumnetworkpolicies|get,create,delete' -e '|events|create,patch]' <<<\"$g\")\" = 4 && test \"$(grep -c -F 'FAIL' <<<\"$g\")\" = 0"
   - id: A4
     run: "bash scripts/helm-dep.sh build platform/openbao/chart > /dev/null && o=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/access-render.sh platform/openbao/chart)\" && test \"$(grep -c -E '^  FAIL  ' <<<\"$o\")\" = 0 && test \"$(grep -c -x -F -e '  ok    SSH off: policy access-session, word for word, no ssh/ path' -e '  ok    SSH off: policy access-session-platform, word for word, no ssh/ path' -e '  ok    SSH off: policy access-binder, word for word, no ssh/ path' -e 'PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), three auth roles, two PKI roles and the transit key of ACC-105' <<<\"$o\")\" = 4"
   - id: A5
     run: "test \"$(sed -n '/^- id: ACC-G07$/,/^  delivered_by: /p' docs/ledger/gates.yaml | grep -c -x -F -e '  state: required' -e '  implementation: products/catalyst/bootstrap/ui/e2e/gate/access' -e '  delivered_by: ACC-131')\" = 3 && grep -q -F \"test('ACC-G07 \" products/catalyst/bootstrap/ui/e2e/gate/access/acc-g07.spec.ts && test -f tests/acceptance/sovereign/fixtures/access/ssh-target.yaml && grep -q -x -F '### 2.19 A machine reached by SSH with a signed certificate (ACC-131)' docs/RUNBOOKS.md && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: ACC-131')"
+  - id: A6
+    run: "out=\"$(cd core/cmd/cert-manager-dynadot-webhook && NO_COLOR=1 go test -count=1 -v -run '^(TestSessionTokenEvaluates|TestSessionTokenMatches|TestEveryTokenRuleHasARow)$' ./accesssessionpods/)\" && grep -q -E '^--- PASS: TestSessionTokenEvaluates ' <<<\"$out\" && grep -q -E '^--- PASS: TestSessionTokenMatches ' <<<\"$out\" && grep -q -E '^--- PASS: TestEveryTokenRuleHasARow ' <<<\"$out\" && ! grep -q -E '^--- FAIL: ' <<<\"$out\""
+  - id: A7
+    run: "out=\"$(cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^(TestNetworkPolicies_Ring2|TestNetworkPolicies_Ring3)$' .)\" && grep -q -E '^--- PASS: TestNetworkPolicies_Ring2 ' <<<\"$out\" && grep -q -E '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\" && ! grep -q -E '^--- FAIL: ' <<<\"$out\" && r=\"$(NO_COLOR=1 bash platform/network-policies/chart/tests/render.sh)\" && grep -q -x -F '[render] all green.' <<<\"$r\""
   rollback: revert
   adr: null
   due: null
@@ -46333,7 +46350,7 @@ packages:
     files: 60
     lines: 4500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: An access target of kind ssh names a machine and the accounts it offers; the access controller writes the target's OpenBao SSH role behind a finalizer and removes it with the target, and each session logs in with a certificate for one account, valid five minutes, whose key id is the session UID, with a terminal and no forwarding.
 - id: ACC-132
