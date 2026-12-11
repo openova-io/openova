@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "image-pull-failed", "entity": "deployment/shop/search-api", "title": "search-api image pull fails, the registry answers 401", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 2}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "search-api is slow under load", "severity": 3, "entities": ["deployment/shop/search-api"], "openedAt": "2026-12-01T09:15:00Z", "score": 0.9}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.8, "severity": 2}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "Both are about search-api in shop.", "confidence": 0.65, "severity": 2}]}
+  ],
+  "notes": "Same entity, so the rules alone attach; but a registry that refuses the pull is not load. Two causes are two incidents: new, at the floor 2."
+}

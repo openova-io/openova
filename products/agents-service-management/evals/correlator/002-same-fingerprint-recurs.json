@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "http-5xx-rate", "entity": "deployment/shop/checkout", "title": "checkout answers 5xx for 12 % of requests", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 3}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "checkout answers 5xx after the 09:30 release", "severity": 2, "entities": ["deployment/shop/checkout"], "openedAt": "2026-12-01T09:40:00Z", "score": 1.0}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "The same 5xx of checkout recurs; it follows from the 09:30 release of that incident.", "confidence": 0.9, "severity": 2}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 3}]}
+  ],
+  "notes": "The signal has the fingerprint of the open incident: the same failure of the same service. It belongs to it, at the more urgent of the incident's severity 2 and the floor 3."
+}

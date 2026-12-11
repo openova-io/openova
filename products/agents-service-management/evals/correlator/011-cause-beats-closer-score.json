@@ -1,0 +1,25 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "connection-refused", "entity": "deployment/shop/cart", "title": "cart cannot reach redis shop-cache: connection refused", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 2}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "cart memory grows until the pod is killed", "severity": 3, "entities": ["deployment/shop/cart"], "openedAt": "2026-12-01T07:30:00Z", "score": 0.68},
+      {"incidentId": "INC-01JFRB00000000000000000002", "title": "redis shop-cache is down", "severity": 1, "entities": ["statefulset/shop/shop-cache"], "openedAt": "2026-12-01T09:50:00Z", "score": 0.5}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000002", "causalChain": "cart is refused by shop-cache because that redis is down, the cause of the incident.", "confidence": 0.85, "severity": 1}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "The signal is about cart, the entity of that incident.", "confidence": 0.6, "severity": 2}]}
+  ],
+  "notes": "The closer score is the memory incident of the same entity, and the rules alone attach to it; the refused connection names the redis of the other incident. Attach to the cause, at its severity 1."
+}
