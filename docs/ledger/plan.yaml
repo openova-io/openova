@@ -22989,9 +22989,12 @@ packages:
   depends_on: [NET-164, PRD-505, PRD-511, NET-172]
   after: [FND-011]
   touches:
-  - core/controllers/organization/internal/controller/authz_listener.go
   - core/controllers/organization/internal/controller/authz_listener_test.go
   - core/controllers/organization/internal/controller/organization_controller.go
+  - core/controllers/organization/internal/controller/organization_controller_test.go
+  - core/controllers/organization/internal/gitops/eso_stores_test.go
+  - core/controllers/organization/internal/gitops/kustomization_merge.go
+  - core/controllers/organization/internal/gitops/kustomization_merge_test.go
   - core/controllers/organization/internal/gitops/manifests.go
   - core/controllers/organization/internal/gitops/org_fence_authz_test.go
   - docs/ledger/plan/done/NET-171.yaml
@@ -23005,15 +23008,15 @@ packages:
   implements: []
   proven_by: PRD-507
   precondition:
-    run: "test -e docs/ledger/plan/done/NET-164.yaml && test -e docs/ledger/plan/done/PRD-505.yaml && test -e docs/ledger/plan/done/PRD-511.yaml && test -e docs/ledger/plan/done/NET-172.yaml && test ! -e core/controllers/organization/internal/controller/authz_listener.go; echo $?"
+    run: "test -e docs/ledger/plan/done/NET-164.yaml && test -e docs/ledger/plan/done/PRD-505.yaml && test -e docs/ledger/plan/done/PRD-511.yaml && test -e docs/ledger/plan/done/NET-172.yaml && test ! -e core/controllers/organization/internal/gitops/org_fence_authz_test.go; echo $?"
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail\nout=\"$(cd core/controllers && go test -count=1 -v -run '^TestOrgFence' ./organization/internal/gitops/)\"\nfor t in TestOrgFenceAuthz_AbsentWithoutAListener TestOrgFenceAuthz_ExactObjectsWithAListener; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\nif printf '%s\\n' \"$out\" | grep -q -F -- \"--- FAIL\"; then exit 1; fi"
+    run: "set -o pipefail\nout=\"$(cd core/controllers && go test -count=1 -v -run '^(TestDeclaresAuthzListener|TestOrgFenceAuthz_.*)$' ./organization/internal/gitops/)\"\nfor t in TestDeclaresAuthzListener TestOrgFenceAuthz_AbsentWithoutAListener TestOrgFenceAuthz_ExactObjectsWithAListener TestOrgFenceAuthz_DialRows; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\nif printf '%s\\n' \"$out\" | grep -q -F -- \"--- FAIL\"; then exit 1; fi"
   - id: A2
-    run: "set -o pipefail\nout=\"$(cd core/controllers && go test -count=1 -v -run '^(TestReconcile_AuthzListenerCommitsTheFenceException|TestAuthzListenerPods_UnlistableIsClosed)$' ./organization/internal/controller/)\"\nfor t in TestReconcile_AuthzListenerCommitsTheFenceException TestAuthzListenerPods_UnlistableIsClosed; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\ngrep -q -F 'AuthzListener:             r.authzListenerPods(ctx, org.Spec.Slug),' core/controllers/organization/internal/controller/organization_controller.go"
+    run: "set -o pipefail\nout=\"$(cd core/controllers && go test -count=1 -v -run '^(TestReconcile_TheDeclaredProductCommitsTheFenceException|TestReconcile_TheFenceExceptionFollowsTheDeclaration)$' ./organization/internal/controller/)\"\nfor t in TestReconcile_TheDeclaredProductCommitsTheFenceException TestReconcile_TheFenceExceptionFollowsTheDeclaration; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\ngrep -q -F 'authzListener := gitops.DeclaresAuthzListener(org.Spec.TenantPublic.PassthroughHosts)' core/controllers/organization/internal/controller/organization_controller.go\ngrep -q -F 'AuthzListener:             authzListener,' core/controllers/organization/internal/controller/organization_controller.go"
   - id: A3
-    run: "set -o pipefail\nout=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run '^TestNetworkPolicies_Ring3$' .)\"\nprintf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: TestNetworkPolicies_Ring3 \" || exit 1\ngrep -q -x -F '  - toEndpoints: [{matchLabels: {fingate.openova.io/listener: authz}, matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {key: io.cilium.k8s.policy.cluster, operator: Exists}]}]' platform/network-policies/chart/templates/allow/keycloak.yaml\ngrep -q -F '{\"name\": \"keycloak-to-org-authz-listener\", \"from\": {\"namespace\": \"keycloak\"}, \"to\": {\"namespace\": \"conformance\", \"service\": \"fingate-api\", \"port\": 8081}, \"expect\": \"allow\"},' tests/acceptance/sovereign/policy-dials.yaml\ngrep -q -F '{\"name\": \"default-to-org-authz-listener\", \"from\": {\"namespace\": \"default\"}, \"to\": {\"namespace\": \"conformance\", \"service\": \"fingate-api\", \"port\": 8081}, \"expect\": \"deny\"},' tests/acceptance/sovereign/policy-dials.yaml"
+    run: "set -o pipefail\nout=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run '^TestNetworkPolicies_Ring3$' .)\"\nprintf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: TestNetworkPolicies_Ring3 \" || exit 1\ngrep -q -x -F '  - toEndpoints: [{matchLabels: {fingate.openova.io/listener: authz}, matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {key: io.cilium.k8s.policy.cluster, operator: Exists}]}]' platform/network-policies/chart/templates/allow/keycloak.yaml\ngrep -q -F '{\"name\": \"keycloak-to-org-authz-listener\", \"from\": {\"namespace\": \"keycloak\"}, \"to\": {\"namespace\": \"conformance\", \"service\": \"fingate-api\", \"port\": 8081}, \"expect\": \"allow\"},' tests/acceptance/sovereign/policy-dials.yaml\ngrep -q -F '{\"name\": \"keycloak-to-org-authz-listener-other-port\", \"from\": {\"namespace\": \"keycloak\"}, \"to\": {\"namespace\": \"conformance\", \"service\": \"fingate-api\", \"port\": 8443}, \"expect\": \"deny\"},' tests/acceptance/sovereign/policy-dials.yaml\ngrep -q -F '{\"name\": \"keycloak-to-org-unlabelled-pod-authz-port\", \"from\": {\"namespace\": \"keycloak\"}, \"to\": {\"namespace\": \"conformance\", \"service\": \"fingate-sandbox-ledger\", \"port\": 8081}, \"expect\": \"deny\"},' tests/acceptance/sovereign/policy-dials.yaml\ngrep -q -F '{\"name\": \"keycloak-to-undeclared-org-authz-listener\", \"from\": {\"namespace\": \"keycloak\"}, \"to\": {\"namespace\": \"conformance-undeclared\", \"service\": \"fingate-api\", \"port\": 8081}, \"expect\": \"deny\"},' tests/acceptance/sovereign/policy-dials.yaml\ngrep -q -F '{\"name\": \"default-to-org-authz-listener\", \"from\": {\"namespace\": \"default\"}, \"to\": {\"namespace\": \"conformance\", \"service\": \"fingate-api\", \"port\": 8081}, \"expect\": \"deny\"},' tests/acceptance/sovereign/policy-dials.yaml"
   - id: A4
     run: "set -o pipefail\nout=\"$(cd tests/acceptance/sovereign && go test -count=1 -v -run '^(TestOrgIsolationCheck_Sources|TestReadDialTable_Repository)$' ./internal/suite/)\"\nfor t in TestOrgIsolationCheck_Sources TestReadDialTable_Repository; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done\ngrep -q -F '{manifests, \"      - key: \" + isoManagedBy, 3},' tests/acceptance/sovereign/internal/suite/check_org_isolation_test.go"
   rollback: revert
@@ -23023,9 +23026,9 @@ packages:
     files: 40
     lines: 2600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: When an Organization runs the authorization listener of the open-banking product, the organization controller commits a labelled exception to the Organization fence that admits Keycloak of either region to that listener on port 8081/TCP only, the main fence stops selecting the listener pods, and Keycloak's egress allow list names the listener; the dial table carries one allow row and one deny row for the listener.
+  delivers: When an Organization declares the open-banking product (the label fingate in spec.tenantPublic.passthroughHosts), the organization controller commits a labelled exception to the Organization fence that admits Keycloak of either region only to the pods labelled fingate.openova.io/listener=authz, on port 8081/TCP only; the main fence stops selecting those pods, Keycloak's egress allow list names them, and when the declaration goes the exception and its index entry leave in one commit. The dial table carries one allow row and four deny rows for the listener.
 - id: NET-172
   title: 'Gate check NET-G07: Organization isolation, journey ISO in both regions'
   area: NET
