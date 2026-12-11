@@ -27525,7 +27525,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-044, CTL-110, CTL-120, SVC-290]
-  after: [FND-011, CLD-107, CLD-114, NET-102, NET-212, CTL-207, CTL-208, CTL-223, CMP-024, CMP-042, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, INF-170, ACC-121, ACC-122]
+  after: [FND-011, FND-096, FND-099, FND-183, FND-203, FND-204, CLD-107, CLD-114, CLD-146, CLD-151, CLD-222, SOV-035, SOV-151, SOV-240, SOV-260, SOV-331, SEC-060, SEC-105, SEC-153, SEC-154, SEC-181, SEC-216, SEC-221, SEC-231, SEC-290, SEC-291, SEC-292, NET-030, NET-032, NET-040, NET-042, NET-102, NET-110, NET-131, NET-162, NET-163, NET-164, NET-165, NET-182, NET-195, NET-212, NET-224, NET-226, NET-227, NET-310, NET-324, NET-325, NET-327, NET-331, SVC-135, SVC-137, SVC-138, SVC-139, SVC-166, SVC-185, SVC-261, SVC-275, SVC-320, SVC-330, SVC-360, CTL-041, CTL-126, CTL-130, CTL-160, CTL-162, CTL-172, CTL-174, CTL-176, CTL-180, CTL-182, CTL-190, CTL-195, CTL-205, CTL-207, CTL-208, CTL-210, CTL-223, CTL-224, CTL-700, CTL-710, CTL-815, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, BSS-090, BSS-102, BSS-104, BSS-106, BSS-141, BSS-201, AIP-115, AIP-141, AIP-226, AIP-280, AIP-321, INF-160, INF-170, INF-230, ACC-107, ACC-108, ACC-111, ACC-121, ACC-122, PRD-208, PRD-212, PRD-306, PRD-504]
   touches:
   - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
   - products/catalyst/bootstrap/api/internal/handler/catalog_policy.go
@@ -27534,6 +27534,18 @@ packages:
   - products/catalyst/chart/crds/sovereign.yaml
   - products/catalyst/bootstrap/ui/src/pages/sovereign/settings/**
   - products/catalyst/bootstrap/ui/src/pages/sovereign/SettingsPage.tsx
+  - products/catalyst/bootstrap/api/internal/capability/**
+  - products/catalyst/bootstrap/api/internal/handler/endpoint_handler*.go
+  - products/catalyst/bootstrap/api/internal/intent/**
+  - products/catalyst/bootstrap/api/internal/_capabilities/**
+  - platform/object-bucket/chart/**
+  - platform/object-bucket-managed/chart/**
+  - platform/postgres-managed/chart/**
+  - platform/postgres/chart/**
+  - clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
+  - tests/acceptance/sovereign/internal/suite/check_svc_*
+  - tests/e2e/bootstrap-kit/**
+  - docs/ledger/plan/found/SVC-300.md
   resources: []
   flips: [SVC-G03]
   implements: []
@@ -27543,7 +27555,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 80
+    lines: 6500
   repeatable: false
   ticket_rev: 0
   dropped: false
