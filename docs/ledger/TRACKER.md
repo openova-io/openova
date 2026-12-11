@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T10:30:06Z` |
+| Last refreshed | `2026-12-11T10:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9744](https://github.com/openova-io/openova/issues/9744) | ACC-108 Admission and the session fence | Other |
 | [#9747](https://github.com/openova-io/openova/issues/9747) | CMP-082 Decisions screen and the request dialogs | Other |
 | [#9749](https://github.com/openova-io/openova/issues/9749) | CTL-204 Console certificate as a step of the organization-controller | Other |
 | [#9755](https://github.com/openova-io/openova/issues/9755) | BSS-111 Decisions are recorded with an identifier and a sequence, and can be pub | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10210](https://github.com/openova-io/openova/issues/10210) | PRD-506 Gate checks for slice B1 | Other |
 | [#10214](https://github.com/openova-io/openova/issues/10214) | NET-184 A load balancer per region | Other |
 | [#10219](https://github.com/openova-io/openova/issues/10219) | SVC-300 Catalogue choices on the Sovereign kind and the admin screen | Other |
+| [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T10:34 | [#10221](https://github.com/openova-io/openova/pull/10221) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:20 | [#10218](https://github.com/openova-io/openova/pull/10218) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:09 | [#10216](https://github.com/openova-io/openova/pull/10216) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:05 | [#10215](https://github.com/openova-io/openova/pull/10215) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T23:46 | [#10177](https://github.com/openova-io/openova/pull/10177) | #7087 | docs(ledger): plan update |
 | 2026-12-10T23:40 | [#10176](https://github.com/openova-io/openova/pull/10176) | #7087 | docs(ledger): plan update |
 | 2026-12-11T03:26 | [#10175](https://github.com/openova-io/openova/pull/10175) | #10174 | refactor(agents-service-management): the correlator agent, i |
-| 2026-12-10T23:23 | [#10173](https://github.com/openova-io/openova/pull/10173) | #7087 | docs(ledger): plan update |
 
 ---
 
