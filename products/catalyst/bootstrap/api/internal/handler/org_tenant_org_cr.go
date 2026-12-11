@@ -30,6 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/owndomain"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgpromote"
@@ -80,6 +82,9 @@ func (h *Handler) ReconcileOrgConsolesOnce(ctx context.Context) {
 	if h == nil || h.tenants == nil {
 		return
 	}
+	if err := ownDomainPass(ctx, h).Run(ctx); err != nil {
+		h.log.Warn("org-tenant: the own domain is not yet in every file of an Organization ordered with one; the next pass retries", "err", err)
+	}
 	items, listed, err := h.tenants.Rebuild(ctx, h.tenantSources())
 	if err != nil {
 		h.log.Warn("org-console-index: rebuild failed; the previous index stays, the next event retries", "err", err)
@@ -88,6 +93,21 @@ func (h *Handler) ReconcileOrgConsolesOnce(ctx context.Context) {
 	if s := h.orgTenantDeps.Store; listed && s != nil {
 		orgpromote.Run(ctx, s.ListPending(), items, s.Get, h.runOrganizationPipeline)
 	}
+}
+
+// ownDomainPass is the backfill of package owndomain over this Sovereign's
+// records: spec.tenantPublic is what organizationCR writes for a new order
+// (CTL-208).
+func ownDomainPass(ctx context.Context, h *Handler) owndomain.Pass {
+	p := owndomain.Pass{ValidSlug: orgSlugRE.MatchString, Intent: h.orgIntent, Author: intentAuthor(ctx), Log: h.log,
+		Want: func(rec store.OrganizationProvisionRecord) map[string]any {
+			targets := tenantpublic.Targets(rec.OTECHFQDN, h.poolDomainsForOrgCreate(h.orgTenantDeps), parentDomainName)
+			return owndomain.Of(organizationCR(rec, h.orgTenantDeps.OTECHFQDN, targets...))
+		}}
+	if s := h.orgTenantDeps.Store; s != nil {
+		p.Records = s.List()
+	}
+	return p
 }
 
 // orgSlugRE mirrors the provisioning-side guard (organization_create.go's
@@ -101,7 +121,9 @@ func (h *Handler) ReconcileOrgConsolesOnce(ctx context.Context) {
 var orgSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
 // SetOrganizationIntent wires the Organization routes to Git (CTL-180).
-func (h *Handler) SetOrganizationIntent(f func(context.Context) (intent.Deps, error)) { h.orgIntent = f }
+func (h *Handler) SetOrganizationIntent(f func(context.Context) (intent.Deps, error)) {
+	h.orgIntent = f
+}
 
 // createOrgOrganizationCR commits the Organization of a completed provision
 // record (intent.CreateOrganization) and waits up to the sync wait for Flux to
@@ -120,7 +142,7 @@ func (h *Handler) createOrgOrganizationCR(ctx context.Context, rec store.Organiz
 	d, err := intent.OrganizationsReady(ctx, h.orgIntent)
 	if err == nil {
 		var out intent.Outcome
-		out, err = intent.CreateOrganization(ctx, d, organizationCR(rec, h.orgTenantDeps.OTECHFQDN), intentAuthor(ctx), gitwrite.ViaAPI)
+		out, err = intent.CreateOrganization(ctx, d, organizationCR(rec, h.orgTenantDeps.OTECHFQDN, tenantpublic.Targets(rec.OTECHFQDN, h.poolDomainsForOrgCreate(h.orgTenantDeps), parentDomainName)...), intentAuthor(ctx), gitwrite.ViaAPI)
 		if err == nil {
 			h.log.Info("org-tenant: Organization committed", "slug", slug, "org_tenant_id", rec.OrganizationID,
 				"change_id", out.ChangeID, "commit", out.Commit, "applied", out.State == "", "kind", rec.Kind, "tier", rec.Tier)
@@ -155,13 +177,17 @@ func deleteOrganizationFile(ctx context.Context, d intent.Deps, rec store.Organi
 	return out, nil
 }
 
+// parentDomainName is the name of a parent domain of the pool.
+func parentDomainName(p OrganizationParentDomain) string { return p.Name }
+
 // organizationCR builds the Organization of a provision record. The spec
 // shape mirrors core/controllers/organization/internal/orgapi.OrganizationSpec
 // verbatim. sovereignFQDN seeds spec.sovereignRef; the Kind/Tier/BillingMode
 // the funnel resolved carry straight through, and empties default the way the
 // provisioning consumer defaults them (kind→customer, tier→org,
-// billingMode→real), so every door mints an identical shape.
-func organizationCR(rec store.OrganizationProvisionRecord, sovereignFQDN string) *unstructured.Unstructured {
+// billingMode→real), so every door mints an identical shape. ownTargets: see
+// package tenantpublic (CTL-208).
+func organizationCR(rec store.OrganizationProvisionRecord, sovereignFQDN string, ownTargets ...string) *unstructured.Unstructured {
 	slug := strings.ToLower(strings.TrimSpace(rec.Subdomain))
 	displayName := strings.TrimSpace(rec.CompanyName)
 	if displayName == "" {
@@ -205,15 +231,12 @@ func organizationCR(rec store.OrganizationProvisionRecord, sovereignFQDN string)
 			},
 		},
 	}
-	// Seed TenantPublic only when a parent zone is configured so the
-	// org-controller renders the `<slug>.<parentDomain>` HTTPRoute; absent
-	// parent → the field stays unset and the controller skips the route
-	// (mirrors organization_create.go's guard).
-	if parentDomain != "" {
-		spec["tenantPublic"] = map[string]any{
-			"parentDomain": parentDomain,
-			"subdomain":    slug,
-		}
+	// A parent zone seeds TenantPublic so the org-controller renders the
+	// `<slug>.<parentDomain>` HTTPRoute; absent parent → no route (mirrors
+	// organization_create.go's guard). An own domain adds ownDomain and its
+	// targets, which name the console certificate and the CNAME check.
+	if tp := tenantpublic.Spec(parentDomain, slug, rec.DomainMode == store.OrganizationDomainBYO, rec.BYODomain, ownTargets); tp != nil {
+		spec["tenantPublic"] = tp
 	}
 	return &unstructured.Unstructured{
 		Object: map[string]any{

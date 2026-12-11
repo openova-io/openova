@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,39 +18,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgtenantrepos"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-// fakeGitOps records overlay writes/deletes and returns deterministic
-// SHAs.
+// fakeGitOps records the renders of the initial Applications' values and
+// renders none, as a Sovereign without the console's create function:
+// CTL-208, the API commits nothing to Git for an Organization.
 type fakeGitOps struct {
-	mu       sync.Mutex
-	writes   []store.OrganizationProvisionRecord
-	deletes  []store.OrganizationProvisionRecord
-	failNext bool
-	terminal bool // when true return a terminal-class error
+	mu      sync.Mutex
+	renders []store.OrganizationProvisionRecord
 }
 
-func (f *fakeGitOps) WriteTenantOverlay(_ context.Context, rec store.OrganizationProvisionRecord) (string, error) {
+func (f *fakeGitOps) RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.failNext {
-		f.failNext = false
-		if f.terminal {
-			return "", errors.New("terminal-config-error")
-		}
-		return "", errors.New("transient-network-error")
-	}
-	f.writes = append(f.writes, rec)
-	return "sha-" + rec.OrganizationID, nil
-}
-
-func (f *fakeGitOps) DeleteTenantOverlay(_ context.Context, rec store.OrganizationProvisionRecord) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.deletes = append(f.deletes, rec)
-	return "sha-del-" + rec.OrganizationID, nil
+	f.renders = append(f.renders, rec)
+	return nil, errNoInitialApplicationRenderer
 }
 
 // fakeDNS records the BYO CNAME checks + returns canned responses.
@@ -147,7 +129,7 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	// #5501 — the happy path is that every ORCHESTRATOR-side side effect ran
-	// (asserted below: overlay committed, registry row present; the DNS
+	// (asserted below: registry row present; the DNS
 	// records and the console callback are the organization-controller's,
 	// CTL-202 and CTL-203). It is NOT that the Organization is
 	// provisioned: the boundary is authored downstream by the org-controller
@@ -162,12 +144,7 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	if got.ConsoleHost != "console.acme.otech.example" {
 		t.Errorf("console_host: %s", got.ConsoleHost)
 	}
-	if got.CommitSHA == "" {
-		t.Errorf("commit_sha empty")
-	}
-	if len(gitops.writes) != 1 {
-		t.Errorf("gitops writes: want 1 got %d", len(gitops.writes))
-	}
+	_ = gitops // CTL-208: nothing is committed to Git; the org-controller reconciles the Organization
 	// CTL-202: the pipeline writes no DNS record (the organization-controller
 	// does) and checks no CNAME for a free subdomain.
 	if len(dns.cnameCalls) != 0 {
@@ -254,10 +231,13 @@ func TestCreateOrganization_BYOValidationFailureMarksTerminal(t *testing.T) {
 	}
 }
 
-func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
-	h, gitops, _, _, _ := newTestHandlerWithOrganizationDeps(t)
-	// First call fails transiently; reconcile should retry and succeed.
-	gitops.failNext = true
+// TestCreateOrganization_PendingAtTheRollIsCompleted — CTL-208: an
+// Organization the previous API left Pending (its overlay commit failed, or
+// the roll stopped it mid-pipeline) is completed by the new API, which
+// commits nothing: the reconcile pass advances it past the vCluster step to
+// the end of the orchestrator's ladder and clears the old error.
+func TestCreateOrganization_PendingAtTheRollIsCompleted(t *testing.T) {
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{
@@ -267,22 +247,21 @@ func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.HandleCreateOrganization(w, req)
-
 	var first orgTenantResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &first)
-	if first.State == store.STSDone {
-		t.Fatalf("expected partial state on first call")
+
+	// The record as the previous API left it at the roll.
+	rec, ok := h.orgTenantDeps.Store.Get(first.OrganizationID)
+	if !ok {
+		t.Fatalf("precondition: record %s not stored", first.OrganizationID)
 	}
-	// Transient gitops failure leaves State=STSPending (retry budget not yet exhausted)
-	// + LastError populated. The reconciler picks this up on the next pass.
-	if first.State != store.STSPending {
-		t.Errorf("first state: want pending got %s", first.State)
-	}
-	if !strings.HasPrefix(first.LastError, "vcluster:transient:") {
-		t.Errorf("last_error prefix: %s", first.LastError)
+	rec.State = store.STSPending
+	rec.LastError = "vcluster:transient:transient-network-error"
+	rec.RetryCount = 2
+	if err := h.orgTenantDeps.Store.Save(&rec); err != nil {
+		t.Fatalf("seed the Pending record: %v", err)
 	}
 
-	// Now run reconciler — gitops returns SHA on second call.
 	h.ReconcileAllPending(context.Background())
 
 	r2 := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/"+first.OrganizationID, nil)
@@ -294,19 +273,18 @@ func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
 	h.HandleGetOrganization(w2, r2)
 	var second orgTenantResponse
 	_ = json.Unmarshal(w2.Body.Bytes(), &second)
-	// The retry is proven by the record having MOVED PAST the failing gitops
-	// step to the end of the orchestrator's own ladder. It does not reach
-	// STSDone here because no in-cluster client exists to observe the
-	// boundary (#5501) — the terminal promotion is exercised against an
-	// observed-Ready CR in org_create_fake_green_5501_test.go.
+	// The record MOVED PAST the vCluster step to the end of the orchestrator's
+	// own ladder. It does not reach STSDone here because no in-cluster client
+	// exists to observe the boundary (#5501) — the terminal promotion is
+	// exercised against an observed-Ready CR in org_create_fake_green_5501_test.go.
 	if second.State != store.STSTenantRegistered {
 		t.Fatalf("after reconcile: want %s got %s lastError=%s", store.STSTenantRegistered, second.State, second.LastError)
 	}
 	if second.LastError != "" {
-		t.Errorf("after a successful retry last_error must be cleared, got %q", second.LastError)
+		t.Errorf("the completed record keeps the old error %q", second.LastError)
 	}
-	if second.CommitSHA == "" {
-		t.Errorf("after a successful retry the overlay commit SHA must be recorded")
+	if got, _ := h.orgTenantDeps.Store.Get(first.OrganizationID); got.RetryCount != 0 {
+		t.Errorf("the completed record keeps retry count %d", got.RetryCount)
 	}
 }
 
@@ -387,7 +365,7 @@ func TestListOrganizations(t *testing.T) {
 }
 
 func TestDeleteOrganization_RemovesFromRegistry(t *testing.T) {
-	h, gitops, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, _, _, _, registry := newTestHandlerWithOrganizationDeps(t)
 
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{"subdomain":"acme","admin_email":"a@b.test"}`)))
@@ -414,9 +392,6 @@ func TestDeleteOrganization_RemovesFromRegistry(t *testing.T) {
 	}
 	if _, ok := registry.Get("console.acme.otech.example"); ok {
 		t.Errorf("registry should be cleared after delete")
-	}
-	if len(gitops.deletes) != 1 {
-		t.Errorf("expected 1 gitops delete got %d", len(gitops.deletes))
 	}
 }
 
@@ -560,30 +535,27 @@ func TestRenderOrganizationOverlay_FreeSubdomain_AllChartsPresent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	for _, name := range []string{
-		"kustomization.yaml",
-		"namespace.yaml",
-		// vcluster.yaml deliberately absent (#4188): the per-Org vCluster
-		// is owned by the CRD org-controller, not this overlay.
-		"bp-keycloak.yaml",
+	// CTL-208: only the initial Applications' values; the Organization's
+	// substrate (namespace, Keycloak, Certificate) is the org-controller's.
+	want := []string{
 		"bp-newapi.yaml",
 		"bp-wordpress-tenant.yaml",
 		"bp-openclaw.yaml",
 		"bp-stalwart-tenant.yaml",
-		"certificate.yaml",
-	} {
+		"bp-agenity.yaml",
+	}
+	for _, name := range want {
 		body, ok := files[name]
 		if !ok {
 			t.Errorf("file %s missing", name)
 			continue
 		}
 		if !strings.Contains(body, "acme") && !strings.Contains(body, "t-acme") {
-			t.Errorf("file %s has no tenant identifier", name)
+			t.Errorf("file %s has no Organization identifier", name)
 		}
 	}
-	// Free-subdomain mode must NOT emit a Certificate.
-	if strings.Contains(files["certificate.yaml"], "kind: Certificate") {
-		t.Errorf("free-subdomain should not emit a Certificate; got: %s", files["certificate.yaml"])
+	if len(files) != len(want) {
+		t.Errorf("render wrote %v, want only %v", fileNames(files), want)
 	}
 }
 
@@ -628,11 +600,11 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	//    the rancher/k3s distro, the bare `chart: vcluster` ref, or a loft
 	//    sourceRef — any of those reintroduces the duplicate.
 	banned := []string{
-		"vc-acme",            // the legacy vc-<subdomain> HelmRelease name
-		"rancher/k3s",        // the un-mirrorable distro image
-		"chart: vcluster",    // the upstream vcluster chart
-		"name: loft",         // the loft HelmRepository sourceRef
-		`version: "0.19`,     // the stale 0.19.x pin
+		"vc-acme",         // the legacy vc-<subdomain> HelmRelease name
+		"rancher/k3s",     // the un-mirrorable distro image
+		"chart: vcluster", // the upstream vcluster chart
+		"name: loft",      // the loft HelmRepository sourceRef
+		`version: "0.19`,  // the stale 0.19.x pin
 	}
 	for name, body := range files {
 		for _, b := range banned {
@@ -642,22 +614,13 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 		}
 	}
 
-	// 3. The kustomization resource list must not reference vcluster.yaml.
-	if strings.Contains(files["kustomization.yaml"], "vcluster.yaml") {
-		t.Errorf("#4188 regression: kustomization.yaml still lists vcluster.yaml:\n%s", files["kustomization.yaml"])
-	}
-
-	// 4. Re-rendering the SAME record is byte-identical and STILL carries
-	//    no vCluster — idempotency across repeated provision re-runs.
+	// 3. Re-rendering the SAME record STILL carries no vCluster.
 	files2, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
 	if err != nil {
 		t.Fatalf("re-render: %v", err)
 	}
 	if _, ok := files2["vcluster.yaml"]; ok {
 		t.Errorf("#4188 regression: re-render re-introduced vcluster.yaml")
-	}
-	if files["kustomization.yaml"] != files2["kustomization.yaml"] {
-		t.Errorf("#4188: kustomization.yaml not idempotent across re-render")
 	}
 }
 
@@ -695,181 +658,6 @@ func TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond(t *testing.T
 		if second[name] != body {
 			t.Errorf("%s differs between two renders of the same record a second apart:\nfirst:\n%s\nsecond:\n%s", name, body, second[name])
 		}
-	}
-}
-
-// TestOrgTenantSharedHelmRepositories_NoLoft pins the shared
-// HelmRepository set to NOT reference the upstream loft chart repo. The
-// loft repo was the only source the legacy vc-<subdomain> overlay pulled
-// from; with the vCluster removed (#4188) it is dead weight and its
-// presence would imply the duplicate could come back.
-func TestOrgTenantSharedHelmRepositories_NoLoft(t *testing.T) {
-	if strings.Contains(orgtenantrepos.Template, "charts.loft.sh") {
-		t.Errorf("#4188 regression: shared HelmRepositories still reference charts.loft.sh:\n%s", orgtenantrepos.Template)
-	}
-	if strings.Contains(orgtenantrepos.Template, "name: loft") {
-		t.Errorf("#4188 regression: shared HelmRepositories still declare the loft HelmRepository:\n%s", orgtenantrepos.Template)
-	}
-}
-
-// TestOrgTenantSharedHelmRepositories_DeclaresAgenity pins the #4180/#4239
-// gap: the per-Org overlay emits a bp-agenity HelmRelease whose sourceRef
-// is HelmRepository/bp-agenity/flux-system, but the shared HelmRepository
-// set declared blocks ONLY for keycloak/cnpg/newapi/wordpress-tenant/
-// openclaw/stalwart-tenant — no bp-agenity. A fresh per-Org prov therefore
-// failed `HelmRepository bp-agenity not found`, only resolving when someone
-// hand-applied the HelmRepository (the forbidden kubectl patch). This test
-// asserts the block is present and shape-matches its siblings, and that
-// EVERY chart the overlay sourceRefs into has a declared HelmRepository.
-func TestOrgTenantSharedHelmRepositories_DeclaresAgenity(t *testing.T) {
-	// 1. bp-agenity must be declared.
-	if !strings.Contains(orgtenantrepos.Template, "name: bp-agenity") {
-		t.Fatalf("#4180 regression: shared HelmRepositories missing bp-agenity block:\n%s", orgtenantrepos.Template)
-	}
-
-	// 2. Every chart whose overlay HelmRelease pins
-	//    sourceRef: HelmRepository/bp-* MUST have a matching block, or the
-	//    rendered HR fails `HelmRepository <name> not found` on a fresh Org.
-	for _, want := range []string{
-		"name: bp-keycloak",
-		"name: bp-newapi",
-		"name: bp-wordpress-tenant",
-		"name: bp-openclaw",
-		"name: bp-stalwart-tenant",
-		"name: bp-agenity",
-	} {
-		if !strings.Contains(orgtenantrepos.Template, want) {
-			t.Errorf("shared HelmRepositories missing %q", want)
-		}
-	}
-	// #4920 — the per-Org bp-cnpg operator was removed; its HelmRepository
-	// must no longer be declared in the shared block.
-	if strings.Contains(orgtenantrepos.Template, "name: bp-cnpg") {
-		t.Errorf("#4920 regression: shared HelmRepositories still declares bp-cnpg (the per-Org operator was removed)")
-	}
-
-	// 3. Shape parity with the siblings: the bp-agenity block must carry
-	//    the canonical oci type + ghcr url + ghcr-pull secretRef + the
-	//    flux-system namespace, so Flux owns it (GitOps-managed, never a
-	//    hand-applied patch).
-	idx := strings.Index(orgtenantrepos.Template, "name: bp-agenity")
-	block := orgtenantrepos.Template[idx:]
-	for _, want := range []string{
-		"namespace: flux-system",
-		"type: oci",
-		"url: oci://ghcr.io/openova-io",
-		"name: ghcr-pull",
-	} {
-		if !strings.Contains(block, want) {
-			t.Errorf("bp-agenity HelmRepository block missing %q\n--- block ---\n%s", want, block)
-		}
-	}
-}
-
-// TestRenderOrganizationOverlay_AgenityHRResolvesToDeclaredRepo proves the
-// fresh-prov fix end-to-end: a rendered per-Org overlay emits the
-// bp-agenity HelmRelease AND its sourceRef HelmRepository is declared in
-// the shared set written alongside it (#4180).
-func TestRenderOrganizationOverlay_AgenityHRResolvesToDeclaredRepo(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@acme.test",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	files, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-
-	hr, ok := files["bp-agenity.yaml"]
-	if !ok {
-		t.Fatalf("bp-agenity.yaml missing from rendered overlay")
-	}
-	// The HR pins this exact source.
-	for _, want := range []string{
-		"kind: HelmRepository",
-		"name: bp-agenity",
-		"namespace: flux-system",
-	} {
-		if !strings.Contains(hr, want) {
-			t.Errorf("rendered bp-agenity HR missing sourceRef line %q\n--- rendered ---\n%s", want, hr)
-		}
-	}
-	// And that source is declared in the shared set written to the same
-	// overlay parent, so Flux resolves it (no `not found`, no hand-patch).
-	if !strings.Contains(orgtenantrepos.Template, "name: bp-agenity") {
-		t.Fatalf("#4180: rendered HR sourceRefs HelmRepository/bp-agenity but the shared set never declares it")
-	}
-}
-
-func TestRenderOrganizationOverlay_BYO_EmitsCertificate(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainBYO,
-		BYODomain:       "acme.com",
-		AdminEmail:      "admin@acme.com",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	files, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	body := files["certificate.yaml"]
-	if !strings.Contains(body, "kind: Certificate") {
-		t.Errorf("byo mode: Certificate missing")
-	}
-	if !strings.Contains(body, "console.acme.com") {
-		t.Errorf("byo cert: dnsNames missing console.acme.com — got %s", body)
-	}
-}
-
-func TestRenderOrganizationOverlay_VersionsApplied(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@acme.test",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	versions := OrganizationChartVersions{
-		Keycloak: "1.2.3", CNPG: "0.5.0", WordPress: "0.1.0", OpenClaw: "0.1.0", Stalwart: "0.1.0",
-	}
-	files, err := renderOrganizationOverlay(rec, versions)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	if !strings.Contains(files["bp-keycloak.yaml"], `version: "1.2.3"`) {
-		t.Errorf("keycloak version missing: %s", files["bp-keycloak.yaml"])
-	}
-	// #4920 — the per-Org bp-cnpg operator overlay was removed; no bp-cnpg.yaml
-	// is rendered (the cluster-wide platform operator reconciles Org Clusters).
-	if _, ok := files["bp-cnpg.yaml"]; ok {
-		t.Errorf("#4920 regression: bp-cnpg.yaml must not be rendered")
-	}
-}
-
-func TestRenderOrganizationOverlay_NoVersionsDefaultsToStar(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@acme.test",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	files, _ := renderOrganizationOverlay(rec, OrganizationChartVersions{})
-	if !strings.Contains(files["bp-keycloak.yaml"], `version: "*"`) {
-		t.Errorf("expected default '*' version: %s", files["bp-keycloak.yaml"])
 	}
 }
 
@@ -1084,7 +872,7 @@ func TestRenderOrganizationOverlay_NewAPIEmitted(t *testing.T) {
 	// intentionally name the old broken values, so a naive substring search
 	// over the whole body would false-positive on the documentation itself.
 	forbiddenSecretValues := []string{
-		"existingSecret: newapi-pg-app",     // nothing creates this name
+		"existingSecret: newapi-pg-app",      // nothing creates this name
 		"existingSecret: newapi-credentials", // nothing creates this name
 	}
 	for _, raw := range strings.Split(body, "\n") {
@@ -1135,15 +923,6 @@ func TestRenderOrganizationOverlay_NewAPIEmitted(t *testing.T) {
 		t.Errorf("bp-newapi.yaml must be per-tenant api.<sub>.<parent>, not otech-wide newapi: %s", body)
 	}
 
-	// ADR-0015 D5 — bp-newapi is an Application CR now (installFunnelApplications);
-	// the overlay kustomization must NOT list it as a bare HelmRelease.
-	kust, ok := files["kustomization.yaml"]
-	if !ok {
-		t.Fatalf("kustomization.yaml missing")
-	}
-	if strings.Contains(kust, "bp-newapi.yaml") {
-		t.Errorf("kustomization.yaml still lists bp-newapi.yaml as a bare HelmRelease — got:\n%s", kust)
-	}
 }
 
 // TestRenderOrganizationOverlay_NewAPIChartVersion asserts the NewAPI

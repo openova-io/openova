@@ -791,27 +791,23 @@ func TestPipeline_ARecordWithoutACatalogPlanUsesTheFilesPlan(t *testing.T) {
 // TestPipeline_CommitsTheInitialApplicationsOfThePlan — the console door
 // commits the initial Applications through the same function as the
 // storefront's route, once the Organization's boundary is Ready, and only
-// then reports done; with TENANT_GITOPS_PER_ORG=true it commits none.
+// then reports done.
 func TestPipeline_CommitsTheInitialApplicationsOfThePlan(t *testing.T) {
-	for _, perOrg := range []string{"", "true"} {
-		t.Setenv("TENANT_GITOPS_PER_ORG", perOrg)
-		f := newIntakeFixture(t)
-		orgStore, err := store.NewOrganizationProvisionStore(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.h.SetOrganizationDeps(OrganizationDeps{Store: orgStore, GitOps: DefaultOrganizationGitOpsWriter{}, OTECHFQDN: "t01.omani.works"})
-		f.h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return &sovereignDeps{dyn: f.dyn}, nil })
-		rec := store.OrganizationProvisionRecord{OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes", AdminEmail: "a@acme.test",
-			DomainMode: store.OrganizationDomainFreeSubdomain, OTECHFQDN: "t01.omani.works", TenantNamespace: "acme",
-			State: store.STSTenantRegistered, PlanSlug: "m"}
-		if err := orgStore.Save(&rec); err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]int{"": 5, "true": 0}[perOrg]
-		if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSDone || f.appCommits("acme") != want {
-			t.Fatalf("TENANT_GITOPS_PER_ORG=%q: state %q, %d Application commits, want done and %d", perOrg, got.State, f.appCommits("acme"), want)
-		}
+	f := newIntakeFixture(t)
+	orgStore, err := store.NewOrganizationProvisionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.SetOrganizationDeps(OrganizationDeps{Store: orgStore, GitOps: DefaultOrganizationGitOpsWriter{}, OTECHFQDN: "t01.omani.works"})
+	f.h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return &sovereignDeps{dyn: f.dyn}, nil })
+	rec := store.OrganizationProvisionRecord{OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes", AdminEmail: "a@acme.test",
+		DomainMode: store.OrganizationDomainFreeSubdomain, OTECHFQDN: "t01.omani.works", TenantNamespace: "acme",
+		State: store.STSTenantRegistered, PlanSlug: "m"}
+	if err := orgStore.Save(&rec); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSDone || f.appCommits("acme") != 5 {
+		t.Fatalf("state %q, %d Application commits, want done and 5", got.State, f.appCommits("acme"))
 	}
 }
 

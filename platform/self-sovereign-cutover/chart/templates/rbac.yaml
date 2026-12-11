@@ -18,8 +18,7 @@ The cutover runner needs cluster-scope reach because:
     has its own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
   - Step 4 (egress-block-test, file 08-) creates+deletes a
     CiliumNetworkPolicy cluster-wide, queries HelmRelease/Kustomization
-    status across all namespaces and asks the org-tenants Kustomization to
-    reconcile (kustomizations {update,patch}). (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
+    status across all namespaces. (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
     under the deny-egress hold and watches its replacement reach Running
     to prove a FRESH image pull resolves through local Harbor — needs
     pods {delete} + replicasets {get,list} (pod→Deployment ownership map).
@@ -158,9 +157,6 @@ rules:
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["update", "patch"]   # step 03 annotates HelmReleases
-  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
-    resources: ["kustomizations"]
-    verbs: ["update", "patch"]   # step 08 asks the org-tenants Kustomization to reconcile (the annotate reconcile.fluxcd.io/requestedAt patch)
   {{- /*
    #6309 — `ciliumclusterwidenetworkpolicies` was MISSING from THIS rule while
    the create rule above already granted it. The step-11 hold IS a

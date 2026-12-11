@@ -54,7 +54,7 @@
 // When this runs:
 //
 //	runOrganizationPipeline calls seedNewapiAdminToken right after Step 1
-//	(per-Org overlay committed), beside seedAnthropicToken / seedMCPBearer.
+//	(vcluster_created), beside seedAnthropicToken.
 //	The OpenBao path is cluster-shared (one `secret/catalyst/newapi/admin-
 //	token` serves the whole Sovereign's unified-rbac), so the FIRST
 //	Org-create makes the Sovereign converge; subsequent Org-creates re-seed

@@ -676,9 +676,9 @@ func main() {
 		}
 
 		// Organization tenant provisioning pipeline (issue #804) — same
-		// directory as the user-provision store. Wires the GitOps
-		// overlay writer (uses CATALYST_GITOPS_* env) and the BYO CNAME
-		// check (net.LookupCNAME).
+		// directory as the user-provision store. Wires the values of the
+		// initial Applications and the BYO CNAME check (net.LookupCNAME);
+		// no overlay is written (CTL-208).
 		if orgTenantStore, err := store.NewOrganizationProvisionStore(dir); err != nil {
 			log.Warn("org-tenant-store: init failed; /org/tenants will return 503",
 				"err", err,
@@ -696,13 +696,10 @@ func main() {
 				ParentDomains: handler.LoadOrganizationParentDomainsFromEnv(),
 				MaxRetryCount: 5,
 			}
-			// GitOps overlay writer — chart versions read from env
-			// per Inviolable Principle 4. Empty values fall back to "*".
+			// The values of the initial Applications — chart versions read
+			// from env per Inviolable Principle 4. Empty values fall back to "*".
 			tdeps.GitOps = handler.DefaultOrganizationGitOpsWriter{
-				Log: log,
 				ChartVersions: handler.OrganizationChartVersions{
-					Keycloak:  os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER"),
-					CNPG:      os.Getenv("CATALYST_ORG_BP_CNPG_VER"),
 					WordPress: os.Getenv("CATALYST_ORG_BP_WORDPRESS_VER"),
 					OpenClaw:  os.Getenv("CATALYST_ORG_BP_OPENCLAW_VER"),
 					Stalwart:  os.Getenv("CATALYST_ORG_BP_STALWART_VER"),

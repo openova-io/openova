@@ -387,13 +387,11 @@ data:
             value: {{ .Values.egressTest.freshPullProof.rwoEvsExclusion.csiDrivers | default (list "evs.csi.huaweicloud.com") | join " " | quote }}
           {{- /* SOV-344 — the OpenTofu CLI configuration the pre-hold lint reads (values tofuProviders). */}}
           {{- include "bp-self-sovereign-cutover.tofuProvidersEnv" . | nindent 10 }}
-          {{- /* The Workspace wait (values egressTest.workspaceSettle); the org-tenants pair the #3526 check pokes. */}}
+          {{- /* The Workspace wait (values egressTest.workspaceSettle). */}}
           - name: WS_SETTLE_SECONDS
             value: {{ .Values.egressTest.workspaceSettle.timeoutSeconds | quote }}
           - name: WS_SETTLE_INTERVAL_SECONDS
             value: {{ .Values.egressTest.workspaceSettle.intervalSeconds | quote }}
-          - name: ORG_TENANTS_KUSTOMIZATION
-            value: {{ .Values.helmRepositories.orgTenantsSource.kustomizationName | quote }}
         volumeMounts:
           {{- /*
            #3379 (hw139, 2026-06-15): WRITABLE emptyDir at /work. The
@@ -2096,54 +2094,6 @@ data:
               echo "[egress-block-test] #3647: FRESH-PULL proof requested but egressDeny not applied (enforce off / fail-safe fallback) — skipping the fresh pull, survival-poll only"
             fi
             # fresh-pull-run END
-
-            {{- /*
-             ── #3376 (Refs #3689): org-tenants MUST be Ready BEFORE the hold ─
-             The customer-onboarding Flux Kustomization `flux-system/
-             org-tenants` reconciles the per-tenant overlay tree. On hw150 it
-             was NotReady ("kustomization path not found") and the baseline
-             capture below silently EXCLUDED it from the regression check —
-             declaring sovereignty GREEN while the customer journey was dead
-             (PRINCIPLES A1/A2: a green gate that excludes a broken component
-             is theater at journey scale). The chart now seeds an empty parent
-             index so the path exists from first convergence
-             (gitea-tenants-repo-bootstrap-job.yaml Step 5); here we ASSERT it
-             is actually Ready, loudly, before the proof — never as "baseline
-             noise". Bounded poll (the GitRepository may still be pulling the
-             freshly-seeded index when step-08 starts). Operator-gated so a
-             non-marketplace Sovereign (no org-tenants Kustomization) is not
-             forced to grow one: SKIP when the Kustomization is absent.
-            */}}
-            org_tenants_ks="${ORG_TENANTS_KUSTOMIZATION:-org-tenants}"
-            org_tenants_ns="${ORG_TENANTS_KUSTOMIZATION_NAMESPACE:-flux-system}"
-            if kubectl -n "${org_tenants_ns}" get kustomization "${org_tenants_ks}" >/dev/null 2>&1; then
-              echo "[egress-block-test] #3376: asserting ${org_tenants_ns}/${org_tenants_ks} Ready before the sovereignty hold (no baseline exclusion of the customer path)"
-              st_start=$(date +%s)
-              st_deadline=$(( st_start + 300 ))
-              st_ready=""
-              while [ "$(date +%s)" -lt "${st_deadline}" ]; do
-                st_status=$(kubectl -n "${org_tenants_ns}" get kustomization "${org_tenants_ks}" \
-                  -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "")
-                if [ "${st_status}" = "True" ]; then
-                  st_ready="yes"
-                  echo "[egress-block-test] #3376: ${org_tenants_ns}/${org_tenants_ks} Ready — customer-onboarding reconciler healthy"
-                  break
-                fi
-                echo "[egress-block-test] #3376: ${org_tenants_ns}/${org_tenants_ks} Ready=${st_status:-<none>} at $(($(date +%s) - st_start))s; re-checking in 15s (bounded ${st_deadline}s)"
-                kubectl -n "${org_tenants_ns}" annotate --overwrite kustomization "${org_tenants_ks}" \
-                  "reconcile.fluxcd.io/requestedAt=$(date +%s)" >/dev/null 2>&1 || true
-                sleep 15
-              done
-              if [ -z "${st_ready}" ]; then
-                st_msg=$(kubectl -n "${org_tenants_ns}" get kustomization "${org_tenants_ks}" \
-                  -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null || echo "")
-                echo "[egress-block-test] FAIL — ${org_tenants_ns}/${org_tenants_ks} not Ready before the sovereignty hold: ${st_msg}"
-                echo "[egress-block-test] the customer-onboarding path is dead; refusing to declare cutover sovereignty GREEN (#3376)"
-                exit 1
-              fi
-            else
-              echo "[egress-block-test] #3376: ${org_tenants_ns}/${org_tenants_ks} absent (non-marketplace Sovereign) — skipping the customer-path readiness assertion"
-            fi
 
             {{- /* ── #3695 HOST GITOPS LOOP GATE ── HARD gate; which Ready states it waits for and why: values.yaml egressTest.hostKustomizationGate.readyWaitSeconds. */}}
             host_ks_ready() { kubectl get kustomization "$1" -n "${HOST_KS_NAMESPACE}" -o "jsonpath={.status.conditions[?(@.type==\"Ready\")].$2}" 2>/dev/null || echo ""; }

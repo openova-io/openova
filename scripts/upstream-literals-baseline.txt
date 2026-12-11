@@ -1,7 +1,7 @@
 infra=17
 kit=5
 charts=146
-api=18
+api=10
 controllers=9
 console=15
 blueprints=7

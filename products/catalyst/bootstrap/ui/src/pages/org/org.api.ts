@@ -151,7 +151,6 @@ export interface OrgProvisionRecord {
   /** Legacy BE wire key — see org_tenant_id note above. */
   tenant_namespace: string
   console_host: string
-  commit_sha?: string
   last_error?: string
   steps: OrgProvisionSteps
   /** #5501 — the OBSERVED phase of the Org's boundary as the

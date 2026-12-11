@@ -106,14 +106,7 @@ func funnelApplicationsFromOverlay(files map[string]string) ([]funnelApplication
 	return out, nil
 }
 
-// tenantOverlayRenderer is implemented by the production GitOps writer: it
-// renders (without committing) the overlay the funnel applications are
-// read from. Test doubles that do not implement it install nothing.
-type tenantOverlayRenderer interface {
-	RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error)
-}
-
-// RenderTenantOverlay renders the per-tenant overlay without writing it.
+// RenderTenantOverlay renders the values of the initial Applications.
 func (w DefaultOrganizationGitOpsWriter) RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error) {
 	return renderOrganizationOverlay(rec, w.ChartVersions)
 }
@@ -133,11 +126,10 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 	if err != nil {
 		return out, err
 	}
-	renderer, ok := h.orgTenantDeps.GitOps.(tenantOverlayRenderer)
-	if !ok {
+	if h.orgTenantDeps.GitOps == nil {
 		return out, errNoInitialApplicationRenderer
 	}
-	files, err := renderer.RenderTenantOverlay(rec)
+	files, err := h.orgTenantDeps.GitOps.RenderTenantOverlay(rec)
 	if err != nil {
 		return out, fmt.Errorf("render the initial applications: %w", err)
 	}

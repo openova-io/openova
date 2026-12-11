@@ -28,6 +28,60 @@ spec:
   url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+# The chart sources of the Organizations' Applications (CTL-208). The
+# organization-controller this slot ships renders each Organization's
+# HelmReleases against them (bp-keycloak is slot 09's, bp-newapi slot 80's).
+# They were applied by the retired org-tenants Kustomization: the same names in
+# the same namespace, so on an upgraded Sovereign this kit adopts the objects.
+# The cutover's step 05 repoints them with every other kit source (REGISTRY_HOST).
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-wordpress-tenant
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-openclaw
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-stalwart-tenant
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-agenity
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -1096,7 +1150,8 @@ spec:
       #   now carry emberstack/reflector annotations so the env-controller's
       #   in-vCluster GitRepository.spec.secretRef RESOLVES in every
       #   source-bearing namespace (else 401 "secret not found"). New knob
-      #   orgTenants.gitRepository.secretRef.reflectNamespaces (default
+      #   reflectNamespaces of the Secret's values, now
+      #   giteaFluxAuth.secretRef.reflectNamespaces (CTL-208) (default
       #   flux-system,tenant-.*,org-.*). Chart.yaml bumped in lockstep.
       # 1.4.833 — #4277: catalyst-api auto-seeds the per-Org Anthropic credential
       #   at Org-create (secret/catalyst/anthropic/token) so the agentic journey

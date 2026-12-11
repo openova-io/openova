@@ -3055,7 +3055,8 @@ name: bp-catalyst-platform
 # openova-org-tenants GitRepository had NO secretRef -> "authentication
 # required" forever, repo-present-or-not. Add a Flux basic-auth Secret
 # (org-tenants-gitrepo-auth-secret.yaml, sourced from the catalyst-gitea-token
-# PAT) + wire orgTenants.gitRepository.secretRef. Also fix the repo-bootstrap
+# PAT) + wire the GitRepository's secretRef (values now at
+# giteaFluxAuth.secretRef, CTL-208). Also fix the repo-bootstrap
 # hook's /api/v1/version probe to authenticate (anon /version = 403 under
 # REQUIRE_SIGNIN_VIEW burned all 168 loop passes on hw133).
 # 1.4.617 (#3454, 2026-06-14): RBAC-race fix in the repo-bootstrap hook (1.4.616
@@ -5416,7 +5417,8 @@ description: |
                   let one stuck tenant gate every other tenant)
 
   Per Inviolable Principle #4 (never hardcode), every knob is
-  operator-overridable via .Values.orgTenants.kustomization.* —
+  overridable via the org-tenants kustomization values (removed
+  with the source by CTL-208) —
   the GitRepository sourceRef name/namespace, the resource name,
   the cadence (interval/retryInterval/timeout), and the toggles
   (prune/wait). Defaults match the canonical bootstrap-kit

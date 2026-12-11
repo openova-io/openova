@@ -529,6 +529,24 @@ spec:
                       items:
                         type: string
                         pattern: '^[a-z0-9]{1,63}$'
+                    ownDomain:
+                      type: string
+                      description: |
+                        CTL-208. The domain the Organization brought itself
+                        (e.g. "acme.com"); its console lives at
+                        console.<ownDomain>. Set by the signup funnel for an
+                        own-domain Org. Does not switch the route on:
+                        parentDomain still does that.
+                    ownDomainTargets:
+                      type: array
+                      maxItems: 64
+                      description: |
+                        CTL-208. Names console.<ownDomain> may be a CNAME to:
+                        the Sovereign's own name and its parent-domain pool.
+                        The controller reports the check as the
+                        OwnDomainValidated condition.
+                      items:
+                        type: string
                   x-kubernetes-preserve-unknown-fields: true
               x-kubernetes-preserve-unknown-fields: true
             status:

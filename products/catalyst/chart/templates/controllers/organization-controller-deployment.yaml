@@ -230,6 +230,13 @@ spec:
             # version the cutover mirrors into the Sovereign-local Harbor.
             - name: CATALYST_VCLUSTER_CHART_VERSION
               value: {{ .Values.controllers.organization.vclusterChartVersion | quote }}
+            # The exact bp-keycloak version of each Organization's own Keycloak
+            # HelmRelease (CTL-208): the kit's pin, from one value; the
+            # controller refuses to render the realm without it.
+            {{- with .Values.controllers.organization.keycloakChartVersion }}
+            - name: CATALYST_ORG_BP_KEYCLOAK_VER
+              value: {{ . | quote }}
+            {{- end }}
             # ── #4236 (the #4179 final layer) — per-Org pool-DNS A-record write ──
             # The org-controller writes `console.<slug>.<parentDomain>` + the
             # per-Org wildcard to the CENTRAL PowerDNS so a fresh MARKETPLACE-funnel

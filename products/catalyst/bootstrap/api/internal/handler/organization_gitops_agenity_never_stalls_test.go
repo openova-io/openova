@@ -22,7 +22,6 @@ import (
 // the same reason). Asserted on the PARSED YAML, not on a substring, so a
 // comment line cannot satisfy it.
 func TestOrgTenantBPAgenity_NeverStalls(t *testing.T) {
-	gate5425Env(t, "")
 
 	files, err := renderOrganizationOverlay(d31TestRec(), OrganizationChartVersions{Agenity: "0.5.34"})
 	if err != nil {

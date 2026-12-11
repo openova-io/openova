@@ -33,7 +33,7 @@ import (
 
 func d31TestRec() store.OrganizationProvisionRecord {
 	return store.OrganizationProvisionRecord{
-		OrganizationID:     "t-acme",
+		OrganizationID:  "t-acme",
 		Subdomain:       "acme",
 		DomainMode:      store.OrganizationDomainFreeSubdomain,
 		AdminEmail:      "admin@acme.test",
@@ -134,9 +134,6 @@ func TestRenderOrganizationOverlay_HotStandby_On_NoOverlayContinuum_ADR0015(t *t
 	if _, ok := files["continuum.yaml"]; ok {
 		t.Fatalf("continuum.yaml rendered into the overlay — the Application controller owns the Continuum now (files=%v)", fileNames(files))
 	}
-	if strings.Contains(files["kustomization.yaml"], "continuum.yaml") {
-		t.Fatalf("kustomization.yaml references continuum.yaml:\n%s", files["kustomization.yaml"])
-	}
 }
 
 // #2066 — when active-hot-standby is OFF the writer MUST NOT emit a
@@ -155,10 +152,6 @@ func TestRenderOrganizationOverlay_HotStandby_Off_NoContinuumCR(t *testing.T) {
 	cr := files["continuum.yaml"]
 	if strings.TrimSpace(cr) != "" {
 		t.Errorf("continuum.yaml MUST be empty when HA is off, got:\n%s", cr)
-	}
-	kust := files["kustomization.yaml"]
-	if strings.Contains(kust, "continuum.yaml") {
-		t.Errorf("kustomization.yaml MUST NOT reference continuum.yaml when HA is off:\n%s", kust)
 	}
 }
 

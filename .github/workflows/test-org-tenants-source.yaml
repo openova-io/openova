@@ -1,0 +1,142 @@
+# test-org-tenants-source.yaml - the upgrade that deletes the retired source
+# flux-system/org-tenants removes nothing an Organization runs (CTL-208).
+#
+# The chart no longer renders the Kustomization org-tenants. When an upgrade deletes it,
+# kustomize-controller's finalizer deletes every object of its inventory unless the stored
+# spec says prune=false or suspend=true. The catalyst chart's pre-upgrade hook (a Job
+# running the organization-controller image's subcommand release-org-tenants-source under
+# its own ServiceAccount) stores both and waits until the controller has handled the change.
+#
+# This workflow runs that upgrade in a reduced form on a real API server: one k3s server as
+# a container, the Flux release the Sovereign's cloud-init pins (read from the template, not
+# copied), the organization-controller image built from its Containerfile and loaded into
+# the server, and the hook Job, its ServiceAccount and its Role as `helm template` renders
+# them from products/catalyst/chart. tests/hermetic/org-tenants-source installs a release
+# holding the GitRepository and the Kustomization org-tenants and runs four cases: the
+# upgrade without its hook (the finalizer deletes), the upgrade with kustomize-controller
+# at zero (the upgrade fails and the source is restored), the upgrade with its hook (the
+# source is gone, every applied object kept) and the rollback (the two prune-disabled
+# objects kept). The test fails, never skips, without the server.
+#
+# Nothing publishes a port and nothing uses a node port: helm reaches the API server on the
+# container's bridge address, and the fixture repository is served by the test on the
+# bridge's gateway address, which the server's pods reach.
+name: test-org-tenants-source
+
+on:
+  pull_request:
+    paths:
+      - 'core/controllers/organization/internal/sourcehandover/**'
+      - 'core/controllers/organization/cmd/**'
+      - 'core/controllers/organization/Containerfile'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'products/catalyst/chart/templates/controllers/organization-controller-source-handover-job.yaml'
+      - 'products/catalyst/chart/templates/controllers/organization-controller-source-handover-rbac.yaml'
+      - 'products/catalyst/chart/values.yaml'
+      - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'tests/hermetic/org-tenants-source/**'
+      - '.github/workflows/test-org-tenants-source.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'core/controllers/organization/internal/sourcehandover/**'
+      - 'core/controllers/organization/cmd/**'
+      - 'core/controllers/organization/Containerfile'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'products/catalyst/chart/templates/controllers/organization-controller-source-handover-job.yaml'
+      - 'products/catalyst/chart/templates/controllers/organization-controller-source-handover-rbac.yaml'
+      - 'products/catalyst/chart/values.yaml'
+      - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'tests/hermetic/org-tenants-source/**'
+      - '.github/workflows/test-org-tenants-source.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-handover:
+    name: the upgrade deletes the retired source on a real API server
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/controllers/go.mod
+
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Build the organization-controller image
+        run: docker build -f core/controllers/organization/Containerfile -t docker.io/library/org-hook:ci .
+
+      - name: Start one k3s server as a container
+        run: |
+          docker run -d --name org-k3s --hostname org-k3s --privileged \
+            --tmpfs /run --tmpfs /var/run --ulimit nofile=65535:65535 \
+            docker.io/rancher/k3s:v1.35.10-k3s1 server \
+            --disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server \
+            --kube-proxy-arg=conntrack-max-per-core=0
+          for _ in $(seq 1 90); do
+            docker exec org-k3s kubectl get --raw /readyz > /dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec org-k3s kubectl get --raw /readyz
+
+      - name: Load the image into the server
+        run: |
+          docker save docker.io/library/org-hook:ci | docker exec -i org-k3s ctr -n k8s.io images import -
+          docker exec org-k3s ctr -n k8s.io images ls -q | grep -x 'docker.io/library/org-hook:ci'
+
+      - name: Install the Flux release the cloud-init pins
+        run: |
+          url="$(grep -o 'https://github.com/fluxcd/flux2/releases/download/v[0-9.]*/install.yaml' \
+            infra/providers/_shared/cloudinit-control-plane.tftpl | sort -u)"
+          if [ -z "$url" ] || [ "$(printf '%s\n' "$url" | wc -l)" != 1 ]; then
+            echo "no single pinned Flux release: '$url'"; exit 1
+          fi
+          echo "pinned Flux: $url"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/flux.yaml"
+          docker exec -i org-k3s kubectl apply -f - < "$RUNNER_TEMP/flux.yaml"
+          # As the cloud-init does: no Flux NetworkPolicies, no source-watcher.
+          docker exec org-k3s kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found
+          docker exec org-k3s kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found
+          docker exec org-k3s kubectl -n flux-system rollout status deployment/source-controller --timeout=300s
+          docker exec org-k3s kubectl -n flux-system rollout status deployment/kustomize-controller --timeout=300s
+
+      - name: Reach the server on its bridge address; serve the fixture on the bridge gateway
+        run: |
+          ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' org-k3s)"
+          gw="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' org-k3s)"
+          if [ -z "$ip" ] || [ -z "$gw" ]; then
+            echo "no bridge address: '$ip' '$gw'"; exit 1
+          fi
+          docker exec org-k3s cat /etc/rancher/k3s/k3s.yaml \
+            | sed "s#^\( *\)server: https://127.0.0.1:6443#\1server: https://${ip}:6443\n\1tls-server-name: localhost#" \
+            > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+          grep -q "server: https://${ip}:6443" "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          echo "ORG_SOURCE_GIT_HOST=$gw" >> "$GITHUB_ENV"
+          KUBECONFIG="$RUNNER_TEMP/kubeconfig" helm list -A
+
+      - name: Upgrade, fail, upgrade and roll back the release that holds the source
+        working-directory: tests/hermetic/org-tenants-source
+        env:
+          ORG_SOURCE_KUBECTL: docker exec -i org-k3s kubectl
+          ORG_SOURCE_HELM: helm
+          ORG_SOURCE_HOOK_IMAGE: docker.io/library/org-hook:ci
+        run: go test -count=1 -v -timeout 35m .
+
+      - name: The last log lines of k3s
+        if: failure()
+        run: docker logs --tail 60 org-k3s 2>&1 | cut -c1-300
+
+      - name: Remove the server
+        if: always()
+        run: docker rm -f -v org-k3s || true

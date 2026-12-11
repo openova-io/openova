@@ -75,7 +75,6 @@ func TestMain(m *testing.M) {
 		return fake.NewSimpleClientset(), nil
 	})
 	chartBase = noDocument.ChartBase
-	orgMailRelay = noDocument.MailRelay
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {

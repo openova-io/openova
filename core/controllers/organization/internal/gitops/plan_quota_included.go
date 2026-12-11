@@ -71,8 +71,7 @@ import (
 // its unsized inits' LimitRange defaults, 167m / 683Mi and 1 / 2Gi.
 //
 // An Organization that does not run the bundle (none is created that way
-// today: the funnel installs it for every Organization unless
-// TENANT_GITOPS_PER_ORG=true, which no chart sets) gets this room as unused
+// today: the funnel installs it for every Organization) gets this room as unused
 // headroom; a static credit is needed because a quota cannot reserve room for
 // a pod that does not exist yet (the first install, a rollout's surge).
 

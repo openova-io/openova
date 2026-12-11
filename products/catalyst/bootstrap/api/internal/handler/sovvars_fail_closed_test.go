@@ -2,8 +2,7 @@
 // it cannot be read, or is invalid (a required key missing or blank, a value
 // outside its set or in the wrong case), and no earlier answer is kept: the
 // sign-in path accepts only the Sovereign's own issuer, the catalog answers
-// 503 instead of chart references under the compiled registry, and no
-// Organization overlay is rendered, written or committed. A document the API
+// 503 instead of chart references under the compiled registry. A document the API
 // server says does not exist, or one with the kit keys alone, is the control:
 // the compiled defaults stand. A valid document is answered from its values
 // and never from a company host.
@@ -137,15 +136,15 @@ func malformedDocument(t *testing.T) func() (kubernetes.Interface, error) {
 	return func() (kubernetes.Interface, error) { return kubernetes.NewForConfig(&rest.Config{Host: srv.URL}) }
 }
 
-// useVariables points the three seams at one reader of the cluster
+// useVariables points the two seams at one reader of the cluster
 // newClient makes, as the built program points them at the process reader.
 func useVariables(t *testing.T, newClient func() (kubernetes.Interface, error)) {
 	t.Helper()
 	r := sovvars.NewOf(slog.New(slog.NewTextHandler(io.Discard, nil)), newClient)
-	prevIssuer, prevBase, prevRelay := parentIssuer, chartBase, orgMailRelay
+	prevIssuer, prevBase := parentIssuer, chartBase
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(r.Value) }
-	chartBase, orgMailRelay = r.ChartBase, r.MailRelay
-	t.Cleanup(func() { parentIssuer, chartBase, orgMailRelay = prevIssuer, prevBase, prevRelay })
+	chartBase = r.ChartBase
+	t.Cleanup(func() { parentIssuer, chartBase = prevIssuer, prevBase })
 }
 
 // TestAnUnreadableDocumentAcceptsOnlyTheOwnIssuer: the parent of a cluster
@@ -227,67 +226,19 @@ func TestAnUnreadableDocumentGivesNoChartReference(t *testing.T) {
 	}
 }
 
-// TestAnUnreadableDocumentWritesNoOverlay: the mail relay of a cluster whose
-// document cannot be read is not known, so the overlay of an Organization is
-// not rendered: nothing is cloned, written or committed, and a default that
-// was not confirmed never reaches Git.
-func TestAnUnreadableDocumentWritesNoOverlay(t *testing.T) {
-	for _, tc := range variablesReads() {
-		t.Run(tc.name, func(t *testing.T) {
-			oldEnginePodEnv(t)
-			bare := tenantsRemote(t, map[string]string{
-				"clusters/" + pivotTestFQDN + "/org-tenants/kustomization.yaml": emptyTenantsIndex,
-			})
-			useVariables(t, tc.client(t))
-			w := DefaultOrganizationGitOpsWriter{
-				CutoverStatus: cutoverStatusFixed(map[string]string{"registriesYamlActive": "v1", "currentStep": "harbor-prewarm"}),
-				PullAuth:      credentialAbsent,
-				HarborTrust:   trustLookupMustNotRun(t),
-			}
-			_, err := w.WriteTenantOverlay(context.Background(), pivotTestRecord())
-			if !tc.unknown {
-				if err != nil {
-					t.Fatalf("WriteTenantOverlay: %v", err)
-				}
-				if n := remoteCommits(t, bare); n != 2 {
-					t.Fatalf("the branch holds %d commits, want 2", n)
-				}
-				return
-			}
-			if !errors.Is(err, sovvars.ErrUnknown) {
-				t.Fatalf("WriteTenantOverlay() = %v, want an error wrapping ErrUnknown", err)
-			}
-			if n := remoteCommits(t, bare); n != 1 {
-				t.Fatalf("the branch holds %d commits, want 1: an overlay was committed from a document that cannot be read", n)
-			}
-			// The refusal comes before the clone: with no token configured
-			// the clone would fail first, and the error would be the token's.
-			t.Setenv("CATALYST_GITOPS_TOKEN", "")
-			if _, err := w.WriteTenantOverlay(context.Background(), pivotTestRecord()); !errors.Is(err, sovvars.ErrUnknown) {
-				t.Fatalf("WriteTenantOverlay() without a token = %v, want the refusal of the render, before the clone", err)
-			}
-			if _, err := renderOrganizationOverlay(pivotTestRecord(), OrganizationChartVersions{}); !errors.Is(err, sovvars.ErrUnknown) {
-				t.Fatalf("renderOrganizationOverlay() = %v, want an error wrapping ErrUnknown", err)
-			}
-		})
-	}
-}
-
 // TestAValidDocumentNamesNoCompanyHost: a document that holds every required
 // key is answered from its values at all three consumers, never from a
 // company host: the parent it names is the second issuer and the mothership
-// is refused; the charts are under its registry; the overlay carries its
-// relay, or no relay at all when the mode is local or none.
+// is refused; the charts are under its registry, whatever its mail mode.
 func TestAValidDocumentNamesNoCompanyHost(t *testing.T) {
 	askSeam(t, seamOrgCatalog)
 	for _, tc := range []struct {
-		name  string
-		with  map[string]string
-		relay string // what the overlay says of the relay; "" when it names none
+		name string
+		with map[string]string
 	}{
-		{"local", nil, ""},
-		{"none", map[string]string{"MAIL_MODE": "none"}, ""},
-		{"relay", map[string]string{"MAIL_MODE": "relay", "MAIL_RELAY_HOST": "smtp.alpha.example.org", "MAIL_RELAY_PORT": "2525"}, "host: smtp.alpha.example.org\n      port: \"2525\""},
+		{"local", nil},
+		{"none", map[string]string{"MAIL_MODE": "none"}},
+		{"relay", map[string]string{"MAIL_MODE": "relay", "MAIL_RELAY_HOST": "smtp.alpha.example.org", "MAIL_RELAY_PORT": "2525"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setHandoverIssuerEnv(t, false, issuerOwn)
@@ -305,21 +256,6 @@ func TestAValidDocumentNamesNoCompanyHost(t *testing.T) {
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/catalog/bp-wordpress", nil))
 			if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"chartRef":"registry.alpha.example.org/openova-io/`) || strings.Contains(body, "ghcr.io") {
 				t.Fatalf("GET the entry: got %d %s, want 200 with the document's registry", rec.Code, body)
-			}
-
-			files, err := renderOrganizationOverlay(pivotTestRecord(), OrganizationChartVersions{})
-			if err != nil {
-				t.Fatalf("renderOrganizationOverlay: %v", err)
-			}
-			all := ""
-			for _, body := range files {
-				all += body
-			}
-			if strings.Contains(all, "mail.openova.io") || strings.Contains(all, "ghcr.io/openova-io") {
-				t.Fatalf("the overlay names a company host:\n%s", all)
-			}
-			if tc.relay == "" && strings.Contains(all, "smtp:\n      host:") || tc.relay != "" && !strings.Contains(all, tc.relay) {
-				t.Fatalf("the overlay's relay is not %q:\n%s", tc.relay, all)
 			}
 		})
 	}

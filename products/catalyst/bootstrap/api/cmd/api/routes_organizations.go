@@ -12,7 +12,7 @@ func registerSessionOrganizations(rg chi.Router, d routeDeps) {
 	// ADR-0003 §3.5) so a Pod restart never strands a half-
 	// provisioned Organization. See organization_provisioning.go for
 	// the full state machine and organization_gitops.go for the
-	// GitOps overlay generator.
+	// values of the initial Applications.
 	//
 	// #3383: canonical routes are `/api/v1/organizations[...]`. The
 	// legacy `/api/v1/org/tenants[...]` paths stay as one-release

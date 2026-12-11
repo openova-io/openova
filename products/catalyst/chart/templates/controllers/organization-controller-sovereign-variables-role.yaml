@@ -1,0 +1,47 @@
+{{- /*
+Namespace-scoped Role + RoleBinding letting organization-controller READ the
+Sovereign's variables document, flux-system/sovereign-variables (contract C5).
+
+The controller renders the per-Organization Keycloak of an Organization the
+signup funnel made (CTL-208, gitops/org_tenant.go); the realm's mail relay comes
+from the document's MAIL_MODE, MAIL_RELAY_HOST and MAIL_RELAY_PORT
+(controller/org_tenant.go, realmMailRelay), as it came for the org-tenants
+overlay this replaces.
+
+The controller reads it through its uncached reader (mgr.GetAPIReader()), one
+get by name, so it needs no list or watch: `get` on the one named ConfigMap is
+the complete grant. Cluster-wide configmaps stay out of
+organization-controller-clusterrole.yaml (#1095 CC3 audit).
+*/ -}}
+{{- if .Values.controllers.organization.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-sovereign-variables
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+rules:
+  # The variables document, by name. `get` only: the controller never lists,
+  # watches or writes it.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-variables"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-sovereign-variables
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "organization" }}-sovereign-variables
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "organization" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -40,22 +40,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-// orderRecordingGitOps wraps fakeGitOps and appends to a shared step log
-// on every overlay delete, so tests can assert the reap-before-CR-delete
-// order against the dynamic client's reactor writing to the same log.
-type orderRecordingGitOps struct {
-	fakeGitOps
-	mu    *sync.Mutex
-	steps *[]string
-}
-
-func (g *orderRecordingGitOps) DeleteTenantOverlay(ctx context.Context, rec store.OrganizationProvisionRecord) (string, error) {
-	g.mu.Lock()
-	*g.steps = append(*g.steps, "overlay-reap")
-	g.mu.Unlock()
-	return g.fakeGitOps.DeleteTenantOverlay(ctx, rec)
-}
-
 // newOrgDeleteCascadeHarness wires the Organization pipeline deps + a fake
 // dynamic client registering the Organization GVR (mirroring
 // newOrgTenantHandlerWithDynamic) plus the shared ordering log.
@@ -76,7 +60,7 @@ func newOrgDeleteCascadeHarness(t *testing.T) (*Handler, *dynamicfake.FakeDynami
 	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
-		GitOps:           &orderRecordingGitOps{mu: &mu, steps: &steps},
+		GitOps:           &fakeGitOps{},
 		DNS:              &fakeDNS{},
 		Events:           &fakeTenantEmitter{},
 		OTECHFQDN:        "otech.example",
@@ -171,10 +155,10 @@ func TestDeleteOrganization_DeletesOrganizationCR(t *testing.T) {
 	}
 }
 
-// TestDeleteOrganization_OverlayReapBeforeCRDelete guards the #4459/R17
-// order: the GitOps source reap must land BEFORE the CR delete, or Flux
-// recreates the namespace the cascade tears down (hw290, T+5m07s).
-func TestDeleteOrganization_OverlayReapBeforeCRDelete(t *testing.T) {
+// TestDeleteOrganization_OnlyTheCRDelete — CTL-208: the API keeps no Git
+// overlay, so a delete is the one CR delete; no Flux source is left to
+// recreate the namespace the cascade tears down (the #4459/R17 race).
+func TestDeleteOrganization_OnlyTheCRDelete(t *testing.T) {
 	h, dyn, mu, steps := newOrgDeleteCascadeHarness(t)
 
 	rec := seedOrgRecordAndCR(t, h, dyn, "orderprobe")
@@ -187,14 +171,8 @@ func TestDeleteOrganization_OverlayReapBeforeCRDelete(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), *steps...)
 	mu.Unlock()
-	want := []string{"overlay-reap", "cr-delete"}
-	if len(got) != len(want) {
-		t.Fatalf("teardown steps: want %v got %v", want, got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("teardown order: want %v got %v — CR delete before the source reap is the R17 recreate race", want, got)
-		}
+	if len(got) != 1 || got[0] != "cr-delete" {
+		t.Fatalf("teardown steps: want [cr-delete] got %v", got)
 	}
 }
 
@@ -216,7 +194,6 @@ func TestDeleteOrganization_CRAlreadyGoneIsIdempotent(t *testing.T) {
 		t.Fatalf("delete with CR already gone: want 204 got %d body=%s", delW.Code, delW.Body.String())
 	}
 }
-
 
 // TestDeleteOrganization_DeletesTheFileAndAnswersItsChange is CTL-180: the
 // DELETE deletes the Organization's file of the fleet repository, Flux prunes

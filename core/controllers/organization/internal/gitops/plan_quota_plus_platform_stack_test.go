@@ -6,12 +6,15 @@
 //
 //  1. INSTALL LIST — platformStack covers exactly the HelmReleases the BSS door
 //     renders for every Organization (organization_gitops.go orgTenantTemplates)
-//     minus the two given in the customer scope (bp-wordpress-tenant,
-//     bp-stalwart-tenant: includedStack, plan_quota_included_test.go).
-//     The list is read from the source, not restated.
+//     plus the Organization's own Keycloak this controller renders (CTL-208,
+//     org_tenant.go), minus the two given in the customer scope
+//     (bp-wordpress-tenant, bp-stalwart-tenant: includedStack,
+//     plan_quota_included_test.go). The list is read from the source, not
+//     restated.
 //  2. PIN — every figure in platformStack equals what its Source sets today:
 //     the BSS door's HelmRelease values (parsed out of organization_gitops.go,
-//     since CTL-207 the only door that renders them) and the chart defaults
+//     since CTL-207 the only door that renders them), the Keycloak
+//     HelmRelease this controller renders, and the chart defaults
 //     (values.yaml of bp-newapi, bp-openclaw and bp-agenity, plus the inline
 //     init container in bp-newapi's deployment.yaml). Each pod's container inventory is checked against its
 //     template, so a new sidecar cannot land in the quota unaccounted, and the
@@ -94,6 +97,7 @@ func repoRoot(t *testing.T) string {
 // 2026 TestPlatformStack_PinnedToSources was red on main for a day after an
 // agenity chart change that did not run this workflow).
 var pinnedSources = []string{
+	"clusters/_template/bootstrap-kit/09-keycloak.yaml",
 	"platform/newapi/chart/Chart.yaml",
 	"platform/newapi/chart/templates/000-external-secrets-webhook-readiness-job.yaml",
 	"platform/newapi/chart/templates/admin-sso-seed-job.yaml",
@@ -125,6 +129,7 @@ var pinnedSources = []string{
 	"products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go",
 	"products/catalyst/bootstrap/api/internal/handler/organization_gitops.go",
 	"products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go",
+	"products/catalyst/chart/values.yaml",
 	"tests/acceptance/sovereign/internal/suite/check_org_isolation.go",
 }
 
@@ -155,7 +160,7 @@ func readRepo(t *testing.T, parts ...string) string {
 // goRawString returns the Go string constant that starts at the first
 // backtick after marker in src, following the `raw` + "interpreted" + `raw`
 // concatenation idiom the BSS door uses to splice backticks into a raw string
-// (organization_gitops.go orgTenantBPKeycloak does this in its comment lines).
+// (the BSS door used it in its Keycloak template before CTL-208 moved that here).
 // A raw literal cannot contain a backtick, so each piece is scanned exactly;
 // interpreted pieces go through strconv.Unquote. The scan stops at the first
 // token after a literal that is not `+` — for a fmt.Sprintf format string that
@@ -259,7 +264,7 @@ func helmReleaseValues(t *testing.T, doc string) map[string]any {
 func TestHelmReleaseValues_DropsControlActionLines(t *testing.T) {
 	const head = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nspec:\n  values:\n    smtp:\n"
 	for _, tc := range []struct{ name, body string }{
-		{"if and end at column 0, as in orgTenantBPKeycloak", "{{- if .RealmSMTP.Host}}\n      host: {{.RealmSMTP.Host}}\n{{- end}}\n      from: noreply@{{.Subdomain}}\n"},
+		{"if and end at column 0, as in orgTenantKeycloakTemplate", "{{- if .RealmSMTP.Host}}\n      host: {{.RealmSMTP.Host}}\n{{- end}}\n      from: noreply@{{.Subdomain}}\n"},
 		{"if, else and end indented without trim", "      {{ if .A }}\n      host: {{.A}}\n      {{ else }}\n      port: {{.B}}\n      {{ end }}\n      from: noreply@%s\n"},
 		{"with and a trimmed end", "  {{- with .A}}\n      host: {{.}}\n  {{- end -}}\n      from: {{.B}}\n"},
 		{"range", "{{- range .Hosts}}\n      host: {{.}}\n{{- end}}\n      from: {{.B}}\n"},
@@ -475,6 +480,21 @@ func TestPlatformStack_CoversTheBSSDoorInstallList(t *testing.T) {
 	if len(rendered) < 4 {
 		t.Fatalf("vacuity: found only %d bp-*.yaml entries in orgTenantTemplates (%v) — the scanner missed; re-point it", len(rendered), rendered)
 	}
+	// The Organization's own Keycloak is rendered by this controller since
+	// CTL-208, for every Organization the funnel made.
+	var kcHR struct {
+		Kind     string `json:"kind"`
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err := yaml.Unmarshal([]byte(controllerKeycloakDoc(t)), &kcHR); err != nil || kcHR.Kind != "HelmRelease" || kcHR.Metadata.Name == "" {
+		t.Fatalf("the controller's %s is not a named HelmRelease (%v)", OrgTenantKeycloakDoc, err)
+	}
+	if rendered[kcHR.Metadata.Name] {
+		t.Fatalf("both the BSS door and the controller render %s", kcHR.Metadata.Name)
+	}
+	rendered[kcHR.Metadata.Name] = true
 	// The applications given in the customer scope (includedStack, held by
 	// plan-quota on top of the plan), subtracted by name. Each must actually
 	// be in the rendered list, or the subtraction is a no-op that hides a
@@ -525,9 +545,10 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 	t.Parallel()
 	byName := stackByName(t)
 
-	// bp-keycloak: the BSS door pins keycloak and its postgresql.
+	// bp-keycloak: the controller's own render (CTL-208) pins keycloak and its
+	// postgresql.
 	bss := readRepo(t, "products", "catalyst", "bootstrap", "api", "internal", "handler", "organization_gitops.go")
-	kc := helmReleaseValues(t, goRawString(t, bss, "const orgTenantBPKeycloak = "))
+	kc := helmReleaseValues(t, controllerKeycloakDoc(t))
 	kcPod := workload(t, byName, wlKeycloak)
 	if len(kcPod.Containers) != 1 || len(kcPod.Inits) != 0 {
 		t.Errorf("%s: modelled as %d containers / %d inits, want one sized app container (the bitnami init containers are preset-sized below it)", wlKeycloak, len(kcPod.Containers), len(kcPod.Inits))
