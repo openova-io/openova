@@ -1,5 +1,6 @@
 # bp-huawei-cloud-controller — the VPC route reconciler of the pod address
-# ranges on a Huawei Cloud Stack Sovereign (templates/vpc-podcidr-route-reconciler.yaml).
+# ranges on a Huawei Cloud Stack Sovereign (templates/vpc-podcidr-route-reconciler.yaml)
+# and the cloud controller of its load-balancer members (templates/cloud-controller.yaml).
 
 # Master gate. Off by default: the chart renders nothing until the release of
 # kit slot 55c (listed only by the Huawei provider overlay) sets it true.
@@ -27,3 +28,26 @@ huaweiAccessKey: ""
 huaweiSecretKey: ""
 huaweiProjectId: ""
 huaweiRegion: ""
+
+# The cloud controller (templates/cloud-controller.yaml): the members of the
+# gateway and console load balancers follow the Node events. It renders only
+# when the chart is switched on and `image` is set, and it reads the credential
+# Secret of the route reconciler.
+cloudController:
+  # The catalyst-api image that carries /usr/local/bin/cloud-controller. Empty:
+  # the controller is not installed.
+  image: ""
+  # The label selector of the member nodes. The edge nodes are the only
+  # load-balancer members, as tofu seeds them at the provisioning.
+  memberSelector: "catalyst.openova.io/node-role=edge"
+  # Required when the image is set, no default. The Sovereign's domain, which
+  # names its load balancers; the release sets it from ${SOVEREIGN_FQDN}.
+  sovereignFQDN: ""
+  # Required when the image is set, no default: "true" or "false", whether the
+  # cloud API's certificate is left unchecked; the release sets it from
+  # ${CLOUD_API_INSECURE_TLS}.
+  cloudAPIInsecureTLS: ""
+  # The name of a CronJob in kube-system of which the controller starts one Job
+  # on each member change. Empty: none (the route reconciler of this chart is a
+  # Deployment that reconciles on its own).
+  routeCronJob: ""

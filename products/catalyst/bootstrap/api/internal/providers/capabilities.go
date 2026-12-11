@@ -7,7 +7,10 @@
 
 package providers
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
 type Preflighter interface {
@@ -112,6 +115,11 @@ type FrontDoorReconciler interface {
 	ReconcileFrontDoor(ctx context.Context, in FrontDoorInput) (changed int, err error)
 }
 
+// ErrNoFrontDoor is wrapped by the error of ReconcileFrontDoor when the cloud
+// holds no load balancer for the door: nothing was called, and a retry cannot
+// help until the load balancer exists.
+var ErrNoFrontDoor = errors.New("the cloud holds no load balancer for this front door")
+
 // FrontDoorInput is the input of FrontDoorReconciler.ReconcileFrontDoor.
 type FrontDoorInput struct {
 	Creds         ProviderCreds
@@ -119,11 +127,14 @@ type FrontDoorInput struct {
 	SovereignFQDN string
 	Door          string // "gateway" | "console"
 	PrimaryIPs    []string
-	PeerIPs       []string
-	HTTPSPort     int
-	HTTPPort      int
-	SweepStale    bool
-	Progress      func(msg string)
+	// PeerIPs are the nodes of the other regions. nil: the caller does not
+	// know them, and the adapter keeps every member that is not in the
+	// network of the load balancer.
+	PeerIPs    []string
+	HTTPSPort  int
+	HTTPPort   int
+	SweepStale bool
+	Progress   func(msg string)
 }
 
 // AdoptionMapper maps this provider's OpenTofu resource types to the neutral

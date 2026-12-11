@@ -333,23 +333,13 @@ func TestCallSites_StampTheInstallationOrRefuse(t *testing.T) {
 }
 
 // The retry of a record from before this story resolves and stores its
-// installation, or is refused with the count before any tofu command; the
-// gateway ELB calls take the record's keys and the installation's settings
+// installation, or is refused with the count before any tofu command
 // (CLD-162).
-func TestRetryAndGatewayTakeTheInstallation(t *testing.T) {
+func TestRetryTakesTheInstallation(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	dep := &Deployment{ID: "0000cccc11112222", Status: "failed", StartedAt: time.Now().Add(-time.Hour), Request: provisioner.Request{
-		SovereignFQDN: "retry.example.test", Provider: "huawei", GitopsBranch: "not a branch!",
-		Credentials: map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "p"}}}
+		SovereignFQDN: "retry.example.test", Provider: "huawei", GitopsBranch: "not a branch!"}}
 	h.deployments.Store(dep.ID, dep)
-
-	gateway := func() (map[string]string, *providers.FieldError) {
-		return provisioner.RecordCloudCall(context.Background(), "huawei", dep.Request, "access_key", "secret_key", "project_id", "region")
-	}
-	creds, err := gateway()
-	if err != nil || creds["access_key"] != "ak" || creds["region"] != "me-east-215" || creds[provisioner.CloudAPIDomainKey] != "localhost" {
-		t.Errorf("gateway credentials = %v, %v; want the record's keys and the installation's region and domain", creds, err)
-	}
 
 	// One document on the parent: the retry of a record that stores none
 	// stores the installation it resolves; its run stops at the branch name.
@@ -373,9 +363,6 @@ func TestRetryAndGatewayTakeTheInstallation(t *testing.T) {
 	}
 
 	withNoInstallation(t)
-	if _, err := gateway(); err == nil || !strings.Contains(err.Error(), "0 installation documents") {
-		t.Errorf("gateway credentials with zero documents: %v; want the count", err)
-	}
 	rr, _ := postRetryPhase(t, h, dep.ID, "tofu-apply")
 	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "0 installation documents") || dep.Request.Installation != "" {
 		t.Errorf("retry with zero documents: %d %s, stored %q; want 400 with the count and nothing stored", rr.Code, rr.Body.String(), dep.Request.Installation)

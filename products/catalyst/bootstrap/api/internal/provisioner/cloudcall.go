@@ -173,19 +173,6 @@ func StampRecordCloudCall(ctx context.Context, provider, stored string, creds ma
 	return installationError(err)
 }
 
-// RecordCloudCall returns the values of keys that the record req holds,
-// trimmed, stamped by StampRecordCloudCall for provider (the gateway ELB
-// calls); the installation also gives the region when the keys hold none.
-func RecordCloudCall(ctx context.Context, provider string, req Request, keys ...string) (map[string]string, *providers.FieldError) {
-	creds := map[string]string{}
-	for _, k := range keys {
-		if v := strings.TrimSpace(req.Credential(k)); v != "" {
-			creds[k] = v
-		}
-	}
-	return creds, StampRecordCloudCall(ctx, provider, req.Installation, creds)
-}
-
 // installationError is err as a *providers.FieldError: itself when it is one,
 // else on "installation"; nil for nil.
 func installationError(err error) *providers.FieldError {
