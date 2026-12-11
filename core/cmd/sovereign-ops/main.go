@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
@@ -28,6 +29,7 @@ import (
 // release-build alone, so it lives in that package.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
 	"closure-copy":     closure.Main,
+	"file-place":       fileplace.Main,
 	"ownership-pivot":  pivot.Main,
 	"release-build":    releasebuild.Main,
 	"release-refs":     releasebuild.KitRefs,
