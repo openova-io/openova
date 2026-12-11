@@ -27638,21 +27638,26 @@ packages:
   - platform/_capabilities/postgres.yaml
   - platform/_schemas/capability.schema.json
   - platform/object-bucket-managed/chart/templates/_helpers.tpl
+  - platform/object-bucket-managed/chart/tests/projected.json
   - platform/object-bucket-managed/chart/tests/render.sh
   - platform/object-bucket-managed/chart/values.yaml
   - platform/object-bucket/chart/templates/_helpers.tpl
   - platform/object-bucket/chart/tests/contexts.json
+  - platform/object-bucket/chart/tests/projected.json
   - platform/object-bucket/chart/tests/render.sh
   - platform/object-bucket/chart/values.yaml
   - platform/postgres-managed/chart/templates/_helpers.tpl
   - platform/postgres-managed/chart/tests/contexts.json
+  - platform/postgres-managed/chart/tests/projected.json
   - platform/postgres-managed/chart/tests/render.sh
   - platform/postgres-managed/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/api/routes_catalog.go
   - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
+  - products/catalyst/bootstrap/api/internal/capability/binding/admit_test.go
   - products/catalyst/bootstrap/api/internal/capability/binding/binding.go
   - products/catalyst/bootstrap/api/internal/capability/binding/check.go
   - products/catalyst/bootstrap/api/internal/capability/binding/check_test.go
+  - products/catalyst/bootstrap/api/internal/capability/binding/projected_test.go
   - products/catalyst/bootstrap/api/internal/capability/binding/remove.go
   - products/catalyst/bootstrap/api/internal/capability/binding/remove_test.go
   - products/catalyst/bootstrap/api/internal/capability/binding/sections.go
@@ -27723,6 +27728,8 @@ packages:
     run: "cd products/catalyst/bootstrap/ui && npm ci > /dev/null && npm run typecheck > /dev/null && NO_COLOR=1 npx vitest run src/pages/sovereign/settings/CapabilitiesSection.test.tsx > /dev/null && NO_COLOR=1 npx vitest run src/pages/sovereign/SettingsPage.test.tsx > /dev/null"
   - id: A9
     run: "out=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestRemoveSections_AnApplicationsRemovalKeepsTheOthers|TestRemoveSections_TheLastRemovalDeletesTheSection|TestRemoveSections_AnOrganizationsRemovalDeletesEverySection|TestRemoveSections_AFailedCommitRemovesNothing|TestRemoveSections_NothingToRebuildCommitsNothing|TestProjectIsATrustBoundary|TestProjectCommitsWithTheShaItRead|TestProjectRetriesACommitThatMeetsAnotherOrganizations|TestProjectStopsAfterThreeConflicts|TestApplicationDelete_TheSectionGoesBeforeTheRecord|TestDeleteOrganization_TheSectionsGoBeforeTheOrganization|TestDeleteOrganization_AnUnrecordedOrganizationsSectionsGoFirst|TestCreateInstance_SharedSectionHealsOnARepeatedCallBeforeFluxApplies)$' ./internal/capability/binding/ ./internal/handler/)\" && for t in TestRemoveSections_AnApplicationsRemovalKeepsTheOthers TestRemoveSections_TheLastRemovalDeletesTheSection TestRemoveSections_AnOrganizationsRemovalDeletesEverySection TestRemoveSections_AFailedCommitRemovesNothing TestRemoveSections_NothingToRebuildCommitsNothing TestProjectIsATrustBoundary TestProjectCommitsWithTheShaItRead TestProjectRetriesACommitThatMeetsAnotherOrganizations TestProjectStopsAfterThreeConflicts TestApplicationDelete_TheSectionGoesBeforeTheRecord TestDeleteOrganization_TheSectionsGoBeforeTheOrganization TestDeleteOrganization_AnUnrecordedOrganizationsSectionsGoFirst TestCreateInstance_SharedSectionHealsOnARepeatedCallBeforeFluxApplies; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done && out=\"$(cd tests/acceptance/sovereign && go test -count=1 -v -run '^TestSvcSwapRemovals$' ./internal/suite/)\" && printf '%s\\n' \"$out\" | grep -q -F -- '--- PASS: TestSvcSwapRemovals ' && out=\"$(bash platform/postgres-managed/chart/tests/render.sh platform/postgres-managed/chart)\" && printf '%s\\n' \"$out\" | grep -q -x -F '  PASS  R8 refuses a section entry of another namespace' && out=\"$(bash platform/object-bucket/chart/tests/render.sh platform/object-bucket/chart)\" && for l in 'R8 refuses a section entry of another namespace' 'R8 refuses a section entry whose path lies outside its namespace key' \"R8 slot 63 reads the sections from the optional ConfigMap's values.yaml\"; do printf '%s\\n' \"$out\" | grep -q -x -F \"  PASS  $l\" || exit 1; done"
+  - id: A10
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestCheckDocumentAgreesWithTheCharts|TestEveryChartFailOnTheContextsHasASharedCase|TestTheChartsNamespaceValueIsThePlacementsNamespace|TestProjectWritesNoDocumentTheChartRefuses|TestProjectTwoContextsOfOneAliasKeepTheOlder|TestProjectBeyondTheMaximumKeepsThePlacedContexts|TestCheckRoomRefusesANewContextOfAFullInstanceBeforeAnyCommit|TestTwoConcurrentAddsTheLaterIsLeftAsTheVisibleHalfState|TestRemoveBefore_TheSectionsGoBeforeTheRecord|TestProjectedDocumentsAreCommitted)$' ./internal/capability/binding/)\" && for t in TestCheckDocumentAgreesWithTheCharts TestEveryChartFailOnTheContextsHasASharedCase TestTheChartsNamespaceValueIsThePlacementsNamespace TestProjectWritesNoDocumentTheChartRefuses TestProjectTwoContextsOfOneAliasKeepTheOlder TestProjectBeyondTheMaximumKeepsThePlacedContexts TestCheckRoomRefusesANewContextOfAFullInstanceBeforeAnyCommit TestTwoConcurrentAddsTheLaterIsLeftAsTheVisibleHalfState TestRemoveBefore_TheSectionsGoBeforeTheRecord TestProjectedDocumentsAreCommitted; do printf '%s\\n' \"$out\" | grep -q -F -- \"--- PASS: $t \" || exit 1; done && for c in object-bucket object-bucket-managed postgres-managed; do out=\"$(bash \"platform/$c/chart/tests/render.sh\" \"platform/$c/chart\")\" || exit 1; n=\"$(jq '.documents | length' \"platform/$c/chart/tests/projected.json\")\" || exit 1; test \"$n\" -gt 0 || exit 1; test \"$(printf '%s\\n' \"$out\" | grep -c -F '  PASS  R11 renders the projection of ')\" -eq \"$n\" || exit 1; done"
   rollback: revert
   adr: null
   due: null
@@ -27730,7 +27737,7 @@ packages:
     files: 90
     lines: 8800
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The Sovereign kind carries the catalogue choices of each capability (the implementations offered, the default and whether an Organization may choose), the routes GET and PUT /api/v1/catalog/policy read them and commit them as intent, the registry and the install route honour them, every implementation declares where its release lives, and the Settings page of the sovereign-admin console gains the Capabilities section that edits them.
 - id: SVC-315
