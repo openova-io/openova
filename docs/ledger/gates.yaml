@@ -417,12 +417,13 @@ checks:
 - id: AIP-G14
   title: Incident screens
   owner: AIP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Incident screens
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g14.go
   delivered_by: AIP-228
 - id: AIP-G15
   title: Major incident and problem record

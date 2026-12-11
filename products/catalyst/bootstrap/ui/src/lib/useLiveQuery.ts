@@ -24,6 +24,10 @@
  * a change frame of the compliance stream whose scopes include it, or whose
  * kinds include `policy`, invalidates it, and so does a resync frame.
  *
+ * A query that reads the operations routes (incidents, judgements) names
+ * `ops`: true, or which hints of the operations stream concern it; such a
+ * hint invalidates it (AIP-228).
+ *
  * The streams are refused here, in one place, to an Organization session:
  * catalyst-api's OrgScopeGuard answers every stream endpoint with 403 for it,
  * and a refused EventSource would reconnect with back-off for as long as the
@@ -52,13 +56,15 @@ import {
   subscribeCompliance,
   subscribeJobs,
   subscribeK8s,
+  subscribeOps,
   type ComplianceFrame,
   type ComplianceScopeRef,
   type JobsHint,
   type K8sStreamEvent,
+  type OpsHint,
 } from './liveStream'
 
-export type { ComplianceFrame, ComplianceScopeRef, JobsHint, K8sStreamEvent } from './liveStream'
+export type { ComplianceFrame, ComplianceScopeRef, JobsHint, K8sStreamEvent, OpsHint } from './liveStream'
 
 /** The poll of a query while a stream it depends on is disconnected. */
 export const FALLBACK_POLL_MS = 60_000
@@ -97,6 +103,8 @@ export interface LiveOptions<T> {
   compliance?: boolean | ComplianceScopeRef
   /** The window in which the frames of the compliance stream make one invalidation (INVALIDATE_WINDOW_MS when absent). */
   complianceWindowMs?: number
+  /** Subscribe to the operations stream: true for every hint, or which hints concern this query. */
+  ops?: boolean | ((h: OpsHint) => boolean)
   enabled?: boolean
   retry?: boolean | number
   /** Keep the last value while a new read is in flight (no flicker through an empty state). */
@@ -186,6 +194,7 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
   const needJobs = o.jobsDeploymentId !== undefined
   const scope = o.compliance === true ? SOVEREIGN_SCOPE : o.compliance || null
   const needCompliance = scope !== null
+  const needOps = o.ops !== undefined && o.ops !== false
   // Which subscription reported which state. A state reported for another
   // subscription (the Sovereign, the kinds or the deployment changed, or the
   // query is disabled) reads as closed, so no state is reset by hand. Not
@@ -201,17 +210,22 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
   const compId = enabled && (allowed || hub) && scope && o.sovereignId ? `${o.sovereignId}|${scope.scope}|${scope.id}` : ''
   const [k8sState, setK8sState] = useState({ id: '', open: false })
   const [jobsState, setJobsState] = useState({ id: '', open: false })
+  // The operations stream is the session's own (catalyst-api scopes it); an
+  // Organization session is refused it like the other streams.
+  const opsId = enabled && allowed && needOps ? 'ops' : ''
   const [compState, setCompState] = useState({ id: '', open: false })
+  const [opsState, setOpsState] = useState({ id: '', open: false })
   const k8sOpen = k8sId !== '' && k8sState.id === k8sId && k8sState.open
   const jobsOpen = jobsId !== '' && jobsState.id === jobsId && jobsState.open
   const compOpen = compId !== '' && compState.id === compId && compState.open
-  const live = (!needK8s || k8sOpen) && (!needJobs || jobsOpen) && (!needCompliance || compOpen)
+  const opsOpen = opsId !== '' && opsState.id === opsId && opsState.open
+  const live = (!needK8s || k8sOpen) && (!needJobs || jobsOpen) && (!needCompliance || compOpen) && (!needOps || opsOpen)
   // Whether an open stream keeps the value current. A query that depends on
   // no stream (no kinds, no deployment: a page that stopped following a
   // finished deployment) is live, so it is not polled, but nothing pushes
   // it: it keeps the QueryClient's staleTime and reads again on a window
   // focus or a remount.
-  const pushed = (needK8s || needJobs || needCompliance) && live
+  const pushed = (needK8s || needJobs || needCompliance || needOps) && live
 
   // The latest options, read by the stream callbacks without resubscribing on every render.
   const latest = useRef(o)
@@ -280,6 +294,18 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
       },
     })
   }, [qc, compId])
+
+  useEffect(() => {
+    if (opsId === '') return
+    return subscribeOps({
+      state: (open) => setOpsState({ id: opsId, open }),
+      reconnected: () => invalidateSoon(qc, latest.current.queryKey),
+      event: (h) => {
+        const { queryKey, ops } = latest.current
+        if (typeof ops !== 'function' || ops(h)) invalidateSoon(qc, queryKey)
+      },
+    })
+  }, [qc, opsId])
 
   return Object.assign(query, { live })
 }

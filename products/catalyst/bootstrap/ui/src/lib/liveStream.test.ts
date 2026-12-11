@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeEventSource } from '@/test/fakeEventSource'
-import { LINGER_MS, connectionCount, resetLiveStreams, subscribeCompliance, subscribeJobs, subscribeK8s, type StreamListener } from './liveStream'
+import { LINGER_MS, connectionCount, resetLiveStreams, subscribeCompliance, subscribeJobs, subscribeK8s, subscribeOps, type StreamListener } from './liveStream'
 
 let undo: () => void
 
@@ -98,6 +98,29 @@ describe('liveStream — one connection per stream endpoint and Sovereign', () =
       { type: 'change', seq: 3, cluster: 'c1', scopes, kinds: ['finding'] },
       { type: 'resync', seq: 4 },
     ])
+  })
+
+  it('the operations stream reads the hints of event name incident from /ops/stream, shared by its subscribers, and drops the others', async () => {
+    const a = listener()
+    const b = listener()
+    subscribeOps(a.s)
+    subscribeOps(b.s)
+    await settle()
+    expect(FakeEventSource.instances).toHaveLength(1)
+    const es = FakeEventSource.instances[0]
+    expect(new URL(es.url, 'http://x').pathname).toMatch(/\/v1\/ops\/stream$/)
+    expect(es.withCredentials).toBe(true)
+    es.open()
+    es.emit('message', { organization: 'acme', kind: 'acknowledge' })
+    es.emit('incident', { organization: 'acme' })
+    es.emit('incident', { organization: 'acme', incidentId: 'inc-1', kind: 'merge' })
+    es.emit('incident', { organization: 'acme', judgementId: 'jdg-1', kind: 'judgement' })
+    const want = [
+      { organization: 'acme', incidentId: 'inc-1', kind: 'merge' },
+      { organization: 'acme', judgementId: 'jdg-1', kind: 'judgement' },
+    ]
+    expect(a.l.events).toEqual(want)
+    expect(b.l.events).toEqual(want)
   })
 })
 

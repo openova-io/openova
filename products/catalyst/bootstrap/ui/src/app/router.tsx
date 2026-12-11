@@ -91,6 +91,9 @@ import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/Cura
 import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { AccessLayout } from '@/pages/sovereign/access/AccessLayout'
+import { IncidentListPage } from '@/pages/sovereign/ops/IncidentListPage'
+import { IncidentRoute } from '@/pages/sovereign/ops/IncidentPage'
+import { JudgementsPage } from '@/pages/sovereign/ops/JudgementsPage'
 import { SettingsPage } from '@/pages/sovereign/SettingsPage'
 import { NotificationsPage } from '@/pages/sovereign/NotificationsPage'
 // Sovereign-mode /console/* routes use the same canonical components as
@@ -1761,6 +1764,26 @@ const consoleAccessSessionListRoute = createRoute({
   path: '/access/sessions',
   component: () => <AccessLayout tab="sessions" />,
 })
+// AIP-228 — Operations: the incidents of ops-records, one incident with its
+// timeline, its signals and the actions on it, and the judgements.
+const consoleOpsIncidentsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/ops',
+  component: IncidentListPage,
+})
+const consoleOpsIncidentRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/ops/incidents/$id',
+  component: () => {
+    const { id } = consoleOpsIncidentRoute.useParams() as { id: string }
+    return <IncidentRoute id={id} />
+  },
+})
+const consoleOpsJudgementsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/ops/judgements',
+  component: JudgementsPage,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2453,6 +2476,9 @@ const routeTree = rootRoute.addChildren([
     consoleAccessRequestsRoute,
     consoleAccessMineRoute,
     consoleAccessSessionListRoute,
+    consoleOpsIncidentsRoute,
+    consoleOpsIncidentRoute,
+    consoleOpsJudgementsRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains
