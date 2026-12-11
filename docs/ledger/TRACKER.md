@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T09:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-11T09:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9739](https://github.com/openova-io/openova/issues/9739) | CTL-410 Application controller on controller-runtime | Other |
 | [#9740](https://github.com/openova-io/openova/issues/9740) | SOV-510 The catalogue is the verified kit artifact | Other |
 | [#9744](https://github.com/openova-io/openova/issues/9744) | ACC-108 Admission and the session fence | Other |
 | [#9747](https://github.com/openova-io/openova/issues/9747) | CMP-082 Decisions screen and the request dialogs | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10204](https://github.com/openova-io/openova/issues/10204) | PRD-505 Authorisation conformance workflow | Other |
 | [#10207](https://github.com/openova-io/openova/issues/10207) | AIP-242 Investigator | Other |
 | [#10210](https://github.com/openova-io/openova/issues/10210) | PRD-506 Gate checks for slice B1 | Other |
+| [#10214](https://github.com/openova-io/openova/issues/10214) | NET-184 A load balancer per region | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T09:34 | [#10213](https://github.com/openova-io/openova/pull/10213) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:25 | [#10212](https://github.com/openova-io/openova/pull/10212) | #7087 | docs(ledger): plan update |
 | 2026-12-11T09:11 | [#10209](https://github.com/openova-io/openova/pull/10209) | #7087 | docs(ledger): plan update |
 | 2026-12-11T08:59 | [#10206](https://github.com/openova-io/openova/pull/10206) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-10T23:35 | [#10172](https://github.com/openova-io/openova/pull/10172) | #10171 | fix(huawei): only edge nodes are balancer members and the no |
 | 2026-12-10T22:59 | [#10170](https://github.com/openova-io/openova/pull/10170) | #7087 | docs(ledger): plan update |
 | 2026-12-10T20:12 | [#10169](https://github.com/openova-io/openova/pull/10169) | #7087 | docs(ledger): plan update |
-| 2026-12-10T20:03 | [#10168](https://github.com/openova-io/openova/pull/10168) | #7087 | docs(ledger): plan update |
 
 ---
 
