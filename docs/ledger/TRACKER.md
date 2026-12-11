@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-11T12:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-11T12:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,11 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-11T12:02 | [#10232](https://github.com/openova-io/openova/pull/10232) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:58 | [#10231](https://github.com/openova-io/openova/pull/10231) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:31 | [#10230](https://github.com/openova-io/openova/pull/10230) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:27 | [#10228](https://github.com/openova-io/openova/pull/10228) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:21 | [#10226](https://github.com/openova-io/openova/pull/10226) | #7087 | docs(ledger): plan update |
 | 2026-12-11T11:13 | [#10225](https://github.com/openova-io/openova/pull/10225) | #7087 | docs(ledger): plan update |
+| 2026-12-11T12:04 | [#10224](https://github.com/openova-io/openova/pull/10224) | #10223 | feat(cilium): place the Coraza filter file on every edge nod |
 | 2026-12-11T10:45 | [#10222](https://github.com/openova-io/openova/pull/10222) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:34 | [#10221](https://github.com/openova-io/openova/pull/10221) | #7087 | docs(ledger): plan update |
 | 2026-12-11T10:20 | [#10218](https://github.com/openova-io/openova/pull/10218) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T02:14 | [#10190](https://github.com/openova-io/openova/pull/10190) | #7087 | docs(ledger): plan update |
 | 2026-12-11T06:28 | [#10189](https://github.com/openova-io/openova/pull/10189) | #10187 | feat(console): operations pages for incidents, an incident w |
 | 2026-12-11T01:52 | [#10188](https://github.com/openova-io/openova/pull/10188) | #7087 | docs(ledger): plan update |
-| 2026-12-11T01:45 | [#10186](https://github.com/openova-io/openova/pull/10186) | #7087 | docs(ledger): plan update |
-| 2026-12-11T01:18 | [#10185](https://github.com/openova-io/openova/pull/10185) | #7087 | docs(ledger): plan update |
 
 ---
 
