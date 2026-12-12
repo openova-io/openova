@@ -1054,6 +1054,45 @@ What a session gets: a certificate for exactly one principal (the account), vali
 
 When a session fails to connect: `kubectl -n <namespace> get accesstarget <name> -o yaml` shows whether the role is written; the machine's sshd log shows a refused certificate (wrong authority, a principal it does not know, or a clock more than a few minutes off); a host key mismatch is refused by the session before any login.
 
+### 2.20 A PostgreSQL database reached from psql (ACC-132)
+
+An AccessTarget of kind `database` (ADR-0033) opens psql on one database of a CloudNativePG cluster in the target's own namespace. No password is stored: each session logs in as a user OpenBao makes for it.
+
+1. Bind the database to OpenBao for the service account `access-session`, one dynamic entry per mode the target offers, in the values of its bp-postgres release (the binder of `platform/secrets-lib`):
+   ```yaml
+   databaseCredentials:
+     dynamic:
+       - {serviceAccount: access-session, database: app, mode: ro, ttl: 1h}
+       - {serviceAccount: access-session, database: app, mode: rw, ttl: 1h}
+   ```
+   The instance's own policy admits the CloudNativePG operator alone: admit on 5432 the session pods (label `access.openova.io/session: "true"`) and the OpenBao servers, as the fixture of gate check ACC-G08 does (`tests/acceptance/sovereign/fixtures/access/db-target.yaml`). The namespace's tier must let it reach OpenBao (`openova.io/tier: org`).
+2. Declare the target in the namespace of the cluster:
+   ```yaml
+   spec:
+     kind: database
+     database: {engine: postgresql, cluster: app-pg, database: app, modes: [ro, rw]}
+     policy:
+       approval: {required: true, count: 1}
+       maxDuration: 55m              # set it; for kind database at most 55m
+   ```
+   The session's login to OpenBao (login role `access-session-db`), which reads the user, lasts at most 55m; the cap keeps a session inside it.
+3. A grant names a mode in `spec.account`. A grant for a mode the target does not offer turns `Invalid` with reason `AccountNotAllowed`.
+
+What the access controller does: it makes the service account `access-session` in the target's namespace and writes no OpenBao role and no finalizer (`status.openbaoRole` stays empty).
+
+What a session gets: its pod runs in the target's namespace. The container `db-proxy` (PgBouncer on `127.0.0.1:6432`) holds the user OpenBao makes on the read of `db/creds/<namespace>.access-session.<database>.<mode>` from the CSI mount; the container `tool` runs psql, started by guacd through k8s-ws-proxy, as the fixed user `session` over loopback; it mounts nothing, holds no password and has no shell. The user is a member of the group role `<database>_<mode>` and runs as it. The session's policy reaches the cluster's pods on 5432 and the exec gateway on 8443, nothing else.
+
+When a session fails to connect: `kubectl -n <namespace> logs access-<uid> -c db-proxy` shows PgBouncer's log (it carries no password); `kubectl -n <namespace> get jobs -l secrets.openova.io/db-cluster=<cluster>` shows whether the binder finished; a refused login in the instance's log names the user. A session turns Ready only once PgBouncer accepts on `127.0.0.1:6432` and the tool runs (else it ends with `start-failed`); when db-proxy or the tool ends later, the session ends with `status.endReason` `pooler-ended` or `tool-ended`.
+
+The user ends with the session. The pod reports the accessor of its OpenBao login; the access controller looks it up and keeps it only when OpenBao names it a token of login role `access-session-db`, of the service account `access-session`, in the namespace of the session's pod (else it is refused, logged with the session's name and never revoked: condition `Revoked` False, reason `AccessorRefused`). A session's accessor is set once: a second, different report is refused and logged, the first kept; an accessor another session of the cluster holds, or whose token was created before the session's pod, is refused and logged. OpenBao's login of a session pod is the namespace's service account, not the session's own: a per-session identity in OpenBao is owed by the story that owns the login roles, and until then these checks are the fence. At every close, once the pod is gone, the controller revokes that token and with it the lease of the user: OpenBao ends the user's connections and drops it, and the condition `Revoked` turns True. The end of a session waits for nothing but the cluster: while OpenBao cannot look up or revoke, the session still ends with its reason and its pod is deleted, and it stays Closing, retried, until the accessor is taken and revoked. The bound, with OpenBao up: a pod still there `closeWait` (20 seconds, `core/controllers/access/internal/controller/session_controller.go`) after the session's end is deleted at once, and the pass that finds the pod gone revokes, so the user ends at most 20 seconds after the session's end. The agent's report lives in the controller's memory, and the agent repeats it, unanswered, for as long as its pod lives, so a controller restart while the pod lives loses nothing. A session whose pod is already gone when the controller restarts, its accessor not taken yet, loses its report: the session closes with "nothing to revoke" logged, and the user ends at the login's own end, 55 minutes, as it does when no accessor reached the controller. Recorded, not built: a database user lost before the session's end by an outside cause does not end the session with a reason. DURING a session the person can set the session user's password and so holds a credential for the session's remaining life; what they do through the session is recorded, what they could do with it from another place during that time is not: the session's maximum duration is the bound, and the user's VALID UNTIL stays as the second bound.
+
+Known limits, not yet built:
+- One database release per namespace for an access target: the role a session reads, `db/creds/<namespace>.access-session.<database>.<mode>`, holds no cluster name, so two releases binding the same database name in one namespace write the same role and the last writer wins.
+- PgBouncer reaches the cluster with `sslmode` `require` (encrypted, server not verified); `verify-full` against the cluster's certificate authority is owed.
+- That the tool container mounts nothing is written by the access controller; admission refuses it only the volume `creds`.
+- Set each dynamic entry's `ttl` to at least the target's `maxDuration`, or OpenBao drops the user while the session runs; nothing checks the two against each other.
+- On a Sovereign of several regions the dynamic user is named `dbe-<mark>-…`, not `v-…`; read the user from the instance's log by either form.
+
 ---
 
 ## §3 — Blueprint authoring

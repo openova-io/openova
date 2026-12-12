@@ -35,16 +35,29 @@ func (e *Refused) Error() string {
 	return fmt.Sprintf("the controller refused with %d: %s", e.Status, e.Body)
 }
 
-// Ready posts ready with the credential identifier until the controller takes
-// it, refuses it, or ctx ends.
-func (c *Client) Ready(ctx context.Context, credentialID string) error {
-	return c.retry(ctx, func() error { return c.post(ctx, "ready", map[string]string{"credentialID": credentialID}) })
+// Ready posts ready with the credential identifier and, for kind database, the
+// accessor of the pod's token, until the controller takes it, refuses it, or
+// ctx ends.
+func (c *Client) Ready(ctx context.Context, credentialID, tokenAccessor string) error {
+	return c.retry(ctx, func() error {
+		return c.post(ctx, "ready", withAccessor(map[string]string{"credentialID": credentialID}, tokenAccessor))
+	})
 }
 
-// Closed posts closed with an end reason until the controller takes it,
-// refuses it, or ctx ends.
-func (c *Client) Closed(ctx context.Context, reason string) error {
-	return c.retry(ctx, func() error { return c.post(ctx, "closed", map[string]string{"reason": reason}) })
+// Closed posts closed with an end reason and, for kind database, the accessor
+// of the pod's token, until the controller takes it, refuses it, or ctx ends.
+func (c *Client) Closed(ctx context.Context, reason, tokenAccessor string) error {
+	return c.retry(ctx, func() error {
+		return c.post(ctx, "closed", withAccessor(map[string]string{"reason": reason}, tokenAccessor))
+	})
+}
+
+// withAccessor adds tokenAccessor to a body when there is one (ACC-132).
+func withAccessor(body map[string]string, tokenAccessor string) map[string]string {
+	if tokenAccessor != "" {
+		body["tokenAccessor"] = tokenAccessor
+	}
+	return body
 }
 
 // Chunk puts chunk seq (from 1) of a stream with its SHA-256 until the

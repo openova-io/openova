@@ -7,14 +7,24 @@
 // fails, or when the recording fails. A tunnel the broker drops does not end
 // the session; the broker may open the next connection.
 //
-// It reads no service-account token and opens no connection but to guacd on
-// the loopback address, to the controller's internal port and on its own
-// listener. It never logs a parameter value.
+// A session of kind database also needs the containers db-proxy and tool
+// (ACC-132). Before it posts ready, the agent connects, within a bound, to
+// PgBouncer's loopback port and to the tool's (dbproxy.ToolPort), and it holds
+// both connections for the session's life without sending on them. It cannot
+// see another container's exit without the API server; the end of the
+// process behind a held connection closes it, and the agent then ends the
+// session with the reason pooler-ended or tool-ended.
+//
+// It reads no service-account token and opens no connection but to guacd, to
+// PgBouncer and to the tool on the loopback address, to the controller's
+// internal port and on its own listener. It never logs a parameter value.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +36,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/config"
+	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/dbproxy"
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/handshake"
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/relay"
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/shipper"
@@ -39,12 +50,27 @@ const exitConfig = 78
 // the session and keeps the reason it chose.
 const operator = "operator"
 
+// The end reasons of a session of kind database whose db-proxy or tool
+// container ended, and of a session whose containers did not all accept
+// within the start bound.
+const (
+	poolerEnded = "pooler-ended"
+	toolEnded   = "tool-ended"
+	startFailed = "start-failed"
+)
+
 type options struct {
 	config, guacd, rec, creds string
-	listeners                 []net.Listener
-	pause, giveUp, settle     time.Duration
-	used                      func() (float64, error)
-	log                       *slog.Logger
+	// pooler and tool are the loopback addresses of PgBouncer and of the
+	// tool container's process, which a session of kind database needs.
+	pooler, tool          string
+	listeners             []net.Listener
+	pause, giveUp, settle time.Duration
+	// start bounds the wait of a session of kind database for PgBouncer, the
+	// tool and guacd to accept.
+	start time.Duration
+	used  func() (float64, error)
+	log   *slog.Logger
 }
 
 func main() {
@@ -56,7 +82,8 @@ func main() {
 		os.Exit(1)
 	}
 	code := run(ctx, options{config: config.Path, guacd: "127.0.0.1:4822", rec: handshake.RecPath, creds: "/var/run/secrets/openova",
-		listeners: lns, pause: 500 * time.Millisecond, giveUp: 30 * time.Second, settle: 500 * time.Millisecond,
+		pooler: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ListenPort), tool: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ToolPort),
+		listeners: lns, pause: 500 * time.Millisecond, giveUp: 30 * time.Second, settle: 500 * time.Millisecond, start: time.Minute,
 		used: shipper.VolumeUsed(handshake.RecPath), log: log})
 	stop()
 	os.Exit(code)
@@ -96,6 +123,11 @@ func run(ctx context.Context, o options) int {
 	credentialID, err := handshake.CredentialID(cfg, o.creds)
 	if err != nil {
 		o.log.Error("no credential identifier", "kind", cfg.Kind, "error", err)
+		return 1
+	}
+	accessor, err := handshake.TokenAccessor(cfg, o.creds)
+	if err != nil {
+		o.log.Error("no accessor of the pod's token", "kind", cfg.Kind, "error", err)
 		return 1
 	}
 	client := &shipper.Client{Base: strings.TrimSuffix(cfg.Ingest, "/"), UID: cfg.SessionUID, HTTP: &http.Client{Timeout: 10 * time.Second}, Pause: o.pause}
@@ -143,7 +175,7 @@ func run(ctx context.Context, o options) int {
 			case how == relay.Refused && errors.Is(err, handshake.ErrCredentialExpired):
 				end(shipper.Failure{Reason: "credential-expired", Err: err})
 			case how == relay.Refused:
-				end(shipper.Failure{Reason: "start-failed", Err: err})
+				end(shipper.Failure{Reason: startFailed, Err: err})
 			}
 		},
 	}
@@ -152,10 +184,15 @@ func run(ctx context.Context, o options) int {
 		go func() { _ = hs.Serve(ln) }()
 	}
 	go func() {
-		if err := waitForGuacd(work, srv.Dial); err != nil {
+		if cfg.Kind == "database" {
+			if err := needs(ctx, work, o, dialer, srv.Dial, end); err != nil {
+				end(shipper.Failure{Reason: startFailed, Err: err})
+				return
+			}
+		} else if err := waitForGuacd(work, srv.Dial); err != nil {
 			return
 		}
-		if err := client.Ready(work, credentialID); err != nil {
+		if err := client.Ready(work, credentialID, accessor); err != nil {
 			o.log.Error("ready was not delivered", "error", err)
 			return
 		}
@@ -177,7 +214,7 @@ func run(ctx context.Context, o options) int {
 	srv.Wait()
 	closing, cancel := context.WithTimeout(work, 15*time.Second)
 	defer cancel()
-	if err := client.Closed(closing, reason); err != nil {
+	if err := client.Closed(closing, reason, accessor); err != nil {
 		o.log.Error("closed was not delivered", "reason", reason, "error", err)
 		return 1
 	}
@@ -186,16 +223,70 @@ func run(ctx context.Context, o options) int {
 
 // waitForGuacd returns once guacd accepts a connection.
 func waitForGuacd(ctx context.Context, dial func(context.Context) (net.Conn, error)) error {
+	c, err := accepted(ctx, dial)
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// accepted returns the first connection dial opens, trying every 200ms until
+// ctx ends.
+func accepted(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
 	for {
 		if c, err := dial(ctx); err == nil {
-			return c.Close()
+			return c, nil
 		}
 		t := time.NewTimer(200 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-t.C:
 		}
+	}
+}
+
+// needs is the start of a session of kind database: within o.start, PgBouncer
+// (o.pooler), then the tool (o.tool), then guacd accept a connection. It holds
+// the first two and watches each until it closes. A start that does not
+// complete within the bound returns an error, and the session never reports
+// ready.
+func needs(ctx, work context.Context, o options, dialer *net.Dialer, guacd func(context.Context) (net.Conn, error), end func(shipper.Failure)) error {
+	start, cancel := context.WithTimeout(work, o.start)
+	defer cancel()
+	for _, n := range []struct{ addr, what, reason string }{{o.pooler, "PgBouncer", poolerEnded}, {o.tool, "the tool", toolEnded}} {
+		c, err := accepted(start, func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", n.addr) })
+		if err != nil {
+			return fmt.Errorf("%s does not accept on %s within %s: %w", n.what, n.addr, o.start, err)
+		}
+		go watch(ctx, work, c, o.settle, n.reason, end)
+	}
+	if err := waitForGuacd(start, guacd); err != nil {
+		return fmt.Errorf("guacd does not accept within %s: %w", o.start, err)
+	}
+	return nil
+}
+
+// watch holds c, on which the agent never sends, until it closes: the process
+// on its other end ended, and the session ends with reason. It waits settle
+// first, so that a pod stopped as a whole ends with the SIGTERM the agent
+// receives at the same time (the reason the controller chose) and not with
+// reason.
+func watch(ctx, work context.Context, c net.Conn, settle time.Duration, reason string, end func(shipper.Failure)) {
+	stop := context.AfterFunc(work, func() { _ = c.Close() })
+	defer stop()
+	_, err := io.Copy(io.Discard, c)
+	_ = c.Close()
+	t := time.NewTimer(settle)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-work.Done():
+	case <-t.C:
+		if err == nil {
+			err = errors.New("the connection was closed by its peer")
+		}
+		end(shipper.Failure{Reason: reason, Err: err})
 	}
 }

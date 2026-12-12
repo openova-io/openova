@@ -41,6 +41,10 @@ func TestInternal_Routes(t *testing.T) {
 		{"ready with a reason", "POST", ready, "10.0.0.7", `{"credentialID": "x", "reason": "user"}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"closed with no end reason", "POST", closed, "10.0.0.7", `{"reason": "because"}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"an unknown field", "POST", closed, "10.0.0.7", `{"reason": "user", "x": 1}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"ready with the mount's token accessor", "POST", ready, "10.0.0.7", `{"credentialID": "1a:2b", "tokenAccessor": "Xy7.ab-3"}`, "10.0.0.7", true, true, 204, ""},
+		{"closed with the mount's token accessor", "POST", closed, "10.0.0.7", `{"reason": "user", "tokenAccessor": "Xy7.ab-3"}`, "10.0.0.7", true, true, 204, ""},
+		{"a token accessor that is not one", "POST", ready, "10.0.0.7", `{"credentialID": "1a:2b", "tokenAccessor": "../x"}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"an empty token accessor", "POST", closed, "10.0.0.7", `{"reason": "user", "tokenAccessor": ""}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"GET", "GET", ready, "10.0.0.7", ``, "10.0.0.7", true, false, 405, "method-not-allowed"},
 		{"another route", "POST", "/internal/v1/sessions/" + uid + "/chunks", "10.0.0.7", `{}`, "10.0.0.7", true, false, 404, "not-found"},
 	} {
@@ -68,6 +72,9 @@ func TestInternal_Routes(t *testing.T) {
 		}
 		if c.apply && (!seen.Ready || seen.CredentialID != "1a:2b") && (!seen.Closed || seen.Reason != "user") {
 			t.Errorf("%s: the reconciler saw %+v", c.name, seen)
+		}
+		if want := map[bool]string{true: "Xy7.ab-3"}[strings.Contains(c.body, "tokenAccessor")]; c.apply && seen.TokenAccessor != want {
+			t.Errorf("%s: the reconciler saw the token accessor %q; want %q", c.name, seen.TokenAccessor, want)
 		}
 	}
 }

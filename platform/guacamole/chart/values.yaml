@@ -66,7 +66,11 @@ access:
     # agent by .github/workflows/build-access-session-agent.yaml. The
     # controller reads them as ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT
     # (<repository>@<digest>, moved by global.imageRegistry); the chart sets
-    # each variable once its digest is written.
+    # each variable once its digest is written. A session of kind database
+    # (ACC-132) adds two more, by the same workflow: dbProxy, the connection
+    # pooler that holds the session's dynamic user (ACCESS_IMAGE_DB_PROXY),
+    # and toolPsql, psql with no shell (ACCESS_IMAGE_TOOL_PSQL); while either
+    # digest is empty a session of kind database does not start.
     images:
       guacd:
         repository: ghcr.io/openova-io/openova/guacd
@@ -74,6 +78,12 @@ access:
       agent:
         repository: ghcr.io/openova-io/openova/access-session-agent
         digest: "sha256:7dd3ddc6899d0f9e05847c848824b0e4c56b2dd382d178739b188a0f86f157d6"
+      dbProxy:
+        repository: ghcr.io/openova-io/openova/access-db-proxy
+        digest: ""
+      toolPsql:
+        repository: ghcr.io/openova-io/openova/access-tool-psql
+        digest: ""
     # A target of kind pod in one of these namespaces is not Ready
     # (reason NamespaceNotAllowed).
     deniedTargetNamespaces:

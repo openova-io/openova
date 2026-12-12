@@ -84,7 +84,10 @@ func fails(typ, reason, message string) state {
 
 // Reconcile sets the conditions ServiceAccountReady, CredentialRoleReady (kind
 // ssh) and Ready of one target; Ready is True when each other one is, and
-// otherwise carries the reason and message of the first that is not.
+// otherwise carries the reason and message of the first that is not. The
+// service account access-session is the session namespace's for kind pod and
+// the target's own namespace's for kinds ssh and database, whose session pods
+// run beside the target.
 func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var t accessv1.AccessTarget
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
@@ -95,7 +98,7 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	before := t.DeepCopy().Status
 	ns := r.SessionNamespace
-	if t.Spec.Kind == accessv1.KindSSH {
+	if t.Spec.Kind == accessv1.KindSSH || t.Spec.Kind == accessv1.KindDatabase {
 		ns = t.Namespace
 	}
 	var failed []error

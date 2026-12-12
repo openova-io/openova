@@ -10,6 +10,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
 	apivalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -65,8 +66,11 @@ func readTargetSchema(t *testing.T) targetSchema {
 	return targetSchema{}
 }
 
-// check returns what the API server refuses in the create of obj.
+// check returns what the API server refuses in the create of obj. Like the API
+// server, it first fills the definition's defaults into obj (a policy of {}
+// gets maxDuration 1h), so a rule is checked on the object it will really see.
 func (k targetSchema) check(obj map[string]any) field.ErrorList {
+	defaulting.Default(obj, k.structural)
 	errs := apivalidation.ValidateCustomResource(nil, obj, k.openapi)
 	errs = append(errs, listtype.ValidateListSetsAndMaps(nil, k.structural, obj)...)
 	celErrs, _ := k.rules.Validate(context.Background(), nil, k.structural, obj, nil, celconfig.RuntimeCELCostBudget)
@@ -144,6 +148,90 @@ func TestTargetSSHRules(t *testing.T) {
 		"a host key of two lines":        {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["hostKey"] = "db-1 ssh-ed25519 AAAA\nevil ssh-ed25519 BBBB" })}, "spec.ssh.hostKey"},
 		"a host key with a return":       {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["hostKey"] = "db-1 ssh-ed25519 AAAA\r" })}, "spec.ssh.hostKey"},
 		"a host key of 8193 characters":  {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["hostKey"] = strings.Repeat("a", 8193) })}, "spec.ssh.hostKey"},
+	}
+	for name, c := range refused {
+		errs := k.check(target(c.spec))
+		if len(errs) == 0 {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if got := errs.ToAggregate().Error(); !strings.Contains(got, c.want) {
+			t.Errorf("%s: refused for another reason, want %q in: %s", name, c.want, got)
+		}
+	}
+}
+
+// store is a valid database block; mut changes it before the target is built.
+func store(mut func(m map[string]any)) map[string]any {
+	m := map[string]any{"engine": "postgresql", "cluster": "orders-pg", "database": "orders", "modes": []any{"ro", "rw"}}
+	if mut != nil {
+		mut(m)
+	}
+	return m
+}
+
+// capped is a spec of kind database with the database block d and the
+// maxDuration d; an empty d leaves the policy out.
+func capped(block map[string]any, d string) map[string]any {
+	spec := map[string]any{"kind": "database", "database": block}
+	if d != "" {
+		spec["policy"] = map[string]any{"maxDuration": d}
+	}
+	return spec
+}
+
+// TestTargetDatabaseRules proves each rule of the database block and the cap
+// of its sessions (ACC-132) can fail: a create that breaks one is refused with
+// the rule's own words, and the targets that keep every rule are accepted, so
+// no rule is dead. The cap holds a session below the hour of its login to
+// OpenBao, whose end revokes the session's database user.
+func TestTargetDatabaseRules(t *testing.T) {
+	k := readTargetSchema(t)
+	accepted := map[string]map[string]any{
+		"both modes, capped at 55m":       capped(store(nil), "55m"),
+		"ro alone, capped at 30m":         capped(store(func(m map[string]any) { m["modes"] = []any{"ro"} }), "30m"),
+		"rw alone, engine absent, 54m59s": capped(store(func(m map[string]any) { m["modes"] = []any{"rw"}; delete(m, "engine") }), "54m59s"),
+		"a cluster of one character":      capped(store(func(m map[string]any) { m["cluster"] = "a" }), "55m"),
+		"a cluster and a database of 50": capped(store(func(m map[string]any) {
+			m["cluster"] = strings.Repeat("a", 50)
+			m["database"] = "_" + strings.Repeat("a", 49)
+		}), "55m"),
+		"kind pod keeps the default of 1h":   {"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}, "policy": map[string]any{"maxDuration": "1h"}},
+		"kind pod with no policy":            {"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}},
+		"kind ssh keeps a maxDuration of 4h": {"kind": "ssh", "ssh": machine(nil), "policy": map[string]any{"maxDuration": "4h"}},
+	}
+	for name, spec := range accepted {
+		if errs := k.check(target(spec)); len(errs) != 0 {
+			t.Errorf("%s: refused: %v", name, errs)
+		}
+	}
+	both := "spec.database is required when spec.kind is database, and forbidden otherwise"
+	cap55 := "spec.policy.maxDuration must be at most 55m when spec.kind is database"
+	refused := map[string]struct {
+		spec map[string]any
+		want string
+	}{
+		"kind database without its database": {map[string]any{"kind": "database"}, both},
+		"kind pod with a database":           {map[string]any{"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}, "database": store(nil)}, both},
+		"kind ssh with a database":           {map[string]any{"kind": "ssh", "ssh": machine(nil), "database": store(nil)}, both},
+		"no policy, so the default 1h":       {capped(store(nil), ""), cap55},
+		"a policy with no maxDuration":       {map[string]any{"kind": "database", "database": store(nil), "policy": map[string]any{}}, cap55},
+		"a maxDuration of 1h":                {capped(store(nil), "1h"), cap55},
+		"a maxDuration of 55m1s":             {capped(store(nil), "55m1s"), cap55},
+		"a maxDuration of 56m":               {capped(store(nil), "56m"), cap55},
+		"another engine":                     {capped(store(func(m map[string]any) { m["engine"] = "mysql" }), "55m"), "spec.database.engine"},
+		"no cluster":                         {capped(store(func(m map[string]any) { delete(m, "cluster") }), "55m"), "spec.database.cluster"},
+		"a cluster in upper case":            {capped(store(func(m map[string]any) { m["cluster"] = "Orders-pg" }), "55m"), "spec.database.cluster"},
+		"a cluster ending on a hyphen":       {capped(store(func(m map[string]any) { m["cluster"] = "orders-" }), "55m"), "spec.database.cluster"},
+		"a cluster of 51 characters":         {capped(store(func(m map[string]any) { m["cluster"] = strings.Repeat("a", 51) }), "55m"), "spec.database.cluster"},
+		"no database":                        {capped(store(func(m map[string]any) { delete(m, "database") }), "55m"), "spec.database.database"},
+		"a database opening on a digit":      {capped(store(func(m map[string]any) { m["database"] = "1orders" }), "55m"), "spec.database.database"},
+		"a database with a hyphen":           {capped(store(func(m map[string]any) { m["database"] = "or-ders" }), "55m"), "spec.database.database"},
+		"a database of 51 characters":        {capped(store(func(m map[string]any) { m["database"] = strings.Repeat("a", 51) }), "55m"), "spec.database.database"},
+		"no modes field":                     {capped(store(func(m map[string]any) { delete(m, "modes") }), "55m"), "spec.database.modes"},
+		"no mode":                            {capped(store(func(m map[string]any) { m["modes"] = []any{} }), "55m"), "should have at least 1 items"},
+		"an unknown mode":                    {capped(store(func(m map[string]any) { m["modes"] = []any{"admin"} }), "55m"), "spec.database.modes[0]"},
+		"the same mode twice":                {capped(store(func(m map[string]any) { m["modes"] = []any{"ro", "ro"} }), "55m"), "Duplicate value"},
 	}
 	for name, c := range refused {
 		errs := k.check(target(c.spec))

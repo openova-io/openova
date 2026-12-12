@@ -24,9 +24,13 @@ the tool server (agentPlaneServices of the Organization controller). On 8082
 the continuum controller of the peer region (PEER_URL_TEMPLATE). On 8443, to
 the WebSocket proxy's pods alone (the list pods, by their label
 app.kubernetes.io/instance k8s-ws-proxy), its access leg, the session pods of
-the access plane, of namespace guacamole by their label
-access.openova.io/session: guacd of a session of kind pod dials it
-(core/controllers/access/internal/kinds/pod.go lines 57 and 61). On 8080, to
+the access plane by their label access.openova.io/session alone, of any
+namespace of this region: guacd of a session of kind pod dials it from
+namespace guacamole (core/controllers/access/internal/kinds/pod.go lines 57
+and 61), and guacd of a session of kind database from the target's namespace,
+to exec psql in the pod's container tool (ACC-132, kinds/database.go); only
+the access controller can create a pod with that label
+(templates/admission-session-pods.yaml of bp-guacamole). On 8080, to
 catalyst-api alone (the list pods), the provisioning service of namespace
 org-services by its label app=org-provisioning: the Organization create, POST
 /api/v1/internal/organizations (CTL-205; the chart's own carve-out
@@ -136,7 +140,7 @@ egress:
 pods:
   - matchLabels: {app.kubernetes.io/instance: k8s-ws-proxy}
     ingress:
-      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, access.openova.io/session: "true"}}]
+      - fromEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
         toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: catalyst-api}
     ingress:

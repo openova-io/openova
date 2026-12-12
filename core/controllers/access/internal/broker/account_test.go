@@ -15,10 +15,11 @@ import (
 // under a grant takes the grant's account, and a body that names another is
 // refused; a break-glass session takes the body's; either is opened only when
 // the target offers the account (kind pod none, kind ssh one of its
-// principals), and the session and its opening record carry it.
+// principals, kind database one of its modes), and the session and its
+// opening record carry it.
 func TestOpen_Account(t *testing.T) {
-	accounts := []string{"", "gate", "ops", "root"}
-	for _, kind := range []string{accessv1.KindPod, accessv1.KindSSH} {
+	accounts := []string{"", "gate", "ops", "ro", "rw", "root"}
+	for _, kind := range []string{accessv1.KindPod, accessv1.KindSSH, accessv1.KindDatabase} {
 		for _, glass := range []bool{false, true} {
 			for _, granted := range accounts {
 				if glass && granted != "" {
@@ -31,6 +32,11 @@ func TestOpen_Account(t *testing.T) {
 						tg.Spec.Kind, tg.Spec.Pod = accessv1.KindSSH, nil
 						tg.Spec.SSH = &accessv1.SSHTarget{Host: "db.acme.internal", Principals: []string{"gate", "ops"}}
 					}
+					if kind == accessv1.KindDatabase {
+						tg.Spec.Kind, tg.Spec.Pod, tg.Spec.Policy.MaxDuration = accessv1.KindDatabase, nil, "55m"
+						// A target that offers ro only: a grant or a body naming rw is refused.
+						tg.Spec.Database = &accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{accessv1.ModeReadOnly}}
+					}
 					gr := grant("g", jane, accessv1.PhaseActive)
 					gr.Spec.Account = granted
 					g := newRig(t, tg, gr)
@@ -42,7 +48,8 @@ func TestOpen_Account(t *testing.T) {
 					if !glass {
 						account = granted
 					}
-					offers := map[string]bool{accessv1.KindPod: account == "", accessv1.KindSSH: account == "gate" || account == "ops"}[kind]
+					offers := map[string]bool{accessv1.KindPod: account == "", accessv1.KindSSH: account == "gate" || account == "ops",
+						accessv1.KindDatabase: account == "ro"}[kind]
 					switch {
 					case !glass && asked != "" && asked != granted:
 						want = "403 not-in-grant"
@@ -59,7 +66,8 @@ func TestOpen_Account(t *testing.T) {
 						// the ones the target offers and the one asked.
 						says := fmt.Sprintf("names the account %q, not %q", granted, asked)
 						if want == "403 account-not-offered" {
-							says = fmt.Sprintf("of kind %s offers %s, not the account %q", kind, map[string]string{accessv1.KindPod: "no account", accessv1.KindSSH: "the accounts gate, ops"}[kind], account)
+							says = fmt.Sprintf("of kind %s offers %s, not the account %q", kind, map[string]string{accessv1.KindPod: "no account", accessv1.KindSSH: "the accounts gate, ops",
+								accessv1.KindDatabase: "the modes ro"}[kind], account)
 						}
 						if !strings.Contains(g.said, says) {
 							t.Errorf("%s: the refusal says %q, not %q", cell, g.said, says)

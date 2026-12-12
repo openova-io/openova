@@ -7,6 +7,7 @@ package kinds
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -104,7 +105,7 @@ func Get(name string) (Kind, bool) {
 
 // Name is the name of every object of a session: access-<session UID>. The
 // objects of a session live in its plan's PodNamespace (the controller's
-// namespace for kind pod, the target's for kind ssh), and two sessions never
+// namespace for kind pod, the target's for kinds ssh and database), and two sessions never
 // share a UID, so an object found under this name is always the session's own.
 func Name(s *accessv1.AccessSession) string { return "access-" + string(s.UID) }
 
@@ -172,7 +173,8 @@ func object(m map[string]any) *unstructured.Unstructured {
 
 // Pod is the session pod of the fixed shape: no service-account token, every
 // container hardened and by digest, the session labels, a deadline one
-// minute after notAfter; only the agent mounts the credential files.
+// minute after notAfter; only the agent mounts the credential files, and the
+// containers of a kind's Extra that are given them (kind database's db-proxy).
 func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time) (*corev1.Pod, error) {
 	if env.Images["guacd"] == "" || env.Images["agent"] == "" {
 		return nil, errors.New("the images of guacd and the agent are not set (ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT)")
@@ -190,13 +192,16 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 	mount := func(name, path string, ro bool) corev1.VolumeMount {
 		return corev1.VolumeMount{Name: name, MountPath: path, ReadOnly: ro}
 	}
-	containers := append([]corev1.Container{
-		{Name: "guacd", Image: env.Images["guacd"], Command: []string{"/opt/guacamole/sbin/guacd", "-b", "127.0.0.1", "-l", "4822", "-f"},
+	// The kubelet starts a pod's containers one at a time in this order, each
+	// after its image is pulled: what the agent waits for before it reports
+	// ready (the Extra containers, then guacd) comes before the agent.
+	containers := append(slices.Clone(p.Extra),
+		corev1.Container{Name: "guacd", Image: env.Images["guacd"], Command: []string{"/opt/guacamole/sbin/guacd", "-b", "127.0.0.1", "-l", "4822", "-f"},
 			Env: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}}, Resources: res("50m", "64Mi", "512Mi"),
 			VolumeMounts: []corev1.VolumeMount{mount("rec", "/rec", false), mount("tmp", "/tmp", false)}},
-		{Name: "agent", Image: env.Images["agent"], Ports: []corev1.ContainerPort{{Name: "tunnel", ContainerPort: 8443, Protocol: corev1.ProtocolTCP}},
+		corev1.Container{Name: "agent", Image: env.Images["agent"], Ports: []corev1.ContainerPort{{Name: "tunnel", ContainerPort: 8443, Protocol: corev1.ProtocolTCP}},
 			Resources: res("10m", "32Mi", "128Mi"), VolumeMounts: []corev1.VolumeMount{mount("rec", "/rec", true), mount("creds", MountDir, true), mount("config", "/etc/access", true)}},
-	}, p.Extra...)
+	)
 	for i := range containers {
 		containers[i].SecurityContext = hardened
 	}

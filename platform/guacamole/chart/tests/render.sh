@@ -11,7 +11,12 @@
 #      replica (Recreate), the pull secret ghcr-pull, the hardened container, probes;
 #      global.imageRegistry moves it;
 #      the images of the session pods (ACC-106) as ACCESS_IMAGE_GUACD and
-#      ACCESS_IMAGE_AGENT, each once its digest is set, moved the same way;
+#      ACCESS_IMAGE_AGENT, and of a session of kind database (ACC-132) as
+#      ACCESS_IMAGE_DB_PROXY and ACCESS_IMAGE_TOOL_PSQL, each once its digest
+#      is set, moved the same way; every render sets the four digests, a case
+#      for each image unsets it or sets it alone, and every expectation is
+#      built from what the case set, never from values.yaml (the build writes
+#      its digests there);
 #      the exec proxy's authority: the key ca.crt alone of its mirrored Secret;
 #      the recordings (ACC-111): the binding's files and the OpenBao token;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
@@ -29,8 +34,9 @@
 #      and they render from its values in either region; each value off
 #      removes its object, and the chart's default is on; the admission
 #      policy fails closed, reads no parameter, matches every update path of
-#      a pod, names the controller, and holds the session images of the slot
-#      as literals, moved by global.imageRegistry; its binding denies; the
+#      a pod, names the controller, and holds the session images the render
+#      set as literals ('' for one with no digest), moved by
+#      global.imageRegistry; its binding denies; the
 #      network policy selects the session label and allows DNS and the
 #      controller's port 8081 alone. The evaluation of the policy is
 #      core/cmd/cert-manager-dynadot-webhook/accesssessionpods.
@@ -70,6 +76,16 @@ fi
 APIS=(--api-versions apps.openova.io/v1 --api-versions cilium.io/v2 --api-versions batch/v1)
 DIGEST="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 REPO="ghcr.io/openova-io/openova/access-controller"
+# The digests of the four session images (ACC-106, ACC-132). render sets all
+# four unless a case sets one again (the later --set wins), and every
+# expectation is built from these variables: none reads values.yaml, whose
+# digests the build writes.
+GUACD="sha256:$(printf 'fedcba9876543210%.0s' 1 2 3 4)"
+AGENT="sha256:$(printf '0011223344556677%.0s' 1 2 3 4)"
+DBPROXY="sha256:$(printf '8899aabbccddeeff%.0s' 1 2 3 4)"
+PSQL="sha256:$(printf '76543210fedcba98%.0s' 1 2 3 4)"
+SESSION=(--set "access.session.images.guacd.digest=$GUACD" --set "access.session.images.agent.digest=$AGENT"
+  --set "access.session.images.dbProxy.digest=$DBPROXY" --set "access.session.images.toolPsql.digest=$PSQL")
 
 # The values of slot 52, substituted as Flux does.
 sed -e 's/\${SOVEREIGN_FQDN}/t1.omani.works/g' -e 's/\${SOVEREIGN_REGION_CANONICAL_LABEL:-}/region-a/g' \
@@ -80,7 +96,7 @@ render() { # <out> [helm args...]
   local out="$1"
   shift
   helm template guacamole "$chart_dir" --namespace guacamole -f "$TMP/slot-values.yaml" "${APIS[@]}" \
-    --set "access.controller.image.digest=$DIGEST" "$@" > "$out"
+    --set "access.controller.image.digest=$DIGEST" "${SESSION[@]}" "$@" > "$out"
 }
 STUB="$(printf '%s\n' "CiliumClusterwideNetworkPolicy /access-session-base" "Service guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
@@ -156,33 +172,61 @@ same "the selector of the Service" "$(yq -N -o=json -I=0 'select(.kind == "Servi
 render "$TMP/pivot.yaml" --set global.imageRegistry=registry.t1.omani.works
 same "the image with global.imageRegistry" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$TMP/pivot.yaml")" \
   "registry.t1.omani.works/openova-io/openova/access-controller@$DIGEST"
-# The images of the session pods.
-GUACD="sha256:$(printf 'fedcba9876543210%.0s' 1 2 3 4)"
-AGENT="sha256:$(printf '0011223344556677%.0s' 1 2 3 4)"
+# The images of the session pods: render sets the four digests, a case unsets
+# or replaces one, and the expectation is built from the variables it set.
 env_of() { yq -N -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env' "$1"; }
-images() { # <out> <guacd digest> <agent digest> [helm args...]
-  local out="$1" g="$2" a="$3"
-  shift 3
-  render "$out" --set "access.session.images.guacd.digest=$g" --set "access.session.images.agent.digest=$a" "$@"
+NAMES=(guacd agent dbProxy toolPsql)
+VARS=(GUACD AGENT DB_PROXY TOOL_PSQL)
+REPOS=(guacd access-session-agent access-db-proxy access-tool-psql)
+DIGESTS=("$GUACD" "$AGENT" "$DBPROXY" "$PSQL")
+# ref <index> [registry]: the reference of that image the chart renders.
+ref() { echo "${2:-ghcr.io}/openova-io/openova/${REPOS[$1]}@${DIGESTS[$1]}"; }
+# envs [registry] <index>...: the controller's environment of those images, in that order.
+envs() {
+  local reg="$1" out="" sep="" i
+  shift
+  for i in "$@"; do
+    out+="$sep{\"name\":\"ACCESS_IMAGE_${VARS[$i]}\",\"value\":\"$(ref "$i" "$reg")\"}"
+    sep=","
+  done
+  echo "[$out]"
 }
-images "$TMP/images.yaml" "$GUACD" "$AGENT"
-same "the session images of the controller" "$(env_of "$TMP/images.yaml")" \
-  "[{\"name\":\"ACCESS_IMAGE_GUACD\",\"value\":\"ghcr.io/openova-io/openova/guacd@$GUACD\"},{\"name\":\"ACCESS_IMAGE_AGENT\",\"value\":\"ghcr.io/openova-io/openova/access-session-agent@$AGENT\"}]"
-images "$TMP/images-pivot.yaml" "$GUACD" "$AGENT" --set global.imageRegistry=registry.t1.omani.works
-same "the session images with global.imageRegistry" "$(env_of "$TMP/images-pivot.yaml")" \
-  "[{\"name\":\"ACCESS_IMAGE_GUACD\",\"value\":\"registry.t1.omani.works/openova-io/openova/guacd@$GUACD\"},{\"name\":\"ACCESS_IMAGE_AGENT\",\"value\":\"registry.t1.omani.works/openova-io/openova/access-session-agent@$AGENT\"}]"
-images "$TMP/agent-only.yaml" "" "$AGENT"
-same "the session images with the agent's digest alone" "$(env_of "$TMP/agent-only.yaml")" \
-  "[{\"name\":\"ACCESS_IMAGE_AGENT\",\"value\":\"ghcr.io/openova-io/openova/access-session-agent@$AGENT\"}]"
-images "$TMP/guacd-only.yaml" "$GUACD" ""
-same "the session images with guacd's digest alone" "$(env_of "$TMP/guacd-only.yaml")" \
-  "[{\"name\":\"ACCESS_IMAGE_GUACD\",\"value\":\"ghcr.io/openova-io/openova/guacd@$GUACD\"}]"
-images "$TMP/no-images.yaml" "" ""
+render "$TMP/images.yaml"
+same "the session images of the controller" "$(env_of "$TMP/images.yaml")" "$(envs "" 0 1 2 3)"
+render "$TMP/images-pivot.yaml" --set global.imageRegistry=registry.t1.omani.works
+same "the session images with global.imageRegistry" "$(env_of "$TMP/images-pivot.yaml")" "$(envs registry.t1.omani.works 0 1 2 3)"
+render "$TMP/db-images-pivot.yaml" --set global.imageRegistry=registry.t1.omani.works \
+  --set access.session.images.guacd.digest= --set access.session.images.agent.digest=
+same "the images of kind database alone, with global.imageRegistry" "$(env_of "$TMP/db-images-pivot.yaml")" "$(envs registry.t1.omani.works 2 3)"
+# A case for each image: with no digest of it the controller gets the other
+# three, and with its digest alone that one.
+for i in 0 1 2 3; do
+  without=() alone=() rest=()
+  for j in 0 1 2 3; do
+    if [ "$j" = "$i" ]; then
+      without+=(--set "access.session.images.${NAMES[$j]}.digest=")
+    else
+      alone+=(--set "access.session.images.${NAMES[$j]}.digest=")
+      rest+=("$j")
+    fi
+  done
+  render "$TMP/without-${NAMES[$i]}.yaml" "${without[@]}"
+  same "the session images with no digest of ${NAMES[$i]}" "$(env_of "$TMP/without-${NAMES[$i]}.yaml")" "$(envs "" "${rest[@]}")"
+  render "$TMP/alone-${NAMES[$i]}.yaml" "${alone[@]}"
+  same "the session images with the digest of ${NAMES[$i]} alone" "$(env_of "$TMP/alone-${NAMES[$i]}.yaml")" "$(envs "" "$i")"
+done
+if render "$TMP/bad-psql.yaml" --set access.session.images.toolPsql.digest=latest 2> "$TMP/bad-psql.err"; then
+  fail "the psql tool's digest latest rendered"
+fi
+grep -qF 'access.session.images.toolPsql.digest is "latest", not sha256:<64 hex digits>' "$TMP/bad-psql.err" || fail "the psql tool's digest latest failed for another reason: $(cat "$TMP/bad-psql.err")"
+echo "PASS: the psql tool's digest latest fails the render"
+render "$TMP/no-images.yaml" --set access.session.images.guacd.digest= --set access.session.images.agent.digest= \
+  --set access.session.images.dbProxy.digest= --set access.session.images.toolPsql.digest=
 same "the environment with no digest of a session image" "$(env_of "$TMP/no-images.yaml")" "null"
 same "the Deployment with no digest of a session image, but for its environment" \
   "$(yq -N -o=json -I=0 'select(.kind == "Deployment") | del(.spec.template.spec.containers[0].env)' "$TMP/images.yaml")" \
   "$(yq -N -o=json -I=0 'select(.kind == "Deployment")' "$TMP/no-images.yaml")"
-if images "$TMP/bad-agent.yaml" "$GUACD" latest 2> "$TMP/bad-agent.err"; then
+if render "$TMP/bad-agent.yaml" --set access.session.images.agent.digest=latest 2> "$TMP/bad-agent.err"; then
   fail "the agent's digest latest rendered"
 fi
 grep -qF 'access.session.images.agent.digest is "latest", not sha256:<64 hex digits>' "$TMP/bad-agent.err" || fail "the agent's digest latest failed for another reason: $(cat "$TMP/bad-agent.err")"
@@ -224,8 +268,9 @@ same "the objects with access.enabled=false" "$(objects "$TMP/off.yaml")" "Appli
 same "the top-level keys of values.yaml" "$(yq -N 'keys | sort | join(",")' "$chart_dir/values.yaml")" "access,bootstrapOwned,catalystBlueprint,global"
 same "access.enabled of values.yaml" "$(yq '.access.enabled' "$chart_dir/values.yaml")" "true"
 same "the repositories of the session images in values.yaml" \
-  "$(yq -N '.access.session.images.guacd.repository + " " + .access.session.images.agent.repository' "$chart_dir/values.yaml")" \
-  "ghcr.io/openova-io/openova/guacd ghcr.io/openova-io/openova/access-session-agent"
+  "$(yq -N '.access.session.images | to_entries | .[] | .key + " " + .value.repository' "$chart_dir/values.yaml")" \
+  "$(printf '%s\n' "guacd ghcr.io/openova-io/openova/guacd" "agent ghcr.io/openova-io/openova/access-session-agent" \
+    "dbProxy ghcr.io/openova-io/openova/access-db-proxy" "toolPsql ghcr.io/openova-io/openova/access-tool-psql")"
 yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.values' "$slot" > "$TMP/raw-values.yaml"
 same "the access values of slot 52" "$(yq -N -o=json -I=0 '.access' "$TMP/raw-values.yaml")" "$(printf '%s' \
   '{"sovereignFQDN":"${SOVEREIGN_FQDN}","regionID":"${SOVEREIGN_REGION_CANONICAL_LABEL:-}","crossRegion":' \
@@ -238,7 +283,7 @@ same "the files of crds/" "$(cd "$chart_dir/crds" && ls | LC_ALL=C sort | tr '\n
 same "the definitions" "$(yq -N '.metadata.name + " " + .spec.scope + " " + .spec.versions[0].name' "$chart_dir"/crds/*.yaml)" \
   "$(printf '%s\n' "accessgrants.access.openova.io Namespaced v1alpha1" "accesssessions.access.openova.io Namespaced v1alpha1" "accesstargets.access.openova.io Namespaced v1alpha1")"
 same "the session status the controller writes" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | keys | join(",")' "$chart_dir/crds/accesssession.yaml")" \
-  "phase,targetPod,podRef,podIP,credentialID,startedAt,endedAt,endReason,connections,recording,conditions"
+  "phase,targetPod,podRef,podIP,credentialID,tokenAccessor,startedAt,endedAt,endReason,connections,recording,conditions"
 same "the recording states of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.recording.properties.state.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
   "$(grep -E '^\s+Recording[A-Z][a-z]+ +=' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z]*"' | tr -d '"' | paste -sd, -)"
 same "the end reasons of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.endReason.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
@@ -287,17 +332,25 @@ same "the requests the session-token policy matches" "$(yq -N -o=json -I=0 '.spe
 same "the binding of the session-token policy" \
   "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "access-session-token") | .spec' "$TMP/slot-render.yaml")" \
   '{"policyName":"access-session-token","validationActions":["Deny"]}'
-# The session images of the slot, literals of the expression, the ones the controller gets.
+# The session images, literals of the expression, the ones the controller gets;
+# an image with no digest is the literal ''.
 images_rule() { yq -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-session-pods") | .spec.validations[] | select(.message == "every container of a session pod runs the image the chart names for it") | .expression' "$1"; }
-G="$(yq -N '.access.session.images.guacd.repository + "@" + .access.session.images.guacd.digest' "$chart_dir/values.yaml")"
-A="$(yq -N '.access.session.images.agent.repository + "@" + .access.session.images.agent.digest' "$chart_dir/values.yaml")"
-same "the images of the session-pod policy" "$(images_rule "$TMP/slot-render.yaml")" \
-  "!variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? '$G' : '$A'))"
-render "$TMP/fence-pivot.yaml" --set global.imageRegistry=registry.t1.omani.works
+rule() { # <guacd> <agent> <db-proxy> <tool>: the expression with those literals.
+  echo "!variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? '$1' : c.name == 'db-proxy' ? '$3' : c.name == 'tool' ? '$4' : '$2'))"
+}
+same "the images of the session-pod policy with those of kind database" "$(images_rule "$TMP/slot-render.yaml")" "$(rule "$(ref 0)" "$(ref 1)" "$(ref 2)" "$(ref 3)")"
+P=registry.t1.omani.works
+render "$TMP/fence-pivot.yaml" --set global.imageRegistry=$P
 same "the images of the session-pod policy with global.imageRegistry" "$(images_rule "$TMP/fence-pivot.yaml")" \
-  "!variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? 'registry.t1.omani.works/${G#ghcr.io/}' : 'registry.t1.omani.works/${A#ghcr.io/}'))"
-same "the controller's images with global.imageRegistry" "$(env_of "$TMP/fence-pivot.yaml")" \
-  "[{\"name\":\"ACCESS_IMAGE_GUACD\",\"value\":\"registry.t1.omani.works/${G#ghcr.io/}\"},{\"name\":\"ACCESS_IMAGE_AGENT\",\"value\":\"registry.t1.omani.works/${A#ghcr.io/}\"}]"
+  "$(rule "$(ref 0 $P)" "$(ref 1 $P)" "$(ref 2 $P)" "$(ref 3 $P)")"
+same "the images of the session-pod policy with no digest of dbProxy" "$(images_rule "$TMP/without-dbProxy.yaml")" "$(rule "$(ref 0)" "$(ref 1)" "" "$(ref 3)")"
+same "the images of the session-pod policy with no digest of toolPsql" "$(images_rule "$TMP/without-toolPsql.yaml")" "$(rule "$(ref 0)" "$(ref 1)" "$(ref 2)" "")"
+same "the containers of the session-pod policy" \
+  "$(yq -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-session-pods") | .spec.validations[] | select(.message | test("^a session pod has exactly")) | .expression' "$TMP/slot-render.yaml")" \
+  "!variables.shape || ((variables.database ? ['guacd', 'agent', 'db-proxy', 'tool'] : ['guacd', 'agent']).all(n, object.spec.containers.exists(c, c.name == n)) && size(object.spec.containers) == (variables.database ? 4 : 2) && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0))"
+same "the kind database of the session-pod policy" "$(yq -N '.spec.variables[] | select(.name == "database") | .expression' "$TMP/pods-vap.yaml")" \
+  "has(object.metadata.labels) && 'access.openova.io/kind' in object.metadata.labels && object.metadata.labels['access.openova.io/kind'] == 'database'"
+same "the controller's images with global.imageRegistry" "$(env_of "$TMP/fence-pivot.yaml")" "$(envs $P 0 1 2 3)"
 # The network policy: the session label, the controller's tunnel in (ACC-107), DNS and the controller's internal port out.
 same "the session network policy" "$(yq -N -o=json -I=0 'select(.kind == "CiliumClusterwideNetworkPolicy") | .spec' "$TMP/slot-render.yaml")" "$(printf '%s' \
   '{"endpointSelector":{"matchLabels":{"access.openova.io/session":"true"}},"ingress":[' \

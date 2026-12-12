@@ -8,9 +8,11 @@
 // (k8s.io/apiserver pkg/admission/plugin/policy/validating, compilePolicy).
 // It decides which requests the policy matches with the API server's matcher
 // (pkg/admission/plugin/policy/matching), and evaluates one table of requests
-// on pods. The admitted pod is testdata/session-pod.json, which
-// TestPodShape_IsTheAdmittedShape of core/controllers/access/internal/kinds
-// holds equal to the pod the access controller builds. Each other row changes
+// on pods. The admitted pods are testdata/session-pod.json and, for a session
+// of kind database (ACC-132), testdata/session-pod-database.json, which
+// TestPodShape_IsTheAdmittedShape and TestDatabasePodShape_IsTheAdmittedShape
+// of core/controllers/access/internal/kinds hold equal to the pods the access
+// controller builds. Each other row changes
 // one thing and names the one sentence that refuses it; every other rule of
 // the policy must admit that row, and no rule may fail to evaluate.
 // TestEveryRuleHasARow drops each validation in turn and requires a row to
@@ -34,6 +36,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -67,13 +70,19 @@ const (
 	chartDir = "../../../../platform/guacamole/chart"
 	helmDep  = "../../../../scripts/helm-dep.sh"
 	fixture  = "testdata/session-pod.json"
+	// dbFixture is the session pod of kind database (ACC-132).
+	dbFixture = "testdata/session-pod-database.json"
 
-	controller = "system:serviceaccount:guacamole:access-controller"
-	admin      = "system:admin"
-	guacdSHA   = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	agentSHA   = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	guacdImage = "ghcr.io/openova-io/openova/guacd@" + guacdSHA
-	agentImage = "ghcr.io/openova-io/openova/access-session-agent@" + agentSHA
+	controller   = "system:serviceaccount:guacamole:access-controller"
+	admin        = "system:admin"
+	guacdSHA     = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	agentSHA     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	dbProxySHA   = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	psqlSHA      = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+	guacdImage   = "ghcr.io/openova-io/openova/guacd@" + guacdSHA
+	agentImage   = "ghcr.io/openova-io/openova/access-session-agent@" + agentSHA
+	dbProxyImage = "ghcr.io/openova-io/openova/access-db-proxy@" + dbProxySHA
+	psqlImage    = "ghcr.io/openova-io/openova/access-tool-psql@" + psqlSHA
 )
 
 // The sentences of the policy, one per validation, in its order.
@@ -83,12 +92,12 @@ const (
 	sayOwnLabels  = "a pod of the access controller carries the session label true and its session's UID"
 	sayAccount    = "a session pod runs as the service account access-session and mounts no token"
 	sayHost       = "a session pod shares no namespace with its node or between its containers"
-	sayContainers = "a session pod has exactly the containers guacd and agent"
+	sayContainers = "a session pod has exactly the containers guacd and agent, and one of kind database also db-proxy and tool"
 	sayImages     = "every container of a session pod runs the image the chart names for it"
 	sayHardened   = "no container of a session pod is privileged, may gain privileges or writes its root file system"
 	sayCaps       = "every container of a session pod drops all capabilities and adds none"
 	sayVolumes    = "a session pod has the volumes rec and tmp (emptyDir), creds (the mount driver and its own mount class) and config (its own annotations), and no other"
-	sayCredsMount = "only the agent mounts the credential volume creds"
+	sayCredsMount = "only the agent, and the db-proxy of a pod of kind database, mount the credential volume creds"
 	sayNode       = "a session pod names no node: no node name, node selector or affinity"
 	sayTolerates  = "a session pod tolerates only a not-ready or unreachable node, as the API server adds to every pod"
 	sayRunning    = "the containers and tolerations of a session pod do not change"
@@ -106,7 +115,7 @@ var (
 	depsErr  error
 )
 
-// render renders the template with the two session images set and returns
+// render renders the template with the four session images set and returns
 // the policy and its binding.
 func render(t *testing.T, extra ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
@@ -127,7 +136,8 @@ func renderPolicy(t *testing.T, tmpl, name string, extra ...string) (*admissionr
 		t.Fatalf("sh %s build %s: %v\n%s", helmDep, chartDir, depsErr, depsOut)
 	}
 	args := append([]string{"template", release, chartDir, "--namespace", releaseNS, "--show-only", tmpl,
-		"--set", "access.session.images.guacd.digest=" + guacdSHA, "--set", "access.session.images.agent.digest=" + agentSHA}, extra...)
+		"--set", "access.session.images.guacd.digest=" + guacdSHA, "--set", "access.session.images.agent.digest=" + agentSHA,
+		"--set", "access.session.images.dbProxy.digest=" + dbProxySHA, "--set", "access.session.images.toolPsql.digest=" + psqlSHA}, extra...)
 	cmd := exec.Command("helm")
 	cmd.Args = append(cmd.Args, args...)
 	if cmd.Err != nil {
@@ -281,27 +291,52 @@ func refusals(t *testing.T, c compiled, r request) ([]string, error) {
 	return out, nil
 }
 
-// loaded is the pod the access controller builds, with the chart's images.
+// loaded is the pod the access controller builds, with the chart's images;
+// loadedDatabase the same for a session of kind database.
 func loaded(t *testing.T) *corev1.Pod {
 	t.Helper()
-	b, err := os.ReadFile(fixture)
+	return load(t, fixture)
+}
+
+func loadedDatabase(t *testing.T) *corev1.Pod {
+	t.Helper()
+	return load(t, dbFixture)
+}
+
+func load(t *testing.T, path string) *corev1.Pod {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &corev1.Pod{}
 	if err := json.Unmarshal(b, p); err != nil {
-		t.Fatalf("%s: %v", fixture, err)
+		t.Fatalf("%s: %v", path, err)
 	}
+	images := map[string]string{"guacd": guacdImage, "agent": agentImage, "db-proxy": dbProxyImage, "tool": psqlImage}
 	for i, c := range p.Spec.Containers {
-		p.Spec.Containers[i].Image = map[string]string{"guacd": guacdImage, "agent": agentImage}[c.Name]
+		if images[c.Name] == "" {
+			t.Fatalf("%s: a container %s the test names no image for", path, c.Name)
+		}
+		p.Spec.Containers[i].Image = images[c.Name]
 	}
 	return p
 }
 
 // stored is the pod as the API server holds it when the policy sees it: the
 // two tolerations of its admission plugin DefaultTolerationSeconds added.
+// storedDatabase the same for a session of kind database.
 func stored(t *testing.T) *corev1.Pod {
-	p := loaded(t)
+	t.Helper()
+	return tolerated(loaded(t))
+}
+
+func storedDatabase(t *testing.T) *corev1.Pod {
+	t.Helper()
+	return tolerated(loadedDatabase(t))
+}
+
+func tolerated(p *corev1.Pod) *corev1.Pod {
 	seconds := int64(300)
 	p.Spec.Tolerations = []corev1.Toleration{
 		{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &seconds},
@@ -436,9 +471,9 @@ func rows(t *testing.T) []row {
 			c := container(p, "guacd")
 			c.Name, c.Image = "shell", agentImage
 		})), sayContainers},
-		{"the agent replaced by a container tool of its image that mounts nothing", create(controller, edit(fixed, func(p *corev1.Pod) {
+		{"the agent replaced by a container tool of the tool's image that mounts nothing", create(controller, edit(fixed, func(p *corev1.Pod) {
 			c := container(p, "agent")
-			c.Name, c.VolumeMounts = "tool", nil
+			c.Name, c.Image, c.VolumeMounts = "tool", psqlImage, nil
 		})), sayContainers},
 		{"guacd by another image", create(controller, edit(fixed, func(p *corev1.Pod) { container(p, "guacd").Image = "ghcr.io/openova-io/openova/guacd:1.6.0" })), sayImages},
 		{"the agent by another digest of its repository", create(controller, edit(fixed, func(p *corev1.Pod) {
@@ -494,6 +529,56 @@ func rows(t *testing.T) []row {
 			p.Spec.Tolerations[0].Operator, p.Spec.Tolerations[0].Value = corev1.TolerationOpEqual, "x"
 		})), sayTolerates},
 	}
+	// A session of kind database (ACC-132): the four containers, by the label
+	// access.openova.io/kind database alone; db-proxy holds the credentials.
+	db := storedDatabase(t)
+	out = append(out,
+		row{"the database shape, created by the access controller, as the API server holds it", create(controller, db), ""},
+		row{"the database shape, created by the access controller, before the API server adds its tolerations", create(controller, loadedDatabase(t)), ""},
+		row{"the database shape, created by a cluster administrator", create(admin, db), sayCreator},
+		row{"the database shape labelled kind pod, db-proxy mounting nothing", create(controller, edit(db, func(p *corev1.Pod) {
+			p.Labels["access.openova.io/kind"] = "pod"
+			container(p, "db-proxy").VolumeMounts = nil
+		})), sayContainers},
+		row{"the database shape without the kind label, db-proxy mounting nothing", create(controller, edit(db, func(p *corev1.Pod) {
+			delete(p.Labels, "access.openova.io/kind")
+			container(p, "db-proxy").VolumeMounts = nil
+		})), sayContainers},
+		row{"the fixed shape labelled kind database", create(controller, edit(fixed, func(p *corev1.Pod) { p.Labels["access.openova.io/kind"] = "database" })), sayContainers},
+		row{"the database shape without db-proxy", create(controller, edit(db, func(p *corev1.Pod) {
+			p.Spec.Containers = slices.DeleteFunc(p.Spec.Containers, func(c corev1.Container) bool { return c.Name == "db-proxy" })
+		})), sayContainers},
+		row{"the database shape with the tool renamed shell (the agent's image)", create(controller, edit(db, func(p *corev1.Pod) {
+			c := container(p, "tool")
+			c.Name, c.Image = "shell", agentImage
+		})), sayContainers},
+		row{"a fifth container in the database shape (the agent's image)", create(controller, edit(db, func(p *corev1.Pod) {
+			c := container(p, "tool").DeepCopy()
+			c.Name, c.Image = "tool2", agentImage
+			p.Spec.Containers = append(p.Spec.Containers, *c)
+		})), sayContainers},
+		row{"db-proxy by the agent's image", create(controller, edit(db, func(p *corev1.Pod) { container(p, "db-proxy").Image = agentImage })), sayImages},
+		row{"the tool by db-proxy's image", create(controller, edit(db, func(p *corev1.Pod) { container(p, "tool").Image = dbProxyImage })), sayImages},
+		row{"the tool by another digest of its repository", create(controller, edit(db, func(p *corev1.Pod) {
+			container(p, "tool").Image = "ghcr.io/openova-io/openova/access-tool-psql@sha256:" + strings.Repeat("6", 64)
+		})), sayImages},
+		row{"the agent by the tool's image", create(controller, edit(db, func(p *corev1.Pod) { container(p, "agent").Image = psqlImage })), sayImages},
+		row{"the tool mounts creds", create(controller, edit(db, func(p *corev1.Pod) {
+			c := container(p, "tool")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
+		})), sayCredsMount},
+		row{"guacd mounts creds in the database shape", create(controller, edit(db, func(p *corev1.Pod) {
+			c := container(p, "guacd")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
+		})), sayCredsMount},
+		row{"db-proxy that may gain privileges", create(controller, edit(db, func(p *corev1.Pod) {
+			container(p, "db-proxy").SecurityContext.AllowPrivilegeEscalation = &yes
+		})), sayHardened},
+		row{"the tool adds a capability", create(controller, edit(db, func(p *corev1.Pod) {
+			container(p, "tool").SecurityContext.Capabilities.Add = []corev1.Capability{"NET_RAW"}
+		})), sayCaps},
+		row{"the tool's image changed on a running database pod", update("", admin, db, func(p *corev1.Pod) { container(p, "tool").Image = agentImage }), sayRunning},
+	)
 	for _, src := range []string{"serviceAccountToken", "secret", "configMap", "clusterTrustBundle"} {
 		proj := map[string]corev1.VolumeProjection{
 			"serviceAccountToken": {ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}},
@@ -664,20 +749,46 @@ func TestSessionPodsMatches(t *testing.T) {
 }
 
 // TestSessionPodsImages: the images are literals of the render, the ones
-// ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT of the controller name, moved by
-// global.imageRegistry; with a digest unset no pod of the controller passes.
+// ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT, ACCESS_IMAGE_DB_PROXY and
+// ACCESS_IMAGE_TOOL_PSQL of the controller name, moved by
+// global.imageRegistry; with a digest unset no pod of the controller that runs
+// that image passes.
 func TestSessionPodsImages(t *testing.T) {
+	const reg = "registry.t1.omani.works/openova-io/openova/"
 	pol, _ := render(t, "--set", "global.imageRegistry=registry.t1.omani.works")
 	moved := edit(stored(t), func(p *corev1.Pod) {
-		container(p, "guacd").Image = "registry.t1.omani.works/openova-io/openova/guacd@" + guacdSHA
-		container(p, "agent").Image = "registry.t1.omani.works/openova-io/openova/access-session-agent@" + agentSHA
+		container(p, "guacd").Image = reg + "guacd@" + guacdSHA
+		container(p, "agent").Image = reg + "access-session-agent@" + agentSHA
+	})
+	movedDB := edit(storedDatabase(t), func(p *corev1.Pod) {
+		container(p, "guacd").Image = reg + "guacd@" + guacdSHA
+		container(p, "agent").Image = reg + "access-session-agent@" + agentSHA
+		container(p, "db-proxy").Image = reg + "access-db-proxy@" + dbProxySHA
+		container(p, "tool").Image = reg + "access-tool-psql@" + psqlSHA
 	})
 	checkRows(t, compile(pol, true), []row{
 		{"the images of the Sovereign's registry", create(controller, moved), ""},
 		{"the images of ghcr.io after the registry moved", create(controller, stored(t)), sayImages},
+		{"the database images of the Sovereign's registry", create(controller, movedDB), ""},
+		{"the database shape with db-proxy of ghcr.io after the registry moved", create(controller, edit(movedDB, func(p *corev1.Pod) {
+			container(p, "db-proxy").Image = dbProxyImage
+		})), sayImages},
+		{"the database shape with the tool of ghcr.io after the registry moved", create(controller, edit(movedDB, func(p *corev1.Pod) {
+			container(p, "tool").Image = psqlImage
+		})), sayImages},
 	})
 	pol, _ = render(t, "--set", "access.session.images.agent.digest=")
 	checkRows(t, compile(pol, true), []row{{"the fixed shape while the agent's digest is unset", create(controller, stored(t)), sayImages}})
+	for _, c := range []struct{ name, set string }{
+		{"db-proxy's", "access.session.images.dbProxy.digest="},
+		{"the tool's", "access.session.images.toolPsql.digest="},
+	} {
+		pol, _ = render(t, "--set", c.set)
+		checkRows(t, compile(pol, true), []row{
+			{"the database shape while " + c.name + " digest is unset", create(controller, storedDatabase(t)), sayImages},
+			{"the fixed shape while " + c.name + " digest is unset", create(controller, stored(t)), ""},
+		})
+	}
 }
 
 // TestEveryRuleHasARow drops each validation in turn: a row of the table must

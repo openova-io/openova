@@ -7,14 +7,16 @@ service account access-session, and every pod it creates has the fixed shape
 that core/controllers/access/internal/kinds/kinds.go (Pod) builds: the
 session label true and the session's UID; the account access-session with no
 token; no namespace shared with the node or between containers; exactly the
-containers guacd and agent, each with the image the chart names for it (the
-same helper and values as ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT of the
-controller, so global.imageRegistry moves both); every container without
-privilege escalation, with a read-only root file system and all capabilities
-dropped; the volumes rec and tmp (emptyDir), creds (the mount driver, the
-pod's own mount class, mounted by the agent alone) and config (a projection
-of its own annotations); no node name, node selector or affinity; no
-toleration but the two the API server adds to every pod.
+containers guacd and agent, and for a pod of kind database (ACC-132) also
+db-proxy and tool, each with the image the chart names for it (the same
+helper and values as ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT,
+ACCESS_IMAGE_DB_PROXY and ACCESS_IMAGE_TOOL_PSQL of the controller, so
+global.imageRegistry moves them all); every container without privilege
+escalation, with a read-only root file system and all capabilities dropped;
+the volumes rec and tmp (emptyDir), creds (the mount driver, the pod's own
+mount class, mounted by the agent and by db-proxy alone) and config (a
+projection of its own annotations); no node name, node selector or affinity;
+no toleration but the two the API server adds to every pod.
 
 On every update path of a pod (the pod, its status, its ephemeral containers,
 its resize) a session label is never added, changed or removed, so a pod
@@ -50,6 +52,14 @@ evaluates this render with the API server's admission evaluator.
 {{- if $img.agent.digest }}
 {{- $agent = include "bp-guacamole.registryImage" (dict "repo" $img.agent.repository "digest" $img.agent.digest "what" "access.session.images.agent.digest" "root" $) }}
 {{- end }}
+{{- $dbProxy := "" }}
+{{- if $img.dbProxy.digest }}
+{{- $dbProxy = include "bp-guacamole.registryImage" (dict "repo" $img.dbProxy.repository "digest" $img.dbProxy.digest "what" "access.session.images.dbProxy.digest" "root" $) }}
+{{- end }}
+{{- $toolPsql := "" }}
+{{- if $img.toolPsql.digest }}
+{{- $toolPsql = include "bp-guacamole.registryImage" (dict "repo" $img.toolPsql.repository "digest" $img.toolPsql.digest "what" "access.session.images.toolPsql.digest" "root" $) }}
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -75,6 +85,10 @@ spec:
       expression: "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'access-session'"
     - name: shape
       expression: "request.operation == 'CREATE' && variables.byController"
+    - name: database
+      expression: >-
+        has(object.metadata.labels) && 'access.openova.io/kind' in object.metadata.labels &&
+        object.metadata.labels['access.openova.io/kind'] == 'database'
     - name: running
       expression: >-
         request.operation == 'UPDATE' && has(oldObject.metadata.labels) &&
@@ -106,12 +120,14 @@ spec:
       message: "a session pod shares no namespace with its node or between its containers"
       reason: Forbidden
     - expression: >-
-        !variables.shape || (size(object.spec.containers) == 2 && object.spec.containers.exists(c, c.name == 'guacd') &&
-        object.spec.containers.exists(c, c.name == 'agent') && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0))
-      message: "a session pod has exactly the containers guacd and agent"
+        !variables.shape || ((variables.database ? ['guacd', 'agent', 'db-proxy', 'tool'] : ['guacd', 'agent']).all(n,
+        object.spec.containers.exists(c, c.name == n)) && size(object.spec.containers) == (variables.database ? 4 : 2) &&
+        (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0))
+      message: "a session pod has exactly the containers guacd and agent, and one of kind database also db-proxy and tool"
       reason: Forbidden
     - expression: >-
-        !variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? '{{ $guacd }}' : '{{ $agent }}'))
+        !variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? '{{ $guacd }}' :
+        c.name == 'db-proxy' ? '{{ $dbProxy }}' : c.name == 'tool' ? '{{ $toolPsql }}' : '{{ $agent }}'))
       message: "every container of a session pod runs the image the chart names for it"
       reason: Forbidden
     {{- /* The API refuses privileged: true beside allowPrivilegeEscalation: false, so this rule refuses a privileged container too. */}}
@@ -136,9 +152,9 @@ spec:
       message: "a session pod has the volumes rec and tmp (emptyDir), creds (the mount driver and its own mount class) and config (its own annotations), and no other"
       reason: Forbidden
     - expression: >-
-        !variables.shape || object.spec.containers.all(c, c.name == 'agent' || !has(c.volumeMounts) ||
-        c.volumeMounts.all(m, m.name != 'creds'))
-      message: "only the agent mounts the credential volume creds"
+        !variables.shape || object.spec.containers.all(c, c.name == 'agent' || (variables.database && c.name == 'db-proxy') ||
+        !has(c.volumeMounts) || c.volumeMounts.all(m, m.name != 'creds'))
+      message: "only the agent, and the db-proxy of a pod of kind database, mount the credential volume creds"
       reason: Forbidden
     - expression: >-
         !variables.shape || ((!has(object.spec.nodeName) || object.spec.nodeName == '') &&

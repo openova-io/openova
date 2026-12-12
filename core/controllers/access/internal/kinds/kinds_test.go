@@ -145,7 +145,11 @@ func TestPlans_NoSecretInParams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, p := range map[string]Plan{accessv1.KindPod: podPlan(t), accessv1.KindSSH: sshPlan} {
+	dbPlan, err := (database{}).Plan(dbTarget(accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro"}}, "55m"), sshSession("ro"), HostPod{}, dbEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]Plan{accessv1.KindPod: podPlan(t), accessv1.KindSSH: sshPlan, accessv1.KindDatabase: dbPlan} {
 		files := map[string]bool{}
 		for _, o := range p.Objects {
 			files[o.Name] = true

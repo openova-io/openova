@@ -88,11 +88,12 @@ spec:
                     name: {type: string}
                 podIP: {type: string, maxLength: 45}
                 credentialID: {type: string, maxLength: 256, description: What was issued (for kind pod the client certificate's serial). Never a secret.}
+                tokenAccessor: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9.-]{1,128}$', description: 'Kind database (ACC-132) - the accessor of the OpenBao token of the session pod; the controller revokes it at close, and the session database user with it. Never a secret.'}
                 startedAt: {type: string, format: date-time}
                 endedAt: {type: string, format: date-time}
                 endReason:
                   type: string
-                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant]
+                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant, pooler-ended, tool-ended]
                 connections: {type: integer, minimum: 0}
                 # ACC-111: where the recording is kept and how far it got; the manifest's digest once sealed.
                 recording:
@@ -120,7 +121,7 @@ spec:
                   maxItems: 8
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
-                  description: PodReady, CredentialIssued and RecordingHealthy.
+                  description: PodReady, CredentialIssued, RecordingHealthy and, for kind database, Revoked (ACC-132).
                   items:
                     type: object
                     required: [type, status, lastTransitionTime, reason, message]

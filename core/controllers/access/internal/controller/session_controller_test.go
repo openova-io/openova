@@ -75,6 +75,47 @@ type sessRig struct {
 	ev                  *sender              // session_closed (ACC-107)
 	st                  *recordingtest.Store // the recordings (ACC-111)
 	signer              *recordingtest.Signer
+	tok                 *tokens // the revokes of the tokens of the sessions' pods (ACC-132)
+}
+
+// tokens is OpenBao's token store as the controller sees it: logins holds the
+// metadata of each token it knows, by accessor; looked and revoked record the
+// lookups and the revokes; created holds a token's creation time where it is
+// not t0; lookFail leaves a lookup unanswered and fail refuses the revokes.
+type tokens struct {
+	logins          map[string]map[string]string
+	created         map[string]time.Time
+	looked, revoked []string
+	lookFail, fail  error
+}
+
+// login is the metadata a Kubernetes login of role writes on its token, for a
+// pod of service account access-session in namespace ns (OpenBao v2.7.2,
+// internal/builtin/credential/kubernetes/path_login.go).
+func login(role, ns string) map[string]string {
+	return map[string]string{"role": role, "service_account_name": SessionServiceAccount, "service_account_namespace": ns,
+		"service_account_uid": "0b6f", "service_account_secret_name": ""}
+}
+
+func (k *tokens) LookupAccessor(_ context.Context, accessor string) (map[string]string, time.Time, bool, error) {
+	if k.lookFail != nil {
+		return nil, time.Time{}, false, k.lookFail
+	}
+	k.looked = append(k.looked, accessor)
+	m, known := k.logins[accessor]
+	created, ok := k.created[accessor]
+	if !ok {
+		created = t0
+	}
+	return m, created, known, nil
+}
+
+func (k *tokens) RevokeAccessor(_ context.Context, accessor string) error {
+	if k.fail != nil {
+		return k.fail
+	}
+	k.revoked = append(k.revoked, accessor)
+	return nil
 }
 
 func kindOf(o client.Object) string {
@@ -94,7 +135,8 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 		s.AddKnownTypeWithName(gv.WithKind(kind), &unstructured.Unstructured{})
 		s.AddKnownTypeWithName(gv.WithKind(kind+"List"), &unstructured.UnstructuredList{})
 	}
-	g := &sessRig{now: t0, ev: &sender{}, st: &recordingtest.Store{}, signer: recordingtest.NewSigner()}
+	g := &sessRig{now: t0, ev: &sender{}, st: &recordingtest.Store{}, signer: recordingtest.NewSigner(),
+		tok: &tokens{logins: map[string]map[string]string{"acc-1": login(kinds.DatabaseRole, podKey.Namespace), "acc-2": login(kinds.DatabaseRole, podKey.Namespace)}}}
 	g.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
 		WithStatusSubresource(&accessv1.AccessSession{}, &accessv1.AccessGrant{}, &accessv1.AccessTarget{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -126,7 +168,7 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 	}
 	g.r = &SessionReconciler{Client: g.c, Reader: reader, Signals: broker.NewSignals(), TTL: 30 * 24 * time.Hour, Now: func() time.Time { return g.now }, ProxyCAFile: ca,
 		Events: g.ev, Source: "access-controller/t1.omani.works/region-a",
-		Store: g.st, Signer: g.signer, KeyVersion: 1, Sovereign: "t1.omani.works", Region: "region-a",
+		Store: g.st, Signer: g.signer, KeyVersion: 1, Sovereign: "t1.omani.works", Region: "region-a", Tokens: g.tok,
 		Env: kinds.Env{AccessNamespace: "guacamole", ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: resource.MustParse("2Gi"),
 			Images: map[string]string{"guacd": "r/guacd@sha256:aa", "agent": "r/agent@sha256:bb"}, Ingest: "http://access-controller.guacamole.svc.cluster.local:8081"}}
 	// An hour between wake-ups: no wake-up timer fires within a test, as the
@@ -618,6 +660,7 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 	}
 	cases := map[string]func(*sessRig){"user": report("user"), "idle": report("idle"), "credential-expired": report("credential-expired"),
 		"recording-failed": report("recording-failed"), "recording-volume-full": report("recording-volume-full"), "review": report("review"),
+		"pooler-ended": report("pooler-ended"), "tool-ended": report("tool-ended"),
 		"expired": func(g *sessRig) { g.now = t0.Add(30 * time.Minute) },
 		"grant-suspended": func(g *sessRig) {
 			g.update(t, &accessv1.AccessGrant{}, types.NamespacedName{Namespace: "acme", Name: "g"}, func(o client.Object) {
@@ -642,7 +685,7 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 		rig := newSessRig(t, tg, g, pod, s)
 		if cause := cases[reason]; cause != nil {
 			rig = started(t)
-			rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID = true, "1a:2b" })
+			rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", "acc-1" })
 			rig.reconcile(t)
 			cause(rig)
 		}
@@ -669,6 +712,11 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 			data["endReason"] != reason || data["startedAt"] != started || data["endedAt"] != events.Time(s.Status.EndedAt.Time) {
 			t.Errorf("%s: %q, sent %v, the stored manifest %q, session_closed %v", reason, s.Status.Phase, sent, digest, data)
 		}
+		// ACC-132: every close of a started session revokes the token its pod
+		// reported, once: the session's database user goes with it.
+		if want := map[bool][]string{true: {"acc-1"}}[cases[reason] != nil]; !slices.Equal(rig.tok.revoked, want) {
+			t.Errorf("%s: the close revoked %v; want %v", reason, rig.tok.revoked, want)
+		}
 		if cases[reason] == nil {
 			continue
 		}
@@ -690,6 +738,334 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 		if m.Target != tgt || m.Grant != grantName || len(m.Approvals) != approvals || m.EndReason != reason || m.SessionUID != sessUID {
 			t.Errorf("%s: the manifest names %+v, grant %q, approvals %v, reason %q", reason, m.Target, m.Grant, m.Approvals, m.EndReason)
 		}
+	}
+}
+
+// TestSessionClose_RevokesTheToken (ACC-132): the accessor a database session's
+// pod reports, with ready or only with closed, is revoked once the pod is gone
+// and before the seal, once; a refused revoke, or no OpenBao client to revoke
+// it, keeps the session Closing, nothing sealed or sent, until a revoke
+// succeeds; a session that reported no accessor revokes nothing.
+func TestSessionClose_RevokesTheToken(t *testing.T) {
+	cases := []struct {
+		name, ready, closed, want string
+		refuse, noClient          bool
+	}{
+		{name: "refused", ready: "acc-1", want: "acc-1", refuse: true},
+		{name: "no client", ready: "acc-1", want: "acc-1", noClient: true},
+		{name: "reported at the close", closed: "acc-2", want: "acc-2"},
+		{name: "none"},
+	}
+	for _, c := range cases {
+		rig := started(t)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", c.ready })
+		rig.reconcile(t)
+		if c.refuse {
+			rig.tok.fail = errors.New("permission denied")
+		}
+		if c.noClient {
+			rig.r.Tokens = nil
+		}
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason, s.TokenAccessor = true, "user", c.closed })
+		for range 5 {
+			_, _ = rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey})
+			rig.now = rig.now.Add(closeWait)
+		}
+		if s := rig.session(t); c.refuse || c.noClient {
+			if s.Status.Phase != accessv1.PhaseClosing || len(rig.ev.got) != 0 || (s.Status.Recording != nil && s.Status.Recording.SealedAt != nil) || len(rig.tok.revoked) != 0 {
+				t.Errorf("%s: with the token unrevoked the session is %q, %d sent, recording %+v, revoked %v", c.name, s.Status.Phase, len(rig.ev.got), s.Status.Recording, rig.tok.revoked)
+			}
+			rig.tok.fail, rig.r.Tokens = nil, rig.tok
+		}
+		s := rig.closing(t)
+		want := slices.DeleteFunc([]string{c.want}, func(a string) bool { return a == "" })
+		if s.Status.Phase != accessv1.PhaseClosed || !slices.Equal(rig.tok.revoked, want) || meta.IsStatusConditionTrue(s.Status.Conditions, accessv1.ConditionRevoked) != (c.want != "") {
+			t.Errorf("%s: %q, revoked %v, conditions %v; want the revokes %v", c.name, s.Status.Phase, rig.tok.revoked, s.Status.Conditions, want)
+		}
+	}
+}
+
+// TestSessionClose_RevokesOnlyItsOwnLogin (ACC-132): the controller keeps and
+// revokes an accessor only once OpenBao names its token a login of role
+// access-session-db, of service account access-session, in the session pod's
+// namespace; any other is looked up once, refused (condition Revoked False,
+// AccessorRefused), never revoked, and the session still closes. A lookup
+// OpenBao does not answer is tried again, never taken for a refusal.
+func TestSessionClose_RevokesOnlyItsOwnLogin(t *testing.T) {
+	foreign := map[string]map[string]string{
+		"acc-binder": {"role": "access-binder", "service_account_name": "access-controller", "service_account_namespace": podKey.Namespace},
+		"acc-ns":     login(kinds.DatabaseRole, "beta"),
+		"acc-ssh":    login("access-session", podKey.Namespace),
+		"acc-sa":     {"role": kinds.DatabaseRole, "service_account_name": "default", "service_account_namespace": podKey.Namespace},
+	}
+	cases := []struct {
+		name, accessor string
+		unanswered     bool
+		revoked        []string
+	}{
+		{name: "another role", accessor: "acc-binder"},
+		{name: "the right role, another namespace", accessor: "acc-ns"},
+		{name: "the login role of kind ssh", accessor: "acc-ssh"},
+		{name: "another service account", accessor: "acc-sa"},
+		{name: "unknown to OpenBao", accessor: "acc-none"},
+		{name: "its own login", accessor: "acc-1", revoked: []string{"acc-1"}},
+		{name: "its own login, the first lookup unanswered", accessor: "acc-2", unanswered: true, revoked: []string{"acc-2"}},
+	}
+	for _, c := range cases {
+		rig := started(t)
+		maps.Copy(rig.tok.logins, foreign)
+		if c.unanswered {
+			rig.tok.lookFail = errors.New("connection refused")
+		}
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", c.accessor })
+		if _, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey}); (err != nil) != c.unanswered || rig.session(t).Status.TokenAccessor != "" && c.unanswered {
+			t.Errorf("%s: an unanswered lookup gives %v, keeps %q", c.name, err, rig.session(t).Status.TokenAccessor)
+		}
+		rig.tok.lookFail = nil
+		rig.reconcile(t)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason, s.TokenAccessor = true, "user", c.accessor })
+		s := rig.closing(t)
+		cond := meta.FindStatusCondition(s.Status.Conditions, accessv1.ConditionRevoked)
+		own := c.revoked != nil
+		if s.Status.Phase != accessv1.PhaseClosed || !slices.Equal(rig.tok.revoked, c.revoked) || !slices.Equal(rig.tok.looked, []string{c.accessor}) ||
+			(s.Status.TokenAccessor != "") != own || cond == nil || (cond.Status == metav1.ConditionTrue) != own || (!own && cond.Reason != "AccessorRefused") {
+			t.Errorf("%s: %q, looked up %v, revoked %v, kept %q, condition %+v; want the revokes %v", c.name, s.Status.Phase, rig.tok.looked, rig.tok.revoked,
+				s.Status.TokenAccessor, cond, c.revoked)
+		}
+	}
+}
+
+// logCtx is a context whose logger keeps every line it logs.
+func logCtx() (context.Context, *[]string) {
+	logged := &[]string{}
+	return log.IntoContext(context.Background(), funcr.New(func(_, args string) { *logged = append(*logged, args) }, funcr.Options{})), logged
+}
+
+// hasLine says whether a logged line holds part.
+func hasLine(logged []string, part string) bool {
+	return slices.ContainsFunc(logged, func(l string) bool { return strings.Contains(l, part) })
+}
+
+// restart replaces the reconciler by the next leader's: a reconciler of its
+// own, nothing in memory, so the agents' reports not answered yet are lost.
+func (g *sessRig) restart() {
+	next := *g.r
+	next.Signals = broker.NewSignals()
+	next.Ingest, g.r = &broker.Ingest{Store: g.st, Wake: next.Signals.Wake, Every: time.Hour, Now: next.Now}, &next
+}
+
+// TestSessionEnd_StoreFailing (ACC-132): the end of a session waits for
+// nothing but the cluster. For each way a session ends (the person's end, the
+// time up, a withdrawn grant, a withdrawn target, a failing recording), while
+// OpenBao cannot look up the accessor the pod reported, the ready still makes
+// the session Active and the cause still puts it in Closing with its reason,
+// its pod deleted, nothing revoked; once OpenBao answers again the accessor
+// is taken and revoked, and the session is Closed.
+func TestSessionEnd_StoreFailing(t *testing.T) {
+	down := errors.New("connection refused")
+	causes := map[string]func(*sessRig){
+		"user": func(g *sessRig) {
+			g.r.Signals.Post(g.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+		},
+		"expired": func(g *sessRig) { g.now = t0.Add(30 * time.Minute) },
+		"grant-suspended": func(g *sessRig) {
+			g.update(t, &accessv1.AccessGrant{}, types.NamespacedName{Namespace: "acme", Name: "g"}, func(o client.Object) {
+				o.(*accessv1.AccessGrant).Status.Phase = accessv1.PhaseSuspended
+			})
+		},
+		"grant-deleted": func(g *sessRig) {
+			_ = g.c.Delete(context.Background(), &accessv1.AccessGrant{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "acme"}})
+		},
+		accessv1.EndTargetDeleted: rereads(t)[accessv1.EndTargetDeleted],
+		accessv1.EndRecordingFailed: func(g *sessRig) {
+			g.now, g.st.Fail = t0.Add(2*time.Minute), down
+			if code := g.put("screen-0", 1, "4.size,1.0,4.1024,3.768;"); code != 503 {
+				t.Fatalf("a chunk the store refuses: %d", code)
+			}
+			_, _ = g.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey})
+			g.now = t0.Add(2*time.Minute + 30*time.Second)
+		},
+	}
+	for reason, cause := range causes {
+		rig := started(t, acmeNS())
+		rig.tok.lookFail, rig.now = down, t0.Add(time.Minute)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", "acc-1" })
+		if _, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey}); err == nil || rig.session(t).Status.Phase != accessv1.PhaseActive {
+			t.Fatalf("%s: with the lookup unanswered the ready gives %v, phase %q; want the error, and Active", reason, err, rig.session(t).Status.Phase)
+		}
+		cause(rig)
+		for range 4 {
+			_, _ = rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey})
+			rig.now = rig.now.Add(closeWait)
+		}
+		if s := rig.session(t); s.Status.Phase != accessv1.PhaseClosing || s.Status.EndReason != reason || slices.Contains(rig.exists(), "Pod") ||
+			len(rig.tok.revoked) != 0 || s.Status.TokenAccessor != "" {
+			t.Errorf("%s: with OpenBao down the session is %q, %q, holds %v, revoked %v, kept %q; want Closing with its reason, the pod gone",
+				reason, s.Status.Phase, s.Status.EndReason, rig.exists(), rig.tok.revoked, s.Status.TokenAccessor)
+		}
+		rig.tok.lookFail, rig.st.Fail = nil, nil
+		if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosed || s.Status.EndReason != reason || !slices.Equal(rig.tok.revoked, []string{"acc-1"}) || s.Status.TokenAccessor != "acc-1" {
+			t.Errorf("%s: OpenBao up again: %q, %q, revoked %v, kept %q; want Closed and acc-1 revoked", reason, s.Status.Phase, s.Status.EndReason, rig.tok.revoked, s.Status.TokenAccessor)
+		}
+	}
+}
+
+// TestSessionAccessor_OneSessionSetOnce (ACC-132): one accessor, one session,
+// set once. A second, different report of a session that holds an accessor
+// is refused and logged, the first kept and revoked; an accessor another
+// session of the cluster holds is refused and logged without asking OpenBao;
+// an accessor whose token was created before the session's pod is refused
+// and logged. A refused accessor is never revoked (Revoked False,
+// AccessorRefused), and the session still closes.
+func TestSessionAccessor_OneSessionSetOnce(t *testing.T) {
+	other := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Name: "s-2", Namespace: "acme", UID: "7c1d2e3f-0a1b-4c2d-8e3f-4a5b6c7d8e9f", CreationTimestamp: metav1.NewTime(t0)},
+		Spec:   accessv1.AccessSessionSpec{TargetRef: accessv1.LocalRef{Name: "shell"}, Subject: accessv1.Subject{Email: subject}, NotAfter: metav1.NewTime(t0.Add(30 * time.Minute))},
+		Status: accessv1.AccessSessionStatus{Phase: accessv1.PhaseActive, TokenAccessor: "acc-other"}}
+	cases := []struct {
+		name, first, then, line string
+		early                   bool
+		looked, revoked         []string
+	}{
+		{name: "a second, different report", first: "acc-1", then: "acc-2", line: "a session's accessor is set once", looked: []string{"acc-1"}, revoked: []string{"acc-1"}},
+		{name: "the accessor of another session", first: "acc-other", line: "it is the token accessor of another session"},
+		{name: "a token created before the pod", first: "acc-1", early: true, line: "its token was created before the session's pod", looked: []string{"acc-1"}},
+	}
+	for _, c := range cases {
+		rig := started(t, other.DeepCopy())
+		rig.tok.logins["acc-other"] = login(kinds.DatabaseRole, podKey.Namespace) // a login of the same namespace's account
+		if c.early {
+			rig.tok.created = map[string]time.Time{"acc-1": t0.Add(-time.Second)}
+		}
+		ctx, logged := logCtx()
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", c.first })
+		if _, err := rig.r.Reconcile(ctx, ctrl.Request{NamespacedName: sessKey}); err != nil {
+			t.Fatalf("%s: the ready: %v", c.name, err)
+		}
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) {
+			s.Closed, s.Reason = true, "user"
+			if c.then != "" {
+				s.TokenAccessor = c.then
+			}
+		})
+		if _, err := rig.r.Reconcile(ctx, ctrl.Request{NamespacedName: sessKey}); err != nil {
+			t.Fatalf("%s: the close: %v", c.name, err)
+		}
+		s := rig.closing(t)
+		cond := meta.FindStatusCondition(s.Status.Conditions, accessv1.ConditionRevoked)
+		if s.Status.Phase != accessv1.PhaseClosed || !slices.Equal(rig.tok.looked, c.looked) || !slices.Equal(rig.tok.revoked, c.revoked) || !hasLine(*logged, c.line) ||
+			cond == nil || (cond.Reason == reasonAccessorRefused) != (c.revoked == nil) {
+			t.Errorf("%s: %q, looked up %v, revoked %v, condition %+v, logged %q; want the lookups %v, the revokes %v and a line %q",
+				c.name, s.Status.Phase, rig.tok.looked, rig.tok.revoked, cond, *logged, c.looked, c.revoked, c.line)
+		}
+	}
+}
+
+// TestSessionAccessor_RestartWhilePodLives (ACC-132): the agent's report lives
+// in the controller's memory, and a restart before the accessor is taken
+// loses it; the agent, unanswered, posts its report again for as long as its
+// pod lives, so the next leader takes the accessor from the next post and
+// revokes it at the close.
+func TestSessionAccessor_RestartWhilePodLives(t *testing.T) {
+	rig := started(t)
+	rig.tok.lookFail = errors.New("connection refused")
+	ready := func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", "acc-1" }
+	rig.r.Signals.Post(rig.session(t), ready)
+	if _, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey}); err == nil {
+		t.Fatal("an unanswered lookup gave no error")
+	}
+	rig.restart()
+	rig.tok.lookFail = nil
+	rig.reconcile(t)
+	if a := rig.session(t).Status.TokenAccessor; a != "" {
+		t.Fatalf("the next leader holds %q without a report", a)
+	}
+	rig.r.Signals.Post(rig.session(t), ready) // the agent's next post
+	rig.reconcile(t)
+	if a := rig.session(t).Status.TokenAccessor; a != "acc-1" {
+		t.Fatalf("after the agent's next post the session holds %q; want acc-1", a)
+	}
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	rig.reconcile(t)
+	if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosed || !slices.Equal(rig.tok.revoked, []string{"acc-1"}) {
+		t.Errorf("%q, revoked %v; want Closed and acc-1 revoked", s.Status.Phase, rig.tok.revoked)
+	}
+}
+
+// TestSessionClose_NoAccessorTaken (ACC-132): a restart after the pod is gone,
+// the accessor not taken yet, loses the report, and nothing asks for it
+// again: the session still closes, nothing is looked up or revoked, and the
+// controller logs that nothing could be revoked; the login's own end (55
+// minutes) bounds the database user.
+func TestSessionClose_NoAccessorTaken(t *testing.T) {
+	rig := started(t)
+	rig.tok.lookFail = errors.New("connection refused")
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", "acc-1" })
+	if _, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey}); err == nil {
+		t.Fatal("an unanswered lookup gave no error")
+	}
+	rereads(t)[accessv1.EndTargetDeleted](rig) // a target that can no longer be read may have been of kind database
+	for range 4 {
+		_, _ = rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey})
+		rig.now = rig.now.Add(closeWait)
+	}
+	if s := rig.session(t); s.Status.Phase != accessv1.PhaseClosing || slices.Contains(rig.exists(), "Pod") {
+		t.Fatalf("before the restart: %q, holds %v; want Closing, the pod gone", s.Status.Phase, rig.exists())
+	}
+	rig.restart()
+	rig.tok.lookFail = nil
+	ctx, logged := logCtx()
+	for range 6 {
+		if _, err := rig.r.Reconcile(ctx, ctrl.Request{NamespacedName: sessKey}); err != nil {
+			t.Fatal(err)
+		}
+		if rig.session(t).Status.Phase == accessv1.PhaseClosed {
+			break
+		}
+		rig.now = rig.now.Add(closeWait)
+	}
+	if s := rig.session(t); s.Status.Phase != accessv1.PhaseClosed || s.Status.EndReason != accessv1.EndTargetDeleted || len(rig.tok.looked) != 0 || len(rig.tok.revoked) != 0 ||
+		!hasLine(*logged, "nothing to revoke") {
+		t.Errorf("%q, %q, looked up %v, revoked %v, logged %q; want Closed, nothing revoked, and that logged", s.Status.Phase, s.Status.EndReason, rig.tok.looked, rig.tok.revoked, *logged)
+	}
+}
+
+// TestSessionClose_RevokedWithinCloseWait (ACC-132): the bound is a number. A
+// pod that does not end by itself is deleted at once closeWait (20 seconds)
+// after the session's end, its deletion wakes the reconciler, and the pass
+// that finds it gone revokes the token: with OpenBao up, the session's
+// database user is revoked 20 seconds after the end at the latest.
+func TestSessionClose_RevokedWithinCloseWait(t *testing.T) {
+	if closeWait != 20*time.Second {
+		t.Fatalf("closeWait is %v; the runbook states 20 seconds", closeWait)
+	}
+	rig := started(t)
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", "acc-1" })
+	rig.reconcile(t)
+	hold := func(names ...string) func(client.Object) { return func(o client.Object) { o.SetFinalizers(names) } }
+	rig.update(t, &corev1.Pod{}, podKey, hold("test/hold")) // the pod does not end by itself
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	rig.reconcile(t)
+	rig.deletes = nil
+	s := rig.session(t)
+	for range 8 {
+		res, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s = rig.session(t); meta.IsStatusConditionTrue(s.Status.Conditions, accessv1.ConditionRevoked) {
+			break
+		}
+		if slices.Contains(rig.deletes, "Pod at once") && slices.Contains(rig.exists(), "Pod") {
+			rig.update(t, &corev1.Pod{}, podKey, hold()) // deleted at once: the pod is gone
+			continue
+		}
+		rig.now = rig.now.Add(res.RequeueAfter)
+	}
+	cond := meta.FindStatusCondition(s.Status.Conditions, accessv1.ConditionRevoked)
+	if cond == nil || cond.Status != metav1.ConditionTrue || s.Status.EndedAt == nil || cond.LastTransitionTime.Sub(s.Status.EndedAt.Time) != closeWait ||
+		!slices.Equal(rig.tok.revoked, []string{"acc-1"}) || len(rig.deletes) < 2 || !slices.Equal(rig.deletes[:2], []string{"Pod", "Pod at once"}) {
+		t.Errorf("ended %v, condition %+v, revoked %v, deletes %v; want acc-1 revoked closeWait after the end, the pod deleted, then deleted at once",
+			s.Status.EndedAt, cond, rig.tok.revoked, rig.deletes)
 	}
 }
 

@@ -8,16 +8,24 @@ import (
 	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 )
 
 // admittedShape is the fixture on which the admission policy
 // access-session-pods of bp-guacamole (ACC-108) is evaluated, from the folder
 // of this package. The evaluation admits it when the access controller
-// creates it and refuses each single deviation of it.
-var admittedShape = filepath.Join("..", "..", "..", "..", "cmd", "cert-manager-dynadot-webhook", "accesssessionpods", "testdata", "session-pod.json")
+// creates it and refuses each single deviation of it. admittedDatabaseShape is
+// the same for a session of kind database (ACC-132), the pod with the
+// containers db-proxy and tool.
+var (
+	admittedFolder        = filepath.Join("..", "..", "..", "..", "cmd", "cert-manager-dynadot-webhook", "accesssessionpods", "testdata")
+	admittedShape         = filepath.Join(admittedFolder, "session-pod.json")
+	admittedDatabaseShape = filepath.Join(admittedFolder, "session-pod-database.json")
+)
 
-var updateAdmittedShape = flag.Bool("update-admitted-shape", false, "rewrite the fixture of the admission policy's evaluation from Pod")
+var updateAdmittedShape = flag.Bool("update-admitted-shape", false, "rewrite the fixtures of the admission policy's evaluation from Pod")
 
 // TestPodShape_IsTheAdmittedShape: the session pod that Pod builds is, field
 // for field, the pod the admission policy is evaluated on. A change of the
@@ -34,27 +42,52 @@ func TestPodShape_IsTheAdmittedShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkAdmitted(t, admittedShape, pod)
+}
+
+// TestDatabasePodShape_IsTheAdmittedShape: the same for the session pod of
+// kind database, with the placeholders db-proxy-image and tool-psql-image for
+// its two more images.
+func TestDatabasePodShape_IsTheAdmittedShape(t *testing.T) {
+	e := dbEnv
+	e.Images = map[string]string{"guacd": "guacd-image", "agent": "agent-image", "dbProxy": "db-proxy-image", "toolPsql": "tool-psql-image"}
+	s := sshSession("ro")
+	p, err := (database{}).Plan(dbTarget(accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro"}}, "55m"), s, HostPod{}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := Pod(accessv1.KindDatabase, p, s, e, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAdmitted(t, admittedDatabaseShape, pod)
+}
+
+// checkAdmitted compares pod with the fixture at path, after it rewrites the
+// fixture under -update-admitted-shape.
+func checkAdmitted(t *testing.T, path string, pod *corev1.Pod) {
+	t.Helper()
 	pod.Annotations[AnnotationConfig] = "{}"
 	got, err := json.MarshalIndent(pod, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if *updateAdmittedShape {
-		if err := os.WriteFile(admittedShape, append(got, '\n'), 0o600); err != nil {
+		if err := os.WriteFile(path, append(got, '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	b, err := os.ReadFile(filepath.Clean(admittedShape))
+	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("the fixture of the admission policy's evaluation: %v", err)
 	}
 	var want, have any
 	if err := json.Unmarshal(b, &want); err != nil {
-		t.Fatalf("%s is not JSON: %v", admittedShape, err)
+		t.Fatalf("%s is not JSON: %v", path, err)
 	}
 	_ = json.Unmarshal(got, &have)
 	if !reflect.DeepEqual(want, have) {
 		t.Fatalf("the session pod is not the pod the admission policy is evaluated on (%s); run this test with -update-admitted-shape "+
-			"and run the evaluation (go test ./accesssessionpods/ in core/cmd/cert-manager-dynadot-webhook). Pod builds:\n%s", admittedShape, got)
+			"and run the evaluation (go test ./accesssessionpods/ in core/cmd/cert-manager-dynadot-webhook). Pod builds:\n%s", path, got)
 	}
 }
