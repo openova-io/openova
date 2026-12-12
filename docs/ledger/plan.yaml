@@ -27690,8 +27690,10 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/endpoint_backing_catalog_test.go
   - products/catalyst/bootstrap/api/internal/handler/endpoint_backing_shared_test.go
   - products/catalyst/bootstrap/api/internal/handler/endpoint_handler.go
+  - products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go
   - products/catalyst/bootstrap/api/internal/handler/organization_provisioning.go
   - products/catalyst/bootstrap/api/internal/handler/shared_removal_test.go
+  - products/catalyst/bootstrap/api/internal/intent/applications.go
   - products/catalyst/bootstrap/api/internal/intent/contexts.go
   - products/catalyst/bootstrap/api/internal/intent/contexts_test.go
   - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
@@ -27747,7 +27749,7 @@ packages:
     files: 90
     lines: 10200
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: The Sovereign kind carries the catalogue choices of each capability (the implementations offered, the default and whether an Organization may choose), the routes GET and PUT /api/v1/catalog/policy read them and commit them as intent, the registry and the install route honour them, every implementation declares where its release lives, and the Settings page of the sovereign-admin console gains the Capabilities section that edits them.
 - id: SVC-315
