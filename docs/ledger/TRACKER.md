@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T16:45:02Z` |
+| Last refreshed | `2026-12-12T17:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9829](https://github.com/openova-io/openova/issues/9829) | SOV-340 The parent's standing loops end at hand-over | Other |
-| [#9834](https://github.com/openova-io/openova/issues/9834) | CMP-152 Break-glass uses on the Clusters view | Other |
 | [#9835](https://github.com/openova-io/openova/issues/9835) | SOV-152 The GitHub address pins leave first boot | Other |
 | [#9838](https://github.com/openova-io/openova/issues/9838) | CMP-123 Frameworks screen | Other |
 | [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10343](https://github.com/openova-io/openova/issues/10343) | NET-200 Entry failover by DNS | Other |
 | [#10346](https://github.com/openova-io/openova/issues/10346) | PRD-507 Publish bp-fingate and bp-fingate-sandbox | Other |
 | [#10350](https://github.com/openova-io/openova/issues/10350) | NET-256 The native firewall's unit module for the reference pack, proven as a pl | Other |
+| [#10356](https://github.com/openova-io/openova/issues/10356) | PRD-305 Web connector and scheduled sync | Other |
+| [#10358](https://github.com/openova-io/openova/issues/10358) | BSS-123 Delete the recurring card subscription and the second invoice system | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
+| 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:24 | [#10354](https://github.com/openova-io/openova/pull/10354) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:11 | [#10353](https://github.com/openova-io/openova/pull/10353) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:01 | [#10352](https://github.com/openova-io/openova/pull/10352) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T08:56 | [#10311](https://github.com/openova-io/openova/pull/10311) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:51 | [#10309](https://github.com/openova-io/openova/pull/10309) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:37 | [#10308](https://github.com/openova-io/openova/pull/10308) | #7087 | docs(ledger): plan update |
-| 2026-12-12T08:32 | [#10307](https://github.com/openova-io/openova/pull/10307) | #7087 | docs(ledger): plan update |
-| 2026-12-12T08:24 | [#10306](https://github.com/openova-io/openova/pull/10306) | #7087 | docs(ledger): plan update |
 
 ---
 
