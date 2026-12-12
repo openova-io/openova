@@ -1,0 +1,61 @@
+# The unit Workspace of a web application firewall, plain form of the unit
+# module day2/waf (contract C6, sections Workspace object, Inputs and Single
+# writer; ADR-0038, WF5, implementation waf-native): the cloud's native
+# firewall in front of the gateway load balancer of the region of the fact
+# region_code, the region's edge nodes the servers of each protected host
+# name on port 80. The writer fills __NAME__ (the firewall's name),
+# __HOSTS_JSON__ (a JSON list of host names, in the single quotes),
+# __MODE__ (block or log), __LEVEL__ (1, 2 or 3), __PRIMARY_DNS__ and
+# __SECONDARY_DNS__ (the cloud's internal name servers; the second may be
+# empty), GITOPS_REPO_URL and GITOPS_REVISION, and commits it in the
+# infrastructure workspaces of that region. The variable files are the
+# module's; the second carries the cloud credential. The Composition
+# waf-native that makes it of a WebApplicationFirewall is NET-257's. Deleting
+# it destroys the firewall, its subnet, its pool member and the edge nodes'
+# rule that admits it, never the gateway load balancer, its pools or the edge
+# nodes, which the base Workspace writes.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: unit
+  annotations:
+    crossplane.io/external-name: catalyst-infra-__NAME__
+spec:
+  providerConfigRef:
+    kind: ClusterProviderConfig
+    name: cloud
+  forProvider:
+    source: Remote
+    module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/waf?ref=${GITOPS_REVISION}
+    vars:
+      - key: waf_name
+        value: "__NAME__"
+      - key: hosts_json
+        value: '__HOSTS_JSON__'
+      - key: protection_mode
+        value: "__MODE__"
+      - key: level
+        value: "__LEVEL__"
+      - key: primary_dns
+        value: "__PRIMARY_DNS__"
+      - key: secondary_dns
+        value: "__SECONDARY_DNS__"
+    varFiles:
+      - source: ConfigMapKey
+        format: JSON
+        configMapKeyRef:
+          name: infrastructure-facts
+          key: facts.auto.tfvars.json
+      - source: SecretKey
+        format: JSON
+        secretKeyRef:
+          name: sovereign-base-secret-inputs
+          key: secret.auto.tfvars.json
+      - source: ConfigMapKey
+        format: JSON
+        configMapKeyRef:
+          name: sovereign-base-inputs
+          key: inputs.auto.tfvars.json
