@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T03:45:03Z` |
+| Last refreshed | `2026-12-12T04:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T03:58 | [#10292](https://github.com/openova-io/openova/pull/10292) | #7087 | docs(ledger): plan update |
 | 2026-12-12T03:42 | [#10291](https://github.com/openova-io/openova/pull/10291) | #7087 | docs(ledger): plan update |
 | 2026-12-12T02:49 | [#10290](https://github.com/openova-io/openova/pull/10290) | #7087 | docs(ledger): plan update |
 | 2026-12-12T01:59 | [#10289](https://github.com/openova-io/openova/pull/10289) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T18:33 | [#10259](https://github.com/openova-io/openova/pull/10259) | #7087 | docs(ledger): plan update |
 | 2026-12-11T18:29 | [#10258](https://github.com/openova-io/openova/pull/10258) | #7087 | docs(ledger): plan update |
 | 2026-12-11T23:28 | [#10257](https://github.com/openova-io/openova/pull/10257) | #10256 | feat(network): the Organization fence admits Keycloak to the |
-| 2026-12-11T17:47 | [#10255](https://github.com/openova-io/openova/pull/10255) | #7087 | docs(ledger): plan update |
 
 ---
 
