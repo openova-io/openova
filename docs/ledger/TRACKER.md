@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T09:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-12T09:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9794](https://github.com/openova-io/openova/issues/9794) | CLD-181 Hetzner pack: inventory by name prefix | Other |
 | [#9797](https://github.com/openova-io/openova/issues/9797) | CMP-093 Security tab | Other |
 | [#9803](https://github.com/openova-io/openova/issues/9803) | CLD-107 Command provider-identity and capability IdentityManager | Other |
 | [#9804](https://github.com/openova-io/openova/issues/9804) | CLD-165 Billing engine: the cloud endpoint is a required setting | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10297](https://github.com/openova-io/openova/issues/10297) | CMP-156 Machine reports in the read model | Other |
 | [#10303](https://github.com/openova-io/openova/issues/10303) | PRD-302 Sandboxed fetch Job and the Git connector | Other |
 | [#10310](https://github.com/openova-io/openova/issues/10310) | AIP-182 Delete the gateway client, per-user key issuing and the administrator-to | Other |
+| [#10316](https://github.com/openova-io/openova/issues/10316) | BSS-109 The Organization console and the back office read the offer | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T09:28 | [#10315](https://github.com/openova-io/openova/pull/10315) | #7087 | docs(ledger): plan update |
+| 2026-12-12T09:22 | [#10314](https://github.com/openova-io/openova/pull/10314) | #7087 | docs(ledger): plan update |
 | 2026-12-12T09:13 | [#10313](https://github.com/openova-io/openova/pull/10313) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:56 | [#10311](https://github.com/openova-io/openova/pull/10311) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:51 | [#10309](https://github.com/openova-io/openova/pull/10309) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T00:53 | [#10282](https://github.com/openova-io/openova/pull/10282) | #7087 | docs(ledger): plan update |
 | 2026-12-12T00:52 | [#10281](https://github.com/openova-io/openova/pull/10281) | #7087 | docs(ledger): plan update |
 | 2026-12-12T00:48 | [#10280](https://github.com/openova-io/openova/pull/10280) | #7087 | docs(ledger): plan update |
-| 2026-12-11T23:37 | [#10279](https://github.com/openova-io/openova/pull/10279) | #7087 | docs(ledger): plan update |
-| 2026-12-11T23:03 | [#10278](https://github.com/openova-io/openova/pull/10278) | #7087 | docs(ledger): plan update |
 
 ---
 
