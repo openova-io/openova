@@ -23183,7 +23183,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-183]
-  after: [CLD-152]
+  after: [CLD-152, FND-011]
   touches:
   - .github/workflows/check-gateway-lb-active-standby.yaml
   - clusters/_template/bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
@@ -23234,7 +23234,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 3200
   repeatable: false
   ticket_rev: 2
   dropped: false
