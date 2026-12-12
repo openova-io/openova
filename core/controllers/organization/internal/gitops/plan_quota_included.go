@@ -22,11 +22,11 @@ import (
 // bp-keycloak-0 created 04:08:29, the boundary's vcluster HelmRelease
 // 04:09:49; both keycloak pods ran with no priorityClassName).
 //
-// What every Organization is given: the funnel installs five applications
+// What every Organization is given: the funnel installs three applications
 // for every new Organization (products/catalyst/bootstrap/api/internal/
 // handler/organization_funnel_apps.go funnelApplicationFiles, all rendered
-// by renderOrganizationOverlay, none chosen by the customer). Three of them
-// (bp-newapi, bp-openclaw, bp-agenity) are platform scope (platformScope).
+// by renderOrganizationOverlay, none chosen by the customer). One of them
+// (bp-agenity) is platform scope (platformScope).
 // The other two are not, so their pods are charged to plan-quota:
 // bp-wordpress-tenant (the website, with its CNPG database) and
 // bp-stalwart-tenant (the mail server, with its webmail). They are the

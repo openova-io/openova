@@ -65,7 +65,7 @@ func TestIncludedStack_IsWhatTheFunnelGivesOutsideThePlatformScope(t *testing.T)
 	}
 	block := src[i : i+strings.Index(src[i:], "\n}")]
 	funnel := funnelFileRe.FindAllStringSubmatch(block, -1)
-	if len(funnel) < 4 {
+	if len(funnel) < 3 {
 		t.Fatalf("vacuity: %d funnel applications found (%v)", len(funnel), funnel)
 	}
 	// Each file's chart is the Blueprint the funnel installs (its HelmRelease

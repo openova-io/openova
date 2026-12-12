@@ -27,14 +27,23 @@ func TestProductTables_AgreeWithCatalystAPI(t *testing.T) {
 	if len(theirs) == 0 {
 		t.Fatalf("%s: cartProducts has no product with an Application; the table was not read", cartProductsSource)
 	}
+	// A retiring product (retiredProducts) keeps its Application in both
+	// tables so that its uninstall still finds what to remove (AIP-181).
 	for product, app := range theirs {
-		if ours, ok := applicationOfProduct[product]; !ok || ours != app {
-			t.Errorf("product %q: catalyst-api installs %q, applicationOfProduct has %q (known %v)", product, app, ours, ok)
+		if ours, ok := applicationOf(product); !ok || ours != app {
+			t.Errorf("product %q: catalyst-api names %q, applicationOfProduct and retiredProducts have %q (known %v)", product, app, ours, ok)
 		}
 	}
-	for product, app := range applicationOfProduct {
-		if _, ok := theirs[product]; !ok {
-			t.Errorf("product %q: applicationOfProduct installs %q, catalyst-api's cartProducts has no Application for it", product, app)
+	for _, table := range []map[string]string{applicationOfProduct, retiredProducts} {
+		for product, app := range table {
+			if _, ok := theirs[product]; !ok {
+				t.Errorf("product %q: this service names %q, catalyst-api's cartProducts has no Application for it", product, app)
+			}
+		}
+	}
+	for product := range retiredProducts {
+		if _, both := applicationOfProduct[product]; both {
+			t.Errorf("product %q is retiring and installable at once", product)
 		}
 	}
 	if t.Failed() {
@@ -48,7 +57,8 @@ func TestProductTables_AgreeWithCatalystAPI(t *testing.T) {
 // not a product of the catalogue at all, which is not the same answer.
 var productsWithoutApplication = []string{
 	"bookstack", "cal-com", "chatwoot", "formbricks", "ghost", "gitea", "invoiceshelf", "listmonk",
-	"mysql", "nextcloud", "nocodb", "postgres", "redis", "rocket-chat", "umami", "uptime-kuma", "vaultwarden",
+	"mysql", "nextcloud", "nocodb", "postgres", "redis", "rocket-chat", "umami",
+	"uptime-kuma", "vaultwarden",
 }
 
 // TestProductTables_ProductsWithoutApplication fails when catalyst-api's

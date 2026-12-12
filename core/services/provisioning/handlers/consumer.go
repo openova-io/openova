@@ -846,6 +846,11 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		idx := appStartIdx + i
 		stepName := prov.Steps[idx].Name
 		h.markStep(ctx, provisionID, idx, stepName, "running")
+		if _, retired := retiredProducts[appSlug]; retired {
+			h.completeStepWithMessage(ctx, provisionID, tenantID, idx, stepName, totalSteps,
+				fmt.Sprintf("%s: %s; nothing was installed", appSlug, retiredSentence))
+			continue
+		}
 		if _, ok := applicationOfProduct[appSlug]; !ok {
 			h.completeStepWithMessage(ctx, provisionID, tenantID, idx, stepName, totalSteps,
 				fmt.Sprintf("%s has no Application on this Sovereign; nothing was installed", appSlug))

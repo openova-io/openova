@@ -66,7 +66,7 @@ func sequenceClient(t *testing.T, answers ...answer) (*OrganizationAPI, *sequenc
 // 200 (the Application was already there, or already gone: catalyst-api
 // committed nothing) is success like a 201 or 202.
 func TestDay2Install_EachProductIsOneCallToCatalystAPI(t *testing.T) {
-	for _, product := range []string{"wordpress", "openclaw", "stalwart-mail", "agenity", "newapi"} {
+	for _, product := range []string{"wordpress", "stalwart-mail", "agenity"} {
 		for _, status := range []int{http.StatusCreated, http.StatusOK, http.StatusAccepted} {
 			a, api := sequenceClient(t, answer{status, `{"status":"done"}`})
 			if err := a.changeApplication(context.Background(), "install", "acme", product); err != nil {
@@ -146,12 +146,18 @@ func TestDay2Products(t *testing.T) {
 		wantErr string
 	}{
 		{"app alone", appChangeData{AppSlug: "wordpress"}, "install", []string{"wordpress"}, ""},
-		{"dependencies first", appChangeData{AppSlug: "openclaw", DeploySlugs: []string{"newapi", "postgres", "openclaw"}}, "install", []string{"newapi", "openclaw"}, ""},
-		{"uninstall leaves dependencies", appChangeData{AppSlug: "openclaw", DeploySlugs: []string{"newapi"}}, "uninstall", []string{"openclaw"}, ""},
+		{"dependencies first", appChangeData{AppSlug: "wordpress", DeploySlugs: []string{"agenity", "postgres", "wordpress"}}, "install", []string{"agenity", "wordpress"}, ""},
+		{"uninstall leaves dependencies", appChangeData{AppSlug: "wordpress", DeploySlugs: []string{"agenity"}}, "uninstall", []string{"wordpress"}, ""},
 		{"spaces", appChangeData{AppSlug: " stalwart-mail "}, "install", []string{"stalwart-mail"}, ""},
 		{"no Application", appChangeData{AppSlug: "ghost", DeploySlugs: []string{"mysql"}}, "install", nil,
-			`"ghost" has no Application on this Sovereign; the products that install are agenity, newapi, openclaw, stalwart-mail, wordpress`},
+			`"ghost" has no Application on this Sovereign; the products that install are agenity, stalwart-mail, wordpress`},
 		{"no Application to remove", appChangeData{AppSlug: "umami"}, "uninstall", nil, `"umami" has no Application`},
+		// AIP-181: the gateway and the proxy shell are retiring.
+		{"install of the retiring gateway", appChangeData{AppSlug: "newapi"}, "install", nil, `"newapi": ` + retiredSentence},
+		{"install of the retiring proxy shell", appChangeData{AppSlug: "openclaw", DeploySlugs: []string{"newapi"}}, "install", nil, `"openclaw": ` + retiredSentence},
+		{"a retiring dependency is refused, never dropped", appChangeData{AppSlug: "wordpress", DeploySlugs: []string{"newapi", "wordpress"}}, "install", nil, `"newapi": ` + retiredSentence},
+		{"uninstall of the retiring gateway", appChangeData{AppSlug: "newapi"}, "uninstall", []string{"newapi"}, ""},
+		{"uninstall of the retiring proxy shell", appChangeData{AppSlug: " openclaw "}, "uninstall", []string{"openclaw"}, ""},
 	} {
 		got, err := day2Products(c.data, c.op)
 		if c.wantErr == "" && err != nil || c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
@@ -168,12 +174,12 @@ func TestDay2Products(t *testing.T) {
 func TestChangeApplications_StopsAtTheFirstRefusal(t *testing.T) {
 	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`}, answer{http.StatusUnprocessableEntity, `{"error":"blueprint-schema"}`})
 	h := &Handler{OrganizationAPI: a}
-	err := h.changeApplications(context.Background(), appChangeData{TenantSlug: "acme", AppSlug: "openclaw", DeploySlugs: []string{"newapi", "agenity"}}, "install")
+	err := h.changeApplications(context.Background(), appChangeData{TenantSlug: "acme", AppSlug: "wordpress", DeploySlugs: []string{"stalwart-mail", "agenity"}}, "install")
 	if err == nil || !strings.Contains(err.Error(), "install agenity in acme: catalyst-api answered 422 blueprint-schema") {
 		t.Fatalf("error %v, want the refusal of agenity", err)
 	}
 	if n := len(api.calls()); n != 2 {
-		t.Fatalf("%d calls, want 2 (openclaw is not asked after agenity is refused)", n)
+		t.Fatalf("%d calls, want 2 (wordpress is not asked after agenity is refused)", n)
 	}
 	if err := (&Handler{}).changeApplications(context.Background(), appChangeData{TenantSlug: "acme", AppSlug: "wordpress"}, "install"); err == nil ||
 		!strings.Contains(err.Error(), "the catalyst-api client is not configured") {
@@ -198,15 +204,23 @@ func TestOrgAppPodMatches(t *testing.T) {
 	}{
 		{"wordpress workload", "wordpress-tenant-c1-7d9f-x", "wordpress", workload("wordpress-tenant"), true},
 		{"stalwart workload", "stalwart-tenant-c1-0", "stalwart-mail", workload("stalwart-tenant"), true},
-		{"openclaw workload", "openclaw-c1-5f-x", "openclaw", workload("openclaw"), true},
-		{"another product's pod", "newapi-c1-x", "openclaw", workload("newapi"), false},
+		{"agenity workload", "agenity-c1-5f-x", "agenity", workload("agenity"), true},
+		{"another product's pod", "stalwart-tenant-c1-0", "agenity", workload("stalwart-tenant"), false},
+		// AIP-181: the gateway and the proxy shell are retiring; the uninstall
+		// wait still finds their workload pod, as before.
+		{"retiring gateway pod", "newapi-c1-x", "newapi", workload("newapi"), true},
+		{"retiring proxy shell pod", "openclaw-c1-x", "openclaw", workload("openclaw"), true},
+		// The per-user-pod exclusion is gone: a workload pod of the release
+		// that carries the label is the workload; putting it back fails here.
+		{"workload pod labelled per-user-pod", "agenity-c1-5f-x", "agenity", workload("agenity", "app.kubernetes.io/component", "per-user-pod"), true},
+		// The proxy shell's per-user pods carry no release label: never the workload.
+		{"proxy shell per-user pod", "openclaw-user-u1", "openclaw", map[string]string{"app.kubernetes.io/name": "bp-openclaw", "app.kubernetes.io/component": "per-user-pod"}, false},
 		{"plain wordpress image", "wordpress-6b-x", "wordpress", map[string]string{"app": "wordpress"}, false},
 		{"name label only", "wordpress-tenant-x", "wordpress", map[string]string{"app.kubernetes.io/name": "bp-wordpress-tenant"}, false},
 		{"other release", "x", "wordpress", workload("wordpress-tenant", "app.kubernetes.io/instance", "other-c1"), false},
 		{"CNPG instance", "x-1", "wordpress", workload("wordpress-tenant", "cnpg.io/cluster", "wp-db"), false},
 		{"hook Job", "x", "wordpress", workload("wordpress-tenant", "job-name", "wp-init"), false},
 		{"CronJob pod", "x", "wordpress", workload("wordpress-tenant", "batch.kubernetes.io/job-name", "wp-cron-1"), false},
-		{"per-user pod", "x", "openclaw", workload("openclaw", "app.kubernetes.io/component", "per-user-pod"), false},
 		{"webmail", "x", "stalwart-mail", workload("stalwart-tenant", "catalyst.openova.io/component", "webmail"), false},
 		{"synced by vCluster (label)", "x", "wordpress", workload("wordpress-tenant", vclusterManagedByLabel, "acme"), false},
 		{"synced by vCluster (name)", "wordpress-tenant-c1-7d9f-x-default-x-vcluster", "wordpress", workload("wordpress-tenant"), false},

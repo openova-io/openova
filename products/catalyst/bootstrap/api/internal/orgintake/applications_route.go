@@ -138,7 +138,12 @@ func (rt *Route) HandleApplications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app, err := ApplicationOf(product)
-	if err != nil {
+	retired := errors.Is(err, ErrRetired)
+	switch {
+	case retired && r.Method == http.MethodPost:
+		refuse(w, http.StatusUnprocessableEntity, "retired-product", err.Error()+"; nothing was committed")
+		return
+	case err != nil && !retired:
 		refuse(w, http.StatusUnprocessableEntity, "unknown-product", err.Error()+"; nothing was committed")
 		return
 	}

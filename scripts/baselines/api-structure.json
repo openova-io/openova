@@ -164,13 +164,13 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 85673
+      "products/catalyst/bootstrap/api/internal/handler": 85246
     },
     "handler_methods": {
       "products/catalyst/bootstrap/api/internal/handler": 579
     },
     "main_lines": {
-      "products/catalyst/bootstrap/api/cmd/api/main.go": 799
+      "products/catalyst/bootstrap/api/cmd/api/main.go": 797
     }
   },
   "schema": "openova.io/guard-baseline/v1"

@@ -2823,9 +2823,9 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "openai-compatible",
       "reseller"
     ],
-    "visibility": "listed",
+    "visibility": "unlisted",
     "class": "ai-service",
-    "lifecycle": "experimental",
+    "lifecycle": "deprecated",
     "version": "1.4.177",
     "depends": [],
     "shareable": false,
@@ -3095,9 +3095,9 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "multi-tenant",
       "per-user-pod"
     ],
-    "visibility": "listed",
+    "visibility": "unlisted",
     "class": "ai-service",
-    "lifecycle": "experimental",
+    "lifecycle": "deprecated",
     "version": "0.2.25",
     "depends": [],
     "shareable": false,

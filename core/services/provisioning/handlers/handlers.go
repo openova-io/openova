@@ -726,8 +726,30 @@ var applicationOfProduct = map[string]string{
 	"wordpress":     "wordpress-tenant",
 	"stalwart-mail": "stalwart-tenant",
 	"agenity":       "agenity",
-	"newapi":        "newapi",
-	"openclaw":      "openclaw",
+}
+
+// retiredProducts are the products whose Application is retiring (AIP-181:
+// the model plane of the Sovereign replaces the per-Organization gateway and
+// proxy shell). They stay KNOWN while an Organization still runs them: an
+// uninstall is accepted and waits as before; an install, at sign-up or day 2,
+// is refused with retiredSentence and nothing is written. It is the list of
+// catalyst-api's intent.RetiringApplications.
+var retiredProducts = map[string]string{
+	"newapi":   "newapi",
+	"openclaw": "openclaw",
+}
+
+// retiredSentence is the answer to an install of a retired product; the same
+// sentence as catalyst-api's intent.RetiredSentence.
+const retiredSentence = "this product is retired: the model plane of the Sovereign replaces it"
+
+// applicationOf is the Application of a product that installs or is retiring.
+func applicationOf(product string) (string, bool) {
+	if app, ok := applicationOfProduct[product]; ok {
+		return app, true
+	}
+	app, ok := retiredProducts[product]
+	return app, ok
 }
 
 // orgAppPodMatches is the matcher the install and uninstall waits use for the
@@ -752,11 +774,10 @@ func orgAppPodMatches(podName string, labels map[string]string, product string) 
 // release, which the application controller names <Application>-<cluster
 // token>, and it is none of the other pods the release puts in the namespace.
 // The name label alone is not enough: the chart's own CNPG instance, a hook
-// Job, a CronJob pod, openclaw's per-user workspace pods (component
-// per-user-pod) and Stalwart's webmail pod carry it too, and none of them is
-// evidence that the product is Ready.
+// Job, a CronJob pod and Stalwart's webmail pod carry it too, and none of them
+// is evidence that the product is Ready.
 func applicationWorkloadPod(labels map[string]string, product string) bool {
-	app, ok := applicationOfProduct[product]
+	app, ok := applicationOf(product)
 	if !ok {
 		return false
 	}
@@ -766,7 +787,7 @@ func applicationWorkloadPod(labels map[string]string, product string) bool {
 	if labels["cnpg.io/cluster"] != "" || labels["job-name"] != "" || labels["batch.kubernetes.io/job-name"] != "" {
 		return false
 	}
-	return labels["app.kubernetes.io/component"] != "per-user-pod" && labels["catalyst.openova.io/component"] != "webmail"
+	return labels["catalyst.openova.io/component"] != "webmail"
 }
 
 // vclusterManagedByLabel is the label the vCluster syncer stamps on every pod

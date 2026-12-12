@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // initialApplications is the one list of the Applications a new Organization
@@ -14,14 +16,15 @@ import (
 // of the Organization, rendered from the Blueprint "bp-<name>" with the values
 // of the overlay template of that name (handler.funnelApplicationFiles).
 //
-// Every plan gets the same five today: the console door gave these five to
-// every Organization on every plan before the list existed. A plan that is
-// not a key here is refused; it is never replaced by another plan.
+// Every plan gets the same three today. An Organization runs no gateway or
+// proxy shell of its own (AIP-181), so neither is an initial Application. A
+// plan that is not a key here is refused; it is never replaced by another
+// plan.
 var initialApplications = map[string][]string{
-	"s":  {"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"},
-	"m":  {"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"},
-	"l":  {"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"},
-	"xl": {"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"},
+	"s":  {"agenity", "stalwart-tenant", "wordpress-tenant"},
+	"m":  {"agenity", "stalwart-tenant", "wordpress-tenant"},
+	"l":  {"agenity", "stalwart-tenant", "wordpress-tenant"},
+	"xl": {"agenity", "stalwart-tenant", "wordpress-tenant"},
 }
 
 // InitialApplicationsOf returns the initial Applications of plan, sorted, as a
@@ -43,9 +46,8 @@ func InitialApplicationsOf(plan string) ([]string, error) {
 // Organization's initial Applications are the same Applications, so a product
 // the Organization already runs is never installed a second time.
 var cartProducts = map[string]string{
-	"agenity": "agenity", "newapi": "newapi", "openclaw": "openclaw",
-	"stalwart-mail": "stalwart-tenant", "wordpress": "wordpress-tenant",
-	"bookstack": "", "cal-com": "", "chatwoot": "", "formbricks": "", "ghost": "", "gitea": "",
+	"agenity": "agenity", "stalwart-mail": "stalwart-tenant", "wordpress": "wordpress-tenant",
+	"newapi": "newapi", "openclaw": "openclaw", "bookstack": "", "cal-com": "", "chatwoot": "", "formbricks": "", "ghost": "", "gitea": "",
 	"invoiceshelf": "", "listmonk": "", "mysql": "", "nextcloud": "", "nocodb": "", "postgres": "",
 	"redis": "", "rocket-chat": "", "umami": "", "uptime-kuma": "", "vaultwarden": "",
 }
@@ -53,21 +55,32 @@ var cartProducts = map[string]string{
 // ErrUnknownProduct is a catalogue id with no Application on this Sovereign.
 var ErrUnknownProduct = errors.New("has no Application on this Sovereign")
 
+// ErrRetired is a product whose Application is retiring (intent.IsRetiring):
+// an Organization that still runs it may uninstall it, nobody installs it.
+var ErrRetired = errors.New(intent.RetiredSentence)
+
 // ApplicationOf returns the Application of the catalogue id product. A product
 // with none, or not in the catalogue, is ErrUnknownProduct with a sentence
-// that names the products that install.
+// that names the products that install. A retiring product returns its
+// Application AND ErrRetired, so an uninstall still finds what to remove and
+// an install is refused with the sentence.
 func ApplicationOf(product string) (string, error) {
-	if app := cartProducts[product]; app != "" {
+	app := cartProducts[product]
+	if app != "" && intent.IsRetiring(app) {
+		return app, fmt.Errorf("%q: %w", product, ErrRetired)
+	}
+	if app != "" {
 		return app, nil
 	}
 	return "", fmt.Errorf("%q %w; the products that install are %s", product, ErrUnknownProduct, strings.Join(Products(), ", "))
 }
 
-// Products are the catalogue ids that have an Application, sorted.
+// Products are the catalogue ids that have an Application and install, sorted:
+// a retiring product is not one of them.
 func Products() []string {
 	out := []string{}
 	for id, app := range cartProducts {
-		if app != "" {
+		if app != "" && !intent.IsRetiring(app) {
 			out = append(out, id)
 		}
 	}

@@ -1,8 +1,8 @@
 // organization_funnel_apps.go — ADR-0015 D5: one install path.
 //
 // The signup funnel (runOrganizationPipeline) used to commit the Org's
-// applications — bp-newapi, bp-wordpress-tenant, bp-openclaw,
-// bp-stalwart-tenant, bp-agenity — into the legacy org-tenants GitOps
+// applications — bp-wordpress-tenant, bp-stalwart-tenant, bp-agenity —
+// into the legacy org-tenants GitOps
 // overlay as BARE HelmReleases, beside (never through) the Application CR
 // the console creates. Two install primitives meant two status models, two
 // placement models and Organizations whose apps were invisible to every
@@ -38,11 +38,11 @@ import (
 
 // funnelApplicationFiles are the overlay templates that describe an
 // APPLICATION (not Org substrate). They are rendered — their values are
-// the Application parameters — but never committed as HelmReleases.
+// the Application parameters — but never committed as HelmReleases. The
+// per-Organization gateway and proxy shell are not among them (AIP-181):
+// an Organization runs neither.
 var funnelApplicationFiles = map[string]bool{
-	"bp-newapi.yaml":           true,
 	"bp-wordpress-tenant.yaml": true,
-	"bp-openclaw.yaml":         true,
 	"bp-stalwart-tenant.yaml":  true,
 	"bp-agenity.yaml":          true,
 }
@@ -55,7 +55,7 @@ func isFunnelApplicationFile(name string) bool { return funnelApplicationFiles[n
 type funnelApplication struct {
 	// Name — the Application name (the HelmRelease name without "bp-").
 	Name string
-	// Blueprint — the Blueprint CR name (the chart name, e.g. bp-openclaw).
+	// Blueprint — the Blueprint CR name (the chart name, e.g. bp-agenity).
 	Blueprint string
 	// Parameters — the Helm values, verbatim.
 	Parameters map[string]interface{}

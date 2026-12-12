@@ -223,7 +223,7 @@ func TestRender_DisableWaitDefaultOff(t *testing.T) {
 
 // TestRender_DisableWaitStampsInstallAndUpgrade asserts that DisableWait=true
 // stamps install.disableWait + upgrade.disableWait so charts whose Pod gates
-// on a post-install hook (e.g. bp-newapi's DSN-gate) don't deadlock (#4246).
+// on a value a post-install hook populates don't deadlock (#4246).
 func TestRender_DisableWaitStampsInstallAndUpgrade(t *testing.T) {
 	in := baseInputs()
 	in.DisableWait = true

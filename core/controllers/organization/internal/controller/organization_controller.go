@@ -771,14 +771,31 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// #7067 — the classless platform credit: plan-quota is always scoped
 	// NotIn the platform class; the platform pods admitted before the class
 	// existed are credited back onto its hard cap until they are replaced
-	// (platform_scope_gate.go). Unlistable pods never shrink the cap.
-	credit, creditKnown, creditWhy := r.classlessPlatformCredit(ctx, org.Spec.Slug)
-	var liveHard map[string]string
+	// (platform_scope_gate.go). Unlistable pods never shrink the cap. The
+	// same pod list names the retiring releases still running, whose rows
+	// platform-quota keeps until they are gone (platform_scope.go, retiring).
+	// A failed read never shrinks a quota: a pod list that fails other than
+	// by the withheld Role, or a live quota read that fails other than by a
+	// real 404, writes nothing in this pass (what Git holds stays) and is
+	// returned so the work queue retries with its back-off.
+	credit, retiringLive, creditKnown, creditWhy, err := r.classlessPlatformCredit(ctx, org.Spec.Slug)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("classless platform credit unknown, nothing written: %w", err)
+	}
+	var liveHard, livePlatformHard map[string]string
 	if !creditKnown {
-		liveHard = r.livePlanQuotaHard(ctx, org.Spec.Slug)
+		if liveHard, err = r.livePlanQuotaHard(ctx, org.Spec.Slug); err != nil {
+			return ctrl.Result{}, fmt.Errorf("live plan-quota unknown, nothing written: %w", err)
+		}
+		if livePlatformHard, err = r.livePlatformQuotaHard(ctx, org.Spec.Slug); err != nil {
+			return ctrl.Result{}, fmt.Errorf("live platform-quota unknown, nothing written: %w", err)
+		}
 		r.Log.Info("classless platform credit unknown; plan-quota hard held at its safe bound", "org", org.Spec.Slug, "reason", creditWhy)
 	} else if credit.Pods > 0 {
 		r.Log.Info("classless platform credit on plan-quota", "org", org.Spec.Slug, "credit", credit.String())
+	}
+	if len(retiringLive) > 0 {
+		r.Log.Info("retiring releases still running; platform-quota keeps their rows", "org", org.Spec.Slug, "releases", retiringLive)
 	}
 	// NET-171 — the fence's exception org-fence-authz follows the
 	// Organization's declared state: it is rendered while
@@ -802,6 +819,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
+		RetiringReleases:          retiringLive,
+		LivePlatformQuotaHard:     livePlatformHard,
 		ControllerServiceAccount:  r.ControllerServiceAccount,
 		ControllerNamespace:       r.ControllerNamespace,
 		Slug:                      org.Spec.Slug,

@@ -1,7 +1,8 @@
 // Package handler — organization_gitops.go: the Helm values of an
-// Organization's initial Applications (bp-newapi, bp-wordpress-tenant,
-// bp-openclaw, bp-stalwart-tenant, bp-agenity), which
-// InstallInitialApplications passes to the console's create function.
+// Organization's initial Applications (bp-wordpress-tenant,
+// bp-stalwart-tenant, bp-agenity), which InstallInitialApplications passes
+// to the console's create function. An Organization runs no gateway or
+// proxy shell of its own (AIP-181).
 //
 // CTL-208: nothing here is committed any more. The org-controller owns
 // every object of an Organization (Namespace, Keycloak, Certificate), and
@@ -34,14 +35,11 @@ type DefaultOrganizationGitOpsWriter struct {
 
 // OrganizationChartVersions enumerates the SemVer strings the renderer
 // emits for each bp-* HelmRelease. The wiring (main.go) reads each from
-// env (CATALYST_ORG_BP_WORDPRESS_VER, CATALYST_ORG_BP_OPENCLAW_VER,
-// CATALYST_ORG_BP_STALWART_VER, CATALYST_ORG_BP_NEWAPI_VER); when any is
-// empty the renderer falls back to "*".
+// env (CATALYST_ORG_BP_WORDPRESS_VER, CATALYST_ORG_BP_STALWART_VER); when
+// any is empty the renderer falls back to "*".
 type OrganizationChartVersions struct {
 	WordPress string
-	OpenClaw  string
 	Stalwart  string
-	NewAPI    string
 	// Agenity — the per-Org agentic dashboard (bp-agenity, #4180). Read
 	// from CATALYST_ORG_BP_AGENITY_VER; when empty it falls back to the
 	// BOUNDED range agenityChartConstraint (NOT "*"). Unlike every other
@@ -68,12 +66,11 @@ type orgTenantTemplateData struct {
 	OTECHFQDN    string
 	// ParentDomain — the chosen org-pool parent (multi-domain
 	// Sovereign per epic #825). Falls back to OTECHFQDN for
-	// single-domain back-compat. The console/wordpress/openclaw/
-	// mail/keycloak hosts are all derived from this zone.
+	// single-domain back-compat. The console/wordpress/mail/keycloak
+	// hosts are all derived from this zone.
 	ParentDomain  string
 	ConsoleHost   string
 	WordPressHost string
-	OpenClawHost  string
 	MailHost      string
 	// AgenityHost — the per-Org agentic dashboard host
 	// (agenity.<slug>.<pool>), derived from ConsoleHost by swapping the
@@ -143,7 +140,6 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 		host = "console." + rec.Subdomain + "." + parentZone
 	}
 	wpHost := strings.Replace(host, "console.", "wordpress.", 1)
-	owHost := strings.Replace(host, "console.", "openclaw.", 1)
 	mailHost := strings.Replace(host, "console.", "mail.", 1)
 	agenityHost := strings.Replace(host, "console.", "agenity.", 1)
 
@@ -170,7 +166,6 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 		ParentDomain:          parentZone,
 		ConsoleHost:           host,
 		WordPressHost:         wpHost,
-		OpenClawHost:          owHost,
 		MailHost:              mailHost,
 		AgenityHost:           agenityHost,
 		AdminEmail:            rec.AdminEmail,
@@ -233,9 +228,7 @@ func withVersionDefaults(v OrganizationChartVersions) OrganizationChartVersions 
 	}
 	return OrganizationChartVersions{
 		WordPress: star(v.WordPress),
-		OpenClaw:  star(v.OpenClaw),
 		Stalwart:  star(v.Stalwart),
-		NewAPI:    star(v.NewAPI),
 		Agenity:   bounded(v.Agenity, agenityChartConstraint),
 	}
 }
@@ -244,335 +237,13 @@ func withVersionDefaults(v OrganizationChartVersions) OrganizationChartVersions 
 // The per-Org vCluster is not here: the org-controller owns it
 // (core/controllers/organization/internal/gitops/manifests.go, #4188).
 var orgTenantTemplates = map[string]string{
-	"bp-newapi.yaml":           orgTenantBPNewAPI,
 	"bp-wordpress-tenant.yaml": orgTenantBPWordPress,
-	"bp-openclaw.yaml":         orgTenantBPOpenClaw,
 	"bp-stalwart-tenant.yaml":  orgTenantBPStalwart,
 	"bp-agenity.yaml":          orgTenantBPAgenity,
 	// ADR-0015 D5 — the per-Application continuum.yaml (#2066) is gone: a
 	// funnel Application with a multi-region placement gets its Continuum
 	// from the application-controller, like every console Application.
 }
-
-// orgTenantBPNewAPI emits the per-tenant bp-newapi HelmRelease (#945).
-//
-// Architecture: every Organization runs ITS OWN NewAPI gateway. alice's OpenClaw
-// boots and points at https://api.alice.<parent>/v1 (set by
-// orgTenantBPOpenClaw). That hostname MUST resolve to a per-tenant
-// NewAPI Pod with its own Postgres-backed channels list, its own admin
-// UI gated by the tenant Keycloak realm, and its own customer-API key
-// minted by Catalyst on signup. A shared otech-wide newapi.<otech-fqdn>
-// would defeat per-tenant channel routing (alice and bob would share
-// the same channel set + audit log + commercial-contract attestation).
-//
-// Values contract (chart >= 1.3.0, see platform/newapi/chart/values.yaml):
-//   - sovereignFQDN          → drives the OpenBao path convention for
-//     ExternalSecrets (sovereign/<fqdn>/...).
-//   - ingress.host           → customer-facing OpenAI-compatible API at
-//     api.<sub>.<parent>/v1
-//   - ingress.adminHost      → ops-staff admin UI at
-//     admin.<sub>.<parent>
-//   - auth.adminUI           → mode=keycloak, issuer = per-tenant realm
-//     (alice's tenant Keycloak), clientId
-//     "newapi-admin" registered by the tenant
-//     realm-config (see #910/#915 C1).
-//   - auth.customerAPI       → keyIssuer=catalyst (Catalyst mints
-//     per-user bearer keys on signup; the
-//     upstream's self-serve portal is OFF).
-//   - database (UNSET) → the chart OWNS its Postgres: cnpg.enabled=true
-//     (default) renders the per-Org CNPG Cluster +
-//     the `bp-newapi-newapi-db-dsn` placeholder Secret
-//     that the chart's own database-secret-sync-job
-//     PATCHes with the canonical `postgres://...?sslmode=
-//     require` DSN. deployment.yaml's $effDbSecret
-//     auto-resolves to that Secret when database.
-//     existingSecret is left unset (#3858/#3374 — the
-//     old `newapi-pg-app`/SQL_DSN override pointed at a
-//     name nothing creates and FailedMount'd).
-//   - credentials (UNSET) → credentials.autoProvision=true (default)
-//     auto-generates `bp-newapi-app-creds` with random
-//     SESSION_SECRET + CRYPTO_SECRET (the old
-//     `newapi-credentials` override pointed at an
-//     uncreated Secret → CreateContainerConfigError).
-//   - valkey.enabled=false → the chart's default valkey.url is the
-//     host-synced rtz-vCluster Redis, unreachable from
-//     inside an Org vCluster; NewAPI runs Postgres-only.
-//   - defaultChannels.qwenPartner → channel #1 = partner-hosted Qwen
-//     auto-seeded at install time (canonical
-//     first-otech default per #915 C4 PR #919).
-//
-// dependsOn: bp-keycloak (OIDC for admin UI). Postgres is provided by the
-// cluster-wide platform cnpg-system operator (#4920 removed the redundant
-// per-Org bp-cnpg operator; the chart still OWNS its own CNPG Cluster via
-// cnpg.enabled=true). Ordering matters — without the keycloak gate the
-// chart's channel-seed post-install Job races the readiness of the dependency and Flux
-// retries cost minutes.
-const orgTenantBPNewAPI = `# bp-newapi per-tenant (#915, #945) — alice's own NewAPI gateway.
-#
-# Per umbrella epic #915 + bug #945 (G3 surfaced 2026-05-05): every Organization
-# tenant runs its own NewAPI Pod with its own channels list + admin UI.
-# OpenClaw's llm.baseURL points here (api.<sub>.<parent>/v1) so each
-# tenant's chats route through their own NewAPI which proxies to the
-# configured channel — partner-hosted Qwen wired by C4 (PR #919).
-#
-# A shared otech-wide newapi.<otech-fqdn> would defeat per-tenant
-# channel routing, audit isolation, and commercial-contract attestation
-# (alice and bob would share the same upstream account). Hence per-
-# tenant deployment.
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: bp-newapi
-  namespace: {{.Namespace}}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: bp-newapi
-      version: "{{.ChartVersions.NewAPI}}"
-      sourceRef:
-        kind: HelmRepository
-        name: bp-newapi
-        namespace: flux-system
-  # #4246 — disableWait: the bp-newapi Deployment gates on a non-empty SQL_DSN
-  # via its wait-for-sql-dsn initContainer, and that DSN is PATCHed in by the
-  # chart's db-dsn-sync POST-INSTALL Helm hook (which composes the DSN from the
-  # CNPG cluster-app Secret). With wait enabled Helm blocks on the Deployment
-  # becoming Ready BEFORE it runs post-install hooks, so the init never unblocks
-  # (SQL_DSN stays empty), the install burns its 15m budget and exits with a
-  # context deadline, and the post-install DSN-sync hook never fires: a hard
-  # deadlock (verified on the omantel.biz demo Org 2026-06-24). disableWait lets
-  # the release reach hook execution, the DSN syncs, and the Pod converges.
-  # Keycloak readiness is still gated by dependsOn below; the CNPG Cluster is
-  # reconciled by the cluster-wide platform cnpg-system operator (#4920).
-  install:
-    timeout: 15m
-    disableWait: true
-  upgrade:
-    timeout: 15m
-    cleanupOnFail: true
-    disableWait: true
-  dependsOn:
-    - name: bp-keycloak
-      namespace: {{.Namespace}}
-  values:
-    # Per-tenant identity zone — drives the OpenBao path convention for
-    # ExternalSecrets (sovereign/<fqdn>/newapi/...). The sub.parent form
-    # makes the path tenant-unique on a multi-tenant Sovereign.
-    sovereignFQDN: {{.Subdomain}}.{{.ParentDomain}}
-    # ── Postgres backend (chart-owned CNPG, auto-provisioned) ─────────
-    # The bp-newapi chart OWNS its Postgres: cnpg.enabled=true (chart
-    # default) renders a per-Org CNPG Cluster 'bp-newapi-newapi-pg' whose
-    # '-app' Secret carries the rotating password, plus the placeholder
-    # Secret 'bp-newapi-newapi-db-dsn' that the chart's own
-    # database-secret-sync-job PATCHes with the canonical DSN
-    #   postgres://newapi:<pw>@bp-newapi-newapi-pg-rw.<orgns>:5432/newapi?sslmode=require
-    # (scheme 'postgres://', which new-api's DB-driver detection requires —
-    # NOT the CNPG-native 'postgresql://'). deployment.yaml's $effDbSecret
-    # auto-resolves to that name+key when database.existingSecret is unset,
-    # so we MUST NOT override it.
-    #
-    # #3858 / #3374: a previous overlay pinned
-    #   database.existingSecret: newapi-pg-app  (key SQL_DSN)
-    # but NOTHING on a real Org creates a 'newapi-pg-app' Secret with a
-    # 'SQL_DSN' key — the in-vCluster CNPG renders 'bp-newapi-newapi-pg-app'
-    # (key 'uri', scheme 'postgresql://'). The Pod FailedMount on the missing
-    # Secret, then 'references non-existent secret key: SQL_DSN'. Leaving
-    # database unset lets the chart's canonical auto-provision path converge
-    # zero-touch (validated live on the omantel.biz demo Org: newapi 3/3
-    # Running, GET /api/status -> 200).
-    # ── App credentials (SESSION_SECRET + CRYPTO_SECRET) ──────────────
-    # credentials.autoProvision=true (chart default) auto-generates the
-    # 'bp-newapi-app-creds' Secret with random 64-char SESSION_SECRET +
-    # CRYPTO_SECRET (persistent across reconciles via Helm lookup +
-    # resource-policy: keep). We MUST NOT point credentials.existingSecret
-    # at an uncreated name: the previous overlay set
-    #   credentials.existingSecret: newapi-credentials
-    # which nothing creates -> CreateContainerConfigError: secret
-    # "newapi-credentials" not found (#3858 root cause #2). Leaving
-    # credentials unset lets the chart auto-provision them.
-    # ── Valkey cache: DISABLED for the per-Org overlay ────────────────
-    # The chart's default valkey.url points at a HOST-placed valkey
-    # synced from the rtz vCluster
-    #   redis://valkey-primary-x-valkey-x-rtz-vcluster.rtz.svc.cluster.local:6379
-    # which is the correct target for the HOST-placed bp-newapi (#3373
-    # Batch A) but is UNREACHABLE from inside an Org's own vCluster. NewAPI
-    # treats REDIS_CONN_STRING as required when set and CrashLoops on
-    # '[FATAL] Redis ping test failed: context deadline exceeded' (#3858
-    # root cause #3). NewAPI falls back to an in-process cache when Valkey
-    # is off — Postgres holds all durable state — so disabling it is safe.
-    # If a genuinely reachable per-Org valkey ships later, set valkey.url to
-    # THAT instead of re-enabling this cross-vCluster host.
-    valkey:
-      enabled: false
-    # ── CPU sized to the Org boundary, not to a Sovereign (#6114, UAT row 232) ──
-    # The SECOND producer of a per-Org bp-newapi release. The funnel generator
-    # (core/services/provisioning/gitops/helmrelease_apps.go, generateNewAPIHR)
-    # carries the identical override and the reasoning in full; both doors are
-    # enrolled together on purpose, because a fix applied to one producer and
-    # not the other is exactly the shape that let UAT row 15 render half its
-    # cards for a month.
-    #
-    # Short form: bp-newapi's chart default is limits.cpu 2
-    # (platform/newapi/chart/values.yaml:153) while plan "s" grants
-    # limits.cpu "2" for the WHOLE Org
-    # (core/controllers/organization/internal/gitops/manifests.go:121). A
-    # ResourceQuota counts limits, so the chart default reserved the entire cap
-    # and every pod rendered beside it was refused at admission.
-    #
-    # ── WHAT THIS BLOCK DOES *NOT* SIZE (#6324) ───────────────────────
-    # It pins ONE of the THREE quota-counted containers in this release's
-    # Pod, and a ResourceQuota admits the POD:
-    #   sandbox-bridge    200m  chart default; a NATIVE sidecar
-    #                           (initContainers + restartPolicy: Always,
-    #                           #3374), counted on k8s 1.29+
-    #   newapi            500m  pinned below
-    #   metering-sidecar  500m  chart default
-    #   ------------------------
-    #   POD limits.cpu   1200m
-    # Org bundle = 1200m + openclaw 250m + CNPG 500m = 1950m of the 2000m
-    # smallest-plan cap — 50m of real headroom, not the 750m a
-    # single-container reading suggests. Raising EITHER sidecar by 100m
-    # puts the Org over the cap. Both guards now compute this Pod total
-    # from the chart; sizing the Pod is #5393, and nothing here changes a
-    # value.
-    newapi:
-      resources:
-        requests:
-          cpu: 500m
-          memory: 256Mi
-        limits:
-          cpu: 500m
-          memory: 1Gi
-    # ── Auth: ops-staff admin UI gated by per-tenant Keycloak ─────────
-    # Customer-facing API uses Catalyst-minted keys (NewAPI's self-serve
-    # portal stays OFF on Catalyst Sovereigns per platform/newapi).
-    auth:
-      adminUI:
-        mode: keycloak
-        keycloak:
-          issuer: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
-          clientId: newapi-admin
-          callbackPath: /oauth/callback
-          existingSecret: newapi-oidc-client-secret
-          # #4169 — this per-Org install authenticates against its OWN per-Org
-          # realm (issuer above: .../realms/org-<sub>). It MUST NOT push a
-          # newapi-admin AppRegistration ConfigMap into the SHARED sovereign
-          # realm: that client is owned by the host/Sovereign ops-staff admin UI
-          # (bootstrap-kit slot 80a), and a per-Org ConfigMap with the same
-          # clientId clobbers the host's redirectUris (bp-sso-bridge keys on
-          # clientId and PUT-overwrites) -> Keycloak "Invalid parameter:
-          # redirect_uri" on newapi.<sovereign-fqdn> SSO. Disable the sync here
-          # explicitly. (The chart also defends via an issuer-realm gate in
-          # templates/sso-app-registration.yaml, but the overlay states intent.)
-          ssoBridgeSync:
-            enabled: false
-      customerAPI:
-        keyIssuer: catalyst
-    # ── Ingress + cert-manager TLS ────────────────────────────────────
-    # Two virtual hosts:
-    #   api.<sub>.<parent>    → customer-facing OpenAI-compatible /v1/*
-    #                          endpoint OpenClaw's llm.baseURL points to.
-    #   admin.<sub>.<parent>  → ops-staff admin UI (OIDC against tenant
-    #                          Keycloak realm).
-    # The wildcard *.<parent> Cert covers the free-subdomain mode hosts;
-    # BYO mode adds explicit dnsNames in certificate.yaml above.
-    ingress:
-      enabled: true
-      className: traefik
-      host: api.{{.Subdomain}}.{{.ParentDomain}}
-      adminHost: admin.{{.Subdomain}}.{{.ParentDomain}}
-      tls:
-        enabled: true
-        issuer: letsencrypt-prod
-        apiSecretName: newapi-api-tls
-        adminSecretName: newapi-admin-tls
-    # ── Default channels: partner-hosted Qwen (canonical #915 C4) ────
-    # Channel #1 — auto-seeded at install time by the chart's
-    # post-install/post-upgrade channel-seed Helm hook Job. The seed
-    # Job probes NewAPI's admin API via GET /api/channel/?keyword=NAME
-    # (idempotent) and POSTs the channel if missing. The accountId +
-    # contractRef carry the commercial-contract attestation per
-    # platform/newapi/README.md compliance posture (operator overlay
-    # supplies the legal-team-owned contract reference).
-    #
-    # Per Inviolable Principle #4 (never hardcode) the endpoint + key are
-    # operator-supplied via the Kubernetes Secret
-    # ` + "`newapi-channel-qwen-partner`" + ` carrying keys API_KEY (upstream API
-    # bearer) and BASE_URL (upstream OpenAI-compatible endpoint URL),
-    # plus per-Sovereign ExternalSecret + attestation values that the
-    # operator overlays at tenant-create time. See docs/RUNBOOKS.md
-    # §Operator-setup for the Secret schema.
-    defaultChannels:
-      qwenPartner:
-        enabled: true
-        # F1a (TBD-V45 follow-up #2115): row name MUST be 'qwen' so the
-        # row matches sandbox-controller default AllowedChannels=["qwen"]
-        # (bootstrap-kit slot 19a's SANDBOX_DEFAULT_CHANNELS:-qwen).
-        # Pre-fix the row name carried a partner suffix, which produced
-        # 404 channel-not-found on /v1/chat/completions.
-        name: qwen
-        # Endpoint defaults empty — operator overlay supplies the
-        # upstream URL at tenant-create time (or via ExternalSecret
-        # mirror of newapi-channel-qwen-partner key BASE_URL). The
-        # chart's ` + "`assertChannelAttestation`" + ` gate refuses to render the
-        # channel until the operator overlay populates this value.
-        endpoint: ""
-        models:
-          - qwen3.6
-          - qwen3-coder
-        existingSecret: newapi-channel-qwen-partner
-        existingSecretKey: API_KEY
-        attestation:
-          kind: commercial-contract
-          # accountId + contractRef populated by per-Sovereign overlay
-          # at tenant-create time (legal-team-owned values; chart gates
-          # render until both are non-empty).
-          accountId: ""
-          contractRef: ""
-    # ── Catalyst integration — DELIBERATELY OFF for a per-Org release ──
-    # ADR-0003 §3.2's admin-token integration is SOVEREIGN-scoped, not
-    # per-Organization, and enabling it here is what broke UAT row G2
-    # (#5987).
-    #
-    # The consumer is a single catalyst-api Pod in catalyst-system, which
-    # reads ADMIN_API_TOKEN via secretKeyRef on ONE Secret named
-    # catalyst-newapi-admin-token, reflector-mirrored into catalyst-system
-    # (see the comment at platform/newapi/chart/templates/
-    # external-secret.yaml:55-70). There is exactly one such consumer and
-    # one such mirror for the whole Sovereign. Every per-Org release that
-    # switches this on therefore renders a SECOND ExternalSecret whose
-    # target carries reflection-allowed, so per-Org copies contend for the
-    # one catalyst-system mirror — and the paired PushSecret
-    # (templates/admin-token-pushsecret.yaml, driven off the SAME
-    # remoteRef.key) tries to overwrite the shared OpenBao path with THIS
-    # Org's own random token-signing-key ADMIN_SECRET, which would 401
-    # per-user key issuance for the entire Sovereign. That reasoning is
-    # already written out for the funnel path at
-    # core/services/provisioning/gitops/helmrelease_apps.go:512-527, which
-    # sets enabled:false for exactly these reasons; this per-Org GitOps
-    # writer was simply never brought into line with it.
-    #
-    # What row G2 actually measured on hw293 (dep a0077ba47e3720e5): the
-    # per-Org copy could not even get that far. Its remoteRef.key was
-    # sovereign/<fqdn>/newapi/<tenant>/admin-token, and ESO's OpenBao role
-    # is asymmetric — external-secrets-read covers secret/{data,metadata}/*
-    # (everything) while external-secrets-push grants create/update on the
-    # newapi admin-token path ONLY. So the PushSecret 403'd:
-    #   g7doora/catalyst-newapi-admin-token-push   Errored
-    #     PUT .../v1/secret/metadata/sovereign/... Code: 403 permission denied
-    #   newapi/catalyst-newapi-admin-token-push    Synced   (Sovereign-level, catalyst/ path)
-    # leaving the paired ExternalSecret in SecretSyncedError forever while
-    # the HelmRelease still reported Ready — a silent failure. Re-pointing
-    # the path would have made the write SUCCEED and turned a visible error
-    # into the destructive cross-Org clobber described above, which is why
-    # the fix is to turn the seam off rather than to move it.
-    #
-    # Nothing inside the per-Org release consumes the Secret, so off is
-    # both safe and complete.
-    catalystIntegration:
-      enabled: false
-`
 
 const orgTenantBPWordPress = `# bp-wordpress-tenant (#800, #915) — SSO-pre-wired WordPress per Organization.
 #
@@ -704,104 +375,6 @@ spec:
     # application-controller writes openova.topology {mode,self,primary,peers}
     # into each region's file (ADR-0015 D1). One install path, one topology
     # contract.
-`
-
-const orgTenantBPOpenClaw = `# bp-openclaw (#803, #915) — workspace controller pre-wired to the
-# per-tenant Keycloak realm (SSO) and the per-tenant NewAPI gateway
-# (OpenAI-compatible LLM endpoint, NOT direct OpenAI).
-#
-# Per umbrella epic #915:
-#   - oidc.issuerURL → per-tenant Keycloak realm (alice's users log in
-#     to OpenClaw via alice's own Keycloak).
-#   - llm.baseURL    → per-tenant NewAPI /v1 (alice's OpenClaw chats
-#     route through alice's NewAPI which proxies to the configured
-#     channel — partner-hosted Qwen wired by C4).
-#   - llm.defaultModel → "qwen3.6" placeholder; NewAPI maps the model
-#     name to a channel.
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: bp-openclaw
-  namespace: {{.Namespace}}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: bp-openclaw
-      version: "{{.ChartVersions.OpenClaw}}"
-      sourceRef:
-        kind: HelmRepository
-        name: bp-openclaw
-        namespace: flux-system
-  dependsOn:
-    - name: bp-keycloak
-      namespace: {{.Namespace}}
-  values:
-    # ── OIDC (per-tenant Keycloak SSO) ─────────────────────────────────
-    oidc:
-      issuerURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
-      clientId: openclaw
-      clientSecret:
-        name: openclaw-oidc-client-secret
-        key: OIDC_CLIENT_SECRET
-    # ── LLM gateway (per-tenant NewAPI, OpenAI-compatible) ─────────────
-    # newapi runs as a per-tenant HelmRelease (bp-newapi) — alice has
-    # her own NewAPI at api.<org-domain>; OpenClaw points its OpenAI
-    # client there. The per-user newapi-key-{uuid} Secret carries the
-    # end-user's bearer token (ADR-0003 §3.3).
-    #
-    # #6114: no apiKey here. This block used to pin a controller-side
-    # service token at openclaw-newapi-controller-token and justify it as
-    # "/readyz probes and any controller-side LLM call that pre-dates a user
-    # session". Both claims were false: /readyz has exactly two legs
-    # (api-server + OIDC JWKS) and no such controller-side call exists. No
-    # producer for that Secret has ever existed, and the chart no longer
-    # emits the secretKeyRef, so pinning a name here would configure nothing.
-    llm:
-      baseURL: https://api.{{.Subdomain}}.{{.ParentDomain}}/v1
-      # NewAPI uses the model name to select a backing channel. C4
-      # provisions channel #1 = partner-hosted Qwen at tenant-create
-      # time so this default routes to the correct upstream.
-      defaultModel: qwen3.6
-    # ── Legacy aliases (back-compat with chart < 0.2.0) ────────────────
-    keycloak:
-      realmURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
-      clientID: openclaw
-      clientSecretName: openclaw-oidc-client-secret
-    newapi:
-      baseURL: https://api.{{.Subdomain}}.{{.ParentDomain}}/v1
-    tenant:
-      namespace: {{.Namespace}}
-    # ── Public exposure: Cilium Gateway API (#4272) ────────────────────
-    # A Sovereign runs the Cilium Gateway, NOT traefik — the chart's
-    # networking.k8s.io/v1 Ingress is INERT here (never reconciled) and
-    # its per-host openclaw-tls Certificate sits False forever. Disable it
-    # and attach the controller host to the DEDICATED console Gateway whose
-    # *.<pool> wildcard TLS listener terminates TLS (no per-host cert),
-    # mirroring bp-agenity (#4180).
-    ingress:
-      enabled: false
-    httpRoute:
-      enabled: true
-      hostnames:
-        - {{.OpenClawHost}}
-      parentRef:
-        # console-isolation (#4054/#4070): openclaw.<slug>.<pool> resolves
-        # to the dedicated console-ELB EIP fronting cilium-gateway-console
-        # (NOT the apps cilium-gateway). The console Gateway carries the
-        # *.<pool> wildcard TLS listener so TLS terminates on the wildcard
-        # cert; parenting the apps gateway → envoy 404 on the console ELB.
-        name: cilium-gateway-console
-        namespace: kube-system
-    # CiliumNetworkPolicy fromEntities:[ingress,host,remote-node] — admits
-    # BOTH the Cilium Gateway Envoy (so the readyz OIDC-JWKS hairpin to the
-    # public host on :443 resolves and the dashboard is reachable) AND the
-    # kubelet readiness/liveness probe (else the controller stays 0/1 even
-    # after the JWKS egress is fixed). #4272.
-    networkPolicy:
-      enabled: true
-      ingress:
-        allowGatewayEntity: true
 `
 
 const orgTenantBPAgenity = `# bp-agenity (#4180) — the per-Organization agentic dashboard. The User
@@ -1013,7 +586,7 @@ spec:
   # wedges InstallFailed/RetriesExceeded, and the setup Job never fires
   # (verified live on the omantel.biz demo Org 2026-06-24). disableWait lets
   # the release reach hook execution so the Job runs and the HR converges.
-  # Keycloak readiness is still gated by dependsOn below. Mirrors bp-newapi.
+  # Keycloak readiness is still gated by dependsOn below.
   install:
     timeout: 15m
     disableWait: true
@@ -1048,8 +621,8 @@ spec:
           issuer: letsencrypt-prod
     adminEmail: {{.AdminEmail}}
     # Keycloak OIDC SSO — same realm + ExternalSecret-store path
-    # convention as bp-wordpress-tenant + bp-openclaw above so all
-    # three Organization apps SSO against ONE tenant Keycloak with distinct
+    # convention as bp-wordpress-tenant above so the Organization's
+    # apps SSO against ONE tenant Keycloak with distinct
     # client IDs. Realm-config-tenant (#910 C1) registers the
     # ` + "`stalwart`" + ` client with redirect URIs covering the webmail
     # host AND the OIDC callback path.

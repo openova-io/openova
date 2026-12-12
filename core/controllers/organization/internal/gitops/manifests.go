@@ -146,6 +146,15 @@ type Inputs struct {
 	CreditUnknown     bool
 	LivePlanQuotaHard map[string]string
 
+	// RetiringReleases names the retiring releases (platform_scope.go,
+	// retiring) that still run a pod in the namespace, read from the pods by
+	// the same reconcile (gitops.RetiringReleaseOf). Their rows are added to
+	// platform-quota while they exist; empty = the static table.
+	// LivePlatformQuotaHard is platform-quota's hard cap on the cluster, the
+	// floor when the pods are unlistable (CreditUnknown).
+	RetiringReleases      []string
+	LivePlatformQuotaHard map[string]string
+
 	// ControllerServiceAccount / ControllerNamespace name the org-controller's
 	// own ServiceAccount, bound to read the Org namespace's pods for the
 	// credit above (vcluster/platform-scope-rbac.yaml). Empty = the chart defaults
@@ -659,9 +668,9 @@ func (o ControlPlaneOverhead) String() string {
 // Every Organization is delivered with the SAME set of platform HelmReleases
 // in its host `<slug>` namespace, none of which the customer chose from the
 // catalog: bp-keycloak (the Organization's own Keycloak plus its bundled
-// PostgreSQL), bp-newapi (the LLM gateway plus its CNPG PostgreSQL),
-// bp-openclaw (the workspace controller) and bp-agenity (the agentic dashboard
-// plus the oidc-gate in front of it). The BSS door renders all four for every
+// PostgreSQL) and bp-agenity (the agentic dashboard plus the oidc-gate in
+// front of it). No per-Organization gateway and no proxy shell are among them
+// (AIP-181, ADR-0030). The BSS door renders both for every
 // Organization unconditionally (products/catalyst/bootstrap/api/internal/
 // handler/organization_gitops.go orgTenantTemplates; bp-wordpress-tenant and
 // bp-stalwart-tenant in that same map are given to every Organization too, but
@@ -676,10 +685,10 @@ func (o ControlPlaneOverhead) String() string {
 // equal to plan + control plane, vcluster-0 was admitted and bp-keycloak-0 was
 // refused — `requested: limits.cpu=1,limits.memory=2Gi | used:
 // limits.cpu=3450m,limits.memory=4394Mi | limited: limits.cpu=3500m,
-// limits.memory=5290Mi` — so the Helm install timed out and newapi, openclaw
-// and the purchased WordPress and Stalwart waited on the keycloak dependency
-// forever. The stack alone is ~4.5 CPU / 7 GiB of limits, larger than the S
-// plan by itself.
+// limits.memory=5290Mi` — so the Helm install timed out and every release
+// behind the keycloak dependency, the purchased WordPress and Stalwart among
+// them, waited on it forever. The stack then was ~4.5 CPU / 7 GiB of limits,
+// larger than the S plan by itself.
 //
 // Decision (Refs #6902 #6867; same principle as the control plane): the stack
 // is OpenOva's overhead delivered with every Organization, not the customer's
@@ -696,12 +705,11 @@ func (o ControlPlaneOverhead) String() string {
 // with every container the pod carries — the app container, native sidecars
 // (which count like app containers) and plain init containers under the
 // pod-usage max rule (podEffectiveShape). The figures come from the ONE place
-// each is set: the BSS door pins keycloak, its postgresql and the newapi
-// container; the funnel (core/services/provisioning/gitops/helmrelease_apps.go)
-// pins the newapi container to the same values; every other figure is the
-// chart's own default, because neither door overrides it. The pin test
-// (plan_quota_plus_platform_stack_test.go) re-reads each of those sources,
-// fails on drift, and checks the release list against orgTenantTemplates.
+// each is set: the BSS door pins keycloak and its postgresql; every other
+// figure is the chart's own default, because the door does not override it.
+// The pin test (plan_quota_plus_platform_stack_test.go) re-reads each of
+// those sources, fails on drift, and checks the release list against
+// orgTenantTemplates.
 //
 // A container the chart leaves UNSIZED (bp-agenity's `workspace-home` and
 // `tool-identity-init` init containers) is admitted with the per-Org
@@ -714,21 +722,17 @@ func (o ControlPlaneOverhead) String() string {
 // change XL first. A zero-value containerShape below means exactly that, and
 // platformStackOverheadOf resolves it per plan.
 //
-// TRANSIENTS (Refs #7067): Helm hook Jobs (keycloak-config-cli 250m/256Mi,
-// the newapi admin-seed and db-dsn-sync Jobs), the newapi admin-promote
-// CronJob and the surge replica of a rolling Deployment are NOT in this
+// TRANSIENTS (Refs #7067): Helm hook Jobs (keycloak-config-cli 250m/256Mi)
+// and the surge replica of a rolling Deployment are NOT in this
 // long-running table; they are platformTransients and the Surge flag below,
 // and platform-quota holds the largest of each on top of the stack
 // (transientHeadroomOf). Until #7067 they were left to "ride the plan's
 // unconsumed slack" in a quota shared with the customer — and on hw307 the
 // customer took that slack and the keycloak hook was refused for 14h+, which
 // wedged every release that depends on bp-keycloak. In its own scope the
-// headroom is reserved for exactly those pods. openclaw's per-user workspace
-// pods are not here: they exist per signed-in User of the customer, so they
-// are the customer's usage (excluded from the platform scope by their
-// component label). Storage is not counted: the host quotas render no storage
-// cap (the customer's application storage is capped inside the vCluster —
-// appStorageQuotaTemplate).
+// headroom is reserved for exactly those pods. Storage is not counted: the
+// host quotas render no storage cap (the customer's application storage is
+// capped inside the vCluster — appStorageQuotaTemplate).
 
 // platformStackWorkload is one long-running pod the per-Organization platform
 // stack keeps in the host namespace, with the requests/limits of every
@@ -736,7 +740,7 @@ func (o ControlPlaneOverhead) String() string {
 type platformStackWorkload struct {
 	// Name is the pod (or pod-name prefix) as it appears in the host namespace.
 	Name string
-	// Release is the HelmRelease that installs it — one of the four the BSS
+	// Release is the HelmRelease that installs it — one of the two the BSS
 	// door renders for every Organization.
 	Release string
 	// Source names where each figure is pinned, for the pin test and the reader.
@@ -770,34 +774,6 @@ var platformStack = []platformStackWorkload{
 		Name: OrgTenantKeycloakRelease + "-postgresql-0", Release: OrgTenantKeycloakRelease,
 		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.postgresql.primary.resources",
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
-	},
-	{
-		Name: "bp-newapi-<hash>", Release: "bp-newapi",
-		Source: "newapi: organization_gitops.go orgTenantBPNewAPI and helmrelease_apps.go generateNewAPIHR spec.values.newapi.resources; " +
-			"sandbox-bridge (native sidecar): platform/newapi/chart/values.yaml sandboxBridge.resources; " +
-			"no metering-sidecar: meteringSidecar.enabled is false since AIP-040; " +
-			"wait-for-sql-dsn: platform/newapi/chart/templates/deployment.yaml (inline)",
-		Surge: true,
-		Containers: []containerShape{
-			{RequestsCPU: "500m", RequestsMemory: "256Mi", LimitsCPU: "500m", LimitsMemory: "1Gi"}, // newapi
-			{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "200m", LimitsMemory: "128Mi"}, // sandbox-bridge (native sidecar, #3374)
-		},
-		// The plain init runs with the sandbox-bridge sidecar already held, so
-		// its true branch is init + bridge; both are far below the container
-		// sum, so the standalone max rule below gives the same pod shape.
-		Inits: []containerShape{{RequestsCPU: "10m", RequestsMemory: "16Mi", LimitsCPU: "100m", LimitsMemory: "32Mi"}}, // wait-for-sql-dsn
-	},
-	{
-		Name: "bp-newapi-newapi-pg-1", Release: "bp-newapi",
-		Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block",
-		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
-		Inits:      []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
-	},
-	{
-		Name: "bp-openclaw-<hash>", Release: "bp-openclaw",
-		Source:     "platform/openclaw/chart/values.yaml controller.resources",
-		Surge:      true,
-		Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "512Mi", LimitsCPU: "250m", LimitsMemory: "512Mi"}},
 	},
 	{
 		Name: "bp-agenity-0", Release: "bp-agenity",
@@ -1310,8 +1286,8 @@ spec:
 // requests.storage at PVC admission there.
 //
 // Why inside the vCluster and not on the host plan-quota: the
-// per-Organization platform stack - bp-keycloak and its postgresql, bp-newapi
-// and its CNPG cluster, bp-openclaw, bp-agenity - and the vCluster's own
+// per-Organization platform stack - bp-keycloak and its postgresql,
+// bp-agenity - and the vCluster's own
 // data-vcluster-0 volume are HOST objects in the host `<slug>` namespace,
 // using the same default StorageClass as the customer's synced PVCs. A host
 // requests.storage (or a per-StorageClass) cap could not tell them apart and
@@ -1412,9 +1388,7 @@ spec:
   that namespace holds pods this plan does not size: the vcluster syncer
   reflects the vcluster's own bundled system pods into it (coredns: 20m
   requests / 1000m limits, ratio 50:1 cpu, 2.66:1 mem) and the per-Organization
-  platform stack runs here too (the newapi sandbox-bridge sidecar at
-  20:1, its wait-for-sql-dsn init at 10:1, newapi memory at 4:1 —
-  platformStack). A LimitRange ratio applies to
+  platform stack runs here too (platformStack). A LimitRange ratio applies to
   EVERY container admitted into the namespace, so any ratio tighter than 50:1
   forbids those pods at admission → coredns Pending → the vcluster runs
   nothing → the customer's first app (WordPress) 404s. Live-confirmed on hw223
@@ -1496,9 +1470,8 @@ spec:
 //     purchased Application behind its HTTPRoute returns "upstream connect error
 //     … connection timeout" / 503 (the #2940/#3374 app-plane wedge, fixed live
 //     on hw165). fromEntities is the canonical expression. The gateway of the
-//     peer region reaches the pod as `remote-node`
-//     (platform/newapi/chart/templates/crossregion-netpol.yaml), so that entity
-//     stays. `host` is not admitted (NET-170).
+//     peer region reaches the pod as `remote-node`, so that entity stays.
+//     `host` is not admitted (NET-170).
 //   - `kube-apiserver`: an in-vcluster Org app pod (and any in-cluster client)
 //     reaches the cluster API as the special `kube-apiserver` entity, which no
 //     podSelector/namespaceSelector/ipBlock (not even 0.0.0.0/0) covers (the
@@ -1573,9 +1546,7 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: flux-system
     # CNPG OPERATOR status (8000) + metrics (9187). The Organization namespace
-    # holds the CNPG Clusters of the platform stack on the host: bp-newapi's
-    # database (the funnel installs bp-newapi on the host, hostPlacedHelmReleaseApps
-    # in core/services/provisioning/gitops), the WordPress database and the
+    # holds the CNPG Clusters on the host: the WordPress database and the
     # funnel's CNPG primary. endpointSelector {} default-denies their ingress,
     # and the operator in cnpg-system is in none of the rules above, so it
     # cannot read an instance: CNPG reports "Instance Status Extraction Error:
@@ -1583,7 +1554,7 @@ spec:
     # Postgres runs (measured for the WordPress database on hw296, #6311). Two
     # charts carry their own carve-out for it (platform/postgres
     # networkpolicy-singleton-operator-probe.yaml, platform/wordpress-tenant
-    # networkpolicy-cnpg-operator-probe.yaml) and bp-newapi did not; like DNS
+    # networkpolicy-cnpg-operator-probe.yaml) and others did not; like DNS
     # below, it belongs in the namespace baseline. Only those two ports, only
     # from that namespace. The pods the vCluster syncs stay closed to it: the
     # organization fence (org-fence.yaml) denies them ingress from every
@@ -1750,8 +1721,8 @@ const ciliumNetworkPolicyDoc = "ciliumnetworkpolicy.yaml"
 // Both select only the pods the vCluster syncer wrote (label
 // vcluster.loft.sh/managed-by, the label platform_scope.go uses for the same
 // set) that are not session pods (label access.openova.io/session). The
-// platform stack of the namespace (bp-keycloak, bp-newapi, bp-openclaw,
-// bp-agenity, oidc-gate) and vcluster-0 itself are not selected: they keep
+// platform stack of the namespace (bp-keycloak, bp-agenity, oidc-gate) and
+// vcluster-0 itself are not selected: they keep
 // the policies of their charts.
 //
 //   - org-fence denies ingress from every namespace but the Organization's own
@@ -2617,7 +2588,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		PlatformPriorityValue: orgPlatformPriorityValue,
 		PlatformQuotaName:     PlatformResourceQuotaName,
 		PlatformScopePolicy:   PlatformScopePolicyName,
-		Scope:                 platformScope,
+		Scope:                 recognisedScope,
 		PlatformScopeReadRole: PlatformScopeReadRoleName,
 		CoreDNSText:           podOverheadText(corednsOverhead),
 		VClusterPodText:       podOverheadText(vclusterPodOverhead),
@@ -2638,7 +2609,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// to add to (and renders no quota). The stack term is per plan because a
 	// chart-unsized container takes this plan's LimitRange defaults.
 	if PlanRendersResourceQuota(in.PlanSlug) {
-		ps := platformStackOverheadFor(quota)
+		ps, th := presentPlatformOverhead(quota, in)
 		// Overage mode. capped: the limits plan term is the headline — the
 		// table's own strings, so the hard cap is byte-identical to the
 		// render before the mode existed. grow: the limits plan term is the
@@ -2652,7 +2623,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		//
 		// Storage: NO requests.storage on THIS host quota in either mode,
 		// deliberately. The per-Organization platform stack's PVCs (the
-		// keycloak and newapi postgresql volumes) share the host namespace
+		// keycloak postgresql volume) share the host namespace
 		// with the customer's synced claims and are not sized in this
 		// controller, so a host storage cap would refuse the Organization's
 		// own databases (see "Storage is not counted" above
@@ -2668,8 +2639,8 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// stack + the transient headroom (platform_scope.go).
 		view.Hard, view.CreditText = planQuotaHardWithCredit(limitsQuota, in)
 		view.IncludedText = includedCreditFor(quota).String()
-		view.PlatformHard = platformQuotaHard(quota)
-		view.TransientText = overheadText(transientHeadroomFor(quota))
+		view.PlatformHard = platformQuotaHardFor(quota, in)
+		view.TransientText = overheadText(th)
 		view.EffectiveOverageMode = OverageModeCapped
 		if grow {
 			view.EffectiveOverageMode = OverageModeGrow

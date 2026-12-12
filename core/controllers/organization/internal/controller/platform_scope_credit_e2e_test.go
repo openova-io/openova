@@ -23,7 +23,10 @@ import (
 // (tests/e2e/org-platform-scope/run.sh) to apply. Skipped unless
 // $ORG_PLATFORM_SCOPE_KUBECONFIG is set. With $ORG_PLATFORM_SCOPE_IMPERSONATE
 // set (system:serviceaccount:<ns>:<name>) the pod read runs as that identity,
-// which is how the preflight proves the RBAC-missing path.
+// which is how the preflight proves the RBAC-missing path. $ORG_PLATFORM_SCOPE_SLUG
+// names another Organization (default acme); $ORG_PLATFORM_SCOPE_PLATFORM_OUT,
+// when set, also receives the platform-quota rendered from the same read (its
+// hard cap carries the rows of each retiring release still running).
 func TestE2E_ClasslessCreditRender(t *testing.T) {
 	kc := os.Getenv("ORG_PLATFORM_SCOPE_KUBECONFIG")
 	out := os.Getenv("ORG_PLATFORM_SCOPE_CREDIT_OUT")
@@ -55,15 +58,27 @@ func TestE2E_ClasslessCreditRender(t *testing.T) {
 	r := &Reconciler{Client: admin, PodReader: reader, Log: logr.Discard()}
 	ctx := context.Background()
 	slug := "acme"
-	credit, known, why := r.classlessPlatformCredit(ctx, slug)
-	var live map[string]string
-	if !known {
-		live = r.livePlanQuotaHard(ctx, slug)
+	if s := os.Getenv("ORG_PLATFORM_SCOPE_SLUG"); s != "" {
+		slug = s
 	}
-	t.Logf("credit known=%v %s %s live=%v", known, credit.String(), why, live)
+	credit, retiring, known, why, err := r.classlessPlatformCredit(ctx, slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live, livePlatform map[string]string
+	if !known {
+		if live, err = r.livePlanQuotaHard(ctx, slug); err != nil {
+			t.Fatal(err)
+		}
+		if livePlatform, err = r.livePlatformQuotaHard(ctx, slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("credit known=%v %s %s retiring=%v live=%v", known, credit.String(), why, retiring, live)
 	files, err := gitops.Render(gitops.Inputs{Slug: slug, DisplayName: "Acme", Tier: "org", PlanSlug: "m",
 		SovereignFQDN: "x.example", HostCluster: "kind", VClusterChartVersion: "0.33.*",
-		ClasslessPlatformCredit: credit, CreditUnknown: !known, LivePlanQuotaHard: live})
+		ClasslessPlatformCredit: credit, CreditUnknown: !known, LivePlanQuotaHard: live,
+		RetiringReleases: retiring, LivePlatformQuotaHard: livePlatform})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,5 +87,10 @@ func TestE2E_ClasslessCreditRender(t *testing.T) {
 	}
 	if err := os.WriteFile(out, files["vcluster/resourcequota.yaml"], 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if p := os.Getenv("ORG_PLATFORM_SCOPE_PLATFORM_OUT"); p != "" {
+		if err := os.WriteFile(p, files["vcluster/platformquota.yaml"], 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

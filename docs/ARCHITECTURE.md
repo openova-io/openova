@@ -612,13 +612,13 @@ never pruned); a Kyverno `NamespacedMutatingPolicy` `org-platform-scope` that st
 at Pod CREATE on every platform pod by the labels the charts already carry
 (`vcluster-0`, `bp-keycloak` incl. its bitnami `keycloak-config-cli` hook —
 which has no `priorityClassName` knob, and Helm 3 post-renders no hook — the
-bp-newapi / bp-openclaw / bp-agenity / oidc-gate pods and hook Jobs, the
-newapi CNPG pods), excluding every pod synced out of the vCluster and the
-openclaw per-user pods, and a `NamespacedValidatingPolicy`
+bp-agenity / oidc-gate pods and hook Jobs), excluding every pod synced out of
+the vCluster, and a `NamespacedValidatingPolicy`
 `org-platform-scope-synced-pods` refusing a synced pod that claims the class;
 `platform-quota` scoped `PriorityClass In [catalyst-org-platform]` = vcluster-0
 + platform stack + transient headroom (largest hook pod + one surge replica):
-5080m / 7808Mi requests, 5460m / 9312Mi limits on every plan; and `plan-quota`
+3360m / 6048Mi requests and limits on every plan (the funnel no longer
+installs bp-newapi or bp-openclaw, ADR-0030); and `plan-quota`
 scoped `NotIn` = plan + the synced coredns + **what every Organization is
 given in that scope**: the website and mail server the funnel installs for
 every Organization (`bp-wordpress-tenant` with its database, `bp-stalwart-tenant`
@@ -639,8 +639,8 @@ is billed in arrears by BSS. The ResourceQuota and LimitRange carry
 `openova.io/overage-mode` and, in grow, `openova.io/grow-ceiling`.
 
 **Disk.** The host `plan-quota` carries no storage term in either mode: the
-per-Organization platform stack's database volumes (keycloak and newapi
-PostgreSQL) and the vCluster's own data volume live in the host `<slug>`
+per-Organization platform stack's database volume (keycloak PostgreSQL)
+and the vCluster's own data volume live in the host `<slug>`
 namespace on the same StorageClass as the customer's synced claims, so a host
 cap could not tell them apart. The customer's application storage is capped
 **inside the vCluster** instead: the organization-controller renders a
