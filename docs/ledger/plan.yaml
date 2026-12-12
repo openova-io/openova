@@ -40401,7 +40401,7 @@ packages:
   - id: A7
     run: "j=scripts/netpol-render-inputs.json && k=\"$(yq -p json -oy '.[\"platform/kagent/chart\"] | .release + \":\" + (.set | join(\" \"))' \"$j\")\" && test \"$k\" = \"substrate:cluster=true clusterCRDs=false\" && m=\"$(yq -p json -oy '.[\"platform/model-gateway/chart\"].set | join(\" \")' \"$j\")\" && test \"$m\" = \"crdsAndController=false auth.issuer=https://console.t99.omani.works meter.eventSource=model-gateway/t99.omani.works/rtz-a\" && grep -q -F 'netpol-render-inputs.json' scripts/check-netpol-egress-completeness.py && ! grep -q '^RENDER_VALUES' scripts/check-netpol-egress-completeness.py && grep -q -F 'netpol-render-inputs.json' platform/model-gateway/chart/tests/render.sh && w=\"$(grep -c -F 'scripts/netpol-render-inputs.json' .github/workflows/check-netpol-egress-completeness.yaml)\" && test \"$w\" = 2"
   - id: A8
-    run: "r=\"$(cd tools/guards && go test -count=1 -v -run '^(TestEveryRuleCanFail|TestTheFileOfTheTree)$' ./cmd/netpol-render-inputs)\" && test \"$(grep -c '^--- PASS: ' <<<\"$r\")\" = 2 && (cd tools/guards && go run ./cmd/netpol-render-inputs) && out=\"$(cd tools/guards && go test -count=1 -v -run '^TestKitStops$' ./cmd/kit-policies)\" && grep -q -F -- '--- PASS: TestKitStops/a_postRenderer_patch_whose_target_selects_no_object (' <<<\"$out\" && ! grep -q -F -- '--- SKIP' <<<\"$out\""
+    run: "r=\"$(cd tools/guards && go test -count=1 -v -run '^(TestEveryRuleCanFail|TestTheFileOfTheTree)$' ./cmd/netpol-render-inputs)\" && test \"$(grep -c '^--- PASS: ' <<<\"$r\")\" = 2 && (cd tools/guards && go run ./cmd/netpol-render-inputs) && out=\"$(cd tools/guards && go test -count=1 -v -run '^TestPostRendererTargetSelectsNoObject$' ./cmd/kit-policies)\" && grep -q -F -- '--- PASS: TestPostRendererTargetSelectsNoObject (' <<<\"$out\" && ! grep -q -F -- '--- SKIP' <<<\"$out\" && grep -q -F -- 'run: cd tools/guards && PATH=\"$RUNNER_TEMP/kyverno-cli:$PATH\" KIT_POLICIES_TOOLS=required go test -count=1 ./cmd/kit-policies' .github/workflows/tree-guards.yaml"
   rollback: revert
   adr: null
   due: null
@@ -40409,7 +40409,7 @@ packages:
     files: 70
     lines: 4800
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: 'Kit slot 86 installs bp-kagent in cluster mode once in every region: the releases substrate-crds, substrate-atelet and substrate in ate-system with the values of spike AIP-031, the Organization controller''s principal their one bootstrap owner, the substrate''s database URL with no password, the pod-certificate CA pools mounted from OpenBao through the CSI driver with no Secret object, and the router and the credential provider reading the per-Organization rules from ConfigMaps. The Organization controller is the one writer of an Organization''s space: before the Organization''s install it creates the space and the editor grant of that Organization''s agent controller, adds the Organization to the router''s caller list with a rule that refuses another space, its namespace policy and two RoleBindings; it deletes them when the Organization is removed and never reuses a space name. Gate check AIP-G08 is entered required; its first green run is owed in the validation phase.'
 - id: AIP-221
