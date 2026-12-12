@@ -36960,27 +36960,37 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [BSS-104]
-  after: [CTL-710]
+  after: []
   touches:
-  - core/console/src/lib/api.ts
-  - core/console/src/**
+  - core/admin/src/components/CatalogPage.svelte
   - core/admin/src/lib/api.ts
-  - core/admin/src/**
-  - docs/ledger/deleted-paths.txt
+  - core/console/src/components/BillingPage.svelte
+  - core/console/src/components/DashboardPage.svelte
+  - core/console/src/lib/api.ts
+  - core/console/src/lib/offer.test.ts
+  - core/console/src/lib/offer.ts
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "git grep -l 'catalog/plans\\|catalog/addons' -- core/console/src core/admin/src | wc -l"
+    expect: "2"
+  acceptance:
+  - id: A1
+    run: "! git grep -q -e 'catalog/plans' -e 'catalog/addons' -- core/console/src core/admin/src"
+  - id: A2
+    run: "grep -q \"plansFromOffer(await request<unknown>('/billing/offer'))\" core/console/src/lib/api.ts && cd core/console && node --test src/lib/offer.test.ts > /dev/null && npm install --no-audit --no-fund > /dev/null && npm run build > /dev/null"
+  - id: A3
+    run: "! git grep -q -w -e getPlans -e createPlan -e updatePlan -e deletePlan -e getAddons -e createAddon -e updateAddon -e deleteAddon -- core/admin/src && cd core/admin && npm ci --no-audit --no-fund > /dev/null && npm run build > /dev/null"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Console reads packages from the offer; back-office plan and add-on editors deleted
+  delivers: The Organization console reads its plans from the packages of the committed offer that billing serves at /api/billing/offer, and the back office's plan and add-on editors and their catalog calls are deleted.
 - id: BSS-111
   title: Decisions are recorded with an identifier and a sequence, and can be published
   area: BSS
@@ -37281,7 +37291,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-122]
-  after: [CTL-332, SOV-760, SVC-040, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CTL-710, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-050, BSS-104, BSS-132, BSS-141, BSS-201, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [CTL-332, SOV-760, SVC-040, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CTL-710, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-050, BSS-104, BSS-109, BSS-132, BSS-141, BSS-201, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - core/services/billing/store/store.go
   - core/services/billing/handlers/handlers.go
@@ -37593,7 +37603,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-123]
-  after: [BSS-104, BSS-132]
+  after: [BSS-104, BSS-109, BSS-132]
   touches:
   - core/services/billing/store/store.go
   - core/services/billing/handlers/handlers.go
