@@ -67,16 +67,29 @@ func (p *Postgres) MayWatch(ctx context.Context, principals []string, sourceID, 
 	return ok, err
 }
 
-// Enqueue inserts job as queued and returns its id. The insert notifies cortex_job.
+// Enqueue inserts job as queued, due at job.NotBefore or now, and returns its id. The insert
+// notifies cortex_job.
 func (p *Postgres) Enqueue(ctx context.Context, job Job) (string, error) {
-	var item any
+	return enqueue(ctx, p.pool, job)
+}
+
+// querier is a pool or a transaction.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func enqueue(ctx context.Context, q querier, job Job) (string, error) {
+	var item, due any
 	if len(job.Item) > 0 {
 		item = string(job.Item)
 	}
+	if !job.NotBefore.IsZero() {
+		due = job.NotBefore
+	}
 	var id string
-	err := p.pool.QueryRow(ctx, `INSERT INTO job (id, kind, source_id, document_id, state, item)
-VALUES (gen_random_uuid(), $1, nullif($2, ''), nullif($3, '')::uuid, 'queued', $4::jsonb) RETURNING id::text`,
-		job.Kind, job.SourceID, job.DocumentID, item).Scan(&id)
+	err := q.QueryRow(ctx, `INSERT INTO job (id, kind, source_id, document_id, state, item, not_before)
+VALUES (gen_random_uuid(), $1, nullif($2, ''), nullif($3, '')::uuid, 'queued', $4::jsonb, coalesce($5::timestamptz, now())) RETURNING id::text`,
+		job.Kind, job.SourceID, job.DocumentID, item, due).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("store: enqueue: %w", err)
 	}
@@ -157,7 +170,8 @@ func (p *Postgres) PutDocument(ctx context.Context, d NewDocument, readers []str
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO document (id, source_id, external_id, title, uri, content_sha256, object_key, state, acl_inherit, updated_at)
 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'fetched', $8, now())
-ON CONFLICT (id) DO UPDATE SET state = 'fetched', updated_at = now()`, d.ID, d.SourceID, d.ExternalID, d.Title, d.URI, d.SHA256, d.ObjectKey, len(readers) == 0)
+ON CONFLICT (id) DO UPDATE SET state = 'fetched', title = EXCLUDED.title, uri = EXCLUDED.uri,
+  content_sha256 = EXCLUDED.content_sha256, object_key = EXCLUDED.object_key, updated_at = now()`, d.ID, d.SourceID, d.ExternalID, d.Title, d.URI, d.SHA256, d.ObjectKey, len(readers) == 0)
 	if pe := (*pgconn.PgError)(nil); errors.As(err, &pe) && pe.Code == "23503" {
 		return c, fmt.Errorf("%w: source %s", ErrNotFound, d.SourceID)
 	}

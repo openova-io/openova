@@ -6,7 +6,7 @@ virtual key as files the Secrets Store CSI driver mounts from OpenBao: the chart
 and puts no credential in an environment value. Unbound, only the ServiceAccounts render.
 */ -}}
 {{- $bindings := include "cortex.bindings" . | fromJsonArray }}
-{{- range $sa := list (dict "name" "query" "automount" false) (dict "name" "index" "automount" true) (dict "name" "function-test" "automount" false) }}
+{{- range $sa := list (dict "name" "query" "automount" false) (dict "name" "index" "automount" true) (dict "name" "function-test" "automount" false) (dict "name" "fetch" "automount" false) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -58,6 +58,37 @@ spec:
         secretPath: {{ printf "mounted/data/%s/shared/model-key-%s/e1" .Release.Namespace .Values.modelKey.name | quote }}
         secretKey: "key"
 ---
+{{- /*
+The credential of a git source: the Org's user secret the source names, mounted into its fetch
+Job only, as the file /var/run/cortex/credential/value; no other pod of the release mounts it.
+*/ -}}
+{{- $credentials := dict }}
+{{- range $s := .Values.sources | default list }}
+{{- with dig "connector" "credential" "" $s }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,40}$" (toString .)) }}{{ fail (printf "bp-cortex: sources[].connector.credential %q is not a name" (toString .)) }}{{ end }}
+{{- $_ := set $credentials (toString .) true }}
+{{- end }}
+{{- end }}
+{{- range $name := keys $credentials | sortAlpha }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $.Release.Name }}-credential-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" $ "component" "fetch") | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $.Values.openbao.addr | quote }}
+    roleName: {{ $.Values.openbao.role | quote }}
+    audience: openbao
+    objects: |
+      - objectName: "value"
+        secretPath: {{ printf "mounted/data/%s/shared/user-%s/e1" $.Release.Namespace $name | quote }}
+        secretKey: "value"
+---
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -77,12 +108,15 @@ metadata:
   labels:
     {{- include "cortex.labels" (dict "root" . "component" "index") | nindent 4 }}
 rules:
-  # The index process reads its definitions and nothing else; guard G-P6
-  # (tools/guards/cmd/product-reads-only) holds the chart to this.
+  # The index process reads its definitions, and creates and ends the fetch Jobs of its sync
+  # runs; guard G-P6 (tools/guards/cmd/product-reads-only) holds the chart to this.
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [{{ printf "%s-definitions" .Release.Name | quote }}]
     verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, list, watch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -115,6 +149,27 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+      protocol: TCP
+---
+{{- /*
+The result route of the fetch Jobs on the index pod: in the cluster only, never a node port;
+only a fetch Job's token for this namespace is admitted, and the fence admits only the fetch Jobs.
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-results
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "index") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "cortex.selector" (dict "root" . "component" "index") | nindent 4 }}
+  ports:
+    - name: results
+      port: 9091
+      targetPort: results
       protocol: TCP
 ---
 apiVersion: apps/v1
@@ -224,9 +279,27 @@ spec:
             - --health-listen=:9090
             {{- include "cortex.modelArgs" . | nindent 12 }}
             - --definitions-configmap={{ .Release.Name }}-definitions
+            - --results-listen=:9091
+            - --release={{ .Release.Name }}
+            - --fetch-image={{ include "cortex.image" . }}
+            - --fetch-results-url=http://{{ .Release.Name }}-results.{{ .Release.Namespace }}.svc:9091/internal/v1/fetch-results
+            - --fetch-issuer={{ .Values.fetch.issuer }}
+            - --fetch-deadline={{ .Values.fetch.deadline }}
+            - --fetch-max-items={{ int64 .Values.fetch.maxItems }}
+            - --fetch-max-item-bytes={{ int64 .Values.fetch.maxItemBytes }}
+            - --fetch-max-bytes={{ int64 .Values.fetch.maxBytes }}
+            - --fetch-cpu={{ .Values.fetch.cpu }}
+            - --fetch-memory={{ .Values.fetch.memory }}
+            - --fetch-cluster-cidrs={{ join "," (.Values.fetch.clusterCIDRs | default list) }}
+            {{- $pull := list }}
+            {{- range .Values.imagePullSecrets | default list }}{{ $pull = append $pull .name }}{{ end }}
+            - --fetch-pull-secrets={{ join "," $pull }}
           ports:
             - name: health
               containerPort: 9090
+              protocol: TCP
+            - name: results
+              containerPort: 9091
               protocol: TCP
           livenessProbe:
             httpGet: {path: /healthz, port: health}

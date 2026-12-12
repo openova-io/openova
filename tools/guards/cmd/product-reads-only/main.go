@@ -21,7 +21,9 @@
 //	                 release's
 //	wildcard         a "*" in a verb, a resource or an API group of a rule
 //	escalation-verb  the verb escalate, bind or impersonate
-//	write-verb       any other verb than get, list and watch
+//	write-verb       any other verb than get, list and watch, but create and
+//	                 delete in a rule on resource jobs of group batch alone:
+//	                 the Jobs a product starts to fetch from the outside
 //	unread-rule      a rule, or its verbs, resources or API groups, that is not
 //	                 a list of words, and a rule with no verb: it is not judged
 //	                 read-only unread
@@ -64,6 +66,11 @@ const release, namespace = "g-p6", "default"
 var (
 	// The verbs that read.
 	read = map[string]bool{"get": true, "list": true, "watch": true}
+	// The one write a product pod may make: it creates and ends the Jobs of
+	// group batch that fetch from the outside in a sandbox (the fetch Job of
+	// products/cortex, whose pod spec is fixed in the product's code), and only
+	// in a rule that names that group and that resource alone.
+	jobWrite = map[string]bool{"create": true, "delete": true}
 	// The verbs that grant more than the role holds.
 	escalation = map[string]bool{"escalate": true, "bind": true, "impersonate": true}
 	// The fields of a rule a wildcard is refused in.
@@ -146,7 +153,7 @@ func run(args []string, out, errw io.Writer) int {
 		say(out, "product-reads-only: %d findings in %d renders. A pod of a product writes no cluster object: grant get, list and watch on named resources in a Role of the release's namespace, bound by a RoleBinding; a change to the product goes through the Application route (ADR-0034, row X15).\n", bad, renders)
 		return 1
 	}
-	say(out, "product-reads-only: OK, %d renders of %d product charts, %d Role, ClusterRole, RoleBinding and ClusterRoleBinding objects judged: none cluster-wide, no binding to a ClusterRole, no wildcard, no verb but get, list and watch\n", renders, len(charts), judged)
+	say(out, "product-reads-only: OK, %d renders of %d product charts, %d Role, ClusterRole, RoleBinding and ClusterRoleBinding objects judged: none cluster-wide, no binding to a ClusterRole, no wildcard, no verb but get, list and watch, beside create and delete on batch jobs alone\n", renders, len(charts), judged)
 	return 0
 }
 
@@ -275,12 +282,17 @@ func judgeRule(at string, r any) []finding {
 	if ok && len(verbs) == 0 {
 		found = append(found, finding{"unread-rule", at, "no verb"})
 	}
+	groups, _ := words(rule["apiGroups"])
+	resources, _ := words(rule["resources"])
+	jobsAlone := len(groups) == 1 && groups[0] == "batch" && len(resources) == 1 && resources[0] == "jobs"
 	for _, v := range verbs {
 		switch {
 		case strings.Contains(v, "*"):
 			// the wildcard finding above
 		case escalation[v]:
 			found = append(found, finding{"escalation-verb", at, fmt.Sprintf("verb %q", v)})
+		case jobsAlone && jobWrite[v]:
+			// the fetch Jobs of a product
 		case !read[v]:
 			found = append(found, finding{"write-verb", at, fmt.Sprintf("verb %q", v)})
 		}

@@ -6,14 +6,16 @@ import (
 	"testing"
 )
 
-// The image cortex runs from holds the binary and the CA bundle and nothing else: no shell, no
-// package manager, no other file, as the image of products/ops-records. A pod of the release that
+// The image cortex runs from holds the two binaries (the processes and the fetch Job's program)
+// and the CA bundle and nothing else: no shell, no package manager, no other file, as the image
+// of products/ops-records. A pod of the release or a fetch Job that
 // is broken into finds no program to run, so the stage it runs is read here whole, every line, and
 // any other base, RUN, ADD, SHELL, COPY or user fails.
 var runtimeStage = []string{
 	"FROM scratch",
 	"COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 	"COPY --from=build /cortex /cortex",
+	"COPY --from=build /cortex-fetch /cortex-fetch",
 	"USER 65534:65534",
 	`ENTRYPOINT ["/cortex"]`,
 }

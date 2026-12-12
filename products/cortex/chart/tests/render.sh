@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# bp-cortex chart test: bash products/cortex/chart/tests/render.sh <chart dir>
+# bp-cortex chart test: bash products/cortex/chart/tests/render.sh [<chart dir>]
+# Without an argument it tests the chart it lives in.
 #
-# U  The chart's defaults (nothing bound): the three ServiceAccounts and the release fence, whole.
+# U  The chart's defaults (nothing bound): the four ServiceAccounts, the release fence and the fetch
+#    Jobs' fence, whole, and the fetch Jobs' Cilium deny where cilium.io/v2 is served.
 # B  The values the application controller writes (ci/render-values.yaml, namespace default): every
 #    kind once as listed; one SecretProviderClass per alias whose objects are the keys of the
 #    contract file in its order, each read from the binding's path; the model key from the shared
@@ -20,7 +22,7 @@
 #    not an http address. A missing Organization is never refused.
 # G  Without a realm no sign-on client renders; without a host neither the client nor the route.
 set -euo pipefail
-CHART=${1:?usage: render.sh <chart dir>}
+CHART=${1:-$(cd "$(dirname "$0")/.." && pwd)}
 CAPS=$CHART/../../../platform/_capabilities
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -29,13 +31,18 @@ check() { if "${@:2}"; then echo "  PASS  $1"; else echo "  FAIL  $1"; FAIL=1; f
 q() { yq ea "[$1] | .[]" "$2"; }   # q <expression> <render>: every result over all documents
 kinds() { yq ea '[.kind] | sort | join(" ")' "$1"; }
 # fence <render>: every NetworkPolicy of the render, whole but its labels (they carry the chart's
-# version), keys sorted, as one line of JSON. FENCE is the one policy expected, every rule, peer and
-# port exactly: a rule, a peer, a port or a field added, removed or changed fails U1 and B12. Its
-# rules: cluster DNS, the object store's port, catalyst-api's pods in any cluster of the mesh
-# (io.cilium.k8s.policy.cluster Exists) on 8080, the port of the default key set address.
+# version), keys sorted, as one line of JSON. FENCE is the two policies expected, every rule, peer
+# and port exactly: a rule, a peer, a port or a field added, removed or changed fails U1 and B12.
+# The release's (every Pod but the fetch Jobs'): cluster DNS, the object store's port, catalyst-api's
+# pods in any cluster of the mesh (io.cilium.k8s.policy.cluster Exists) on 8080, the port of the
+# default key set address. The fetch Jobs': cluster DNS, the outside on 443, the result route.
 fence() { yq ea -o=json -I=0 '[select(.kind == "NetworkPolicy") | del(.metadata.labels)] | sort_keys(..)' "$1"; }
-FENCE='[{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-egress","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":8333,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"seaweedfs"}}}]},{"ports":[{"port":8080,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}],"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}}]}],"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}},"policyTypes":["Egress"]}}]'
-keysport() { q 'select(.kind == "NetworkPolicy") | .spec.egress[2].ports[0].port' "$1"; }
+FENCE='[{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-egress","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":8333,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"seaweedfs"}}}]},{"ports":[{"port":8080,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}],"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}}]}],"podSelector":{"matchExpressions":[{"key":"cortex.openova.io/role","operator":"DoesNotExist"}],"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}},"policyTypes":["Egress"]}},{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-fetch","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","100.64.0.0/10","127.0.0.0/8"]}}]},{"ports":[{"port":9091,"protocol":"TCP"}],"to":[{"podSelector":{"matchLabels":{"app.kubernetes.io/component":"index","app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}}}]}],"ingress":[],"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex","cortex.openova.io/role":"fetch"}},"policyTypes":["Ingress","Egress"]}}]'
+keysport() { q 'select(.kind == "NetworkPolicy" and .metadata.name == "x-egress") | .spec.egress[2].ports[0].port' "$1"; }
+# The Cilium deny of the fetch Jobs, rendered where cilium.io/v2 is served: every rule exactly. Each
+# endpoint selector names every cluster of the mesh (io.cilium.k8s.policy.cluster Exists).
+CL='{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}'
+DENY='[{"toEntities":["kube-apiserver","host","remote-node"]},{"toEndpoints":[{"matchExpressions":[{"key":"k8s:io.kubernetes.pod.namespace","operator":"NotIn","values":["default","kube-system"]},'$CL']},{"matchExpressions":[{"key":"k8s:k8s-app","operator":"NotIn","values":["kube-dns"]},'$CL'],"matchLabels":{"k8s:io.kubernetes.pod.namespace":"kube-system"}},{"matchExpressions":[{"key":"k8s:app.kubernetes.io/instance","operator":"NotIn","values":["x"]},'$CL']},{"matchExpressions":[{"key":"k8s:app.kubernetes.io/component","operator":"NotIn","values":["index"]},'$CL']}]},{"toEndpoints":[{"matchLabels":{"app.kubernetes.io/component":"index","app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}}],"toPorts":[{"ports":[{"port":"9090","protocol":"TCP"}]}]},{"toCIDRSet":[{"cidr":"10.0.0.0/8"},{"cidr":"172.16.0.0/12"},{"cidr":"192.168.0.0/16"},{"cidr":"169.254.0.0/16"},{"cidr":"100.64.0.0/10"},{"cidr":"127.0.0.0/8"}]}]'
 CI=$CHART/ci/render-values.yaml
 refused() {  # refused <message> [helm flags]: the ci render with these flags fails with <message>
   local msg=$1
@@ -45,19 +52,26 @@ refused() {  # refused <message> [helm flags]: the ci render with these flags fa
 
 echo "U  defaults"
 helm template x "$CHART" >"$TMP/off.yaml"
-check "U1 only the three ServiceAccounts and the release fence render" \
-  test "$(kinds "$TMP/off.yaml")" = "NetworkPolicy ServiceAccount ServiceAccount ServiceAccount"
-check "U1 the fence of an unbound release is the whole expected policy: DNS, the object store's port and catalyst-api, nothing more" \
+check "U1 only the four ServiceAccounts, the release fence and the fetch Jobs' fence render" \
+  test "$(kinds "$TMP/off.yaml")" = "NetworkPolicy NetworkPolicy ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
+check "U1 the fences of an unbound release are the whole expected policies: the release's DNS, bucket and catalyst-api; the fetch Jobs' DNS, the outside on 443 and the result route" \
   test "$(fence "$TMP/off.yaml")" = "$FENCE"
-check "U1 networkPolicy.enabled=false renders no fence" \
-  test "$(helm template x "$CHART" --set networkPolicy.enabled=false | grep -c -x -F 'kind: NetworkPolicy')" = 0
-check "U1 named query, index and function-test; only index mounts an API token" \
-  test "$(q 'select(.kind == "ServiceAccount") | .metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
+check "U1 networkPolicy.enabled=false renders the fetch Jobs' fence alone" \
+  test "$(helm template x "$CHART" --set networkPolicy.enabled=false | yq ea '[select(.kind == "NetworkPolicy") | .metadata.name] | join(" ")')" = "x-fetch"
+check "U1 named query, index, function-test and fetch; only index mounts an API token" \
+  test "$(q 'select(.kind == "ServiceAccount") | .metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false x-fetch=false "
+check "U1 without cilium.io/v2 no CiliumNetworkPolicy renders" \
+  test "$(grep -c -x -F 'kind: CiliumNetworkPolicy' "$TMP/off.yaml" || true)" = 0
+helm template x "$CHART" --api-versions cilium.io/v2 >"$TMP/cilium.yaml"
+check "U1 with cilium.io/v2 the fetch Jobs' deny is every rule expected, and it only denies" \
+  test "$(yq ea -o=json -I=0 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "x-fetch-deny") | [.spec.enableDefaultDeny, .spec.egressDeny, has("egress"), has("ingress")] | sort_keys(..)' "$TMP/cilium.yaml")" = "[{\"egress\":false,\"ingress\":false},$DENY,false,false]"
+check "U1 every endpoint selector of the fetch Jobs' deny names every cluster of the mesh" \
+  test "$(q 'select(.kind == "CiliumNetworkPolicy") | .spec.egressDeny[1].toEndpoints[] | .matchExpressions | map(select(.key == "io.cilium.k8s.policy.cluster" and .operator == "Exists")) | length' "$TMP/cilium.yaml" | tr '\n' ' ')" = "1 1 1 1 "
 
 echo "B  bound"
 helm template x "$CHART" -f "$CI" >"$TMP/on.yaml"
 check "B1 the kinds of one Application" \
-  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment HTTPRoute NetworkPolicy Pod Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass Service ServiceAccount ServiceAccount ServiceAccount"
+  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment HTTPRoute NetworkPolicy NetworkPolicy Pod Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
 for pair in db:postgres originals:object-storage; do
   alias=${pair%%:*} cap=${pair#*:}
   want=$(yq '.spec.contracts[] | select(.version == "v1") | .keys[].name' "$CAPS/$cap.yaml" | tr '\n' ' ')
@@ -73,9 +87,13 @@ check "B3 every SecretProviderClass is openbao's, role workload, audience openba
   test "$(q 'select(.kind == "SecretProviderClass") | .spec.provider + "/" + .spec.parameters.roleName + "/" + .spec.parameters.audience' "$TMP/on.yaml" | sort -u)" = "openbao/workload/openbao"
 check "B4 A3: no Secret, ClusterRole, Job, CronJob, secretKeyRef or secretObjects" \
   test "$(grep -c -E '^kind: (Secret|ClusterRole|Job|CronJob)$|secretKeyRef|secretObjects' "$TMP/on.yaml" || true)" = 0
-check "B5 one Service with the blueprint label: ClusterIP, first port 8080, no nodePort" \
-  test "$(q 'select(.kind == "Service" and .metadata.labels."catalyst.openova.io/blueprint" == "bp-cortex") | .spec.type + " " + (.spec.ports[0].port | tostring) + " " + (.spec.ports[0] | has("nodePort") | tostring)' "$TMP/on.yaml")" = "ClusterIP 8080 false"
-sel=$(q 'select(.kind == "Service") | .spec.selector | to_entries | map(.key + "=" + .value) | join(",")' "$TMP/on.yaml")
+check "B5 two Services with the blueprint label, each ClusterIP without a nodePort: x on 8080, x-results on 9091" \
+  test "$(q 'select(.kind == "Service" and .metadata.labels."catalyst.openova.io/blueprint" == "bp-cortex") | .metadata.name + " " + .spec.type + " " + (.spec.ports | map(.port | tostring) | join(",")) + " " + (.spec.ports | map(has("nodePort")) | any | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "x ClusterIP 8080 false x-results ClusterIP 9091 false "
+check "B5 the result Service selects the index process alone, never a fetch Job" \
+  test "$(q 'select(.kind == "Service" and .metadata.name == "x-results") | .spec.selector | to_entries | map(.key + "=" + .value) | join(",")' "$TMP/on.yaml")" = "app.kubernetes.io/name=bp-cortex,app.kubernetes.io/instance=x,app.kubernetes.io/component=index"
+check "B5 the credential of a source is mounted from its OpenBao entry, key value, by one SecretProviderClass per name" \
+  test "$(q 'select(.metadata.name == "x-credential-docs-reader") | .spec.parameters.objects' "$TMP/on.yaml" | yq '.[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey')" = "value mounted/data/default/shared/user-docs-reader/e1 value"
+sel=$(q 'select(.kind == "Service" and .metadata.name == "x") | .spec.selector | to_entries | map(.key + "=" + .value) | join(",")' "$TMP/on.yaml")
 pods() { q "select(.kind == \"$1\") | (.spec.template.metadata.labels // .metadata.labels) | to_entries | map(.key + \"=\" + .value) | join(\",\")" "$TMP/on.yaml"; }
 selects() { local l; l=",$1,"; for kv in ${sel//,/ }; do [[ $l == *",$kv,"* ]] || return 1; done; }
 check "B5 the Service selects the query Pods" selects "$(pods Deployment | head -n 1)"
@@ -109,15 +127,15 @@ helm template x "$CHART" -f "$CI" --set openova.identity.realm= >"$TMP/noorg.yam
 check "B6 no realm and no Organization renders, with no --organization" \
   test "$(qargs "$TMP/noorg.yaml")" = "--agent-issuer=https://console.t01.omani.works --agent-keys-url=$KEYS "
 check "B6 the index process's arguments" \
-  test "$(q 'select(.metadata.name == "x-index" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "index --health-listen=:9090 $MODEL --definitions-configmap=x-definitions"
+  test "$(q 'select(.metadata.name == "x-index" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "index --health-listen=:9090 $MODEL --definitions-configmap=x-definitions --results-listen=:9091 --release=x --fetch-image=ghcr.io/openova-io/openova/cortex:0000000 --fetch-results-url=http://x-results.default.svc:9091/internal/v1/fetch-results --fetch-issuer=https://kubernetes.default.svc.cluster.local --fetch-deadline=10m --fetch-max-items=2000 --fetch-max-item-bytes=1048576 --fetch-max-bytes=67108864 --fetch-cpu=500m --fetch-memory=256Mi --fetch-cluster-cidrs= --fetch-pull-secrets=ghcr-pull"
 check "B6 both Deployments roll with Recreate, one replica" \
   test "$(q 'select(.kind == "Deployment") | .spec.strategy.type + "/" + (.spec.replicas | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "Recreate/1 Recreate/1 "
 check "B7 every Deployment container has /healthz liveness and /readyz readiness on port health" \
   test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port' "$TMP/on.yaml" | tr '\n' ' ')" = "/healthz/readyzhealth /healthz/readyzhealth "
 check "B7 all three containers run as non-root, read-only root, no privilege escalation" \
   test "$(q 'select((.kind == "Deployment") or (.kind == "Pod")) | .spec.template.spec.containers // .spec.containers | .[] | .securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "true/true/false true/true/false true/true/false "
-check "B8 the Role reads the definitions ConfigMap and nothing else" \
-  test "$(q 'select(.kind == "Role") | .rules | to_json(0)' "$TMP/on.yaml")" = '[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["x-definitions"],"verbs":["get","list","watch"]}]'
+check "B8 the Role reads the definitions ConfigMap and creates and ends Jobs, nothing else" \
+  test "$(q 'select(.kind == "Role") | .rules | to_json(0)' "$TMP/on.yaml")" = '[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["x-definitions"],"verbs":["get","list","watch"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["create","get","list","watch","delete"]}]'
 check "B8 the RoleBinding gives it to the index ServiceAccount alone" \
   test "$(q 'select(.kind == "RoleBinding") | .roleRef.name + " " + (.subjects | map(.name) | join(","))' "$TMP/on.yaml")" = "x-index x-index"
 check "B8 of the three pods only the index pod mounts an API token, each under its own ServiceAccount" \
@@ -138,7 +156,7 @@ check "B10 the access token carries the audience cortex" \
   test "$(yq -p json -o yaml '[.protocolMappers[] | select(.protocolMapper == "oidc-audience-mapper") | .config."included.client.audience" + "/" + .config."access.token.claim"] | join(",")' "$TMP/client.json")" = "cortex/true"
 check "B11 the route sends the launch host to Service x on 8080 through the console gateway" \
   test "$(q 'select(.kind == "HTTPRoute") | .spec.hostnames[0] + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].namespace + " " + .spec.rules[0].backendRefs[0].name + ":" + (.spec.rules[0].backendRefs[0].port | tostring)' "$TMP/on.yaml")" = "knowledge.acme.omani.homes cilium-gateway-console/kube-system x:8080"
-check "B12 the bound fence is the whole expected policy: every Pod of the release, egress to cluster DNS and the bucket's port alone" \
+check "B12 the bound fences are the whole expected policies: the release's and the fetch Jobs'" \
   test "$(fence "$TMP/on.yaml")" = "$FENCE"
 
 echo "R  refusals"
@@ -161,6 +179,7 @@ check "R10 an http agent-token issuer" refused 'the agent-token issuer "http://c
 check "R10 an agent-token issuer with a path" refused 'the agent-token issuer "https://console.t01.omani.works/x" is not' --set agentTokens.issuer=https://console.t01.omani.works/x
 check "R11 an Organization that is not a slug" refused 'the Organization "Acme" of the agent tokens is not a slug' --set agentTokens.organization=Acme
 check "R12 a key set over ftp" refused 'agentTokens.keySetURL "ftp://catalyst-api/jwks" is not an http' --set agentTokens.keySetURL=ftp://catalyst-api/jwks
+check "R13 a source credential that is not a name" refused 'sources[].connector.credential "../x"' --set 'sources[1].connector.credential=../x'
 
 echo "G  gaps"
 helm template x "$CHART" -f "$CI" --set openova.identity.realm= --set agentTokens.organization=acme >"$TMP/norealm.yaml"

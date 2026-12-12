@@ -128,6 +128,7 @@ type prdG01 struct {
 	c        prdCortexCheck
 	fx       *prdFixture
 	region   kube.Region
+	org      string // the test Organization: prdG01Org, or that of check PRD-G02
 	realm    string
 	pass     map[string]string // user -> password
 	kc, base string            // the forwarded Keycloak and cortex addresses
@@ -142,7 +143,7 @@ func (c prdCortexCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 	if fx == nil {
 		fx = &prdLive
 	}
-	g, n := &prdG01{c: c, fx: fx, region: cc.Regions[0], pass: map[string]string{}, docs: map[string]string{}}, 0
+	g, n := &prdG01{c: c, fx: fx, region: cc.Regions[0], org: prdG01Org, pass: map[string]string{}, docs: map[string]string{}}, 0
 	step := func(name string, fn func(ev Evidence) error) bool {
 		n++
 		return checkStep(rec, prdG01ID, n, name, fn)
@@ -256,12 +257,12 @@ func (g *prdG01) users(ctx context.Context, mode string) error {
 			return fmt.Errorf("the Organizations are not JSON: %v", err)
 		}
 		for _, o := range l.Items {
-			if o.Str("spec", "slug") == prdG01Org || o.Name() == prdG01Org {
+			if o.Str("spec", "slug") == g.org || o.Name() == g.org {
 				g.realm = o.Str("status", "perOrgRealm", "realmName")
 			}
 		}
 		if g.realm == "" {
-			return fmt.Errorf("the Organization %s names no realm in status.perOrgRealm.realmName", prdG01Org)
+			return fmt.Errorf("the Organization %s names no realm in status.perOrgRealm.realmName", g.org)
 		}
 	}
 	pairs := []string{}
@@ -282,13 +283,18 @@ func (g *prdG01) users(ctx context.Context, mode string) error {
 
 // cortexService is the one Service of bp-cortex in the Organization's namespace, and its first port.
 func (g *prdG01) cortexService(ctx context.Context) (string, int, error) {
-	out, err := g.c.kubectl(g.region, ctx, nil, "-n", prdG01Org, "get", "services", "-l", "catalyst.openova.io/blueprint="+prdCortexBP, "-o", "json")
+	out, err := g.c.kubectl(g.region, ctx, nil, "-n", g.org, "get", "services", "-l", "catalyst.openova.io/blueprint="+prdCortexBP, "-o", "json")
 	if err != nil {
 		return "", 0, err
 	}
 	var l kube.List
-	if err := json.Unmarshal(out, &l); err != nil || len(l.Items) != 1 || len(l.Items[0].Objects("spec", "ports")) == 0 {
-		return "", 0, fmt.Errorf("namespace %s holds %d Services of %s, want one with a port (%v)", prdG01Org, len(l.Items), prdCortexBP, err)
+	if err := json.Unmarshal(out, &l); err != nil {
+		return "", 0, fmt.Errorf("the Services of namespace %s are not JSON: %v", g.org, err)
+	}
+	// The results Service of the fetch Jobs (port 9091) is not the API's.
+	l.Items = slices.DeleteFunc(l.Items, func(o kube.Object) bool { return strings.HasSuffix(o.Name(), "-results") })
+	if len(l.Items) != 1 || len(l.Items[0].Objects("spec", "ports")) == 0 {
+		return "", 0, fmt.Errorf("namespace %s holds %d Services of %s, want one with a port", g.org, len(l.Items), prdCortexBP)
 	}
 	return l.Items[0].Name(), l.Items[0].Objects("spec", "ports")[0].Int("port"), nil
 }

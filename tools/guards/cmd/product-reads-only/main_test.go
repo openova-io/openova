@@ -101,6 +101,15 @@ func TestRunOnATree(t *testing.T) {
 			at + "values.yaml":             "verb: patch\n",
 			at + "templates/workload.yaml": role("  - apiGroups: [\"\"]\n    resources: [configmaps]\n    verbs: [get, {{ .Values.verb }}]  # read and patch\n"),
 		}, 1, []string{`FAIL write-verb products/cortex/chart with the default values: Role r rule 1: verb "patch"`}, nil},
+		{"the fetch Jobs: create and delete on batch jobs alone", map[string]string{
+			at + "templates/workload.yaml": role("  - apiGroups: [batch]\n    resources: [jobs]\n    verbs: [create, get, list, watch, delete]\n"),
+		}, 0, []string{"OK"}, []string{"FAIL"}},
+		{"the fetch Jobs admit no other write", map[string]string{
+			at + "templates/workload.yaml": role("  - apiGroups: [batch]\n    resources: [jobs]\n    verbs: [create, patch, deletecollection]\n"),
+		}, 1, []string{`FAIL write-verb products/cortex/chart with the default values: Role r rule 1: verb "patch"`, `verb "deletecollection"`, "2 findings"}, []string{`verb "create"`}},
+		{"create on jobs beside another resource or group is a write", map[string]string{
+			at + "templates/workload.yaml": role("  - apiGroups: [batch]\n    resources: [jobs, cronjobs]\n    verbs: [create]\n  - apiGroups: [batch, \"\"]\n    resources: [jobs]\n    verbs: [delete]\n  - apiGroups: [\"\"]\n    resources: [jobs]\n    verbs: [create]\n"),
+		}, 1, []string{`Role r rule 1: verb "create"`, `Role r rule 2: verb "delete"`, `Role r rule 3: verb "create"`, "3 findings"}, nil},
 		{"a wildcard resource", map[string]string{
 			at + "templates/workload.yaml": role("  - apiGroups: [\"\"]\n    resources: [\"*\"]\n    verbs: [get, list, watch]\n"),
 		}, 1, []string{`FAIL wildcard products/cortex/chart with the default values: Role r rule 1: resources "*"`, "1 findings"}, nil},

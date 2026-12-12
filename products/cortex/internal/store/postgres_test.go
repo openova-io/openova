@@ -69,8 +69,8 @@ func setup(t *testing.T) *fixture {
 	u.User = url.UserPassword("cortex", "cortex-test")
 	f := &fixture{ctx: ctx, ownerURL: u.String()}
 	applied, err := Migrate(ctx, f.ownerURL, testDimensions)
-	if err != nil || !reflect.DeepEqual(applied, []int{1, 2}) {
-		t.Fatalf("Migrate = %v, %v; want [1 2]", applied, err)
+	if err != nil || !reflect.DeepEqual(applied, []int{1, 2, 3}) {
+		t.Fatalf("Migrate = %v, %v; want [1 2 3]", applied, err)
 	}
 	if f.query, err = Open(ctx, f.ownerURL, RoleQuery, testDimensions); err != nil {
 		t.Fatal(err)

@@ -43,6 +43,7 @@ type memStore struct {
 	store.Store
 	searched []string
 	queued   []store.Job
+	syncing  map[string]bool // the sources with an open run, of sync_test.go
 }
 
 func (m *memStore) ReadableSources(context.Context, []string) ([]string, error) {

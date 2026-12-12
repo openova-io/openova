@@ -12,8 +12,8 @@ func TestMigrationsAreNumberedFromOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migs) != 2 || migs[0].Name != "cortex" || migs[1].Version != 2 || migs[1].Name != "ingest" {
-		t.Fatalf("migrations = %+v, want 0001_cortex and 0002_ingest", migs)
+	if len(migs) != 3 || migs[0].Name != "cortex" || migs[1].Version != 2 || migs[1].Name != "ingest" || migs[2].Version != 3 || migs[2].Name != "sync" {
+		t.Fatalf("migrations = %+v, want 0001_cortex, 0002_ingest and 0003_sync", migs)
 	}
 	sql, err := render(migs[0].SQL, 1024)
 	if err != nil {

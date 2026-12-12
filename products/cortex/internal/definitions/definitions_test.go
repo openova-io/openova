@@ -197,7 +197,7 @@ func TestLoader(t *testing.T) {
 // or key takes the schema's default, null and values out of range are refused.
 func TestParseChunkAndConnector(t *testing.T) {
 	src := func(chunk string) string {
-		return "sources:\n  - {id: hr, title: HR, connector: {type: git}, access: {readers: [], managers: [\"group:a\"]}" + chunk + "}\n"
+		return "sources:\n  - {id: hr, title: HR, connector: {type: git, git: {url: \"https://git.example.com/a/b.git\"}}, access: {readers: [], managers: [\"group:a\"]}" + chunk + "}\n"
 	}
 	for chunk, want := range map[string]store.ChunkSettings{"": {Tokens: 512, Overlap: 64}, ", chunk: {}": {Tokens: 512, Overlap: 64},
 		", chunk: {tokens: 256}": {Tokens: 256, Overlap: 64}, ", chunk: {tokens: 2048, overlap: 0}": {Tokens: 2048, Overlap: 0}} {
@@ -210,6 +210,36 @@ func TestParseChunkAndConnector(t *testing.T) {
 		", chunk: {tokens: 4096}", ", chunk: {tokens: 128, overlap: 128}", ", chunk: {overlap: 300}", ", chunk: {tokens: 12.5}", ", chunk: {size: 512}"} {
 		if defs, err := Parse([]byte(src(chunk))); err == nil {
 			t.Errorf("%q: accepted %+v", chunk, defs)
+		}
+	}
+}
+
+// TestGitBlock reads the git block of a git source into Config, with the ref's default, and
+// refuses an address or a ref the connector's rules refuse, a userinfo, a missing block, a block
+// on another connector and a credential that is not a secret's name.
+func TestGitBlock(t *testing.T) {
+	src := func(conn string) string {
+		return "sources:\n  - {id: hr, title: HR, connector: " + conn + ", access: {readers: [], managers: [\"group:a\"]}}\n"
+	}
+	defs, err := Parse([]byte(src(`{type: git, credential: hr-git, git: {url: "https://git.example.com/a/b.git", paths: ["docs/**"]}}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"url":"https://git.example.com/a/b.git","ref":"main","paths":["docs/**"],"credential":"hr-git"}`; string(defs[0].Config) != want {
+		t.Errorf("config %s; want %s", defs[0].Config, want)
+	}
+	if defs, err := Parse([]byte(src(`{type: upload}`))); err != nil || defs[0].Config != nil {
+		t.Errorf("upload: %+v, %v; want no config", defs, err)
+	}
+	for _, conn := range []string{`{type: git}`, `{type: git, git: {url: "http://git.example.com/a.git"}}`,
+		`{type: git, git: {url: "https://u:p@git.example.com/a.git"}}`, `{type: git, git: {url: "https://10.0.0.1/a.git"}}`,
+		`{type: git, git: {url: "https://git.example.com/a.git", ref: "--upload-pack=x"}}`,
+		`{type: git, git: {url: "https://git.example.com/a.git", paths: ["../x"]}}`,
+		`{type: git, credential: "A b", git: {url: "https://git.example.com/a.git"}}`,
+		`{type: git, git: {url: "https://git.example.com/a.git", credential: "x"}}`,
+		`{type: upload, git: {url: "https://git.example.com/a.git"}}`, `{type: web, credential: x}`} {
+		if defs, err := Parse([]byte(src(conn))); err == nil {
+			t.Errorf("%s: accepted %+v", conn, defs)
 		}
 	}
 }

@@ -20,6 +20,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/products/cortex/internal/ingest/connector"
 	"github.com/openova-io/openova/products/cortex/internal/store"
 )
 
@@ -38,13 +39,27 @@ var (
 	readerForm  = regexp.MustCompile(`^(user|group|agent):[^\s]{1,200}$|^org:members$`)
 	managerForm = regexp.MustCompile(`^(user|group):[^\s]{1,200}$`)
 	connectors  = map[string]bool{"upload": true, "git": true, "web": true}
+	// credentialForm is the name of a user secret of the Org in the secret store.
+	credentialForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,40}$`)
 )
+
+// GitConfig is the configuration of a git source as the store keeps it in SourceDefinition.Config:
+// the https address, the branch or tag (default main), the path patterns and the name of the
+// Org's user secret that holds the credential. It holds the credential's name, never its value.
+type GitConfig struct {
+	URL        string   `json:"url"`
+	Ref        string   `json:"ref"`
+	Paths      []string `json:"paths,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
 
 type entry struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	Connector *struct {
-		Type string `json:"type"`
+		Type       string     `json:"type"`
+		Git        *GitConfig `json:"git"`
+		Credential string     `json:"credential"`
 	} `json:"connector"`
 	Access *struct {
 		Readers  []string `json:"readers"`
@@ -103,10 +118,53 @@ func Parse(doc []byte) ([]store.SourceDefinition, error) {
 		_ = json.Unmarshal(raw, &v)
 		canonical, _ := json.Marshal(v)
 		sum := sha256.Sum256(canonical)
+		config, err := configOf(e.Connector.Type, e.Connector.Git, e.Connector.Credential)
+		if err != nil {
+			return nil, fmt.Errorf("definitions: sources[%d] %q: %w", i, e.ID, err)
+		}
 		defs = append(defs, store.SourceDefinition{ID: e.ID, Title: e.Title, Digest: hex.EncodeToString(sum[:]),
-			Readers: e.Access.Readers, Managers: e.Access.Managers, Connector: e.Connector.Type, Chunk: chunk})
+			Readers: e.Access.Readers, Managers: e.Access.Managers, Connector: e.Connector.Type, Chunk: chunk, Config: config})
 	}
 	return defs, nil
+}
+
+// configOf checks the connector's own block and returns it as the store keeps it: a git source
+// needs connector.git with an https address the connector's rules admit, a ref (default main)
+// and path patterns; connector.credential names the Org's user secret mounted into the fetch Job.
+// Another connector takes neither.
+func configOf(kind string, g *GitConfig, credential string) ([]byte, error) {
+	if kind != "git" {
+		if g != nil || credential != "" {
+			return nil, fmt.Errorf("connector.git and connector.credential are for a git source, not %s", kind)
+		}
+		return nil, nil
+	}
+	if g == nil {
+		return nil, errors.New("a git source needs connector.git with its url")
+	}
+	c := *g
+	if _, err := connector.CheckURL(c.URL); err != nil {
+		return nil, fmt.Errorf("connector.git.url: %w", err)
+	}
+	if c.Ref == "" {
+		c.Ref = "main"
+	}
+	if err := connector.CheckRef(c.Ref); err != nil {
+		return nil, fmt.Errorf("connector.git.ref: %w", err)
+	}
+	if len(c.Paths) > 50 {
+		return nil, errors.New("connector.git.paths holds more than 50 patterns")
+	}
+	for _, p := range c.Paths {
+		if err := connector.CheckPattern(p); err != nil {
+			return nil, fmt.Errorf("connector.git.paths: %w", err)
+		}
+	}
+	if c.Credential != "" || (credential != "" && !credentialForm.MatchString(credential)) {
+		return nil, fmt.Errorf("connector.credential must name a user secret matching %s", credentialForm)
+	}
+	c.Credential = credential
+	return json.Marshal(c)
 }
 
 // check applies the rules of one entry that the store relies on.

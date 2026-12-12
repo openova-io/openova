@@ -6,8 +6,9 @@ catalyst-api; policies add up, so this one names catalyst-api and cluster DNS on
 its own. The catalyst-api peer carries io.cilium.k8s.policy.cluster Exists: a selector that names no
 cluster matches the local cluster alone, and the key set's Service may answer from another region.
 Its port is the one of agentTokens.keySetURL: written, else 443 for https, else 80.
-It selects every Pod of the release, the function test's included, and renders whenever
-networkPolicy.enabled is true, bound or not, so no Pod of the release is unfenced.
+It selects every Pod of the release but the fetch Jobs', the function test's included, and renders
+whenever networkPolicy.enabled is true, bound or not, so no Pod of the release is unfenced. The
+fetch Jobs have their own fence below.
 */ -}}
 {{- $keys := urlParse (toString .Values.agentTokens.keySetURL) }}
 {{- $hostPort := splitList ":" $keys.host }}
@@ -26,6 +27,8 @@ spec:
     matchLabels:
       app.kubernetes.io/name: bp-cortex
       app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - {key: cortex.openova.io/role, operator: DoesNotExist}
   policyTypes: [Egress]
   egress:
     - to:
@@ -58,4 +61,113 @@ spec:
       ports:
         - protocol: TCP
           port: {{ int64 $keysPort }}
+---
+{{- end }}
+{{- /*
+The fence of the fetch Jobs (pods labelled cortex.openova.io/role: fetch). It renders whatever
+networkPolicy.enabled says: a fetch Job is the one pod of the release that talks to the outside.
+It admits cluster DNS, the outside on 443 and the result route of this release's index pod, and
+nothing else of this policy's own: the outside is an ipBlock of 0.0.0.0/0 without the private,
+loopback, link-local and shared ranges, the way an Organization's pod reaches the internet in this
+tree (platform/vllm/chart/templates/networkpolicy.yaml), a kind the vCluster syncer carries to the
+host. Policies add up, so the Organization's baseline still admits the pods of the same namespace;
+where the cluster runs Cilium, the CiliumNetworkPolicy below denies them, and every other place
+but the result route, and a deny wins over every allow. No Service selects a fetch Job.
+*/ -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-fetch
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "fetch") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-cortex
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      cortex.openova.io/role: fetch
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 127.0.0.0/8]
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "cortex.selector" (dict "root" . "component" "index") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 9091}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
+---
+{{- /*
+Where Cilium's policy kind is served (a release in a host namespace; a vCluster serves none and
+the Organization's host-side fence holds the API server there), the deny rules that take away
+what the Organization's baseline admits: the API server, the nodes, every other namespace but
+cluster DNS, every pod of this namespace but this release's index pod on the result route, and
+the private ranges. enableDefaultDeny is false: this policy only takes away. Every endpoint
+selector of the deny carries io.cilium.k8s.policy.cluster Exists: a selector that names no cluster
+matches the local cluster alone, and the baseline admits catalyst-api, OpenBao and the model
+gateway in every cluster of the mesh, so without the term a fetch Job reaches them in another region.
+*/ -}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-fetch-deny
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "fetch") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-cortex
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      cortex.openova.io/role: fetch
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  egressDeny:
+    - toEntities: [kube-apiserver, host, remote-node]
+    - toEndpoints:
+        - matchExpressions:
+            - {key: k8s:io.kubernetes.pod.namespace, operator: NotIn, values: [{{ .Release.Namespace | quote }}, kube-system]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+          matchExpressions:
+            - {key: k8s:k8s-app, operator: NotIn, values: [kube-dns]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchExpressions:
+            - {key: k8s:app.kubernetes.io/instance, operator: NotIn, values: [{{ .Release.Name | quote }}]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchExpressions:
+            - {key: k8s:app.kubernetes.io/component, operator: NotIn, values: [index]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+    - toEndpoints:
+        - matchLabels:
+            {{- include "cortex.selector" (dict "root" . "component" "index") | nindent 12 }}
+      toPorts:
+        - ports:
+            - {port: "9090", protocol: TCP}
+    - toCIDRSet:
+        - cidr: 10.0.0.0/8
+        - cidr: 172.16.0.0/12
+        - cidr: 192.168.0.0/16
+        - cidr: 169.254.0.0/16
+        - cidr: 100.64.0.0/10
+        - cidr: 127.0.0.0/8
 {{- end }}

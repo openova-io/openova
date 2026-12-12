@@ -2045,12 +2045,13 @@ checks:
 - id: PRD-G02
   title: Ingestion fence
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Ingestion fence
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_cortex_fetch.go
   delivered_by: PRD-302
 - id: PRD-G03
   title: Model endpoints private

@@ -46,4 +46,16 @@ sources:
     access:
       readers: [staff]
       managers: [admins]
+  - id: runbooks
+    title: Runbooks
+    connector:
+      type: git
+      git:
+        url: https://git.example.org/acme/runbooks.git
+        ref: main
+        paths: [docs]
+      credential: docs-reader
+    access:
+      readers: [staff]
+      managers: [admins]
 assistants: []
