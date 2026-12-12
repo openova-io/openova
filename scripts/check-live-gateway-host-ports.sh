@@ -17,10 +17,9 @@
 #   CONSOLE_GATEWAY_HTTPS_PORT   8443   (HTTP 8080)
 #   SOVEREIGN_GATEWAY_HTTPS_PORT  443   (HTTP   80)
 #
-# (infra/providers/_shared/cloudinit-control-plane.tftpl; mirrored as
-# consoleHostPortHTTPS in
-# products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go
-# and as the tofu console_member_port_* the console ELB forwards public :443 to.
+# (infra/providers/_shared/cloudinit-control-plane.tftpl; mirrored as the
+# 8443/8080 member ports the region's cloud controller writes (cmd/cloud-controller
+# reconciler.go of the bootstrap API), to which the console ELB forwards :443/:80.
 # Neither port is a NodePort — both are durable hostPorts on the hostNetwork
 # cilium-envoy pods, §854-clean.)
 #

@@ -764,6 +764,15 @@ jobs:
           echo "templates after update:"
           grep -E "image: \".*catalyst-(api|ui):" "${API_KUST_TPL}" "${UI_KUST_TPL}"
           grep -A1 "CATALYST_BUILD_SHA" "${API_TPL}" | head -2
+          # NET-184: a provider pack's cloud controller chart runs this image; its
+          # values.yaml pins the tag on the one line marked `# catalyst-api pin`.
+          # The sed moves exactly that line (a second one fails the step); the
+          # glob names no provider. The release step dispatches that chart, whose
+          # writer bumps its version. tools/guards/cmd/build-pins holds all three.
+          n="$(grep -h '^    tag: "[0-9a-f]\{7,40\}"  # catalyst-api pin$' platform/*/chart/values.yaml | grep -c '')"
+          test "$n" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # catalyst-api pin\$/    tag: \"${SHA_SHORT}\"  # catalyst-api pin/" platform/*/chart/values.yaml
+          test "$(grep -hx "    tag: \"${SHA_SHORT}\"  # catalyst-api pin" platform/*/chart/values.yaml | grep -c '')" = "$n"
 
           # Wave 5.48 (#2272) used to bump bp-catalyst-platform Chart.yaml's
           # `version:` right here, in the same working-tree pass as the image
@@ -939,6 +948,7 @@ jobs:
             products/catalyst/chart/templates/api-deployment-kustomize.yaml
             products/catalyst/chart/templates/ui-deployment.yaml
             products/catalyst/chart/templates/ui-deployment-kustomize.yaml
+            platform/*/chart/values.yaml
           commit-message: "deploy: update catalyst images to ${{ needs.build-ui.outputs.sha_short }} (+ #2851 controller sweep)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
@@ -1015,6 +1025,9 @@ jobs:
       # image/template commit's — publishing only makes sense once
       # Chart.yaml's version actually moved (it is what blueprint-release
       # reads to name the OCI artifact).
+      #
+      # NET-184: it also releases the chart whose `# catalyst-api pin` line the
+      # deploy commit moved, read from the files (build-pins rule P5).
       - name: Trigger blueprint-release for the chart bump
         if: steps.bump_chart_version.outputs.pushed == 'true'
         env:
@@ -1026,3 +1039,10 @@ jobs:
             -f blueprint=catalyst \
             -f tree=products
           echo "blueprint-release dispatched for products/catalyst @ main"
+          pinned="$(grep -l '  # catalyst-api pin$' platform/*/chart/values.yaml | cut -d/ -f2)"
+          gh workflow run blueprint-release.yaml \
+            --repo "${{ github.repository }}" \
+            --ref main \
+            -f blueprint="${pinned}" \
+            -f tree=platform
+          echo "blueprint-release dispatched for platform/${pinned} @ main"

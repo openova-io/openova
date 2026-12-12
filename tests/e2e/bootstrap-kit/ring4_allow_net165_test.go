@@ -322,12 +322,14 @@ var n165OrgRules = []string{
 
 // n165RangeRules are the rules of the whole render that name the cloud's API
 // ranges: catalyst-system's (ring 3), the autoscaler's, the disk drivers' and
-// the VPC route reconciler's of kube-system, each on 443 alone.
+// the VPC route reconciler's and the cloud controller's of kube-system (two
+// rules, one per component label, NET-184), each on 443 alone.
 var n165RangeRules = []string{
 	"catalyst-system egress " + n164Ranges + " 443-0/TCP",
 	"cluster-autoscaler egress " + n164Ranges + " 443-0/TCP",
 	"hcloud-csi egress " + n164Ranges + " 443-0/TCP",
 	"huawei-evs-csi egress " + n164Ranges + " 443-0/TCP",
+	"kube-system egress " + n164Ranges + " 443-0/TCP",
 	"kube-system egress " + n164Ranges + " 443-0/TCP",
 }
 
@@ -622,7 +624,7 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	// policy-cidr-match-mode is not nodes (no file of the tree sets it).
 	dynamic = append(dynamic, n164Edge{from: "kube-system/k8s-app=clustermesh-apiserver", to: "entity:remote-node", port: n165PeerPort})
 	add("kube-system/k8s-app=kube-dns", []string{n165Resolver}, 53, "UDP", "TCP")
-	for _, from := range []string{"cluster-autoscaler", "hcloud-csi", "huawei-evs-csi", "kube-system/app.kubernetes.io/component=vpc-podcidr-route-reconciler"} {
+	for _, from := range []string{"cluster-autoscaler", "hcloud-csi", "huawei-evs-csi", "kube-system/app.kubernetes.io/component=vpc-podcidr-route-reconciler", "kube-system/app.kubernetes.io/component=cloud-controller"} {
 		add(from, []string{n164RangeIP}, 443)
 	}
 	for ns, ports := range n165DriverNS {
@@ -823,6 +825,7 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	for _, e := range []n164Edge{
 		{from: "cluster-autoscaler", to: "ip:" + n164RangeIP, port: 443},
 		{from: "hcloud-csi", to: "ip:" + n164RangeIP, port: 443},
+		{from: "kube-system/app.kubernetes.io/component=cloud-controller", to: "ip:" + n164RangeIP, port: 443},
 		{from: "kube-system/k8s-app=kube-dns", to: "ip:" + n165Resolver, port: 53, proto: "UDP"},
 		{from: "kube-system/k8s-app=clustermesh-apiserver", to: "ip:" + n165Peer, port: n165PeerPort},
 		{from: "kube-system/k8s-app=clustermesh-apiserver", to: "entity:remote-node", port: n165PeerPort},
@@ -839,6 +842,7 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 		{"platform/cilium/chart/templates/clustermesh-proxy-daemonset.yaml", "      hostNetwork: true", "the mesh proxy runs on the host network"},
 		{"platform/huawei-evs-csi/chart/templates/node-daemonset.yaml", "      hostNetwork: true", "the node plugin of the Huawei disk driver runs on the host network"},
 		{"platform/huawei-cloud-controller/chart/templates/vpc-podcidr-route-reconciler.yaml", "        app.kubernetes.io/component: vpc-podcidr-route-reconciler", "the pods of the VPC route reconciler carry their label"},
+		{"platform/huawei-cloud-controller/chart/templates/cloud-controller.yaml", "        app.kubernetes.io/component: cloud-controller", "the pods of the cloud controller carry their label"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy carry their label"},
 		{"platform/cert-manager-powerdns-webhook/chart/Chart.yaml", "name: bp-cert-manager-powerdns-webhook", "the solver's pods carry app.kubernetes.io/name=bp-cert-manager-powerdns-webhook"},
 		{"platform/hcloud-csi/chart/values.yaml", `network.openova.io/metadata-access: "true"`, "the node plugin of the Hetzner disk driver carries the metadata label"},

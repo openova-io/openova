@@ -426,6 +426,9 @@ jobs:
       - name: 'umbrella-deps | Every renderer of the umbrella chart products/catalyst/chart builds its dependencies (helm dependency build) before Helm renders it'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/umbrella-deps
+      - name: 'build-pins | Every sed of a build that rewrites a pinned line matches exactly one line of its file, the build commits that file, and every line marked as a pin has such a sed'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/build-pins
       - name: 'python-shrinks | No total of Python above its baseline: Python files, their lines, Python inside other files, places on a Sovereign'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/python-shrinks --base HEAD^1

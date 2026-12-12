@@ -21,9 +21,11 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -104,19 +106,30 @@ func newReconciler(t *testing.T, selector string, objs ...client.Object) (*Recon
 	}
 	doors := &fakeDoors{errs: map[string]error{}}
 	return &Reconciler{
-		Client:         c,
-		Nodes:          c,
-		Live:           c,
-		Doors:          doors,
-		Selector:       sel,
-		CredentialsDir: writeCreds(t, testCreds),
-		InsecureTLS:    "true",
-		SovereignFQDN:  "t1.example.test",
-		CloudRegion:    "region-b",
-		Namespace:      testNamespace,
-		Now:            func() time.Time { return testNow },
+		Client:           c,
+		Nodes:            c,
+		Live:             c,
+		Doors:            doors,
+		Selector:         sel,
+		CredentialsDir:   writeCreds(t, testCreds),
+		InsecureTLS:      "true",
+		SovereignFQDN:    "t1.example.test",
+		CloudRegion:      "region-b",
+		DeploymentID:     testDeploymentID,
+		RegionKey:        testRegionKey,
+		PrimaryRegionKey: testPrimaryRegionKey,
+		Namespace:        testNamespace,
+		Now:              func() time.Time { return testNow },
 	}, doors, c
 }
+
+// The deployment id and the region keys of a peer region of a two-region
+// Sovereign, as the kit carries them.
+const (
+	testDeploymentID     = "5b413990-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+	testRegionKey        = "hw-me-east-215-b-rtz-prod"
+	testPrimaryRegionKey = "hw-me-east-215-a-rtz-prod"
+)
 
 func reconcileOnce(t *testing.T, r *Reconciler) error {
 	t.Helper()
@@ -170,12 +183,17 @@ func calledMembers(d *fakeDoors) map[string][]string {
 	return out
 }
 
+// With SweepPeerRegionMembers on, each door is converged to exactly this
+// region's member nodes: the peers list is empty, never nil, and no node
+// network is passed.
 func TestReconcileConvergesBothDoorsToTheMemberNodes(t *testing.T) {
 	r, doors, c := newReconciler(t, "role=gateway",
 		node("n1", "95", gw, internal("10.0.0.3"), external("203.0.113.9")),
 		node("n2", "1000", gw, internal(" 10.0.0.2 "), internal(""), internal("10.0.0.3")),
 		node("n3", "5000", map[string]string{"role": "worker"}, internal("10.0.0.9")),
+		registry(t, map[string]string{"me-east-215-b": "10.0.1.0/24"}),
 	)
+	r.SweepPeerRegionMembers = true
 	if err := reconcileOnce(t, r); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -185,9 +203,11 @@ func TestReconcileConvergesBothDoorsToTheMemberNodes(t *testing.T) {
 	}
 	want := []providers.FrontDoorInput{
 		{Creds: providers.ProviderCreds{Raw: wantCreds}, CloudRegion: "region-b", SovereignFQDN: "t1.example.test",
-			Door: "gateway", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, HTTPSPort: 443, HTTPPort: 80, SweepStale: true},
+			DeploymentID: testDeploymentID, RegionKey: testRegionKey, PrimaryRegionKey: testPrimaryRegionKey,
+			Door: "gateway", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, PeerIPs: []string{}, HTTPSPort: 443, HTTPPort: 80, SweepStale: true},
 		{Creds: providers.ProviderCreds{Raw: wantCreds}, CloudRegion: "region-b", SovereignFQDN: "t1.example.test",
-			Door: "console", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, HTTPSPort: 8443, HTTPPort: 8080, SweepStale: true},
+			DeploymentID: testDeploymentID, RegionKey: testRegionKey, PrimaryRegionKey: testPrimaryRegionKey,
+			Door: "console", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, PeerIPs: []string{}, HTTPSPort: 8443, HTTPPort: 8080, SweepStale: true},
 	}
 	if len(doors.calls) != len(want) {
 		t.Fatalf("calls = %d, want %d: %+v", len(doors.calls), len(want), doors.calls)
@@ -197,8 +217,10 @@ func TestReconcileConvergesBothDoorsToTheMemberNodes(t *testing.T) {
 			t.Errorf("call %d has no progress sink", i)
 		}
 		got.Progress = nil
-		if got.PeerIPs != nil {
-			t.Errorf("call %d PeerIPs = %v, want nil so cross-region members are kept", i, got.PeerIPs)
+		// reflect.DeepEqual tells a nil slice from an empty one; the check
+		// is spelled out so its message names the rule.
+		if got.PeerIPs == nil || len(got.PeerIPs) != 0 {
+			t.Errorf("call %d PeerIPs = %#v, want an empty list (never nil) so the pools end with exactly this region's member nodes", i, got.PeerIPs)
 		}
 		if !reflect.DeepEqual(got, want[i]) {
 			t.Errorf("call %d\n got %+v\nwant %+v", i, got, want[i])
@@ -214,6 +236,103 @@ func TestReconcileConvergesBothDoorsToTheMemberNodes(t *testing.T) {
 	for door, s := range readStatus(t, c) {
 		if !reflect.DeepEqual(s, wantStatus) {
 			t.Errorf("status %s = %+v, want %+v", door, s, wantStatus)
+		}
+	}
+}
+
+// registry is the network registry the parent writes into every region, with
+// one region entry per code.
+func registry(t *testing.T, nodeCIDRs map[string]string) *corev1.ConfigMap {
+	t.Helper()
+	type region struct {
+		Code     string `json:"code"`
+		NodeCIDR string `json:"nodeCIDR"`
+		PodCIDR  string `json:"podCIDR"`
+	}
+	var doc struct {
+		PodSupernet string   `json:"podSupernet"`
+		Regions     []region `json:"regions"`
+	}
+	doc.PodSupernet = "10.128.0.0/9"
+	for code, cidr := range nodeCIDRs {
+		doc.Regions = append(doc.Regions, region{Code: code, NodeCIDR: cidr, PodCIDR: "10.200.0.0/16"})
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: registryNamespace, Name: registryName},
+		Data:       map[string]string{registryKey: string(raw), "NETWORK_REGISTRY_REVISION": "r1"},
+	}
+}
+
+// The names the controller reads are the names the parent writes.
+func TestRegistryNamesAreTheWritersNames(t *testing.T) {
+	if registryNamespace != lifecycle.NetworkRegistryNamespace || registryName != lifecycle.NetworkRegistryName || registryKey != lifecycle.NetworkRegistryKey {
+		t.Fatalf("the controller reads %s/%s key %s; the parent writes %s/%s key %s", registryNamespace, registryName, registryKey,
+			lifecycle.NetworkRegistryNamespace, lifecycle.NetworkRegistryName, lifecycle.NetworkRegistryKey)
+	}
+}
+
+// By default (make before break) the controller owns this region's members
+// only: it passes no peers list (nil) and this region's node network from
+// the network registry, so the adapter leaves every other region's member.
+// Without a registry, or with no valid entry for this region (absent, empty
+// or not a CIDR), it cannot tell its own stale member from another region's:
+// the pass only adds this region's members and removes none (SweepStale
+// false); it never falls back to a sweep.
+func TestDefaultLeavesOtherRegionsMembers(t *testing.T) {
+	bad := registry(t, nil)
+	bad.Data[registryKey] = "{not json"
+	for _, tc := range []struct {
+		name     string
+		registry *corev1.ConfigMap
+		want     string
+	}{
+		{"this region's node network", registry(t, map[string]string{"me-east-215-a": "10.0.0.0/24", "me-east-215-b": "10.0.1.0/24"}), "10.0.1.0/24"},
+		{"no registry before the hand-over", nil, ""},
+		{"no entry for this region", registry(t, map[string]string{"me-east-215-a": "10.0.0.0/24"}), ""},
+		{"an entry that is not a CIDR", registry(t, map[string]string{"me-east-215-b": "10.0.1.0"}), ""},
+		{"an empty node network", registry(t, map[string]string{"me-east-215-b": ""}), ""},
+		{"a registry that is not JSON", bad, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := []client.Object{node("n1", "1", gw, internal("10.0.1.5"))}
+			if tc.registry != nil {
+				objs = append(objs, tc.registry)
+			}
+			r, doors, _ := newReconciler(t, "role=gateway", objs...)
+			if err := reconcileOnce(t, r); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if len(doors.calls) != 2 {
+				t.Fatalf("calls = %d, want 2", len(doors.calls))
+			}
+			for _, got := range doors.calls {
+				if got.PeerIPs != nil {
+					t.Errorf("door %s PeerIPs = %#v, want nil: by default the other regions' members are left", got.Door, got.PeerIPs)
+				}
+				if got.OwnNetwork != tc.want {
+					t.Errorf("door %s OwnNetwork = %q, want %q", got.Door, got.OwnNetwork, tc.want)
+				}
+				if want := tc.want != ""; got.SweepStale != want {
+					t.Errorf("door %s SweepStale = %v, want %v: a stale member inside this region's node network is removed, and without that network no member is removed", got.Door, got.SweepStale, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRegionCode(t *testing.T) {
+	for key, want := range map[string]string{
+		"hw-me-east-215-a-rtz-prod": "me-east-215-a",
+		"hz-fsn-rtz-prod":           "fsn",
+		" hw-x-rtz-prod ":           "x",
+		"fsn":                       "fsn",
+	} {
+		if got := regionCode(key); got != want {
+			t.Errorf("regionCode(%q) = %q, want %q", key, got, want)
 		}
 	}
 }
@@ -409,6 +528,63 @@ func TestDoorErrors(t *testing.T) {
 				if s.Error != want {
 					t.Errorf("status %s error = %q, want %q", door, s.Error, want)
 				}
+			}
+		})
+	}
+}
+
+// A status ConfigMap that cannot be written neither fails the pass nor queues
+// it again; the pass's own result decides the retry.
+func TestFailedStatusWriteNeitherFailsThePassNorLoops(t *testing.T) {
+	broken := errors.New("pool call failed: 500")
+	for _, tc := range []struct {
+		name      string
+		doorErrs  map[string]error
+		wantRetry bool
+	}{
+		{"doors converged: no retry", map[string]error{}, false},
+		{"a door failed: the pass's own failure is retried", map[string]error{"console": broken}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, doors, c := newReconciler(t, "", node("n1", "3", nil, internal("10.0.0.1")))
+			doors.errs = tc.doorErrs
+			writes := 0
+			refuse := func(obj client.Object) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok {
+					writes++
+					return errors.New("the API server refused the write")
+				}
+				return nil
+			}
+			r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if err := refuse(obj); err != nil {
+						return err
+					}
+					return cl.Create(ctx, obj, opts...)
+				},
+				Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if err := refuse(obj); err != nil {
+						return err
+					}
+					return cl.Update(ctx, obj, opts...)
+				},
+			})
+			res, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: requestName}})
+			if writes == 0 {
+				t.Fatal("the pass never tried to write the status ConfigMap, so its failure was not exercised")
+			}
+			if len(doors.calls) != 2 {
+				t.Fatalf("calls = %d, want both doors called before the status write", len(doors.calls))
+			}
+			if !reflect.DeepEqual(res, reconcile.Result{}) {
+				t.Errorf("result = %+v, want the zero result: a failed status write must not queue the pass again", res)
+			}
+			if (err != nil) != tc.wantRetry {
+				t.Fatalf("reconcile error = %v, want an error only when the pass itself failed (%v)", err, tc.wantRetry)
+			}
+			if err != nil && strings.Contains(err.Error(), "refused the write") {
+				t.Errorf("reconcile error %q carries the status write's failure", err)
 			}
 		})
 	}

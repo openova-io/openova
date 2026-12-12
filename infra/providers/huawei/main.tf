@@ -1114,7 +1114,7 @@ locals {
   # NOTE (#4682 / #4690): the former iptables DNAT (443→30443 / 80→30080) is
   # GONE. The Cilium Gateway is served as a Service type=LoadBalancer on the
   # standard :443/:80 (hostNetwork off, no NodePort). On the CCM-less Huawei
-  # provider the RESTORED gateway ELB (elb_primary, its OWN routable EIP)
+  # provider the RESTORED gateway ELB (elb_primary[0], the primary region's own routable EIP)
   # forwards public :443/:80 → node:<gateway-Service-nodePort>; a dedicated
   # CiliumLoadBalancerIPPool assigns the Service its ExternalIP so Cilium
   # programs the datapath + allocates the nodePort. NO host-level REDIRECT, NO
@@ -1392,7 +1392,7 @@ locals {
       # canonical operator-facing entry point (Settings-page controlPlaneIP). Both
       # the ELB EIP (here) and the per-region CP EIP (node_external_ip_value, used
       # for LB-IPAM/control-plane) are known at tofu-apply time on Huawei.
-      load_balancer_ipv4 = huaweicloud_vpc_eip.elb_primary.publicip.0.ip_address
+      load_balancer_ipv4 = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address
       # #4236 — the dedicated console ELB EIP (#4053 isolation). Threads through
       # cloud-init → bootstrap-kit slot 13 → sovereign-fqdn ConfigMap `consoleLBIP`
       # → organization-controller so the per-Org pool-DNS `console.<slug>.<pool>`
@@ -1847,39 +1847,63 @@ resource "huaweicloud_obs_bucket" "main" {
 # correct from first apply: no placeholder, no post-convergence nodePort
 # discovery, no nodePort anywhere (§854 honored literally).
 #
-# catalyst-api (bootstrap/api post_handover_gateway_elb.go) only heals
-# member-SET drift (node churn) at these same ports. The wildcard *.<fqdn>
-# A-record points at THIS ELB's EIP (load_balancer_ip output +
-# load_balancer_ipv4 cloud-init render var).
+# NET-184: one gateway ELB PER REGION. Every resource of the gateway and the
+# console stacks is counted over local.region_keys, index 0 being the primary.
+# This file writes the balancers, addresses, listeners, pools and monitors and
+# holds NO member: the in-Sovereign cloud controller (cmd/cloud-controller,
+# kit slot 55c) is the one writer of the members. The wildcard *.<fqdn> A-record
+# points at the PRIMARY region's EIP (load_balancer_ip output +
+# load_balancer_ipv4 cloud-init render var); every region's own EIP is in the
+# output edge_addresses and in network_registry.regions[].edgeAddress.
 #
-# The dedicated CONSOLE ELB (elb_console, #4053) below is unchanged.
+# The `moved` blocks below keep the identity of the single balancer of the
+# previous release: its EIP, balancer, pools, listeners and monitors become
+# index 0, so an existing Sovereign's plan moves them and replaces none. The
+# members of that release are forgotten, never destroyed (the `removed` blocks
+# below).
+
+locals {
+  # Index 0 keeps the names of the previous release's single balancer; a peer
+  # region's names carry its region code after the prefix, like the
+  # per-region EIP bandwidths of the control planes and NAT gateways.
+  elb_name_prefix = [for i, c in local.region_keys : i == 0 ? local.name_prefix : "${local.name_prefix}-${c}"]
+  elb_gateway_name = [
+    for i, c in local.region_keys : i == 0 ? "${local.name_prefix}-elb-primary" : "${local.name_prefix}-${c}-elb-gateway"
+  ]
+}
 
 resource "huaweicloud_vpc_eip" "elb_primary" {
+  count = length(local.region_keys)
   publicip {
     type = "5_bgp"
   }
   bandwidth {
     share_type  = "PER"
-    name        = "${local.name_prefix}-elb-primary-bw"
+    name        = "${local.elb_gateway_name[count.index]}-bw"
     size        = 300
     charge_mode = "traffic"
   }
 }
 
+moved {
+  from = huaweicloud_vpc_eip.elb_primary
+  to   = huaweicloud_vpc_eip.elb_primary[0]
+}
+
 resource "huaweicloud_elb_loadbalancer" "primary" {
-  name              = "${local.name_prefix}-elb-primary"
-  vpc_id            = huaweicloud_vpc.region[local.region_keys[0]].id
-  ipv4_subnet_id    = huaweicloud_vpc_subnet.region[local.region_keys[0]].ipv4_subnet_id
-  ipv4_eip_id       = huaweicloud_vpc_eip.elb_primary.id
-  availability_zone = [local.region_az[local.region_keys[0]]]
+  count             = length(local.region_keys)
+  name              = local.elb_gateway_name[count.index]
+  vpc_id            = huaweicloud_vpc.region[local.region_keys[count.index]].id
+  ipv4_subnet_id    = huaweicloud_vpc_subnet.region[local.region_keys[count.index]].ipv4_subnet_id
+  ipv4_eip_id       = huaweicloud_vpc_eip.elb_primary[count.index].id
+  availability_zone = [local.region_az[local.region_keys[count.index]]]
   description       = "Catalyst Sovereign ${var.sovereign_fqdn} — #4690 gateway ELB, public 443/80 → node:443/:80 (cilium-envoy hostNetwork host ports, §854 — no nodePort)"
 
-  # #5244 — IP-as-backend so PEER-REGION nodes can be pool members. The ELB
-  # lives in the primary region's VPC; region-b nodes sit in region-b's VPC,
-  # reachable only over the mesh VPC peering. Huawei ELB only accepts members
-  # outside its own VPC as IP-type members with cross-VPC backend enabled.
-  # Multi-region only: single-region provs keep the pre-#5244 shape (all
-  # members are same-VPC, the flag stays provider-default).
+  # #5244 set IP-as-backend on a multi-region Sovereign so that peer-region
+  # nodes could be members. Since NET-184 every member is in the balancer's own
+  # region, so the flag is no longer needed; it stays as it was so that the
+  # primary's existing balancer is not updated, and a peer balancer carries the
+  # same value as the primary's.
   cross_vpc_backend = length(local.region_keys) > 1 ? true : null
 
   # Immutable-field churn guards (same as the console ELB): the huaweicloud
@@ -1897,139 +1921,162 @@ resource "huaweicloud_elb_loadbalancer" "primary" {
   }
 }
 
+moved {
+  from = huaweicloud_elb_loadbalancer.primary
+  to   = huaweicloud_elb_loadbalancer.primary[0]
+}
+
 resource "huaweicloud_elb_pool" "https" {
-  name            = "${local.name_prefix}-elb-pool-https"
+  count           = length(local.region_keys)
+  name            = "${local.elb_name_prefix[count.index]}-elb-pool-https"
   protocol        = "TCP"
   lb_method       = "ROUND_ROBIN"
-  loadbalancer_id = huaweicloud_elb_loadbalancer.primary.id
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
   description     = "cilium-gateway members target node:443 — cilium-envoy hostNetwork host port, NOT a nodePort (§854 / #4765)"
 }
 
+moved {
+  from = huaweicloud_elb_pool.https
+  to   = huaweicloud_elb_pool.https[0]
+}
+
 resource "huaweicloud_elb_pool" "http" {
-  name            = "${local.name_prefix}-elb-pool-http"
+  count           = length(local.region_keys)
+  name            = "${local.elb_name_prefix[count.index]}-elb-pool-http"
   protocol        = "TCP"
   lb_method       = "ROUND_ROBIN"
-  loadbalancer_id = huaweicloud_elb_loadbalancer.primary.id
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
   description     = "cilium-gateway members target node:80 — cilium-envoy hostNetwork host port, NOT a nodePort (§854 / #4765)"
 }
 
+moved {
+  from = huaweicloud_elb_pool.http
+  to   = huaweicloud_elb_pool.http[0]
+}
+
 resource "huaweicloud_elb_listener" "https" {
-  loadbalancer_id = huaweicloud_elb_loadbalancer.primary.id
-  name            = "${local.name_prefix}-elb-listener-https"
+  count           = length(local.region_keys)
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
+  name            = "${local.elb_name_prefix[count.index]}-elb-listener-https"
   protocol        = "TCP"
   protocol_port   = 443
-  default_pool_id = huaweicloud_elb_pool.https.id
+  default_pool_id = huaweicloud_elb_pool.https[count.index].id
   idle_timeout    = 60
   description     = "TCP passthrough — cilium-envoy (hostNetwork, node:443 direct) terminates TLS; no nodePort (§854 / #4765)"
 }
 
+moved {
+  from = huaweicloud_elb_listener.https
+  to   = huaweicloud_elb_listener.https[0]
+}
+
 resource "huaweicloud_elb_listener" "http" {
-  loadbalancer_id = huaweicloud_elb_loadbalancer.primary.id
-  name            = "${local.name_prefix}-elb-listener-http"
+  count           = length(local.region_keys)
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
+  name            = "${local.elb_name_prefix[count.index]}-elb-listener-http"
   protocol        = "TCP"
   protocol_port   = 80
-  default_pool_id = huaweicloud_elb_pool.http.id
+  default_pool_id = huaweicloud_elb_pool.http[count.index].id
   idle_timeout    = 60
   description     = "TCP passthrough — ACME HTTP-01 + .well-known + HTTP→HTTPS redirect at the gateway"
 }
 
-# MESH-WIDE edge node private IPs — consumed by BOTH the gateway ELB
-# (elb_primary) members here and the CONSOLE ELB (elb_console) members below.
-# cilium-envoy (hostNetwork DaemonSet, gateway-api hostNetwork mode #4706)
-# binds the gateway host ports on the edge nodes of every region only (NET-182),
-# so the edge nodes are the only valid members (NET-183): no control-plane or
-# worker node is a member, and their security group opens no web port.
+moved {
+  from = huaweicloud_elb_listener.http
+  to   = huaweicloud_elb_listener.http[0]
+}
+
+# Members: this module holds none. Each region's in-Sovereign cloud controller
+# (cmd/cloud-controller, chart platform/huawei-cloud-controller, kit slot 55c)
+# is the one writer of the members: it finds its region's balancers by their
+# exact names above and adds that region's edge nodes (label
+# catalyst.openova.io/node-role=edge) to every pool, removing a stale member
+# inside this region's node network (and none while it does not know that
+# network: the network registry of the hand-over). Make before break: a member outside that
+# network (another region's, as an existing Sovereign's shared balancer still
+# holds them) is left until the chart's value sweepPeerRegionMembers is set
+# true, which the kit's slot never sets (docs/RUNBOOKS.md §2.21, the ordered
+# hand-over of an existing Sovereign). Ports are the durable
+# gateway host ports (443/80 gateway, 8443/8080 console) — hostNetwork
+# cilium-envoy host ports, never a nodePort (§854). A fresh install's pools
+# are therefore empty until slot 55c runs; nothing in the provisioner or the
+# hand-over waits for a healthy member before the kit is applied.
 #
-# #5244 region-kill failover: members were previously PRIMARY-REGION-ONLY, so
-# on a region-a kill the ELB health monitors drained every member and the
-# public EIP black-holed — externally unreachable for the whole outage — even
-# though region-b's cilium-envoy was Running and serving node:443 (proven live
-# on hw275 G12, dep 7886def2: all pool members 10.208.1.x/region-a, zero
-# 10.218.1.x/region-b, ip_target_enable=false). The fix spans the member set
-# across ALL regions' nodes: peer-region nodes are CROSS-VPC (IP-as-backend)
-# members reaching the peer VPC over the existing mesh peering + routes
-# (huaweicloud_vpc_peering_connection.mesh, ~L224 — the same path the pod
-# datapath and the ELB health probes ride). The per-pool TCP health monitors
-# (below, unchanged) drain the dead region's members within
-# interval×max_retries (~30s) and the survivors carry the EIP. Ports stay the
-# durable gateway host ports (443/80 gateway, 8443/8080 console) — hostNetwork
-# cilium-envoy host ports, never a nodePort (§854).
+# The `removed` blocks forget the members of the previous release without
+# destroying them (destroy = false; a `lifecycle` inside `removed` exists since
+# OpenTofu 1.10, hence required_version >= 1.10.0 in versions.tf): an existing Sovereign's plan
+# neither destroys nor creates a member, and its pools keep serving until the
+# controller's first pass. Main declares only https, http, console_https and
+# console_http; the four *_peer blocks forget addresses no release ever
+# declared (`git log -S https_peer` finds them only in this change's own
+# history), so in every existing state they match nothing and change nothing.
+# They stay because the story's acceptance lists all eight removed addresses.
+removed {
+  from = huaweicloud_elb_member.https
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.http
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.https_peer
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.http_peer
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.console_https
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.console_http
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.console_https_peer
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = huaweicloud_elb_member.console_http_peer
+  lifecycle {
+    destroy = false
+  }
+}
+
 locals {
-  # Edge nodes are `for_each`-based on local.edge_map (key=<region>-<index>).
-  # `primary` marks nodes in the ELB's own VPC (region_keys[0]) — they carry
-  # the primary subnet_id; peer-region nodes are IP-type members (no subnet,
-  # requires cross_vpc_backend on the LB).
-  # The cloud's balancer admits BOTH regions' entry points: every member of
-  # every region carries the same positive weight (the primary's below, the
-  # secondaries' var.secondary_region_lb_weight, default 1), so ROUND_ROBIN
-  # splits new connections evenly across the regions and a region kill leaves
-  # the survivors' health-checked members serving the EIPs (#5244). Which
-  # region SERVES a request is decided inside the platform, not here: the
-  # secondary edge (kit slot 13e) forwards what enters in the secondary region
-  # to the primary's backends over the cluster mesh, and traffic follows
-  # Gateway API routes and ADR-0015 placement. The founder's "100% to region
-  # a" (#6837) holds in that sense: the primary's workloads serve every
-  # request until a move or a failover; a request may ENTER through either
-  # region's edge.
-  #
-  # #6837 asked for weight 0 on the secondaries. It never took effect: the
-  # huaweicloud provider drops a 0 weight (utils.ValueIgnoreEmpty,
-  # resource_huaweicloud_elb_member.go lines 202 and 371), the cloud applies 1,
-  # and every second plan showed 24 in-place changes (CLD-G12). The cost of
-  # admitting both edges is that a public hostname the primary's edge routes
-  # and the secondary's does not answers 404 for about half of its requests
-  # (#6827): tools/guards/cmd/edge-hosts holds that every hostname the kit
-  # routes on the primary is routed on the secondary too.
-  gateway_lb_primary_weight = 1
-
-  # NET-183: the edge node pool (NET-181) is the only member set of the four
-  # pools. The control-plane and worker members are gone; on an existing
-  # Sovereign the count index of every edge member moves, so tofu replaces
-  # those members once (NET-184 keys them by node).
-  gateway_lb_members = [for e in local.edge_nodes : {
-    ip      = huaweicloud_compute_instance.edge["${e.region}-${e.index}"].access_ip_v4
-    primary = e.region == local.region_keys[0]
-  }]
-
   # #4053 console-isolation gate (Refs #4431 #4212). When "true" (default) the
-  # dedicated console ELB stack is created; "false" drops it to save one EIP on
-  # a 3-EIP single-region validation prov. The member resources fan out per
-  # edge node, so their count is the edge node count multiplied by the gate
-  # (0 → no members when isolation is off).
+  # dedicated console ELB stack is created in every region; "false" drops it
+  # to save one EIP per region on a validation prov.
   console_isolation_on = var.console_isolation_enabled == "true"
-  console_member_count = local.console_isolation_on ? length(local.gateway_lb_members) : 0
-}
-
-# Gateway ELB members: ALL regions' edge nodes, and no other node (NET-183).
-# With cilium 1.19.3's gateway-api hostNetwork mode (#4706), cilium-envoy (a
-# hostNetwork DaemonSet) binds node:443/:80 on every edge node (NET-182), so
-# every edge node is a valid member at the DURABLE host ports — correct from Phase-0 apply, no placeholder, no
-# post-convergence nodePort discovery, no nodePort anywhere (§854).
-# #5244: peer-region nodes are cross-VPC IP-type members (subnet_id omitted —
-# the ELB reaches them over the mesh VPC peering), so a region-a kill leaves
-# the health-checked region-b members serving the EIP.
-# catalyst-api (post_handover_gateway_elb.go) only heals member-SET drift
-# (node churn from the autoscaler) at these same ports.
-resource "huaweicloud_elb_member" "https" {
-  count         = length(local.gateway_lb_members)
-  pool_id       = huaweicloud_elb_pool.https.id
-  address       = local.gateway_lb_members[count.index].ip
-  protocol_port = var.gateway_member_port_https
-  subnet_id     = local.gateway_lb_members[count.index].primary ? huaweicloud_vpc_subnet.region[local.region_keys[0]].ipv4_subnet_id : null
-  weight        = local.gateway_lb_members[count.index].primary ? local.gateway_lb_primary_weight : var.secondary_region_lb_weight
-}
-
-resource "huaweicloud_elb_member" "http" {
-  count         = length(local.gateway_lb_members)
-  pool_id       = huaweicloud_elb_pool.http.id
-  address       = local.gateway_lb_members[count.index].ip
-  protocol_port = var.gateway_member_port_http
-  subnet_id     = local.gateway_lb_members[count.index].primary ? huaweicloud_vpc_subnet.region[local.region_keys[0]].ipv4_subnet_id : null
-  weight        = local.gateway_lb_members[count.index].primary ? local.gateway_lb_primary_weight : var.secondary_region_lb_weight
 }
 
 resource "huaweicloud_elb_monitor" "https" {
-  pool_id     = huaweicloud_elb_pool.https.id
+  count       = length(local.region_keys)
+  pool_id     = huaweicloud_elb_pool.https[count.index].id
   protocol    = "TCP"
   port        = var.gateway_member_port_https
   interval    = 10
@@ -2037,13 +2084,24 @@ resource "huaweicloud_elb_monitor" "https" {
   max_retries = 3
 }
 
+moved {
+  from = huaweicloud_elb_monitor.https
+  to   = huaweicloud_elb_monitor.https[0]
+}
+
 resource "huaweicloud_elb_monitor" "http" {
-  pool_id     = huaweicloud_elb_pool.http.id
+  count       = length(local.region_keys)
+  pool_id     = huaweicloud_elb_pool.http[count.index].id
   protocol    = "TCP"
   port        = var.gateway_member_port_http
   interval    = 10
   timeout     = 5
   max_retries = 3
+}
+
+moved {
+  from = huaweicloud_elb_monitor.http
+  to   = huaweicloud_elb_monitor.http[0]
 }
 
 # ── #4053 — Dedicated CONSOLE ELB (poison-proof gateway isolation) ───────────
@@ -2057,49 +2115,45 @@ resource "huaweicloud_elb_monitor" "http" {
 # clusters/_template/sovereign-tls/cilium-gateway-console.yaml) with stable
 # backends only.
 #
-# This ELB does TCP passthrough (public :443/:80 → console gateway Service
-# nodePort). Because the ELB TCP listener is dumb L4 passthrough (no SNI —
-# Huawei SNI requires terminating TLS at the ELB, which would break the
-# in-cluster per-prov cert model), the console needs its OWN public EIP:
-# console./api.<fqdn> A-records point at THIS ELB's EIP, while the wildcard
-# *.<fqdn> points at the RESTORED gateway ELB EIP (elb_primary, #4690).
-# DNS split is owned by core/pool-domain-manager (consoleLoadBalancerIP) +
-# the catalyst-api handover. Byte-identical design to the Hetzner console LB
+# This ELB does TCP passthrough (public :443/:80 → the console gateway's host
+# ports node:8443/:8080 on the edge nodes, #4715 — never a nodePort). Because
+# the ELB TCP listener is dumb L4 passthrough (no SNI — Huawei SNI requires
+# terminating TLS at the ELB, which would break the in-cluster per-prov cert
+# model), the console needs its OWN public EIP: console./api.<fqdn> A-records
+# point at the primary region's console EIP, while the wildcard *.<fqdn>
+# points at the primary region's gateway EIP (elb_primary[0], #4690). DNS
+# split is owned by core/pool-domain-manager (consoleLoadBalancerIP) + the
+# catalyst-api handover. Byte-identical design to the Hetzner console LB
 # (infra/providers/hetzner).
 #
-# NOTE (#4690): the console ELB members below still target the console gateway
-# Service on :443/:80 — that is the SAME no-CCM-Huawei bug the gateway ELB just
-# fixed (ELB→node:443 does not route without a CCM), so console isolation
-# (console_isolation_enabled=true) currently needs the same nodePort-reconcile
-# treatment. Out of scope for this gateway foundation-fix; tracked as a
-# same-class follow-up. The common single-region validation path runs
-# console_isolation_enabled=false (console collapses onto the gateway ELB via
-# the pool-domain-manager DNS fallback), which is unaffected.
+# NET-184: like the gateway stack, the console stack is one ELB per region,
+# counted over local.region_keys when console isolation is on. Index 0 is the
+# previous release's single console stack, unchanged.
 
 resource "huaweicloud_vpc_eip" "elb_console" {
-  count = local.console_isolation_on ? 1 : 0
+  count = local.console_isolation_on ? length(local.region_keys) : 0
   publicip {
     type = "5_bgp"
   }
   bandwidth {
     share_type  = "PER"
-    name        = "${local.name_prefix}-elb-console-bw"
+    name        = "${local.elb_name_prefix[count.index]}-elb-console-bw"
     size        = 300
     charge_mode = "traffic"
   }
 }
 
 resource "huaweicloud_elb_loadbalancer" "console" {
-  count             = local.console_isolation_on ? 1 : 0
-  name              = "${local.name_prefix}-elb-console"
-  vpc_id            = huaweicloud_vpc.region[local.region_keys[0]].id
-  ipv4_subnet_id    = huaweicloud_vpc_subnet.region[local.region_keys[0]].ipv4_subnet_id
-  ipv4_eip_id       = huaweicloud_vpc_eip.elb_console[0].id
-  availability_zone = [local.region_az[local.region_keys[0]]]
+  count             = local.console_isolation_on ? length(local.region_keys) : 0
+  name              = "${local.elb_name_prefix[count.index]}-elb-console"
+  vpc_id            = huaweicloud_vpc.region[local.region_keys[count.index]].id
+  ipv4_subnet_id    = huaweicloud_vpc_subnet.region[local.region_keys[count.index]].ipv4_subnet_id
+  ipv4_eip_id       = huaweicloud_vpc_eip.elb_console[count.index].id
+  availability_zone = [local.region_az[local.region_keys[count.index]]]
   description       = "Catalyst Sovereign ${var.sovereign_fqdn} — #4053 dedicated CONSOLE gateway 443→8443 + 80→8080 passthrough (#4682/#4715)"
 
-  # #5244 — same cross-VPC backend rationale as elb_primary above: the console
-  # EIP must keep serving from peer-region nodes when the primary region dies.
+  # Same as the gateway ELB above: kept as it was so that the primary's
+  # existing console balancer is not updated.
   cross_vpc_backend = length(local.region_keys) > 1 ? true : null
 
   # Immutable-field churn guards: the huaweicloud provider sends null/empty for
@@ -2117,72 +2171,52 @@ resource "huaweicloud_elb_loadbalancer" "console" {
 }
 
 resource "huaweicloud_elb_pool" "console_https" {
-  count           = local.console_isolation_on ? 1 : 0
-  name            = "${local.name_prefix}-elb-pool-console-https"
+  count           = local.console_isolation_on ? length(local.region_keys) : 0
+  name            = "${local.elb_name_prefix[count.index]}-elb-pool-console-https"
   protocol        = "TCP"
   lb_method       = "ROUND_ROBIN"
-  loadbalancer_id = huaweicloud_elb_loadbalancer.console[0].id
+  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id
   description     = "cilium-gateway-console LoadBalancer Service targets on port 443"
 }
 
 resource "huaweicloud_elb_pool" "console_http" {
-  count           = local.console_isolation_on ? 1 : 0
-  name            = "${local.name_prefix}-elb-pool-console-http"
+  count           = local.console_isolation_on ? length(local.region_keys) : 0
+  name            = "${local.elb_name_prefix[count.index]}-elb-pool-console-http"
   protocol        = "TCP"
   lb_method       = "ROUND_ROBIN"
-  loadbalancer_id = huaweicloud_elb_loadbalancer.console[0].id
+  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id
   description     = "cilium-gateway-console LoadBalancer Service targets on port 80"
 }
 
 resource "huaweicloud_elb_listener" "console_https" {
-  count           = local.console_isolation_on ? 1 : 0
-  loadbalancer_id = huaweicloud_elb_loadbalancer.console[0].id
-  name            = "${local.name_prefix}-elb-listener-console-https"
+  count           = local.console_isolation_on ? length(local.region_keys) : 0
+  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id
+  name            = "${local.elb_name_prefix[count.index]}-elb-listener-console-https"
   protocol        = "TCP"
   protocol_port   = 443
-  default_pool_id = huaweicloud_elb_pool.console_https[0].id
+  default_pool_id = huaweicloud_elb_pool.console_https[count.index].id
   idle_timeout    = 60
   description     = "TCP passthrough — cilium-gateway-console terminates TLS at :443"
 }
 
 resource "huaweicloud_elb_listener" "console_http" {
-  count           = local.console_isolation_on ? 1 : 0
-  loadbalancer_id = huaweicloud_elb_loadbalancer.console[0].id
-  name            = "${local.name_prefix}-elb-listener-console-http"
+  count           = local.console_isolation_on ? length(local.region_keys) : 0
+  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id
+  name            = "${local.elb_name_prefix[count.index]}-elb-listener-console-http"
   protocol        = "TCP"
   protocol_port   = 80
-  default_pool_id = huaweicloud_elb_pool.console_http[0].id
+  default_pool_id = huaweicloud_elb_pool.console_http[count.index].id
   idle_timeout    = 60
   description     = "TCP passthrough — console HTTP→HTTPS redirect"
 }
 
-# Console ELB members: the SAME mesh-wide edge node set as the primary ELB
-# (#5244 — the console EIP black-holed on region-kill for the same
-# region-a-only-membership root cause; NET-183 — edge nodes only). The console
-# gateway binds node:8443/:8080 (host ports, NOT nodePorts — #4715) on every
-# edge node in every region; peer-region edge nodes are cross-VPC IP-type
-# members like the gateway's.
-resource "huaweicloud_elb_member" "console_https" {
-  count         = local.console_member_count
-  pool_id       = huaweicloud_elb_pool.console_https[0].id
-  address       = local.gateway_lb_members[count.index].ip
-  protocol_port = 8443
-  subnet_id     = local.gateway_lb_members[count.index].primary ? huaweicloud_vpc_subnet.region[local.region_keys[0]].ipv4_subnet_id : null
-  weight        = local.gateway_lb_members[count.index].primary ? local.gateway_lb_primary_weight : var.secondary_region_lb_weight
-}
-
-resource "huaweicloud_elb_member" "console_http" {
-  count         = local.console_member_count
-  pool_id       = huaweicloud_elb_pool.console_http[0].id
-  address       = local.gateway_lb_members[count.index].ip
-  protocol_port = 8080
-  subnet_id     = local.gateway_lb_members[count.index].primary ? huaweicloud_vpc_subnet.region[local.region_keys[0]].ipv4_subnet_id : null
-  weight        = local.gateway_lb_members[count.index].primary ? local.gateway_lb_primary_weight : var.secondary_region_lb_weight
-}
-
+# Console ELB members: none here either. The cloud controller writes the
+# console pools like the gateway's (that region's edge nodes, host ports
+# node:8443/:8080, NOT nodePorts — #4715); the console members of the previous
+# release are forgotten by the `removed` blocks above.
 resource "huaweicloud_elb_monitor" "console_https" {
-  count       = local.console_isolation_on ? 1 : 0
-  pool_id     = huaweicloud_elb_pool.console_https[0].id
+  count       = local.console_isolation_on ? length(local.region_keys) : 0
+  pool_id     = huaweicloud_elb_pool.console_https[count.index].id
   protocol    = "TCP"
   port        = 8443
   interval    = 10
@@ -2191,8 +2225,8 @@ resource "huaweicloud_elb_monitor" "console_https" {
 }
 
 resource "huaweicloud_elb_monitor" "console_http" {
-  count       = local.console_isolation_on ? 1 : 0
-  pool_id     = huaweicloud_elb_pool.console_http[0].id
+  count       = local.console_isolation_on ? length(local.region_keys) : 0
+  pool_id     = huaweicloud_elb_pool.console_http[count.index].id
   protocol    = "TCP"
   port        = 8080
   interval    = 10
@@ -2210,7 +2244,8 @@ resource "huaweicloud_elb_monitor" "console_http" {
 #   - nodeCIDR: the region's node subnet (region_subnet_cidr);
 #   - meshEndpoint: present only with more than one region; the region's
 #     control-plane EIP and the mesh dial port;
-#   - edgeAddress: the gateway ELB EIP, one for every region;
+#   - edgeAddress: the region's own gateway ELB EIP (local.edge_addresses,
+#     output edge_addresses);
 #   - egressAddresses: the region's NAT EIP (workers) and control-plane EIP;
 #   - controlPlaneAccess: adminCIDRs is var.admin_cidrs and
 #     provisionerCIDRs is var.provisioner_cidrs, the two lists that besides
@@ -2229,6 +2264,10 @@ locals {
   # value with that overhead taken off here drops every decrypted host
   # packet above it (tools/guards/cmd/cilium-mtu).
   node_interface_mtu = 1500
+
+  # NET-184 — each region's gateway ELB EIP, by region code (output
+  # edge_addresses; network_registry.regions[].edgeAddress).
+  edge_addresses = { for i, c in local.region_keys : c => huaweicloud_vpc_eip.elb_primary[i].address }
 
   network_registry_separation = (
     length(var.regions) > 1 && length(distinct([for r in var.regions : r.cloud_region])) == length(var.regions) ? "site" :
@@ -2255,7 +2294,7 @@ locals {
           nodeCIDR        = local.region_subnet_cidr[c]
           podCIDR         = local.region_cluster_cidr[c]
           serviceCIDR     = local.region_service_cidr[c]
-          edgeAddress     = huaweicloud_vpc_eip.elb_primary.address
+          edgeAddress     = local.edge_addresses[c]
           egressAddresses = [huaweicloud_vpc_eip.nat[c].address, huaweicloud_vpc_eip.cp[c].address]
         },
         {

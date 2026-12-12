@@ -125,12 +125,27 @@ type FrontDoorInput struct {
 	Creds         ProviderCreds
 	CloudRegion   string
 	SovereignFQDN string
-	Door          string // "gateway" | "console"
-	PrimaryIPs    []string
-	// PeerIPs are the nodes of the other regions. nil: the caller does not
-	// know them, and the adapter keeps every member that is not in the
-	// network of the load balancer.
-	PeerIPs    []string
+	// DeploymentID, RegionKey and PrimaryRegionKey name the door exactly:
+	// the deployment id is part of every resource name, and the region key
+	// of the caller's region and of the primary region ("hw-<code>-rtz-prod",
+	// the kit's SOVEREIGN_REGION_KEY and SOVEREIGN_PRIMARY_REGION) pick the
+	// region's load balancer.
+	DeploymentID     string
+	RegionKey        string
+	PrimaryRegionKey string
+	Door             string // "gateway" | "console"
+	PrimaryIPs       []string
+	// PeerIPs are members the sweep keeps besides PrimaryIPs. Empty (not
+	// nil): the pools hold exactly PrimaryIPs. nil: the caller does not know
+	// them, and the adapter keeps every member that is not in the network of
+	// the load balancer.
+	PeerIPs []string
+	// OwnNetwork, with PeerIPs nil, is the caller region's node network, a
+	// CIDR: the sweep leaves every member whose address is outside it (a
+	// member of another region) and removes a stale member inside it. Empty:
+	// the adapter tells the other regions' members by its own rule (above).
+	// It is ignored when PeerIPs is not nil.
+	OwnNetwork string
 	HTTPSPort  int
 	HTTPPort   int
 	SweepStale bool

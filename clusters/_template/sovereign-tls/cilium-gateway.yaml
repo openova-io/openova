@@ -217,9 +217,13 @@ spec:
   # `io.cilium.gateway/owning-gateway: cilium-gateway` label — NO manual
   # `spec.infrastructure.labels` needed), and a RESTORED Huawei ELB
   # (infra/providers/huawei/main.tf `elb_primary`, its OWN routable EIP)
-  # forwards public :443/:80 → node:<gateway-Service-nodePort>. The nodePort
-  # is discovered + reconciled onto the ELB members post-convergence by
-  # catalyst-api (bootstrap/api post_handover_gateway_elb.go). On Hetzner
+  # forwards public :443/:80 to the edge nodes' :443/:80, where cilium-envoy
+  # listens because kit slot 01 turns gatewayAPI.hostNetwork on for Huawei
+  # (bootstrap-kit/01-cilium.yaml, #4706; never a nodePort; "hostNetwork
+  # OFF" above and in the NOTE below is the Hetzner path).
+  # Since NET-184 each region has its own gateway ELB; OpenTofu creates it
+  # with an empty pool and the region's cloud controller (kit slot 55c) is the
+  # one writer of its members, that region's edge nodes only. On Hetzner
   # hcloud-ccm materialises the Service LB directly (no ELB, no pool).
   # NOTE: listeners serve the standard 80/443 (#4682) — hostNetwork is OFF,
   # so cilium-envoy never does a host bind and the cilium-agent BPF

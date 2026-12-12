@@ -4,7 +4,7 @@
 .github/workflows/check-adoption-endpoint-region.yaml	1
 .github/workflows/check-cloudinit-primary-kubeconfig-capture.yaml	2
 .github/workflows/check-freshprov-image-registry.yaml	3
-.github/workflows/check-gateway-lb-active-standby.yaml	4
+.github/workflows/check-gateway-lb-active-standby.yaml	2
 .github/workflows/cloud-init-size.yaml	1
 .github/workflows/dod.yaml	9
 .github/workflows/preflight-bootstrap-kit.yaml	1
@@ -113,7 +113,6 @@ products/catalyst/bootstrap/api/internal/handler/k8s.go	2
 products/catalyst/bootstrap/api/internal/handler/parent_domains.go	1
 products/catalyst/bootstrap/api/internal/handler/phase1_watch.go	2
 products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go	3
-products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go	23
 products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go	2
 products/catalyst/bootstrap/api/internal/handler/rbac_audit.go	1
 products/catalyst/bootstrap/api/internal/handler/sovereign_secondary_kubeconfig.go	1
@@ -241,7 +240,7 @@ scripts/check-adoption-endpoint-region.sh	11
 scripts/check-chart-renders-self-only.sh	2
 scripts/check-cloudinit-primary-kubeconfig-capture.sh	14
 scripts/check-freshprov-image-registry.sh	2
-scripts/check-gateway-lb-active-standby.sh	5
+scripts/check-gateway-lb-active-standby.sh	1
 scripts/check-live-gateway-host-ports.sh	8
 scripts/check-machine-plane.py	16
 scripts/check-mothership-proxy-image-path.sh	11

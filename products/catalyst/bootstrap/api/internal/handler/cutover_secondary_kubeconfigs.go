@@ -18,8 +18,8 @@
 // mothership → forwarded at handover via POST /sovereign/secondary-
 // kubeconfig, #3991; server host healed to the VPC-routable private IP,
 // #4000). That store is the SAME mechanism ClusterMesh establish
-// (buildRegionSlots), the #5244 gateway-ELB reconciler and the #5261
-// stalled-HR force-reconcile use to reach region-B — no new credential
+// (buildRegionSlots) and the #5261 stalled-HR force-reconcile use to
+// reach region-B — no new credential
 // contract is invented here.
 //
 // This file bridges that store to the step Jobs: at every cutover run

@@ -17,7 +17,12 @@
 # internal/objectstorage/s3/ package).
 
 terraform {
-  required_version = ">= 1.6.0"
+  # 1.10.0: main.tf forgets the load-balancer members of the previous release
+  # with `removed` blocks whose lifecycle says destroy = false. OpenTofu's
+  # CHANGELOG for v1.10.0: "`removed` blocks can now include `lifecycle` and
+  # `provisioner` configuration" (#2556); the `removed` block itself came in
+  # v1.7.0 (#1158). The workflow infra-huawei-tofu pins 1.11.6.
+  required_version = ">= 1.10.0"
 
   required_providers {
     huaweicloud = {

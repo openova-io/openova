@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -42,6 +43,17 @@ const (
 	// requestName is the one key every Node event is mapped to: each reconcile
 	// lists all member nodes, so one queued key covers any number of events.
 	requestName = "front-doors"
+)
+
+// The network registry that the parent writes into every region at hand-over
+// and repairs after (lifecycle.NetworkRegistry*; the kit's slot 12b reads it
+// too): its regions[].nodeCIDR is the node subnet of each region
+// (infra/providers/PROVIDER-INTERFACE.md). A test ties these names to the
+// writer's.
+const (
+	registryNamespace = "flux-system"
+	registryName      = "sovereign-network-registry"
+	registryKey       = "NETWORK_REGISTRY_JSON"
 )
 
 // door is one load balancer in front of the nodes, with the host ports its
@@ -101,13 +113,27 @@ type Reconciler struct {
 	InsecureTLS   string
 	SovereignFQDN string
 	CloudRegion   string
+	// DeploymentID, RegionKey and PrimaryRegionKey name this region's doors
+	// exactly (the adapter's frontDoorNames): the deployment id, this region's
+	// key hw-<region code>-rtz-prod and the primary region's key, which the
+	// kit carries as SOVEREIGN_DEPLOYMENT_ID, SOVEREIGN_REGION_KEY and
+	// SOVEREIGN_PRIMARY_REGION.
+	DeploymentID     string
+	RegionKey        string
+	PrimaryRegionKey string
 	// Namespace is the controller's own namespace, the one of the status
 	// ConfigMap.
 	Namespace string
 	// RouteCronJob, when set, is the CronJob of the route reconciler: every
 	// reconcile that changes the member set starts one Job of it.
 	RouteCronJob *types.NamespacedName
-	Now          func() time.Time
+	// SweepPeerRegionMembers, when true, converges each door to exactly this
+	// region's member nodes and so removes the members of the other regions.
+	// False, the default: the controller owns this region's members only and
+	// leaves every member outside this region's node network. It is turned on
+	// once every region's own door serves (the runbook's ordered hand-over).
+	SweepPeerRegionMembers bool
+	Now                    func() time.Time
 }
 
 // SetupWithManager watches the Nodes. Every event that passes the predicate
@@ -207,7 +233,18 @@ func newerVersion(a, b string) bool {
 // Reconcile lists the member nodes, converges both doors to their addresses,
 // starts the route Job and writes the status ConfigMap. It returns an error,
 // and so is retried, when a door call fails for any reason other than an
-// absent load balancer, or when the Job or the status cannot be written.
+// absent load balancer, or when the Job cannot be started. The pass's own
+// result decides the retry: a status ConfigMap that cannot be written is
+// logged and neither fails the pass nor queues it again.
+//
+// The controller owns this region's members. By default it passes no peers
+// list (nil) and this region's node network from the network registry: the
+// sweep leaves every member outside that network (a node of another region)
+// and removes a stale member inside it. Without that network (no registry, or
+// no valid nodeCIDR for this region) the pass adds this region's member nodes
+// and removes no member: it cannot classify one. With SweepPeerRegionMembers the peers
+// list passed is empty, never nil, so the sweep removes every member that is
+// not a member node of this region, the other regions' too.
 func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	var nodes corev1.NodeList
 	if err := r.Nodes.List(ctx, &nodes, client.MatchingLabelsSelector{Selector: r.Selector}); err != nil {
@@ -235,21 +272,38 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		if err == nil {
 			creds[provisioner.CloudAPIInsecureTLSKey] = r.InsecureTLS
 		}
+		peers, own, sweep := []string{}, "", true
+		if !r.SweepPeerRegionMembers {
+			peers = nil
+			var note string
+			if own, note = r.ownNetwork(ctx); note != "" {
+				// Without this region's node network a member that is not a
+				// member node cannot be told this region's stale one from
+				// another region's: this pass removes none.
+				sweep = false
+				ctrl.LoggerFrom(ctx).Info(note + "; this pass adds this region's members and removes none")
+			}
+		}
 		for _, d := range doors {
 			if err != nil {
 				results[d.name] = err
 				continue
 			}
 			_, callErr := r.Doors.ReconcileFrontDoor(ctx, providers.FrontDoorInput{
-				Creds:         providers.ProviderCreds{Raw: maps.Clone(creds)},
-				CloudRegion:   r.CloudRegion,
-				SovereignFQDN: r.SovereignFQDN,
-				Door:          d.name,
-				PrimaryIPs:    members,
-				HTTPSPort:     d.httpsPort,
-				HTTPPort:      d.httpPort,
-				SweepStale:    true,
-				Progress:      func(msg string) { ctrl.LoggerFrom(ctx).Info(msg, "door", d.name) },
+				Creds:            providers.ProviderCreds{Raw: maps.Clone(creds)},
+				CloudRegion:      r.CloudRegion,
+				SovereignFQDN:    r.SovereignFQDN,
+				DeploymentID:     r.DeploymentID,
+				RegionKey:        r.RegionKey,
+				PrimaryRegionKey: r.PrimaryRegionKey,
+				Door:             d.name,
+				PrimaryIPs:       members,
+				PeerIPs:          peers,
+				OwnNetwork:       own,
+				HTTPSPort:        d.httpsPort,
+				HTTPPort:         d.httpPort,
+				SweepStale:       sweep,
+				Progress:         func(msg string) { ctrl.LoggerFrom(ctx).Info(msg, "door", d.name) },
 			})
 			results[d.name] = callErr
 			if callErr != nil && !errors.Is(callErr, providers.ErrNoFrontDoor) {
@@ -267,9 +321,54 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	if err := r.writeStatus(ctx, members, newest, results); err != nil {
-		failed = append(failed, err)
+		ctrl.LoggerFrom(ctx).Error(err, "the status ConfigMap was not written; the pass's own result decides the retry")
 	}
 	return reconcile.Result{}, errors.Join(failed...)
+}
+
+// ownNetwork returns this region's node network, the nodeCIDR of this
+// region's entry of the network registry. It returns "" and a note saying why
+// when the registry is absent (a Sovereign before its hand-over) or
+// unreadable, or holds no valid network for this region; the pass then removes
+// no member. Read on every pass, so a
+// registry written after the start is used from the next one.
+func (r *Reconciler) ownNetwork(ctx context.Context) (string, string) {
+	var cm corev1.ConfigMap
+	if err := r.Live.Get(ctx, types.NamespacedName{Namespace: registryNamespace, Name: registryName}, &cm); err != nil {
+		return "", fmt.Sprintf("the network registry %s/%s is not readable: %v", registryNamespace, registryName, err)
+	}
+	var reg struct {
+		Regions []struct {
+			Code     string `json:"code"`
+			NodeCIDR string `json:"nodeCIDR"`
+		} `json:"regions"`
+	}
+	if err := json.Unmarshal([]byte(cm.Data[registryKey]), &reg); err != nil {
+		return "", fmt.Sprintf("the network registry's %s is not JSON: %v", registryKey, err)
+	}
+	code := regionCode(r.RegionKey)
+	for _, entry := range reg.Regions {
+		if c := strings.TrimSpace(entry.Code); c == "" || (c != code && c != r.RegionKey) {
+			continue
+		}
+		cidr := strings.TrimSpace(entry.NodeCIDR)
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return "", fmt.Sprintf("the network registry's node network %q of region %q is not a CIDR", cidr, entry.Code)
+		}
+		return cidr, ""
+	}
+	return "", fmt.Sprintf("the network registry holds no region %q", code)
+}
+
+// regionCode returns the region code of a canonical region key
+// "<provider>-<code>-<building block>-<environment type>" (hw-me-east-215-a-rtz-prod
+// gives me-east-215-a); a key of another shape is returned as it is.
+func regionCode(key string) string {
+	parts := strings.Split(strings.TrimSpace(key), "-")
+	if len(parts) < 4 {
+		return strings.TrimSpace(key)
+	}
+	return strings.Join(parts[1:len(parts)-2], "-")
 }
 
 // readCredentials reads one credential key per file of dir, trimmed. Names
