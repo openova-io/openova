@@ -15382,7 +15382,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, CTL-110, FND-032, SOV-130, SOV-170, SVC-220]
-  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-107, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, CLD-144, CLD-162, CLD-171, CLD-173, CLD-176, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-152, SOV-175, SOV-180, SOV-181, SOV-225, SOV-230, SOV-240, SOV-260, SOV-310, SOV-323, SOV-330, SOV-331, SOV-335, SOV-338, SOV-342, SOV-405, SOV-410, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-292, NET-011, NET-020, NET-071, NET-110, NET-131, NET-132, NET-185, NET-212, NET-254, NET-310, SVC-280, SVC-300, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CTL-710, CMP-032, CMP-045, CMP-072, CMP-075, CMP-081, CMP-083, CMP-091, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-202, AIP-120, AIP-160, AIP-181, AIP-201, AIP-227, AIP-270, AIP-321, INF-054, INF-060, ACC-109, ACC-121, PRD-208, PRD-306, PRD-308, PRD-511]
+  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-107, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, CLD-144, CLD-162, CLD-171, CLD-173, CLD-176, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-152, SOV-175, SOV-180, SOV-181, SOV-225, SOV-230, SOV-240, SOV-260, SOV-310, SOV-323, SOV-330, SOV-331, SOV-335, SOV-338, SOV-342, SOV-405, SOV-410, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-292, NET-011, NET-020, NET-071, NET-110, NET-131, NET-132, NET-185, NET-212, NET-254, NET-310, SVC-280, SVC-300, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CTL-710, CMP-032, CMP-045, CMP-072, CMP-075, CMP-081, CMP-083, CMP-091, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-122, BSS-202, AIP-120, AIP-160, AIP-181, AIP-201, AIP-227, AIP-270, AIP-321, INF-054, INF-060, ACC-109, ACC-121, PRD-208, PRD-306, PRD-308, PRD-511]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -30468,7 +30468,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CTL-120, CTL-130, CTL-162]
-  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-151, CLD-152, CLD-168, CLD-175, SOV-035, SOV-151, SOV-180, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-340, SOV-430, SOV-760, SEC-060, SEC-218, SEC-234, SEC-242, NET-071, NET-196, NET-224, SVC-040, SVC-060, SVC-130, SVC-138, SVC-185, SVC-200, SVC-205, SVC-220, SVC-260, SVC-261, SVC-300, CTL-020, CTL-038, CTL-041, CTL-045, CTL-150, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-141, BSS-201, BSS-202, AIP-111, AIP-120, AIP-156, AIP-157, AIP-160, AIP-181, AIP-226, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-308, PRD-501, PRD-508]
+  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-151, CLD-152, CLD-168, CLD-175, SOV-035, SOV-151, SOV-180, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-340, SOV-430, SOV-760, SEC-060, SEC-218, SEC-234, SEC-242, NET-071, NET-196, NET-224, SVC-040, SVC-060, SVC-130, SVC-138, SVC-185, SVC-200, SVC-205, SVC-220, SVC-260, SVC-261, SVC-300, CTL-020, CTL-038, CTL-041, CTL-045, CTL-150, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-122, BSS-141, BSS-201, BSS-202, AIP-111, AIP-120, AIP-156, AIP-157, AIP-160, AIP-181, AIP-226, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-308, PRD-501, PRD-508]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/marketplace_settings.go
   - products/catalyst/bootstrap/api/internal/intent/settings.go
@@ -30499,7 +30499,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-220]
-  after: [CTL-223, SOV-760, SVC-040, SVC-300, CTL-045, CTL-180, CTL-190, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [CTL-223, SOV-760, SVC-040, SVC-300, CTL-045, CTL-180, CTL-190, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/console_ui.go
   - products/catalyst/bootstrap/api/internal/intent/settings.go
@@ -36921,7 +36921,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-104, BSS-105, BSS-109]
-  after: [SOV-760, NET-041, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-330, CTL-345, CTL-710, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-050, BSS-141, BSS-201, BSS-202, AIP-120, AIP-160, AIP-181, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [SOV-760, NET-041, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-330, CTL-345, CTL-710, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-050, BSS-122, BSS-141, BSS-201, BSS-202, AIP-120, AIP-160, AIP-181, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - core/services/catalog/handlers/routes.go
   - core/services/catalog/handlers/handlers.go
@@ -37184,6 +37184,7 @@ packages:
   after: [FND-011]
   touches:
   - clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml
+  - docs/contracts/C9-mutating-routes.yaml
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/BSS-122.yaml
   - docs/ledger/plan/found/BSS-122.md
@@ -37204,10 +37205,13 @@ packages:
   - products/chargeback/internal/api/account_integration_test.go
   - products/chargeback/internal/api/gateways_integration_test.go
   - products/chargeback/internal/api/respond.go
+  - products/chargeback/internal/api/server.go
   - products/chargeback/internal/api/statements.go
   - products/chargeback/internal/api/wallet_decides_integration_test.go
   - products/chargeback/internal/api/wallet_integration_test.go
   - products/chargeback/internal/api/wallet_minor_unit_integration_test.go
+  - products/chargeback/internal/api/walletresolve.go
+  - products/chargeback/internal/api/walletresolve_integration_test.go
   - products/chargeback/internal/commercial/intents.go
   - products/chargeback/internal/config/config.go
   - products/chargeback/internal/config/config_test.go
@@ -37221,6 +37225,7 @@ packages:
   - products/chargeback/internal/store/export_test.go
   - products/chargeback/internal/store/invoicing.go
   - products/chargeback/internal/store/migration_wallet_attempt.go
+  - products/chargeback/internal/store/migration_walletasks_integration_test.go
   - products/chargeback/internal/store/models.go
   - products/chargeback/internal/store/selfservice.go
   - products/chargeback/internal/store/statements.go
@@ -37228,9 +37233,12 @@ packages:
   - products/chargeback/internal/store/wallet_exact_integration_test.go
   - products/chargeback/internal/store/wallet_exact_test.go
   - products/chargeback/internal/store/wallet_guard_integration_test.go
+  - products/chargeback/internal/store/walletask_counted_integration_test.go
   - products/chargeback/internal/store/walletattempt_integration_test.go
   - products/chargeback/internal/store/walletattempt_table_test.go
   - products/chargeback/internal/store/walletbooking.go
+  - products/chargeback/internal/store/walletmoney_test.go
+  - products/chargeback/internal/store/walletresolve.go
   - tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go
   - tests/acceptance/sovereign/internal/suite/check_bss_paid_statement_test.go
   resources: []
@@ -37242,7 +37250,7 @@ packages:
     expect: "1 1"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd products/chargeback && go vet ./cmd/chargeback ./internal/adapter/openova ./internal/api ./internal/config ./internal/settle ./internal/store && go test -count=1 ./internal/config ./internal/settle && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestWalletGatewayWiring|TestWalletDebitSettlesTheWholeBalanceOnce|TestWalletDebitAnswers|TestWalletDebitCombinations|TestWalletHasNoCallbackCardOrFeed|TestOrgSyncOrderID|TestWalletProviderCombinations|TestAccountCreditHasOneWriter|TestWalletStateTableIsTheREADME)$' ./cmd/chargeback ./internal/adapter/openova ./internal/config ./internal/store | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 9"
+    run: "set -o pipefail; cd products/chargeback && go vet ./cmd/chargeback ./internal/adapter/openova ./internal/api ./internal/config ./internal/settle ./internal/store && go test -count=1 ./internal/config ./internal/settle && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestWalletGatewayWiring|TestWalletDebitSettlesTheWholeBalanceOnce|TestWalletDebitAnswers|TestWalletDebitCombinations|TestWalletHasNoCallbackCardOrFeed|TestOrgSyncOrderID|TestWalletProviderCombinations|TestAccountCreditHasOneWriter|TestWalletStateTableIsTheREADME|TestAccountEndpointsAreOperatorOnly|TestWalletAttemptIsAskedAsWritten)$' ./cmd/chargeback ./internal/adapter/openova ./internal/api ./internal/config ./internal/store | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 11"
   - id: A2
     run: "set -o pipefail; bash scripts/helm-dep.sh build products/chargeback/chart >/dev/null && out=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true --set adapter.billingHook.walletProvider=commerce --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085)\" && v=\"$(printf '%s\\n' \"$out\" | yq '[.spec.template.spec.volumes[] | select(.projected.sources[].serviceAccountToken.audience == \"billing-wallet\") | .name] | join(\",\")')\" && k=\"$(printf '%s\\n' \"$out\" | yq '.spec.template.spec.containers[] | select(.env[].name == \"WALLET_PROVIDER\") | [([.env[] | select(.name == \"WALLET_PROVIDER\") | .value] | join(\",\")), ([.env[] | select(.name == \"BILLING_HOOK_BEARER_FILE\") | .value] | join(\",\")), ([.volumeMounts[] | select(.mountPath == \"/var/run/secrets/billing-wallet\") | .name] | join(\",\"))] | join(\" \")')\" && test -n \"$v\" && test \"$k\" = \"commerce /var/run/secrets/billing-wallet/token $v\" && def=\"$(helm template chargeback products/chargeback/chart --namespace chargeback --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 --show-only templates/deployment.yaml --set adapter.enabled=true)\" && p=\"$(printf '%s\\n' \"$def\" | yq '[.spec.template.spec.containers[].env[] | select(.name == \"WALLET_PROVIDER\") | .value] | join(\",\")')\" && n=\"$(printf '%s\\n' \"$def\" | yq '[(.spec.template.spec.volumes // [])[] | select(.projected.sources[].serviceAccountToken.audience == \"billing-wallet\")] | length')\" && test \"$p\" = internal && test \"$n\" = 0"
   - id: A3
@@ -37250,7 +37258,7 @@ packages:
   - id: A4
     run: "set -o pipefail; b=\"$(awk '$0 == \"- id: BSS-G07\" {f = 1; next} /^- id: / {f = 0} f' docs/ledger/gates.yaml)\" && printf '%s\\n' \"$b\" | grep -q -x -F '  state: expected-fail' && printf '%s\\n' \"$b\" | grep -q -x -F '  implementation: tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go' && printf '%s\\n' \"$b\" | grep -q -x -F '  delivered_by: BSS-122' && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: BSS-122') && cd tests/acceptance/sovereign && go vet ./internal/suite && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestPaidStatementCheck$' ./internal/suite | grep -c -E '^--- PASS: TestPaidStatementCheck ')\" && test \"$n\" = 1"
   - id: A5
-    run: "set -o pipefail; w=.github/workflows/build-chargeback.yaml; d=products/chargeback/internal; names='TestIntegrationWalletSettlesTheIssuedInvoice TestIntegrationWalletBooksADebitBillingAlreadyTook TestIntegrationWalletShortOfCreditLeavesTheInvoiceOpen TestIntegrationWalletOrganizationWithoutAnOrderStaysOpen TestIntegrationWalletTopUpBelongsToCommerce TestIntegrationWalletRecordedPaymentSettlesOnlyOpenInvoices TestIntegrationWalletOnlyTheWalletBooksASettledAnswer TestIntegrationWalletReissueAfterATopUpBooksAndResumes TestIntegrationWalletRefundedPaymentIsNotBookedTwice TestIntegrationWalletBillingFailureLeavesTheInvoiceIssued TestIntegrationWalletIntentCollectsAfterADecline TestIntegrationWalletExternalGatewaySettledKeepsTheRecordRoute TestIntegrationWalletLabelIsWrittenOnlyByTheBooking TestIntegrationPrepaidWalletDebitOnIssueAndTopUpCredit TestIntegrationWalletGuardHoldsEveryWriter TestIntegrationIssueSpendsNoEngineCreditOfAWalletOrganization TestIntegrationWalletAccountCreditIsRefusedWhereItIsWritten TestIntegrationWalletSettledWithoutAReferenceBooksNothing TestIntegrationWalletRefusesAnotherCurrencyBeforeAskingBilling TestIntegrationWalletAttemptRefusesBeforeTheDebit TestIntegrationWalletLegacyCreditIsDrainedBeforeTheWalletCollects TestIntegrationWalletLegacyCreditNeverRises TestIntegrationWalletFailedBookingHealsOnTheNextCall TestIntegrationWalletAttemptOneOpen TestIntegrationWalletReviewAmountOpenAtTheRetry TestIntegrationWalletReviewDuplicateNamingAnotherRow TestIntegrationWalletReviewWriterDuringTheBillingCall TestIntegrationWalletAttemptTable TestIntegrationWalletAttemptCannotHappen'; for t in $names; do n=\"$(cat $d/api/*_integration_test.go $d/store/*_integration_test.go $d/store/walletattempt_table_test.go | grep -c -E \"^func $t\\(t \\*testing\\.T\\) \\{\\$\")\" || true; test \"$n\" = 1 || { echo \"not declared exactly once: $t ($n)\" >&2; exit 1; }; done; rc=0; grep -q -E '^//(go:build| \\+build) ' $d/api/*_test.go $d/store/*_test.go || rc=$?; test \"$rc\" = 1 || { echo \"a build constraint hides tests of internal/api or internal/store\" >&2; exit 1; }; test \"$(awk '/^func Open\\(/ {f = 1} f && /^\\t\\tRequire\\(t\\)$/ {r = 1} f && /t\\.Skipf\\(/ {print r + 0; exit}' $d/testdb/testdb.go)\" = 1 && grep -q -x -F '\tif os.Getenv(EnvVar) == \"\" && os.Getenv(\"CI\") != \"\" {' $d/testdb/testdb.go && grep -q -F 't.Fatalf(\"%s is not set, and CI is' $d/testdb/testdb.go && grep -q -x -F '        image: postgres:16-alpine' $w && grep -q -x -F '          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable' $w && grep -q -x -F '          cd products/chargeback' $w && grep -q -x -F '          go test -count=1 -p 1 ./...' $w"
+    run: "set -o pipefail; w=.github/workflows/build-chargeback.yaml; d=products/chargeback/internal; names='TestIntegrationWalletSettlesTheIssuedInvoice TestIntegrationWalletBooksADebitBillingAlreadyTook TestIntegrationWalletShortOfCreditLeavesTheInvoiceOpen TestIntegrationWalletOrganizationWithoutAnOrderStaysOpen TestIntegrationWalletTopUpBelongsToCommerce TestIntegrationWalletRecordedPaymentSettlesOnlyOpenInvoices TestIntegrationWalletOnlyTheWalletBooksASettledAnswer TestIntegrationWalletReissueAfterATopUpBooksAndResumes TestIntegrationWalletRefundedPaymentIsNotBookedTwice TestIntegrationWalletBillingFailureLeavesTheInvoiceIssued TestIntegrationWalletIntentCollectsAfterADecline TestIntegrationWalletExternalGatewaySettledKeepsTheRecordRoute TestIntegrationWalletLabelIsWrittenOnlyByTheBooking TestIntegrationPrepaidWalletDebitOnIssueAndTopUpCredit TestIntegrationWalletGuardHoldsEveryWriter TestIntegrationIssueSpendsNoEngineCreditOfAWalletOrganization TestIntegrationWalletAccountCreditIsRefusedWhereItIsWritten TestIntegrationWalletSettledWithoutAReferenceBooksNothing TestIntegrationWalletRefusesAnotherCurrencyBeforeAskingBilling TestIntegrationWalletAttemptRefusesBeforeTheDebit TestIntegrationWalletLegacyCreditIsDrainedBeforeTheWalletCollects TestIntegrationWalletLegacyCreditNeverRises TestIntegrationWalletFailedBookingHealsOnTheNextCall TestIntegrationWalletAttemptOneOpen TestIntegrationWalletReviewAmountOpenAtTheRetry TestIntegrationWalletReviewDuplicateNamingAnotherRow TestIntegrationWalletReviewWriterDuringTheBillingCall TestIntegrationWalletAttemptTable TestIntegrationWalletAttemptCannotHappen TestIntegrationMoneyInvariantCatches TestIntegrationWalletResolveMismatch TestIntegrationWalletAskIsCountedBeforeBillingIsCalled TestIntegrationWalletAsksMigrationOverOldAttempts'; for t in $names; do n=\"$(cat $d/api/*_integration_test.go $d/store/*_integration_test.go $d/store/walletattempt_table_test.go $d/store/walletmoney_test.go | grep -c -E \"^func $t\\(t \\*testing\\.T\\) \\{\\$\")\" || true; test \"$n\" = 1 || { echo \"not declared exactly once: $t ($n)\" >&2; exit 1; }; done; rc=0; grep -q -E '^//(go:build| \\+build) ' $d/api/*_test.go $d/store/*_test.go || rc=$?; test \"$rc\" = 1 || { echo \"a build constraint hides tests of internal/api or internal/store\" >&2; exit 1; }; test \"$(awk '/^func Open\\(/ {f = 1} f && /^\\t\\tRequire\\(t\\)$/ {r = 1} f && /t\\.Skipf\\(/ {print r + 0; exit}' $d/testdb/testdb.go)\" = 1 && grep -q -x -F '\tif os.Getenv(EnvVar) == \"\" && os.Getenv(\"CI\") != \"\" {' $d/testdb/testdb.go && grep -q -F 't.Fatalf(\"%s is not set, and CI is' $d/testdb/testdb.go && grep -q -x -F '        image: postgres:16-alpine' $w && grep -q -x -F '          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable' $w && grep -q -x -F '          cd products/chargeback' $w && grep -q -x -F '          go test -count=1 -p 1 ./...' $w"
   rollback: revert
   adr: null
   due: null
@@ -37258,7 +37266,7 @@ packages:
     files: 70
     lines: 8800
   repeatable: false
-  ticket_rev: 6
+  ticket_rev: 7
   dropped: false
   delivers: On a Sovereign the engine settles each issued invoice of a billed Organization by one debit of the wallet of the order that created it, and books one wallet payment only when billing has taken the money.
 - id: BSS-123
@@ -40929,7 +40937,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [AIP-244, CTL-160, CTL-700]
-  after: [FND-011, CLD-106, CLD-107, CLD-121, CLD-162, SOV-180, SOV-181, SOV-430, SOV-760, NET-071, SVC-280, SVC-300, CTL-038, CTL-039, CTL-130, CTL-162, CTL-180, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-710, CMP-032, CMP-045, CMP-072, CMP-075, CMP-081, CMP-091, CMP-101, CMP-111, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-202, AIP-153, AIP-154, AIP-160, AIP-181, AIP-227, AIP-228, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [FND-011, CLD-106, CLD-107, CLD-121, CLD-162, SOV-180, SOV-181, SOV-430, SOV-760, NET-071, SVC-280, SVC-300, CTL-038, CTL-039, CTL-130, CTL-162, CTL-180, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-710, CMP-032, CMP-045, CMP-072, CMP-075, CMP-081, CMP-091, CMP-101, CMP-111, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-122, BSS-202, AIP-153, AIP-154, AIP-160, AIP-181, AIP-227, AIP-228, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/changeproposal/**
   - products/catalyst/bootstrap/api/internal/agenttoken/**
@@ -42870,7 +42878,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-035, CTL-160, INF-230]
-  after: [SOV-760, SVC-040, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [SOV-760, SVC-040, SVC-300, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/register.go
   - products/catalyst/bootstrap/api/internal/machines/routes/images.go
@@ -43282,7 +43290,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-320, INF-440, INF-450]
-  after: [CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109, ACC-121, ACC-122, PRD-308]
+  after: [CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109, ACC-121, ACC-122, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/runs.go
   - products/catalyst/bootstrap/api/internal/machines/routes/runs_test.go
@@ -43314,7 +43322,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-300, SVC-320, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109, ACC-121, ACC-131, ACC-132, PRD-308, PRD-504, PRD-512]
+  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-300, SVC-320, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109, ACC-121, ACC-131, ACC-132, PRD-308, PRD-504, PRD-512]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -43347,7 +43355,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-174, INF-240, INF-250, INF-330]
-  after: [FND-011, CLD-107, CLD-151, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [FND-011, CLD-107, CLD-151, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - infra/providers/huawei/day2/virtualmachine/**
   - infra/providers/local/day2/virtualmachine/**
@@ -43447,7 +43455,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [INF-135, INF-175, INF-455]
-  after: [CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, ACC-122, PRD-308]
+  after: [CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, ACC-122, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/intent.go
   - products/catalyst/bootstrap/api/internal/machines/routes/intent_test.go
@@ -43628,7 +43636,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [INF-510, INF-512, INF-513]
-  after: [CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109, ACC-121, ACC-122, PRD-308]
+  after: [CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-113, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109, ACC-121, ACC-122, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/kill.go
   - products/catalyst/bootstrap/api/internal/machines/routes/kill_test.go
@@ -45205,7 +45213,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-126, CTL-110, CTL-120, CTL-160, CTL-035, SEC-190]
-  after: [CTL-045, SOV-180, SOV-181, SOV-430, SOV-760, NET-071, SVC-300, CTL-038, CTL-039, CTL-180, CTL-190, CTL-195, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CTL-710, CMP-045, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, BSS-040, BSS-102, BSS-106, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
+  after: [CTL-045, SOV-180, SOV-181, SOV-430, SOV-760, NET-071, SVC-300, CTL-038, CTL-039, CTL-180, CTL-190, CTL-195, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CTL-710, CMP-045, CMP-072, CMP-081, CMP-091, CMP-101, CMP-111, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, BSS-040, BSS-102, BSS-106, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121, PRD-308]
   touches:
   - products/catalyst/bootstrap/api/internal/migration/**
   - products/catalyst/bootstrap/api/cmd/api/routes*.go
@@ -45408,7 +45416,7 @@ packages:
   size: M
   lane: CONTRACTS
   depends_on: [MIG-126, MIG-151, MIG-156]
-  after: [FND-011, FND-099, CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-203, AIP-227, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-103, ACC-104, ACC-109, ACC-121, PRD-308, PRD-504]
+  after: [FND-011, FND-099, CLD-107, SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-203, AIP-227, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-103, ACC-104, ACC-109, ACC-121, PRD-308, PRD-504]
   touches:
   - products/vm-migration/api/v1alpha1/migrationwave_types.go
   - products/vm-migration/api/v1alpha1/migration_types.go
@@ -46629,7 +46637,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [ACC-112, ACC-122]
-  after: [SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, PRD-308]
+  after: [SOV-760, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-122, BSS-202, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, PRD-308]
   touches:
   - products/catalyst/bootstrap/ui/src/widgets/cloud-list/ExecPanel.tsx
   - products/catalyst/bootstrap/api/internal/handler/k8s_exec.go
@@ -47002,7 +47010,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [ACC-122, ACC-203]
-  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, SVC-300, CTL-180, CTL-190, CTL-195, CTL-205, CTL-207, CTL-210, CTL-224, CTL-345, CTL-710, CMP-022, CMP-052, CMP-053, CMP-072, CMP-081, CMP-082, CMP-093, CMP-101, CMP-113, CMP-123, CMP-131, CMP-141, CMP-150, BSS-040, BSS-106, BSS-111, BSS-131, BSS-132, BSS-202, AIP-160, AIP-227, AIP-228, AIP-270, ACC-109, PRD-308]
+  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, SVC-300, CTL-180, CTL-190, CTL-195, CTL-205, CTL-207, CTL-210, CTL-224, CTL-345, CTL-710, CMP-022, CMP-052, CMP-053, CMP-072, CMP-081, CMP-082, CMP-093, CMP-101, CMP-113, CMP-123, CMP-131, CMP-141, CMP-150, BSS-040, BSS-106, BSS-111, BSS-122, BSS-131, BSS-132, BSS-202, AIP-160, AIP-227, AIP-228, AIP-270, ACC-109, PRD-308]
   touches:
   - core/controllers/access/internal/review/action.go
   - core/controllers/access/internal/broker/sessions.go
