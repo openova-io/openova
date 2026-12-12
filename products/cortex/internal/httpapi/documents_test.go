@@ -28,6 +28,8 @@ func (m *memStore) Source(_ context.Context, p []string, id string) (store.Sourc
 		return store.SourceAccess{Connector: "upload", Manager: slices.Contains(p, "group:hr-admins")}, nil
 	case "repo":
 		return store.SourceAccess{Connector: "git", Manager: true}, nil
+	case "site":
+		return store.SourceAccess{Connector: "web", Manager: true}, nil
 	}
 	return store.SourceAccess{}, store.ErrNotFound
 }

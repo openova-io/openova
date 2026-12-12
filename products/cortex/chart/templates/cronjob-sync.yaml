@@ -1,0 +1,132 @@
+{{- /*
+The scheduled syncs. A git or web source whose connector.schedule is set gets one CronJob, named
+<release>-sync-<the first 10 hex digits of the SHA-256 of the source's id>, that runs
+`cortex request-sync` at each time of the schedule, in UTC: one POST to the schedule route of the
+index process, http://<release>-results.<namespace>.svc:9091/internal/v1/sources/<id>/sync, with a
+token of the service account <release>-schedule for the audience cortex-internal, projected into
+the pod. The index process admits the token only from a pod of that source's CronJob and starts
+the sync as a sync asked from the console does, so no product route is called and the pod has no
+API token. The pods carry cortex.openova.io/role: schedule, so the release's egress policy leaves
+them to their own fence in templates/networkpolicy.yaml, which admits cluster DNS and the index pod
+on 9091 and nothing else of its own, whatever networkPolicy.enabled says.
+
+The schedule is five numeric fields split by one space, each a list of a number, a range or *,
+with an optional step; names and the @ forms are refused. internal/definitions checks the same
+forms. The render fails on a schedule those forms refuse, a range that starts past its end, a
+schedule on an upload source, a source id that is not one, an id named twice, and a release name
+that makes a CronJob name longer than 52 characters (the controller names each Job after it).
+Unbound, nothing renders: there is no index process to call.
+*/ -}}
+{{- $bindings := include "cortex.bindings" . | fromJsonArray }}
+{{- $numbers := list `[0-5]?[0-9]` `[01]?[0-9]|2[0-3]` `[1-9]|[12][0-9]|3[01]` `[1-9]|1[0-2]` `[0-6]` }}
+{{- $names := list "minute" "hour" "day of the month" "month" "day of the week" }}
+{{- $scheduled := list }}
+{{- $seen := dict }}
+{{- range $s := .Values.sources | default list }}
+{{- $schedule := dig "connector" "schedule" "" $s | toString }}
+{{- if $schedule }}
+{{- $id := dig "id" "" $s | toString }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{1,40}$" $id) }}{{ fail (printf "bp-cortex: sources[].id %q is not a source id" $id) }}{{ end }}
+{{- if hasKey $seen $id }}{{ fail (printf "bp-cortex: source %s is defined twice" $id) }}{{ end }}
+{{- $_ := set $seen $id true }}
+{{- $type := dig "connector" "type" "" $s | toString }}
+{{- if not (has $type (list "git" "web")) }}{{ fail (printf "bp-cortex: source %s: connector.schedule is for a git or web source, not %s" $id $type) }}{{ end }}
+{{- $fields := splitList " " $schedule }}
+{{- if ne (len $fields) 5 }}{{ fail (printf "bp-cortex: source %s: connector.schedule %q is not five fields of a cron schedule in UTC" $id $schedule) }}{{ end }}
+{{- range $i, $f := $fields }}
+{{- $n := printf "(%s)" (index $numbers $i) }}
+{{- $item := printf `(\*|%s(-%s)?)(/[1-9][0-9]?)?` $n $n }}
+{{- if not (regexMatch (printf "^%s(,%s)*$" $item $item) $f) }}
+{{- fail (printf "bp-cortex: source %s: the %s field %q of connector.schedule is not a list of numbers, ranges or *" $id (index $names $i) $f) }}
+{{- end }}
+{{- range $r := regexFindAll "[0-9]+-[0-9]+" $f -1 }}
+{{- $ends := splitList "-" $r }}
+{{- if gt (atoi (index $ends 0)) (atoi (index $ends 1)) }}{{ fail (printf "bp-cortex: source %s: the %s range %s of connector.schedule starts past its end" $id (index $names $i) $r) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- $name := printf "%s-sync-%s" $.Release.Name (sha256sum $id | trunc 10) }}
+{{- if gt (len $name) 52 }}
+{{- fail (printf "bp-cortex: the CronJob %s of source %s is longer than 52 characters; a release name of at most 36 fits" $name $id) }}
+{{- end }}
+{{- $scheduled = append $scheduled (dict "id" $id "name" $name "schedule" $schedule) }}
+{{- end }}
+{{- end }}
+{{- if and $bindings $scheduled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-schedule
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "schedule") | nindent 4 }}
+automountServiceAccountToken: false
+{{- range $c := $scheduled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $c.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" $ "component" "schedule") | nindent 4 }}
+    cortex.openova.io/source: {{ $c.id }}
+spec:
+  schedule: {{ $c.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        # The Job is not an object of the release: Kyverno flux-managed reads this label.
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/name: bp-cortex
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/component: schedule
+        catalyst.openova.io/blueprint: bp-cortex
+        cortex.openova.io/source: {{ $c.id }}
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels:
+            {{- include "cortex.selector" (dict "root" $ "component" "schedule") | nindent 12 }}
+            cortex.openova.io/role: schedule
+            cortex.openova.io/source: {{ $c.id }}
+        spec:
+          serviceAccountName: {{ $.Release.Name }}-schedule
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          {{- with $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: request-sync
+              image: {{ include "cortex.image" $ }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              args:
+                - request-sync
+                - --url=http://{{ $.Release.Name }}-results.{{ $.Release.Namespace }}.svc:9091/internal/v1/sources/{{ $c.id }}/sync
+                - --token-file=/var/run/cortex/token/token
+              resources:
+                {{- toYaml $.Values.resources.schedule | nindent 16 }}
+              securityContext:
+                {{- include "cortex.securityContext" $ | nindent 16 }}
+              volumeMounts:
+                - name: token
+                  mountPath: /var/run/cortex/token
+                  readOnly: true
+          volumes:
+            - name: token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: cortex-internal
+                      expirationSeconds: 600
+                      path: token
+{{- end }}
+{{- end }}

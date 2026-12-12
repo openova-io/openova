@@ -16,10 +16,17 @@
 #    and only the index pod mounts an API token;
 #    the sign-on client is public with PKCE, the audience cortex and one exact callback; the route;
 #    the egress policy compared whole with the expected document FENCE.
+# S  A scheduled git or web source (bound): one CronJob each, named after the source's id, its
+#    schedule in UTC, one POST to the source's schedule route with a projected token of the
+#    schedule ServiceAccount and no API token, the Job labelled managed-by flux; the schedule
+#    pods' fence whole (SFENCE), the other fences unchanged; unbound, nothing more renders; a
+#    release name of 36 characters fits and one of 37 is refused.
 # R  The render refuses a partial binding, a wrong contract, a path or mount path elsewhere, an
 #    empty tag, no or out-of-range embedding, an http issuer, a model key that is not a name, an
-#    agent-token issuer it cannot name, an Organization that is not a slug and a key set that is
-#    not an http address. A missing Organization is never refused.
+#    agent-token issuer it cannot name, an Organization that is not a slug, a key set that is
+#    not an http address, a schedule on an upload source, a schedule that is not five numeric
+#    fields in range, a range that starts past its end, and a scheduled source whose id is not
+#    one or is named twice. A missing Organization is never refused.
 # G  Without a realm no sign-on client renders; without a host neither the client nor the route.
 set -euo pipefail
 CHART=${1:-$(cd "$(dirname "$0")/.." && pwd)}
@@ -33,7 +40,7 @@ kinds() { yq ea '[.kind] | sort | join(" ")' "$1"; }
 # fence <render>: every NetworkPolicy of the render, whole but its labels (they carry the chart's
 # version), keys sorted, as one line of JSON. FENCE is the two policies expected, every rule, peer
 # and port exactly: a rule, a peer, a port or a field added, removed or changed fails U1 and B12.
-# The release's (every Pod but the fetch Jobs'): cluster DNS, the object store's port, catalyst-api's
+# The release's (every Pod but the fetch Jobs' and the schedule pods'): cluster DNS, the object store's port, catalyst-api's
 # pods in any cluster of the mesh (io.cilium.k8s.policy.cluster Exists) on 8080, the port of the
 # default key set address. The fetch Jobs': cluster DNS, the outside on 443, the result route.
 fence() { yq ea -o=json -I=0 '[select(.kind == "NetworkPolicy") | del(.metadata.labels)] | sort_keys(..)' "$1"; }
@@ -159,6 +166,45 @@ check "B11 the route sends the launch host to Service x on 8080 through the cons
 check "B12 the bound fences are the whole expected policies: the release's and the fetch Jobs'" \
   test "$(fence "$TMP/on.yaml")" = "$FENCE"
 
+echo "S  scheduled syncs"
+# An upload source, a web source every minute and a git source on work days at 03:00. A CronJob is
+# named x-sync- and the first 10 hex digits of the SHA-256 of its source's id: docs 46b42b4229,
+# runbooks b2de2480c3 (the index process's schedule route admits a pod by that name).
+SRC='[{"id":"handbook","connector":{"type":"upload"}},{"id":"docs","connector":{"type":"web","web":{"urls":["https://docs.example.org/"]},"schedule":"* * * * *"}},{"id":"runbooks","connector":{"type":"git","git":{"url":"https://git.example.org/acme/runbooks.git","ref":"main"},"credential":"docs-reader","schedule":"0 3 * * 1-5"}}]'
+helm template x "$CHART" -f "$CI" --set-json "sources=$SRC" >"$TMP/sched.yaml"
+cronjobs() { q "select(.kind == \"CronJob\") | $1" "$TMP/sched.yaml" | tr '\n' '|'; }
+check "S1 the scheduled sources add one CronJob each, the schedule ServiceAccount and its fence, nothing else" \
+  test "$(kinds "$TMP/sched.yaml")" = "ConfigMap ConfigMap CronJob CronJob Deployment Deployment HTTPRoute NetworkPolicy NetworkPolicy NetworkPolicy Pod Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
+check "S1 each CronJob is named after its source and runs its schedule in UTC, one Job at a time" \
+  test "$(cronjobs '.metadata.name + " " + .metadata.labels."cortex.openova.io/source" + " " + .spec.schedule + " " + .spec.timeZone + " " + .spec.concurrencyPolicy')" = "x-sync-46b42b4229 docs * * * * * Etc/UTC Forbid|x-sync-b2de2480c3 runbooks 0 3 * * 1-5 Etc/UTC Forbid|"
+check "S2 the pod posts once to its source's schedule route on the result Service, with its projected token" \
+  test "$(cronjobs '.spec.jobTemplate.spec.template.spec.containers[0].args | join(" ")')" = "request-sync --url=http://x-results.default.svc:9091/internal/v1/sources/docs/sync --token-file=/var/run/cortex/token/token|request-sync --url=http://x-results.default.svc:9091/internal/v1/sources/runbooks/sync --token-file=/var/run/cortex/token/token|"
+check "S2 the token is the schedule ServiceAccount's for cortex-internal, ten minutes, read-only; no API token is mounted" \
+  test "$(cronjobs '.spec.jobTemplate.spec.template.spec | .serviceAccountName + "=" + (.automountServiceAccountToken | tostring) + " " + (.volumes[0].projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path) + " " + .containers[0].volumeMounts[0].mountPath + "/" + (.containers[0].volumeMounts[0].readOnly | tostring)')" = "x-schedule=false cortex-internal/600/token /var/run/cortex/token/true|x-schedule=false cortex-internal/600/token /var/run/cortex/token/true|"
+check "S2 the schedule ServiceAccount mounts no API token" \
+  test "$(q 'select(.kind == "ServiceAccount" and .metadata.name == "x-schedule") | .automountServiceAccountToken' "$TMP/sched.yaml")" = false
+check "S2 the container runs as non-root, read-only root, no privilege escalation, never restarted, no retry" \
+  test "$(cronjobs '(.spec.jobTemplate.spec.template.spec.containers[0].securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)) + " " + .spec.jobTemplate.spec.template.spec.restartPolicy + " " + (.spec.jobTemplate.spec.backoffLimit | tostring)')" = "true/true/false Never 0|true/true/false Never 0|"
+check "S3 the Job carries managed-by flux (it is no object of the release) and the pod the role schedule" \
+  test "$(cronjobs '.spec.jobTemplate.metadata.labels."app.kubernetes.io/managed-by" + " " + .spec.jobTemplate.spec.template.metadata.labels."cortex.openova.io/role" + " " + .spec.jobTemplate.spec.template.metadata.labels."app.kubernetes.io/instance"')" = "flux schedule x|flux schedule x|"
+SFENCE='{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-schedule","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":9091,"protocol":"TCP"}],"to":[{"podSelector":{"matchLabels":{"app.kubernetes.io/component":"index","app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}}}]}],"ingress":[],"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex","cortex.openova.io/role":"schedule"}},"policyTypes":["Ingress","Egress"]}}'
+np() { yq ea -o=json -I=0 "[select(.kind == \"NetworkPolicy\" and $1) | del(.metadata.labels)] | sort_keys(..)" "$2"; }
+check "S4 the schedule pods' fence is the whole expected policy: cluster DNS and the index pod on 9091" \
+  test "$(np '.metadata.name == "x-schedule"' "$TMP/sched.yaml")" = "[$SFENCE]"
+check "S4 the release's fence and the fetch Jobs' are unchanged; the release's skips the schedule pods by their role" \
+  test "$(np '.metadata.name != "x-schedule"' "$TMP/sched.yaml")" = "$FENCE"
+check "S4 networkPolicy.enabled=false keeps the schedule pods' fence and the fetch Jobs'" \
+  test "$(helm template x "$CHART" -f "$CI" --set-json "sources=$SRC" --set networkPolicy.enabled=false | yq ea '[select(.kind == "NetworkPolicy") | .metadata.name] | sort | join(" ")')" = "x-fetch x-schedule"
+check "S5 unbound, a scheduled source renders nothing more: there is no index process to call" \
+  test "$(helm template x "$CHART" --set-json "sources=$SRC" | yq ea '[.kind] | sort | join(" ")')" = "$(kinds "$TMP/off.yaml")"
+check "S5 the numeric forms of a schedule render as written" \
+  test "$(helm template x "$CHART" -f "$CI" --set-json 'sources=[{"id":"docs","connector":{"type":"web","schedule":"*/15 0-6,22-23 1,15,31 */2 0-6/2"}}]' | yq ea '[select(.kind == "CronJob") | .spec.schedule] | join(" ")')" = "*/15 0-6,22-23 1,15,31 */2 0-6/2"
+R36=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+check "S6 a release name of 36 characters fits: the CronJob name is 52" \
+  test "$(helm template "$R36" "$CHART" -f "$CI" --set-json "sources=$SRC" | yq ea '[select(.kind == "CronJob") | .metadata.name | length] | join(" ")')" = "52 52"
+long() { ! helm template "${R36}x" "$CHART" -f "$CI" --set-json "sources=$SRC" >/dev/null 2>"$TMP/err" && grep -q -F "$1" "$TMP/err"; }
+check "S6 a release name of 37 characters is refused" long "is longer than 52 characters; a release name of at most 36 fits"
+
 echo "R  refusals"
 check "R1 one alias bound alone" refused "bindings.originals is missing or not a map" --set bindings.originals=null
 check "R2 an alias the Blueprint does not require" refused "requires no alias cache" --set bindings.cache.capability=postgres
@@ -180,6 +226,22 @@ check "R10 an agent-token issuer with a path" refused 'the agent-token issuer "h
 check "R11 an Organization that is not a slug" refused 'the Organization "Acme" of the agent tokens is not a slug' --set agentTokens.organization=Acme
 check "R12 a key set over ftp" refused 'agentTokens.keySetURL "ftp://catalyst-api/jwks" is not an http' --set agentTokens.keySetURL=ftp://catalyst-api/jwks
 check "R13 a source credential that is not a name" refused 'sources[].connector.credential "../x"' --set 'sources[1].connector.credential=../x'
+sched() { printf '[{"id":"%s","connector":{"type":"%s","schedule":"%s"}}]' "$1" "$2" "$3"; }
+check "R14 a schedule on an upload source" refused "source handbook: connector.schedule is for a git or web source, not upload" --set-json "sources=$(sched handbook upload '* * * * *')"
+check "R15 four fields" refused 'connector.schedule "* * * *" is not five fields' --set-json "sources=$(sched docs web '* * * *')"
+check "R15 two spaces between fields" refused 'connector.schedule "0  3 * * *" is not five fields' --set-json "sources=$(sched docs web '0  3 * * *')"
+check "R15 an @ form" refused 'connector.schedule "@daily" is not five fields' --set-json "sources=$(sched docs web '@daily')"
+check "R15 minute 60" refused 'the minute field "60" of connector.schedule' --set-json "sources=$(sched docs web '60 * * * *')"
+check "R15 hour 24" refused 'the hour field "24" of connector.schedule' --set-json "sources=$(sched docs web '0 24 * * *')"
+check "R15 day of the month 0" refused 'the day of the month field "0" of connector.schedule' --set-json "sources=$(sched docs web '0 3 0 * *')"
+check "R15 month 13" refused 'the month field "13" of connector.schedule' --set-json "sources=$(sched docs web '0 3 * 13 *')"
+check "R15 day of the week 7" refused 'the day of the week field "7" of connector.schedule' --set-json "sources=$(sched docs web '0 3 * * 7')"
+check "R15 a day name" refused 'the day of the week field "mon" of connector.schedule' --set-json "sources=$(sched docs web '0 3 * * mon')"
+check "R15 a step of 0" refused 'the minute field "*/0" of connector.schedule' --set-json "sources=$(sched docs web '*/0 * * * *')"
+check "R16 a range that starts past its end" refused "the hour range 5-3 of connector.schedule starts past its end" --set-json "sources=$(sched docs web '0 5-3 * * *')"
+check "R17 a scheduled source whose id is not one" refused 'sources[].id "Docs" is not a source id' --set-json "sources=$(sched Docs web '* * * * *')"
+check "R17 a scheduled source named twice" refused "source docs is defined twice" \
+  --set-json 'sources=[{"id":"docs","connector":{"type":"web","schedule":"* * * * *"}},{"id":"docs","connector":{"type":"git","schedule":"0 3 * * *"}}]'
 
 echo "G  gaps"
 helm template x "$CHART" -f "$CI" --set openova.identity.realm= --set agentTokens.organization=acme >"$TMP/norealm.yaml"

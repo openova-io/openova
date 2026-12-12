@@ -10,9 +10,11 @@ package main
 // loader on the ConfigMap --definitions-configmap of --namespace (default: the service account's
 // namespace) and runs the index, delete and sync jobs. On --health-listen, which no route
 // publishes, it serves GET /healthz, GET /readyz and GET /metrics. With --fetch-image it runs
-// the sync jobs' fetch Jobs and serves their result route on --results-listen, which only the
-// fetch Jobs' network policy reaches; the route checks each post's token against the cluster's
-// key set (--fetch-issuer). Shared flags and exit codes are those of the query process.
+// the sync jobs' fetch Jobs and serves, on --results-listen, which only the network policies of
+// the fetch Jobs and of the schedule pods reach, two internal routes: the fetch Jobs' result
+// route and the schedule route that a source's CronJob calls to start its sync. Both check each
+// call's token against the cluster's key set (--fetch-issuer). Shared flags and exit codes are
+// those of the query process.
 
 import (
 	"context"
@@ -50,6 +52,7 @@ type indexDB interface {
 	ingest.IndexStore
 	jobs.Queue
 	httpapi.RunStore
+	httpapi.SyncStarter
 	BeginRun(ctx context.Context, id, jobName string, within time.Duration) (bool, error)
 	Ping(ctx context.Context) error
 	Close()
@@ -83,7 +86,7 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 	namespace := fs.String("namespace", "", "namespace of the definitions ConfigMap; empty: that of the service account")
 	configMap := fs.String("definitions-configmap", definitions.ConfigMapName, "name of the definitions ConfigMap")
 	resultsListen := fs.String("results-listen", ":9091", "address of the fetch Jobs' result route")
-	release := fs.String("release", "", "the Helm release: the fetch Jobs' name prefix and service account <release>-fetch")
+	release := fs.String("release", "", "the Helm release: the prefix of the fetch Jobs and CronJobs, and of their service accounts")
 	fetchImage := fs.String("fetch-image", "", "image of the fetch Jobs; empty: no source is fetched")
 	resultsURL := fs.String("fetch-results-url", "", "address of the result route as the fetch Jobs call it")
 	issuer := fs.String("fetch-issuer", "https://kubernetes.default.svc.cluster.local", "issuer of the cluster's service account tokens")
@@ -99,6 +102,7 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 		return 2
 	}
 	var results *httpapi.Results
+	var schedule *httpapi.Schedule
 	start := func() (indexDB, *definitions.Loader, *jobs.Worker, error) {
 		switch {
 		case fs.NArg() != 0:
@@ -161,6 +165,8 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 			}
 			results = &httpapi.Results{Auth: checker, Runs: db, Objects: bucket, MaxItems: *maxItems, MaxItemBytes: *maxItemBytes,
 				Subject: "system:serviceaccount:" + *namespace + ":" + *release + "-fetch", Log: log}
+			schedule = &httpapi.Schedule{Auth: checker, Syncs: db, Prefix: *release + "-sync-",
+				Subject: "system:serviceaccount:" + *namespace + ":" + *release + "-schedule", Log: log}
 		}
 		handle := func(ctx context.Context, j store.Job) error {
 			if j.Kind == "sync" {
@@ -193,7 +199,10 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 	// The health paths are those of the query process; the index process has no public route.
 	hc := httpapi.Config{Ready: db.Ping, Log: log}
 	if results != nil {
-		hc.Metrics = results.WriteMetrics
+		hc.Metrics = func(w io.Writer) {
+			results.WriteMetrics(w)
+			schedule.WriteMetrics(w)
+		}
 	}
 	srv := &http.Server{Handler: httpapi.New(hc).Health(), ReadHeaderTimeout: 10 * time.Second}
 	errs := make(chan error, 2)
@@ -205,7 +214,10 @@ func runIndex(ctx context.Context, log *slog.Logger, args []string, stderr io.Wr
 			log.Error("cortex index cannot listen", "error", err.Error())
 			return 2
 		}
-		rsrv := &http.Server{Handler: results.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute}
+		internal := http.NewServeMux()
+		internal.Handle("POST "+httpapi.ResultsPath, results.Handler())
+		internal.Handle("POST "+httpapi.SchedulePath, schedule.Handler())
+		rsrv := &http.Server{Handler: internal, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute}
 		go func() { errs <- rsrv.Serve(rln) }()
 		defer func() { _ = rsrv.Close() }()
 		resultsAddr = rln.Addr()

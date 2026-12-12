@@ -1,12 +1,17 @@
 // Command cortex-fetch is the program of a fetch Job: the only part of Cortex that talks to the
-// outside. It fetches one git source under the connector's rules and posts each text file, then
-// the end of the fetch, to the index process's result route:
+// outside. It fetches one git or web source under the connector's rules and posts each text
+// file or page, then the end of the fetch, to the index process's result route:
 //
-//	cortex-fetch --url <https address> --ref <branch or tag> [--path <pattern>]... --run <run id>
-//	    --results-url <address> --token-file <file> [--credential-file <file>]
+//	cortex-fetch [--connector git] --url <https address> --ref <branch or tag> [--path <pattern>]...
+//	    --run <run id> --results-url <address> --token-file <file> [--credential-file <file>]
 //	    [--max-items N] [--max-item-bytes N] [--max-bytes N] [--cluster-cidrs <ranges>]
+//	cortex-fetch --connector web --url <https address>... --run <run id> --results-url <address>
+//	    --token-file <file> [--max-items N] [--max-item-bytes N] [--max-bytes N]
+//	    [--cluster-cidrs <ranges>]
 //
-// The credential is read from a file the secret store mounts and is sent to the remote only; the
+// A web fetch reads each page once and takes no credential, git reference or path. A git fetch
+// names one repository. The credential is read from a file the secret store mounts and is sent
+// to the remote only; the
 // token of each post is re-read from its projected file. A refusal or a failure is posted as
 // the run's reason, which names the rule and never holds the credential. It runs no shell and
 // no other program. Exit codes: 0 a whole fetch was posted, 1 the fetch or a post failed, 2 bad
@@ -31,6 +36,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/cortex/internal/ingest/connector"
+	"github.com/openova-io/openova/products/cortex/internal/ingest/web"
 )
 
 func main() {
@@ -40,15 +46,16 @@ func main() {
 	os.Exit(code)
 }
 
-// paths is a repeated --path flag.
-type paths []string
+// repeated is a flag given once per value: --path, and --url of a web fetch.
+type repeated []string
 
-func (p *paths) String() string     { return strings.Join(*p, ",") }
-func (p *paths) Set(v string) error { *p = append(*p, v); return nil }
+func (p *repeated) String() string     { return strings.Join(*p, ",") }
+func (p *repeated) Set(v string) error { *p = append(*p, v); return nil }
 
 // fetch holds one run's flags.
 type fetch struct {
 	src        connector.GitSource
+	pages      []string // the pages of a web fetch
 	limits     connector.Limits
 	run        string
 	resultsURL string
@@ -62,8 +69,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, fence *connector.
 	fs := flag.NewFlagSet("cortex-fetch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var f fetch
-	var ps paths
-	fs.StringVar(&f.src.URL, "url", "", "https address of the repository")
+	var ps, urls repeated
+	kind := fs.String("connector", "git", "the connector: git or web")
+	fs.Var(&urls, "url", "https address of the repository, or of a page of a web fetch; repeated for web")
 	fs.StringVar(&f.src.Ref, "ref", "main", "branch or tag")
 	fs.Var(&ps, "path", "pattern of the paths to read; repeated")
 	fs.StringVar(&f.run, "run", "", "the sync run")
@@ -77,11 +85,27 @@ func run(ctx context.Context, args []string, stderr io.Writer, fence *connector.
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 0 || f.src.URL == "" || f.run == "" || f.resultsURL == "" || f.tokenFile == "" {
+	if fs.NArg() != 0 || len(urls) == 0 || f.run == "" || f.resultsURL == "" || f.tokenFile == "" {
 		_, _ = fmt.Fprintln(stderr, "--url, --run, --results-url and --token-file are required")
 		return 2
 	}
-	f.src.Paths = ps
+	set := map[string]bool{}
+	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+	switch {
+	case *kind == "git" && len(urls) != 1:
+		_, _ = fmt.Fprintln(stderr, "a git fetch names one --url")
+		return 2
+	case *kind == "web" && (set["ref"] || set["path"] || set["credential-file"]):
+		_, _ = fmt.Fprintln(stderr, "a web fetch takes no --ref, --path or --credential-file")
+		return 2
+	case *kind == "git":
+		f.src.URL, f.src.Paths = urls[0], ps
+	case *kind == "web":
+		f.pages = urls
+	default:
+		_, _ = fmt.Fprintln(stderr, "--connector is git or web")
+		return 2
+	}
 	f.log = log
 	f.client = &http.Client{Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -99,7 +123,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, fence *connector.
 		f.src.Credential = bytes.TrimSpace(cred)
 	}
 	posted := 0
-	_, err := connector.FetchGit(ctx, fence, &tls.Config{MinVersion: tls.VersionTLS12}, f.src, f.limits, func(it connector.Item) error {
+	emit := func(it connector.Item) error {
 		code, err := f.post(ctx, connector.Result{Run: f.run, Item: &connector.ResultItem{Path: it.Path, Content: it.Content}})
 		switch {
 		case err != nil:
@@ -111,7 +135,14 @@ func run(ctx context.Context, args []string, stderr io.Writer, fence *connector.
 			return fmt.Errorf("the result route answered %d", code)
 		}
 		return nil
-	})
+	}
+	tlsConf := &tls.Config{MinVersion: tls.VersionTLS12}
+	var err error
+	if f.pages != nil {
+		_, err = web.Fetch(ctx, fence, tlsConf, web.Source{URLs: f.pages}, f.limits, emit)
+	} else {
+		_, err = connector.FetchGit(ctx, fence, tlsConf, f.src, f.limits, emit)
+	}
 	if err != nil {
 		return f.fail(ctx, connector.Reason(err))
 	}
