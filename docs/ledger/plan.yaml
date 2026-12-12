@@ -37792,7 +37792,9 @@ packages:
   - platform/wordpress-tenant/blueprint.yaml
   - products/agenity/blueprint.yaml
   - products/catalyst/bootstrap/api/internal/blueprintedit/blueprint.schema.json
+  - scripts/check-service-model.py
   - scripts/generate-catalog.py
+  - scripts/service-model-baseline.yaml
   - tools/guards/README.md
   - tools/guards/cmd/storefront-list/main.go
   - tools/guards/cmd/storefront-list/main_test.go
@@ -37815,7 +37817,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The catalog service seeds the storefront's application rows only from storefront.generated.json, which a Go guard writes from the storefront block of each sold Blueprint; only supported Blueprints are sold, and the two sold today before they are supported are named in a baseline that only shrinks.
 - id: BSS-201
