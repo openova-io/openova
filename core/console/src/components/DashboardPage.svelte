@@ -1,15 +1,15 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getPlans, type User, type Org, type Plan } from '../lib/api';
+  import { getPlans, planFor, type User, type Org, type Plan } from '../lib/api';
   import { path, MARKETPLACE_URL } from '../lib/config';
 
   let plans = $state<Plan[]>([]);
   $effect(() => { getPlans().then(p => { plans = p; }).catch(() => {}); });
 
-  function planName(planId: string | undefined): string {
+  // A storefront purchase names its plan by the package sku; its plan_id is the catalog's plan uuid.
+  function planName(planId: string | undefined, packageSKU: string | undefined): string {
     if (!planId) return '—';
-    const p = plans.find(pl => pl.id === planId);
-    return p?.name ?? planId.substring(0, 8).toUpperCase();
+    return planFor(plans, planId, packageSKU)?.name ?? planId.substring(0, 8).toUpperCase();
   }
 </script>
 
@@ -27,7 +27,7 @@
         </div>
         <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <p class="text-sm text-[var(--color-text-dim)]">Plan</p>
-          <p class="mt-1 text-2xl font-bold text-[var(--color-accent)]">{planName(org.plan_id)}</p>
+          <p class="mt-1 text-2xl font-bold text-[var(--color-accent)]">{planName(org.plan_id, org.package_sku)}</p>
         </div>
         <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <p class="text-sm text-[var(--color-text-dim)]">Status</p>

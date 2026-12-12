@@ -1,4 +1,7 @@
 import { API_BASE, CHECKOUT_URL, MARKETPLACE_HOME_URL, path } from './config';
+import { plansFromOffer, type Plan } from './offer';
+
+export { planFor, type Plan, type PlanShape } from './offer';
 
 // Dispatched whenever console auth state changes (login handoff, logout,
 // token refresh, active-org switch). Same pattern as marketplace (#51) /
@@ -190,8 +193,9 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
   return { credit_baisa, entries };
 };
 
-// Catalog
-export const getPlans = () => request<Plan[]>('/catalog/plans');
+// Plans are the packages of billing's offer document (the one the storefront
+// renders), mapped to the fields the console's pages use; see ./offer.
+export const getPlans = async (): Promise<Plan[]> => plansFromOffer(await request<unknown>('/billing/offer'));
 
 // Keep in sync with apps/marketplace/src/lib/api.ts so console renders the
 // same GitHub-avatar logos as the marketplace and admin.
@@ -387,6 +391,8 @@ export interface Org {
   id: string; name: string; slug: string; plan_id: string;
   apps: string[]; status: string; created_at: string;
   app_states?: Record<string, string>;
+  /** The offer package sku the Organization bought ("plan.m"); set for a storefront purchase, whose plan_id is the catalog's plan uuid. */
+  package_sku?: string;
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }
 export interface Domain { id: string; domain: string; tld: string; subdomain: string; dns_status: string; }
@@ -460,9 +466,6 @@ export interface UninstallPreview {
   retained_services: UninstallPreviewService[];
   dependents: string[];
 }
-// price_baisa is the catalog's authoritative price (1 OMR = 1000 baisa, #6971);
-// price_omr is its decimal mirror (4.49). Format money from price_baisa.
-export interface Plan { id: string; slug: string; name: string; price_omr: number; price_baisa?: number; }
 export interface ConfigField {
   key: string;
   label: string;

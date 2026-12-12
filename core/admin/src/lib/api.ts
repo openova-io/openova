@@ -181,26 +181,6 @@ export const updateApp = (id: string, app: Partial<App>) =>
 export const deleteApp = (id: string) =>
   request<void>(`/catalog/admin/apps/${id}`, { method: 'DELETE' });
 
-export const getPlans = async (): Promise<Plan[]> => {
-  const raw = await request<any[]>('/catalog/plans');
-  return raw.map(p => ({
-    id: p.id, slug: p.slug || '', name: p.name, description: p.description || '',
-    // OMR for the admin form, derived from the catalog's authoritative
-    // price_baisa (#6971: 2490 → 2.49); price_omr only when the catalog
-    // predates the baisa field.
-    monthly_price: typeof p.price_baisa === 'number' ? p.price_baisa / 1000 : (p.price_omr || 0),
-    resources: { cpu: p.cpu || '', memory: p.memory || '', storage: p.storage || '' },
-    popular: p.popular || false, sort_order: p.sort_order || 0,
-    features: p.features || [], stripe_price_id: p.stripe_price_id || '',
-  }));
-};
-export const createPlan = (plan: Partial<Plan>) =>
-  request<Plan>('/catalog/admin/plans', { method: 'POST', body: JSON.stringify(plan) });
-export const updatePlan = (id: string, plan: Partial<Plan>) =>
-  request<Plan>(`/catalog/admin/plans/${id}`, { method: 'PUT', body: JSON.stringify(plan) });
-export const deletePlan = (id: string) =>
-  request<void>(`/catalog/admin/plans/${id}`, { method: 'DELETE' });
-
 export const getIndustries = async (): Promise<Industry[]> => {
   const raw = await request<any[]>('/catalog/industries');
   return raw.map(i => ({
@@ -215,21 +195,6 @@ export const updateIndustry = (id: string, ind: Partial<Industry>) =>
   request<Industry>(`/catalog/admin/industries/${id}`, { method: 'PUT', body: JSON.stringify(ind) });
 export const deleteIndustry = (id: string) =>
   request<void>(`/catalog/admin/industries/${id}`, { method: 'DELETE' });
-
-export const getAddons = async (): Promise<AddOn[]> => {
-  const raw = await request<any[]>('/catalog/addons');
-  return raw.map(a => ({
-    id: a.id, slug: a.slug || '', name: a.name, description: a.description || '',
-    monthly_price: typeof a.price_baisa === 'number' ? a.price_baisa / 1000 : (a.price_omr || 0), included: a.included ?? false,
-    category: a.category || '',
-  }));
-};
-export const createAddon = (addon: Partial<AddOn>) =>
-  request<AddOn>('/catalog/admin/addons', { method: 'POST', body: JSON.stringify(addon) });
-export const updateAddon = (id: string, addon: Partial<AddOn>) =>
-  request<AddOn>(`/catalog/admin/addons/${id}`, { method: 'PUT', body: JSON.stringify(addon) });
-export const deleteAddon = (id: string) =>
-  request<void>(`/catalog/admin/addons/${id}`, { method: 'DELETE' });
 
 // Admin Tenants
 export const getAdminTenants = (page?: number, pageSize = 20) => {
@@ -352,9 +317,7 @@ export interface App {
   shareable?: boolean;
   config_schema?: ConfigField[];
 }
-export interface Plan { id: string; slug: string; name: string; description: string; monthly_price: number; resources: { cpu: string; memory: string; storage: string }; popular: boolean; sort_order: number; features: string[]; stripe_price_id: string; }
 export interface Industry { id: string; slug: string; name: string; icon: string; description: string; app_ids: string[]; }
-export interface AddOn { id: string; slug: string; name: string; description: string; monthly_price: number; included: boolean; category: string; }
 export interface Tenant { id: string; name: string; slug: string; plan_id: string; status: string; created_at: string; member_count: number; }
 export interface Revenue { total_mrr_baisa: number; total_customers: number; active_subscriptions: number; }
 export interface Order {
