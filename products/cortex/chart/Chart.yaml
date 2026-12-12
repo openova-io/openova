@@ -7,7 +7,7 @@ description: |
   the uploads and keeps the index of the database binding. Models are reached only through the
   model gateway with the Application's virtual key.
 type: application
-version: 0.1.1
+version: 0.1.2
 appVersion: "0.1.2"
 annotations:
   # No upstream chart: the workloads run the cortex image of this repo (products/cortex).
