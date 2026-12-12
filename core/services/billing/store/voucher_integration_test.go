@@ -407,8 +407,8 @@ func TestVoucherLifecycle_DifferentCustomersIndependent(t *testing.T) {
 // TestVoucherLifecycle_OrgPathPrerequisitesMet asserts the post-redemption
 // state that the rest of the Org-creation chain depends on:
 //   - Customer exists with TenantID set (the future Org's stable identifier)
-//   - Credit balance > 0 (Checkout will short-circuit Stripe and produce
-//     a 'paid' Order — which is what fires tenant.created downstream)
+//   - Credit balance > 0 (Checkout settles from the credit balance and
+//     produces a 'paid' Order — which is what fires tenant.created downstream)
 //
 // This is the precondition the integration claim "voucher → Org created" hangs
 // on. The Org row itself is in the tenant service's database (separate
@@ -436,8 +436,8 @@ func TestVoucherLifecycle_OrgPathPrerequisitesMet(t *testing.T) {
 		t.Errorf("customer TenantID empty — Org-creation chain has no target")
 	}
 
-	// Precondition 2: balance covers the cheapest plan (used by Checkout to
-	// short-circuit Stripe). 100 OMR is enough for any seed plan.
+	// Precondition 2: balance covers the cheapest plan (Checkout settles
+	// from it). 100 OMR is enough for any seed plan.
 	bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID)
 	if bal < MicroPerOMR {
 		t.Errorf("balance must be > 0 to fund the Org-creating Order, got %d", bal)
@@ -463,8 +463,7 @@ func TestCreditOnlyCheckout_ExactDebitLeavesFraction(t *testing.T) {
 
 	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m",
 		AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
-	sub := &Subscription{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m", Status: "active"}
-	if err := s.CreditOnlyCheckout(ctx, order, sub); err != nil {
+	if err := s.CreditOnlyCheckout(ctx, order); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 

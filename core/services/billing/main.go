@@ -22,8 +22,6 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
-	successURL := getEnv("SUCCESS_URL", "https://openova.io/checkout")
-	cancelURL := getEnv("CANCEL_URL", "https://openova.io/checkout")
 	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
@@ -113,8 +111,6 @@ func main() {
 	h := &handlers.Handler{
 		Store:           billingStore,
 		Producer:        producer,
-		SuccessURL:      successURL,
-		CancelURL:       cancelURL,
 		TenantURL:       tenantURL,
 		NotificationURL: notificationURL,
 		SovereignFQDN:   sovereignFQDN,
@@ -138,7 +134,7 @@ func main() {
 	}
 
 	// Tenant-events consumer drives the billing-side cascade on
-	// tenant.deleted (Stripe sub-cancel + invoice void + ledger marker).
+	// tenant.deleted (the credit-ledger marker).
 	// Listens on the canonical NATS subject `catalyst.tenant.deleted`.
 	// PR #1627 wired the consumer side after PR #1626 wired publish.
 	billingTenantSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
@@ -207,7 +203,6 @@ func main() {
 // Caught live on t132 2026-05-16 after PR #1559 made the gateway public —
 // the billing service was still JWT-gating internally.
 var publicBillingPaths = map[string]bool{
-	"/billing/webhook":                 true, // Stripe (sig-verified)
 	"/billing/vouchers/redeem-preview": true, // D29 voucher landing
 	"/billing/plans":                   true, // marketplace pricing
 	"/billing/addons":                  true, // marketplace add-on pricing

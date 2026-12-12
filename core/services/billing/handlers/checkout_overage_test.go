@@ -309,8 +309,6 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).
 		WithArgs("cust-grow", int64(-4490000), "order-payment", "order-grow").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-grow", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
 	rec := postCheckout(t, h, checkoutRequest{

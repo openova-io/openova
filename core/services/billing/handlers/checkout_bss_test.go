@@ -12,7 +12,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/stripe/stripe-go/v81"
 
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
@@ -289,8 +287,6 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-bss", int64(-5990000), "order-payment", "order-bss").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-bss", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
 	rec := postCheckout(t, h, checkoutRequest{
@@ -340,8 +336,8 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 }
 
 // Credit one baisa short of a 5.990 order does NOT cover it: the comparison
-// is exact, and the handler moves on to the Stripe path (unconfigured here
-// → 503 payment processor), rather than settling a short order from credit.
+// is exact, the answer is 402 with the 0.001 OMR missing, and no order and
+// no debit are written.
 func TestCheckout_CreditShortByOneBaisa_IsNotCovered(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -352,18 +348,11 @@ func TestCheckout_CreditShortByOneBaisa_IsNotCovered(t *testing.T) {
 
 	expectCustomer(mock, "user-short", "cust-short", "org-short")
 	expectBalance(mock, "cust-short", 5989000)
-	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT stripe_secret_key, stripe_webhook_secret, stripe_public_key, updated_at",
-	)).WillReturnRows(sqlmock.NewRows([]string{
-		"stripe_secret_key", "stripe_webhook_secret", "stripe_public_key", "updated_at",
-	}).AddRow("", "", "", time.Now()))
 
 	rec := postCheckout(t, h, checkoutRequest{
 		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-short", Addons: []string{"addon.backup"},
 	}, "user-short")
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "payment processor") {
-		t.Fatalf("want 503 payment-processor (credit short by 0.001), got %d (body=%s)", rec.Code, rec.Body.String())
-	}
+	assertInsufficientCredit(t, rec, 1000)
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unexpected store interactions: %v", err)
 	}
@@ -389,8 +378,6 @@ func TestCheckout_ExactBalance_CoversSubOMRTotal(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-exact", int64(-5990000), "order-payment", "order-exact").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-exact", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
 	rec := postCheckout(t, h, checkoutRequest{
@@ -536,8 +523,8 @@ func TestCheckout_PlanID_UnknownOrUnreadable_NoOrder(t *testing.T) {
 			`{"code":"offer_package_required","error":"this plan is not in the published offer; choose a package"}`},
 		{"offer unreachable", unreachable, "m", http.StatusServiceUnavailable, `{"error":"offer-unavailable"}`},
 	} {
-		// Every store statement is counted, even an ignored one, and no Stripe
-		// settings are read: nothing is stored, no payment started.
+		// Every store statement is counted, even an ignored one: nothing is
+		// read or stored, no credit is spent.
 		var touched atomic.Int64
 		db := sql.OpenDB(touchCounter{&touched})
 		h := &Handler{Store: store.New(db), Packages: tc.client}
@@ -568,85 +555,6 @@ func (c touchCounter) Prepare(q string) (driver.Stmt, error) {
 func (c touchCounter) Begin() (driver.Tx, error) {
 	c.n.Add(1)
 	return nil, errors.New("unexpected transaction")
-}
-
-// fakeStripe answers checkout's two calls and keeps the session's form.
-func fakeStripe(t *testing.T) *url.Values {
-	t.Helper()
-	var session url.Values
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/customers":
-			_, _ = w.Write([]byte(`{"id":"cus_bss104","object":"customer"}`))
-		case "/v1/checkout/sessions":
-			session = r.PostForm
-			_, _ = w.Write([]byte(`{"id":"cs_bss104","object":"checkout.session","url":"https://checkout.stripe.test/cs_bss104"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
-		URL: stripe.String(srv.URL), HTTPClient: srv.Client(), MaxNetworkRetries: stripe.Int64(0),
-		LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull},
-	}))
-	t.Cleanup(func() { stripe.SetBackend(stripe.APIBackend, nil) })
-	return &session
-}
-
-// An order Stripe settles is stored pending with the offer's version and
-// sent with the offer's price inline: version 5, M at 4.990 + backup 1.500.
-func TestCheckout_StripePendingOrder_CarriesTheOfferVersionAndPrice(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	offer := shopOffer(t)
-	offer["version"] = json.Number("5")
-	offer["seller"] = "Acme Cloud"
-	offerPackage(t, offer, "plan.m")["price_month"] = "4.990"
-	h := &Handler{Store: store.New(db), Packages: offerClient(t, offer)}
-	session := fakeStripe(t)
-
-	expectCustomer(mock, "user-pend", "cust-pend", "org-pend")
-	expectBalance(mock, "cust-pend", 0)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT stripe_secret_key, stripe_webhook_secret, stripe_public_key, updated_at")).
-		WillReturnRows(sqlmock.NewRows([]string{"stripe_secret_key", "stripe_webhook_secret", "stripe_public_key", "updated_at"}).
-			AddRow("sk_test_bss104", "", "", time.Now()))
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
-		WithArgs("cust-pend", "org-pend", "m", sqlmock.AnyArg(), jsonArg{`["addon.backup"]`}, "single-region",
-			7, int64(6490), "pending", sqlmock.AnyArg(), sqlmock.AnyArg(),
-			"plan.m", "offer:5", sqlmock.AnyArg(), "capped", nil, nil,
-			int64(6490), // prepaid_baisa
-			int64(5),    // offer_version
-		).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-pend", time.Now()))
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE customers SET stripe_customer_id")).
-		WithArgs("cus_bss104", "cust-pend").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE orders SET status")).
-		WithArgs("pending", "cs_bss104", "order-pend").WillReturnResult(sqlmock.NewResult(0, 1))
-
-	rec := postCheckout(t, h, checkoutRequest{
-		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-pend", Addons: []string{"addon.backup"},
-	}, "user-pend")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "cs_bss104") {
-		t.Fatalf("want 200 with the Stripe session, got %d (body=%s)", rec.Code, rec.Body.String())
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("store: %v", err)
-	}
-	for k, want := range map[string]string{
-		"line_items[0][price_data][unit_amount]": "6490",
-		"line_items[0][price_data][currency]":    "omr",
-		"metadata[order_id]":                     "order-pend",
-	} {
-		if got := session.Get(k); got != want {
-			t.Errorf("Stripe session %s = %q, want %q", k, got, want)
-		}
-	}
 }
 
 // A total Stripe cannot take (4.495 OMR: three-decimal amounts are multiples

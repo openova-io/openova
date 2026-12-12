@@ -40,6 +40,8 @@ func TestRouteTable_BillingOfferIsPublic(t *testing.T) {
 		{"/api/billing/offer", http.StatusOK},
 		{"/api/billing/orders", http.StatusUnauthorized},
 		{"/api/billing/customers/me", http.StatusUnauthorized},
+		// No card-processor callback: the former public webhook path needs a token.
+		{"/api/billing/webhook", http.StatusUnauthorized},
 	} {
 		res, err := http.Get(srv.URL + tc.path)
 		if err != nil {
