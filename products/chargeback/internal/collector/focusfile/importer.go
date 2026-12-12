@@ -139,7 +139,6 @@ func (p *Plugin) ImportFile(ctx context.Context, src collector.Source, name stri
 	type entry struct {
 		rec    store.UsageRecord
 		micros *big.Int
-		class  string
 	}
 	var order []key
 	byKey := map[key]*entry{}
@@ -270,9 +269,9 @@ func (p *Plugin) ImportFile(ctx context.Context, src collector.Source, name stri
 				RawRef:        name + ":" + strconv.Itoa(row),
 				ChargeClass:   chargeClass,
 				BillingPeriod: period,
+				MeterClass:    Class(category, cell(colServiceSubcategory)),
 			},
 			micros: micros,
-			class:  Class(category, cell(colServiceSubcategory)),
 		}
 		order = append(order, k)
 	}
@@ -291,7 +290,7 @@ func (p *Plugin) ImportFile(ctx context.Context, src collector.Source, name stri
 	res.Written = n
 	for _, k := range order {
 		e := byKey[k]
-		p.classes.Store(e.rec.SKU, e.class)
+		p.classes.Store(e.rec.SKU, e.rec.MeterClass)
 	}
 	return res, nil
 }

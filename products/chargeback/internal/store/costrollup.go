@@ -328,8 +328,11 @@ func (s *Store) coveredRollupDays(ctx context.Context, from, to time.Time) (map[
 
 // costUsageProjection is the column list BOTH branches of the usage CTE
 // project, in this order. It is written once so the two branches cannot
-// drift into projecting different things in the same position.
-const costUsageProjection = `customer_id, source_id, resource_id, resource_kind, sku, unit, region, labels`
+// drift into projecting different things in the same position. meter_class
+// rides along because the rating rule for a stopped resource reads it; it
+// follows from the record's kind and SKU, so carrying it splits no row of a
+// day that is fully classified.
+const costUsageProjection = `customer_id, source_id, resource_id, resource_kind, sku, unit, region, labels, meter_class`
 
 // rangeClause renders `(col >= $a AND col < $b) OR ...` for the ranges.
 func rangeClause(a *costArgs, col string, rs []costRange) string {
@@ -363,12 +366,12 @@ SELECT `+costUsageProjection+`, `+grainExpr(grain)+` AS window_start,
        sum(quantity) AS quantity, count(*)::bigint AS records
   FROM usage_records
  WHERE `+rangeClause(a, "window_start", w.live)+` AND `+metricSKUFilter+`
- GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`)
+ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`)
 	}
 	if len(parts) == 0 {
 		return `SELECT NULL::uuid AS customer_id, NULL::uuid AS source_id, ''::text AS resource_id,
 		       ''::text AS resource_kind, ''::text AS sku, ''::text AS unit, ''::text AS region,
-		       '{}'::jsonb AS labels, now() AS window_start, 0::numeric AS quantity, 0::bigint AS records
+		       '{}'::jsonb AS labels, ''::text AS meter_class, now() AS window_start, 0::numeric AS quantity, 0::bigint AS records
 		 WHERE false`
 	}
 	return strings.Join(parts, "\nUNION ALL")
@@ -420,7 +423,7 @@ INSERT INTO cost_usage_daily (` + costUsageProjection + `, day, quantity, record
 SELECT ` + costUsageProjection + `, ` + utcDayExpr + `, sum(quantity), count(*)::bigint
   FROM usage_records
  WHERE source_id = $1 AND window_start >= $2 AND window_start < $3 AND ` + metricSKUFilter + `
- GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`
+ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`
 
 // BuildCostRollupPartition rebuilds one partition whole, in one transaction:
 // the old rows go, the aggregate goes in, and the partition is marked built

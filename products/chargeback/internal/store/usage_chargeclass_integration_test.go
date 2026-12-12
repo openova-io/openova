@@ -378,12 +378,14 @@ func TestIntegrationUsageChargeClassMigration(t *testing.T) {
 			t.Fatalf("the refused upsert wrote: %d lines", n)
 		}
 		// A correction of the stored line is a line of its own, and the same
-		// bill written twice books it once.
-		corr := store.UsageRecord{CustomerID: custID, SourceID: srcID, ResourceID: "vm-1", ResourceKind: "ecs", SKU: "ecs.x",
-			Quantity: "-2.000000", Unit: "instance-hour", WindowStart: h0, WindowEnd: h0.Add(time.Hour), Region: "r1",
-			ChargeClass: store.ChargeClassCorrection, BillingPeriod: "2026-12-01T00:00:00Z"}
+		// bill written twice books it once. Raw SQL rather than UpsertUsage:
+		// the store's write names the meter class a LATER migration adds; this
+		// one names the key the migration made.
+		const corrUpsert = `INSERT INTO usage_records (customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, charge_class, billing_period)
+			VALUES ($1, $2, 'vm-1', 'ecs', 'ecs.x', -2, 'instance-hour', $3, $4, 'r1', $5, '2026-12-01T00:00:00Z')
+			ON CONFLICT (source_id, resource_id, sku, window_start, billing_period, charge_class) DO UPDATE SET quantity = EXCLUDED.quantity`
 		for range 2 {
-			if _, err := st.UpsertUsage(ctx, []store.UsageRecord{corr}); err != nil {
+			if _, err := db.ExecContext(ctx, corrUpsert, custID, srcID, h0, h0.Add(time.Hour), store.ChargeClassCorrection); err != nil {
 				t.Fatal(err)
 			}
 		}

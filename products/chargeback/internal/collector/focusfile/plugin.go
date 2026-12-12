@@ -71,14 +71,14 @@ func (p *Plugin) ClassOf(sku string) string {
 }
 
 // Meter classes this kind maps to; the closed list lives with the engine's
-// class table.
+// class table, and the classes the engine's rules read are its constants.
 const (
-	ClassComputeInstance  = "compute.instance"
-	ClassStorageBlock     = "storage.block"
+	ClassComputeInstance  = store.MeterClassComputeInstance
+	ClassStorageBlock     = store.MeterClassStorageBlock
 	ClassStorageObject    = "storage.object"
 	ClassDatabaseInstance = "database.instance"
 	ClassNetworkBandwidth = "network.bandwidth"
-	ClassOther            = "other"
+	ClassOther            = store.MeterClassOther
 )
 
 // Class maps a row's ServiceCategory and ServiceSubcategory to a meter

@@ -118,6 +118,75 @@ func TestPluginClassOf(t *testing.T) {
 	}
 }
 
+// TestEmittedSKUsHaveAMeterClass: every SKU the collector can write — each
+// listed kind under each attribute shape its SKUsFor branches on, and the
+// metric SKUs — maps to a meter class other than "other", unless the SKU is
+// on the allow-list below of families the class table does not name yet.
+// Every entry of the allow-list must still be emitted, so the list cannot
+// hide a family it no longer needs.
+func TestEmittedSKUsHaveAMeterClass(t *testing.T) {
+	allowOther := map[string]bool{ // SKU family (name up to the first dot) -> allowed "other"
+		KindRDS: true, KindDDS: true, KindGaussDB: true, KindCBR: true, KindCCE: true,
+		KindIMS: true, KindVPC: true, KindDNS: true, KindWAF: true, KindAS: true, KindVPCEP: true,
+		SKUEIPTraffic: true, SKUEIPTrafficObserved: true,
+	}
+	shapes := []map[string]any{
+		{},
+		{"flavor": "s6.large.2", "size_gb": 40.0, "volume_type": "SSD", "bandwidth_mbps": 5.0, "spec": "small", "engine": "postgresql", "mode": "Ha"},
+		{"size_gb": 10.0, "volume_type": "SATA", "bandwidth_mbps": 5.0, "flavor": "rds.pg.c6.large.2", "mode": "single"},
+		{attrChargeMode: ChargeModeTraffic, "bandwidth_mbps": 5.0},
+		{attrShareType: ShareTypeWhole, "bandwidth_mbps": 5.0},
+	}
+	emitted := map[string]bool{SKUCPUUtil: true, SKUEIPTraffic: true, SKUEIPTrafficObserved: true}
+	for _, kind := range SupportedKinds() {
+		n := 0
+		for _, attrs := range shapes {
+			for _, s := range SKUsFor(kind, attrs, "") {
+				emitted[s.Name] = true
+				n++
+			}
+		}
+		if n == 0 {
+			t.Errorf("kind %q emitted no SKU under any shape; the test does not cover it", kind)
+		}
+	}
+	used := map[string]bool{}
+	for sku := range emitted {
+		class := ClassOf(sku)
+		if class == "" {
+			t.Errorf("ClassOf(%q) is empty", sku)
+		}
+		if class != store.MeterClassOther {
+			continue
+		}
+		family, _, _ := strings.Cut(sku, ".")
+		switch {
+		case allowOther[sku]:
+			used[sku] = true
+		case allowOther[family]:
+			used[family] = true
+		default:
+			t.Errorf("the collector emits %q and it maps to %q: give its family a class or put it on the allow-list", sku, class)
+		}
+	}
+	for entry := range allowOther {
+		if !used[entry] {
+			t.Errorf("allow-list entry %q is no longer an emitted SKU that maps to other: remove it", entry)
+		}
+	}
+}
+
+func TestWithMeterClassSetsEveryRecord(t *testing.T) {
+	recs := []store.UsageRecord{{SKU: "ecs.s6.large.2"}, {SKU: "evs.ssd.gb", MeterClass: "stale"}, {SKU: "vpc"}}
+	got := WithMeterClass(recs)
+	want := []string{store.MeterClassComputeInstance, store.MeterClassStorageBlock, store.MeterClassOther}
+	for i, r := range got {
+		if r.MeterClass != want[i] {
+			t.Errorf("record %d (%s) has meter class %q, want %q", i, r.SKU, r.MeterClass, want[i])
+		}
+	}
+}
+
 func TestPluginPurgeSource(t *testing.T) {
 	p := &Plugin{}
 	src := collector.Source{ID: "s1", Kind: SourceKind}

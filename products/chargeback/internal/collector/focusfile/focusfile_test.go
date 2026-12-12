@@ -93,6 +93,7 @@ func (w wantRow) record(file string) store.UsageRecord {
 		Region:       w.region,
 		RawRef:       file + ":" + strconv.Itoa(w.row),
 		ChargeClass:  store.ChargeClassCharge,
+		MeterClass:   w.cl,
 	}
 }
 
@@ -319,9 +320,9 @@ func TestImportWithOnlyRequiredColumns(t *testing.T) {
 		t.Errorf("result %+v, want three rows read and written", res)
 	}
 	want := []store.UsageRecord{
-		wantRow{2, "sku:vm.a", "Compute", "vm.a", "Hours", "3", "", ""}.record("plain.csv"),
-		wantRow{3, "sku:disk.b", "Storage", "disk.b", "GB-Hours", "10", "", ""}.record("plain.csv"),
-		wantRow{4, "sku:support.c", "Support", "support.c", "Plan", "1", "", ""}.record("plain.csv"),
+		wantRow{2, "sku:vm.a", "Compute", "vm.a", "Hours", "3", "", ClassComputeInstance}.record("plain.csv"),
+		wantRow{3, "sku:disk.b", "Storage", "disk.b", "GB-Hours", "10", "", ClassStorageBlock}.record("plain.csv"),
+		wantRow{4, "sku:support.c", "Support", "support.c", "Plan", "1", "", ClassOther}.record("plain.csv"),
 	}
 	if got := w.last(t); !reflect.DeepEqual(got, want) {
 		t.Errorf("wrote\n%+v\nwant\n%+v", got, want)
@@ -352,9 +353,9 @@ func TestImportShortRow(t *testing.T) {
 		t.Errorf("result %+v, want %+v", res, wantRes)
 	}
 	want := []store.UsageRecord{
-		wantRow{2, "vm-1", "VM", "vm.a", "Hours", "3", "me-east-1", ""}.record("short.csv"),
-		wantRow{3, "sku:vm.b", "Compute", "vm.b", "Hours", "4", "", ""}.record("short.csv"),
-		wantRow{4, "sku:vm.c", "", "vm.c", "Hours", "5", "", ""}.record("short.csv"),
+		wantRow{2, "vm-1", "VM", "vm.a", "Hours", "3", "me-east-1", ClassComputeInstance}.record("short.csv"),
+		wantRow{3, "sku:vm.b", "Compute", "vm.b", "Hours", "4", "", ClassComputeInstance}.record("short.csv"),
+		wantRow{4, "sku:vm.c", "", "vm.c", "Hours", "5", "", ClassOther}.record("short.csv"),
 	}
 	if got := w.last(t); !reflect.DeepEqual(got, want) {
 		t.Errorf("wrote\n%+v\nwant\n%+v", got, want)

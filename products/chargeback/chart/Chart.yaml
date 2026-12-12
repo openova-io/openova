@@ -164,7 +164,14 @@ version: 0.1.90
 # customer is still taken). deployment.yaml renders
 # WALLET_PROVIDER, BILLING_HOOK_URL and the token volume; the token Secrets
 # of the old hook are gone.
-appVersion: 0.1.83
+# 0.1.84 (BSS-203): every usage line carries a neutral meter class
+# (usage_records.meter_class, e.g. compute.instance, storage.block) that the
+# collector of its source names when it writes the line; lines written before
+# it are classified at start and hourly, in batches. Whether a stopped
+# resource is billed reads the class, not the shape of the SKU. Migration:
+# usage_records.meter_class and cost_usage_daily.meter_class, every built
+# rollup day marked stale. No chart template changed.
+appVersion: 0.1.84
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

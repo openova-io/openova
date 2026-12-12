@@ -8,6 +8,7 @@ import (
 
 	"github.com/openova-io/openova/products/chargeback/internal/collector"
 	"github.com/openova-io/openova/products/chargeback/internal/sourcekind"
+	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
 // SourceKind is the cost-source kind this collector serves: one cloud
@@ -67,17 +68,18 @@ func (p *Plugin) Run(ctx context.Context) {
 	p.Collector.Run(ctx)
 }
 
-// ClassOf implements collector.Collector: the neutral meter class of a SKU,
-// by the engine's class table (a family prefix such as "ecs." or an exact
-// name such as "eip"); a SKU the table does not name is "other".
-func (p *Plugin) ClassOf(sku string) string {
+// ClassOf implements collector.Collector through the package's ClassOf.
+func (p *Plugin) ClassOf(sku string) string { return ClassOf(sku) }
+
+// ClassOf is the neutral meter class of a SKU, by the engine's class table:
+// the platform's own SKUs by store.PlatformMeterClass, then a family prefix
+// such as "ecs." or an exact name such as "eip"; a SKU the table does not
+// name is "other". The collector writes it on every usage line.
+func ClassOf(sku string) string {
+	if class := store.PlatformMeterClass(sku); class != "" {
+		return class
+	}
 	switch sku {
-	case "k8s.vcpu", "k8s.vcpu_limit":
-		return "platform.compute"
-	case "k8s.mem_gb", "k8s.mem_gb_limit":
-		return "platform.memory"
-	case "k8s.pvc_gb":
-		return "platform.storage"
 	case SKUEIPBandwidth:
 		return "network.bandwidth"
 	case KindEIP:
@@ -86,19 +88,26 @@ func (p *Plugin) ClassOf(sku string) string {
 		return "network.load_balancer"
 	}
 	prefixes := []struct{ prefix, class string }{
-		{"ecs.", "compute.instance"},
-		{"evs.", "storage.block"},
+		{"ecs.", store.MeterClassComputeInstance},
+		{"evs.", store.MeterClassStorageBlock},
 		{"obs.", "storage.object"},
 		{"nat.", "network.nat_gateway"},
-		{"plan.", "platform.plan"},
-		{"llm.", "ai.tokens"},
 	}
 	for _, c := range prefixes {
 		if strings.HasPrefix(sku, c.prefix) {
 			return c.class
 		}
 	}
-	return "other"
+	return store.MeterClassOther
+}
+
+// WithMeterClass gives every record the class ClassOf names for its SKU and
+// returns recs: the collector writes no usage line without its class.
+func WithMeterClass(recs []store.UsageRecord) []store.UsageRecord {
+	for i := range recs {
+		recs[i].MeterClass = ClassOf(recs[i].SKU)
+	}
+	return recs
 }
 
 // PurgeSource implements collector.Purger. The request travels in ctx

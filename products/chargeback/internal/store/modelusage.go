@@ -388,11 +388,13 @@ func (st *settler) settle(ctx context.Context, ev ModelUsage, prior []UsageEvent
 // is the sum of its calls, so a second event of the same hour adds to the
 // row the first created (UpsertUsage, which replaces, is the collectors'
 // recompute). The arrays arrive sorted by key, so two writers lock rows in
-// the same order.
+// the same order. Every line is the use of a model, so its meter class is
+// MeterClassAIModelUse.
 const modelUsageAddSQL = `INSERT INTO usage_records
-	(customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref, collected_at)
+	(customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref,
+	 meter_class, collected_at)
 SELECT NULLIF(t.customer, '')::uuid, t.source::uuid, t.resource, $1, t.sku, t.quantity::numeric, t.unit,
-       t.window_start, t.window_start + interval '1 hour', '', t.labels::jsonb, '', now()
+       t.window_start, t.window_start + interval '1 hour', '', t.labels::jsonb, '', '` + MeterClassAIModelUse + `', now()
   FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::text[])
        WITH ORDINALITY AS t(customer, source, resource, sku, quantity, unit, window_start, labels, n)
  ORDER BY t.n

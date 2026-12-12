@@ -74,21 +74,23 @@ ALTER TABLE usage_records DROP CONSTRAINT IF EXISTS usage_records_line_key;
 ALTER TABLE usage_records ADD CONSTRAINT usage_records_line_key UNIQUE ` + usageLineKey + `;
 `
 
-// usageUpsertSQL writes one BATCH: fourteen arrays of equal length, unnested
+// usageUpsertSQL writes one BATCH: fifteen arrays of equal length, unnested
 // into rows. customer_id arrives as text because the internal platform
 // source has no customer and an array cannot carry a typed NULL through
-// lib/pq; the empty string is that NULL and NULLIF puts it back.
+// lib/pq; the empty string is that NULL and NULLIF puts it back. An empty
+// meter class keeps the class the stored line has.
 const usageUpsertSQL = `INSERT INTO usage_records
 	(customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref,
-	 charge_class, billing_period, collected_at)
+	 charge_class, billing_period, meter_class, collected_at)
 SELECT NULLIF(t.customer, '')::uuid, t.source::uuid, t.resource, t.kind, t.sku, t.quantity::numeric, t.unit,
-       t.window_start, t.window_end, t.region, t.labels::jsonb, t.raw_ref, t.class, t.period, now()
+       t.window_start, t.window_end, t.region, t.labels::jsonb, t.raw_ref, t.class, t.period, t.meter_class, now()
   FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-              $8::timestamptz[], $9::timestamptz[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[])
-       AS t(customer, source, resource, kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref, class, period)
+              $8::timestamptz[], $9::timestamptz[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[])
+       AS t(customer, source, resource, kind, sku, quantity, unit, window_start, window_end, region, labels, raw_ref, class, period, meter_class)
 ON CONFLICT ` + usageLineKey + ` DO UPDATE SET
 	quantity = EXCLUDED.quantity, unit = EXCLUDED.unit, window_end = EXCLUDED.window_end,
 	labels = EXCLUDED.labels, raw_ref = CASE WHEN EXCLUDED.raw_ref <> '' THEN EXCLUDED.raw_ref ELSE usage_records.raw_ref END,
+	meter_class = CASE WHEN EXCLUDED.meter_class <> '' THEN EXCLUDED.meter_class ELSE usage_records.meter_class END,
 	collected_at = now()`
 
 // dedupeUsage keeps one record per (source, resource, sku, window_start,
@@ -262,6 +264,7 @@ func writeUsage(ctx context.Context, tx *sql.Tx, recs []UsageRecord) (int, error
 		rawRef := make([]string, size)
 		class := make([]string, size)
 		period := make([]string, size)
+		meterClass := make([]string, size)
 		for i, r := range chunk {
 			// The internal platform source has no customer: its records
 			// carry customer_id NULL (an empty CustomerID here).
@@ -282,11 +285,13 @@ func writeUsage(ctx context.Context, tx *sql.Tx, recs []UsageRecord) (int, error
 			rawRef[i] = r.RawRef
 			class[i] = r.ChargeClass
 			period[i] = r.BillingPeriod
+			meterClass[i] = cmp.Or(r.MeterClass, PlatformMeterClass(r.SKU))
 		}
 		if _, err := tx.ExecContext(ctx, usageUpsertSQL,
 			pq.Array(customer), pq.Array(source), pq.Array(resource), pq.Array(kind), pq.Array(sku),
 			pq.Array(quantity), pq.Array(unit), pq.Array(windowStart), pq.Array(windowEnd),
-			pq.Array(region), pq.Array(labels), pq.Array(rawRef), pq.Array(class), pq.Array(period)); err != nil {
+			pq.Array(region), pq.Array(labels), pq.Array(rawRef), pq.Array(class), pq.Array(period),
+			pq.Array(meterClass)); err != nil {
 			return n, mapErr(err)
 		}
 		n += size

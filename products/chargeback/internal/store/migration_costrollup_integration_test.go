@@ -132,10 +132,10 @@ func TestIntegrationRollupMigrationMarksEveryExistingDay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before, err := st.Explore(ctx, store.OperatorScope, store.CostQuery{From: day(2026, 9, 1), To: day(2026, 9, 4), Granularity: "day", GroupBy: "none"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The figure of that ledger: 2 sources x 3 days x 24 h x 0.02. It is
+	// stated rather than read here, for the same reason: the explorer reads
+	// the meter class a LATER migration adds.
+	const before store.Decimal = "2.880000"
 
 	// 3. Apply it.
 	if err := st.Migrate(ctx); err != nil {
@@ -170,8 +170,8 @@ func TestIntegrationRollupMigrationMarksEveryExistingDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Total.Current != before.Total.Current {
-		t.Fatalf("the migration moved the total: %s then %s", before.Total.Current, after.Total.Current)
+	if after.Total.Current != before {
+		t.Fatalf("the migration moved the total: %s then %s", before, after.Total.Current)
 	}
 	built := buildRollup(t, st)
 	if built != 6 {
@@ -181,8 +181,8 @@ func TestIntegrationRollupMigrationMarksEveryExistingDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rolled.Total.Current != before.Total.Current {
-		t.Fatalf("the built rollup moved the total: %s then %s", before.Total.Current, rolled.Total.Current)
+	if rolled.Total.Current != before {
+		t.Fatalf("the built rollup moved the total: %s then %s", before, rolled.Total.Current)
 	}
 
 	// 6. And the triggers are live now: a further write marks its own day.

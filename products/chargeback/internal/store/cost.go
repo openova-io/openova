@@ -315,8 +315,9 @@ const platformLimitSKUListSQL = `'` + SKUVCPULimit + `', '` + SKUMemLimit + `'`
 
 // costPricedExpr is the cost of ONE usage record after its source's
 // price book and its stopped-instance policy: NULL when the SKU carries no
-// rate, 0 when the policy waives a stopped instance (or its volume), else
-// quantity × unit price — exactly what the rating run charges.
+// rate, 0 when the policy waives a stopped instance (or its volume), known
+// by the line's meter class whatever cloud metered it, else quantity × unit
+// price — exactly what the rating run charges.
 //
 // A PACKAGE's plan-hours are the one exception (DESIGN.md §22.11): the
 // package is a flat monthly price, never hours × an hourly rate, so a
@@ -336,8 +337,9 @@ const costPricedExpr = `CASE
          WHEN p.unit_price IS NULL THEN NULL
          WHEN (upper(COALESCE(u.labels->>'status', '')) IN ('SHUTOFF','STOPPED','SHUTDOWN')
                OR upper(COALESCE(u.labels->>'server_status', '')) IN ('SHUTOFF','STOPPED','SHUTDOWN'))
-              AND ((COALESCE(b.bill_stopped, 'compute') = 'none' AND (u.sku LIKE 'ecs.%' OR u.sku LIKE 'evs.%'))
-                   OR (COALESCE(b.bill_stopped, 'compute') = 'storage-only' AND u.sku LIKE 'ecs.%'))
+              AND ((COALESCE(b.bill_stopped, 'compute') = 'none'
+                    AND u.meter_class IN ('` + MeterClassComputeInstance + `', '` + MeterClassStorageBlock + `'))
+                   OR (COALESCE(b.bill_stopped, 'compute') = 'storage-only' AND u.meter_class = '` + MeterClassComputeInstance + `'))
            THEN 0
          WHEN u.resource_kind = '` + PlanKind + `' AND s.layer = 'platform' AND u.sku IN (` + packagePlanSKUListSQL + `)
            THEN u.quantity * (COALESCE(p.annual_price, p.unit_price * b.annual_divisor) / 12)
