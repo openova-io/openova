@@ -1,82 +1,37 @@
 // Marketplace — the BSS package document feeding the six-step wizard (#6971).
 //
 // Renders the REAL pages against `npm run build && npm run preview` with the
-// BSS endpoint mocked via page.route(), in the same hermetic shape as
-// customer-journey.spec.ts. The page learns its chargeback host from
-// `window.__ORG_CHARGEBACK_URL__` here (the runtime hook a Sovereign may seed;
-// on a real host it is derived from marketplace.<fqdn>), because the preview
-// runs on localhost where there is nothing to derive from.
+// offer the storefront reads from its own origin (GET /api/billing/offer)
+// served by page.route() (offer-stub.ts), in the same hermetic shape as
+// customer-journey.spec.ts.
 //
 //   step 1 /plans   — the comparison table, no checkboxes; choosing continues
-//                     to Stack with the catalog plan id + sku in the cart
+//                     to Stack with the package sku and its tail in the cart
 //   step 3 /addons  — the chosen package's optional features are the add-ons
 //                     (M: Backup 1.500), included ones read-only (XL: Backup),
-//                     catalog twins hidden, ticking writes the BSS SKU
+//                     ticking writes the BSS SKU; no catalog add-on exists
 //   /review         — the add-on line shows as any add-on; a plan change prunes
 //   /checkout       — the add-on line, the total, and both POST bodies
-//   fallback        — 404 / an empty document / no host (nothing published):
-//                     /plans says no packages are offered, with no plan
-//                     cards and no way on (#7909: no built-in deck); 503 / a
-//                     failed request (prices unavailable): /plans says so,
-//                     likewise; the later steps exactly as today
+//   unavailable     — the offer answers 404, 503, a body with no package, or
+//                     the request fails: /plans says prices are unavailable,
+//                     with no plan cards and no way on; /addons says the same
+//                     and offers nothing to tick
 //
 // READ-ONLY against clusters: no kubectl, no chart bumps, no Pod ops.
 
 import { test, expect, type Page } from '@playwright/test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const CHARGEBACK = 'https://chargeback.t99.omani.works'
-const PACKAGES_URL = `${CHARGEBACK}/api/v1/public/packages`
-// The package is `"type": "module"`, so the spec runs as ESM: no __dirname.
-const HERE = fileURLToPath(new URL('.', import.meta.url))
-const FIXTURE = JSON.parse(readFileSync(join(HERE, '..', 'fixtures', 'public-packages.json'), 'utf8'))
-
-const CATALOG_PLANS = [
-  { id: 's', slug: 's', name: 'S', cpu: '1 vCPU', memory: '2 GB', storage: '25 GB', price_omr: 2.49, price_baisa: 2490, popular: false, features: [], description: '' },
-  { id: 'm', slug: 'm', name: 'M', cpu: '2 vCPU', memory: '4 GB', storage: '50 GB', price_omr: 4.49, price_baisa: 4490, popular: true, features: [], description: '' },
-  { id: 'l', slug: 'l', name: 'L', cpu: '4 vCPU', memory: '8 GB', storage: '100 GB', price_omr: 7.99, price_baisa: 7990, popular: false, features: [], description: '' },
-  { id: 'xl', slug: 'xl', name: 'XL', cpu: '8 vCPU', memory: '16 GB', storage: '250 GB', price_omr: 13.99, price_baisa: 13990, popular: false, features: [], description: '' },
-]
-
-// /api/catalog/addons wire shape (api.ts::getAddons: description → tagline,
-// price_omr → baisa). Three of these twin a BSS feature; one does not.
-const CATALOG_ADDONS = [
-  { id: 'daily-backup', slug: 'daily-backup', name: 'Daily Backup', description: 'Automated daily backups with 30-day retention', price_omr: 3, included: false },
-  { id: 'waf', slug: 'waf', name: 'Web Application Firewall', description: 'Coraza WAF — OWASP CRS protection', price_omr: 4, included: false },
-  { id: 'ips', slug: 'ips', name: 'Intrusion Prevention', description: 'Community-powered threat intelligence — CrowdSec', price_omr: 3, included: false },
-  { id: 'custom-domain', slug: 'custom-domain', name: 'Custom Domain', description: 'Your brand, your domain — with automatic TLS', price_omr: 2, included: false },
-]
+import { FIXTURE, failOffer, recordCatalogReads, stubOffer } from './offer-stub'
 
 const APPS = [
   { id: '1', name: 'WordPress', slug: 'wordpress', tagline: 'Website & blog platform', description: 'Blogs and sites.', category: 'cms', icon: 'W', color: '#21759b', free: true, features: [], website: '', license: 'GPL-2.0', system: false, kind: 'business', deployable: true, dependencies: [] },
 ]
 
-async function pointAtChargeback(page: Page): Promise<void> {
-  await page.addInitScript((url) => {
-    ;(window as any).__ORG_CHARGEBACK_URL__ = url
-  }, CHARGEBACK)
-}
-
 async function mockPackages(page: Page, status = 200, body: unknown = FIXTURE): Promise<void> {
-  await page.route(PACKAGES_URL, (route) =>
-    route.fulfill({
-      status,
-      contentType: 'application/json',
-      headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=60' },
-      body: JSON.stringify(body),
-    }),
-  )
+  await stubOffer(page, status, body)
 }
 
+// The storefront's other reads: the app catalog, the industries, the slug.
 async function mockCatalog(page: Page): Promise<void> {
-  await page.route('**/api/catalog/plans**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG_PLANS) }),
-  )
-  await page.route('**/api/catalog/addons', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG_ADDONS) }),
-  )
   await page.route('**/api/catalog/apps**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(APPS) }),
   )
@@ -93,9 +48,10 @@ async function mockCatalog(page: Page): Promise<void> {
 // and total it answers with, summing nothing themselves. This stand-in prices
 // the request the way billing does from the same document mockPackages
 // serves (plan from the package, `addon.*` from its cells — 0 and redundant
-// when the package includes it — catalog ids from CATALOG_ADDONS) so the
-// assertions below are about what the pages RENDER from a quote, not about a
-// hand-typed total. `capture` receives every body the pages sent.
+// when the package includes it — and two ids of the old catalog, so a page
+// that still sent one would show its line) so the assertions below are about
+// what the pages RENDER from a quote, not about a hand-typed total. `capture`
+// receives every body the pages sent.
 const QUOTE_PLAN_BAISA: Record<string, number> = { 'plan.s': 5000, 'plan.m': 9000, 'plan.l': 15000, 'plan.xl': 30000 }
 const QUOTE_ADDON_BAISA: Record<string, { name: string; amount: number; includedOn?: string[] }> = {
   'addon.backup': { name: 'Backup', amount: 1500, includedOn: ['plan.xl'] },
@@ -176,7 +132,6 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
   })
 
   test('renders S/M/L/XL with prices, included quantities, the three cell states and the up-sell hint — and no checkboxes', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.goto('/plans')
 
@@ -236,7 +191,6 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
   })
 
   test('?recommended=plan.l moves the highlight', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.goto('/plans?recommended=plan.l')
     await expect(page.getByTestId('package-table')).toBeVisible({ timeout: 10_000 })
@@ -244,8 +198,7 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
     await expect(page.getByTestId('package-col-plan.m')).toHaveAttribute('data-recommended', 'false')
   })
 
-  test('choosing a package sets the cart plan as PlanStep did (catalog id + sku) and continues to Stack', async ({ page }) => {
-    await pointAtChargeback(page)
+  test('choosing a package stamps the plan id and the sku of that package and continues to Stack', async ({ page }) => {
     await mockPackages(page)
     // A BSS add-on picked earlier for M that XL includes as standard.
     await seedCart(page, { plan: 'm', packageSku: 'plan.m', addons: ['ips', 'addon.backup'] })
@@ -264,59 +217,51 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
     expect(cart.addons).toEqual([])
   })
 
-  // #7909 — there is no built-in deck any more. When the engine publishes
-  // nothing the step says so, plainly, and offers no plan: a storefront must
-  // never sell from a list the engine does not hold.
+  // There is no built-in deck. When the offer cannot be read, or holds no
+  // package, the step says prices are unavailable and offers no plan: a
+  // storefront never sells from a list the offer does not hold.
   for (const [label, answer, logged] of [
-    ['answers 404 (no plans book yet)', (page: Page) => mockPackages(page, 404, { error: 'no packages are published yet' }), /answered 404/],
-    ['publishes a document with no package', (page: Page) => mockPackages(page, 200, { currency: 'OMR', price_book: 'OpenOva plans', packages: [], features: [] }), /published no packages/],
+    ['answers 404', (page: Page) => mockPackages(page, 404, { error: 'no offer is published yet' }), /\/api\/billing\/offer answered 404\./],
+    ['answers 503', (page: Page) => mockPackages(page, 503, { error: 'down' }), /\/api\/billing\/offer answered 503\./],
+    ['holds no package', (page: Page) => mockPackages(page, 200, { currency: 'OMR', price_book: 'OpenOva plans', packages: [], features: [] }), /answered an offer with no valid package\./],
+    ['is not the offer', (page: Page) => mockPackages(page, 200, { error: 'not here' }), /answered a body that is not the offer\./],
+    ['request fails at the network layer', (page: Page) => failOffer(page), /\/api\/billing\/offer unreachable \(/],
   ] as const) {
-    test(`says no packages are offered, with no plan cards and the continue control disabled, and logs once, when the engine ${label}`, async ({ page }) => {
+    test(`says prices are unavailable, with no plan cards and the continue control disabled, and logs once, when the offer ${label}`, async ({ page }) => {
       const warnings: string[] = []
       page.on('console', (m) => {
         if (m.type() === 'warning' && m.text().includes('[packages]')) warnings.push(m.text())
       })
-      await pointAtChargeback(page)
+      const catalogReads = recordCatalogReads(page)
       await answer(page)
       await page.goto('/plans')
 
-      const notice = page.getByTestId('packages-none')
-      await expect(notice).toBeVisible({ timeout: 10_000 })
-      await expect(notice).toContainText('No packages are offered yet. Please check back soon.')
-      await expect(page.locator('.pcard')).toHaveCount(0)
-      await expect(page.getByTestId('package-table')).toHaveCount(0)
-      await expect(page.getByTestId('package-ladder')).toHaveCount(0)
-      await expect(page.getByTestId('packages-none-continue')).toBeDisabled()
-      await expect(page.getByRole('link', { name: /Continue to Stack/ })).toHaveCount(0)
-      expect(warnings, 'one warning, not zero and not one per retry').toHaveLength(1)
-      expect(warnings[0]).toMatch(logged)
-    })
-  }
-
-  for (const [label, answer] of [
-    ['answers 503', (page: Page) => mockPackages(page, 503, { error: 'down' })],
-    ['request fails at the network layer', (page: Page) => page.route(PACKAGES_URL, (route) => route.abort('failed'))],
-  ] as const) {
-    test(`says prices are unavailable, with no plan cards and the continue control disabled, when the price list ${label}`, async ({ page }) => {
-      await pointAtChargeback(page)
-      await answer(page)
-      await page.goto('/plans')
       const notice = page.getByTestId('packages-unavailable')
       await expect(notice).toBeVisible({ timeout: 10_000 })
-      await expect(notice).toContainText('Prices are unavailable. Please try again shortly.')
+      await expect(notice.locator('.pk-sub')).toHaveText('Prices are unavailable. Please try again shortly.')
       await expect(page.locator('.pcard')).toHaveCount(0)
       await expect(page.getByTestId('package-table')).toHaveCount(0)
       await expect(page.getByTestId('package-ladder')).toHaveCount(0)
       await expect(page.getByTestId('packages-unavailable-continue')).toBeDisabled()
+      await expect(page.getByRole('link', { name: /Continue to Stack/ })).toHaveCount(0)
+      expect(warnings, 'one warning, not zero and not one per retry').toHaveLength(1)
+      expect(warnings[0]).toMatch(logged)
+      expect(catalogReads, 'no catalog price list is read in its place').toEqual([])
     })
   }
 
-  test('with no chargeback host at all (dev localhost) it says no packages are offered', async ({ page }) => {
-    // No init script: localhost has no marketplace. prefix and no override.
+  test('the offer is read from the page\'s own origin, and nothing else is asked for a price', async ({ page }) => {
+    const priceReads: string[] = []
+    page.on('request', (req) => {
+      const u = new URL(req.url())
+      if (u.pathname.startsWith('/api/billing/') || u.hostname.startsWith('chargeback.')) priceReads.push(req.url())
+    })
+    const catalogReads = recordCatalogReads(page)
+    await mockPackages(page)
     await page.goto('/plans')
-    await expect(page.getByTestId('packages-none')).toBeVisible({ timeout: 10_000 })
-    await expect(page.locator('.pcard')).toHaveCount(0)
-    await expect(page.getByTestId('package-table')).toHaveCount(0)
+    await expect(page.getByTestId('package-table')).toBeVisible({ timeout: 10_000 })
+    expect(priceReads).toEqual([new URL('/api/billing/offer', page.url()).href])
+    expect(catalogReads).toEqual([])
   })
 
   // The founder rule after PR #6972 (the fallback deck once rendered as a bare
@@ -324,9 +269,8 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
   // fallback is proven by its COMPUTED layout against `astro build` + `astro
   // preview`, never by text or by the dev server, which injects every
   // stylesheet regardless. #7909 — the fallback is now the plain notice.
-  test('the no-packages notice keeps its stylesheet in the production build — centred heading, fixed continue bar, no deck', async ({ page }, testInfo) => {
-    await pointAtChargeback(page)
-    await mockPackages(page, 404, { error: 'no packages are published yet' })
+  test('the prices-unavailable notice keeps its stylesheet in the production build — centred heading, fixed continue bar, no deck', async ({ page }, testInfo) => {
+    await mockPackages(page, 404, { error: 'no offer is published yet' })
     const response = await page.goto('/plans')
 
     // The server sends the loading notice, never a plan list of its own.
@@ -335,7 +279,7 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
     expect(html).toContain('data-testid="packages-loading"')
     expect(html).not.toContain('Pick a plan')
 
-    const notice = page.getByTestId('packages-none')
+    const notice = page.getByTestId('packages-unavailable')
     await expect(notice).toBeVisible({ timeout: 10_000 })
     // Browser defaults would be a left-aligned, normal-weight heading and a
     // static bar in the flow.
@@ -346,11 +290,10 @@ test.describe('step 1: package comparison table (/plans, #6971)', () => {
     await expect(page.locator('.float-nav')).toHaveCSS('position', 'fixed')
     await expect(page.locator('.pcard')).toHaveCount(0)
 
-    await page.screenshot({ path: testInfo.outputPath('plans-no-packages.png'), fullPage: false })
+    await page.screenshot({ path: testInfo.outputPath('plans-prices-unavailable.png'), fullPage: false })
   })
 
   test('the table path is styled too: the comparison table lays out as a table with the recommended hat', async ({ page }, testInfo) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.goto('/plans')
     const table = page.getByTestId('package-table')
@@ -374,7 +317,6 @@ test.describe('step 3: add-ons are the chosen package\'s optional features (/add
   })
 
   test('for M: Backup is a 1.500 add-on with the hint, included features are read-only, catalog twins are hidden', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
     await page.goto('/addons')
@@ -414,7 +356,6 @@ test.describe('step 3: add-ons are the chosen package\'s optional features (/add
   })
 
   test('for XL: Backup is in the included group and not an add-on; Dedicated IP is still optional', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'xl', planName: 'XL', packageSku: 'plan.xl' })
     await page.goto('/addons')
@@ -427,7 +368,6 @@ test.describe('step 3: add-ons are the chosen package\'s optional features (/add
   })
 
   test('for S: a not-offered feature (Dedicated IP) appears nowhere', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 's', planName: 'S', packageSku: 'plan.s' })
     await page.goto('/addons')
@@ -437,17 +377,15 @@ test.describe('step 3: add-ons are the chosen package\'s optional features (/add
     await expect(page.getByTestId('addon-tile-addon.backup')).toBeVisible()
   })
 
-  test('fallback: with the endpoint down the step is exactly today\'s catalog list', async ({ page }) => {
-    await pointAtChargeback(page)
+  test('with the offer down the step says prices are unavailable and offers no add-on, from no other list', async ({ page }) => {
+    const catalogReads = recordCatalogReads(page)
     await mockPackages(page, 503, { error: 'down' })
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
     await page.goto('/addons')
-    await expect(page.getByTestId('addon-tile-daily-backup')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('addon-tile-custom-domain')).toBeVisible()
-    await expect(page.getByTestId('addon-tile-waf')).toBeVisible()
-    await expect(page.getByTestId('addon-tile-ips')).toBeVisible()
+    await expect(page.getByTestId('addons-notice')).toHaveText('Prices are unavailable. Please try again shortly.', { timeout: 10_000 })
+    await expect(page.locator('[data-testid^="addon-tile-"]')).toHaveCount(0)
     await expect(page.getByTestId('addons-included')).toHaveCount(0)
-    await expect(page.locator('[data-testid^="addon-tile-addon."]')).toHaveCount(0)
+    expect(catalogReads).toEqual([])
   })
 })
 
@@ -475,7 +413,6 @@ test.describe('review and checkout carry the package and its add-ons (#6971)', (
   test('/review lists the BSS add-on like any add-on and a plan change to XL prunes it', async ({ page }) => {
     const quotes: any[] = []
     await mockQuote(page, (b) => quotes.push(b))
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.route('**/api/tenant/orgs', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
@@ -515,7 +452,6 @@ test.describe('review and checkout carry the package and its add-ons (#6971)', (
   test('/checkout shows the add-on line, the total, and both POSTs carry addons + package_sku', async ({ page }) => {
     const bodies: Record<string, any> = {}
     await mockQuote(page, (b) => { bodies.quote = b })
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.route('**/api/tenant/orgs', (route) => {
       if (route.request().method() === 'POST') {

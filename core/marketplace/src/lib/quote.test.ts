@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 import { lineAmountLabel, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from './quote';
 import { getQuote, type QuoteResponse } from './api';
-import { readCart, setPackage, setPlan, toggleAddon, toggleApp, writeCart } from './cart';
+import { readCart, setPackage, toggleAddon, toggleApp, writeCart } from './cart';
 
 const ROOT = join(__dirname, '..', '..');
 const REVIEW = readFileSync(join(ROOT, 'src', 'components', 'ReviewStep.svelte'), 'utf8');
@@ -57,12 +57,11 @@ function response(status: number, body: unknown) {
 describe('quoteRequestFor mirrors the pricing fields of the checkout POST', () => {
   beforeEach(() => localStorage.clear());
 
-  it('carries plan_id, the cart\'s one addons list (catalog ids + BSS SKUs), package_sku and the topology', () => {
+  it('carries the package sku, its tail as plan_id, the cart\'s one addons list and the topology', () => {
     // The step-1 table stamps the package; the Add-ons step writes the chosen
-    // package's optional features (BSS SKUs) and the catalog add-ons into the
-    // same list.
+    // package's add-on SKUs into the cart's one list.
     setPackage({ planId: 'm', planName: 'M', packageSku: 'plan.m', addons: ['addon.backup'] });
-    toggleAddon('waf');
+    toggleAddon('addon.dedicated_ip');
     toggleApp('1');
     const cart = readCart();
     cart.appConfigs = { postgres: { active_hot_standby: true, primary_region: 'me-east-215-a', replica_region: 'me-east-215-b' } };
@@ -72,7 +71,7 @@ describe('quoteRequestFor mirrors the pricing fields of the checkout POST', () =
     expect(req).toEqual({
       plan_id: 'm',
       apps: ['1'],
-      addons: ['addon.backup', 'waf'],
+      addons: ['addon.backup', 'addon.dedicated_ip'],
       package_sku: 'plan.m',
       topology: 'active-hot-standby',
       overage_mode: 'capped',
@@ -83,17 +82,26 @@ describe('quoteRequestFor mirrors the pricing fields of the checkout POST', () =
     expect(req.addons).toEqual(readCart().addons);
   });
 
-  it('the legacy deck quotes without a package_sku and single-region by default', () => {
-    setPlan('plan-pro', 'Pro');
+  it('plan_id is always the tail of the package sku, never the plan the cart stored', () => {
+    setPackage({ planId: 'cat-uuid', planName: 'XL', packageSku: 'plan.xl', addons: [] });
     const req = quoteRequestFor(readCart());
-    expect(req.plan_id).toBe('plan-pro');
-    expect(req.package_sku).toBeUndefined();
+    expect(req.package_sku).toBe('plan.xl');
+    expect(req.plan_id).toBe('xl');
     expect(req.topology).toBe('single-region');
     expect(topologyFor(readCart())).toBe('single-region');
   });
 
-  it('a cart with neither plan nor package has nothing to price', () => {
+  it('a cart without a package is never priced: a plan id alone, an empty cart or a blank sku', () => {
+    // A cart stored before the upgrade: a plan id and no package sku.
+    writeCart({ ...readCart(), plan: 'm', planName: 'M', packageSku: null });
+    const legacy = quoteRequestFor(readCart());
+    expect(legacy.package_sku).toBe('');
+    expect(legacy.plan_id).toBe('');
+    expect(quoteable(legacy)).toBe(false);
+    localStorage.clear();
     expect(quoteable(quoteRequestFor(readCart()))).toBe(false);
+    expect(quoteable({ plan_id: 'm', apps: [], addons: [], package_sku: '  ', topology: 'single-region' })).toBe(false);
+    expect(quoteable({ plan_id: '', apps: [], addons: [], package_sku: 'plan.s', topology: 'single-region' })).toBe(true);
   });
 });
 
@@ -175,7 +183,7 @@ describe('ReviewStep and CheckoutStep render their totals from the quote (#6971)
   });
 
   it('the checkout cannot be submitted before the quote answers', () => {
-    expect(CHECKOUT).toMatch(/disabled=\{checkoutLoading \|\| !cart\.plan \|\| cart\.apps\.length === 0 \|\| !quote\}/);
+    expect(CHECKOUT).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\| cart\.apps\.length === 0 \|\| !quote\}/);
   });
 
   it('the checkout POST and the quote share the topology derivation', () => {

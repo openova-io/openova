@@ -1,17 +1,16 @@
 <script lang="ts">
-  import { getAddons, getApps, getPlans, checkSlug, type AddOn, type App, type Plan } from '../lib/api';
-  import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, writeCart, DEFAULT_TLD } from '../lib/cart';
+  import { getApps, checkSlug, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
+  import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, settleCart, DEFAULT_TLD } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
-  import { chargebackBaseURL } from '../lib/config';
   import {
     addonsLadderFor,
-    catalogPlanIdForPackage,
     clampGrowCeiling,
     drTopologyFor,
     funnelAddonsFor,
     growModelFor,
     growSelectionFor,
     growUpgradeHint,
+    hideOnError,
     isLadderDocument,
     isPackageCeiling,
     documentOf,
@@ -19,6 +18,7 @@
     minorUnits,
     normalizeSpendLimit,
     packageForCart,
+    planIdForPackage,
     pruneAddonsForPackage,
     stepGrow,
     stepUpHint,
@@ -32,21 +32,20 @@
   } from '../lib/packages';
 
   let addons = $state<AddOn[]>([]);
-  // #6971 — when the Sovereign's BSS publishes the package document, the
-  // chosen package's INCLUDED boolean features render here read-only, above
-  // the optional extras (which are then its OPTIONAL features). Empty without
-  // the document, so this step is exactly today's.
+  // #6971 — the chosen package's INCLUDED boolean features render here
+  // read-only, above the optional extras (which are its OPTIONAL features).
+  // Empty without the offer.
   let bssIncluded = $state<IncludedFeature[]>([]);
   let packageName = $state('');
   // #6971, v2 document — the ladder's three blocks for the chosen package:
   // "In your package" (block A), "Add-ons" (block B: the optional cells and
   // the next-level add-ons, the tiles below), "Not on <pkg>" (block C: the
   // teaser / not-offered features with the rung that has them), plus the
-  // step-up hint and the running total. Null with a v1 document or none, so
-  // this step is then exactly as before.
+  // step-up hint and the running total. Null with a v1 document or none.
   let doc = $state<PublicPackages | null>(null);
-  let catalogAddons = $state<AddOn[]>([]);
-  let plans = $state<Plan[]>([]);
+  // Why the add-on list is empty: the offer could not be read, or the cart
+  // names no package of it (a deep link to /addons). Null when it is listed.
+  let addonsNotice = $state<string | null>(null);
   let ladder = $state<AddonsLadder | null>(null);
   let allApps = $state<App[]>([]);
   let cart = $state(readCart());
@@ -117,52 +116,29 @@
     getApps().then(apps => { allApps = apps; }).catch(() => {});
   });
 
-  // The stand-in when BOTH the catalog and the package document are down.
-  // Price-free: a catalog add-on carries no price of its own (the catalog's
-  // add-ons are free; only a BSS add-on from the package document shows a
-  // price anywhere in the journey), so nothing here can put a number on the
-  // page that is not in the price book.
-  const FALLBACK_ADDONS: AddOn[] = [
-    { id: 'daily-backup', name: 'Daily Backup', slug: 'daily-backup', tagline: 'Scheduled backups of your sites and databases', icon: '🛡️', monthly_price: 0, included: false },
-    { id: 'ips', name: 'Intrusion Prevention', slug: 'ips', tagline: 'Community-powered threat intelligence — CrowdSec', icon: '🚨', monthly_price: 0, included: false },
-    { id: 'vuln-scan', name: 'Vulnerability Scanner', slug: 'vuln-scan', tagline: 'Scheduled CVE scans + remediation reports', icon: '🔍', monthly_price: 0, included: false },
-    { id: 'custom-domain', name: 'Custom Domain', slug: 'custom-domain', tagline: 'Your brand, your domain — with automatic TLS', icon: '🌐', monthly_price: 0, included: false },
-    { id: 'log-management', name: 'Log Management', slug: 'log-management', tagline: 'Search and analyze all your app logs — Grafana Loki', icon: '📋', monthly_price: 0, included: false },
-  ];
-
-  // #6971 — the catalog list as today; then, when the BSS package document is
-  // available and the cart stands on one of its packages, that package's
-  // OPTIONAL features become the add-ons (BSS `addon.*` SKUs, same AddOn shape),
-  // its INCLUDED boolean features render read-only, not-offered ones never
-  // appear, and a catalog add-on that twins a BSS feature yields to it. No
-  // document → `addons` is the catalog list, exactly as before.
+  // #6971 — the add-ons are the offer's: the chosen package's OPTIONAL
+  // features and next-level add-ons (BSS `addon.*` SKUs, AddOn shape), its
+  // INCLUDED boolean features read-only, not-offered ones never. The stored
+  // cart is first settled against the offer (cart.ts::settleCart): a cart
+  // from before the storefront read the offer is re-priced to its package or
+  // emptied with a plain sentence. No offer, or no package in the cart → no
+  // add-on list, and the sentence says why.
   $effect(() => {
-    Promise.all([
-      getAddons().catch(() => FALLBACK_ADDONS),
-      loadPublicPackages(chargebackBaseURL()).then(documentOf),
-      getPlans().catch(() => [] as Plan[]),
-    ]).then(([catalog, d, pl]) => {
-      catalogAddons = catalog;
+    loadPublicPackages().then(documentOf).then(d => {
       doc = d;
-      plans = pl;
-      const pkg = d ? packageForCart(d, cart) : null;
-      if (d && pkg) {
-        // With a document the cart's add-ons are BSS SKUs this package sells;
-        // a catalog id left from a session before the document existed is
-        // carried over to its BSS twin or dropped — it is not in the price
-        // book, so it is not in the journey.
-        const pruned = pruneAddonsForPackage(d, pkg.sku, cart.addons, catalog);
-        if (pruned.join('\u0000') !== cart.addons.join('\u0000')) {
-          cart = setPackage({
-            planId: cart.plan || catalogPlanIdForPackage(pkg, pl),
-            planName: pkg.name,
-            packageSku: pkg.sku,
-            addons: pruned,
-          });
-        }
+      if (!d) {
+        addonsNotice = PS.pricesUnavailable;
+        loading = false;
+        return;
+      }
+      const settled = settleCart(d);
+      cart = settled.cart;
+      const pkg = packageForCart(d, cart);
+      if (pkg) {
+        addonsNotice = null;
         applyPackage(d, pkg.sku);
       } else {
-        addons = catalog;
+        addonsNotice = settled.reset ? settled.message : NO_PACKAGE_MESSAGE;
       }
       loading = false;
     });
@@ -187,18 +163,19 @@
   }
 
   // Block C's "Upgrade to L" and the step-up card both switch the package in
-  // the cart the way step 1 does — catalog plan id + sku — keeping the chosen
-  // apps and every add-on the new package still offers (a BSS add-on it
-  // includes as standard is dropped: billing would refuse it as redundant).
+  // the cart the way step 1 does — the sku and its tail as the plan id —
+  // keeping the chosen apps and every add-on the new package still offers (a
+  // BSS add-on it includes as standard is dropped: billing would refuse it as
+  // redundant).
   function switchPackage(sku: string) {
     if (!doc) return;
     const pkg = doc.packages.find(p => p.sku === sku);
     if (!pkg) return;
     cart = setPackage({
-      planId: catalogPlanIdForPackage(pkg, plans),
+      planId: planIdForPackage(pkg),
       planName: pkg.name,
       packageSku: pkg.sku,
-      addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons, catalogAddons),
+      addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons),
     });
     applyPackage(doc, pkg.sku);
   }
@@ -294,10 +271,10 @@
   // OMR here while Review and Checkout used different precision; now every
   // addon price on every step shows the same baisa-precise value.
 
-  // Icons: nothing visual is keyed by feature key in this tree. A BSS add-on
-  // or feature shows the icon the document publishes (`image` / `icon`,
-  // validated and resolved by packages.ts::parseIcon) or none at all; only a
-  // catalog add-on (no document) shows the catalog's own `icon` glyph.
+  // Icons: nothing visual is keyed by feature key in this tree. An add-on or
+  // feature shows the icon the offer publishes (`image` / `icon`, validated
+  // and resolved by packages.ts::parseIcon) or none at all; an icon that
+  // fails to load is hidden (packages.ts::hideOnError).
 
   // The step bar's real height, measured: the page is padded by it and the
   // document's scroll-padding matches, so the bar never covers the last block
@@ -426,7 +403,7 @@
             <li class="in-pkg-item" data-testid="addons-included-{f.key}" title={f.blurb}>
               {#if f.icon}
                 <span class="ico-tile chip" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                  <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" />
+                  <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {:else}
                 <span class="in-pkg-tick" aria-hidden="true">✓</span>
@@ -446,7 +423,7 @@
                 <li class="in-pkg-item" data-testid="addons-floor-{f.key}" title={f.blurb ?? ''}>
                   {#if f.icon}
                     <span class="ico-tile chip" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                      <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" />
+                      <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" use:hideOnError />
                     </span>
                   {:else}
                     <span class="in-pkg-tick" aria-hidden="true">✓</span>
@@ -472,7 +449,7 @@
             <div class="extra-tile svc-tile" data-testid="addons-included-{f.key}">
               {#if f.icon}
                 <span class="ico-tile" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                  <img src={f.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" />
+                  <img src={f.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {:else}
                 <span class="extra-icon in-pkg-tick" aria-hidden="true">✓</span>
@@ -494,6 +471,9 @@
         <h2>{ladder ? PS.ladder.addons : 'Optional extras'}</h2>
         <span class="ao-note">{ladder ? PS.ladder.addonsHint : "Skip any you don't need"}</span>
       </div>
+      {#if addonsNotice}
+        <p class="bs-hint" data-testid="addons-notice" role="status">{addonsNotice}</p>
+      {/if}
       <div class="extras-grid">
         {#each paidAddons as addon (addon.id)}
           {@const isChecked = cart.addons.includes(addon.id)}
@@ -507,10 +487,8 @@
             <span class="addon-card-head">
               {#if addon.image}
                 <span class="ico-tile" style={addon.image.bg ? `background: ${addon.image.bg}` : ''}>
-                  <img src={addon.image.src} alt="" width="18" height="18" loading="lazy" decoding="async" />
+                  <img src={addon.image.src} alt="" width="18" height="18" loading="lazy" decoding="async" use:hideOnError />
                 </span>
-              {:else if !doc && addon.icon}
-                <span class="extra-icon" aria-hidden="true">{addon.icon}</span>
               {/if}
               <!-- The name takes the row's width; the price sits on its own
                    line under it, so a long name never wraps beside it. -->
@@ -709,7 +687,7 @@
             <div class="extra-tile missing-tile" data-testid="addons-missing-{m.key}" data-state={m.state}>
               {#if m.icon}
                 <span class="ico-tile missing-ico" style={m.icon.bg ? `background: ${m.icon.bg}` : ''}>
-                  <img src={m.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" />
+                  <img src={m.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {:else}
                 <span class="extra-icon missing-icon" aria-hidden="true">—</span>

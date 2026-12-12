@@ -41,10 +41,8 @@ import {
   pruneAddonsForPackage,
   purchasableAddonSkus,
   stepUpHint,
-  twinFeatureKey,
   type PublicPackages,
 } from './packages';
-import type { AddOn } from './api';
 
 const ROOT = join(__dirname, '..', '..');
 
@@ -63,13 +61,6 @@ function v1(): PublicPackages {
   if (!p) throw new Error('v1 fixture does not parse');
   return p;
 }
-
-/** The catalog's add-ons as api.ts::getAddons shapes them (baisa prices). */
-const CATALOG_ADDONS: AddOn[] = [
-  { id: 'a-backup', slug: 'daily-backup', name: 'Daily Backup', tagline: 'Automated daily backups', icon: '', monthly_price: 3000, included: false },
-  { id: 'a-ips', slug: 'ips', name: 'Intrusion Prevention', tagline: 'CrowdSec', icon: '', monthly_price: 3000, included: false },
-  { id: 'a-support', slug: 'priority-support', name: '24/7 customer support', tagline: 'Around the clock', icon: '', monthly_price: 5000, included: false },
-];
 
 // ---------------------------------------------------------------------------
 // 1. The document parses; the version is the presence of `groups`.
@@ -328,15 +319,13 @@ describe('step 3: the three blocks for a package', () => {
     expect(l.addons.every(a => a.id.startsWith('addon.'))).toBe(true);
   });
 
-  it('a stale catalog id in the cart is carried over to its BSS twin where the package sells it, else dropped — the floor counts as a twin too', () => {
-    // Daily Backup → addon.backup on L; on XL (included) it is dropped.
-    expect(pruneAddonsForPackage(doc, 'plan.l', ['a-backup'], CATALOG_ADDONS)).toEqual(['addon.backup']);
-    expect(pruneAddonsForPackage(doc, 'plan.xl', ['a-backup'], CATALOG_ADDONS)).toEqual([]);
-    // 24/7 support is a FLOOR item — every package includes it, nothing is
-    // sold, so the catalog entry is dropped, not offered.
-    expect(twinFeatureKey(CATALOG_ADDONS[2], doc.features, doc.floor)).toBe('support');
-    expect(twinFeatureKey(CATALOG_ADDONS[2], doc.features)).toBeNull();
-    expect(pruneAddonsForPackage(doc, 'plan.l', ['a-support', 'a-ips'], CATALOG_ADDONS)).toEqual([]);
+  it('a catalog id stored in the cart is dropped: only an add-on sku the package sells survives', () => {
+    // A cart stored before the offer drove the journey carries catalog ids;
+    // the offer does not sell them, so no package keeps them.
+    expect(pruneAddonsForPackage(doc, 'plan.l', ['a-backup', 'addon.backup'])).toEqual(['addon.backup']);
+    expect(pruneAddonsForPackage(doc, 'plan.l', ['a-support', 'a-ips'])).toEqual([]);
+    // Backup is included on XL, so its add-on is not sold there.
+    expect(pruneAddonsForPackage(doc, 'plan.xl', ['a-backup', 'addon.backup'])).toEqual([]);
   });
 
   it('the fixture blurbs carry no number — every figure in the journey is the price book\'s', () => {
@@ -368,7 +357,7 @@ describe('step 3: the three blocks for a package', () => {
 
   it('funnelAddonsFor delegates to the ladder for a v2 document, so Review resolves the same ids', () => {
     const l = addonsLadderFor(doc, 'plan.l')!;
-    const f = funnelAddonsFor(doc, 'plan.l', CATALOG_ADDONS);
+    const f = funnelAddonsFor(doc, 'plan.l');
     expect(f.addons.map(a => a.id)).toEqual(l.addons.map(a => a.id));
     expect(f.packageName).toBe('L');
     expect(f.included.find(i => i.key === 'dr_topology')?.blurb).toBe('single region');
@@ -483,7 +472,7 @@ describe('switching the package prunes what the new rung bundles and keeps the r
 
   it('L → XL drops the four XL includes and the catalog id (not in the journey), keeps Dedicated IP', () => {
     const before = ['a-ips', 'addon.backup', 'addon.ai_seo', 'addon.ai_builder', 'addon.domain', 'addon.dedicated_ip'];
-    expect(pruneAddonsForPackage(doc, 'plan.xl', before, CATALOG_ADDONS)).toEqual(['addon.dedicated_ip']);
+    expect(pruneAddonsForPackage(doc, 'plan.xl', before)).toEqual(['addon.dedicated_ip']);
   });
 
   it('M → L keeps every add-on (L sells the same five)', () => {
@@ -507,12 +496,31 @@ describe('the topology step reads the DR level', () => {
   it('S, M and L are single region: hot-standby is locked, included from XL', () => {
     for (const sku of ['plan.s', 'plan.m', 'plan.l']) {
       const t = drTopologyFor(doc, sku)!;
-      expect(t, sku).toEqual({ level: 0, label: 'single region', activePassive: false, activePassiveFrom: { sku: 'plan.xl', name: 'XL' }, growOnly: false });
+      expect(t, sku).toEqual({ level: 0, label: 'single region', activePassive: false, activePassiveFrom: { sku: 'plan.xl', name: 'XL' }, growOnly: false, addon: null });
     }
   });
 
   it('XL includes active-passive', () => {
-    expect(drTopologyFor(doc, 'plan.xl')).toEqual({ level: 1, label: 'active-passive', activePassive: true, activePassiveFrom: null, growOnly: false });
+    expect(drTopologyFor(doc, 'plan.xl')).toEqual({ level: 1, label: 'active-passive', activePassive: true, activePassiveFrom: null, growOnly: false, addon: null });
+  });
+
+  it("the hot-standby price is the dr_topology cell's next-level add-on, and only when that next level is active-passive", () => {
+    const raw = fixture('public-packages-v2.json') as any;
+    const f = raw.features.find((x: any) => x.key === 'dr_topology');
+    f.cells['plan.m'] = { state: 'included', level: 0, next_level_addon: { addon_sku: 'addon.dr_active_passive', price_month: '5.000' } };
+    const d = parsePublicPackages(raw)!;
+    expect(drTopologyFor(d, 'plan.m')).toMatchObject({ activePassive: false, addon: { sku: 'addon.dr_active_passive', priceMonth: '5.000', baisa: 5000 } });
+    // A package without the cell's add-on has no price: the card stays locked.
+    expect(drTopologyFor(d, 'plan.s')!.addon).toBeNull();
+    // A next level that is not active-passive is not the hot standby.
+    f.levels = ['single region', 'warm standby', 'active-passive'];
+    expect(drTopologyFor(parsePublicPackages(raw)!, 'plan.m')!.addon).toBeNull();
+    // Billing prices the hot standby from the `dr_topology` feature only: a
+    // level feature found by its label under another key gates, but has no price.
+    f.levels = ['single region', 'active-passive'];
+    expect(drTopologyFor(parsePublicPackages(raw)!, 'plan.m')!.addon).toMatchObject({ baisa: 5000 });
+    f.key = 'resilience_mode';
+    expect(drTopologyFor(parsePublicPackages(raw)!, 'plan.m')).toMatchObject({ activePassive: false, addon: null });
   });
 
   it('a document with no DR level feature (the v1 fixture) gates nothing', () => {
@@ -597,7 +605,7 @@ describe('ladder markup contract', () => {
     // the ladder branch is keyed on a state the server never holds.
     expect(table).not.toMatch(/<PlanStep\s*\/>/);
     expect(table).toMatch(/data-testid="packages-loading"/);
-    expect(table).toMatch(/\$state<'loading' \| 'none' \| 'table' \| 'ladder'>\('loading'\)/);
+    expect(table).toMatch(/\$state<'loading' \| 'table' \| 'ladder'>\('loading'\)/);
   });
 
   it('the ladder picks nothing: no checkbox, no add-on toggle; every row comes from the document', () => {
@@ -640,10 +648,10 @@ describe('ladder markup contract', () => {
     expect(addonsStep).toMatch(/data-testid="addons-stepup-switch"/);
     expect(addonsStep).toMatch(/data-testid="addons-running-total"/);
     expect(addonsStep).toMatch(/setPackage\(\{/);
-    // The no-catalog stand-in list carries no price: only a BSS add-on shows one.
-    const fallback = addonsStep.match(/const FALLBACK_ADDONS[\s\S]*?\];/)![0];
-    expect(fallback).not.toMatch(/monthly_price:\s*[1-9]/);
-    expect(fallback).not.toMatch(/priority-support/);
+    // No stand-in list of its own: without the offer the step lists nothing
+    // and says prices are unavailable.
+    expect(addonsStep).not.toMatch(/FALLBACK_ADDONS|monthly_price:\s*\d/);
+    expect(addonsStep).toMatch(/if \(!d\) \{\s*addonsNotice = PS\.pricesUnavailable;/);
   });
 
   it('the Topology step gates hot-standby on the DR level and switches through setPackage', () => {

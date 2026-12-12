@@ -36,6 +36,7 @@
 // READ-ONLY against clusters: no kubectl, no chart bumps, no Pod ops.
 
 import { test, expect, type Page } from '@playwright/test'
+import { stubOffer } from './offer-stub'
 
 // ────────────────────────────────────────────────────────────────────────
 // Fixture: register `page.route()` mocks for every backend the marketplace
@@ -63,20 +64,9 @@ async function installMocks(page: Page): Promise<MockState> {
     voucherCode: 'OPENOVA-DEV-2026',
   }
 
-  // /api/catalog/plans — shape per src/lib/api.ts::getPlans (price_omr → baisa).
-  await page.route('**/api/catalog/plans', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify([
-        { id: 's', slug: 's', name: 'S', cpu: '1 vCPU', memory: '2 GB', storage: '25 GB', price_omr: 2.49, price_baisa: 2490, popular: false, features: [], description: '' },
-        { id: 'm', slug: 'm', name: 'M', cpu: '2 vCPU', memory: '4 GB', storage: '50 GB', price_omr: 4.49, price_baisa: 4490, popular: true, features: [], description: '' },
-        { id: 'l', slug: 'l', name: 'L', cpu: '4 vCPU', memory: '8 GB', storage: '100 GB', price_omr: 7.99, price_baisa: 7990, popular: false, features: [], description: '' },
-        { id: 'xl', slug: 'xl', name: 'XL', cpu: '8 vCPU', memory: '16 GB', storage: '250 GB', price_omr: 13.99, price_baisa: 13990, popular: false, features: [], description: '' },
-        { id: 'flexi', slug: 'flexi', name: 'Flexi', cpu: 'On demand', memory: 'On demand', storage: 'On demand', price_omr: 0, popular: false, features: [], description: '' },
-      ]),
-    })
-  )
+  // /api/billing/offer — the one document every price is read from
+  // (packages.ts::loadPublicPackages): the S/M/L/XL contract fixture.
+  await stubOffer(page)
 
   // /api/catalog/apps?published=true — at least 5 products (step 02 asserts >=5).
   await page.route('**/api/catalog/apps**', (route) =>
@@ -107,15 +97,6 @@ async function installMocks(page: Page): Promise<MockState> {
 
   // /api/catalog/industries — empty list is acceptable (UI tolerates).
   await page.route('**/api/catalog/industries', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify([]),
-    })
-  )
-
-  // /api/catalog/addons — empty list keeps /addons step crisp.
-  await page.route('**/api/catalog/addons', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -297,6 +278,7 @@ async function seedCart(page: Page, overrides?: Partial<Record<string, unknown>>
   const cart = {
     plan: 'm',
     planName: 'M',
+    packageSku: 'plan.m',
     apps: ['1'],
     addons: [],
     orgName: 'Demo Co',
