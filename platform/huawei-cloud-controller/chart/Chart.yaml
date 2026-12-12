@@ -9,7 +9,7 @@ name: bp-huawei-cloud-controller
 # credentials are required values with no default: the release of kit slot
 # 55c sets the cloud domain from ${CLOUD_API_DOMAIN}, and the region and the
 # credentials from Secret flux-system/cloud-credentials.
-version: 1.0.3
+version: 1.0.4
 description: |
   Catalyst-curated Blueprint for the Huawei cloud controller of a Sovereign
   on Huawei Cloud Stack, where no cloud controller manager runs. It
