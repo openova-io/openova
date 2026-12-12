@@ -42977,7 +42977,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-171, CTL-020, INF-160, INF-230, INF-310]
-  after: [FND-011, CLD-107, SOV-151, CTL-041, INF-140]
+  after: [FND-011, FND-182, CLD-092, CLD-107, CLD-133, CLD-143, CLD-151, CLD-176, CLD-183, CLD-221, CLD-222, SOV-132, SOV-136, SOV-149, SOV-151, SOV-152, SOV-310, SOV-331, SOV-335, SOV-410, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SEC-010, SEC-060, SEC-080, SEC-153, SEC-154, SEC-163, SEC-164, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-218, SEC-221, SEC-225, SEC-229, SEC-250, SEC-254, SEC-259, SEC-290, SEC-291, SEC-310, SEC-344, NET-012, NET-020, NET-100, NET-110, NET-131, NET-132, NET-181, NET-182, NET-183, NET-184, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-136, SVC-139, SVC-290, SVC-320, SVC-330, CTL-041, CTL-126, CTL-172, CTL-176, CTL-620, CMP-156, AIP-201, AIP-270, AIP-321, INF-054, INF-055, INF-060, INF-140, INF-410, INF-512, INF-513, ACC-105, ACC-131, ACC-132, PRD-504, PRD-512]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/source/declared.go
   - products/catalyst/bootstrap/api/internal/machines/source/cloudaccount.go
@@ -42994,6 +42994,12 @@ packages:
   - clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml
   - tests/acceptance/sovereign/internal/suite/check_inf_g04.go
   - docs/ledger/gates.yaml
+  - platform/openbao/chart/values.yaml
+  - platform/openbao/chart/templates/_config.tpl
+  - platform/openbao/chart/tests/**
+  - infra/providers/*/workspaces/cloud-values.yaml
+  - platform/machine-operations/chart/tests/**
+  - products/catalyst/bootstrap/api/internal/machines/**
   resources: []
   flips: [INF-G02]
   implements: []
