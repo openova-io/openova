@@ -3,15 +3,13 @@ package openova
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -21,98 +19,42 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
-// BillingHook is the ADR-0014 D6 seam: after a statement is ISSUED for a
-// customer that is a synced Organization with billing_mode=real, the total
-// is posted to the billing service's existing metering endpoint
-// (core/services/billing/handlers/metering.go) as a credit debit.
-// Idempotent by construction: metadata.request_id — billing's external_ref —
-// is the statement id, so re-posting the same statement records nothing
-// twice (billing answers duplicate=true).
+// OrderLookup names the billing order an Organization came from: the
+// spec.commerce.orderID the order service wrote on the Organization. An empty
+// answer with no error means the Organization was not created by an order.
+type OrderLookup interface {
+	OrderID(ctx context.Context, slug string) (string, error)
+}
+
+// BillingHook settles an issued invoice from the wallet when commerce owns
+// it (WALLET_PROVIDER=commerce). The billing service holds the wallet of
+// each order; this gateway asks its debit port
+// (core/services/billing/handlers/metering.go, POST /billing/metering/record)
+// to take the invoice's open balance from the wallet of the order that
+// created the Organization.
 //
-// Off when BILLING_HOOK_URL is unset (the handler is simply not wired).
-// Chargeback never touches money beyond this call; billing never learns
-// about cloud providers.
+// Idempotent by construction: metadata.request_id is the id of the wallet
+// attempt the engine committed BEFORE it asked (req.IntentID; the store's
+// WalletAttemptFor), and the amount is that attempt's, so one request id is
+// bound to one amount and a repeat of the attempt debits nothing twice —
+// billing answers duplicate with the ledger row of the first debit, which
+// the store checks against the attempt before it books.
+//
+// What this gateway never does: take a top-up (the order service sells
+// credit), save a payment method, or accept a payment callback.
 type BillingHook struct {
-	URL     string // base URL of the billing service (no trailing slash)
-	Token   string // BILLING_HOOK_TOKEN — a superadmin bearer token
-	Client  *http.Client
-	Metrics *metrics.Registry
-	// CallbackSecret — BILLING_HOOK_CALLBACK_SECRET — is the shared secret
-	// the billing service signs its payment callbacks with (DESIGN.md
-	// §9.2): HMAC-SHA256 over the raw body, `sha256=<hex>` in
-	// X-Gateway-Signature. Unset ⇒ callbacks are refused, never trusted.
-	CallbackSecret string
+	URL string // base URL of the billing service (no trailing slash)
+	// BearerFile is the projected service-account token the debit port
+	// admits (audience billing-wallet). It is read on every call: the
+	// kubelet rotates the file, and a cached copy would expire.
+	BearerFile string
+	Orders     OrderLookup
+	Client     *http.Client
+	Metrics    *metrics.Registry
 }
 
-// CallbackSignatureHeader carries the callback's HMAC.
-const CallbackSignatureHeader = "X-Gateway-Signature"
-
-// CallbackMaxBytes bounds a callback body.
-const CallbackMaxBytes = 1 << 20
-
-// callbackBody is what the billing service posts to
-// POST /api/v1/gateways/stripe/callback once its gateway settled money:
-//
-//	{ "customer_id" | "customer_slug": ..., "statement_id": "...", "intent_id": "...",
-//	  "amount": 1200.000000, "paid_at": "2026-09-19", "reference": "pi_3Q...", "status": "settled" }
-//
-// statement_id names the invoice it settles; without one it is a checkout
-// (a top-up) and lands as credit on the account.
-type callbackBody struct {
-	CustomerID   string        `json:"customer_id"`
-	CustomerSlug string        `json:"customer_slug"`
-	StatementID  string        `json:"statement_id"`
-	IntentID     string        `json:"intent_id"`
-	Amount       store.Decimal `json:"amount"`
-	PaidAt       string        `json:"paid_at"`
-	Reference    string        `json:"reference"`
-	Status       string        `json:"status"`
-}
-
-// SignCallback returns the header value for a body — exported so the
-// billing service's sender and this product's tests compute it alike.
-func SignCallback(secret string, body []byte) string {
-	m := hmac.New(sha256.New, []byte(secret))
-	m.Write(body)
-	return "sha256=" + hex.EncodeToString(m.Sum(nil))
-}
-
-// VerifyCallback implements settle.Gateway's inbound half: the signature is
-// checked over the RAW bytes, in constant time, before the body is decoded,
-// and no secret configured means every callback is refused.
-func (b *BillingHook) VerifyCallback(r *http.Request) (settle.Confirmation, error) {
-	if b == nil || strings.TrimSpace(b.CallbackSecret) == "" {
-		return settle.Confirmation{}, fmt.Errorf("%w: no callback secret is configured (BILLING_HOOK_CALLBACK_SECRET)", settle.ErrCallbackRejected)
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, CallbackMaxBytes))
-	if err != nil {
-		return settle.Confirmation{}, fmt.Errorf("%w: could not read the body", settle.ErrCallbackRejected)
-	}
-	sig := strings.TrimSpace(r.Header.Get(CallbackSignatureHeader))
-	if sig == "" || !hmac.Equal([]byte(SignCallback(b.CallbackSecret, raw)), []byte(sig)) {
-		return settle.Confirmation{}, fmt.Errorf("%w: the signature does not match the body", settle.ErrCallbackRejected)
-	}
-	var body callbackBody
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return settle.Confirmation{}, fmt.Errorf("%w: invalid body: %v", store.ErrInvalid, err)
-	}
-	paidAt := time.Now().UTC()
-	if s := strings.TrimSpace(body.PaidAt); s != "" {
-		t, err := time.Parse("2006-01-02", s)
-		if err != nil {
-			if t, err = time.Parse(time.RFC3339, s); err != nil {
-				return settle.Confirmation{}, fmt.Errorf("%w: paid_at must be YYYY-MM-DD or an RFC3339 timestamp", store.ErrInvalid)
-			}
-		}
-		paidAt = t.UTC()
-	}
-	return settle.Confirmation{
-		CustomerID: strings.TrimSpace(body.CustomerID), CustomerSlug: strings.TrimSpace(body.CustomerSlug),
-		StatementID: strings.TrimSpace(body.StatementID), IntentID: strings.TrimSpace(body.IntentID),
-		Amount: body.Amount, PaidAt: paidAt, Reference: strings.TrimSpace(body.Reference), Status: strings.TrimSpace(body.Status),
-		Method: store.PaymentMethodGateway, GatewayName: store.GatewayStripe, Actor: "gateway:stripe",
-	}, nil
-}
+// debitPath is the billing service's wallet debit port.
+const debitPath = "/billing/metering/record"
 
 func (b *BillingHook) client() *http.Client {
 	if b.Client != nil {
@@ -128,168 +70,242 @@ func (b *BillingHook) metricsReg() *metrics.Registry {
 	return metrics.Default
 }
 
-// meteringPayload mirrors events.UsageRecordedPayload
-// (core/services/shared/events/nats.go) — the exact shape
-// POST /billing/metering/record decodes.
-type meteringPayload struct {
-	CustomerID     string           `json:"customer_id"`
-	AmountMicroOMR int64            `json:"amount_micro_omr"`
-	Reason         string           `json:"reason"`
-	Metadata       meteringMetadata `json:"metadata"`
+func (b *BillingHook) count(result string) {
+	b.metricsReg().Inc("chargeback_billing_hook_total", "Wallet debit requests by result", map[string]string{"result": result}, 1)
 }
 
-type meteringMetadata struct {
+// debitRequest is the body the debit port decodes.
+type debitRequest struct {
+	OrderID        string        `json:"order_id"`
+	AmountMicroOMR int64         `json:"amount_micro_omr"`
+	Reason         string        `json:"reason"`
+	Metadata       debitMetadata `json:"metadata"`
+}
+
+type debitMetadata struct {
 	RequestID string `json:"request_id"`
-	TenantID  string `json:"tenant_id"`
 }
 
-// RequestSettlement implements settle.Gateway. This is the STRIPE-backed
-// implementation, registered under the gateway name "stripe": the registry
-// hands it a statement only when the customer's charging is billed, its
-// payment_method is gateway and its gateway_name is stripe. The behaviour is
-// unchanged from the pre-seam call — the same metering post, the same
-// idempotency on the statement id, the same silent no-op for anything that
-// is not an Organization charge.
-//
-// Replacing Stripe with Omantel's gateway is registering a different
-// implementation under a different name; nothing here has to move.
-func (b *BillingHook) RequestSettlement(ctx context.Context, req settle.Request) (settle.Result, error) {
-	if b == nil || b.URL == "" {
-		return settle.Result{Outcome: settle.NotApplicable, Gateway: "billing", Detail: "the billing hook is not configured"}, nil
-	}
+// debitAnswer is every field the debit port answers with, on success and
+// on refusal.
+type debitAnswer struct {
+	LedgerEntryID   string `json:"ledger_entry_id"`
+	Duplicate       bool   `json:"duplicate"`
+	Error           string `json:"error"`
+	BalanceMicroOMR int64  `json:"balance_micro_omr"`
+}
+
+// WalletOrder implements settle.WalletOrders: everything the wallet decides
+// locally, BEFORE the engine writes an attempt. notApplicable is the sentence
+// when the wallet does not apply (no attempt is written); orderID the billing
+// order every ask of the attempt then sends as written.
+func (b *BillingHook) WalletOrder(ctx context.Context, req settle.Request) (orderID, notApplicable string, err error) {
+	// applies comes first: a customer the wallet does not serve (an external
+	// customer whose gateway name routes here) has no order, so the top-up
+	// sentence below would be false for it.
 	if !applies(req.Customer) {
-		return settle.Result{Outcome: settle.NotApplicable, Gateway: "billing", Detail: "only a billed Organization collected through the stripe gateway is debited through billing"}, nil
+		return "", "only a billed Organization collected through its wallet is debited", nil
 	}
 	if req.IsCheckout() {
-		// The metering endpoint DEBITS an Organization's credit for an issued
-		// statement; a checkout (a top-up) is a CREDIT the billing service
-		// takes on its own checkout page, not here. Answering not-applicable
-		// leaves the intent awaiting the gateway's own confirmation.
-		return settle.Result{Outcome: settle.NotApplicable, Gateway: "billing", Detail: "the billing hook debits issued statements; a checkout is collected on the billing service's own checkout page"}, nil
+		return "", "commerce owns the wallet; a top-up is taken by the order service", nil
 	}
-	if err := b.StatementIssued(ctx, req.Statement, req.Customer); err != nil {
-		return settle.Result{Outcome: settle.NotApplicable, Gateway: "billing"}, err
+	st := req.Statement
+	if st.ID == "" {
+		return "", "the wallet settles an issued invoice; there is none", nil
 	}
-	return settle.Result{Outcome: settle.Settled, Gateway: "billing", Reference: req.Statement.ID,
-		Detail: "debited to the Organization's billing credit as usage:chargeback"}, nil
+	// The wallet holds one currency (store.WalletCurrency): an invoice in
+	// another is answered before any request reaches billing.
+	if !store.WalletCurrencyMatches(st.Currency) {
+		return "", store.WalletCurrencyRefusal(st.Currency), nil
+	}
+	balance, err := microOMR(st.Balance)
+	if err != nil {
+		return "", "", fmt.Errorf("statement %s balance %q: %w", st.ID, st.Balance, err)
+	}
+	if balance <= 0 {
+		return "", "the invoice has no open balance", nil
+	}
+	// A part amount is not decided here: the store's attempt refuses it with
+	// its own sentence (the open amount, nothing requested from billing).
+	if b.Orders == nil {
+		return "", "", errors.New("the wallet debit has no order lookup")
+	}
+	slug := orgSlugOf(req.Customer)
+	orderID, err = b.Orders.OrderID(ctx, slug)
+	if err != nil {
+		return "", "", fmt.Errorf("order of Organization %s: %w", slug, err)
+	}
+	if orderID == "" {
+		b.count("no_order")
+		return "", fmt.Sprintf("Organization %s was not created by an order, so it has no wallet; the invoice stays open", slug), nil
+	}
+	return orderID, "", nil
 }
 
-// applies is the one condition the billing service can serve.
-//
-// The commercial half is charging=billed AND payment_method=gateway AND
-// gateway_name=stripe — the four-field replacement for the old
-// billing_mode=real, and narrower than it was: a billed customer paying by
-// TRANSFER also derives billing_mode=real, and must never be debited.
-//
-// The kind=organization guard is LOAD-BEARING and stays: the payload's
-// customer_id is the Organization slug, which is the only identifier the
-// platform billing service knows. An external customer has no billing
-// account there, so posting for one would be a debit against nothing.
+// RequestSettlement implements settle.Gateway: the engine asks billing under
+// a wallet attempt it wrote first. Every field of the debit is the attempt's
+// as written (amount, currency, request id, order); an attempt is never
+// answered locally: a request this cannot send is an error (no answer).
+func (b *BillingHook) RequestSettlement(ctx context.Context, req settle.Request) (settle.Result, error) {
+	if req.IsCheckout() || strings.TrimSpace(req.IntentID) == "" {
+		// no attempt exists, so the local sentence answers nothing of one
+		return settle.Result{Outcome: settle.NotApplicable, Gateway: settle.GatewayWallet, Detail: "the wallet is debited only for a wallet attempt the engine recorded first; nothing was requested from billing"}, nil
+	}
+	st := req.Statement
+	orderID := strings.TrimSpace(req.OrderID)
+	if orderID == "" {
+		return settle.Result{}, fmt.Errorf("wallet attempt %s names no billing order; nothing was sent", req.IntentID)
+	}
+	if !store.WalletCurrencyMatches(req.Currency) {
+		return settle.Result{}, fmt.Errorf("wallet attempt %s: %s; nothing was sent", req.IntentID, store.WalletCurrencyRefusal(req.Currency))
+	}
+	balance, err := microOMR(req.Amount)
+	if err != nil || balance <= 0 {
+		return settle.Result{}, fmt.Errorf("wallet attempt %s amount %q is no positive amount; nothing was sent", req.IntentID, req.Amount)
+	}
+	slug := orgSlugOf(req.Customer)
+	bearer, err := b.bearer()
+	if err != nil {
+		return settle.Result{}, err
+	}
+	period := st.PeriodStart
+	if len(period) >= 7 {
+		period = period[:7]
+	}
+	body, err := json.Marshal(debitRequest{
+		OrderID:        orderID,
+		AmountMicroOMR: -balance,
+		Reason:         "usage:chargeback:" + period,
+		Metadata:       debitMetadata{RequestID: req.IntentID},
+	})
+	if err != nil {
+		return settle.Result{}, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, b.URL+debitPath, bytes.NewReader(body))
+	if err != nil {
+		return settle.Result{}, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	hreq.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := b.client().Do(hreq)
+	if err != nil {
+		b.count("error")
+		return settle.Result{}, fmt.Errorf("post wallet debit: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var ans debitAnswer
+	_ = json.Unmarshal(raw, &ans)
+	// Only the refusals billing documents as coming BEFORE it looks the
+	// request id up are NOT-LOOKED and prove nothing about an earlier ask: 404
+	// unknown-order and 400, a malformed request. insufficient-funds comes
+	// after the lookup; any OTHER 4xx is no answer: the attempt stays
+	// requested and is asked again.
+	notLooked := func(detail string) (settle.Result, error) {
+		return settle.Result{Outcome: settle.NotLooked, Gateway: settle.GatewayWallet, Detail: detail}, nil
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound && ans.Error == "unknown-order":
+		b.count("unknown_order")
+		return notLooked(fmt.Sprintf("billing knows no order %s for Organization %s; the invoice stays open", orderID, slug))
+	case resp.StatusCode == http.StatusConflict && ans.Error == "insufficient-funds":
+		b.count("insufficient")
+		slog.Info("wallet debit refused: insufficient funds; the invoice stays open", "statement", st.ID, "order", orderID, "balance_micro_omr", ans.BalanceMicroOMR, "due_micro_omr", balance)
+		return settle.Result{Outcome: settle.Declined, Gateway: settle.GatewayWallet, Detail: fmt.Sprintf("the wallet holds %s %s, less than the open balance of %s %s; nothing was debited and the invoice stays open",
+			microString(ans.BalanceMicroOMR), store.WalletCurrency, microString(balance), store.WalletCurrency)}, nil
+	case resp.StatusCode == http.StatusBadRequest:
+		b.count("refused")
+		return notLooked(fmt.Sprintf("billing refused the debit as malformed before looking the request up (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw))))
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		b.count("error")
+		return settle.Result{}, fmt.Errorf("billing answered %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	case ans.LedgerEntryID == "":
+		b.count("error")
+		return settle.Result{}, fmt.Errorf("billing answered %d without a ledger_entry_id: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	result := "ok"
+	if ans.Duplicate {
+		result = "duplicate"
+	}
+	b.count(result)
+	slog.Info("wallet debit: invoice settled from the wallet", "statement", st.ID, "order", orderID, "organization", slug, "amount_micro_omr", -balance, "ledger_entry", ans.LedgerEntryID, "result", result)
+	// Billing's answer carries no amount (debitAnswer): Amount stays empty and
+	// the store relies on the request id being bound to the attempt's amount.
+	return settle.Result{Outcome: settle.Settled, Gateway: settle.GatewayWallet, Reference: ans.LedgerEntryID, Duplicate: ans.Duplicate,
+		Detail: "debited from the wallet of order " + orderID}, nil
+}
+
+// bearer reads the projected token; an unreadable or empty file is an
+// error, never an unauthenticated call.
+func (b *BillingHook) bearer() (string, error) {
+	if strings.TrimSpace(b.BearerFile) == "" {
+		return "", errors.New("the wallet debit has no bearer file")
+	}
+	raw, err := os.ReadFile(b.BearerFile)
+	if err != nil {
+		return "", fmt.Errorf("read the wallet debit bearer: %w", err)
+	}
+	tok := strings.TrimSpace(string(raw))
+	if tok == "" {
+		return "", fmt.Errorf("the wallet debit bearer file %s is empty", b.BearerFile)
+	}
+	return tok, nil
+}
+
+// applies is the one customer the wallet can serve: a billed Organization
+// paying through a gateway whose name routes here. The Organization guard
+// is load-bearing: only an Organization has an order, so an external
+// customer is never debited.
 func applies(c store.Customer) bool {
 	return c.Kind == "organization" &&
 		c.Charging == store.ChargingBilled &&
 		c.PaymentMethod == store.PaymentMethodGateway &&
-		c.GatewayName == store.GatewayStripe
+		(c.GatewayName == settle.GatewayWallet || c.GatewayName == store.GatewayStripe)
 }
 
-// ConfirmSettlement implements settle.Gateway's second half: the billing
-// service relays a confirmation (its own gateway's callback, or a manual
-// credit), and this normalises it into the payment to record. It writes
-// nothing itself — the store books the payment and owns the lifecycle.
-func (b *BillingHook) ConfirmSettlement(_ context.Context, c settle.Confirmation) (settle.Payment, error) {
-	return settle.Normalise(c, "billing")
+// ConfirmSettlement implements settle.Gateway's second half. The wallet
+// debit answers synchronously, so a confirmation handed here is never a
+// wallet debit: it is a payment a sovereign-admin records by hand for a
+// synced Organization. It is booked exactly as the manual gateway books it —
+// gateway "manual" and the method it is recorded with (one of
+// store.PaymentMethods) — because the label wallet says that billing took
+// the money, and only the Settled answer of RequestSettlement can say so.
+func (b *BillingHook) ConfirmSettlement(ctx context.Context, c settle.Confirmation) (settle.Payment, error) {
+	return settle.Manual{}.ConfirmSettlement(ctx, c)
 }
 
-// ---------------------------------------------------------------------------
-// saved payment methods (DESIGN.md §16)
-// ---------------------------------------------------------------------------
-
-// SetupMethod implements settle.Gateway's saved-method half for the
-// Stripe-backed billing service. It opens that service's OWN portal session
-// for the Organization — `POST /billing/portal/{slug}`, the existing
-// surface on which a payer adds, replaces or removes the card Stripe keeps —
-// and returns the URL to send them to.
-//
-// No card detail crosses this process at any point: the payer enters it on
-// the gateway's page, and what comes back here is a link.
-func (b *BillingHook) SetupMethod(ctx context.Context, req settle.SetupRequest) (settle.SetupResult, error) {
-	if b == nil || b.URL == "" {
-		return settle.SetupResult{}, fmt.Errorf("%w: the billing hook is not configured", settle.ErrMethodSetupNotSupported)
-	}
-	if !applies(req.Customer) {
-		return settle.SetupResult{}, fmt.Errorf("%w: only a billed Organization collected through the stripe gateway keeps a method with the billing service", settle.ErrMethodSetupNotSupported)
-	}
-	slug := orgSlugOf(req.Customer)
-	url, err := b.portalSession(ctx, slug)
-	if err != nil {
-		return settle.SetupResult{}, err
-	}
-	return settle.SetupResult{
-		Gateway:  "billing",
-		SetupID:  slug,
-		SetupURL: url,
-		Detail:   "enter the card on the billing portal; it is kept by the payment processor, never here",
-	}, nil
+// Register puts the wallet debit on the registry under both gateway names a
+// synced Organization can carry: "wallet", and "stripe", the name a synced
+// Organization carries by default. The process and the tests wire the hook
+// through this one method, so a test of the wiring tests what runs.
+func (b *BillingHook) Register(r *settle.Registry) {
+	r.Register(settle.GatewayWallet, b)
+	r.Register(settle.GatewayStripe, b)
 }
 
-// ConfirmMethod implements the other half: the payer has returned from the
-// portal and this says what is now on file.
-//
-// The billing service reports no card detail back — its subscription
-// document carries none — so the method is recorded as MANAGED BY THE
-// GATEWAY: the gateway's name and the Organization handle, and no brand, last four
-// or expiry invented for a card nobody in this process has seen. Fabricating
-// a display triple here would be a guess printed to a customer as fact. When
-// the billing service grows an endpoint that reports them, this function is
-// the only place that changes.
-func (b *BillingHook) ConfirmMethod(_ context.Context, c settle.MethodConfirmation) (settle.SavedMethod, error) {
-	if b == nil || b.URL == "" {
-		return settle.SavedMethod{}, fmt.Errorf("%w: the billing hook is not configured", settle.ErrMethodSetupNotSupported)
-	}
-	if !applies(c.Customer) {
-		return settle.SavedMethod{}, fmt.Errorf("%w: only a billed Organization collected through the stripe gateway keeps a method with the billing service", settle.ErrMethodSetupNotSupported)
-	}
-	return settle.SavedMethod{Gateway: "billing", Label: "card on file in the payment portal"}, nil
+// VerifyCallback implements settle.Gateway: the wallet sends no payment
+// callback, so every one is refused.
+func (b *BillingHook) VerifyCallback(*http.Request) (settle.Confirmation, error) {
+	return settle.Confirmation{}, settle.ErrCallbackNotSupported
 }
 
-// Settlements implements settle.Gateway's reconciliation half (DESIGN.md
-// §18.3). The platform billing service exposes no settlement feed of its
-// own — Stripe's payouts are read from Stripe — so this answers
-// ErrSettlementsNotSupported and the operator reconciles from the settlement
-// file. Adding a feed later is implementing this one method.
+// SetupMethod implements settle.Gateway: a wallet has no saved card.
+func (b *BillingHook) SetupMethod(context.Context, settle.SetupRequest) (settle.SetupResult, error) {
+	return settle.SetupResult{}, settle.ErrMethodSetupNotSupported
+}
+
+// ConfirmMethod implements settle.Gateway: a wallet has no saved card.
+func (b *BillingHook) ConfirmMethod(context.Context, settle.MethodConfirmation) (settle.SavedMethod, error) {
+	return settle.SavedMethod{}, settle.ErrMethodSetupNotSupported
+}
+
+// Settlements implements settle.Gateway: the wallet publishes no feed.
 func (b *BillingHook) Settlements(context.Context, time.Time, time.Time) ([]settle.Settlement, error) {
-	return nil, fmt.Errorf("%w: the billing hook relays charges and publishes no payout feed", settle.ErrSettlementsNotSupported)
+	return nil, settle.ErrSettlementsNotSupported
 }
 
-// portalSession asks the billing service for a portal URL for one Organization.
-func (b *BillingHook) portalSession(ctx context.Context, slug string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.URL+"/billing/portal/"+slug, bytes.NewReader([]byte("{}")))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if b.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+b.Token)
-	}
-	resp, err := b.client().Do(req)
-	if err != nil {
-		return "", fmt.Errorf("open the billing portal: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", fmt.Errorf("billing answered %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	url := stringField(raw, "portal_url")
-	if url == "" {
-		return "", errors.New("billing returned no portal url")
-	}
-	return url, nil
-}
-
-// orgSlugOf is the identifier the billing service knows an Organization by —
-// its Organization slug, falling back to the customer slug, exactly as the
-// metering post does.
+// orgSlugOf is the identifier the order names an Organization by — its
+// Organization slug, falling back to the customer slug.
 func orgSlugOf(c store.Customer) string {
 	if c.OrgSlug != nil && *c.OrgSlug != "" {
 		return *c.OrgSlug
@@ -297,114 +313,19 @@ func orgSlugOf(c store.Customer) string {
 	return c.Slug
 }
 
-// stringField reads a string field of billing's response, at the top level
-// or nested one level (respond-wrapper tolerant), like duplicateFlag.
-func stringField(raw []byte, key string) string {
-	var top map[string]any
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return ""
+// microString renders micro-OMR as an exact decimal OMR amount.
+func microString(v int64) string {
+	sign := ""
+	if v < 0 {
+		sign = "-"
+		v = -v
 	}
-	if v, ok := top[key].(string); ok {
-		return v
-	}
-	for _, v := range top {
-		if m, ok := v.(map[string]any); ok {
-			if s, ok := m[key].(string); ok {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-// StatementIssued implements the api.StatementHook seam. Only issued
-// statements of an Organization collected through the stripe gateway reach
-// billing; everything else is a silent no-op (D6 is adapter-only).
-func (b *BillingHook) StatementIssued(ctx context.Context, st store.Statement, c store.Customer) error {
-	if b == nil || b.URL == "" {
-		return nil
-	}
-	if !applies(c) {
-		return nil
-	}
-	micro, err := microOMR(st.Total)
-	if err != nil {
-		return fmt.Errorf("statement %s total %q: %w", st.ID, st.Total, err)
-	}
-	if micro <= 0 {
-		// Billing refuses non-negative usage amounts; a zero statement has
-		// nothing to debit.
-		return nil
-	}
-	slug := c.Slug
-	if c.OrgSlug != nil && *c.OrgSlug != "" {
-		slug = *c.OrgSlug
-	}
-	period := st.PeriodStart
-	if len(period) >= 7 {
-		period = period[:7]
-	}
-	payload := meteringPayload{
-		CustomerID:     slug,
-		AmountMicroOMR: -micro,
-		Reason:         "usage:chargeback:" + period,
-		Metadata:       meteringMetadata{RequestID: st.ID, TenantID: slug},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.URL+"/billing/metering/record", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if b.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+b.Token)
-	}
-	resp, err := b.client().Do(req)
-	if err != nil {
-		b.metricsReg().Inc("chargeback_billing_hook_total", "Billing hook posts by result", map[string]string{"result": "error"}, 1)
-		return fmt.Errorf("post metering record: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		b.metricsReg().Inc("chargeback_billing_hook_total", "Billing hook posts by result", map[string]string{"result": "error"}, 1)
-		return fmt.Errorf("billing answered %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	result := "ok"
-	if dup := duplicateFlag(raw); dup {
-		result = "duplicate"
-	}
-	b.metricsReg().Inc("chargeback_billing_hook_total", "Billing hook posts by result", map[string]string{"result": result}, 1)
-	slog.Info("billing hook: statement debited", "statement", st.ID, "customer", slug, "period", period, "amount_micro_omr", -micro, "result", result)
-	return nil
-}
-
-// duplicateFlag reads the `duplicate` field of billing's response, at the
-// top level or nested one level (respond-wrapper tolerant).
-func duplicateFlag(raw []byte) bool {
-	var top map[string]any
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return false
-	}
-	if d, ok := top["duplicate"].(bool); ok {
-		return d
-	}
-	for _, v := range top {
-		if m, ok := v.(map[string]any); ok {
-			if d, ok := m["duplicate"].(bool); ok {
-				return d
-			}
-		}
-	}
-	return false
+	return fmt.Sprintf("%s%d.%06d", sign, v/1_000_000, v%1_000_000)
 }
 
 // microOMR converts an exact decimal OMR amount into micro-OMR without
 // passing through floating point (1 OMR = 1,000,000 micro-OMR). Statement
-// totals carry at most 6 decimals, so nothing is lost.
+// amounts carry at most 6 decimals, so nothing is lost.
 func microOMR(d store.Decimal) (int64, error) {
 	s := strings.TrimSpace(string(d))
 	if s == "" {

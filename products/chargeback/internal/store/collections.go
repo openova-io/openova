@@ -797,6 +797,11 @@ func normalisePayment(in PaymentInput) (PaymentInput, *big.Rat, error) {
 	if in.Gateway == "" {
 		in.Gateway = "manual"
 	}
+	// The label wallet says billing debited the wallet: BookWalletAttempt
+	// alone writes it, so both record routes refuse it from any caller.
+	if strings.EqualFold(strings.TrimSpace(in.Gateway), GatewayWallet) {
+		return in, nil, fmt.Errorf("%w: %s", ErrInvalid, walletGatewayRefused)
+	}
 	if in.Method == "" {
 		in.Method = PaymentMethodTransfer
 	}
@@ -852,6 +857,18 @@ func (s *Store) RecordCustomerPayment(ctx context.Context, in CustomerPaymentInp
 		return StatementPayment{}, err
 	}
 	defer tx.Rollback()
+	for _, a := range append([]AllocationInput{{Amount: decOf(amt)}}, in.Allocations...) {
+		if err := s.wholeMinorUnits(ctx, tx, in.CustomerID, a.Amount); err != nil {
+			return StatementPayment{}, err
+		}
+		if a.StatementID == "" {
+			continue
+		}
+		// the hold (BSS-122): CustomerPayment
+		if err := walletHoldTx(ctx, tx, a.StatementID); err != nil {
+			return StatementPayment{}, err
+		}
+	}
 	var currency string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT currency FROM statements WHERE customer_id = $1 ORDER BY period_start DESC LIMIT 1),
 		(SELECT currency FROM allocation_settings WHERE id = 1), 'OMR') FROM customers WHERE id = $1`, in.CustomerID).Scan(&currency); err != nil {
@@ -865,15 +882,15 @@ func (s *Store) RecordCustomerPayment(ctx context.Context, in CustomerPaymentInp
 	if len(in.Allocations) == 1 {
 		stmtID = in.Allocations[0].StatementID
 	}
-	var id int64
-	if err := tx.QueryRowContext(ctx, `INSERT INTO payments (customer_id, statement_id, amount, paid_at, method, reference, status, gateway, recorded_by, purpose, intent_id, note)
-		VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
-		in.CustomerID, stmtID, string(decOf(amt)), pay.PaidAt.UTC(), pay.Method, strings.TrimSpace(pay.Reference), pay.Status, pay.Gateway, pay.Actor, purpose, intent, strings.TrimSpace(in.Note)).Scan(&id); err != nil {
-		return StatementPayment{}, mapErr(err)
+	id, _, err := s.postAccountCreditTx(ctx, tx, accountCredit{CustomerID: in.CustomerID, Amount: amt, Allocs: in.Allocations,
+		Payment: &paymentRow{StatementID: stmtID, PaidAt: pay.PaidAt, Method: pay.Method, Reference: pay.Reference, Status: pay.Status,
+			Gateway: pay.Gateway, Actor: pay.Actor, Purpose: purpose, IntentID: intent, Note: in.Note}})
+	if err != nil {
+		return StatementPayment{}, err
 	}
 	if pay.Status == PaymentReceived {
 		for _, a := range in.Allocations {
-			if err := allocateTx(ctx, tx, in.CustomerID, a.StatementID, id, "", ratOf(a.Amount), pay.Actor, pay.PaidAt); err != nil {
+			if err := s.allocateTx(ctx, tx, in.CustomerID, a.StatementID, id, "", ratOf(a.Amount), pay.Actor, pay.PaidAt); err != nil {
 				return StatementPayment{}, err
 			}
 		}
@@ -891,7 +908,7 @@ func (s *Store) RecordCustomerPayment(ctx context.Context, in CustomerPaymentInp
 			return StatementPayment{}, mapErr(err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return StatementPayment{}, err
 	}
 	return s.GetPayment(ctx, OperatorScope, id)
@@ -913,10 +930,25 @@ func invoiceOutstandingTx(ctx context.Context, tx *sql.Tx, statementID string) (
 	return customerID, status, total, outstanding, nil
 }
 
+// WalletGuard answers, before any money moves, whether postAccountCreditTx
+// would accept a payment of amount allocated as allocs for the customer: the
+// payment intent asks it before a gateway is reached, so a refused top-up
+// never collects money the engine would then refuse to book.
+func (s *Store) WalletGuard(ctx context.Context, customerID string, amount Decimal, allocs []AllocationInput) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, _, err = s.postAccountCreditTx(ctx, tx, accountCredit{CustomerID: customerID, Amount: ratOf(amount), Allocs: allocs})
+	return err
+}
+
 // allocateTx applies `amount` of a payment (paymentID) or a credit note
 // (creditNoteID) to an invoice inside tx: the invoice must be open, belong to
-// the customer, and carry at least that much; reaching zero settles it.
-func allocateTx(ctx context.Context, tx *sql.Tx, customerID, statementID string, paymentID int64, creditNoteID string, amount *big.Rat, actor string, at time.Time) error {
+// the customer, and carry at least that much (allocationFor); reaching zero
+// settles it.
+func (s *Store) allocateTx(ctx context.Context, tx *sql.Tx, customerID, statementID string, paymentID int64, creditNoteID string, amount *big.Rat, actor string, at time.Time) error {
 	owner, status, _, outstanding, err := invoiceOutstandingTx(ctx, tx, statementID)
 	if err != nil {
 		return err
@@ -927,18 +959,16 @@ func allocateTx(ctx context.Context, tx *sql.Tx, customerID, statementID string,
 	if status != StatusIssued && status != StatusSent {
 		return fmt.Errorf("%w: a %s invoice cannot be settled", ErrConflict, status)
 	}
-	// Judged at the currency's minor unit (DESIGN.md §8.6): an allocation
-	// that overshoots what is owed by less than half a unit is the
-	// settlement the dialog offered, and is clipped to the exact balance so
-	// allocations never exceed the invoice; half a unit or more is refused.
 	var currency string
 	if err := tx.QueryRowContext(ctx, `SELECT currency FROM statements WHERE id = $1`, statementID).Scan(&currency); err != nil {
 		return mapErr(err)
 	}
-	if over := new(big.Rat).Sub(outstanding, amount); overpaysAt(over, currency) {
-		return fmt.Errorf("%w: allocation of %s exceeds the outstanding balance of %s", ErrConflict, decOf(amount), decOf(outstanding))
-	} else if over.Sign() < 0 {
-		amount = new(big.Rat).Set(outstanding)
+	exact, err := s.walletInBillingTx(ctx, tx, customerID)
+	if err != nil {
+		return err
+	}
+	if amount, err = allocationFor(outstanding, amount, currency, exact); err != nil {
+		return err
 	}
 	var pay, note any
 	if paymentID != 0 {
@@ -980,6 +1010,28 @@ func (s *Store) AllocatePayment(ctx context.Context, paymentID int64, allocation
 		FROM payments p WHERE p.id = $1 FOR UPDATE`, paymentID).Scan(&customerID, &status, &amtS, &paidAt, &allocS); err != nil {
 		return StatementPayment{}, mapErr(err)
 	}
+	// The statements this allocation would settle, read before any other
+	// rule: a statement a wallet attempt holds is refused with the hold's
+	// own sentence, whoever asks.
+	var open []string
+	if auto {
+		if open, err = openInvoicesTx(ctx, tx, customerID); err != nil {
+			return StatementPayment{}, err
+		}
+	} else {
+		for _, a := range allocations {
+			open = append(open, a.StatementID)
+		}
+	}
+	for _, id := range open {
+		// the hold (BSS-122): Allocation
+		if err := walletHoldTx(ctx, tx, id); err != nil {
+			return StatementPayment{}, err
+		}
+	}
+	if err := s.refuseForTheWalletTx(ctx, tx, customerID, "a payment's remainder is not allocated in the engine"); err != nil {
+		return StatementPayment{}, err
+	}
 	if status != PaymentReceived {
 		return StatementPayment{}, fmt.Errorf("%w: a %s payment settles nothing and cannot be allocated", ErrConflict, status)
 	}
@@ -989,10 +1041,6 @@ func (s *Store) AllocatePayment(ctx context.Context, paymentID int64, allocation
 	}
 	now := time.Now().UTC()
 	if auto {
-		open, err := openInvoicesTx(ctx, tx, customerID)
-		if err != nil {
-			return StatementPayment{}, err
-		}
 		for _, id := range open {
 			if remaining.Sign() <= 0 {
 				break
@@ -1008,7 +1056,7 @@ func (s *Store) AllocatePayment(ctx context.Context, paymentID int64, allocation
 			if take.Sign() <= 0 {
 				continue
 			}
-			if err := allocateTx(ctx, tx, customerID, id, paymentID, "", take, actor, now); err != nil {
+			if err := s.allocateTx(ctx, tx, customerID, id, paymentID, "", take, actor, now); err != nil {
 				return StatementPayment{}, err
 			}
 			remaining.Sub(remaining, take)
@@ -1028,12 +1076,12 @@ func (s *Store) AllocatePayment(ctx context.Context, paymentID int64, allocation
 			return StatementPayment{}, fmt.Errorf("%w: the allocations (%s) exceed the unallocated %s of this payment", ErrConflict, decOf(sum), decOf(remaining))
 		}
 		for _, a := range allocations {
-			if err := allocateTx(ctx, tx, customerID, a.StatementID, paymentID, "", ratOf(a.Amount), actor, now); err != nil {
+			if err := s.allocateTx(ctx, tx, customerID, a.StatementID, paymentID, "", ratOf(a.Amount), actor, now); err != nil {
 				return StatementPayment{}, err
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return StatementPayment{}, err
 	}
 	return s.GetPayment(ctx, OperatorScope, paymentID)
@@ -1068,27 +1116,35 @@ func (s *Store) RefundPayment(ctx context.Context, paymentID int64, reason, acto
 		return StatementPayment{}, err
 	}
 	defer tx.Rollback()
-	var customerID, status, amtS, reference string
-	if err := tx.QueryRowContext(ctx, `SELECT customer_id, status, amount::text, reference FROM payments WHERE id = $1 FOR UPDATE`, paymentID).Scan(&customerID, &status, &amtS, &reference); err != nil {
+	var customerID, status, amtS, reference, gateway string
+	if err := tx.QueryRowContext(ctx, `SELECT customer_id, status, amount::text, reference, gateway FROM payments WHERE id = $1 FOR UPDATE`, paymentID).Scan(&customerID, &status, &amtS, &reference, &gateway); err != nil {
 		return StatementPayment{}, mapErr(err)
+	}
+	reopened, err := allocatedStatementsTx(ctx, tx, paymentID)
+	if err != nil {
+		return StatementPayment{}, err
+	}
+	// A statement a wallet attempt holds is refused with the hold's own
+	// sentence before any other rule: nothing it is owed changes while
+	// billing is asked.
+	for _, id := range reopened {
+		// the hold (BSS-122): Refund
+		if err := walletHoldTx(ctx, tx, id); err != nil {
+			return StatementPayment{}, err
+		}
+	}
+	// Billing took a wallet payment from the Organization's wallet, so only
+	// billing can hand it back: the engine returns no money, whatever the
+	// provider is set to now.
+	if strings.EqualFold(strings.TrimSpace(gateway), GatewayWallet) {
+		return StatementPayment{}, fmt.Errorf("%w: a wallet payment is returned in billing, on the Organization's wallet; the engine returns no money", ErrWalletOwnedByCommerce)
+	}
+	if err := s.refuseForTheWalletTx(ctx, tx, customerID, "a refund hands money back, and the engine returns none"); err != nil {
+		return StatementPayment{}, err
 	}
 	if status != PaymentReceived {
 		return StatementPayment{}, fmt.Errorf("%w: only a settled payment can be refunded; this one is %s", ErrConflict, status)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT statement_id FROM invoice_allocations WHERE payment_id = $1`, paymentID)
-	if err != nil {
-		return StatementPayment{}, mapErr(err)
-	}
-	var reopened []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return StatementPayment{}, err
-		}
-		reopened = append(reopened, id)
-	}
-	rows.Close()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM invoice_allocations WHERE payment_id = $1`, paymentID); err != nil {
 		return StatementPayment{}, mapErr(err)
 	}
@@ -1112,10 +1168,28 @@ func (s *Store) RefundPayment(ctx context.Context, paymentID int64, reason, acto
 	if err := postEntry(ctx, tx, AccountEntry{CustomerID: customerID, Kind: EntryRefund, Amount: Decimal(amtS), Currency: currency, PaymentID: paymentID, Reference: reference, Note: reason, EnteredBy: actor}); err != nil {
 		return StatementPayment{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return StatementPayment{}, err
 	}
 	return s.GetPayment(ctx, OperatorScope, paymentID)
+}
+
+// allocatedStatementsTx lists the statements a payment is allocated to.
+func allocatedStatementsTx(ctx context.Context, tx *sql.Tx, paymentID int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT statement_id FROM invoice_allocations WHERE payment_id = $1`, paymentID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // ---------------------------------------------------------------------------
@@ -1164,7 +1238,11 @@ func creditSourcesTx(ctx context.Context, tx *sql.Tx, customerID string) ([]cred
 
 // applyCreditTx applies the customer's available credit to ONE invoice,
 // oldest credit first, and reports how much was applied.
-func applyCreditTx(ctx context.Context, tx *sql.Tx, customerID, statementID, actor string, now time.Time) (Decimal, error) {
+func (s *Store) applyCreditTx(ctx context.Context, tx *sql.Tx, customerID, statementID, actor string, now time.Time) (Decimal, error) {
+	// the hold (BSS-122): AppliedCredit
+	if err := walletHoldTx(ctx, tx, statementID); err != nil {
+		return "0", err
+	}
 	_, status, _, outstanding, err := invoiceOutstandingTx(ctx, tx, statementID)
 	if err != nil {
 		return "0", err
@@ -1185,7 +1263,7 @@ func applyCreditTx(ctx context.Context, tx *sql.Tx, customerID, statementID, act
 		if take.Cmp(outstanding) > 0 {
 			take.Set(outstanding)
 		}
-		if err := allocateTx(ctx, tx, customerID, statementID, src.paymentID, src.creditNoteID, take, actor, now); err != nil {
+		if err := s.allocateTx(ctx, tx, customerID, statementID, src.paymentID, src.creditNoteID, take, actor, now); err != nil {
 			return "0", err
 		}
 		outstanding.Sub(outstanding, take)
@@ -1204,6 +1282,20 @@ func (s *Store) ApplyCredit(ctx context.Context, customerID string, statementIDs
 		return nil, err
 	}
 	defer tx.Rollback()
+	// For an Organization whose wallet is in billing this is the one way its
+	// engine credit from before the move goes down: applied to its open
+	// issued statements, each up to the smaller of the credit and what the
+	// statement still owes. The mark holds the transaction to the invariant
+	// at commitTx: the credit after is not above the credit before.
+	inBilling, err := s.walletInBillingTx(ctx, tx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	if inBilling {
+		if err := markWalletCreditTx(ctx, tx, customerID); err != nil {
+			return nil, err
+		}
+	}
 	ids := statementIDs
 	if len(ids) == 0 {
 		if ids, err = openInvoicesTx(ctx, tx, customerID); err != nil {
@@ -1220,13 +1312,13 @@ func (s *Store) ApplyCredit(ctx context.Context, customerID string, statementIDs
 		if owner != customerID {
 			return nil, fmt.Errorf("%w: invoice %s belongs to another customer", ErrConflict, id)
 		}
-		v, err := applyCreditTx(ctx, tx, customerID, id, actor, now)
+		v, err := s.applyCreditTx(ctx, tx, customerID, id, actor, now)
 		if err != nil {
 			return nil, err
 		}
 		applied[id] = v
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return nil, err
 	}
 	return applied, nil
@@ -1389,17 +1481,25 @@ func (s *Store) CreateCreditNote(ctx context.Context, statementID string, in Cre
 		return CreditNote{}, err
 	}
 	defer tx.Rollback()
-	note, err := createCreditNoteTx(ctx, tx, statementID, in, kind)
+	// the hold (BSS-122): Void
+	if err := walletHoldTx(ctx, tx, statementID); kind == CreditNoteFull && err != nil {
+		return CreditNote{}, err
+	}
+	// the hold (BSS-122): CreditNote
+	if err := walletHoldTx(ctx, tx, statementID); kind != CreditNoteFull && err != nil {
+		return CreditNote{}, err
+	}
+	note, err := s.createCreditNoteTx(ctx, tx, statementID, in, kind)
 	if err != nil {
 		return CreditNote{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return CreditNote{}, err
 	}
 	return s.GetCreditNote(ctx, OperatorScope, note)
 }
 
-func createCreditNoteTx(ctx context.Context, tx *sql.Tx, statementID string, in CreditNoteInput, kind string) (string, error) {
+func (s *Store) createCreditNoteTx(ctx context.Context, tx *sql.Tx, statementID string, in CreditNoteInput, kind string) (string, error) {
 	customerID, status, total, outstanding, err := invoiceOutstandingTx(ctx, tx, statementID)
 	if err != nil {
 		return "", err
@@ -1427,6 +1527,10 @@ func createCreditNoteTx(ctx context.Context, tx *sql.Tx, statementID string, in 
 		// already paid: the paid part becomes credit on the account.
 		in.Amount = decOf(total)
 		in.Lines = nil
+	} else if strings.TrimSpace(string(in.Amount)) != "" {
+		if err := s.wholeMinorUnits(ctx, tx, customerID, in.Amount); err != nil {
+			return "", err
+		}
 	}
 	subtotal, tax, noteTotal, err := creditNoteFigures(in, rate)
 	if err != nil {
@@ -1454,20 +1558,31 @@ func createCreditNoteTx(ctx context.Context, tx *sql.Tx, statementID string, in 
 		b, _ := json.Marshal(in.Lines)
 		linesJSON = b
 	}
-	var id string
-	if err := tx.QueryRowContext(ctx, `INSERT INTO credit_notes (customer_id, statement_id, number, kind, reason, currency, subtotal, tax_rate, tax, total, lines, issued_at, issued_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11, $12, $13) RETURNING id`,
-		customerID, statementID, number, kind, strings.TrimSpace(in.Reason), currency, decOf(subtotal), string(rate), decOf(tax), decOf(noteTotal), linesJSON, now, in.Actor).Scan(&id); err != nil {
-		return "", mapErr(err)
+	// The credit it creates settles the invoice when the invoice is still
+	// open; postAccountCreditTx refuses, for an Organization whose wallet is in
+	// billing, any part that would stay as credit in the engine.
+	var allocs []AllocationInput
+	if status == StatusIssued || status == StatusSent {
+		allocs = []AllocationInput{{StatementID: statementID, Amount: decOf(noteTotal)}}
+	}
+	_, id, err := s.postAccountCreditTx(ctx, tx, accountCredit{CustomerID: customerID, Amount: noteTotal, Allocs: allocs,
+		Note: &creditNoteRow{StatementID: statementID, Number: number, Kind: kind, Reason: in.Reason, Currency: currency,
+			Subtotal: decOf(subtotal), TaxRate: rate, Tax: decOf(tax), Lines: linesJSON, IssuedAt: now, IssuedBy: in.Actor}})
+	if err != nil {
+		return "", err
 	}
 	// Apply it to the invoice as far as the invoice still carries; the rest
 	// is credit on the account.
 	if outstanding.Sign() > 0 && status != StatusPaid {
-		apply := new(big.Rat).Set(noteTotal)
-		if apply.Cmp(outstanding) > 0 {
-			apply.Set(outstanding)
+		exact, err := s.walletInBillingTx(ctx, tx, customerID)
+		if err != nil {
+			return "", err
 		}
-		if err := allocateTx(ctx, tx, customerID, statementID, 0, id, apply, in.Actor, now); err != nil {
+		apply, err := noteApplied(noteTotal, outstanding, exact)
+		if err != nil {
+			return "", err
+		}
+		if err := s.allocateTx(ctx, tx, customerID, statementID, 0, id, apply, in.Actor, now); err != nil {
 			return "", err
 		}
 	}

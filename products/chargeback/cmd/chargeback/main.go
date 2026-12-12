@@ -89,6 +89,10 @@ func main() {
 	// measures what the cache is worth.
 	st.SetCostRollupEnabled(cfg.CostRollupEnabled)
 	st.SetPackageIncludedLines(cfg.PackageIncludedLines)
+	// Under WALLET_PROVIDER=commerce an Organization's one store of credit
+	// is its wallet in billing: the store refuses any payment that would
+	// leave it credit here, or hand it money back (postAccountCreditTx).
+	st.SetWalletOwnedByCommerce(cfg.WalletProvider == config.WalletCommerce)
 	// The adapter decision (openova.Decide) comes before the offer: an engine
 	// without packages on a cluster adopts the offer the cluster holds.
 	restCfg, restErr := rest.InClusterConfig()
@@ -161,28 +165,14 @@ func main() {
 	// nothing external collects for them. A gateway is registered under the
 	// gateway_name its customers carry.
 	//
-	// ADR-0014 D6: statements issued for Organizations collected through the
-	// stripe gateway debit their credit through the platform billing
-	// service. Off when the URL is unset. Adding Omantel's gateway is one
-	// more Register call here, under the name "omantel".
-	settlement := settle.NewRegistry()
-	// The stripe gateway is registered when EITHER half of it is configured:
-	// the outbound hook (URL — debits issued statements through billing) or
-	// the inbound callback secret (verifies the gateway's payment
-	// confirmations on POST /api/v1/gateways/stripe/callback). Registering on
-	// the URL alone left a Sovereign with only the secret answering 404 "no
-	// gateway is registered under stripe" to every signed callback (hw307,
-	// 2026-09-10). With the URL empty, RequestSettlement answers
-	// not-applicable and the callback path still works.
-	if cfg.BillingHookURL != "" || cfg.BillingHookCallbackSecret != "" {
-		hook := &openova.BillingHook{URL: cfg.BillingHookURL, Token: cfg.BillingHookToken, Metrics: reg, CallbackSecret: cfg.BillingHookCallbackSecret}
-		settlement.Register(settle.GatewayStripe, hook)
-		if cfg.BillingHookURL != "" {
-			deps.StatementHook = hook
-			slog.Info("billing hook enabled", "url", cfg.BillingHookURL)
-		} else {
-			slog.Info("stripe gateway registered for callbacks only (no billing hook URL)")
-		}
+	// WALLET_PROVIDER=commerce: the billing service owns the wallet of each
+	// order, and an invoice issued for a billed Organization is settled from
+	// it through the debit port — registered under "wallet" and under
+	// "stripe", the gateway name a synced Organization carries by default.
+	settlement, err := settlementRegistry(cfg, adapterOn, reg, func() (dynamic.Interface, error) { return dynamic.NewForConfig(restCfg) })
+	if err != nil {
+		slog.Error("wallet", "error", err)
+		os.Exit(1)
 	}
 	deps.Settlement = settlement
 	slog.Info("payment gateways registered", "gateways", settlement.Gateways())
@@ -433,6 +423,41 @@ func modelUsageHousekeeping(ctx context.Context, st *store.Store) {
 	if _, err := st.PurgeUsageEvents(ctx); err != nil {
 		slog.Warn("housekeeping: usage events", "error", err)
 	}
+}
+
+// settlementRegistry is the registry the process settles through: under
+// WALLET_PROVIDER=commerce it carries the wallet debit under "wallet" and
+// "stripe" (BillingHook.Register), otherwise no gateway at all. main calls
+// it and nothing else, so its test exercises the real wiring.
+func settlementRegistry(cfg config.Config, adapterOn bool, reg *metrics.Registry, newDyn func() (dynamic.Interface, error)) (*settle.Registry, error) {
+	settlement := settle.NewRegistry()
+	wallet, err := walletGateway(cfg, adapterOn, reg, newDyn)
+	if err != nil {
+		return nil, err
+	}
+	if wallet != nil {
+		wallet.Register(settlement)
+		slog.Info("wallet debit enabled: commerce owns the wallet", "url", cfg.BillingHookURL)
+	}
+	return settlement, nil
+}
+
+// walletGateway is the wallet debit when commerce owns the wallet, nil
+// otherwise. It names an Organization's order by reading the Organization
+// itself, so commerce without the adapter (no cluster access) is refused at
+// start rather than leaving every invoice unsettled in silence.
+func walletGateway(cfg config.Config, adapterOn bool, reg *metrics.Registry, newDyn func() (dynamic.Interface, error)) (*openova.BillingHook, error) {
+	if cfg.WalletProvider != config.WalletCommerce {
+		return nil, nil
+	}
+	if !adapterOn {
+		return nil, errors.New("WALLET_PROVIDER is commerce but the OpenOva adapter is off: the wallet debit reads each Organization's order from the cluster")
+	}
+	dyn, err := newDyn()
+	if err != nil {
+		return nil, fmt.Errorf("WALLET_PROVIDER is commerce: build the Kubernetes client: %w", err)
+	}
+	return &openova.BillingHook{URL: cfg.BillingHookURL, BearerFile: cfg.BillingHookBearerFile, Orders: &openova.OrgSync{Dyn: dyn}, Metrics: reg}, nil
 }
 
 // busOn is the condition of the bus: the adapter on and NATS_URL set. Every

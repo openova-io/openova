@@ -313,17 +313,23 @@ adapter:
   enabled: false
   # ADAPTER_ENABLED env override (empty = follow profile + in-cluster).
   billingHook:
-    # BILLING_HOOK_URL — post issued real-billing statement totals to the
-    # catalyst billing service (D6). Empty = hook off.
+    # WALLET_PROVIDER — who owns a billed Organization's wallet: `internal`
+    # (the engine's own prepaid account and top-ups) or `commerce` (the
+    # billing service of the Organization's order, DESIGN.md §9.2). With
+    # commerce the engine settles each issued invoice by ONE debit of the
+    # whole open balance at the billing service's wallet port, presenting a
+    # projected ServiceAccount token of audience billing-wallet mounted at
+    # /var/run/secrets/billing-wallet/token (BILLING_HOOK_BEARER_FILE); an
+    # Organization's recorded payment is then taken only when allocated in
+    # full to its open issued invoices, anything else (a top-up) answers 409
+    # wallet-owned-by-commerce; an external customer's top-up is taken. The binary
+    # refuses to start on commerce without url, on url without commerce,
+    # and on commerce with the adapter off (the debit reads the order from
+    # the Organization).
+    walletProvider: internal
+    # BILLING_HOOK_URL — the billing service the wallet debit goes to; set
+    # it exactly when walletProvider is commerce.
     url: ""
-    # Name of a Secret with key BILLING_HOOK_TOKEN. Empty = no hook auth.
-    tokenSecret: ""
-    # Name of a Secret with key BILLING_HOOK_CALLBACK_SECRET — the shared
-    # secret the billing service signs its payment callbacks with
-    # (POST /api/v1/gateways/stripe/callback, DESIGN.md §9.2). Empty = the
-    # binary refuses every callback for the stripe gateway; on a Sovereign
-    # that means a gateway payment never reaches the customer's account.
-    callbackSecret: ""
 
 # ── Platform enforcement (DESIGN.md §9.6, EPIC #6867) ────────────────────
 # Where a collections escalation, a prepaid balance at zero, an operator

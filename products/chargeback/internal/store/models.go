@@ -1016,5 +1016,18 @@ var ErrNotFound = errors.New("not found")
 // ErrConflict is returned on unique-constraint or state conflicts.
 var ErrConflict = errors.New("conflict")
 
+// ErrWalletOwnedByCommerce refuses an operation that would put credit on the
+// engine's account of an Organization, or hand it money back, while
+// WALLET_PROVIDER=commerce makes its wallet in billing its one store of
+// credit (postAccountCreditTx, refuseForTheWalletTx, RefundPayment). It
+// deliberately does not wrap ErrConflict: a caller that reads a conflict as
+// "already booked" (the import of a repeated reference) must never swallow
+// it.
+var ErrWalletOwnedByCommerce = errors.New("the wallet is owned by commerce")
+
+// WalletOwnedByCommerceMessage is the one sentence every refusal of
+// ErrWalletOwnedByCommerce carries: what to do instead.
+const WalletOwnedByCommerceMessage = "return or credit this in billing, on the Organization's wallet"
+
 // IsConflict reports whether err is (or wraps) ErrConflict.
 func IsConflict(err error) bool { return errors.Is(err, ErrConflict) }

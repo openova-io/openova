@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -336,12 +337,49 @@ type costSourceSpec struct {
 	ProjectID string
 }
 
+// OrderID names the billing order the Organization with this slug came
+// from: its spec.commerce.orderID, read live so an order recorded after the
+// last sync is seen. "" with no error means no Organization carries the
+// slug or it was not created by an order. The wallet debit uses it, so the
+// billing service is always asked by order, never by slug.
+func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		return "", nil
+	}
+	res := s.Dyn.Resource(OrganizationGVR)
+	u, err := res.Get(ctx, slug, metav1.GetOptions{})
+	switch {
+	case err == nil && objectSlug(u) == slug:
+		return readCommerce(u).OrderID, nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return "", fmt.Errorf("get organization %s: %w", slug, err)
+	}
+	// spec.slug may differ from the object name.
+	list, err := res.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("list organizations: %w", err)
+	}
+	for i := range list.Items {
+		if objectSlug(&list.Items[i]) == slug {
+			return readCommerce(&list.Items[i]).OrderID, nil
+		}
+	}
+	return "", nil
+}
+
+// objectSlug is the slug readOrg gives an Organization object.
+func objectSlug(u *unstructured.Unstructured) string {
+	slug, _, _ := unstructured.NestedString(u.Object, "spec", "slug")
+	if slug == "" {
+		slug = u.GetName()
+	}
+	return slug
+}
+
 func readOrg(u *unstructured.Unstructured) (orgFields, error) {
 	var f orgFields
-	f.Slug, _, _ = unstructured.NestedString(u.Object, "spec", "slug")
-	if f.Slug == "" {
-		f.Slug = u.GetName()
-	}
+	f.Slug = objectSlug(u)
 	if f.Slug == "" {
 		return f, errors.New("organization has neither spec.slug nor a name")
 	}

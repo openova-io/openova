@@ -301,6 +301,7 @@ routes:
   - {component: chargeback, method: POST, path: "/api/v1/statements/{id}/issue", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/statements/{id}/payments", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/statements/{id}/send", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: chargeback, method: POST, path: "/api/v1/statements/{id}/wallet-attempt/resolve", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: PUT, path: "/api/v1/tax/categories", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/tax/categories/{sku}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/tax/rules", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}

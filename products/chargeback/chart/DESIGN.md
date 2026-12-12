@@ -58,7 +58,7 @@ never identity — no duplication across instances.
   (ADR-0014 D5, the `sovereign` profile) a read-only **ClusterRole** is rendered
   (`orgs.openova.io` + `namespaces`/`pods`/`persistentvolumeclaims`,
   get/list/watch — the least-privilege set the collector needs), the SA token is
-  mounted, and `ADAPTER_ENABLED` + `BILLING_HOOK_*` env are wired. The credential
+  mounted, and `ADAPTER_ENABLED` is wired. The credential
   Secrets named by `costSources[].credentialRef` are granted by per-Organization
   Roles the org-gitops emitter writes on the named Secret (`resourceNames get`),
   never a cluster-wide secrets read.
@@ -74,9 +74,17 @@ never identity — no duplication across instances.
   to the sovereign-admin API's `/api/v1/internal/organizations/{slug}/…`
   routes, which verify it with a TokenReview against
   `system:serviceaccount:<namespace>:<sa>`. Empty url ⇒ none of this renders
-  and the Enforcer is a Nop. `adapter.billingHook.callbackSecret` names the
-  Secret whose `BILLING_HOOK_CALLBACK_SECRET` key signs the billing
-  service's payment callbacks — a Secret name, never a literal.
+  and the Enforcer is a Nop.
+- **The wallet** (`adapter.billingHook`, BSS-122) — `WALLET_PROVIDER` always
+  renders (`walletProvider`, default `internal`), whatever `adapter.enabled`
+  says, so a broken pair stops the binary at start instead of going quiet;
+  `url` renders `BILLING_HOOK_URL`. With `commerce` a **projected
+  ServiceAccount token** volume `billing-wallet-token` (audience
+  `billing-wallet`, `expirationSeconds: 3600`) is mounted read-only at
+  `/var/run/secrets/billing-wallet/token` with `BILLING_HOOK_BEARER_FILE`
+  pointing at it; the billing service's debit port reviews it and admits only
+  `system:serviceaccount:chargeback:chargeback`. No hook Secret renders: the
+  wallet sends no payment callback, and the bearer is never a literal.
 
 ## Deployment profiles
 

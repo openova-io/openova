@@ -241,6 +241,50 @@ func TestEnforcementTransportDefaultsToHTTPAndRefusesOtherValues(t *testing.T) {
 	}
 }
 
+// WALLET_PROVIDER is internal when unset; commerce needs the debit port's
+// address and the token file it admits; the debit port is refused while the
+// engine owns the wallet; any other owner is refused at start.
+func TestWalletProviderCombinations(t *testing.T) {
+	const url, file = "http://billing.org-services.svc.cluster.local:8085", "/var/run/secrets/billing-wallet/token"
+	cases := []struct {
+		name, provider, url, file       string
+		wantProvider, wantURL, wantFile string
+		refusal                         string // "" = accepted
+	}{
+		{"unset is internal", "", "", "", "internal", "", "", ""},
+		{"internal alone", "internal", "", "", "internal", "", "", ""},
+		{"internal ignores a stray token file", "internal", "", file, "internal", "", file, ""},
+		{"internal refuses the debit port", "internal", url, file, "", "", "", "BILLING_HOOK_URL is set but WALLET_PROVIDER is internal"},
+		{"unset refuses the debit port", "", url, "", "", "", "", "BILLING_HOOK_URL is set but WALLET_PROVIDER is internal"},
+		{"commerce complete", " Commerce ", url + "/", " " + file + " ", "commerce", url, file, ""},
+		{"commerce refuses no address", "commerce", "", file, "", "", "", "WALLET_PROVIDER is commerce but BILLING_HOOK_URL is unset"},
+		{"commerce refuses no token file", "commerce", url, "", "", "", "", "WALLET_PROVIDER is commerce but BILLING_HOOK_BEARER_FILE is unset"},
+		{"commerce refuses a blank token file", "commerce", url, "  ", "", "", "", "WALLET_PROVIDER is commerce but BILLING_HOOK_BEARER_FILE is unset"},
+		{"unknown owner refused", "stripe", url, file, "", "", "", `WALLET_PROVIDER must be internal or commerce, got "stripe"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WALLET_PROVIDER", tc.provider)
+			t.Setenv("BILLING_HOOK_URL", tc.url)
+			t.Setenv("BILLING_HOOK_BEARER_FILE", tc.file)
+			c, err := FromEnv()
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("FromEnv() = %v; want the refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.WalletProvider != tc.wantProvider || c.BillingHookURL != tc.wantURL || c.BillingHookBearerFile != tc.wantFile {
+				t.Fatalf("WalletProvider, BillingHookURL, BillingHookBearerFile = %q, %q, %q; want %q, %q, %q",
+					c.WalletProvider, c.BillingHookURL, c.BillingHookBearerFile, tc.wantProvider, tc.wantURL, tc.wantFile)
+			}
+		})
+	}
+}
+
 // TestMain gives every test the one required setting that has no default,
 // the cloud's endpoint pattern; a test of that setting sets its own value.
 func TestMain(m *testing.M) {

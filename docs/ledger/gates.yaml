@@ -547,12 +547,13 @@ checks:
 - id: BSS-G07
   title: Usage to paid statement
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Usage to paid statement
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_paid_statement.go
   delivered_by: BSS-122
 - id: BSS-G08
   title: Suspend and resume by decision

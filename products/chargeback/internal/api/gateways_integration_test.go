@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/openova-io/openova/products/chargeback/internal/adapter/openova"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
@@ -26,7 +25,7 @@ func postCallback(t *testing.T, h http.Handler, gateway string, body any, secret
 	req := httptest.NewRequest("POST", "/api/v1/gateways/"+gateway+"/callback", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	if secret != "" {
-		req.Header.Set(openova.CallbackSignatureHeader, openova.SignCallback(secret, raw))
+		req.Header.Set(testCallbackSignatureHeader, signTestCallback(secret, raw))
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

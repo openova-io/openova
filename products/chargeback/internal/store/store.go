@@ -29,6 +29,13 @@ type Store struct {
 	// document and the console only, and the statement carries no 0.000
 	// lines for them.
 	packageLinesOff atomic.Int32
+	// walletCommerce is the WALLET_PROVIDER=commerce switch
+	// (SetWalletOwnedByCommerce): set, an Organization's one store of credit
+	// is its wallet in billing, so a payment recorded for it must be
+	// allocated in full to its open issued statements (postAccountCreditTx) and an
+	// issue never applies engine credit to it. Zero — a fresh Store — is the
+	// internal provider, where the engine's account is the wallet.
+	walletCommerce atomic.Int32
 	// clock is the present the store reads where its caller passes none
 	// (SetClock); nil is the wall clock.
 	clock func() time.Time
@@ -67,6 +74,20 @@ func (s *Store) SetPackageIncludedLines(on bool) {
 // PackageIncludedLines reports whether a statement carries a 0.000 line per
 // boolean feature the package includes.
 func (s *Store) PackageIncludedLines() bool { return s.packageLinesOff.Load() == 0 }
+
+// SetWalletOwnedByCommerce says whether WALLET_PROVIDER=commerce owns an
+// Organization's wallet (main.go sets it once at start, from the config).
+func (s *Store) SetWalletOwnedByCommerce(on bool) {
+	var v int32
+	if on {
+		v = 1
+	}
+	s.walletCommerce.Store(v)
+}
+
+// WalletOwnedByCommerce reports whether an Organization's one store of
+// credit is its wallet in billing.
+func (s *Store) WalletOwnedByCommerce() bool { return s.walletCommerce.Load() == 1 }
 
 // New returns a Store over an open connection pool.
 func New(db *sql.DB) *Store { return &Store{db: db} }
@@ -632,6 +653,13 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// is what it was. Appended at the very END: migrations are positional.
 	// Located by content as MigrationUsageChargeClass (usage.go).
 	usageChargeClassMigrationSQL,
+	// BSS-122 — a payment intent becomes the wallet attempt: its state, the
+	// ledger row billing answered, and the partial unique index that allows
+	// one open attempt per statement. Appended at the very END: migrations
+	// are positional.
+	walletAttemptMigrationSQL,
+	// BSS-122: the count of asks and the released state.
+	walletAsksMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

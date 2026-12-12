@@ -334,31 +334,52 @@ func (h *Handler) issueStatement(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("issue statement: load customer", "statement", st.ID, "customer", st.CustomerID, "error", cerr)
 	}
 	// ADR-0014 D6 / DESIGN.md §8: an issued statement is handed to whoever
-	// collects for THIS customer — the Stripe-backed billing hook when the
-	// payment method is the stripe gateway, the built-in manual gateway when
-	// it is a transfer or an internal recharge, nothing at all when charging
-	// is informational. Requesting settlement is idempotent on the statement
-	// id, so a failure here leaves the statement issued and the operator
-	// re-POSTs issue to repeat it.
+	// collects for THIS customer — the wallet debit of the Organization's
+	// order when commerce owns the wallet (WALLET_PROVIDER=commerce; gateway
+	// wallet or stripe), the built-in manual gateway when it is a transfer or
+	// an internal recharge, nothing at all when charging is informational.
+	// Requesting settlement is idempotent on the statement id, so a failure
+	// here leaves the statement issued and the sovereign-admin re-POSTs issue to
+	// repeat it.
 	//
 	// DESIGN.md §9.2 (founder refinement (a)): this is a COLLECTION — the
 	// receivable's owner pursues it — so with an external billing system the
 	// gateway is NEVER called for an invoice; only its settled status is
 	// imported. And an invoice already settled from account credit at issue
 	// (prepaid, or auto-apply) has nothing left to collect.
+	//
+	// THE WALLET (BSS-122): the engine writes down what it asks BEFORE it
+	// asks (the wallet attempt, committed), the open attempt holds the
+	// statement while billing is asked, and the booking books exactly what
+	// was written down under the ledger row billing named. A re-issue reads
+	// the open attempt: a taken one is booked without asking again.
+	settledNow := false
 	if cerr == nil && settings.ExternalCommercial() {
 		h.audit(r, &st.CustomerID, "statement.settlement.skipped", map[string]any{"statement_id": st.ID, "reason": "collection is owned by the external billing system"})
 	} else if cerr == nil && st.Status == store.StatusPaid {
 		h.audit(r, &st.CustomerID, "statement.settlement.skipped", map[string]any{"statement_id": st.ID, "reason": "settled from account credit at issue", "paid_total": st.Paid})
+	} else if cerr == nil && h.Settlement.CollectsFromWallet(c, h.Store.WalletOwnedByCommerce()) {
+		if got, booked := h.collectFromWallet(r, st, c, transitioned); booked {
+			st, settledNow = got, true
+		}
 	} else if cerr == nil {
 		if res, serr := h.Settlement.RequestSettlement(r.Context(), st, c); serr != nil {
 			slog.Warn("settlement request failed; the statement stays issued and a re-issue repeats the idempotent request", "statement", st.ID, "payment_method", c.PaymentMethod, "gateway", c.GatewayName, "error", serr)
 			h.audit(r, &st.CustomerID, "statement.hook.error", map[string]any{"statement_id": st.ID, "payment_method": c.PaymentMethod, "gateway_name": c.GatewayName, "error": serr.Error()})
-		} else if transitioned && res.Outcome != settle.NotApplicable {
-			h.audit(r, &st.CustomerID, "statement.settlement.requested", map[string]any{
-				"statement_id": st.ID, "charging": c.Charging, "payment_model": c.PaymentModel, "payment_method": c.PaymentMethod,
-				"outcome": string(res.Outcome), "gateway": res.Gateway, "reference": res.Reference, "detail": res.Detail,
-			})
+		} else {
+			if transitioned && res.Outcome != settle.NotApplicable {
+				h.audit(r, &st.CustomerID, "statement.settlement.requested", map[string]any{
+					"statement_id": st.ID, "charging": c.Charging, "payment_model": c.PaymentModel, "payment_method": c.PaymentMethod,
+					"outcome": string(res.Outcome), "gateway": res.Gateway, "reference": res.Reference, "detail": res.Detail,
+				})
+			}
+			if res.Outcome == settle.Settled {
+				// Only billing's wallet debit, asked under a wallet attempt,
+				// is a payment taken: another gateway's settled answer books
+				// nothing and the trail says so.
+				h.audit(r, &st.CustomerID, "statement.settlement.not_booked", map[string]any{"statement_id": st.ID, "gateway": res.Gateway, "reference": res.Reference,
+					"reason": fmt.Sprintf("the gateway %s answered %s, which is not billing's wallet debit; no payment is booked for it here", res.Gateway, res.Outcome)})
+			}
 		}
 	}
 	// DESIGN.md §17 — BUILD, SIGN, ARCHIVE, SUBMIT. The statement is issued
@@ -382,11 +403,44 @@ func (h *Handler) issueStatement(w http.ResponseWriter, r *http.Request) {
 		h.notifyStatement(r, st, c)
 	}
 	// DESIGN.md §9.5 — a prepaid customer's service depends on the balance
-	// the issue just drew on: the low-balance alert and suspend-at-zero.
-	if transitioned {
+	// the issue just drew on: the low-balance alert and suspend-at-zero. A
+	// payment booked from the wallet changes the account too, also on a
+	// re-issue.
+	if transitioned || settledNow {
 		h.afterAccountChange(r, st.CustomerID, nil)
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// collectFromWallet collects the issued statement from the Organization's
+// wallet in billing through the one wallet attempt (settle.CollectFromWallet)
+// and says on the trail where it stands: refused before billing was asked
+// (statement.settlement.refused), asked (statement.settlement.requested on
+// the issue), booked. A declined, disagreeing or failed answer and a failed
+// booking are written on the trail by the store itself. It reports whether
+// a payment was booked.
+func (h *Handler) collectFromWallet(r *http.Request, st store.Statement, c store.Customer, transitioned bool) (store.Statement, bool) {
+	by := "system"
+	if s, ok := sessionFrom(r); ok {
+		by = s.Email
+	}
+	a, b, err := h.Settlement.CollectFromWallet(r.Context(), h.Store, st, c, "", store.WalletTriggerIssue, by, by)
+	var notAsked settle.WalletNotAsked
+	if errors.As(err, &notAsked) {
+		h.audit(r, &st.CustomerID, "statement.settlement.refused", map[string]any{"statement_id": st.ID, "gateway": settle.GatewayWallet, "reason": notAsked.Error()})
+		return st, false
+	}
+	if transitioned {
+		h.audit(r, &st.CustomerID, "statement.settlement.requested", map[string]any{
+			"statement_id": st.ID, "charging": c.Charging, "payment_model": c.PaymentModel, "payment_method": c.PaymentMethod,
+			"gateway": settle.GatewayWallet, "request_id": a.ID, "amount": a.Amount, "attempt": a.State, "reference": a.LedgerRow,
+		})
+	}
+	if err != nil {
+		slog.Warn("the wallet collection did not complete; the attempt stays open and a re-issue continues it", "statement", st.ID, "request_id", a.ID, "state", a.State, "error", err)
+		return st, false
+	}
+	return b.Statement, b.Booked
 }
 
 // notifyStatement mails the plain-text statement summary to the customer's
