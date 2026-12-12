@@ -1,6 +1,8 @@
 package accessintent
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +16,11 @@ const (
 	day = 24 * time.Hour
 	why = "an incident under review"
 )
+
+// errMothership is what the dependencies answer on catalyst-zero, which has
+// no SOVEREIGN_FQDN (cmd/api intentGitConfig): a permanent state of its
+// configuration, never intent.ErrNotReady.
+var errMothership = errors.New("intent: CATALYST_GITEA_URL, CATALYST_OPENBAO_ADDR and SOVEREIGN_FQDN are required")
 
 // ask is the body of a request on ns/target for the window from..to after now.
 func ask(ns, target string, from, to time.Duration, extra ...string) map[string]any {
@@ -184,8 +191,15 @@ func TestRoutes(t *testing.T) {
 		// the module and the dependencies
 		{name: "the access module is not installed", seed: func(e *env) { e.cache.unserved["accessgrant"] = true }, who: admin, call: "GET /grants", status: 404, code: "access-not-installed"},
 		{name: "the cache has not listed the access kinds", seed: func(e *env) { e.sync = false }, who: admin, call: "GET /targets", status: 503, code: "cache-not-synced"},
-		{name: "the commit library is not configured", seed: func(e *env) { e.dErr = errKindNotServed }, who: admin, call: req, body: ask("shop", "db", 0, time.Hour), status: 503, code: "intent-not-configured"},
+		{name: "the commit library is not configured", seed: func(e *env) { e.dErr = errKindNotServed }, who: admin, call: req, body: ask("shop", "db", 0, time.Hour), status: 404, code: "access-not-installed", text: "no intent configuration"},
+		{name: "★ catalyst-zero (no SOVEREIGN_FQDN): the targets read says not installed", seed: func(e *env) { e.dErr = errMothership }, who: admin, call: "GET /targets", status: 404, code: "access-not-installed", text: "no intent configuration, so it has no access plane: intent: CATALYST_GITEA_URL"},
+		{name: "★ catalyst-zero (no SOVEREIGN_FQDN): the grants read says not installed", seed: func(e *env) { e.dErr = errMothership }, who: dev, call: "GET /grants", status: 404, code: "access-not-installed", text: "SOVEREIGN_FQDN are required"},
+		{name: "★ catalyst-zero with many Sovereigns in its cache: not installed", seed: func(e *env) {
+			e.dErr = errors.New("intent: none of the clusters [a b] of the informer cache is this Sovereign's own")
+		}, who: admin, call: "GET /targets", status: 404, code: "access-not-installed"},
+		{name: "dependencies without a commit library: not installed", seed: func(e *env) { e.d.Git = nil }, who: admin, call: "GET /grants", status: 404, code: "access-not-installed", text: "no commit library or informer cache"},
 		{name: "the intent wiring is not ready", seed: func(e *env) { e.dErr = intent.ErrNotReady }, who: admin, call: req, body: ask("shop", "db", 0, time.Hour), status: 503, code: "intent-not-ready"},
+		{name: "★ the intent wiring is not ready: the targets read stays unknown, never absent", seed: func(e *env) { e.dErr = fmt.Errorf("%w: the informer cache has not started", intent.ErrNotReady) }, who: dev, call: "GET /targets", status: 503, code: "intent-not-ready"},
 
 		// requests
 		{name: "a developer requests a grant", who: dev, call: req, body: ask("shop", "db", 0, time.Hour), status: 202, text: "requested, 0 of 1 approvals given",
