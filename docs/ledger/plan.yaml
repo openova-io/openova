@@ -46704,6 +46704,10 @@ packages:
   - core/cmd/access-session-agent/internal/dbproxy/dbproxy.go
   - core/cmd/access-session-agent/internal/dbproxy/dbproxy_test.go
   - core/cmd/access-session-agent/internal/dbproxy/images_test.go
+  - core/cmd/access-session-agent/internal/handshake/handshake_test.go
+  - core/cmd/access-session-agent/internal/handshake/params.go
+  - core/cmd/access-session-agent/internal/shipper/client.go
+  - core/cmd/access-session-agent/internal/shipper/shipper_test.go
   - core/cmd/access-session-agent/main.go
   - core/cmd/access-session-agent/main_test.go
   - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/session_pods_test.go
@@ -46712,8 +46716,11 @@ packages:
   - core/controllers/access/api/v1alpha1/types.go
   - core/controllers/access/cmd/main.go
   - core/controllers/access/internal/broker/account_test.go
+  - core/controllers/access/internal/broker/internal.go
+  - core/controllers/access/internal/broker/internal_test.go
   - core/controllers/access/internal/broker/sessions.go
   - core/controllers/access/internal/controller/grant_controller_test.go
+  - core/controllers/access/internal/controller/session_controller.go
   - core/controllers/access/internal/controller/session_controller_test.go
   - core/controllers/access/internal/controller/target_controller.go
   - core/controllers/access/internal/controller/target_controller_test.go
@@ -46722,6 +46729,8 @@ packages:
   - core/controllers/access/internal/kinds/database_test.go
   - core/controllers/access/internal/kinds/kinds.go
   - core/controllers/access/internal/kinds/kinds_test.go
+  - core/controllers/access/internal/openbao/client.go
+  - core/controllers/access/internal/openbao/client_test.go
   - docs/RUNBOOKS.md
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/ACC-132.yaml
@@ -46736,6 +46745,7 @@ packages:
   - platform/network-policies/chart/templates/allow/catalyst-system.yaml
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/access-render.sh
+  - platform/openbao/chart/tests/access-revoke-live.sh
   - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   - products/catalyst/bootstrap/ui/e2e/gate/access/acc-g08.spec.ts
   - tests/acceptance/sovereign/fixtures/access/db-target.yaml
@@ -46759,13 +46769,15 @@ packages:
   - id: A5
     run: "bash scripts/helm-dep.sh build platform/guacamole/chart > /dev/null && g=\"$(NO_COLOR=1 bash platform/guacamole/chart/tests/render.sh)\" && grep -q -E '^PASS: the session images of the controller is \\[' <<<\"$g\" && grep -q -E '^PASS: the session images with no digest of dbProxy is \\[' <<<\"$g\" && grep -q -E '^PASS: the session images with the digest of toolPsql alone is \\[' <<<\"$g\" && grep -q -E '^PASS: the images of the session-pod policy with no digest of toolPsql is \\[' <<<\"$g\" && grep -q -E '^PASS: the containers of the session-pod policy is \\[' <<<\"$g\" && grep -q -E '^PASS: the kind database of the session-pod policy is \\[' <<<\"$g\" && grep -q -x -F \"PASS: the psql tool's digest latest fails the render\" <<<\"$g\" && ! grep -q -F 'FAIL' <<<\"$g\" && test \"$(tail -n 1 <<<\"$g\")\" = 'All render tests passed.'"
   - id: A6
-    run: "o=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/access-render.sh platform/openbao/chart)\" && ! grep -q -E '^  FAIL  ' <<<\"$o\" && grep -q -x -F \"  ok    role access-session-db: one hour, the life of a session's database user\" <<<\"$o\" && grep -q -x -F '  ok    primary: the ten ops of the access plane, once each, in order' <<<\"$o\" && grep -q -x -F '  ok    secondary: the ten ops of the access plane, once each, in order' <<<\"$o\" && test \"$(tail -n 1 <<<\"$o\")\" = 'PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), four auth roles (access-session-db of ACC-132), two PKI roles and the transit key of ACC-105'"
+    run: "o=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/access-render.sh platform/openbao/chart)\" && ! grep -q -E '^  FAIL  ' <<<\"$o\" && grep -q -x -F \"  ok    role access-session-db: 55 minutes at most, the longest session of kind database\" <<<\"$o\" && grep -q -x -F '  ok    policy access-binder, word for word' <<<\"$o\" && grep -q -F 'path \"auth/token/lookup-accessor\" {' platform/openbao/chart/tests/access-render.sh && grep -q -F 'path \"auth/token/revoke-accessor\" {' platform/openbao/chart/tests/access-render.sh && grep -q -x -F '  ok    primary: the ten ops of the access plane, once each, in order' <<<\"$o\" && grep -q -x -F '  ok    secondary: the ten ops of the access plane, once each, in order' <<<\"$o\" && test \"$(tail -n 1 <<<\"$o\")\" = 'PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), four auth roles (access-session-db of ACC-132), two PKI roles and the transit key of ACC-105'"
   - id: A7
     run: "out=\"$(cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^TestNetworkPolicies_Ring3$' .)\" && grep -q -E -- '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\" && grep -q -x -F '      - fromEndpoints: [{matchLabels: {access.openova.io/session: \"true\"}}]' platform/network-policies/chart/templates/allow/catalyst-system.yaml && grep -q -F '{from: \"acme/access.openova.io/session=true\", to: \"catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy\", port: 8443},' tests/e2e/bootstrap-kit/ring3_allow_net164_test.go"
   - id: A8
     run: "e=\"$(sed -n '/^- id: ACC-G08$/,/^  delivered_by: /p' docs/ledger/gates.yaml)\" && grep -q -x -F '  state: required' <<<\"$e\" && grep -q -x -F '  implementation: products/catalyst/bootstrap/ui/e2e/gate/access' <<<\"$e\" && grep -q -x -F '  delivered_by: ACC-132' <<<\"$e\" && grep -q -F \"test('ACC-G08 \" products/catalyst/bootstrap/ui/e2e/gate/access/acc-g08.spec.ts && test -f tests/acceptance/sovereign/fixtures/access/db-target.yaml && grep -q -x -F '### 2.20 A PostgreSQL database reached from psql (ACC-132)' docs/RUNBOOKS.md && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: ACC-132')"
   - id: A9
     run: "out=\"$(cd core/cmd/access-session-agent && go vet . && NO_COLOR=1 go test -count=1 -v -run '^(TestDatabaseNotReadyWhilePoolerOrToolRefuses|TestDatabaseStartFailsWhenPoolerNeverAccepts|TestDatabaseReadyWhenPoolerAndToolAccept|TestDatabaseEndOfPoolerOrToolEndsSession)$' .)\" && grep -q -E -- '^--- PASS: TestDatabaseNotReadyWhilePoolerOrToolRefuses ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseStartFailsWhenPoolerNeverAccepts ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseReadyWhenPoolerAndToolAccept ' <<<\"$out\" && grep -q -E -- '^--- PASS: TestDatabaseEndOfPoolerOrToolEndsSession ' <<<\"$out\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$out\" && grep -q -F 'not-in-grant, pooler-ended, tool-ended]' platform/guacamole/chart/crds/accesssession.yaml"
+  - id: A10
+    run: "c=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^(TestSessionClose_RevokesTheToken|TestSessionClose_RevokesOnlyItsOwnLogin|TestLookupAccessor|TestRevokeAccessor|TestInternal_Routes)$' ./access/internal/controller/ ./access/internal/openbao/ ./access/internal/broker/)\" && grep -q -E -- '^--- PASS: TestSessionClose_RevokesTheToken ' <<<\"$c\" && grep -q -E -- '^--- PASS: TestSessionClose_RevokesOnlyItsOwnLogin ' <<<\"$c\" && grep -q -E -- '^--- PASS: TestLookupAccessor ' <<<\"$c\" && grep -q -E -- '^--- PASS: TestRevokeAccessor ' <<<\"$c\" && grep -q -E -- '^--- PASS: TestInternal_Routes ' <<<\"$c\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$c\" && a=\"$(cd core/cmd/access-session-agent && NO_COLOR=1 go test -count=1 -v -run '^(TestTokenAccessor|TestAccessorIsSent|TestRevokeStatementsAreTheBinders)$' ./internal/handshake/ ./internal/shipper/ ./internal/dbproxy/)\" && grep -q -E -- '^--- PASS: TestTokenAccessor ' <<<\"$a\" && grep -q -E -- '^--- PASS: TestAccessorIsSent ' <<<\"$a\" && grep -q -E -- '^--- PASS: TestRevokeStatementsAreTheBinders ' <<<\"$a\" && ! grep -q -E -- '^--- FAIL: ' <<<\"$a\" && l=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/access-revoke-live.sh)\" && test \"$(tail -n 1 <<<\"$l\")\" = \"PASS: bp-openbao access revoke (live) — the binder looks the accessor up and revokes it; the token and its lease end, another session's stand\""
   rollback: revert
   adr: null
   due: null
@@ -46773,7 +46785,7 @@ packages:
     files: 70
     lines: 5000
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: An access target of kind database names a PostgreSQL instance, one database on it and the modes it offers (ro, rw); a session under a grant for one mode runs psql in the browser as a database user OpenBao made for it, through a pooler on the session pod's loopback, and the container that runs psql holds no credential, mounts nothing and has no shell.
 - id: ACC-133
