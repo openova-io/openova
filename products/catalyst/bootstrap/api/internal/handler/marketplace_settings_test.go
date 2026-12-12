@@ -1,186 +1,23 @@
 package handler
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
-
-// TestResolveBootstrapKitDir locks in the fix for issue #1790 (Wave 34
-// cov-bench): on the Sovereign chroot the GitOps repo (chroot-local
-// Gitea) only carries clusters/_template/bootstrap-kit/, while the
-// mothership / Catalyst-Zero repo carries clusters/<fqdn>/bootstrap-kit/
-// per-Sovereign. The marketplace settings handler must pick the right
-// one or the toggle POST fails with 500 "no such file or directory".
-//
-// Detection rule:
-//   - SOVEREIGN_FQDN env set            -> chroot, use _template
-//   - SOVEREIGN_FQDN unset / whitespace -> mother,  use <fqdn>
-//   - CATALYST_BOOTSTRAP_KIT_PATH       -> runtime override, beats both
-func TestResolveBootstrapKitDir(t *testing.T) {
-	const fqdn = "omantel.omani.works"
-
-	cases := []struct {
-		name              string
-		sovereignFQDNEnv  string
-		setSovereignFQDN  bool
-		bootstrapKitPath  string
-		setBootstrapKit   bool
-		want              string
-	}{
-		{
-			name: "mother_no_envs",
-			want: "clusters/omantel.omani.works/bootstrap-kit",
-		},
-		{
-			name:             "mother_empty_sov_env_explicit",
-			sovereignFQDNEnv: "",
-			setSovereignFQDN: true,
-			want:             "clusters/omantel.omani.works/bootstrap-kit",
-		},
-		{
-			name:             "chroot_sov_set",
-			sovereignFQDNEnv: fqdn,
-			setSovereignFQDN: true,
-			want:             "clusters/_template/bootstrap-kit",
-		},
-		{
-			name:             "whitespace_sov_treated_as_unset",
-			sovereignFQDNEnv: "   ",
-			setSovereignFQDN: true,
-			want:             "clusters/omantel.omani.works/bootstrap-kit",
-		},
-		{
-			name:             "runtime_override_beats_chroot",
-			sovereignFQDNEnv: fqdn,
-			setSovereignFQDN: true,
-			bootstrapKitPath: "custom/path/bootstrap-kit",
-			setBootstrapKit:  true,
-			want:             "custom/path/bootstrap-kit",
-		},
-		{
-			name:             "runtime_override_beats_mother",
-			bootstrapKitPath: "alt/bootstrap-kit",
-			setBootstrapKit:  true,
-			want:             "alt/bootstrap-kit",
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			// t.Setenv unsets the var on test end if it wasn't set
-			// before, so each subtest starts from the package-level
-			// state and gets a clean restore.
-			if c.setSovereignFQDN {
-				t.Setenv("SOVEREIGN_FQDN", c.sovereignFQDNEnv)
-			} else {
-				t.Setenv("SOVEREIGN_FQDN", "")
-			}
-			if c.setBootstrapKit {
-				t.Setenv("CATALYST_BOOTSTRAP_KIT_PATH", c.bootstrapKitPath)
-			} else {
-				t.Setenv("CATALYST_BOOTSTRAP_KIT_PATH", "")
-			}
-			if got := resolveBootstrapKitDir(fqdn); got != c.want {
-				t.Errorf("resolveBootstrapKitDir(%q)=%q, want %q", fqdn, got, c.want)
-			}
-		})
-	}
-}
-
-// TestPatchMarketplaceYAML_EnableSetsValues confirms the YAML patcher
-// flips ingress.marketplace.enabled to true and writes the brand fields
-// into the existing overlay structure used by every Sovereign.
-func TestPatchMarketplaceYAML_EnableSetsValues(t *testing.T) {
-	overlay := `---
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: catalyst-system
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: bp-catalyst-platform
-spec:
-  values:
-    global:
-      sovereignFQDN: omantel.omani.works
-    ingress:
-      hosts:
-        console:
-          host: console.omantel.omani.works
-      marketplace:
-        enabled: false
-`
-	patched, err := patchMarketplaceYAML([]byte(overlay), SetMarketplaceRequest{
-		Enabled: true,
-		Brand: MarketplaceBrand{
-			Name:         "Otech Cloud",
-			Tagline:      "Cloud + SaaS for Oman",
-			PrimaryColor: "#3B82F6",
-		},
-	})
-	if err != nil {
-		t.Fatalf("patchMarketplaceYAML returned error: %v", err)
-	}
-	out := string(patched)
-	if !strings.Contains(out, "enabled: true") {
-		t.Fatalf("expected enabled: true; got:\n%s", out)
-	}
-	if !strings.Contains(out, "Otech Cloud") {
-		t.Fatalf("expected brand name Otech Cloud; got:\n%s", out)
-	}
-	if !strings.Contains(out, "Cloud + SaaS for Oman") {
-		t.Fatalf("expected tagline; got:\n%s", out)
-	}
-	if !strings.Contains(out, "#3B82F6") {
-		t.Fatalf("expected primary colour; got:\n%s", out)
-	}
-	// The Namespace doc must survive the round-trip — encoding must
-	// preserve both documents and their order.
-	if !strings.Contains(out, "kind: Namespace") {
-		t.Fatalf("expected Namespace doc preserved; got:\n%s", out)
-	}
-}
-
-// TestPatchMarketplaceYAML_DisableUnsetsEnabled flips a previously-true
-// overlay back to false and confirms the brand fields are NOT cleared
-// (re-enable must reuse the prior values without re-typing).
-func TestPatchMarketplaceYAML_DisableUnsetsEnabled(t *testing.T) {
-	overlay := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: bp-catalyst-platform
-spec:
-  values:
-    ingress:
-      marketplace:
-        enabled: true
-    marketplace:
-      brand:
-        name: Otech Cloud
-        tagline: Existing tagline
-        primaryColor: "#FF00FF"
-`
-	patched, err := patchMarketplaceYAML([]byte(overlay), SetMarketplaceRequest{
-		Enabled: false,
-		Brand:   MarketplaceBrand{}, // empty — operator clicked Disable without touching brand
-	})
-	if err != nil {
-		t.Fatalf("patchMarketplaceYAML returned error: %v", err)
-	}
-	out := string(patched)
-	if !strings.Contains(out, "enabled: false") {
-		t.Fatalf("expected enabled: false; got:\n%s", out)
-	}
-	// Brand fields must survive — empty inputs are no-op writes.
-	if !strings.Contains(out, "Otech Cloud") {
-		t.Fatalf("expected brand name preserved on disable; got:\n%s", out)
-	}
-	if !strings.Contains(out, "Existing tagline") {
-		t.Fatalf("expected tagline preserved on disable; got:\n%s", out)
-	}
-}
 
 // TestIsValidHexColor matches the 7-char #RRGGBB contract used both
 // server-side (handler validation) and client-side (UI input validation)
@@ -209,53 +46,282 @@ func TestIsValidHexColor(t *testing.T) {
 	}
 }
 
-// TestInjectTokenIntoURL covers the auth-injection helper. The token
-// MUST end up inside the userinfo segment, never as a separate argv.
-func TestInjectTokenIntoURL(t *testing.T) {
+// ── CTL-220: the marketplace toggle commits the platform settings ─────
+
+// unappliedSim is a placementSim whose Flux never applies a commit.
+type unappliedSim struct{ *placementSim }
+
+func (s *unappliedSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	return s.Writer.Commit(ctx, c)
+}
+
+func (s *unappliedSim) deps(context.Context, string) (intent.Deps, error) {
+	return intent.Deps{Git: s, Cache: s, ClusterID: "sim", FQDN: "omantel.omani.works", SyncWait: 200 * time.Millisecond}, nil
+}
+
+// marketplaceFixture is a Handler with deployment dep-mkt of Sovereign
+// omantel.omani.works and the routes of package intent on a placementSim
+// of that Sovereign.
+func marketplaceFixture(t *testing.T) (*Handler, *placementSim) {
+	t.Helper()
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	installUserAccessDeployment(t, h, "dep-mkt")
+	w := fake.New()
+	t.Cleanup(w.Close)
+	sim := &placementSim{Writer: w, cms: map[string]*unstructured.Unstructured{}, hrs: map[string]*unstructured.Unstructured{}}
+	h.SetApplicationIntent(sim.deps)
+	return h, sim
+}
+
+// marketplaceRequest posts body (raw JSON when a string) to the
+// marketplace route of deployment id.
+func marketplaceRequest(h *Handler, id string, body any) *httptest.ResponseRecorder {
+	r := chi.NewRouter()
+	r.Post("/api/v1/sovereigns/{id}/marketplace", h.HandleSetMarketplace)
+	raw, ok := body.(string)
+	if !ok {
+		b, _ := json.Marshal(body)
+		raw = string(b)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sovereigns/"+id+"/marketplace", bytes.NewReader([]byte(raw)))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+// platformValues is the committed ConfigMap catalyst-platform-settings and
+// its values; ok is false when the file is not in Git.
+func platformValues(t *testing.T, w *fake.Writer) (*unstructured.Unstructured, map[string]interface{}, bool) {
+	t.Helper()
+	b, _, err := w.Read(context.Background(), gitwrite.FleetIntent("omantel.omani.works"), intent.OfferRepo,
+		intent.SettingsPath("omantel.omani.works", intent.PlatformValues.File))
+	if err != nil {
+		return nil, nil, false
+	}
+	cm := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	if err := yaml.Unmarshal(b, &cm.Object); err != nil {
+		t.Fatal(err)
+	}
+	data, _, _ := unstructured.NestedString(cm.Object, "data", intent.PlatformValues.Key)
+	values := map[string]interface{}{}
+	if err := yaml.Unmarshal([]byte(data), &values); err != nil {
+		t.Fatalf("values.yaml of the settings: %v", err)
+	}
+	return cm, values, true
+}
+
+func valueAt(values map[string]interface{}, path string) interface{} {
+	var cur interface{} = values
+	for _, seg := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		cur = m[seg]
+	}
+	return cur
+}
+
+func TestSetMarketplaceCommitsThePlatformSettingsAndFluxAppliesThem(t *testing.T) {
+	h, sim := marketplaceFixture(t)
+	rec := marketplaceRequest(h, "dep-mkt", SetMarketplaceRequest{Enabled: true,
+		Brand: MarketplaceBrand{Name: "Acme Cloud", PrimaryColor: "#112233"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable: status %d, body %s", rec.Code, rec.Body)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["commitSha"] == "" || got["commitSha"] != got["commit"] || got["enabled"] != true || got["noop"] != false ||
+		got["sovereignFQDN"] != "omantel.omani.works" || got["deploymentId"] != "dep-mkt" {
+		t.Fatalf("enable answered %v", got)
+	}
+	if at, _ := got["appliedAt"].(string); at == "" {
+		t.Fatalf("enable answered appliedAt %v", got["appliedAt"])
+	} else if _, err := time.Parse(time.RFC3339, at); err != nil {
+		t.Fatalf("enable answered appliedAt %q: %v", at, err)
+	}
+	cm, values, ok := platformValues(t, sim.Writer)
+	if !ok {
+		t.Fatal("no platform settings in Git after the enable")
+	}
+	if id := cm.GetAnnotations()[intent.ChangeIDAnnotation]; id == "" || rec.Header().Get("Catalyst-Change-Id") != id || got["changeId"] != id {
+		t.Fatalf("the answer carries Catalyst-Change-Id %q and changeId %v, the committed ConfigMap the change id %q",
+			rec.Header().Get("Catalyst-Change-Id"), got["changeId"], id)
+	}
+	if cm.GetKind() != "ConfigMap" || cm.GetName() != "catalyst-platform-settings" || cm.GetNamespace() != "flux-system" {
+		t.Fatalf("committed %s %s/%s", cm.GetKind(), cm.GetNamespace(), cm.GetName())
+	}
+	if cm.GetLabels()[intent.FluxWatchLabel] != intent.FluxWatchEnabled {
+		t.Fatalf("the settings ConfigMap lacks the watch label Flux re-renders on: %v", cm.GetLabels())
+	}
+	if _, ok := cm.GetAnnotations()["reconcile.fluxcd.io/requestedAt"]; ok {
+		t.Fatal("the settings ConfigMap carries requestedAt")
+	}
+	for path, want := range map[string]interface{}{
+		"ingress.marketplace.enabled":    true,
+		"marketplace.brand.name":         "Acme Cloud",
+		"marketplace.brand.primaryColor": "#112233",
+		"marketplace.brand.tagline":      nil,
+	} {
+		if v := valueAt(values, path); v != want {
+			t.Errorf("after the enable %s = %v, want %v", path, v, want)
+		}
+	}
+	if sim.Get("sim", "configmap", "flux-system", "catalyst-platform-settings") == nil {
+		t.Fatal("the sim's Flux holds no settings ConfigMap")
+	}
+
+	// A disable keeps the brand: the fields of the form are not written.
+	rec = marketplaceRequest(h, "dep-mkt", SetMarketplaceRequest{Enabled: false,
+		Brand: MarketplaceBrand{Name: "Typed While Off", PrimaryColor: "nonsense"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable: status %d, body %s", rec.Code, rec.Body)
+	}
+	_, values, _ = platformValues(t, sim.Writer)
+	for path, want := range map[string]interface{}{
+		"ingress.marketplace.enabled":    false,
+		"marketplace.brand.name":         "Acme Cloud",
+		"marketplace.brand.primaryColor": "#112233",
+	} {
+		if v := valueAt(values, path); v != want {
+			t.Errorf("after the disable %s = %v, want %v", path, v, want)
+		}
+	}
+
+	// The same disable again changes nothing.
+	rec = marketplaceRequest(h, "dep-mkt", SetMarketplaceRequest{Enabled: false})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"noop":true`) {
+		t.Fatalf("repeated disable: status %d, body %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSetMarketplaceAnswers202UntilFluxAppliesTheSettings(t *testing.T) {
+	h, sim := marketplaceFixture(t)
+	late := &unappliedSim{sim}
+	h.SetApplicationIntent(late.deps)
+	rec := marketplaceRequest(h, "dep-mkt", SetMarketplaceRequest{Enabled: true})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["commitSha"] == "" || got["commitSha"] != got["commit"] || got["enabled"] != true || got["noop"] != false {
+		t.Fatalf("answered %v", got)
+	}
+	cm, values, ok := platformValues(t, sim.Writer)
+	if !ok || valueAt(values, "ingress.marketplace.enabled") != true {
+		t.Fatal("the settings are not committed")
+	}
+	if id := cm.GetAnnotations()[intent.ChangeIDAnnotation]; id == "" || rec.Header().Get("Catalyst-Change-Id") != id || got["changeId"] != id {
+		t.Fatalf("the answer carries Catalyst-Change-Id %q and changeId %v, the committed ConfigMap the change id %q",
+			rec.Header().Get("Catalyst-Change-Id"), got["changeId"], id)
+	}
+}
+
+func TestSetMarketplaceRefusals(t *testing.T) {
 	cases := []struct {
-		in    string
-		token string
-		want  string
-		err   bool
+		name   string
+		id     string
+		body   any
+		setup  func(*Handler, *placementSim)
+		status int
+		says   string // a part of the answer's body, when set
+		noDeps bool   // refused before the commit library is asked
 	}{
-		{"https://github.com/openova-io/openova", "abc123", "https://x-access-token:abc123@github.com/openova-io/openova", false},
-		{"https://example.com/path", "tok", "https://x-access-token:tok@example.com/path", false},
-		// Stripping pre-existing userinfo (defensive — should never happen
-		// in practice but the helper handles it for resilience).
-		{"https://old:old@github.com/foo", "new", "https://x-access-token:new@github.com/foo", false},
-		// Empty token returns input unchanged.
-		{"https://github.com/foo", "", "https://github.com/foo", false},
-		// SSH URLs are rejected.
-		{"git@github.com:openova-io/openova.git", "tok", "", true},
+		{name: "unknown deployment", id: "dep-none", body: SetMarketplaceRequest{Enabled: true}, status: http.StatusNotFound},
+		{name: "deployment not past Phase 0", id: "dep-nofqdn", body: SetMarketplaceRequest{Enabled: true}, status: http.StatusConflict,
+			says: "deployment not past Phase 0", noDeps: true,
+			setup: func(h *Handler, _ *placementSim) { storeMarketplaceDeployment(h, "dep-nofqdn", "") }},
+		{name: "another Sovereign", id: "dep-other", body: SetMarketplaceRequest{Enabled: true}, status: http.StatusConflict,
+			says:  `deployment dep-other is Sovereign "other.omani.works"`,
+			setup: func(h *Handler, _ *placementSim) { storeMarketplaceDeployment(h, "dep-other", "other.omani.works") }},
+		{name: "body not JSON", id: "dep-mkt", body: "{", status: http.StatusBadRequest},
+		{name: "colour not #RRGGBB", id: "dep-mkt", body: SetMarketplaceRequest{Enabled: true, Brand: MarketplaceBrand{PrimaryColor: "#12345"}}, status: http.StatusBadRequest},
+		{name: "no commit library", id: "dep-mkt", body: SetMarketplaceRequest{Enabled: true}, status: http.StatusServiceUnavailable,
+			setup: func(h *Handler, _ *placementSim) { h.SetApplicationIntent(nil) }},
+		{name: "commit library not ready", id: "dep-mkt", body: SetMarketplaceRequest{Enabled: true}, status: http.StatusServiceUnavailable,
+			setup: func(h *Handler, _ *placementSim) {
+				h.SetApplicationIntent(func(context.Context, string) (intent.Deps, error) { return intent.Deps{}, intent.ErrNotReady })
+			}},
+		{name: "this catalyst-api knows no Sovereign", id: "dep-mkt", body: SetMarketplaceRequest{Enabled: true}, status: http.StatusConflict,
+			setup: func(h *Handler, sim *placementSim) {
+				h.SetApplicationIntent(func(ctx context.Context, org string) (intent.Deps, error) {
+					d, err := sim.deps(ctx, org)
+					d.FQDN = ""
+					return d, err
+				})
+			}},
 	}
 	for _, c := range cases {
-		got, err := injectTokenIntoURL(c.in, c.token)
-		if c.err {
-			if err == nil {
-				t.Errorf("injectTokenIntoURL(%q,…) expected error, got %q", c.in, got)
+		t.Run(c.name, func(t *testing.T) {
+			h, sim := marketplaceFixture(t)
+			if c.setup != nil {
+				c.setup(h, sim)
 			}
+			rec := marketplaceRequest(h, c.id, c.body)
+			if rec.Code != c.status {
+				t.Fatalf("status %d, want %d, body %s", rec.Code, c.status, rec.Body)
+			}
+			if !strings.Contains(rec.Body.String(), c.says) {
+				t.Fatalf("body %q, want it to say %q", rec.Body, c.says)
+			}
+			if c.noDeps && len(sim.asked) != 0 {
+				t.Fatalf("the commit library was asked for %q before the refusal", sim.asked)
+			}
+			if n := len(sim.Commits()); n != 0 {
+				t.Fatalf("a refused request made %d commits", n)
+			}
+			if _, _, ok := platformValues(t, sim.Writer); ok {
+				t.Fatal("a refused request committed the settings")
+			}
+		})
+	}
+}
+
+// TestMarketplaceValues is every combination of the toggle and the brand
+// fields: the toggle is always written; a brand field only on an enable
+// and only when it is set.
+func TestMarketplaceValues(t *testing.T) {
+	full := MarketplaceBrand{Name: "N", Tagline: "T", PrimaryColor: "#000000"}
+	cases := []struct {
+		name string
+		body SetMarketplaceRequest
+		want map[string]interface{}
+	}{
+		{"disable, no brand", SetMarketplaceRequest{}, map[string]interface{}{"ingress.marketplace.enabled": false}},
+		{"disable, brand typed", SetMarketplaceRequest{Brand: full}, map[string]interface{}{"ingress.marketplace.enabled": false}},
+		{"enable, no brand", SetMarketplaceRequest{Enabled: true}, map[string]interface{}{"ingress.marketplace.enabled": true}},
+		{"enable, name only", SetMarketplaceRequest{Enabled: true, Brand: MarketplaceBrand{Name: "N"}},
+			map[string]interface{}{"ingress.marketplace.enabled": true, "marketplace.brand.name": "N"}},
+		{"enable, tagline only", SetMarketplaceRequest{Enabled: true, Brand: MarketplaceBrand{Tagline: "T"}},
+			map[string]interface{}{"ingress.marketplace.enabled": true, "marketplace.brand.tagline": "T"}},
+		{"enable, colour only", SetMarketplaceRequest{Enabled: true, Brand: MarketplaceBrand{PrimaryColor: "#000000"}},
+			map[string]interface{}{"ingress.marketplace.enabled": true, "marketplace.brand.primaryColor": "#000000"}},
+		{"enable, full brand", SetMarketplaceRequest{Enabled: true, Brand: full},
+			map[string]interface{}{"ingress.marketplace.enabled": true, "marketplace.brand.name": "N",
+				"marketplace.brand.tagline": "T", "marketplace.brand.primaryColor": "#000000"}},
+	}
+	for _, c := range cases {
+		got := marketplaceValues(c.body)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 			continue
 		}
-		if err != nil {
-			t.Errorf("injectTokenIntoURL(%q,…) unexpected error: %v", c.in, err)
-			continue
-		}
-		if got != c.want {
-			t.Errorf("injectTokenIntoURL(%q,…)=%q, want %q", c.in, got, c.want)
+		for k, v := range c.want {
+			if got[k] != v {
+				t.Errorf("%s: %s = %v, want %v", c.name, k, got[k], v)
+			}
 		}
 	}
 }
 
-// TestRedactString ensures the token-bearing URL never leaks into log
-// output. Every error wrap path runs through redactString; a regression
-// here would expose the GitOps PAT in the operator-visible 500 body.
-func TestRedactString(t *testing.T) {
-	in := "fatal: could not authenticate to https://x-access-token:supersecret@github.com/openova-io/openova"
-	out := redactString(in)
-	if strings.Contains(out, "supersecret") {
-		t.Fatalf("redactString leaked token: %q", out)
-	}
-	if !strings.Contains(out, "REDACTED") {
-		t.Fatalf("redactString did not insert REDACTED marker: %q", out)
-	}
+// storeMarketplaceDeployment stores deployment id of Sovereign fqdn.
+func storeMarketplaceDeployment(h *Handler, id, fqdn string) {
+	dep := &Deployment{ID: id, Status: "ready"}
+	dep.Request.SovereignFQDN = fqdn
+	h.deployments.Store(id, dep)
 }

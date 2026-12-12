@@ -36,6 +36,9 @@ type layered struct {
 var runtimeLayers = map[string]string{
 	"ConfigMap flux-system/platform-placement": "products/catalyst/bootstrap/api/internal/intent/platform.go (slotValues): " +
 		"bootstrapOwned.intent, the placement and regions of the Application the chart seeds",
+	"ConfigMap flux-system/catalyst-platform-settings": "products/catalyst/bootstrap/api/internal/intent/settings.go (UpdateSetting), " +
+		"from the console's marketplace switch: ingress.marketplace.enabled and marketplace.brand; the kit's document " +
+		"catalyst-platform-defaults, read before it, already renders the marketplace on, so it turns no image on the build misses",
 	"ConfigMap flux-system/bp-cnpg-pair-topology": "core/controllers/pkg/regionfile (TopologyValuesConfigMap), from the region files of the " +
 		"application controller: the openova.topology contract and database.topology.promotionToken",
 	"ConfigMap flux-system/bp-postgres-shared-b-topology": "core/controllers/pkg/regionfile (TopologyValuesConfigMap), from the region files of the " +
@@ -46,6 +49,11 @@ var runtimeLayers = map[string]string{
 		"a DaemonSet annotation of kured",
 	"ConfigMap flux-system/bp-postgres-shared-retired": "platform/postgres/chart/templates/retire-gate.yaml (HelmRelease bp-postgres-shared-retire of " +
 		"slot 16c), once the consumers of the shared databases run on their static roles: rolePasswords.retired, which turns no image on",
+	// Written at run time by catalyst-api's capability binding (Project) once an Organization binds the shared object storage.
+	"ConfigMap flux-system/bp-object-bucket-organization-contexts": "products/catalyst/bootstrap/api/internal/capability/binding/shared.go " +
+		"(Project, ContextsConfigMap of sharedInstance bp-object-bucket in platform/_capabilities/object-storage.yaml), committed into the " +
+		"module of every region's folder of the fleet repository and read by slot 63 through an optional valuesFrom: organizationContexts, " +
+		"the Organizations' Contexts, each a Job of seaweedfs.image, which the kit's own buckets already render, so it turns no image on the build misses",
 }
 
 // layerKey is the key of the kit's documents of a ConfigMap.

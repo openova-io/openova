@@ -82,6 +82,39 @@ spec:
   url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+# The kit defaults of the values a sovereign-admin changes from the console
+# (CTL-220). The HelmRelease below reads them first and then the settings the
+# console commits to clusters/<fqdn>/intent/settings/platform-values.yaml (the
+# ConfigMap catalyst-platform-settings, optional: a Sovereign that never changed
+# a setting has none), so a setting wins over its default. A default lives here
+# and never in spec.values: an inline value wins over every valuesFrom entry, so
+# the setting would never take effect. The postBuild substitution of the kit
+# fills the variables of this document as it does those of the HelmRelease, and
+# the watch label makes helm-controller render the release again on a change.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalyst-platform-defaults
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  # Marketplace mode (issue #710). Default-ON since TBD-A62 (issue #1966,
+  # 2026-05-19): the customer-journey D29 chain (marketplace storefront,
+  # sme-secrets reflection for the voucher endpoint, marketplace.<sov>
+  # HTTPRoute) was unreachable on every fresh franchised Sovereign while this
+  # defaulted to `false`, and the chart gates the workloads gracefully on
+  # missing operator credentials. A Sovereign opts out at install by
+  # MARKETPLACE_ENABLED=false on the postBuild.substitute map of its kit
+  # overlay, and later from the console (Settings, Marketplace), which commits
+  # ingress.marketplace.enabled to the settings above. When true,
+  # bp-catalyst-platform 1.3.0+ renders the marketplace and tenant-wildcard
+  # HTTPRoutes and the cross-namespace ReferenceGrant.
+  values.yaml: |
+    ingress:
+      marketplace:
+        enabled: ${MARKETPLACE_ENABLED:-true}
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -1890,25 +1923,10 @@ spec:
           host: marketplace.${SOVEREIGN_FQDN}
         api:
           host: api.${SOVEREIGN_FQDN}
-      # Marketplace mode (issue #710). Default-ON since TBD-A62 (issue
-      # #1966, 2026-05-19) — the customer-journey D29 chain (marketplace
-      # storefront, sme-secrets reflection for voucher endpoint,
-      # marketplace.<sov> HTTPRoute) was unreachable on every fresh
-      # franchised Sovereign because this defaulted to `false`. Same
-      # default-flip rationale as `SANDBOX_ENABLED` in slot 19a
-      # (TBD-D11): once the underlying chart gates the workloads
-      # gracefully on missing operator creds (newapi 1.4.10 silently
-      # skips qwenPartner without LLM_PARTNER_* attestation,
-      # marketplace-api self-generates its JWT via sprig randAlphaNum,
-      # smeSecrets auto-bootstraps via Helm lookup), defaulting OFF
-      # only blocks the operator's first-run UX. Operator may opt-OUT
-      # by overriding `MARKETPLACE_ENABLED=false` on the per-Sovereign
-      # bootstrap-kit overlay's postBuild.substitute map. When true,
-      # bp-catalyst-platform 1.3.0+ renders the marketplace +
-      # tenant-wildcard HTTPRoutes and the cross-namespace
-      # ReferenceGrant.
-      marketplace:
-        enabled: ${MARKETPLACE_ENABLED:-true}
+      # ingress.marketplace.enabled (issue #710) is a console setting: its
+      # default is in the ConfigMap catalyst-platform-defaults above and the
+      # sovereign-admin's choice in catalyst-platform-settings (CTL-220). It
+      # must never be set here: an inline value wins over valuesFrom.
     # ─── Multi-zone parent domains (issue #827, parent epic #825) ──────
     # One wildcard Certificate per parent zone, rendered by chart 1.4.0+
     # into kube-system. Each cert renews independently; a stalled
@@ -2224,7 +2242,17 @@ spec:
   # such key, and that Sovereign keeps the unsalted secrets Keycloak holds
   # (sso.requireSalt refuses only an install without the salt). The salt is in
   # a Secret object, never in values or a postBuild substitute.
+  # CTL-220: the console settings come after their kit defaults, so a setting
+  # wins; the settings ConfigMap is optional, since a Sovereign that never
+  # changed a setting has none (see the ConfigMaps above).
   valuesFrom:
+    - kind: ConfigMap
+      name: catalyst-platform-defaults
+      valuesKey: values.yaml
+    - kind: ConfigMap
+      name: catalyst-platform-settings
+      valuesKey: values.yaml
+      optional: true
     - kind: Secret
       name: bootstrap-seed
       valuesKey: KEYCLOAK_CLIENT_SECRET_SALT
