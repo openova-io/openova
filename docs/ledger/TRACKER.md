@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T08:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-12T09:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9793](https://github.com/openova-io/openova/issues/9793) | CLD-173 Facts for unit modules: day2_facts, the facts ConfigMap, the join token | Other |
 | [#9794](https://github.com/openova-io/openova/issues/9794) | CLD-181 Hetzner pack: inventory by name prefix | Other |
 | [#9797](https://github.com/openova-io/openova/issues/9797) | CMP-093 Security tab | Other |
 | [#9803](https://github.com/openova-io/openova/issues/9803) | CLD-107 Command provider-identity and capability IdentityManager | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10273](https://github.com/openova-io/openova/issues/10273) | PRD-301 MCP tools for agents | Other |
 | [#10297](https://github.com/openova-io/openova/issues/10297) | CMP-156 Machine reports in the read model | Other |
 | [#10303](https://github.com/openova-io/openova/issues/10303) | PRD-302 Sandboxed fetch Job and the Git connector | Other |
+| [#10310](https://github.com/openova-io/openova/issues/10310) | AIP-182 Delete the gateway client, per-user key issuing and the administrator-to | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T08:56 | [#10311](https://github.com/openova-io/openova/pull/10311) | #7087 | docs(ledger): plan update |
+| 2026-12-12T08:51 | [#10309](https://github.com/openova-io/openova/pull/10309) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:37 | [#10308](https://github.com/openova-io/openova/pull/10308) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:32 | [#10307](https://github.com/openova-io/openova/pull/10307) | #7087 | docs(ledger): plan update |
 | 2026-12-12T08:24 | [#10306](https://github.com/openova-io/openova/pull/10306) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T23:37 | [#10279](https://github.com/openova-io/openova/pull/10279) | #7087 | docs(ledger): plan update |
 | 2026-12-11T23:03 | [#10278](https://github.com/openova-io/openova/pull/10278) | #7087 | docs(ledger): plan update |
 | 2026-12-11T22:30 | [#10277](https://github.com/openova-io/openova/pull/10277) | #7087 | docs(ledger): plan update |
-| 2026-12-11T22:10 | [#10276](https://github.com/openova-io/openova/pull/10276) | #7087 | docs(ledger): plan update |
-| 2026-12-12T05:57 | [#10274](https://github.com/openova-io/openova/pull/10274) | #10273 | feat(cortex): POST /mcp with knowledge_search and knowledge_ |
 
 ---
 
