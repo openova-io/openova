@@ -48491,7 +48491,7 @@ packages:
   - id: A2
     run: "set -o pipefail; cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestPrdG09$' ./internal/suite/ | grep -c -E '^--- PASS: TestPrdG09 ' > /dev/null"
   - id: A3
-    run: "helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml | grep -q -F -- '- --agent-keys-url=http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks' && ! helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml --set agentTokens.organization=Acme > /dev/null 2>&1 && helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml --set agentTokens.organization=Acme 2>&1 | grep -q -F 'the Organization \"Acme\" of the agent tokens is not a slug'"
+    run: "x=\"$(helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml)\" && grep -q -F -- '- --agent-keys-url=http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks' <<<\"$x\" && ! e=\"$(helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml --set agentTokens.organization=Acme 2>&1)\" && grep -q -F 'the Organization \"Acme\" of the agent tokens is not a slug' <<<\"$e\""
   rollback: revert
   adr: null
   due: null
