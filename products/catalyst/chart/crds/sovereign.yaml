@@ -89,6 +89,47 @@ spec:
                     dot (no bare labels).
                   pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$'
                   maxLength: 253
+                catalog:
+                  type: object
+                  description: |
+                    The sovereign-admin's catalogue choices: per capability,
+                    which implementations the Sovereign offers, which one is
+                    the default, and whether an Organization may choose
+                    another offered one. Written by PUT /api/v1/catalog/policy
+                    as a commit under clusters/<fqdn>/intent/catalog/; never
+                    written to the cluster by the API.
+                  properties:
+                    capabilities:
+                      type: array
+                      maxItems: 64
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [name]
+                      items:
+                        type: object
+                        required: [name, offered, default]
+                        x-kubernetes-validations:
+                          - rule: self.default in self.offered
+                            message: default must be one of offered
+                        properties:
+                          name:
+                            type: string
+                            description: The capability (platform/_capabilities/<name>.yaml).
+                            pattern: '^[a-z][a-z0-9-]{1,40}$'
+                          offered:
+                            type: array
+                            minItems: 1
+                            maxItems: 16
+                            x-kubernetes-list-type: set
+                            items:
+                              type: string
+                              pattern: '^bp-[a-z][a-z0-9-]{1,62}$'
+                          default:
+                            type: string
+                            pattern: '^bp-[a-z][a-z0-9-]{1,62}$'
+                          organizationChoice:
+                            type: string
+                            enum: [allowed, fixed]
+                            default: allowed
                 deploymentId:
                   type: string
                   description: |

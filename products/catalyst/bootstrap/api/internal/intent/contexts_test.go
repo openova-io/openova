@@ -180,3 +180,153 @@ func TestContextPathsNamesContextsNotTheConsumersBindings(t *testing.T) {
 		t.Fatalf("contextPaths = %+v; want the one Context at spec.parameters.buckets[0]", got)
 	}
 }
+
+// sharedConsumerOf is Application name bound, under alias, to the one shared instance of an implementation in a
+// fixed namespace: the binding holds the Context of path p, as the install route writes it.
+func sharedConsumerOf(t *testing.T, name, alias, p string) *unstructured.Unstructured {
+	t.Helper()
+	o := app(t, name)
+	_ = unstructured.SetNestedMap(o.Object, map[string]interface{}{
+		"capability": "object-storage", "implementation": "bp-object-bucket", "path": p,
+		"context": map[string]interface{}{"capability": "object-storage", "alias": alias,
+			"binding":  map[string]interface{}{"path": p},
+			"consumer": map[string]interface{}{"namespace": "acme-prod"}},
+	}, "spec", "parameters", "bindings", alias)
+	return o
+}
+
+// TestContextPathsCountsTheContextOfASharedInstanceConsumer — a consumer of a shared instance holds its Context
+// in its own file, so the Organization's repository records the decision there and the Context is counted.
+func TestContextPathsCountsTheContextOfASharedInstanceConsumer(t *testing.T) {
+	got := contextPaths(sharedConsumerOf(t, "site", "objects", bound("objects", "e1")))
+	if len(got) != 1 || got[0].field != "spec.parameters.bindings.objects.context" || got[0].path != bound("objects", "e1") ||
+		got[0].capability != "object-storage" {
+		t.Fatalf("contextPaths = %+v; want the one Context at spec.parameters.bindings.objects.context", got)
+	}
+}
+
+// TestCreateApplicationsRefusesASharedInstanceConsumerOnAPathAnotherContextNames — the duplicate rule holds for
+// the Context a shared-instance consumer holds: a hand-written provider names e1, a consumer naming e1 too is
+// refused and nothing is committed.
+func TestCreateApplicationsRefusesASharedInstanceConsumerOnAPathAnotherContextNames(t *testing.T) {
+	f, _, d := newAppTest(t, nil)
+	f.Put(testRepo, ApplicationPath("archive-objects"), []byte(handWritten))
+	_, err := CreateApplications(context.Background(), d, "acme",
+		[]*unstructured.Unstructured{sharedConsumerOf(t, "site", "objects", bound("objects", "e1"))}, testUser, gitwrite.ViaAPI)
+	refusedForPath(t, f, err, "site", "archive-objects")
+}
+
+// TestAsCommittedIsThePathTheCommitWrites — the dry run before an add checks the record as the commit writes it:
+// on a repository whose mark hands out object-storage 4, AsCommitted gives the pending binding path of a shared
+// consumer e5, leaves its argument pending, and CreateApplications of that same pending record commits e5.
+func TestAsCommittedIsThePathTheCommitWrites(t *testing.T) {
+	ctx := context.Background()
+	f, _, d := newAppTest(t, nil)
+	f.Put(testRepo, EpochsPath, []byte("# commits 3\nobject-storage 4\n"))
+	pending := bound("objects", PendingEpoch("object-storage"))
+	consumer := sharedConsumerOf(t, "site", "objects", pending)
+	pathOf := func(o *unstructured.Unstructured) string {
+		p, _, _ := unstructured.NestedString(o.Object, "spec", "parameters", "bindings", "objects", "context", "binding", "path")
+		return p
+	}
+	m, err := ReadMark(ctx, d, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dry := m.AsCommitted(consumer)
+	if got := pathOf(dry); got != bound("objects", "e5") {
+		t.Fatalf("the dry run's path is %s; want %s", got, bound("objects", "e5"))
+	}
+	if got := pathOf(consumer); got != pending {
+		t.Fatalf("AsCommitted changed its argument to %s", got)
+	}
+	if _, err := CreateApplications(ctx, d, "acme", []*unstructured.Unstructured{consumer}, testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := f.Read(ctx, testScope, testRepo, ApplicationPath("site"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, ok := parseFile(b)
+	if !ok || pathOf(o) != pathOf(dry) {
+		t.Fatalf("the commit writes %q; want the dry run's %s", pathOf(o), pathOf(dry))
+	}
+}
+
+// TestSameRecordComparesTheWholeRecord — the same request is the same record, whole: the record a request would
+// write, its pending binding path and its minted instance id taken as the stored record holds them, equals the
+// stored record; the values, the isolation level, the Blueprint's version or one binding differing alone is another
+// request, and so is a field the comparison of the Blueprint's name and the bindings alone never looked at (the
+// health check, a label): the comparison is the canonical form the commit writes, not a list of fields.
+func TestSameRecordComparesTheWholeRecord(t *testing.T) {
+	ctx := context.Background()
+	f, _, d := newAppTest(t, nil)
+	f.Put(testRepo, EpochsPath, []byte("# commits 3\nobject-storage 4\n"))
+	request := func(id string) *unstructured.Unstructured {
+		o := sharedConsumerOf(t, "site", "objects", bound("objects", PendingEpoch("object-storage")))
+		_ = unstructured.SetNestedField(o.Object, id, "spec", "instanceId")
+		_ = unstructured.SetNestedField(o.Object, "namespace", "spec", "isolationLevel")
+		labels := o.GetLabels()
+		labels["catalyst.openova.io/instance"] = id
+		o.SetLabels(labels)
+		return o
+	}
+	if _, err := CreateApplications(ctx, d, "acme", []*unstructured.Unstructured{request("a1b2c3d4")}, testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	apps, err := Applications(ctx, d, "acme")
+	if err != nil || len(apps) != 1 {
+		t.Fatalf("Applications = %d, %v; want the one record", len(apps), err)
+	}
+	stored := apps[0]
+	if p, _, _ := unstructured.NestedString(stored.Object, "spec", "parameters", "bindings", "objects", "context", "binding", "path"); p != bound("objects", "e5") {
+		t.Fatalf("the stored path is %s; want %s", p, bound("objects", "e5"))
+	}
+	set := func(v interface{}, fields ...string) func(*unstructured.Unstructured) {
+		return func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, v, fields...) }
+	}
+	for _, c := range []struct {
+		name   string
+		id     string
+		change func(*unstructured.Unstructured)
+		same   bool
+	}{
+		{"the same request", "a1b2c3d4", nil, true},
+		{"the same request with its own minted instance id", "e5f6a7b8", nil, true},
+		{"the values alone", "a1b2c3d4", set(int64(3), "spec", "parameters", "replicas"), false},
+		{"the isolation level alone", "a1b2c3d4", set("vcluster", "spec", "isolationLevel"), false},
+		{"the Blueprint's version alone", "a1b2c3d4", set("1.3.1", "spec", "blueprintRef", "version"), false},
+		{"one binding alone", "a1b2c3d4", set("acme-dev", "spec", "parameters", "bindings", "objects", "context", "consumer", "namespace"), false},
+		{"the health check, which the name and the bindings never compared", "a1b2c3d4", set("/ready", "spec", "healthCheck", "path"), false},
+		{"a label, which the name and the bindings never compared", "a1b2c3d4", set("acme-dev", "metadata", "labels", "openova.io/environment"), false},
+	} {
+		o := request(c.id)
+		if c.change != nil {
+			c.change(o)
+		}
+		if got := SameRecord(stored, o); got != c.same {
+			t.Errorf("%s: SameRecord = %v; want %v", c.name, got, c.same)
+		}
+	}
+}
+
+// TestCreateApplicationsWritesTheMarkForASharedInstanceConsumer — the commit of a shared-instance consumer
+// carries the mark: the next epoch is 1 + the highest one of any Context, the consumer's Context included.
+func TestCreateApplicationsWritesTheMarkForASharedInstanceConsumer(t *testing.T) {
+	f, _, d := newAppTest(t, nil)
+	if _, err := CreateApplications(context.Background(), d, "acme",
+		[]*unstructured.Unstructured{sharedConsumerOf(t, "site", "objects", bound("objects", "e7"))}, testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	cs := f.Commits()
+	if len(cs) != 1 {
+		t.Fatalf("%d commits; want one", len(cs))
+	}
+	marked := false
+	for _, p := range cs[0].Paths {
+		marked = marked || p == EpochsPath
+	}
+	if !marked {
+		t.Fatalf("the commit writes %v; want the mark %s among them", cs[0].Paths, EpochsPath)
+	}
+}

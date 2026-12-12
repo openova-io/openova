@@ -65,6 +65,16 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  # The Organizations' Contexts on this shared instance: the catalogue route writes each
+  # Organization's section of this ConfigMap in every region's platform folder (module
+  # object-bucket) and the chart concatenates key organizationContexts after buckets. Flux merges
+  # valuesFrom first and values over it; the two never name the same key, so neither overrides the
+  # other. Optional: no Organization Context yet, no ConfigMap.
+  valuesFrom:
+    - kind: ConfigMap
+      name: bp-object-bucket-organization-contexts
+      valuesKey: values.yaml
+      optional: true
   values:
     buckets:
       - name: machine-operations

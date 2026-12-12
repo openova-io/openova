@@ -1117,6 +1117,78 @@ export async function getCapability(name: string): Promise<CapabilityItem> {
   return res.json()
 }
 
+/** SVC-300 — GET /api/v1/catalog/capabilities: every capability. A sovereign-admin sees every implementation. */
+export async function listCapabilities(): Promise<CapabilityItem[]> {
+  const res = await authedFetch(`${catalogBase()}/capabilities`, { headers: { Accept: 'application/json' } })
+  if (!res.ok) {
+    throw new Error(await refusalMessage(res, 'capabilities'))
+  }
+  const body = (await res.json()) as { items?: CapabilityItem[] }
+  if (!Array.isArray(body.items)) {
+    throw new Error('capabilities: the answer has no items list')
+  }
+  return body.items
+}
+
+/** SVC-300 — one catalogue choice of the Sovereign (spec.catalog.capabilities[]). */
+export interface CatalogChoice {
+  name: string
+  offered: string[]
+  default: string
+  organizationChoice: 'allowed' | 'fixed'
+}
+
+/** SVC-300 — the catalogue choices of the Sovereign. */
+export interface CatalogPolicy {
+  capabilities: CatalogChoice[]
+}
+
+/** SVC-300 — GET /api/v1/catalog/policy. Throws on any non-2xx answer, with the server's reason. */
+export async function getCatalogPolicy(): Promise<CatalogPolicy> {
+  const res = await authedFetch(`${catalogBase()}/policy`, { headers: { Accept: 'application/json' } })
+  if (!res.ok) {
+    throw new Error(await refusalMessage(res, 'catalogue choices'))
+  }
+  const body = (await res.json()) as Partial<CatalogPolicy>
+  if (!Array.isArray(body.capabilities)) {
+    throw new Error('catalogue choices: the answer has no capabilities list')
+  }
+  return { capabilities: body.capabilities }
+}
+
+/**
+ * SVC-300 — PUT /api/v1/catalog/policy. applied is true when the answer is 200 (the cluster holds the change),
+ * false on 202 (committed, not applied yet). Throws on any other answer, with the server's reason.
+ */
+export async function putCatalogPolicy(policy: CatalogPolicy): Promise<{ applied: boolean }> {
+  const res = await authedFetch(`${catalogBase()}/policy`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(policy),
+  })
+  if (res.status !== 200 && res.status !== 202) {
+    throw new Error(await refusalMessage(res, 'save'))
+  }
+  return { applied: res.status === 200 }
+}
+
+/** The reason of a refused request: {"error": {"code", "message"}}, {"error", "message"} or the status. */
+async function refusalMessage(res: Response, what: string): Promise<string> {
+  let reason = ''
+  try {
+    const body = (await res.json()) as { error?: unknown; message?: unknown }
+    if (body.error && typeof body.error === 'object') {
+      const e = body.error as { message?: unknown; code?: unknown }
+      reason = String(e.message ?? e.code ?? '')
+    } else {
+      reason = String(body.message ?? body.error ?? '')
+    }
+  } catch {
+    // no JSON body: the status says it
+  }
+  return reason ? `${what}: ${reason} (HTTP ${res.status})` : `${what}: HTTP ${res.status}`
+}
+
 /** Mirrors `application` 201-response body at endpoint_handler.go:729. */
 export type CreateApplicationInstanceResponse = ApplicationInstance
 

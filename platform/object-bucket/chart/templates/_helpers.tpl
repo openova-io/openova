@@ -1,5 +1,34 @@
 {{- /*
-objectBucket.contexts: the checked Contexts of .Values.buckets as a JSON list. Each element:
+objectBucket.entries: the Context entries as a JSON list of [where, entry, section namespace]: first
+.Values.buckets in order (section namespace ""), then .Values.organizationContexts, the Organizations'
+sections that the catalogue route writes to the flux-system ConfigMap the release reads under that key
+(<Organization> -> <consumer namespace> -> list of entries), Organizations and namespaces in name order.
+An entry of a section must name the section's namespace as its consumer.namespace. Nothing else is
+merged: the two lists are concatenated, and a Context listed in both is refused as listed twice.
+*/ -}}
+{{- define "objectBucket.entries" -}}
+{{- $out := list }}
+{{- range $i, $e := (.Values.buckets | default list) }}
+{{- $out = append $out (list (printf "buckets[%d]" $i) $e "") }}
+{{- end }}
+{{- $oc := .Values.organizationContexts | default dict }}
+{{- if not (kindIs "map" $oc) }}{{ fail "bp-object-bucket: organizationContexts is not a map" }}{{ end }}
+{{- range $org := (keys $oc | sortAlpha) }}
+{{- $byNs := get $oc $org }}
+{{- if not (kindIs "map" $byNs) }}{{ fail (printf "bp-object-bucket: organizationContexts.%s is not a map" $org) }}{{ end }}
+{{- range $ns := (keys $byNs | sortAlpha) }}
+{{- $l := get $byNs $ns }}
+{{- if not (kindIs "slice" $l) }}{{ fail (printf "bp-object-bucket: organizationContexts.%s.%s is not a list" $org $ns) }}{{ end }}
+{{- range $j, $e := $l }}
+{{- $out = append $out (list (printf "organizationContexts.%s.%s[%d]" $org $ns $j) $e $ns) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
+{{- /*
+objectBucket.contexts: the checked Contexts of objectBucket.entries as a JSON list. Each element:
 key (<consumer namespace>/<name>/<alias>), name, alias, namespace, path, bucket, user, versioning,
 retentionDays. The render fails on an entry that is not a Context of object-storage v1, on a
 binding path that is not the consumer's own, on a Context listed twice and on a retentionDays above
@@ -11,8 +40,9 @@ SeaweedFS identity of the key has the bucket's name.
 {{- $out := list }}
 {{- $seen := dict }}
 {{- $dns := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }}
-{{- range $i, $e := (.Values.buckets | default list) }}
-{{- $at := printf "bp-object-bucket: buckets[%d]" $i }}
+{{- range $p := (include "objectBucket.entries" . | fromJsonArray) }}
+{{- $at := printf "bp-object-bucket: %s" (index $p 0) }}
+{{- $e := index $p 1 }}
 {{- if not (kindIs "map" $e) }}{{ fail (printf "%s is not a map" $at) }}{{ end }}
 {{- $name := toString ($e.name | default "") }}
 {{- if not (regexMatch $dns $name) }}{{ fail (printf "%s: name %q is not an Application name" $at $name) }}{{ end }}
@@ -24,6 +54,7 @@ SeaweedFS identity of the key has the bucket's name.
 {{- if not (kindIs "map" $consumer) }}{{ fail (printf "%s: consumer is not a map" $at) }}{{ end }}
 {{- $ns := toString ($consumer.namespace | default "") }}
 {{- if not (regexMatch $dns $ns) }}{{ fail (printf "%s: consumer.namespace %q is not a namespace" $at $ns) }}{{ end }}
+{{- if and (index $p 2) (ne (index $p 2) $ns) }}{{ fail (printf "%s: consumer.namespace %q is not the section's namespace %s" $at $ns (index $p 2)) }}{{ end }}
 {{- $binding := $e.binding | default dict }}
 {{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end }}
 {{- $path := toString ($binding.path | default "") }}

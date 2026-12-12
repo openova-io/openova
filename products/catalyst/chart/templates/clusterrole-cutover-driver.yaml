@@ -495,12 +495,14 @@ rules:
     verbs: ["get", "list", "watch"]
   # Sovereign object of this cluster (NET-213): GET /api/v1/sovereign/self
   # (internal/sovself) answers its status.regionSeparation and the message
-  # of the condition RegionSeparation. Read only, and only the one object
-  # the sovereign-object step of sovereign-ops writes.
+  # of the condition RegionSeparation. The informer cache lists and watches
+  # it (SVC-300): the capability registry reads its catalogue choices and
+  # PUT /api/v1/catalog/policy waits there for its commit to be applied
+  # (an informer cannot list by resourceNames). Read only: the catalogue
+  # choices reach the object as a commit that Flux applies.
   - apiGroups: ["catalyst.openova.io"]
     resources: ["sovereigns"]
-    resourceNames: ["sovereign-self"]
-    verbs: ["get"]
+    verbs: ["get", "list", "watch"]
   # No write verb on blueprints (SVC-205): stage blueprints of the intent
   # lock is deny, Git owns every Blueprint and Flux writes it. A catalogue
   # edit commits to Git (catalog_edit_git.go, catalog_iac_edit.go).

@@ -96,6 +96,35 @@
           "contract": "v1",
           "implementation": "cloud-native"
         }
+      ],
+      "implementations": [
+        {
+          "blueprint": "bp-object-bucket",
+          "namespace": "seaweedfs",
+          "sharedInstance": "bp-object-bucket",
+          "module": "object-bucket",
+          "contexts": {
+            "epoch": "e[1-9][0-9]*",
+            "retentionLimit": "the most the in-cluster implementation offers",
+            "list": "buckets",
+            "namespaceValue": "seaweedfs.namespace"
+          }
+        },
+        {
+          "blueprint": "bp-object-bucket-managed",
+          "namespace": "catalyst-infra",
+          "sharedInstance": "bp-object-bucket-managed",
+          "module": "object-bucket-managed",
+          "instanceInModule": true,
+          "chartRepository": "bp-flux",
+          "contexts": {
+            "epoch": "e[1-9][0-9]*",
+            "retentionLimit": "the most a Context may move with to the in-cluster implementation",
+            "exclusive": true,
+            "list": "buckets",
+            "namespaceValue": "namespace"
+          }
+        }
       ]
     },
     {
@@ -177,6 +206,28 @@
           "blueprint": "bp-postgres-managed",
           "contract": "v1",
           "implementation": "cloud-native"
+        }
+      ],
+      "implementations": [
+        {
+          "blueprint": "bp-postgres",
+          "namespace": "consumer"
+        },
+        {
+          "blueprint": "bp-postgres-managed",
+          "namespace": "catalyst-infra",
+          "sharedInstance": "bp-postgres-managed",
+          "module": "postgres-managed",
+          "instanceInModule": true,
+          "chartRepository": "bp-flux",
+          "contexts": {
+            "epoch": "e[1-9][0-9]{0,8}",
+            "list": "databases",
+            "namespaceValue": "namespace",
+            "maxContexts": 64,
+            "maxReason": "the most one PostgresInstance holds",
+            "oneBindingPerStem": true
+          }
         }
       ]
     }

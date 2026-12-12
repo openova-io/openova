@@ -16,6 +16,12 @@
 #     retentionDays: 0                          context field; 0 = objects never expire
 buckets: []
 
+# The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
+# list of entries of the shape above. The catalogue route writes each Organization's section to the
+# flux-system ConfigMap the release reads under this key (valuesFrom, optional); an entry's
+# consumer.namespace is its section's namespace. The chart concatenates it after buckets.
+organizationContexts: {}
+
 seaweedfs:
   # The release must run in this namespace when it has a Context: its Jobs reach the master and
   # the filer of the kit's SeaweedFS (slot 18) there, and the producer identity binds it.

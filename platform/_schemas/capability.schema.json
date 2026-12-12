@@ -25,11 +25,44 @@
         "title": {"type": "string", "minLength": 1, "description": "Screen label, sentence case."},
         "defaultImplementation": {"type": "string", "pattern": "^bp-[a-z][a-z0-9-]{1,62}$", "description": "Blueprint used when the Sovereign's catalogue choices have no entry for this capability. It must provide the capability."},
         "compositeKind": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,62}$", "description": "compose.openova.io kind rendered by cloud-native implementations."},
-        "contracts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/contract"}}
+        "contracts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/contract"}},
+        "implementations": {"type": "array", "items": {"$ref": "#/$defs/implementation"}, "description": "Where the instance of each implementation lives. Every Blueprint that provides the capability has exactly one entry."}
       }
     }
   },
   "$defs": {
+    "implementation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blueprint", "namespace"],
+      "properties": {
+        "blueprint": {"type": "string", "pattern": "^bp-[a-z][a-z0-9-]{1,62}$"},
+        "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", "description": "The namespace the chart fixes for a release with Contexts, or consumer: one instance in the consumer's own namespace."},
+        "sharedInstance": {"type": "string", "pattern": "^bp-[a-z][a-z0-9-]{1,62}$", "description": "Name of the flux-system HelmRelease of the one shared instance in every region; only for a fixed namespace."},
+        "module": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$", "description": "Region-platform module (clusters/<fqdn>/regions/<id>/platform/<module>/) that holds the Organizations' Contexts of the shared instance; only for a fixed namespace."},
+        "instanceInModule": {"type": "boolean", "description": "true: no bootstrap-kit slot installs the shared instance; the install route writes its HelmRelease once into the module, next to the Contexts. Only for a fixed namespace."},
+        "chartRepository": {"type": "string", "pattern": "^bp-[a-z][a-z0-9-]{1,62}$", "description": "Name of the flux-system HelmRepository the HelmRelease of an instanceInModule implementation installs its chart from."},
+        "contexts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["epoch", "list", "namespaceValue"],
+          "description": "The rules the implementation's chart applies to every Context of its shared section; the install route applies them before its commit.",
+          "properties": {
+            "epoch": {"type": "string", "minLength": 1, "description": "Pattern of the epoch (e<N>) the chart accepts at the end of a binding path."},
+            "retentionLimit": {"type": "string", "description": "End of the chart's message for a retention above 255 days; absent: the chart reads no versioning and no retention."},
+            "exclusive": {"type": "boolean", "description": "true: the chart refuses versioning together with a retention."},
+            "list": {"type": "string", "minLength": 1, "description": "Values key of the chart's own list of Contexts, rendered before the Organizations' sections."},
+            "namespaceValue": {"type": "string", "minLength": 1, "description": "Values key of the namespace a release with Contexts must run in; its default is the placement's namespace."},
+            "maxContexts": {"type": "integer", "minimum": 1, "description": "The most Contexts one release holds, its own list and every section together; absent: no maximum."},
+            "maxReason": {"type": "string", "minLength": 1, "description": "End of the chart's message for more than maxContexts Contexts."},
+            "oneBindingPerStem": {"type": "boolean", "description": "true: the chart refuses two Contexts of one consumer namespace and alias, which would read one binding path."}
+          }
+        }
+      },
+      "if": {"properties": {"namespace": {"const": "consumer"}}},
+      "then": {"not": {"anyOf": [{"required": ["sharedInstance"]}, {"required": ["module"]}, {"required": ["instanceInModule"]}, {"required": ["chartRepository"]}, {"required": ["contexts"]}]}},
+      "else": {"required": ["sharedInstance", "module"]}
+    },
     "contract": {
       "type": "object",
       "additionalProperties": false,

@@ -60,6 +60,7 @@ import { useWizardStore } from '@/entities/deployment/store'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { MarketplaceSection } from './settings/MarketplaceSection'
 import { MenuSection } from './settings/MenuSection'
+import { CapabilitiesSection } from './settings/CapabilitiesSection'
 import { ParentDomainsSection } from '@/pages/admin/parent-domains/ParentDomainsSection'
 import { SovereigntyCard } from '@/widgets/sovereignty'
 
@@ -116,6 +117,9 @@ const SECTIONS: readonly SectionDef[] = [
   // anchored-section shape as Marketplace: never a sub-route, never a
   // Settings sub-nav child.
   { id: 'menu', label: 'Menu', description: 'Map the console left menu — connect top-level items and sub-menus to Applications and Blueprints such as Agenity. Saved to this Sovereign and applied immediately.' },
+  // SVC-300: the catalogue choices of the Sovereign — which implementations of each capability are offered,
+  // the default, and whether an Organization may pick another. Same anchored-section shape as Menu.
+  { id: 'capabilities', label: 'Capabilities', description: 'Choose which implementations of each capability this Sovereign offers, the default, and whether an Organization may pick another. Committed to your GitOps repo and applied by Flux.' },
   { id: 'notifications', label: 'Notifications', description: 'Email + Slack hooks for provisioning events.' },
   { id: 'members', label: 'Members', description: 'Operators with admin / dev / viewer roles.' },
   { id: 'danger-zone', label: 'Danger zone', description: 'Wipe Sovereign, decommission, transfer ownership.' },
@@ -444,6 +448,13 @@ export function SettingsPage({ disableStream = false }: SettingsPageProps = {}) 
                 the Sovereign and the rail re-renders on save. */}
             <SectionCard id="menu" anchored={anchor === 'menu'} title="Menu" description={desc('menu')}>
               <MenuSection />
+            </SectionCard>
+
+            {/* 9b. Capabilities — SVC-300: the catalogue choices of the
+                Sovereign (spec.catalog.capabilities), read and saved
+                through /api/v1/catalog/policy. */}
+            <SectionCard id="capabilities" anchored={anchor === 'capabilities'} title="Capabilities" description={desc('capabilities')}>
+              <CapabilitiesSection />
             </SectionCard>
 
             {/* 10. Notifications */}

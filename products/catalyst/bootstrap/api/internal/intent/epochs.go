@@ -106,6 +106,9 @@ func readEpochs(ctx context.Context, d Deps, org string) (*epochs, error) {
 			continue
 		}
 		b, _, err := d.Git.Read(ctx, scope, repo, en.Path)
+		if errors.Is(err, gitwrite.ErrNotFound) {
+			continue // removed between the listing and the read: the repository no longer holds it
+		}
 		if err != nil {
 			return nil, err
 		}

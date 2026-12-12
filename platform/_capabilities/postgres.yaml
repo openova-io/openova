@@ -59,3 +59,26 @@ spec:
             verify-ca or verify-full.
       contextFields: []
       probe: postgres-v1
+  # bp-postgres places its instance in the release's namespace (instance.namespace empty): one instance in
+  # the consumer's own namespace, created by the install route as an Application. bp-postgres-managed fixes
+  # the namespace of a release with Contexts (namespace): one shared server per region, whose Organizations'
+  # Contexts the install route writes into the module's document; no slot installs it, so the route writes
+  # its HelmRelease once into the module (instanceInModule), from the chart repository chartRepository.
+  # contexts are the rules its chart applies to every Context of its section (templates/_helpers.tpl; the
+  # cases of platform/postgres-managed/chart/tests/contexts.json).
+  implementations:
+    - blueprint: bp-postgres
+      namespace: consumer
+    - blueprint: bp-postgres-managed
+      namespace: catalyst-infra
+      sharedInstance: bp-postgres-managed
+      module: postgres-managed
+      instanceInModule: true
+      chartRepository: bp-flux
+      contexts:
+        epoch: "e[1-9][0-9]{0,8}"
+        list: databases
+        namespaceValue: namespace
+        maxContexts: 64
+        maxReason: the most one PostgresInstance holds
+        oneBindingPerStem: true

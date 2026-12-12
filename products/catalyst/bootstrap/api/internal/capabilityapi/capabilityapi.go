@@ -1,8 +1,13 @@
-// Package capabilityapi serves the two read routes of the capability registry
-// (ADR-0020 S6, work package SVC-280):
+// Package capabilityapi serves the routes of the capability registry
+// (ADR-0020 S6, work packages SVC-280 and SVC-300):
 //
 //	GET /api/v1/catalog/capabilities         every capability of the index
 //	GET /api/v1/catalog/capabilities/{name}  one capability; 404 capability-not-found
+//	    ?organization=<namespace>            plus that Organization's bindings of its shared
+//	                                         implementations and whether each section is in place
+//	                                         (sovereign-admin)
+//	GET /api/v1/catalog/policy               the catalogue choices (sovereign-admin)
+//	PUT /api/v1/catalog/policy               set them by a commit (sovereign-admin)
 //
 // An item names the capability, its newest contract with status current, the
 // effective default implementation and whether an Organization may choose,
@@ -12,14 +17,15 @@
 //
 // The capabilities and their contracts come from the index the binary embeds.
 // The providers come from the Blueprint objects of the informer cache, the
-// objects the install route resolves against, through capability.NewRegistry
-// with no catalogue choices (those arrive with the Sovereign's catalogue
-// block). The routes answer only on a Sovereign, a catalyst-api whose
-// environment has SOVEREIGN_FQDN, and read the cluster it runs in: the only
-// cluster of the cache, else the first whose id starts with "sovereign-",
-// else the first in sorted order. While that cluster's Blueprint informer has
-// not finished its first list they answer 503 cache-not-synced: a partial
-// list is never served. Errors are {"error": {"code", "message"}}.
+// objects the install route resolves against, and the catalogue choices from
+// spec.catalog.capabilities of the cluster's Sovereign object, both through
+// capability.NewRegistry. The routes answer only on a Sovereign, a
+// catalyst-api whose environment has SOVEREIGN_FQDN, and read the cluster it
+// runs in: the only cluster of the cache, else the first whose id starts with
+// "sovereign-", else the first in sorted order. While that cluster's
+// Blueprint or Sovereign informer has not finished its first list they answer
+// 503 cache-not-synced: a partial list is never served. Errors are
+// {"error": {"code", "message"}}.
 package capabilityapi
 
 import (
@@ -38,7 +44,9 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 )
@@ -54,13 +62,16 @@ type lister interface {
 	List(clusterID, kindName string, sel labels.Selector) ([]*unstructured.Unstructured, time.Duration, error)
 }
 
-// Routes holds the two route handlers.
+// Routes holds the route handlers.
 type Routes struct {
 	cache       func() lister
 	index       func() (capability.Index, error)
 	avail       capability.Availability
 	admin       func(*auth.Claims) bool
 	onSovereign func() bool
+	// deps returns what a commit needs: the commit library, the cache and the
+	// Sovereign's FQDN. An error is the refusal of a write route.
+	deps func() (intent.Deps, error)
 }
 
 // embeddedIndex is the capability index of this binary, internal/catalog/capabilities.json.
@@ -71,9 +82,11 @@ var embeddedIndex = sync.OnceValues(func() (capability.Index, error) {
 // New returns the routes. cache returns the informer cache of the process, or
 // nil while it is not set up; it is called on every request. No cloud-native
 // implementation is available until the cloud profile says which composite
-// kinds the Sovereign's cloud offers (capability.NoCloudProfile).
-func New(cache func() *k8scache.Factory) *Routes {
+// kinds the Sovereign's cloud offers (capability.NoCloudProfile). deps is
+// called by PUT /api/v1/catalog/policy only.
+func New(cache func() *k8scache.Factory, deps func() (intent.Deps, error)) *Routes {
 	return &Routes{
+		deps: deps,
 		cache: func() lister {
 			if f := cache(); f != nil {
 				return f
@@ -108,6 +121,8 @@ type Item struct {
 	Default            string           `json:"default"`
 	OrganizationChoice string           `json:"organizationChoice"`
 	Implementations    []Implementation `json:"implementations"`
+	// Bindings answers GET /api/v1/catalog/capabilities/{name}?organization=<namespace> (sovereign-admin).
+	Bindings []BindingState `json:"bindings,omitempty"`
 }
 
 // ItemList is the body of a 200 answer of the list route.
@@ -165,7 +180,89 @@ func (rt *Routes) Get(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusInternalServerError, "capability-index-invalid", err.Error())
 		return
 	}
+	if org := strings.TrimSpace(r.URL.Query().Get("organization")); org != "" {
+		if !rt.allowed(w, r) {
+			return
+		}
+		if it.Bindings, ok = rt.bindings(w, r, idx, name, org); !ok {
+			return
+		}
+	}
 	write(w, http.StatusOK, it)
+}
+
+// BindingState is one binding of an Organization's Application to a shared implementation of the capability,
+// as the Organization's repository holds it, and whether that Organization's section of the implementation's
+// ConfigMap holds its Context in every region's folder. A binding whose section is not in place waits on its
+// mount: the next call of the install route writes the section. Refused is the reason the projection leaves the
+// binding out (binding.Trusted): such a binding is never in place and no call of the route writes it.
+type BindingState struct {
+	Application    string `json:"application"`
+	Alias          string `json:"alias"`
+	Implementation string `json:"implementation"`
+	Path           string `json:"path"`
+	SectionInPlace bool   `json:"sectionInPlace"`
+	Refused        string `json:"refused,omitempty"`
+}
+
+// bindings returns the shared bindings of capability name in org's repository, or writes the refusal.
+func (rt *Routes) bindings(w http.ResponseWriter, r *http.Request, idx capability.Index, name, org string) ([]BindingState, bool) {
+	if rt.deps == nil {
+		intent.WriteRefusal(w, intent.ErrNotConfigured)
+		return nil, false
+	}
+	d, err := rt.deps()
+	if err != nil {
+		intent.WriteRefusal(w, err)
+		return nil, false
+	}
+	apps, err := intent.Applications(r.Context(), d, org)
+	if err != nil {
+		intent.WriteRefusal(w, err)
+		return nil, false
+	}
+	bs := binding.SharedBindings(apps)
+	trusted, refused := binding.Trusted(org, bs)
+	why := map[string]string{}
+	for _, f := range refused {
+		why[f.Application+"/"+f.Alias] = f.Reason
+	}
+	// A trusted Context its shared instance has no room for is shown as refused too (binding.LeftOut).
+	left := map[string]bool{}
+	for _, b := range bs {
+		p, ok := idx.Placement(name, b.Implementation)
+		if b.Capability != name || !ok || !p.Shared() || left[p.Module] {
+			continue
+		}
+		left[p.Module] = true
+		out, err := binding.LeftOut(r.Context(), d.Git, d.FQDN, org, p, trusted)
+		if err != nil {
+			intent.WriteRefusal(w, err)
+			return nil, false
+		}
+		for _, f := range out {
+			why[f.Application+"/"+f.Alias] = f.Reason
+		}
+	}
+	out := []BindingState{}
+	for _, b := range bs {
+		p, ok := idx.Placement(name, b.Implementation)
+		if b.Capability != name || !ok || !p.Shared() {
+			continue
+		}
+		st := BindingState{Application: b.Application, Alias: b.Alias, Implementation: b.Implementation, Path: b.Path,
+			Refused: why[b.Application+"/"+b.Alias]}
+		if st.Refused == "" {
+			in, err := binding.InPlace(r.Context(), d.Git, d.FQDN, org, p.Module, b)
+			if err != nil {
+				intent.WriteRefusal(w, err)
+				return nil, false
+			}
+			st.SectionInPlace = in
+		}
+		out = append(out, st)
+	}
+	return out, true
 }
 
 // loadIndex returns the capability index, or writes the refusal.
@@ -182,30 +279,22 @@ func (rt *Routes) loadIndex(w http.ResponseWriter) (capability.Index, bool) {
 	return idx, true
 }
 
-// registry builds the registry from the Blueprint objects of the home
-// cluster, or writes the refusal.
+// registry builds the registry from the Blueprint objects and the catalogue
+// choices of the Sovereign object of the home cluster, or writes the refusal.
 func (rt *Routes) registry(w http.ResponseWriter, idx capability.Index) (capability.Registry, bool) {
-	c := rt.cache()
-	if c == nil {
-		refuse(w, http.StatusServiceUnavailable, "cache-unavailable", "the informer cache is not set up")
-		return nil, false
-	}
-	cluster, ok := homeCluster(c.Clusters())
+	c, cluster, ok := rt.home(w)
 	if !ok {
-		refuse(w, http.StatusServiceUnavailable, "cache-unavailable", "the informer cache holds no cluster")
 		return nil, false
 	}
-	if !c.Synced()[cluster][BlueprintKind] {
-		refuse(w, http.StatusServiceUnavailable, "cache-not-synced",
-			"the Blueprint informer of cluster "+cluster+" has not finished its first list")
+	bps, ok := list(w, c, cluster, BlueprintKind, "Blueprint")
+	if !ok {
 		return nil, false
 	}
-	bps, _, err := c.List(cluster, BlueprintKind, labels.Everything())
-	if err != nil {
-		refuse(w, http.StatusServiceUnavailable, "cache-unavailable", err.Error())
+	sov, ok := rt.sovereign(w, c, cluster)
+	if !ok {
 		return nil, false
 	}
-	return capability.NewRegistry(idx, bps, nil, rt.avail), true
+	return capability.NewRegistry(idx, bps, sov, rt.avail), true
 }
 
 // item is the answer for one capability. Without admin, only the offered

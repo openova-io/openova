@@ -18,8 +18,11 @@ var ErrPathTaken = errors.New("intent: a binding path is named by two Contexts")
 type pathUse struct{ app, field, path, capability string }
 
 // contextPaths returns the binding path of every Context of obj, in a fixed order: each object under
-// spec.parameters with a string binding.path. A consumer's spec.parameters.bindings reads a path and names no
-// Context.
+// spec.parameters with a string binding.path. A consumer's binding of an implementation with its own instance
+// (spec.parameters.bindings.<alias>) reads a path and names no Context. A consumer's binding of an
+// implementation whose one shared instance sits in a fixed namespace holds its Context under
+// bindings.<alias>.context, so the consumer's file is where the Organization's repository records the decision;
+// that Context is counted here, under the mark and the duplicate rule like a provider Application's.
 func contextPaths(obj *unstructured.Unstructured) []pathUse {
 	var out []pathUse
 	var walk func(v interface{}, at string)

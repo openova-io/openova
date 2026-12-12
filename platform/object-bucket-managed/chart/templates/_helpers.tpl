@@ -12,12 +12,37 @@ DNS label of at most 63 characters, so two consumers of one name never share an 
 never state-canary, sovereign-base or another Workspace of the namespace, none of which begins
 with ob-.
 */ -}}
+{{- define "objectBucketManaged.entries" -}}
+{{- $out := list }}
+{{- range $i, $e := (.Values.buckets | default list) }}
+{{- $out = append $out (list (printf "buckets[%d]" $i) $e "") }}
+{{- end }}
+{{- $oc := .Values.organizationContexts | default dict }}
+{{- if not (kindIs "map" $oc) }}{{ fail "bp-object-bucket-managed: organizationContexts is not a map" }}{{ end }}
+{{- range $org := (keys $oc | sortAlpha) }}
+{{- $byNs := get $oc $org }}
+{{- if not (kindIs "map" $byNs) }}{{ fail (printf "bp-object-bucket-managed: organizationContexts.%s is not a map" $org) }}{{ end }}
+{{- range $ns := (keys $byNs | sortAlpha) }}
+{{- $l := get $byNs $ns }}
+{{- if not (kindIs "slice" $l) }}{{ fail (printf "bp-object-bucket-managed: organizationContexts.%s.%s is not a list" $org $ns) }}{{ end }}
+{{- range $j, $e := $l }}
+{{- $out = append $out (list (printf "organizationContexts.%s.%s[%d]" $org $ns $j) $e $ns) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
+{{- /* objectBucketManaged.contexts reads objectBucketManaged.entries: .Values.buckets, then the
+Organizations' sections of .Values.organizationContexts, concatenated (objectBucket.entries of
+platform/object-bucket/chart says the same, field for field). */ -}}
 {{- define "objectBucketManaged.contexts" -}}
 {{- $out := list }}
 {{- $seen := dict }}
 {{- $dns := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }}
-{{- range $i, $e := (.Values.buckets | default list) }}
-{{- $at := printf "bp-object-bucket-managed: buckets[%d]" $i }}
+{{- range $p := (include "objectBucketManaged.entries" . | fromJsonArray) }}
+{{- $at := printf "bp-object-bucket-managed: %s" (index $p 0) }}
+{{- $e := index $p 1 }}
 {{- if not (kindIs "map" $e) }}{{ fail (printf "%s is not a map" $at) }}{{ end }}
 {{- $name := toString ($e.name | default "") }}
 {{- if not (regexMatch $dns $name) }}{{ fail (printf "%s: name %q is not an Application name" $at $name) }}{{ end }}
@@ -29,6 +54,7 @@ with ob-.
 {{- if not (kindIs "map" $consumer) }}{{ fail (printf "%s: consumer is not a map" $at) }}{{ end }}
 {{- $ns := toString ($consumer.namespace | default "") }}
 {{- if not (regexMatch $dns $ns) }}{{ fail (printf "%s: consumer.namespace %q is not a namespace" $at $ns) }}{{ end }}
+{{- if and (index $p 2) (ne (index $p 2) $ns) }}{{ fail (printf "%s: consumer.namespace %q is not the section's namespace %s" $at $ns (index $p 2)) }}{{ end }}
 {{- $binding := $e.binding | default dict }}
 {{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end }}
 {{- $path := toString ($binding.path | default "") }}
