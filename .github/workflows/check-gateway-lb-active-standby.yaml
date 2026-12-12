@@ -1,22 +1,23 @@
-name: check — gateway ELB members of both regions carry the same weight the provider can apply
+name: check — the gateway module holds no balancer member and no secondary weight
 
-# Permanent guard on the weights of the reference cloud's gateway and console
-# balancer members (scripts/check-gateway-lb-active-standby.sh, the file name
-# of #6837's guard, kept).
+# Permanent guard on the members of the reference cloud's gateway and console
+# balancers (scripts/check-gateway-lb-active-standby.sh, the file name of
+# #6837's guard, kept).
 #
-# The ruling (CLD-G12): the cloud's balancer admits BOTH regions' entry points;
-# which region serves is decided inside the platform (Gateway API routes, the
-# secondary edge of kit slot 13e, ADR-0015 placement), not at the balancer.
-# Every member of every region therefore carries the same positive weight.
+# The ruling (CLD-G12): which region serves is decided inside the platform
+# (Gateway API routes, the secondary edge of kit slot 13e, ADR-0015 placement),
+# not at the balancer. Since NET-184 each region has its own gateway and
+# console balancer, and the region's in-Sovereign cloud controller (kit slot
+# 55c) is the one writer of its members, that region's edge nodes only.
 #
 # #6837 set the secondary region's members to weight 0. That never took
 # effect: the huaweicloud provider drops a 0 weight (utils.ValueIgnoreEmpty on
 # create and update), the cloud applies 1, and every second plan of a fresh
 # two-region install showed 24 in-place changes (gate run 44903143049). This
-# gate fails on a member without the weight expression, a weight written as 0,
-# a secondary default that differs from the primary weight, or a validation
-# that admits 0. The hostnames that make both entry points safe (every host the
-# primary's edge routes is routed by the secondary's edge too) are held by
+# gate fails when the module declares a balancer member resource again, or
+# when the deleted variable secondary_region_lb_weight is back. The hostnames
+# that make every region's entry point safe (every host the primary's edge
+# routes is routed by the secondary's edge too) are held by
 # tools/guards/cmd/edge-hosts in tree-guards.yaml.
 #
 # Per docs/PRINCIPLES.md #4a this workflow reads source only — it does not
@@ -43,14 +44,14 @@ permissions:
 
 jobs:
   gateway-lb-active-standby:
-    name: Gateway + console ELB members of both regions carry the same positive weight
+    name: The gateway module holds no balancer member and no secondary weight
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run the member-weight gate
+      - name: Run the gateway-member gate
         run: bash scripts/check-gateway-lb-active-standby.sh
 
-      - name: Self-test — the gate passes the tree and rejects a 0 default, unequal weights, a 0 weight, a 0-admitting validation and a member without a weight
+      - name: Self-test — the gate passes the tree and rejects a balancer member resource put back and the return of the secondary weight variable
         run: bash scripts/check-gateway-lb-active-standby.sh --self-test

@@ -4,28 +4,54 @@ inside the Sovereign.
 
 The binary cloud-controller of the catalyst-api image watches the Nodes that
 match cloudController.memberSelector. On the add or delete of such a node, or a
-change of its internal address, it converges the members of the Sovereign's two
-load balancers, "gateway" (host ports 443/80) and "console" (8443/8080), to
-the internal addresses of those nodes through the cloud API. It runs no timer:
-a failed pass is retried by its work queue's backoff. After each pass it
-writes the ConfigMap cloud-controller-status in kube-system (keys gateway and
-console). The members are the edge nodes only, as tofu seeds them at the
-provisioning, so the selector defaults to the edge node label.
+change of its internal address, it converges the members of its own region's
+two load balancers, "gateway" (host ports 443/80) and "console" (8443/8080),
+to exactly the internal addresses of those nodes through the cloud API. It
+finds them by their exact names, built from the Sovereign's domain, the
+deployment id, this region's key and the primary region's key
+(cloudController.deploymentID, .regionKey, .primaryRegionKey; the release
+sets them from SOVEREIGN_DEPLOYMENT_ID, SOVEREIGN_REGION_KEY and
+SOVEREIGN_PRIMARY_REGION). It is the one writer of the members: tofu creates
+the load balancers and their pools empty. It runs no timer: a failed pass is
+retried by its work queue's backoff. After each pass it writes the ConfigMap
+cloud-controller-status in kube-system (keys gateway and console); a failed
+write of it is logged and does not retry the pass. The members are the edge
+nodes only, so the selector defaults to the edge node label.
+
+Make before break: by default (cloudController.sweepPeerRegionMembers false)
+it owns only its own region's members. It reads this region's node network
+from the ConfigMap flux-system/sovereign-network-registry (key
+NETWORK_REGISTRY_JSON, written by the parent at the hand-over; the Role below
+allows the get of that one ConfigMap), leaves every member outside it and
+removes a stale member inside it; without that network (no registry, or no
+valid nodeCIDR for this region) a pass only adds members and removes none. With the
+value true it also removes the other regions' members.
 
 It reads the same credential Secret as the route reconciler, mounted as one
 file per key, and runs on the pod network with no Service: nothing listens
 for traffic but the kubelet's health probes on 8081. One replica, and the Lease
 cloud-controller, so one writer works at a time.
 
-GATE: it renders only when the chart is switched on (enabled) AND
-cloudController.image is set; the image must carry /usr/local/bin/cloud-controller.
+GATE: it renders whenever the chart is switched on (enabled): it is the one
+writer of the members, so a Huawei Sovereign without it would keep its pools
+empty. The image is cloudController.image, repository and tag; the build's
+deploy step writes the tag (values.yaml, the `# catalyst-api pin` line), and
+the image must carry /usr/local/bin/cloud-controller.
 */}}
-{{- if and .Values.enabled .Values.cloudController.image }}
+{{- if .Values.enabled }}
 {{- $cc := .Values.cloudController }}
+{{- $image := printf "%s:%s" (required "cloudController.image.repository is required" $cc.image.repository) (required "cloudController.image.tag is required (the build writes it: the # catalyst-api pin line of values.yaml)" $cc.image.tag) }}
 {{- $fqdn := required "cloudController.sovereignFQDN is required (the release sets it from SOVEREIGN_FQDN)" $cc.sovereignFQDN }}
 {{- $tls := toString (required "cloudController.cloudAPIInsecureTLS is required (the release sets it from CLOUD_API_INSECURE_TLS)" $cc.cloudAPIInsecureTLS) }}
+{{- $deployment := required "cloudController.deploymentID is required (the release sets it from SOVEREIGN_DEPLOYMENT_ID)" $cc.deploymentID }}
+{{- $regionKey := required "cloudController.regionKey is required (the release sets it from SOVEREIGN_REGION_KEY)" $cc.regionKey }}
+{{- $primaryKey := required "cloudController.primaryRegionKey is required (the release sets it from SOVEREIGN_PRIMARY_REGION)" $cc.primaryRegionKey }}
 {{- if not (has $tls (list "true" "false")) }}
 {{- fail (printf "cloudController.cloudAPIInsecureTLS must be \"true\" or \"false\", not %q" $tls) }}
+{{- end }}
+{{- $sweep := toString (default false $cc.sweepPeerRegionMembers) }}
+{{- if not (has $sweep (list "true" "false")) }}
+{{- fail (printf "cloudController.sweepPeerRegionMembers must be true or false, not %q" $sweep) }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -125,6 +151,39 @@ subjects:
     name: cloud-controller
     namespace: kube-system
 ---
+# This region's node network: the network registry the parent writes into
+# every region at the hand-over, and no other ConfigMap of flux-system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-controller-network-registry
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-network-registry"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-controller-network-registry
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: bp-huawei-cloud-controller
+    app.kubernetes.io/component: cloud-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-controller-network-registry
+subjects:
+  - kind: ServiceAccount
+    name: cloud-controller
+    namespace: kube-system
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -150,6 +209,12 @@ spec:
         app.kubernetes.io/component: cloud-controller
     spec:
       serviceAccountName: cloud-controller
+      # The catalyst-api image is first-party: after the cutover the
+      # Sovereign's registry serves it only to a pull with a login, the Secret
+      # ghcr-pull that Reflector mirrors into every namespace
+      # (tools/guards/cmd/pull-credentials).
+      imagePullSecrets:
+        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534
@@ -158,14 +223,18 @@ spec:
           type: RuntimeDefault
       containers:
         - name: cloud-controller
-          image: {{ $cc.image | quote }}
+          image: {{ $image | quote }}
           command: ["/usr/local/bin/cloud-controller"]
           args:
             - --provider=huawei
             - {{ printf "--sovereign-fqdn=%s" $fqdn | quote }}
+            - {{ printf "--deployment-id=%s" $deployment | quote }}
+            - {{ printf "--region-key=%s" $regionKey | quote }}
+            - {{ printf "--primary-region-key=%s" $primaryKey | quote }}
             - --credentials-dir=/etc/catalyst/cloud-credentials
             - {{ printf "--member-selector=%s" $cc.memberSelector | quote }}
             - --cloud-api-insecure-tls={{ $tls }}
+            - --sweep-peer-region-members={{ $sweep }}
             {{- with $cc.routeCronJob }}
             - {{ printf "--route-cronjob=kube-system/%s" . | quote }}
             {{- end }}

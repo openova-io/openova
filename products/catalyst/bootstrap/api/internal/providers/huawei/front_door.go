@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -17,22 +18,19 @@ import (
 
 var _ providers.FrontDoorReconciler = (*Provider)(nil)
 
-// ReconcileFrontDoor converges the pools of the door's load balancer to
-// in.PrimaryIPs and in.PeerIPs. It is strict: a load balancer that is absent
-// is an error wrapping providers.ErrNoFrontDoor, and a failed pool, member or
-// health monitor call, or a load balancer with no pool of the door, fails the
-// call after the other pools ran. With in.PeerIPs nil the sweep keeps the
-// cross-VPC members, which are the nodes of the other regions.
+// ReconcileFrontDoor converges the pools of the door's load balancer in the
+// caller's region to in.PrimaryIPs and in.PeerIPs. The load balancer and its
+// pools are found by their exact names (frontDoorNames). It is strict: a load
+// balancer that is absent is an error wrapping providers.ErrNoFrontDoor, and a
+// failed pool, member or health monitor call, or a load balancer with no pool
+// of the door, fails the call after the other pools ran. With in.PeerIPs
+// empty the pools end with exactly in.PrimaryIPs; with in.PeerIPs nil the
+// sweep keeps the cross-VPC members.
 // in.CloudRegion, when set, is the region of the call; in.Creds is not changed.
 func (p *Provider) ReconcileFrontDoor(ctx context.Context, in providers.FrontDoorInput) (int, error) {
-	var elbSuffix, httpsSuffix, httpSuffix string
-	switch in.Door {
-	case "gateway":
-		elbSuffix, httpsSuffix, httpSuffix = gatewayELBNameSuffix, gatewayPoolHTTPSSuffix, gatewayPoolHTTPSuffix
-	case "console":
-		elbSuffix, httpsSuffix, httpSuffix = consoleELBNameSuffix, consolePoolHTTPSSuffix, consolePoolHTTPSuffix
-	default:
-		return 0, fmt.Errorf("front door %q is not gateway or console", in.Door)
+	names, err := frontDoorNames(in.SovereignFQDN, in.DeploymentID, in.RegionKey, in.PrimaryRegionKey, in.Door)
+	if err != nil {
+		return 0, err
 	}
 	creds := in.Creds
 	if region := strings.TrimSpace(in.CloudRegion); region != "" {
@@ -44,6 +42,13 @@ func (p *Provider) ReconcileFrontDoor(ctx context.Context, in providers.FrontDoo
 		creds = providers.ProviderCreds{Raw: raw}
 	}
 	mode := elbMode{absentIsError: true, keepPeerMembers: in.PeerIPs == nil, strict: true}
-	return p.reconcileELBMembers(ctx, creds, in.SovereignFQDN, elbSuffix, httpsSuffix, httpSuffix,
+	if network := strings.TrimSpace(in.OwnNetwork); network != "" && in.PeerIPs == nil {
+		_, own, err := net.ParseCIDR(network)
+		if err != nil {
+			return 0, fmt.Errorf("front door %q: the region's node network %q is not a CIDR: %w", in.Door, network, err)
+		}
+		mode.ownNetwork = own
+	}
+	return p.reconcileELBMembers(ctx, creds, in.SovereignFQDN, names,
 		in.PrimaryIPs, in.PeerIPs, in.HTTPSPort, in.HTTPPort, in.SweepStale, mode, in.Progress)
 }

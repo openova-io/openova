@@ -115,6 +115,13 @@ func (c *fdCloud) handle(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"members": c.members[seg[1]]})
 	case r.Method == http.MethodDelete && len(seg) == 4 && seg[2] == "members":
 		c.ops = append(c.ops, memberOp{verb: "DELETE", poolID: seg[1], id: seg[3]})
+		kept := []elbMember{}
+		for _, m := range c.members[seg[1]] {
+			if m.ID != seg[3] {
+				kept = append(kept, m)
+			}
+		}
+		c.members[seg[1]] = kept
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && len(seg) == 3 && seg[2] == "members":
 		var body struct {
@@ -130,6 +137,7 @@ func (c *fdCloud) handle(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error_msg":"backend busy"}`))
 			return
 		}
+		c.members[seg[1]] = append(c.members[seg[1]], elbMember{ID: "m-new", Address: addr, ProtocolPort: int(port), SubnetID: subnet})
 		w.WriteHeader(http.StatusCreated)
 		write(map[string]any{"member": map[string]string{"id": "m-new"}})
 	case r.Method == http.MethodPut && len(seg) == 2 && seg[0] == "healthmonitors":
@@ -163,13 +171,23 @@ func (c *fdCloud) calls() []string {
 	return out
 }
 
+// The region keys of the fake Sovereign: a is the primary region.
+const (
+	fdRegionA = "hw-me-east-215-a-rtz-prod"
+	fdRegionB = "hw-me-east-215-b-rtz-prod"
+)
+
+// fdInput is the input of the primary region's controller.
 func fdInput(door string) providers.FrontDoorInput {
 	in := providers.FrontDoorInput{
-		Creds:         providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})},
-		SovereignFQDN: "hw9.omani.works",
-		Door:          door,
-		PrimaryIPs:    []string{"10.0.0.1", "10.0.0.2"},
-		SweepStale:    true,
+		Creds:            providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})},
+		SovereignFQDN:    "hw9.omani.works",
+		DeploymentID:     "5b413990-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+		RegionKey:        fdRegionA,
+		PrimaryRegionKey: fdRegionA,
+		Door:             door,
+		PrimaryIPs:       []string{"10.0.0.1", "10.0.0.2"},
+		SweepStale:       true,
 	}
 	in.HTTPSPort, in.HTTPPort = 443, 80
 	if door == "console" {
@@ -271,6 +289,156 @@ func TestReconcileFrontDoor_NoSweepOnlyAdds(t *testing.T) {
 	}
 }
 
+// addresses returns the members of a pool as sorted "address:port".
+func (c *fdCloud) addresses(pool string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []string{}
+	for _, m := range c.members[pool] {
+		out = append(out, fmt.Sprintf("%s:%d", m.Address, m.ProtocolPort))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// The controller of a region passes an EMPTY list of peers: a pool that holds
+// an edge node of the region, a node of the region that is not an edge node,
+// a node of another region and a stale address ends with exactly the region's
+// edge nodes, in both doors.
+func TestReconcileFrontDoor_EmptyPeersEndWithExactlyTheEdgeNodes(t *testing.T) {
+	for _, tc := range []struct {
+		door, https, http string
+		httpsP, httpP     int
+	}{
+		{"gateway", "gw-https", "gw-http", 443, 80},
+		{"console", "co-https", "co-http", 8443, 8080},
+	} {
+		t.Run(tc.door, func(t *testing.T) {
+			c := newFDCloud()
+			for pool, port := range map[string]int{tc.https: tc.httpsP, tc.http: tc.httpP} {
+				c.members[pool] = []elbMember{
+					{ID: pool + "-edge", Address: "10.0.0.1", ProtocolPort: port, SubnetID: "subnet-1"},
+					{ID: pool + "-not-edge", Address: "10.0.0.3", ProtocolPort: port, SubnetID: "subnet-1"},
+					{ID: pool + "-other-region", Address: "10.218.1.5", ProtocolPort: port},
+					{ID: pool + "-stale", Address: "10.0.0.9", ProtocolPort: port, SubnetID: "subnet-1"},
+				}
+			}
+			c.serve(t)
+			in := fdInput(tc.door)
+			in.PeerIPs = []string{}
+			if _, err := New().ReconcileFrontDoor(context.Background(), in); err != nil {
+				t.Fatalf("ReconcileFrontDoor: %v", err)
+			}
+			for pool, port := range map[string]int{tc.https: tc.httpsP, tc.http: tc.httpP} {
+				want := []string{fmt.Sprintf("10.0.0.1:%d", port), fmt.Sprintf("10.0.0.2:%d", port)}
+				if got := c.addresses(pool); !reflect.DeepEqual(got, want) {
+					t.Fatalf("pool %s holds %q after the pass, want exactly the region's edge nodes %q", pool, got, want)
+				}
+			}
+			if c.lbPuts != 0 {
+				t.Fatalf("%d load balancer PUTs, want none: no cross-VPC member is added", c.lbPuts)
+			}
+		})
+	}
+}
+
+// The controller of a region that passes its own node network (PeerIPs nil,
+// OwnNetwork set) owns only the members inside it: a member of another region
+// stays, whatever its port or subnet, a stale member of its own network and a
+// member with no address are removed, and its missing edge node is added.
+func TestReconcileFrontDoor_OwnNetworkLeavesOtherRegionsMembers(t *testing.T) {
+	c := newFDCloud()
+	c.lbs = c.lbs[:1]
+	c.lbPools["lb-gw"] = []string{"gw-https"}
+	c.members["gw-https"] = []elbMember{
+		{ID: "edge", Address: "10.0.0.1", ProtocolPort: 443, SubnetID: "subnet-1"},
+		{ID: "own-stale", Address: "10.0.0.9", ProtocolPort: 443, SubnetID: "subnet-1"},
+		{ID: "own-wrong-port", Address: "10.0.0.1", ProtocolPort: 8443, SubnetID: "subnet-1"},
+		{ID: "no-address", Address: "", ProtocolPort: 443},
+		{ID: "peer-cross-vpc", Address: "10.218.1.5", ProtocolPort: 443},
+		{ID: "peer-other-port", Address: "10.218.1.6", ProtocolPort: 8443},
+		{ID: "peer-with-subnet", Address: "10.1.0.4", ProtocolPort: 443, SubnetID: "subnet-b"},
+	}
+	c.serve(t)
+	in := fdInput("gateway")
+	in.OwnNetwork = "10.0.0.0/24"
+	if _, err := New().ReconcileFrontDoor(context.Background(), in); err != nil {
+		t.Fatalf("ReconcileFrontDoor: %v", err)
+	}
+	want := []string{
+		"DELETE gw-https no-address",
+		"DELETE gw-https own-stale",
+		"DELETE gw-https own-wrong-port",
+		`POST gw-https 10.0.0.2:443 subnet="subnet-1"`,
+	}
+	if got := c.calls(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("member calls:\n got %q\nwant %q", got, want)
+	}
+	wantLeft := []string{"10.0.0.1:443", "10.0.0.2:443", "10.1.0.4:443", "10.218.1.5:443", "10.218.1.6:8443"}
+	if got := c.addresses("gw-https"); !reflect.DeepEqual(got, wantLeft) {
+		t.Fatalf("pool holds %q, want %q: every other region's member survives", got, wantLeft)
+	}
+}
+
+// OwnNetwork is ignored when the caller passes an empty peer list (the sweep
+// of the other regions' members is on), and an OwnNetwork that is not a CIDR
+// fails the call before any cloud call.
+func TestReconcileFrontDoor_OwnNetworkWithEmptyPeersAndInvalid(t *testing.T) {
+	c := newFDCloud()
+	c.lbs = c.lbs[:1]
+	c.lbPools["lb-gw"] = []string{"gw-https"}
+	c.members["gw-https"] = []elbMember{
+		{ID: "edge", Address: "10.0.0.1", ProtocolPort: 443, SubnetID: "subnet-1"},
+		{ID: "peer-cross-vpc", Address: "10.218.1.5", ProtocolPort: 443},
+	}
+	c.serve(t)
+	in := fdInput("gateway")
+	in.PeerIPs = []string{}
+	in.OwnNetwork = "10.0.0.0/24"
+	if _, err := New().ReconcileFrontDoor(context.Background(), in); err != nil {
+		t.Fatalf("ReconcileFrontDoor: %v", err)
+	}
+	if got, want := c.addresses("gw-https"), []string{"10.0.0.1:443", "10.0.0.2:443"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("pool holds %q, want exactly the region's edge nodes %q", got, want)
+	}
+	bad := fdInput("gateway")
+	bad.OwnNetwork = "10.0.0.0"
+	if _, err := New().ReconcileFrontDoor(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "not a CIDR") {
+		t.Fatalf("ReconcileFrontDoor with OwnNetwork %q: err = %v, want 'not a CIDR'", bad.OwnNetwork, err)
+	}
+}
+
+// The controller of a peer region finds its own region's load balancer by its
+// exact name, "<prefix>-<code>-elb-gateway", and touches no pool of the
+// primary region's "<prefix>-elb-primary".
+func TestReconcileFrontDoor_PeerRegionFindsItsOwnDoorByExactName(t *testing.T) {
+	c := newFDCloud()
+	c.lbs = append([]elbLB{{ID: "lb-gw-b", Name: fdPrefix + "-me-east-215-b-elb-gateway"}}, c.lbs...)
+	c.lbPools["lb-gw-b"] = []string{"gwb-https", "gwb-http"}
+	c.poolNames["gwb-https"] = fdPrefix + "-me-east-215-b-elb-pool-https"
+	c.poolNames["gwb-http"] = fdPrefix + "-me-east-215-b-elb-pool-http"
+	for pool, port := range map[string]int{"gwb-https": 443, "gwb-http": 80} {
+		c.members[pool] = []elbMember{{ID: pool + "-gone", Address: "10.1.0.9", ProtocolPort: port, SubnetID: "subnet-b"}}
+	}
+	c.serve(t)
+	in := fdInput("gateway")
+	in.RegionKey = fdRegionB
+	in.PrimaryIPs = []string{"10.1.0.1"}
+	in.PeerIPs = []string{}
+	if _, err := New().ReconcileFrontDoor(context.Background(), in); err != nil {
+		t.Fatalf("ReconcileFrontDoor: %v", err)
+	}
+	want := []string{
+		"DELETE gwb-http gwb-http-gone",
+		"DELETE gwb-https gwb-https-gone",
+		`POST gwb-http 10.1.0.1:80 subnet="subnet-b"`,
+		`POST gwb-https 10.1.0.1:443 subnet="subnet-b"`,
+	}
+	if got := c.calls(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("member calls:\n got %q\nwant %q (region b's pools only)", got, want)
+	}
+}
+
 // The failure states: each is an error, and none leaves a member call that
 // should not have happened.
 func TestReconcileFrontDoor_Failures(t *testing.T) {
@@ -278,16 +446,32 @@ func TestReconcileFrontDoor_Failures(t *testing.T) {
 		name      string
 		door      string
 		arrange   func(c *fdCloud)
+		edit      func(in *providers.FrontDoorInput)
 		wantErr   string
 		noFront   bool
 		wantCalls bool // member calls still ran on the other pool or pools
 		noRequest bool
 	}{
 		{name: "unknown door", door: "admin", wantErr: `front door "admin" is not gateway or console`, noRequest: true},
-		{name: "gateway load balancer absent", door: "gateway", arrange: func(c *fdCloud) { c.lbs = c.lbs[1:] }, wantErr: "no ELB named *-elb-primary", noFront: true},
-		{name: "console load balancer absent", door: "console", arrange: func(c *fdCloud) { c.lbs = c.lbs[:1] }, wantErr: "no ELB named *-elb-console", noFront: true},
+		{name: "gateway load balancer absent", door: "gateway", arrange: func(c *fdCloud) { c.lbs = c.lbs[1:] }, wantErr: "no ELB named " + fdPrefix + "-elb-primary for", noFront: true},
+		{name: "console load balancer absent", door: "console", arrange: func(c *fdCloud) { c.lbs = c.lbs[:1] }, wantErr: "no ELB named " + fdPrefix + "-elb-console for", noFront: true},
+		// A name that only ENDS like the door (another deployment of the
+		// same FQDN) is not the door.
+		{name: "only a suffix match", door: "gateway", arrange: func(c *fdCloud) { c.lbs[0].Name = "catalyst-hw9-omani-works-00000000-elb-primary" }, wantErr: "no ELB named " + fdPrefix + "-elb-primary for", noFront: true},
+		// A longer name that ends with the door pool's whole name is not
+		// the door's pool: the names are compared whole.
+		{name: "a pool name that ends with the door pool's name", door: "gateway", arrange: func(c *fdCloud) {
+			c.poolNames["gw-https"] = "old-" + fdPrefix + "-elb-pool-https"
+			c.lbPools["lb-gw"] = []string{"gw-https"}
+		}, wantErr: "has no pool named " + fdPrefix + "-elb-pool-https or"},
 		{name: "a member POST fails", door: "gateway", arrange: func(c *fdCloud) { c.failPost["gw-http"] = true }, wantErr: "1 failure(s): gateway-elb: pool " + fdPrefix + "-elb-pool-http: add member 10.0.0.2:80 failed (status 500)", wantCalls: true},
-		{name: "no pool of the door", door: "gateway", arrange: func(c *fdCloud) { c.lbPools["lb-gw"] = []string{"co-https"} }, wantErr: "has no pool named *-elb-pool-https or *-elb-pool-http"},
+		{name: "no pool of the door", door: "gateway", arrange: func(c *fdCloud) { c.lbPools["lb-gw"] = []string{"co-https"} }, wantErr: "has no pool named " + fdPrefix + "-elb-pool-https or " + fdPrefix + "-elb-pool-http"},
+		{name: "a pool named for another region", door: "gateway", arrange: func(c *fdCloud) {
+			c.poolNames["gw-https"] = fdPrefix + "-me-east-215-b-elb-pool-https"
+			c.lbPools["lb-gw"] = []string{"gw-https"}
+		}, wantErr: "has no pool named " + fdPrefix + "-elb-pool-https or"},
+		{name: "no region key", door: "gateway", edit: func(in *providers.FrontDoorInput) { in.RegionKey = "" }, wantErr: `region key "" is not hw-<region code>-rtz-prod`, noRequest: true},
+		{name: "no deployment id", door: "console", edit: func(in *providers.FrontDoorInput) { in.DeploymentID = "" }, wantErr: "the Sovereign FQDN and the deployment id are both required", noRequest: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newFDCloud()
@@ -295,7 +479,11 @@ func TestReconcileFrontDoor_Failures(t *testing.T) {
 				tc.arrange(c)
 			}
 			c.serve(t)
-			_, err := New().ReconcileFrontDoor(context.Background(), fdInput(tc.door))
+			in := fdInput(tc.door)
+			if tc.edit != nil {
+				tc.edit(&in)
+			}
+			_, err := New().ReconcileFrontDoor(context.Background(), in)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want one containing %q", err, tc.wantErr)
 			}

@@ -1093,6 +1093,26 @@ Known limits, not yet built:
 - Set each dynamic entry's `ttl` to at least the target's `maxDuration`, or OpenBao drops the user while the session runs; nothing checks the two against each other.
 - On a Sovereign of several regions the dynamic user is named `dbe-<mark>-…`, not `v-…`; read the user from the instance's log by either form.
 
+### 2.21 Hand-over of the load-balancer members to the per-region controllers (NET-184)
+
+On a Huawei Sovereign each region has its own gateway and console load balancers. The OpenTofu module (`infra/providers/huawei/main.tf`) creates them with empty pools. The cloud controller of each region writes their members: Deployment `kube-system/cloud-controller` of `bp-huawei-cloud-controller`, installed by kit slot 55c. The pools hold the region's edge nodes, on the host ports 443/80 (gateway) and 8443/8080 (console). Never a node port.
+
+Make before break. The value `cloudController.sweepPeerRegionMembers` of the chart defaults to `false`, and slot 55c does not set it. With `false`, a controller owns only its own region's members:
+
+- It reads its region's node network (`nodeCIDR`) from the ConfigMap `flux-system/sovereign-network-registry`, key `NETWORK_REGISTRY_JSON`. The parent writes that ConfigMap into every region at the hand-over.
+- It leaves every member whose address is outside that network.
+- It removes a stale member inside it.
+
+Before the hand-over the ConfigMap does not exist. While it is absent, or holds no valid `nodeCIDR` for the region (empty or not a CIDR), the controller cannot tell its own stale member from another region's member. So each pass only adds the region's edge nodes and removes no member.
+
+A fresh Sovereign never has another region's members in a pool, so it needs nothing below. An existing Sovereign whose shared load balancer held every region's edge nodes is handed over in this order:
+
+1. Apply the module and the kit (slot 55c) as they are.
+2. Each region's own gateway and console load balancers and their addresses exist.
+3. Each region's controller has written its members. The ConfigMap `kube-system/cloud-controller-status`, keys `gateway` and `console`, names this region's edge nodes.
+4. DNS holds every region's address.
+5. Only then set `cloudController.sweepPeerRegionMembers: true` in Git, in the values of the Sovereign's release of `bp-huawei-cloud-controller`. Each controller then also removes the other regions' members, so each pool holds exactly its own region's edge nodes.
+
 ---
 
 ## §3 — Blueprint authoring
@@ -1570,7 +1590,9 @@ under hostNetwork they cannot both bind `node:443`:
 
 Ports are canon in `infra/providers/_shared/cloudinit-control-plane.tftpl`
 (`CONSOLE_GATEWAY_HTTPS_PORT` / `SOVEREIGN_GATEWAY_HTTPS_PORT`), mirrored as
-`consoleHostPortHTTPS` in `post_handover_gateway_elb.go`. Both are durable
+the member ports the region's cloud controller writes into its gateway and
+console ELB pools (`products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go`,
+gateway `443`/`80`, console `8443`/`8080`). Both are durable
 hostPorts on the hostNetwork `cilium-envoy` pods — **neither is a NodePort**.
 
 **Both listeners terminate the same `*.<fqdn>` wildcard certificate.** So a

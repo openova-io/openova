@@ -42,6 +42,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 
@@ -75,6 +76,87 @@ const (
 	consolePoolHTTPSuffix  = "-elb-pool-console-http"
 )
 
+// doorNames are the names of a door's load balancer and of its two pools.
+// exact: they are whole names; otherwise they are name suffixes (the lenient
+// calls below, which know the FQDN only).
+type doorNames struct {
+	elb, poolHTTPS, poolHTTP string
+	exact                    bool
+}
+
+// match reports whether name is want (exact) or ends with it.
+func (n doorNames) match(name, want string) bool {
+	if n.exact {
+		return name == want
+	}
+	return strings.HasSuffix(name, want)
+}
+
+// show is a name as an error message gives it: a suffix starts with "*".
+func (n doorNames) show(s string) string {
+	if n.exact {
+		return s
+	}
+	return "*" + s
+}
+
+// frontDoorNames is the one rule of the exact names infra/providers/huawei/
+// main.tf gives the load balancer of a door in one region and its two pools
+// (local.name_prefix, local.elb_name_prefix, local.elb_gateway_name and the
+// name of each balancer and pool). The prefix is "catalyst-<FQDN, dots as
+// dashes>-<first 8 characters of the deployment id>"; the primary region keeps
+// it alone, a peer region adds "-<region code>". The gateway balancer of the
+// primary region is "<prefix>-elb-primary" and of a peer region
+// "<prefix>-<code>-elb-gateway"; the console balancer is
+// "<region prefix>-elb-console". regionKey and primaryRegionKey are the kit's
+// SOVEREIGN_REGION_KEY and SOVEREIGN_PRIMARY_REGION, "hw-<region code>-rtz-prod"
+// (main.tf sovereign_region_key, primary_region_canonical_label).
+// TestFrontDoorNames_MatchTheModule holds this function against main.tf.
+func frontDoorNames(fqdn, deploymentID, regionKey, primaryRegionKey, door string) (doorNames, error) {
+	fqdn, deploymentID = strings.TrimSpace(fqdn), strings.TrimSpace(deploymentID)
+	regionKey, primaryRegionKey = strings.TrimSpace(regionKey), strings.TrimSpace(primaryRegionKey)
+	if fqdn == "" || deploymentID == "" {
+		return doorNames{}, fmt.Errorf("front door %q: the Sovereign FQDN and the deployment id are both required", door)
+	}
+	code, ok := regionCodeOf(regionKey)
+	if !ok {
+		return doorNames{}, fmt.Errorf("front door %q: region key %q is not hw-<region code>-rtz-prod", door, regionKey)
+	}
+	if _, ok := regionCodeOf(primaryRegionKey); !ok {
+		return doorNames{}, fmt.Errorf("front door %q: primary region key %q is not hw-<region code>-rtz-prod", door, primaryRegionKey)
+	}
+	if len(deploymentID) > 8 {
+		deploymentID = deploymentID[:8]
+	}
+	prefix := "catalyst-" + strings.ReplaceAll(fqdn, ".", "-") + "-" + deploymentID
+	primary := regionKey == primaryRegionKey
+	regionPrefix := prefix
+	if !primary {
+		regionPrefix = prefix + "-" + code
+	}
+	switch door {
+	case "gateway":
+		elb := regionPrefix + "-elb-gateway"
+		if primary {
+			elb = prefix + gatewayELBNameSuffix
+		}
+		return doorNames{elb: elb, poolHTTPS: regionPrefix + gatewayPoolHTTPSSuffix, poolHTTP: regionPrefix + gatewayPoolHTTPSuffix, exact: true}, nil
+	case "console":
+		return doorNames{elb: regionPrefix + consoleELBNameSuffix, poolHTTPS: regionPrefix + consolePoolHTTPSSuffix, poolHTTP: regionPrefix + consolePoolHTTPSuffix, exact: true}, nil
+	}
+	return doorNames{}, fmt.Errorf("front door %q is not gateway or console", door)
+}
+
+// regionCodeOf returns the region code of a region key "hw-<code>-rtz-prod".
+func regionCodeOf(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "hw-")
+	if !ok {
+		return "", false
+	}
+	code, ok := strings.CutSuffix(rest, "-rtz-prod")
+	return code, ok && code != ""
+}
+
 // ReconcileGatewayELBMembers converges the gateway ELB's HTTPS/HTTP pool
 // member sets to the union of primaryIPs + peerIPs at the fixed gateway host
 // ports, and points each pool's health monitor at the same port.
@@ -105,7 +187,7 @@ const (
 // the day-2 post-handover hooks).
 func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
 	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
-		gatewayELBNameSuffix, gatewayPoolHTTPSSuffix, gatewayPoolHTTPSuffix,
+		doorNames{elb: gatewayELBNameSuffix, poolHTTPS: gatewayPoolHTTPSSuffix, poolHTTP: gatewayPoolHTTPSuffix},
 		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, elbMode{}, progress)
 }
 
@@ -122,7 +204,7 @@ func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds provide
 // to ReconcileGatewayELBMembers.
 func (p *Provider) ReconcileConsoleELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
 	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
-		consoleELBNameSuffix, consolePoolHTTPSSuffix, consolePoolHTTPSuffix,
+		doorNames{elb: consoleELBNameSuffix, poolHTTPS: consolePoolHTTPSSuffix, poolHTTP: consolePoolHTTPSuffix},
 		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, elbMode{softSkipMissing: true}, progress)
 }
 
@@ -148,13 +230,18 @@ type elbMode struct {
 	// the sweep keeps every cross-VPC member (no subnet_cidr_id): those are
 	// the nodes of the other regions, which no caller here enumerated.
 	keepPeerMembers bool
+	// ownNetwork, with keepPeerMembers, is the caller region's node network:
+	// the sweep leaves every member whose address is outside it, whatever its
+	// type or port, and treats a member inside it as today. It replaces the
+	// cross-VPC rule above when set.
+	ownNetwork *net.IPNet
 	// strict: a failed pool, member or health monitor call fails the whole
 	// call after the other pools ran, and so does a load balancer that has
 	// no pool with one of the two pool name suffixes.
 	strict bool
 }
 
-func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN, elbSuffix, poolHTTPSSuffix, poolHTTPSuffix string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, mode elbMode, progress func(msg string)) (int, error) {
+func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, names doorNames, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, mode elbMode, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -189,29 +276,30 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 	client := httpClientFor(hw)
 	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", region, hw.Domain), projectID)
 
-	// 1. Find the gateway ELB (by the -elb-primary name suffix).
+	// 1. Find the door's ELB: by its exact name (front door) or name suffix.
 	elbs, err := listELBsByName(ctx, client, hw, region, sovereignNamePrefix(sovereignFQDN))
 	if err != nil {
 		return 0, fmt.Errorf("gateway-elb: list ELBs: %w", err)
 	}
 	var gwELBID string
 	for _, e := range elbs {
-		if strings.HasSuffix(e.Name, elbSuffix) {
+		if names.match(e.Name, names.elb) {
 			gwELBID = e.ID
 			break
 		}
 	}
+	shown := names.show(names.elb)
 	if gwELBID == "" {
 		if mode.absentIsError {
-			return 0, fmt.Errorf("gateway-elb: no ELB named *%s for %s (elbs=%d): %w", elbSuffix, sovereignFQDN, len(elbs), providers.ErrNoFrontDoor)
+			return 0, fmt.Errorf("gateway-elb: no ELB named %s for %s (elbs=%d): %w", shown, sovereignFQDN, len(elbs), providers.ErrNoFrontDoor)
 		}
 		if mode.softSkipMissing {
 			// e.g. the console ELB on a console_isolation_enabled=false prov —
 			// there is nothing to reconcile, not a failure.
-			progress(fmt.Sprintf("gateway-elb: no ELB named *%s for %s — nothing to reconcile (soft-skip)", elbSuffix, sovereignFQDN))
+			progress(fmt.Sprintf("gateway-elb: no ELB named %s for %s — nothing to reconcile (soft-skip)", shown, sovereignFQDN))
 			return 0, nil
 		}
-		return 0, fmt.Errorf("gateway-elb: no ELB named *%s found for %s (elbs=%d)", elbSuffix, sovereignFQDN, len(elbs))
+		return 0, fmt.Errorf("gateway-elb: no ELB named %s found for %s (elbs=%d)", shown, sovereignFQDN, len(elbs))
 	}
 
 	// 2. Resolve the ELB's pools + its VIP subnet (the fallback subnet for
@@ -289,9 +377,9 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 
 		desired := 0
 		switch {
-		case strings.HasSuffix(pool.Pool.Name, poolHTTPSSuffix):
+		case names.match(pool.Pool.Name, names.poolHTTPS):
 			desired = httpsPort
-		case strings.HasSuffix(pool.Pool.Name, poolHTTPSuffix):
+		case names.match(pool.Pool.Name, names.poolHTTP):
 			desired = httpPort
 		default:
 			// Not a gateway pool (shouldn't happen — the gateway ELB owns only
@@ -325,7 +413,9 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		subnetForCreate := lb.LoadBalancer.VipSubnetCidrID
 		present := make(map[string]bool, len(members.Members))
 		for _, m := range members.Members {
-			if m.SubnetID != "" {
+			// With this region's node network known, only a member inside it
+			// lends its subnet: another region's member is in another subnet.
+			if m.SubnetID != "" && (mode.ownNetwork == nil || mode.ownNetwork.Contains(net.ParseIP(strings.TrimSpace(m.Address)))) {
 				subnetForCreate = m.SubnetID
 			}
 			if desiredIPs[m.Address] && m.ProtocolPort == desired {
@@ -334,7 +424,12 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 			}
 			// A cross-VPC member with an address at the pool's port is a node
 			// of another region; an empty address or another port is stale.
-			if mode.keepPeerMembers && m.SubnetID == "" && m.Address != "" && m.ProtocolPort == desired {
+			if mode.keepPeerMembers && mode.ownNetwork != nil {
+				if ip := net.ParseIP(strings.TrimSpace(m.Address)); ip != nil && !mode.ownNetwork.Contains(ip) {
+					progress(fmt.Sprintf("gateway-elb: pool %s: member %q:%d is outside this region's node network %s — leaving it to its own region", pool.Pool.Name, m.Address, m.ProtocolPort, mode.ownNetwork))
+					continue
+				}
+			} else if mode.keepPeerMembers && m.SubnetID == "" && m.Address != "" && m.ProtocolPort == desired {
 				progress(fmt.Sprintf("gateway-elb: pool %s: cross-VPC member %q:%d belongs to another region — keeping", pool.Pool.Name, m.Address, m.ProtocolPort))
 				continue
 			}
@@ -397,7 +492,7 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 
 	if mode.strict {
 		if doorPools == 0 {
-			failures = append(failures, fmt.Sprintf("gateway-elb: LB %s has no pool named *%s or *%s", gwELBID, poolHTTPSSuffix, poolHTTPSuffix))
+			failures = append(failures, fmt.Sprintf("gateway-elb: LB %s has no pool named %s or %s", gwELBID, names.show(names.poolHTTPS), names.show(names.poolHTTP)))
 		}
 		if len(failures) > 0 {
 			return changed, fmt.Errorf("gateway-elb: LB %s: %d failure(s): %s", gwELBID, len(failures), strings.Join(failures, "; "))

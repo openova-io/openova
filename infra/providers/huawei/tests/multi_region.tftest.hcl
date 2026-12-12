@@ -268,102 +268,82 @@ run "tier_b_two_regions_poc" {
     error_message = "huaweicloud_obs_bucket.main must set force_destroy = true so the wipe's tofu destroy removes a bucket that holds objects."
   }
 
-  # #5244 — gateway ELB members span ALL regions' edge nodes (2 regions x 2
-  # edge nodes = 4; NET-183 removed the control-plane and worker members), not
-  # just the primary's. Primary-region-only membership black-holed the gateway
-  # EIP for the whole region-a outage on hw275 G12: the health monitors
-  # drained every member and nothing was left to serve.
+  # NET-184 — a gateway and a console balancer PER REGION, in its own VPC and subnet;
+  # each region's cloud controller (kit slot 55c) writes its members, never the module.
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 4 && length(huaweicloud_elb_member.http) == 4
-    error_message = "Gateway ELB pools must contain EVERY region's edge nodes (4 for 2×2 edge nodes, and no control-plane or worker node) so a region kill leaves the peer region serving the EIP (#5244, NET-183)."
+    condition     = length(huaweicloud_elb_loadbalancer.primary) == 2 && length(huaweicloud_vpc_eip.elb_primary) == 2 && length(huaweicloud_elb_loadbalancer.console) == 2 && length(huaweicloud_vpc_eip.elb_console) == 2
+    error_message = "NET-184: a two-region Sovereign must have two gateway balancers and two console balancers, each with an address of its own."
   }
   assert {
-    condition     = length([for m in local.gateway_lb_members : m if !m.primary]) == 2
-    error_message = "2 of the 4 gateway ELB members must be peer-region (region-b) edge nodes (#5244, NET-183)."
+    condition = alltrue([for i, c in ["me-east-215-a", "me-east-215-b"] :
+      huaweicloud_elb_loadbalancer.primary[i].vpc_id == huaweicloud_vpc.region[c].id && huaweicloud_elb_loadbalancer.primary[i].ipv4_subnet_id == huaweicloud_vpc_subnet.region[c].ipv4_subnet_id && huaweicloud_elb_loadbalancer.primary[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_primary[i].id && jsonencode(huaweicloud_elb_loadbalancer.primary[i].availability_zone) == jsonencode([local.region_az[c]])
+      && huaweicloud_elb_loadbalancer.console[i].vpc_id == huaweicloud_vpc.region[c].id && huaweicloud_elb_loadbalancer.console[i].ipv4_subnet_id == huaweicloud_vpc_subnet.region[c].ipv4_subnet_id && huaweicloud_elb_loadbalancer.console[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_console[i].id
+    ])
+    error_message = "NET-184: balancer i (gateway and console) must take its VPC and subnet from the module's region resources, its zone from the region map and its EIP from its own EIP resource; the mock gives both regions one id, so which region is held by the source lines of run tier_b_two_regions_balancer_wiring."
   }
-  # Peer-region members are cross-VPC IP-type members: subnet_id omitted.
+  # The pools, listeners and monitors are per region too, each on its region's balancer.
   assert {
-    condition     = length([for i, m in local.gateway_lb_members : i if !m.primary && huaweicloud_elb_member.https[i].subnet_id != null]) == 0
-    error_message = "Peer-region gateway members must OMIT subnet_id (cross-VPC IP-type member — the peer node's IP is outside the ELB's VPC, #5244)."
+    condition = length(huaweicloud_elb_pool.https) == 2 && length(huaweicloud_elb_pool.http) == 2 && length(huaweicloud_elb_listener.https) == 2 && length(huaweicloud_elb_listener.http) == 2 && length(huaweicloud_elb_monitor.https) == 2 && length(huaweicloud_elb_monitor.http) == 2 && length(huaweicloud_elb_pool.console_https) == 2 && length(huaweicloud_elb_pool.console_http) == 2 && alltrue([for i in [0, 1] :
+      huaweicloud_elb_pool.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_pool.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id
+    ])
+    error_message = "NET-184: there must be two of each gateway pool, listener and monitor and of each console pool, and the gateway ones must reference a gateway balancer (which region's is held by the source lines of run tier_b_two_regions_balancer_wiring)."
   }
-  # Cross-VPC (IP-as-backend) must be on for a multi-region prov, or the
-  # peer-region member creates are rejected by the ELB API.
+  # main.tf declares no member, so a plan creates or destroys none: the controller writes them.
   assert {
-    condition     = huaweicloud_elb_loadbalancer.primary.cross_vpc_backend == true
-    error_message = "Multi-region provs must enable cross_vpc_backend on the gateway ELB (#5244)."
+    condition     = !strcontains(file("${path.module}/main.tf"), "resource \"huaweicloud_elb_member\"")
+    error_message = "NET-184: main.tf must declare no huaweicloud_elb_member resource; the in-Sovereign cloud controller is the one writer of the members."
   }
-  # CLD-G12 — the balancer admits BOTH regions' entry points: every member of
-  # all four pools, primary and secondary region alike, carries weight 1. The
-  # provider cannot send a 0 (utils.ValueIgnoreEmpty drops it), so a planned 0
-  # is a change that never converges: every second plan showed 24 of them.
+  # The previous release's eight member resources are forgotten, never destroyed: one
+  # `removed` block each with destroy = false, matched by value.
   assert {
-    condition     = length(huaweicloud_elb_member.console_https) == 4 && length(huaweicloud_elb_member.console_http) == 4
-    error_message = "Console ELB pools must contain every region's edge nodes and no other node (4 for 2×2 edge nodes, NET-183)."
+    condition = alltrue([for m in ["https", "http", "https_peer", "http_peer", "console_https", "console_http", "console_https_peer", "console_http_peer"] :
+      strcontains(file("${path.module}/main.tf"), "removed {\n  from = huaweicloud_elb_member.${m}\n  lifecycle {\n    destroy = false\n  }\n}\n")
+    ]) && length(regexall("(?m)^\\s*destroy\\s*=\\s*true", file("${path.module}/main.tf"))) == 0
+    error_message = "NET-184: main.tf must forget each of the eight member resources of the previous release (https, http, https_peer, http_peer and the four console ones) with a removed block whose lifecycle says destroy = false, and no line of main.tf may say destroy = true."
+  }
+  # The previous release's gateway stack becomes index 0: each `moved` pair is matched by
+  # value (two swapped targets fail), so tofu moves those objects and replaces none.
+  assert {
+    condition = alltrue([for a in ["huaweicloud_vpc_eip.elb_primary", "huaweicloud_elb_loadbalancer.primary", "huaweicloud_elb_pool.https", "huaweicloud_elb_pool.http", "huaweicloud_elb_listener.https", "huaweicloud_elb_listener.http", "huaweicloud_elb_monitor.https", "huaweicloud_elb_monitor.http"] :
+      strcontains(file("${path.module}/main.tf"), "moved {\n  from = ${a}\n  to   = ${a}[0]\n}\n")
+    ]) && length(regexall("(?m)^moved \\{$", file("${path.module}/main.tf"))) == 8
+    error_message = "NET-184: main.tf must move each of the eight objects of the previous release's gateway stack (its EIP, balancer, two pools, two listeners and two monitors) to index 0 of the same resource, and hold no other moved block."
+  }
+  # The #5244 flag stays on every balancer so the primary's existing one is not updated.
+  assert {
+    condition     = huaweicloud_elb_loadbalancer.primary[0].cross_vpc_backend == true && huaweicloud_elb_loadbalancer.primary[1].cross_vpc_backend == true
+    error_message = "Multi-region provs keep cross_vpc_backend on every gateway balancer (#5244; no update of the primary's)."
+  }
+  # Index 0 keeps the previous release's names; region-b's carry its code.
+  assert {
+    condition     = huaweicloud_elb_loadbalancer.primary[0].name == "catalyst-t99-omani-works-deadbeef-elb-primary" && huaweicloud_elb_pool.https[0].name == "catalyst-t99-omani-works-deadbeef-elb-pool-https" && huaweicloud_elb_loadbalancer.console[0].name == "catalyst-t99-omani-works-deadbeef-elb-console" && huaweicloud_elb_loadbalancer.primary[1].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-gateway" && huaweicloud_elb_listener.http[1].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-listener-http"
+    error_message = "NET-184: the primary's balancer keeps the names of the previous release; a peer region's names carry its region code."
+  }
+  # §854 — every region's monitors probe the cilium-envoy host ports, never a nodePort.
+  assert {
+    condition = alltrue([for i in [0, 1] :
+      huaweicloud_elb_monitor.https[i].port == 443 && huaweicloud_elb_monitor.http[i].port == 80 && huaweicloud_elb_monitor.console_https[i].port == 8443 && huaweicloud_elb_monitor.console_http[i].port == 8080
+    ])
+    error_message = "Each region's gateway monitors must probe the host ports 443 and 80 and its console monitors 8443 and 8080 — never a nodePort (§854)."
+  }
+  # NET-184 — each region's gateway address, by region code, in the output and the registry.
+  assert {
+    condition     = jsonencode(output.edge_addresses) == jsonencode({ "me-east-215-a" = huaweicloud_vpc_eip.elb_primary[0].address, "me-east-215-b" = huaweicloud_vpc_eip.elb_primary[1].address })
+    error_message = "NET-184: output edge_addresses must have the two region codes as keys, each with a gateway EIP's address (the mock gives every EIP one address; which region's is held by the source lines of run tier_b_two_regions_balancer_wiring)."
   }
   assert {
-    condition = alltrue(flatten([
-      for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] : [
-        for i, m in local.gateway_lb_members : pool[i].weight == 1 if m.primary
-      ]
-    ]))
-    error_message = "Every primary-region member of the gateway and console pools must carry weight 1."
+    condition     = jsonencode([for r in jsondecode(output.network_registry).regions : [r.code, r.edgeAddress]]) == jsonencode([for c, a in output.edge_addresses : [c, a]])
+    error_message = "NET-184: network_registry.regions[] must list the region codes of edge_addresses in order, each with the edgeAddress edge_addresses gives that code (the mock gives every EIP one address)."
   }
   assert {
-    condition = alltrue(flatten([
-      for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] : [
-        for i, m in local.gateway_lb_members : pool[i].weight == 1 if !m.primary
-      ]
-    ]))
-    error_message = "Every secondary-region member of the gateway and console pools must carry weight 1, the primary's weight: the balancer admits both regions' entry points, and a 0 is a weight the provider cannot send (CLD-G12)."
+    condition     = output.load_balancer_ip == huaweicloud_vpc_eip.elb_primary[0].publicip[0].ip_address
+    error_message = "NET-184: load_balancer_ip must be a gateway EIP's address (the mock gives every EIP one address; that it is index 0's is held by the source lines of run tier_b_two_regions_balancer_wiring)."
   }
+  # An EIP's region shows in its bandwidth's name (the mock gives every EIP one address).
   assert {
-    condition = length(flatten([
-      for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] : [
-        for m in pool : m if m.weight < 1
-      ]
-    ])) == 0
-    error_message = "No gateway or console member may plan a weight below 1: the provider drops a 0 and the cloud keeps 1, so the plan never converges (CLD-G12)."
+    condition     = huaweicloud_vpc_eip.elb_primary[0].bandwidth[0].name == "catalyst-t99-omani-works-deadbeef-elb-primary-bw" && huaweicloud_vpc_eip.elb_primary[1].bandwidth[0].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-gateway-bw" && huaweicloud_vpc_eip.elb_console[1].bandwidth[0].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-console-bw"
+    error_message = "NET-184: gateway EIP i (and console EIP i) must be region i's; the primary's keeps its name."
   }
-  # §854 — the member ports stay the durable cilium-envoy hostNetwork host
-  # ports; the k8s NodePort range must never appear.
-  assert {
-    condition     = length([for m in huaweicloud_elb_member.https : m if m.protocol_port >= 30000]) == 0 && length([for m in huaweicloud_elb_member.http : m if m.protocol_port >= 30000]) == 0
-    error_message = "Gateway ELB member ports must stay below the k8s NodePort range — nodePorts are forbidden (§854)."
-  }
-}
-
-# CLD-G12 — a secondary-region weight of 0 is refused at the variable: the
-# huaweicloud provider passes the member weight through utils.ValueIgnoreEmpty
-# on create and update, so a 0 is never sent, the cloud keeps 1, and the plan
-# would show the same in-place change on every run.
-run "secondary_region_lb_weight_zero_refused" {
-  command = plan
-
-  variables {
-    regions = [
-      {
-        code               = "me-east-215-a"
-        cloud_region       = "me-east-215"
-        availability_zone  = "zone-a"
-        role               = "primary"
-        control_plane_size = "s7n.large.4"
-        worker_size        = "m7n.xlarge.8"
-        worker_count       = 2
-      },
-      {
-        code               = "me-east-215-b"
-        cloud_region       = "me-east-215"
-        availability_zone  = "zone-a"
-        role               = "secondary"
-        control_plane_size = "s7n.large.4"
-        worker_size        = "m7n.xlarge.8"
-        worker_count       = 2
-      }
-    ]
-    secondary_region_lb_weight = 0
-  }
-
-  expect_failures = [var.secondary_region_lb_weight]
 }
 
 # Scenario 2 — single-region shape (1 CP region, no secondary). Verifies
@@ -403,21 +383,24 @@ run "single_region" {
     condition     = length(huaweicloud_compute_instance.worker) == 2
     error_message = "Single-region must create 2 worker ECS."
   }
-  # #5244 — single-region keeps the pre-#5244 member shape: all members are
-  # same-VPC (subnet_id set), and cross_vpc_backend stays provider-default.
+  # Single region: one balancer and one of each pool, cross_vpc_backend at its default.
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 2 && length([for m in local.gateway_lb_members : m if !m.primary]) == 0
-    error_message = "Single-region gateway ELB members must be exactly the region's own 2 edge nodes, all primary (no cross-VPC members, #5244, NET-183)."
+    condition     = length(huaweicloud_elb_loadbalancer.primary) == 1 && length(huaweicloud_elb_pool.https) == 1 && length(huaweicloud_elb_pool.http) == 1 && huaweicloud_elb_loadbalancer.primary[0].cross_vpc_backend != true
+    error_message = "Single-region: one gateway balancer with one https and one http pool, and cross_vpc_backend left at the provider default (NET-183, NET-184)."
+  }
+  assert {
+    condition     = jsonencode(output.edge_addresses) == jsonencode({ (var.regions[0].code) = huaweicloud_vpc_eip.elb_primary[0].address })
+    error_message = "NET-184: a single-region Sovereign's edge_addresses must hold its one gateway address."
   }
 }
 
 # ── NET-181: the edge node pool, added beside the current entry ────────────
 # Two edge nodes per region by default, no public address, in a security
 # group of their own that admits the four gateway host ports from any source
-# and the mesh ranges, joined as k3s agents labelled and tainted for the edge,
-# and appended to the four balancer pools after the existing members. The
-# edge instances and their group get values of their own so every assertion
-# below tells an edge member or rule from an existing one by value.
+# and the mesh ranges, joined as k3s agents labelled and tainted for the edge;
+# the region's cloud controller makes them its balancers' members (NET-184).
+# The edge instances and their group get values of their own so every
+# assertion below tells an edge node or rule from an existing one by value.
 run "edge_pool_two_regions" {
   command = plan
 
@@ -456,7 +439,6 @@ run "edge_pool_two_regions" {
         worker_count       = 2
       }
     ]
-    secondary_region_lb_weight = 5
   }
 
   assert {
@@ -532,23 +514,11 @@ run "edge_pool_two_regions" {
     error_message = "NET-181: the region node group keeps its own rules; the edge group's id appears only on edge rules."
   }
 
-  # The balancer members: the four edge nodes and nothing else (NET-183), at
-  # the weight rule of their region, at the host ports the edge group admits.
+  # The balancers' health checks probe the host ports the edge group admits:
+  # the ports the region's cloud controller gives the edge members (NET-184).
   assert {
-    condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
-      jsonencode([for m in pool : m.address]) == jsonencode(["10.20.9.9", "10.20.9.9", "10.20.9.9", "10.20.9.9"])
-    ])
-    error_message = "NET-183: the four edge nodes must be the only members of every pool: no control-plane or worker node."
-  }
-  assert {
-    condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
-      jsonencode([for i in [0, 1, 2, 3] : pool[i].weight]) == jsonencode([1, 1, 5, 5]) && pool[0].subnet_id != null && pool[1].subnet_id != null && pool[2].subnet_id == null && pool[3].subnet_id == null
-    ])
-    error_message = "NET-181: the primary region's edge members must carry weight 1 and the subnet, the secondary region's the secondary weight and no subnet (cross-VPC member)."
-  }
-  assert {
-    condition     = toset(flatten([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] : [for m in pool : m.protocol_port]])) == toset(flatten([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : [for r in rules : r.port_range_min]]))
-    error_message = "NET-181: the edge group must admit exactly the host ports the gateway and console members target."
+    condition     = toset(flatten([for mons in [huaweicloud_elb_monitor.https, huaweicloud_elb_monitor.http, huaweicloud_elb_monitor.console_https, huaweicloud_elb_monitor.console_http] : [for m in mons : m.port]])) == toset(flatten([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : [for r in rules : r.port_range_min]]))
+    error_message = "NET-181: the edge group must admit exactly the host ports the gateway and console monitors probe (443, 80, 8443, 8080)."
   }
   assert {
     condition     = jsonencode(output.edge_ips_per_region) == jsonencode({ "me-east-215-a" = ["10.20.9.9", "10.20.9.9"], "me-east-215-b" = ["10.20.9.9", "10.20.9.9"] })
@@ -588,8 +558,8 @@ run "edge_pool_size_and_count" {
     error_message = "NET-181: edge_pool.size must not change the workers' flavor or count."
   }
   assert {
-    condition     = length(huaweicloud_elb_member.https) == 3 && alltrue([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : length(rules) == 1]) && length(huaweicloud_networking_secgroup_rule.edge_mesh) == 6
-    error_message = "NET-181: one region with three edge nodes: 3 gateway members (the 3 edge nodes, NET-183), 4 host-port rules and 2 mesh ranges x 3 protocols."
+    condition     = alltrue([for rules in [huaweicloud_networking_secgroup_rule.edge_ingress_443, huaweicloud_networking_secgroup_rule.edge_ingress_8443, huaweicloud_networking_secgroup_rule.edge_ingress_8080, huaweicloud_networking_secgroup_rule.edge_ingress_80] : length(rules) == 1]) && length(huaweicloud_networking_secgroup_rule.edge_mesh) == 6
+    error_message = "NET-181: one region with three edge nodes must have one edge group with 4 host-port rules and 2 mesh ranges x 3 protocols (6 mesh rules)."
   }
 }
 
@@ -685,12 +655,6 @@ run "old_entry_closed" {
       toset(concat([for k, r in huaweicloud_networking_secgroup_rule.ingress_icmp : r.remote_ip_prefix if startswith(k, "${c}|")], [for k, r in huaweicloud_networking_secgroup_rule.ingress_pod_cidr_icmp : r.remote_ip_prefix if startswith(k, "${c}|")])) == toset(concat(local.mesh_ingress_cidrs, var.admin_cidrs))
     ])
     error_message = "NET-183: each region group must admit ICMP from exactly the mesh ranges and the operator ranges."
-  }
-  assert {
-    condition = alltrue([for pool in [huaweicloud_elb_member.https, huaweicloud_elb_member.http, huaweicloud_elb_member.console_https, huaweicloud_elb_member.console_http] :
-      length(pool) == 4 && alltrue([for m in pool : m.address == "10.20.9.9"])
-    ])
-    error_message = "NET-183: every balancer pool must hold the four edge nodes and no control-plane or worker node."
   }
 }
 
@@ -2415,8 +2379,8 @@ run "region_separation_two_zones" {
     error_message = "NET-210: each region's workers must be in that region's zone."
   }
   assert {
-    condition     = toset(huaweicloud_elb_loadbalancer.primary.availability_zone) == toset(["region-9a"]) && toset(huaweicloud_elb_loadbalancer.console[0].availability_zone) == toset(["region-9a"])
-    error_message = "NET-210: both load balancers stand in the primary region and must be in its zone."
+    condition     = toset(huaweicloud_elb_loadbalancer.primary[0].availability_zone) == toset(["region-9a"]) && toset(huaweicloud_elb_loadbalancer.console[0].availability_zone) == toset(["region-9a"]) && toset(huaweicloud_elb_loadbalancer.primary[1].availability_zone) == toset(["region-9b"]) && toset(huaweicloud_elb_loadbalancer.console[1].availability_zone) == toset(["region-9b"])
+    error_message = "NET-210/NET-184: each region's gateway and console load balancers must be in that region's zone."
   }
   assert {
     condition     = output.region_separation == "zone"
@@ -2461,8 +2425,8 @@ run "region_separation_default_none" {
     error_message = "NET-210: with one zone, every subnet and node must be in it."
   }
   assert {
-    condition     = toset(huaweicloud_elb_loadbalancer.primary.availability_zone) == toset(["zone-a"]) && toset(huaweicloud_elb_loadbalancer.console[0].availability_zone) == toset(["zone-a"])
-    error_message = "NET-210: with one zone, both load balancers must be in it."
+    condition     = distinct(flatten([for lb in concat(huaweicloud_elb_loadbalancer.primary, huaweicloud_elb_loadbalancer.console) : lb.availability_zone])) == tolist(["zone-a"])
+    error_message = "NET-210: with one zone, every load balancer must be in it."
   }
   assert {
     condition     = output.region_separation == "none" && jsondecode(output.network_registry).regionSeparation == "none"
@@ -3014,5 +2978,129 @@ run "day2_facts_two_regions" {
   assert {
     condition     = output.day2_facts.keypair_name == "catalyst-t99-omani-works-deadbeef-key" && output.day2_facts.image_ref == "00000000-0000-4000-8000-000000000001" && output.day2_facts.name_prefix == "catalyst-t99-omani-works-deadbeef"
     error_message = "CLD-173: keypair_name, image_ref and name_prefix must be the key pair, the image and the name prefix of the bootstrap nodes."
+  }
+}
+
+# NET-184 — with console_isolation_enabled = "false" no region gets a console stack,
+# while each region keeps its own gateway balancer and address.
+run "tier_b_two_regions_console_isolation_off" {
+  command = plan
+
+  variables {
+    console_isolation_enabled = "false"
+    regions = [
+      { code = "me-east-215-a", cloud_region = "me-east-215", availability_zone = "zone-a", role = "primary", control_plane_size = "s7n.large.4", worker_size = "m7n.xlarge.8", worker_count = 2 },
+      { code = "me-east-215-b", cloud_region = "me-east-215", availability_zone = "zone-a", role = "secondary", control_plane_size = "s7n.large.4", worker_size = "m7n.xlarge.8", worker_count = 2 },
+    ]
+  }
+
+  assert {
+    condition     = length(huaweicloud_vpc_eip.elb_console) == 0 && length(huaweicloud_elb_loadbalancer.console) == 0 && length(huaweicloud_elb_pool.console_https) == 0 && length(huaweicloud_elb_pool.console_http) == 0 && length(huaweicloud_elb_listener.console_https) == 0 && length(huaweicloud_elb_listener.console_http) == 0 && length(huaweicloud_elb_monitor.console_https) == 0 && length(huaweicloud_elb_monitor.console_http) == 0
+    error_message = "NET-184: with console_isolation_enabled = \"false\" there must be zero console addresses, balancers, pools, listeners and monitors in every region."
+  }
+  assert {
+    condition     = length(huaweicloud_elb_loadbalancer.primary) == 2 && length(huaweicloud_vpc_eip.elb_primary) == 2 && length(huaweicloud_elb_pool.https) == 2 && length(huaweicloud_elb_pool.http) == 2 && output.console_load_balancer_ip == ""
+    error_message = "NET-184: without console isolation each of the two regions must keep its gateway balancer, address and two pools, and console_load_balancer_ip must be empty."
+  }
+}
+
+# NET-184 — which balancer a pool, listener and monitor hangs off. A plan's ids are
+# unknown, so this run applies against the mocked providers with an id per balancer and
+# pool resource. The mock gives all instances of a resource one id, so the comparisons
+# tell gateway from console and protocol from protocol, never region a from b: the
+# region of every per-region reference is held in the module's source by the last
+# assert below. It is the file's last run, so no plan above starts from its state.
+run "tier_b_two_regions_balancer_wiring" {
+  command = apply
+
+  # The 15 s wait for the NAT address is real time under apply.
+  override_resource {
+    target = time_sleep.nat_eip_propagation
+    values = {}
+  }
+  override_resource {
+    target = huaweicloud_elb_loadbalancer.primary
+    values = { id = "lb-gateway" }
+  }
+  override_resource {
+    target = huaweicloud_elb_loadbalancer.console
+    values = { id = "lb-console" }
+  }
+  override_resource {
+    target = huaweicloud_elb_pool.https
+    values = { id = "pool-https" }
+  }
+  override_resource {
+    target = huaweicloud_elb_pool.http
+    values = { id = "pool-http" }
+  }
+  override_resource {
+    target = huaweicloud_elb_pool.console_https
+    values = { id = "pool-console-https" }
+  }
+  override_resource {
+    target = huaweicloud_elb_pool.console_http
+    values = { id = "pool-console-http" }
+  }
+  override_resource {
+    target = huaweicloud_vpc_eip.elb_primary
+    values = { id = "eip-gateway", address = "203.0.113.11" }
+  }
+  override_resource {
+    target = huaweicloud_vpc_eip.elb_console
+    values = { id = "eip-console", address = "203.0.113.12" }
+  }
+
+  variables {
+    regions = [
+      { code = "me-east-215-a", cloud_region = "me-east-215", availability_zone = "zone-a", role = "primary", control_plane_size = "s7n.large.4", worker_size = "m7n.xlarge.8", worker_count = 2 },
+      { code = "me-east-215-b", cloud_region = "me-east-215", availability_zone = "zone-a", role = "secondary", control_plane_size = "s7n.large.4", worker_size = "m7n.xlarge.8", worker_count = 2 },
+    ]
+  }
+
+  assert {
+    condition     = length(distinct([huaweicloud_elb_loadbalancer.primary[1].id, huaweicloud_elb_loadbalancer.console[1].id, huaweicloud_elb_pool.https[1].id, huaweicloud_elb_pool.http[1].id, huaweicloud_elb_pool.console_https[1].id, huaweicloud_elb_pool.console_http[1].id, huaweicloud_vpc_eip.elb_primary[1].id, huaweicloud_vpc_eip.elb_console[1].id])) == 8
+    error_message = "The test needs an id of its own for every balancer, pool and balancer address resource, or the comparisons below prove nothing."
+  }
+  assert {
+    condition = alltrue([for i in [0, 1] :
+      huaweicloud_elb_pool.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_pool.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.https[i].default_pool_id == huaweicloud_elb_pool.https[i].id && huaweicloud_elb_listener.http[i].default_pool_id == huaweicloud_elb_pool.http[i].id && huaweicloud_elb_monitor.https[i].pool_id == huaweicloud_elb_pool.https[i].id && huaweicloud_elb_monitor.http[i].pool_id == huaweicloud_elb_pool.http[i].id
+      && huaweicloud_elb_listener.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id
+      && huaweicloud_elb_pool.console_https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.console[i].id && huaweicloud_elb_listener.console_https[i].default_pool_id == huaweicloud_elb_pool.console_https[i].id && huaweicloud_elb_monitor.console_https[i].pool_id == huaweicloud_elb_pool.console_https[i].id
+      && huaweicloud_elb_pool.console_http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.console[i].id && huaweicloud_elb_listener.console_http[i].default_pool_id == huaweicloud_elb_pool.console_http[i].id && huaweicloud_elb_monitor.console_http[i].pool_id == huaweicloud_elb_pool.console_http[i].id
+      && huaweicloud_elb_loadbalancer.primary[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_primary[i].id && huaweicloud_elb_loadbalancer.console[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_console[i].id
+    ])
+    error_message = "NET-184: at each index the gateway's pools, listeners and monitors must reference the gateway balancer and pools, the console's the console ones, and each balancer the address of its own kind (the mock cannot tell index 0 from 1; the next assert's source lines hold that)."
+  }
+  # Each line stands exactly as often as the module writes it (grep -c -x -F): balancer i
+  # in region i's network with address i; listener and monitor i on pool i; and so on.
+  assert {
+    condition = alltrue(concat(
+      [for want, n in {
+        "  vpc_id            = huaweicloud_vpc.region[local.region_keys[count.index]].id"                        = 2
+        "  ipv4_subnet_id    = huaweicloud_vpc_subnet.region[local.region_keys[count.index]].ipv4_subnet_id"     = 2
+        "  ipv4_eip_id       = huaweicloud_vpc_eip.elb_primary[count.index].id"                                  = 1
+        "  ipv4_eip_id       = huaweicloud_vpc_eip.elb_console[count.index].id"                                  = 1
+        "  availability_zone = [local.region_az[local.region_keys[count.index]]]"                                = 2
+        "  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id"                               = 4
+        "  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id"                               = 4
+        "  default_pool_id = huaweicloud_elb_pool.https[count.index].id"                                         = 1
+        "  default_pool_id = huaweicloud_elb_pool.http[count.index].id"                                          = 1
+        "  default_pool_id = huaweicloud_elb_pool.console_https[count.index].id"                                 = 1
+        "  default_pool_id = huaweicloud_elb_pool.console_http[count.index].id"                                  = 1
+        "  pool_id     = huaweicloud_elb_pool.https[count.index].id"                                             = 1
+        "  pool_id     = huaweicloud_elb_pool.http[count.index].id"                                              = 1
+        "  pool_id     = huaweicloud_elb_pool.console_https[count.index].id"                                     = 1
+        "  pool_id     = huaweicloud_elb_pool.console_http[count.index].id"                                      = 1
+        "  edge_addresses = { for i, c in local.region_keys : c => huaweicloud_vpc_eip.elb_primary[i].address }" = 1
+        "      load_balancer_ipv4 = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address"                    = 1
+        "          edgeAddress     = local.edge_addresses[c]"                                                    = 1
+      } : length([for l in split("\n", file("${path.module}/main.tf")) : l if l == want]) == n],
+      [for want, n in {
+        "  value       = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address" = 1
+        "  value       = local.edge_addresses"                                     = 1
+      } : length([for l in split("\n", file("${path.module}/outputs.tf")) : l if l == want]) == n],
+    ))
+    error_message = "NET-184: a per-region line of main.tf or outputs.tf changed or is missing (the mock cannot tell region a from region b, so these lines are held as written): a balancer, address, listener or monitor must use its own index, edge_addresses gateway address i, load_balancer_ip and the output the primary's."
   }
 }

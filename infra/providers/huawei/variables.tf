@@ -476,18 +476,20 @@ variable "marketplace_enabled" {
 # ── #4053 console gateway isolation toggle (Refs #4431 #4212) ──────────────
 # When true (the canonical default), the Sovereign provisions the DEDICATED
 # console ELB (huaweicloud_elb_loadbalancer.console + its own EIP/pools/
-# listeners/members/monitors) so the console./api./marketplace. front doors
+# listeners/monitors) so the console./api./marketplace. front doors
 # ride an isolated cilium-gateway-console whose CEC can never be poisoned by a
-# half-converged app on the shared gateway (#4053).
+# half-converged app on the shared gateway (#4053). NET-184: one console ELB
+# and EIP PER REGION, as the gateway ELB (elb_primary); the region's cloud
+# controller (kit slot 55c) gives each only its own region's edge nodes as
+# members.
 #
 # When false, the dedicated console ELB stack is NOT created → the Sovereign
-# consumes ONE FEWER public EIP. #4686 — the gateway ELB (elb_primary) is
-# removed and the shared gateway serves on the primary CP-node EIP directly,
-# so the wildcard consumes NO extra EIP; the per-Sovereign EIP budget is now
-# cp + nat (+ console EIP only when isolation is on). The
+# consumes ONE FEWER public EIP PER REGION; the per-region EIP budget is
+# cp + nat + gateway ELB (+ console ELB only when isolation is on). The
 # console_load_balancer_ip output resolves EMPTY when isolation is off, which
 # the catalyst-api DNS-writer (sovereign_dns_records.go recordTargetIP, test-
-# covered) collapses onto load_balancer_ip (now the CP EIP) for every record —
+# covered) collapses onto load_balancer_ip (the primary region's gateway ELB
+# EIP) for every record —
 # and bp-catalyst-platform re-parents the catalyst-ui/catalyst-api HTTPRoutes
 # onto the shared cilium-gateway (SOVEREIGN_CONSOLE_GATEWAY substitute) so the
 # console still resolves (no #4070-shape 404). This is the seam that lets a
@@ -495,7 +497,7 @@ variable "marketplace_enabled" {
 # for those provs; production stays byte-identical on the 'true' default.
 variable "console_isolation_enabled" {
   type        = string
-  description = "When 'true' (canonical default) the Sovereign provisions the dedicated console ELB + EIP (#4053 gateway isolation). 'false' drops the console ELB stack (one fewer EIP; console front doors collapse onto load_balancer_ip — the primary CP-node EIP the shared cilium-gateway serves on per #4686) — used by tight-free-EIP single-region validation provs. Set from catalyst-api Request.ConsoleIsolationEnabled."
+  description = "When 'true' (canonical default) the Sovereign provisions the dedicated console ELB + EIP (#4053 gateway isolation). 'false' drops the console ELB stack (one fewer EIP per region; console front doors collapse onto load_balancer_ip — the primary region's gateway ELB EIP) — used by tight-free-EIP single-region validation provs. Set from catalyst-api Request.ConsoleIsolationEnabled."
   default     = "true"
   validation {
     condition     = contains(["true", "false"], var.console_isolation_enabled)
@@ -706,8 +708,10 @@ variable "variables" {
 # were 31443/31080 placeholders that catalyst-api repointed post-convergence
 # (#4690/#4691). 1.16.x's hostNetwork bind bug (envoy NACK'd privileged host
 # binds) is fixed in 1.19, which removes the nodePort from the path entirely.
-# catalyst-api's post_handover_gateway_elb.go now only heals member-set drift
-# (node churn), always at these same ports.
+# Since NET-184 this module holds no member: it uses these ports for the
+# health monitors, and each region's in-Sovereign cloud controller
+# (cmd/cloud-controller, kit slot 55c) writes the members, that region's edge
+# nodes, at the same ports.
 variable "gateway_member_port_https" {
   type        = number
   description = "Gateway ELB HTTPS pool member port — the host port cilium-envoy binds on every node via gateway-api hostNetwork (cilium 1.19.3). Durable; matches the Gateway listener port."
@@ -768,42 +772,13 @@ variable "provider_api_cidrs" {
   }
 }
 
-variable "secondary_region_lb_weight" {
-  type        = number
-  default     = 1
-  description = <<-EOT
-    Gateway and console ELB member weight of the nodes of the SECONDARY regions
-    (indexes 1..N of `regions`); the primary region's members carry
-    local.gateway_lb_primary_weight (1), and the default keeps the two equal.
-
-    The cloud's balancer admits every region's entry points, each member at the
-    same positive weight. Which region SERVES a request is decided inside the
-    platform (Gateway API routes, the secondary edge of kit slot 13e forwarding
-    to the primary's backends over the cluster mesh, ADR-0015 placement), not
-    at the cloud's balancer.
-  EOT
-
-  # A weight of 0 can never be applied through this module: the huaweicloud
-  # provider (1.92.0 to 1.100.0) sends `weight` through utils.ValueIgnoreEmpty
-  # on create and on update (huaweicloud/services/elb/resource_huaweicloud_elb_member.go
-  # lines 202 and 371), which turns 0 into nil and drops the key; the cloud then
-  # applies its default of 1, the read stores 1, and every later plan shows the
-  # same in-place change (acceptance check CLD-G12, gate run 44903143049: 24
-  # members). A member at 0 would also never serve, not even with the primary
-  # region gone (#6837's own measurement), and nothing raises it at a failover.
-  validation {
-    condition     = var.secondary_region_lb_weight >= 1 && var.secondary_region_lb_weight <= 100 && floor(var.secondary_region_lb_weight) == var.secondary_region_lb_weight
-    error_message = "secondary_region_lb_weight must be an integer from 1 to 100. 0 cannot be applied: the huaweicloud provider passes the member weight through utils.ValueIgnoreEmpty on create and update (resource_huaweicloud_elb_member.go lines 202 and 371), which drops a 0, so the cloud keeps its default of 1 and every later plan shows the drift."
-  }
-}
-
 # NET-181: the edge node pool of every region, added beside the current entry.
 # Each region gets `count` nodes with no public address, in a security group of
 # their own that admits only the four gateway host ports from anywhere and
 # everything from the cluster mesh. They join k3s as agents labelled
 # catalyst.openova.io/node-role=edge and tainted catalyst.openova.io/edge=true
-# (NoSchedule), and they are members of the four gateway and console balancer
-# pools beside the existing nodes, at the same weight rule.
+# (NoSchedule), and they are the only members of their region's gateway and
+# console balancer pools, which the region's cloud controller writes (NET-184).
 variable "edge_pool" {
   type = object({
     size  = string

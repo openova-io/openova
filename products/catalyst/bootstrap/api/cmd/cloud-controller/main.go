@@ -3,9 +3,12 @@
 //
 // It watches the Nodes that match --member-selector (empty: every node). On
 // the add or delete of such a node, or a change of its internal addresses, it
-// converges the members of both load balancers of the Sovereign — "gateway"
-// at the host ports 443/80 and "console" at 8443/8080 — to the internal
-// addresses of those nodes, through the cloud adapter --provider. When
+// converges the members of both load balancers of its own region — "gateway"
+// at the host ports 443/80 and "console" at 8443/8080 — to exactly the
+// internal addresses of those nodes, through the cloud adapter --provider.
+// The load balancers are found by their exact names, built from
+// --sovereign-fqdn, --deployment-id, --region-key and --primary-region-key
+// (the kit's SOVEREIGN_REGION_KEY and SOVEREIGN_PRIMARY_REGION). When
 // --route-cronjob (namespace/name) is set it also starts one Job of that
 // CronJob, so the pod routes follow the same event. It runs no timer: a
 // failed reconcile is retried by the work queue's backoff.
@@ -35,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -55,6 +59,12 @@ type settings struct {
 	routeCronJob *types.NamespacedName
 	insecureTLS  string
 	namespace    string
+	deployment   string
+	regionKey    string
+	primaryKey   string
+	// sweepPeers is --sweep-peer-region-members: false unless the flag says
+	// true.
+	sweepPeers bool
 }
 
 // parseSettings reads the flags and the environment and refuses a start that
@@ -68,6 +78,10 @@ func parseSettings(args []string, getenv func(string) string) (settings, error) 
 	selector := flags.String("member-selector", "", "the label selector of the member nodes; empty: every node")
 	routeCronJob := flags.String("route-cronjob", "", "namespace/name of the CronJob of the route reconciler; empty: start no Job")
 	insecureTLS := flags.String("cloud-api-insecure-tls", "", "true or false: whether the cloud API's certificate is left unchecked")
+	deployment := flags.String("deployment-id", "", "the Sovereign's deployment id, which names its load balancers")
+	regionKey := flags.String("region-key", "", "this region's key (SOVEREIGN_REGION_KEY): its load balancers are the ones the controller converges")
+	primaryKey := flags.String("primary-region-key", "", "the primary region's key (SOVEREIGN_PRIMARY_REGION): the primary region's load balancers carry no region code")
+	sweepPeers := flags.Bool("sweep-peer-region-members", false, "remove the members of the other regions from this region's load balancers; false: leave every member outside this region's node network")
 	if err := flags.Parse(args); err != nil {
 		return settings{}, err
 	}
@@ -81,12 +95,22 @@ func parseSettings(args []string, getenv func(string) string) (settings, error) 
 		credsDir:    *credsDir,
 		insecureTLS: *insecureTLS,
 		namespace:   strings.TrimSpace(getenv("POD_NAMESPACE")),
+		deployment:  strings.TrimSpace(*deployment),
+		regionKey:   strings.TrimSpace(*regionKey),
+		primaryKey:  strings.TrimSpace(*primaryKey),
+		sweepPeers:  *sweepPeers,
 	}
 	switch {
 	case s.provider == "":
 		return settings{}, fmt.Errorf("--provider is required")
 	case s.fqdn == "":
 		return settings{}, fmt.Errorf("--sovereign-fqdn is required")
+	case s.deployment == "":
+		return settings{}, fmt.Errorf("--deployment-id is required")
+	case s.regionKey == "":
+		return settings{}, fmt.Errorf("--region-key is required")
+	case s.primaryKey == "":
+		return settings{}, fmt.Errorf("--primary-region-key is required")
 	case s.credsDir == "":
 		return settings{}, fmt.Errorf("--credentials-dir is required")
 	case s.insecureTLS != "true" && s.insecureTLS != "false":
@@ -122,6 +146,30 @@ func frontDoors(provider string) (providers.FrontDoorReconciler, error) {
 	return doors, nil
 }
 
+// reconciler builds the node reconciler from the settings: c is the manager's
+// cached client, live its API reader.
+func (s settings) reconciler(c client.Client, live client.Reader, doors providers.FrontDoorReconciler) *Reconciler {
+	return &Reconciler{
+		Client:           c,
+		Nodes:            c,
+		Live:             live,
+		Doors:            doors,
+		Selector:         s.selector,
+		CredentialsDir:   s.credsDir,
+		InsecureTLS:      s.insecureTLS,
+		SovereignFQDN:    s.fqdn,
+		CloudRegion:      s.region,
+		DeploymentID:     s.deployment,
+		RegionKey:        s.regionKey,
+		PrimaryRegionKey: s.primaryKey,
+		Namespace:        s.namespace,
+		RouteCronJob:     s.routeCronJob,
+		// The default leaves the other regions' members (make before break).
+		SweepPeerRegionMembers: s.sweepPeers,
+		Now:                    time.Now,
+	}
+}
+
 func run(args []string) error {
 	s, err := parseSettings(args, os.Getenv)
 	if err != nil {
@@ -155,20 +203,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	r := &Reconciler{
-		Client:         mgr.GetClient(),
-		Nodes:          mgr.GetClient(),
-		Live:           mgr.GetAPIReader(),
-		Doors:          doors,
-		Selector:       s.selector,
-		CredentialsDir: s.credsDir,
-		InsecureTLS:    s.insecureTLS,
-		SovereignFQDN:  s.fqdn,
-		CloudRegion:    s.region,
-		Namespace:      s.namespace,
-		RouteCronJob:   s.routeCronJob,
-		Now:            time.Now,
-	}
+	r := s.reconciler(mgr.GetClient(), mgr.GetAPIReader(), doors)
 	if err := r.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the node controller: %w", err)
 	}

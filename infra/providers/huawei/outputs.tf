@@ -14,8 +14,8 @@ output "control_plane_ip" {
 }
 
 output "load_balancer_ip" {
-  description = "Public EIP the wildcard *.<fqdn> + app DNS A-records point at. #4690 / #4686 foundation-fix — this is the RESTORED gateway ELB's OWN routable EIP (huaweicloud_vpc_eip.elb_primary). The ELB does TCP passthrough public :443/:80 → node:443/:80, the durable cilium-envoy hostNetwork host ports (§854 — NodePorts FORBIDDEN; the former ELB→nodePort shape of #4690/#4691 was retired by the cilium 1.19.3 bump). It is DISTINCT from control_plane_ip above (the CP-node EIP, a Huawei 1:1 NAT that is externally unreachable — the #4687 option-B wrongly pointed DNS there, verified hw208). tofu seeds correct members at Phase-0; catalyst-api only heals member-set drift from node churn post-convergence (post_handover_gateway_elb.go) — ports never change."
-  value       = huaweicloud_vpc_eip.elb_primary.publicip.0.ip_address
+  description = "Public EIP the wildcard *.<fqdn> + app DNS A-records point at. #4690 / #4686 foundation-fix — this is the RESTORED gateway ELB's OWN routable EIP (huaweicloud_vpc_eip.elb_primary). The ELB does TCP passthrough public :443/:80 → node:443/:80, the durable cilium-envoy hostNetwork host ports (§854 — NodePorts FORBIDDEN; the former ELB→nodePort shape of #4690/#4691 was retired by the cilium 1.19.3 bump). It is DISTINCT from control_plane_ip above (the CP-node EIP, a Huawei 1:1 NAT that is externally unreachable — the #4687 option-B wrongly pointed DNS there, verified hw208). NET-184: every region has a gateway ELB of its own (elb_primary[i]); this is the PRIMARY region's one, elb_primary[0]. This module holds no member: each region's in-Sovereign cloud controller (kit slot 55c) writes its own balancer's members, that region's edge nodes only."
+  value       = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address
 }
 
 # #4053 — public EIP of the dedicated CONSOLE ELB. console./api.<fqdn> point
@@ -108,8 +108,17 @@ output "control_plane_ips_per_region" {
   }
 }
 
-# NET-181: an extra of this module, not the reserved contract output
-# edge_addresses (it joins the contract with its reader).
+# NET-184: the public address of each region's own gateway ELB, by region
+# code; network_registry.regions[].edgeAddress takes the same map. The name is
+# reserved in PROVIDER-INTERFACE.md and joins the contract when shared code
+# reads it; until then it is an extra of this module.
+output "edge_addresses" {
+  description = "Public EIP of each region's own gateway ELB (huaweicloud_vpc_eip.elb_primary[i]), keyed by region code. The region's cloud controller gives that ELB only the region's own edge nodes as members (NET-184)."
+  value       = local.edge_addresses
+}
+
+# NET-181: an extra of this module (private edge addresses; the public ones
+# are edge_addresses above).
 output "edge_ips_per_region" {
   description = "Private IPs of each region's edge node pool (NET-181), keyed by region code. Edge nodes have no EIP: the gateway and console balancers reach them at these addresses."
   value = {

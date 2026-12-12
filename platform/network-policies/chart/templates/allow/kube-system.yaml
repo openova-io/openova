@@ -12,8 +12,9 @@ On the host network, so selected by no pod policy and covered by the
 entities host and remote-node instead: the Cilium agent, cilium-envoy and
 cilium-operator (cilium 1.19.3 templates/cilium-agent/daemonset.yaml line
 836, cilium-envoy/daemonset.yaml line 220, cilium-operator/deployment.yaml
-line 280), the mesh proxy (templates/clustermesh-proxy-daemonset.yaml line
-81) and the cloud controller of a provider pack that has one.
+line 280) and the mesh proxy (templates/clustermesh-proxy-daemonset.yaml line
+81). The cloud controller of the cloud's controller chart (kit slot 55c) is
+a pod network pod, selected by its component label below.
 In: every pod and node asks CoreDNS (label k8s-app=kube-dns) on 53 over UDP
 and TCP (the cluster DNS of every pod; the DNS rule of
 baseline-default-deny), the only rule of the chart that names the entity
@@ -48,8 +49,11 @@ policy-cidr-match-mode is nodes, which no file of the tree sets (cilium
 values.yaml line 2557 leaves policyCIDRMatchMode empty;
 platform/cilium/chart/values.yaml and kit slot 01 do not name it); the
 VPC route reconciler calls the cloud's VPC API
-(templates/vpc-podcidr-route-reconciler.yaml line 159) on the ranges of
-providerAPICIDRs.
+(templates/vpc-podcidr-route-reconciler.yaml line 159) and the cloud
+controller of kit slot 55c (component label cloud-controller,
+the one writer of the load-balancer members, NET-184) calls the cloud's
+load-balancer API (templates/cloud-controller.yaml), each on 443 to the
+ranges of providerAPICIDRs, by the same form of rule.
 */ -}}
 {{- define "allow.kube-system.rules" }}
 ingress:
@@ -107,6 +111,10 @@ pods:
     {{- end }}
 {{- with .Values.providerAPICIDRs }}
   - matchLabels: {app.kubernetes.io/component: vpc-podcidr-route-reconciler}
+    egress:
+      - toCIDR: {{ toJson . }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/component: cloud-controller}
     egress:
       - toCIDR: {{ toJson . }}
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]

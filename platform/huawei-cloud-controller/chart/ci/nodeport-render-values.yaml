@@ -1,6 +1,7 @@
 # Read by scripts/check-no-nodeports.sh and chart/tests/render.sh. At its defaults this chart
 # renders nothing (enabled false), so the guard renders it a second time with these values,
-# which switch on both its templates and fill the required values with placeholders.
+# which switch on both its templates and fill the required values with placeholders. The cloud
+# controller's image is the chart's own pin (values.yaml, the catalyst-api pin line).
 enabled: true
 cloud: render-test.example.test
 huaweiAccessKey: render-test-ak
@@ -8,6 +9,8 @@ huaweiSecretKey: render-test-sk
 huaweiProjectId: render-test-project
 huaweiRegion: render-test-region
 cloudController:
-  image: render-test.example.test/catalyst-api:render-test
   sovereignFQDN: render-test.example.test
   cloudAPIInsecureTLS: "false"
+  deploymentID: render-test-deployment
+  regionKey: hw-render-test-b-rtz-prod
+  primaryRegionKey: hw-render-test-a-rtz-prod

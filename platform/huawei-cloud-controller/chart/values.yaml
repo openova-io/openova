@@ -30,24 +30,54 @@ huaweiProjectId: ""
 huaweiRegion: ""
 
 # The cloud controller (templates/cloud-controller.yaml): the members of the
-# gateway and console load balancers follow the Node events. It renders only
-# when the chart is switched on and `image` is set, and it reads the credential
-# Secret of the route reconciler.
+# gateway and console load balancers follow the Node events. It renders
+# whenever the chart is switched on: it is the one writer of the members (the
+# OpenTofu module creates the pools empty), so it cannot be off. It reads the
+# credential Secret of the route reconciler.
 cloudController:
-  # The catalyst-api image that carries /usr/local/bin/cloud-controller. Empty:
-  # the controller is not installed.
-  image: ""
-  # The label selector of the member nodes. The edge nodes are the only
-  # load-balancer members, as tofu seeds them at the provisioning.
+  # The catalyst-api image that carries /usr/local/bin/cloud-controller. The
+  # tag line is written by the build, not by hand: the deploy step of
+  # .github/workflows/catalyst-build.yaml ("Update SHA tags in values.yaml and
+  # deployment manifests") rewrites the line that ends with the marker
+  # `# catalyst-api pin` to the build's short SHA, in the same commit that moves
+  # the umbrella's catalyst-api tag (products/catalyst/chart/values.yaml), so
+  # both name the same build. tools/guards/cmd/build-pins proves that its sed
+  # matches exactly this one line.
+  image:
+    repository: "ghcr.io/openova-io/openova/catalyst-api"
+    tag: "9b60783"  # catalyst-api pin
+  # The label selector of the member nodes. The edge nodes of this region are
+  # the only load-balancer members; this controller is their one writer (tofu
+  # creates the pools empty and declares no member).
   memberSelector: "catalyst.openova.io/node-role=edge"
-  # Required when the image is set, no default. The Sovereign's domain, which
-  # names its load balancers; the release sets it from ${SOVEREIGN_FQDN}.
+  # Required when the chart is switched on, no default. The Sovereign's domain,
+  # which names its load balancers; the release sets it from ${SOVEREIGN_FQDN}.
   sovereignFQDN: ""
-  # Required when the image is set, no default: "true" or "false", whether the
-  # cloud API's certificate is left unchecked; the release sets it from
-  # ${CLOUD_API_INSECURE_TLS}.
+  # Required when the chart is switched on, no default: "true" or "false",
+  # whether the cloud API's certificate is left unchecked; the release sets it
+  # from ${CLOUD_API_INSECURE_TLS}.
   cloudAPIInsecureTLS: ""
+  # Required when the chart is switched on, no default. They name this region's
+  # load balancers exactly: the deployment id, this region's key
+  # hw-<region code>-rtz-prod and the primary region's key; the release sets
+  # them from ${SOVEREIGN_DEPLOYMENT_ID}, ${SOVEREIGN_REGION_KEY} and
+  # ${SOVEREIGN_PRIMARY_REGION}.
+  deploymentID: ""
+  regionKey: ""
+  primaryRegionKey: ""
   # The name of a CronJob in kube-system of which the controller starts one Job
   # on each member change. Empty: none (the route reconciler of this chart is a
   # Deployment that reconciles on its own).
   routeCronJob: ""
+  # Make before break. false (the default; the kit's slot does not set it): the
+  # controller owns only its own region's members. It reads this region's node
+  # network (nodeCIDR) from the ConfigMap flux-system/sovereign-network-registry
+  # that the parent writes into every region at the hand-over, leaves every
+  # member whose address is outside it (a member of another region, as an
+  # existing Sovereign's shared load balancer still holds them) and removes a
+  # stale member inside it; without that network a pass removes no member.
+  # true: it also removes the other regions' members,
+  # so each pool holds exactly this region's edge nodes. Set it in Git only
+  # after every region's own door serves (docs/RUNBOOKS.md §2.21, "Hand-over of the
+  # load-balancer members to the per-region controllers").
+  sweepPeerRegionMembers: false

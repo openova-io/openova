@@ -102,7 +102,7 @@ These names are reserved. Each joins the contract in the work package that adds 
 |---|---|---|---|
 | `edge_pool` | variable | object({size = string, count = number}) | NET-181 |
 | `region_separation` | output | string | NET-210 |
-| `edge_addresses` | output | map(string) | NET-184 |
+| `edge_addresses` | output | map(string) | The work package that adds its reader. NET-184 adds it to the reference module as an extra; no shared code reads it yet, and shared code takes the same addresses from `network_registry` (`regions[].edgeAddress`) |
 
 Not in the contract: `sovereign_fqdn`, `console_url`, `gitops_repo_url`, `gitops_repo_url_out`, `kubeconfig_path`, `s3_buckets`, `region_primary`, `region_secondaries`, `worker_ips_per_region` and the object-storage outputs. Shared code reads none of them. A module may keep them as extras.
 

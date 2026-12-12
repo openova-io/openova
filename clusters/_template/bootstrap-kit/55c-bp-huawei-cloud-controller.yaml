@@ -73,6 +73,22 @@ spec:
     # Sovereign whose first boot came before CLD-162 holds the same value
     # under its former key, read here only when the new key is absent.
     cloud: ${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}
+    # The three values that name this region's load balancers exactly (NET-184),
+    # from the Sovereign's variables every region's cloud-init already writes
+    # (infra/providers/_shared/cloudinit-control-plane.tftpl: SOVEREIGN_DEPLOYMENT_ID,
+    # SOVEREIGN_REGION_KEY = hw-<region code>-rtz-prod, SOVEREIGN_PRIMARY_REGION =
+    # the first region's key). The controller renders whenever the release is
+    # on: it is the one writer of the members. Its image is the chart's own pin
+    # (values.yaml, the catalyst-api pin line, written by the build), so this
+    # release sets none. The Sovereign's domain and the TLS value of the cloud
+    # API come from the same variables as in slot 13f (sovereignFqdn,
+    # cloudApiInsecureTls of bp-catalyst-platform).
+    cloudController:
+      sovereignFQDN: ${SOVEREIGN_FQDN}
+      cloudAPIInsecureTLS: "${CLOUD_API_INSECURE_TLS}"
+      deploymentID: "${SOVEREIGN_DEPLOYMENT_ID}"
+      regionKey: "${SOVEREIGN_REGION_KEY}"
+      primaryRegionKey: "${SOVEREIGN_PRIMARY_REGION}"
   valuesFrom:
     # The region: the key main.tf writes into cloud-credentials on every Huawei
     # Sovereign, old and new, the source the job read in bp-cilium. Not in
