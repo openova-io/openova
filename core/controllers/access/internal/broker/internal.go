@@ -17,6 +17,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -30,12 +31,19 @@ import (
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 )
 
-// Signal is what the agent of one session reported.
+// Signal is what the agent of one session reported. TokenAccessor names the
+// OpenBao token of the session pod's mount (kind database, ACC-132): the
+// reconciler revokes it at close, and with it the lease of the session's
+// database user.
 type Signal struct {
 	Ready, Closed        bool
 	CredentialID, Reason string
+	TokenAccessor        string
 	Connections          int32 // the tunnels the broker opened (ACC-107)
 }
+
+// tokenAccessor is the form of an OpenBao token accessor the broker accepts.
+var tokenAccessor = regexp.MustCompile(`^[A-Za-z0-9.-]{1,128}$`)
 
 type entry struct {
 	sig     Signal
@@ -126,20 +134,25 @@ func (h *Internal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, "method-not-allowed", "POST only")
 		return
 	}
-	var body struct{ CredentialID, Reason *string }
+	var body struct{ CredentialID, Reason, TokenAccessor *string }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&body)
 	var report func(*Signal)
 	switch {
 	case err != nil:
+	case body.TokenAccessor != nil && !tokenAccessor.MatchString(*body.TokenAccessor):
 	case route == "ready" && body.Reason == nil && body.CredentialID != nil && *body.CredentialID != "" && len(*body.CredentialID) <= 256:
 		report = func(s *Signal) { s.Ready, s.CredentialID = true, *body.CredentialID }
 	case route == "closed" && body.CredentialID == nil && body.Reason != nil && slices.Contains(accessv1.EndReasons, *body.Reason):
 		report = func(s *Signal) { s.Closed, s.Reason = true, *body.Reason }
 	}
+	if report != nil && body.TokenAccessor != nil {
+		ready := report
+		report = func(s *Signal) { ready(s); s.TokenAccessor = *body.TokenAccessor }
+	}
 	if report == nil {
-		fail(w, http.StatusBadRequest, "bad-body", "ready takes {credentialID}, closed takes {reason}, one of the end reasons")
+		fail(w, http.StatusBadRequest, "bad-body", "ready takes {credentialID, tokenAccessor?}, closed takes {reason, tokenAccessor?}, one of the end reasons")
 		return
 	}
 	s, podIP, err := h.find(r.Context(), types.UID(uid))

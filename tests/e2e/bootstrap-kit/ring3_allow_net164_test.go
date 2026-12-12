@@ -216,6 +216,10 @@ var n164Edges = []n164Edge{
 	// A session pod of the access plane to the exec proxy's access leg (kind
 	// pod); its egress is judged by its fence: no allow object selects it.
 	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
+	// A session pod of kind database runs in the target's namespace (ACC-132)
+	// and its guacd execs psql through the same leg: the proxy's pods entry
+	// admits the session label of any namespace of this region's cluster.
+	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
 	// The broker's tunnel to a session pod's agent (ACC-107): the access
 	// controller's pods entry, by the session label in any namespace of this
 	// region's cluster (ACC-131), and the session pod's fence.
@@ -296,7 +300,10 @@ var n164EgressOnly = []n164Edge{
 // of the ring; the plain pods of catalyst, powerdns and org-services, to
 // the peers only some of their pods reach (the list pods); the pods of
 // guacamole that are not session pods, to the exec proxy's access leg; a
-// session pod, to the plain pods of catalyst-system on that port; and a pod
+// session pod, to the plain pods of catalyst-system on that port; the access
+// leg from a plain pod of a target's namespace, from a session pod of the peer
+// region and on another port (ACC-132: the session label of this region's
+// cluster alone reaches it from outside guacamole); and a pod
 // of the sign-on gate but the guacamole one, to the access controller.
 var n164Unconfigured = []n164Edge{
 	{from: "org-services", to: "keycloak", port: 8080},
@@ -319,6 +326,9 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "catalyst-system", port: 8080},
 	{from: "guacamole", to: "catalyst-system", port: 8443},
 	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system", port: 8443},
+	{from: "acme", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
+	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443, peer: true},
+	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 22},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "default", to: "keycloak", port: 8080},
 	{from: "default", to: "oidc-gate", port: 4180},

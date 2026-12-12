@@ -44,11 +44,19 @@ spec:
                   message: spec.pod is required when spec.kind is pod, and forbidden otherwise
                 - rule: "(self.kind == 'ssh') == has(self.ssh)"
                   message: spec.ssh is required when spec.kind is ssh, and forbidden otherwise
+                # ACC-132
+                - rule: "(self.kind == 'database') == has(self.database)"
+                  message: spec.database is required when spec.kind is database, and forbidden otherwise
+                # A session's database user dies with the session's login to OpenBao, which lives one hour; the
+                # default maxDuration (1h) is too long, so a target of kind database names its own. The API server
+                # fills the defaults (policy {}, maxDuration 1h) before it checks a rule, so both fields are present.
+                - rule: "self.kind != 'database' || duration(self.policy.maxDuration) <= duration('55m')"
+                  message: spec.policy.maxDuration must be at most 55m when spec.kind is database
               properties:
                 kind:
                   type: string
-                  enum: [pod, ssh]
-                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session.
+                  enum: [pod, ssh, database]
+                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session; database is a database entered with its command-line client, as a user made for the session alone.
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.kind is immutable}
                 displayName: {type: string, minLength: 1, maxLength: 80, description: The name the console shows. Default the object's name.}
@@ -90,6 +98,36 @@ spec:
                       maxLength: 8192
                       pattern: '^[^\r\n]*$'
                       description: The machine's key as one known_hosts line; absent, the session accepts the key the machine presents.
+                # ACC-132: the session's sidecar reads db/creds/<namespace>.access-session.<database>.<mode>.
+                database:
+                  type: object
+                  required: [cluster, database, modes]
+                  description: |
+                    A PostgreSQL database of a CloudNativePG cluster of the target's own namespace, whose
+                    OpenBao binder issues the service account access-session one dynamic user for each
+                    mode. A session runs psql as that user through a sidecar that holds it; the client
+                    never sees the password.
+                  properties:
+                    engine: {type: string, enum: [postgresql], default: postgresql, description: The database engine.}
+                    cluster:
+                      type: string
+                      minLength: 1
+                      maxLength: 50
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      description: The CloudNativePG cluster; a session connects to its service <cluster>-rw.
+                    database:
+                      type: string
+                      minLength: 1
+                      maxLength: 50
+                      pattern: '^[a-z_][a-z0-9_]*$'
+                      description: The database, as the binder names it.
+                    modes:
+                      type: array
+                      minItems: 1
+                      maxItems: 2
+                      x-kubernetes-list-type: set
+                      items: {type: string, enum: [ro, rw]}
+                      description: The modes a grant may name as its account; ro reads, rw also writes.
                 policy:
                   type: object
                   default: {}
@@ -109,7 +147,7 @@ spec:
                       default: 1h
                       pattern: '^([0-9]+(h|m|s))+$'
                       maxLength: 16
-                      description: The longest window of a grant, a duration from 5m to 12h.
+                      description: The longest window of a grant, a duration from 5m to 12h; at most 55m for kind database.
                       x-kubernetes-validations:
                         - rule: duration(self) >= duration('5m') && duration(self) <= duration('12h')
                           message: spec.policy.maxDuration must be from 5m to 12h

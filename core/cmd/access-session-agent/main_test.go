@@ -161,16 +161,22 @@ func (w *world) seen() []call {
 
 func (w *world) run(t *testing.T) (net.Listener, <-chan int) {
 	t.Helper()
+	return w.runWith(t, context.Background(), func(*options) {})
+}
+
+// runWith runs the agent until ctx ends, with the options more changes.
+func (w *world) runWith(t *testing.T, ctx context.Context, more func(*options)) (net.Listener, <-chan int) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	o := options{config: filepath.Join(w.dir, "config.json"), guacd: w.guacd.Addr().String(),
+		rec: w.rec, creds: w.creds, listeners: []net.Listener{ln}, pause: 10 * time.Millisecond, giveUp: 2 * time.Second, settle: 100 * time.Millisecond,
+		used: func() (float64, error) { return 0.1, nil }, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	more(&o)
 	code := make(chan int, 1)
-	go func() {
-		code <- run(context.Background(), options{config: filepath.Join(w.dir, "config.json"), guacd: w.guacd.Addr().String(),
-			rec: w.rec, creds: w.creds, listeners: []net.Listener{ln}, pause: 10 * time.Millisecond, giveUp: 2 * time.Second, settle: 100 * time.Millisecond,
-			used: func() (float64, error) { return 0.1, nil }, log: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	}()
+	go func() { code <- run(ctx, o) }()
 	return ln, code
 }
 
@@ -276,6 +282,207 @@ func TestRecordingOff(t *testing.T) {
 	calls := w.seen()
 	if len(calls) != 2 || !strings.HasSuffix(calls[0].path, "/ready") || calls[1].body != `{"reason":"user"}` {
 		t.Fatalf("the calls are %+v, want ready and closed only", calls)
+	}
+}
+
+// dbUser is the database user the binder issued, the credential identifier
+// of a session of kind database.
+const dbUser, dbAccessor = "v-session-ro-abc", "Xy7.ab-3"
+
+// newDatabaseWorld is newWorld for a session of kind database, recording off.
+func newDatabaseWorld(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t, 0)
+	path := filepath.Join(w.dir, "config.json")
+	b, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["kind"] = "database"
+	if b, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	w.write(t, path, string(b))
+	w.write(t, filepath.Join(w.creds, "db-username"), dbUser+"\n")
+	w.write(t, filepath.Join(w.creds, "db-accessor"), dbAccessor+"\n")
+	return w
+}
+
+// endpoint plays PgBouncer or the tool's process: it accepts every
+// connection and holds it until the test closes it.
+type endpoint struct {
+	ln    net.Listener
+	conns chan net.Conn
+}
+
+func listen(t *testing.T, addr string) *endpoint {
+	t.Helper()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &endpoint{ln: ln, conns: make(chan net.Conn, 8)}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		for {
+			select {
+			case c := <-e.conns:
+				_ = c.Close()
+			default:
+				return
+			}
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			e.conns <- c
+		}
+	}()
+	return e
+}
+
+// held returns the connection the agent holds to e.
+func (e *endpoint) held(t *testing.T) net.Conn {
+	t.Helper()
+	select {
+	case c := <-e.conns:
+		return c
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent did not connect in 10 seconds")
+	}
+	return nil
+}
+
+// freeAddr is a loopback address on which nothing listens.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+// waitFor waits up to 10 seconds for n calls to the ingest.
+func (w *world) waitFor(t *testing.T, n int) []call {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if calls := w.seen(); len(calls) >= n {
+			return calls
+		}
+	}
+	t.Fatalf("the ingest got %+v, want %d calls", w.seen(), n)
+	return nil
+}
+
+// TestDatabaseNotReadyWhilePoolerOrToolRefuses: guacd accepts from the start,
+// but a session of kind database posts nothing while PgBouncer (or the tool)
+// does not accept, and posts ready with the database user once it does.
+func TestDatabaseNotReadyWhilePoolerOrToolRefuses(t *testing.T) {
+	for _, late := range []string{"pooler", "tool"} {
+		t.Run(late, func(t *testing.T) {
+			w := newDatabaseWorld(t)
+			addr := map[string]string{"pooler": freeAddr(t), "tool": freeAddr(t)}
+			for n, a := range addr {
+				if n != late {
+					listen(t, a)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			_, code := w.runWith(t, ctx, func(o *options) { o.pooler, o.tool, o.start = addr["pooler"], addr["tool"], 30*time.Second })
+			time.Sleep(time.Second)
+			if calls := w.seen(); len(calls) != 0 {
+				t.Fatalf("with the %s not accepting the agent called %+v; want nothing", late, calls)
+			}
+			listen(t, addr[late])
+			base := "/internal/v1/sessions/" + uid
+			if first := w.waitFor(t, 1)[0]; first != (call{"POST", base + "/ready", "", `{"credentialID":"` + dbUser + `","tokenAccessor":"` + dbAccessor + `"}`}) {
+				t.Fatalf("the first call is %+v, want ready with the database user", first)
+			}
+			cancel()
+			if c := exitCode(t, code); c != 0 {
+				t.Fatalf("exit code %d", c)
+			}
+			if calls := w.seen(); len(calls) != 2 || calls[1].body != `{"reason":"operator","tokenAccessor":"`+dbAccessor+`"}` {
+				t.Fatalf("the calls are %+v, want ready and closed with reason operator", calls)
+			}
+		})
+	}
+}
+
+// TestDatabaseStartFailsWhenPoolerNeverAccepts: a start that does not
+// complete within its bound ends the session with start-failed, never ready.
+func TestDatabaseStartFailsWhenPoolerNeverAccepts(t *testing.T) {
+	w := newDatabaseWorld(t)
+	tool := listen(t, "127.0.0.1:0")
+	_, code := w.runWith(t, context.Background(), func(o *options) {
+		o.pooler, o.tool, o.start = freeAddr(t), tool.ln.Addr().String(), 500*time.Millisecond
+	})
+	if c := exitCode(t, code); c != 0 {
+		t.Fatalf("exit code %d", c)
+	}
+	if calls := w.seen(); len(calls) != 1 || calls[0].body != `{"reason":"start-failed","tokenAccessor":"`+dbAccessor+`"}` {
+		t.Fatalf("the calls are %+v, want closed with reason start-failed only", calls)
+	}
+}
+
+// TestDatabaseReadyWhenPoolerAndToolAccept: with both up the session is
+// ready, and a pod stopped as a whole (SIGTERM while PgBouncer's connection
+// closes) ends with the controller's reason, operator.
+func TestDatabaseReadyWhenPoolerAndToolAccept(t *testing.T) {
+	w := newDatabaseWorld(t)
+	pooler, tool := listen(t, "127.0.0.1:0"), listen(t, "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, code := w.runWith(t, ctx, func(o *options) {
+		o.pooler, o.tool, o.start = pooler.ln.Addr().String(), tool.ln.Addr().String(), 30*time.Second
+	})
+	if first := w.waitFor(t, 1)[0]; first.path != "/internal/v1/sessions/"+uid+"/ready" || first.body != `{"credentialID":"`+dbUser+`","tokenAccessor":"`+dbAccessor+`"}` {
+		t.Fatalf("the first call is %+v, want ready with the database user", first)
+	}
+	_ = pooler.held(t).Close()
+	cancel()
+	if c := exitCode(t, code); c != 0 {
+		t.Fatalf("exit code %d", c)
+	}
+	if calls := w.seen(); len(calls) != 2 || calls[1].body != `{"reason":"operator","tokenAccessor":"`+dbAccessor+`"}` {
+		t.Fatalf("the calls are %+v, want ready and closed with reason operator", calls)
+	}
+}
+
+// TestDatabaseEndOfPoolerOrToolEndsSession: when db-proxy's PgBouncer or the
+// tool's process ends, the connection the agent holds closes and the session
+// ends with pooler-ended or tool-ended.
+func TestDatabaseEndOfPoolerOrToolEndsSession(t *testing.T) {
+	for _, n := range []struct{ name, reason string }{{"pooler", "pooler-ended"}, {"tool", "tool-ended"}} {
+		t.Run(n.name, func(t *testing.T) {
+			w := newDatabaseWorld(t)
+			ep := map[string]*endpoint{"pooler": listen(t, "127.0.0.1:0"), "tool": listen(t, "127.0.0.1:0")}
+			_, code := w.runWith(t, context.Background(), func(o *options) {
+				o.pooler, o.tool, o.start = ep["pooler"].ln.Addr().String(), ep["tool"].ln.Addr().String(), 30*time.Second
+			})
+			if first := w.waitFor(t, 1)[0]; !strings.HasSuffix(first.path, "/ready") {
+				t.Fatalf("the first call is %+v, want ready", first)
+			}
+			_ = ep[n.name].held(t).Close()
+			if c := exitCode(t, code); c != 0 {
+				t.Fatalf("exit code %d", c)
+			}
+			if calls := w.seen(); len(calls) != 2 || calls[1].body != `{"reason":"`+n.reason+`","tokenAccessor":"`+dbAccessor+`"}` {
+				t.Fatalf("the calls are %+v, want ready and closed with reason %s", calls, n.reason)
+			}
+		})
 	}
 }
 

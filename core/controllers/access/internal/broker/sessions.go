@@ -172,6 +172,9 @@ func offered(t *accessv1.AccessTarget) string {
 	if t.Spec.Kind == accessv1.KindSSH && t.Spec.SSH != nil && len(t.Spec.SSH.Principals) > 0 {
 		return "the accounts " + strings.Join(t.Spec.SSH.Principals, ", ")
 	}
+	if t.Spec.Kind == accessv1.KindDatabase && t.Spec.Database != nil && len(t.Spec.Database.Modes) > 0 {
+		return "the modes " + strings.Join(t.Spec.Database.Modes, ", ")
+	}
 	return "no account"
 }
 

@@ -269,7 +269,11 @@ and verifies with transit key access-recordings. ACC-131, with the SSH
 authority (engines.ssh): access-session may also be issued a certificate by
 the SSH role of a target of its own namespace (acc.<namespace>.<target>, the
 identity template), and access-binder writes and removes those roles, the ones
-named acc.* and no other. */ -}}
+named acc.* and no other. ACC-132: access-binder revokes, by its accessor, the
+token of a database session's pod when the session closes; the session's
+database user is a lease of that token and is dropped with it. It looks the
+accessor up first and revokes it only when OpenBao names it a login of the role
+access-session-db, of that pod's service account and namespace. */ -}}
 {{- define "openbao.policy.access-session" -}}
 path "pki/issue/access-exec-self" {
   capabilities = ["update"]
@@ -290,6 +294,12 @@ path "transit/sign/access-recordings" {
   capabilities = ["update"]
 }
 path "transit/verify/access-recordings" {
+  capabilities = ["update"]
+}
+path "auth/token/revoke-accessor" {
+  capabilities = ["update"]
+}
+path "auth/token/lookup-accessor" {
   capabilities = ["update"]
 }
 {{- if .boot.ssh }}
@@ -848,9 +858,15 @@ controller of bp-machine-operations, both of namespace machine-ops. */ -}}
   (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* ACC-105: the session pods, service account access-session (in any
 namespace with policies workload and access-session, in namespace guacamole
-with access-session-platform), and the access controller of guacamole. */ -}}
+with access-session-platform), and the access controller of guacamole.
+ACC-132: access-session-db, the same account and policies for a session of
+kind database, whose dynamic database user is a lease of the mount's login
+token and dies with it: the controller revokes the token when the session
+closes, and the token lives 55 minutes at most, the longest such session, so
+the user never outlives the session's maximum. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "access-session" "sa" "access-session" "ns" "*" "policies" (list "workload" "access-session") "ttl" "5m" "max" "10m" "aud" "openbao")
+  (dict "name" "access-session-db" "sa" "access-session" "ns" "*" "policies" (list "workload" "access-session") "ttl" "55m" "max" "55m" "aud" "openbao")
   (dict "name" "access-session-platform" "sa" "access-session" "ns" "guacamole" "policies" (list "access-session-platform") "ttl" "5m" "max" "10m" "aud" "openbao")
   (dict "name" "access-binder" "sa" "access-controller" "ns" "guacamole" "policies" (list "access-binder") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* SEC-259: the birth and seed Jobs of an Organization's namespace, bound

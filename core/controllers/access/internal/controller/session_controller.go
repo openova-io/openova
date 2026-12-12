@@ -70,6 +70,14 @@ type SessionReconciler struct {
 	Signer            recording.SignVerifier
 	KeyVersion        int
 	Sovereign, Region string
+
+	// Tokens looks up the OpenBao token whose accessor a database session's
+	// pod reports, and revokes it at the session's close, and with it the
+	// lease of the session's database user (ACC-132).
+	Tokens interface {
+		LookupAccessor(ctx context.Context, accessor string) (meta map[string]string, created time.Time, known bool, err error)
+		RevokeAccessor(ctx context.Context, accessor string) error
+	}
 }
 
 // recordingGrace is how long the store may refuse a session's chunks before
@@ -95,13 +103,22 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 	before, sig := s.DeepCopy().Status, r.Signals.Get(s.UID)
+	// The end of a session waits for nothing but the cluster: an accessor
+	// OpenBao cannot look up now keeps its error, the state switch runs, and
+	// the error is returned after it, so the work queue tries again and the
+	// agent, unanswered, posts its report again (ACC-132). A Closing session
+	// takes the accessor in close, before the revoke.
+	var taken error
+	if !ended && phase != accessv1.PhaseClosing { // with ready, or with closed if the pod never got ready
+		taken = r.take(ctx, &s, sig.TokenAccessor, now)
+	}
 	var wait time.Duration
 	var err error
 	switch {
 	case ended:
 		wait, err = r.expire(ctx, &s, now)
 	case phase == accessv1.PhaseClosing:
-		wait, err = r.close(ctx, &s, now)
+		wait, err = r.close(ctx, &s, sig.TokenAccessor, now)
 	case !s.DeletionTimestamp.IsZero():
 		end(&s, accessv1.EndOperator, now)
 	case phase == "" || phase == accessv1.PhasePending:
@@ -112,8 +129,8 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err == nil && !equality.Semantic.DeepEqual(before, s.Status) {
 		err = r.Status().Update(ctx, &s) // a new phase wakes the next pass
 	}
-	if err != nil {
-		return ctrl.Result{}, err
+	if err = errors.Join(err, taken); err != nil {
+		return ctrl.Result{}, err // the reports stay unanswered: the agent sends them again
 	}
 	final := s.Status.Phase == accessv1.PhaseClosed || s.Status.Phase == accessv1.PhaseFailed
 	r.Signals.Applied(s.UID, sig, final)
@@ -420,20 +437,31 @@ func (r *SessionReconciler) getGrant(ctx context.Context, s *accessv1.AccessSess
 }
 
 // close removes the pod first; once it is gone, the mount class, then the
-// policy; then it seals the recording; then the session is Closed, or Failed
-// when it never started. The objects are in the pod's namespace; a session
+// policy; then it revokes the OpenBao token of a database session's pod;
+// then it seals the recording; then the session is Closed, or Failed when it
+// never started. Every close kind ends here. The objects are in the pod's namespace; a session
 // that ended before its pod was stored may have left some in the controller's
 // namespace (kind pod) or in its own (the kinds whose pod runs beside the
-// target), so both are cleared.
-func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession, now time.Time) (time.Duration, error) {
+// target), so both are cleared. An accessor the pod reported and the session
+// has not taken yet is taken first; OpenBao failing to look it up stops
+// nothing but the revoke: the pod still goes, and the session stays Closing,
+// its end reason set, until the accessor is taken and revoked (ACC-132).
+func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession, reported string, now time.Time) (time.Duration, error) {
+	taken := r.take(ctx, s, reported, now)
 	namespaces := []string{r.Env.AccessNamespace, s.Namespace}
 	if s.Status.PodRef != nil {
 		namespaces = []string{s.Status.PodRef.Namespace}
 	}
 	for _, ns := range slices.Compact(namespaces) {
 		if wait, gone, err := r.clear(ctx, s, types.NamespacedName{Namespace: ns, Name: kinds.Name(s)}, now); !gone || err != nil {
-			return wait, err
+			return wait, errors.Join(err, taken)
 		}
+	}
+	if taken != nil {
+		return 0, taken // the session stays Closing until its accessor is looked up
+	}
+	if err := r.revoke(ctx, s, now); err != nil {
+		return 0, err // the session stays Closing until its database user is revoked
 	}
 	if done, retry, err := r.seal(ctx, s, now); !done || err != nil {
 		return retry, err // the session stays Closing until its recording is sealed
@@ -446,6 +474,139 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 		s.Status.Phase = accessv1.PhaseFailed
 	}
 	return r.TTL, nil
+}
+
+// revoke revokes the OpenBao token of a database session's pod once the pod
+// is gone (so no rotation of its mount logs in again), and with it the lease
+// of the session's database user, whose revocation ends its connections and
+// drops it (ACC-132). A second revoke of the accessor is harmless. Without an
+// accessor (another kind, or a pod that never reported one) there is nothing
+// to revoke: the token's lifetime, the kind's maximum duration, bounds the user.
+// The report lives in the controller's memory only: a restart after the pod is
+// gone loses an accessor not taken yet, and a database session then closes
+// with that logged.
+func (r *SessionReconciler) revoke(ctx context.Context, s *accessv1.AccessSession, now time.Time) error {
+	if s.Status.TokenAccessor == "" {
+		if s.Status.PodRef != nil && !refused(s) && r.database(ctx, s) {
+			log.FromContext(ctx).Info("nothing to revoke: no token accessor of the session's pod was taken; the login's own end (55 minutes) bounds the session's database user",
+				"session", client.ObjectKeyFromObject(s))
+		}
+		return nil
+	}
+	if meta.IsStatusConditionTrue(s.Status.Conditions, accessv1.ConditionRevoked) {
+		return nil
+	}
+	if r.Tokens == nil {
+		return errors.New("the session holds a token accessor and no OpenBao client revokes it")
+	}
+	if err := r.Tokens.RevokeAccessor(ctx, s.Status.TokenAccessor); err != nil {
+		return fmt.Errorf("revoke the token of the session's database user: %w", err)
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: accessv1.ConditionRevoked, Status: metav1.ConditionTrue, Reason: "TokenRevoked",
+		Message: "the OpenBao token of the session's pod is revoked, and the lease of its database user with it", LastTransitionTime: metav1.NewTime(now)})
+	return nil
+}
+
+// reasonAccessorRefused marks a session whose pod reported an accessor that is
+// not a login of the pod; it is looked up once, and never kept or revoked.
+const reasonAccessorRefused = "AccessorRefused"
+
+// database says whether the session's target is of kind database, or can no
+// longer be read (it may have been).
+func (r *SessionReconciler) database(ctx context.Context, s *accessv1.AccessSession) bool {
+	var t accessv1.AccessTarget
+	err := r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.TargetRef.Name}, &t)
+	return err != nil || t.Spec.Kind == accessv1.KindDatabase
+}
+
+// take takes the accessor a session's pod reported, once: a session's
+// accessor is set once and never replaced, so a second, different report is
+// refused and logged, the first one kept; an accessor another session of the
+// cluster holds is refused and logged without asking OpenBao (the
+// controller's own sessions say it); any other is looked up (adopt).
+func (r *SessionReconciler) take(ctx context.Context, s *accessv1.AccessSession, reported string, now time.Time) error {
+	switch {
+	case reported == "" || reported == s.Status.TokenAccessor || refused(s):
+		return nil
+	case s.Status.TokenAccessor != "":
+		log.FromContext(ctx).Info("refused a second, different token accessor the session's pod reports: a session's accessor is set once; the first is kept and revoked",
+			"session", client.ObjectKeyFromObject(s), "kept", s.Status.TokenAccessor, "reported", reported)
+		return nil
+	}
+	var all accessv1.AccessSessionList
+	if err := r.List(ctx, &all); err != nil {
+		return fmt.Errorf("list the sessions to check the token accessor the session's pod reports: %w", err)
+	}
+	for _, o := range all.Items {
+		if o.UID != s.UID && o.Status.TokenAccessor == reported {
+			r.refuse(ctx, s, now, "it is the token accessor of another session", "other", client.ObjectKeyFromObject(&o))
+			return nil
+		}
+	}
+	return r.adopt(ctx, s, reported, now)
+}
+
+// adopt keeps the accessor a session's pod reports only once OpenBao names it
+// a token of this session's own login: of login role kinds.DatabaseRole, of
+// the session pod's service account, in the pod's namespace (the metadata a
+// Kubernetes login writes, openbao.Client.LookupAccessor), created no earlier
+// than the session's pod. The controller's
+// right to revoke by accessor is not limited to one role, so an accessor of
+// any other token (another component's, another role's, another namespace's,
+// an older one, or one OpenBao does not know) is refused, logged with the session's name,
+// and never revoked (ACC-132). A lookup OpenBao does not answer is tried again.
+func (r *SessionReconciler) adopt(ctx context.Context, s *accessv1.AccessSession, accessor string, now time.Time) error {
+	if r.Tokens == nil {
+		return errors.New("the session's pod reports a token accessor and no OpenBao client looks it up")
+	}
+	m, created, known, err := r.Tokens.LookupAccessor(ctx, accessor)
+	if err != nil {
+		return fmt.Errorf("look up the token accessor the session's pod reports: %w", err)
+	}
+	if !known || s.Status.PodRef == nil || m["role"] != kinds.DatabaseRole || m["service_account_name"] != SessionServiceAccount ||
+		m["service_account_namespace"] != s.Status.PodRef.Namespace {
+		r.refuse(ctx, s, now, "it is no login of this session's pod", "known", known, "role", m["role"], "serviceAccount", m["service_account_namespace"]+"/"+m["service_account_name"])
+		return nil
+	}
+	born := s.CreationTimestamp.Time
+	var pod corev1.Pod
+	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: s.Status.PodRef.Namespace, Name: s.Status.PodRef.Name}, &pod); err == nil {
+		born = later(born, pod.CreationTimestamp.Time)
+	} else if !apierrors.IsNotFound(err) {
+		return err
+	}
+	if created.Before(born.Truncate(time.Second)) {
+		r.refuse(ctx, s, now, "its token was created before the session's pod", "created", created, "pod", born)
+		return nil
+	}
+	s.Status.TokenAccessor = accessor
+	return nil
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// refuse logs a refused accessor and marks the session, which then takes no
+// other: the token's lifetime bounds the session's database user.
+func (r *SessionReconciler) refuse(ctx context.Context, s *accessv1.AccessSession, now time.Time, why string, kv ...any) {
+	log.FromContext(ctx).Info("refused the token accessor the session's pod reports: "+why+"; it is never revoked", append([]any{"session", client.ObjectKeyFromObject(s)}, kv...)...)
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
+		Type:               accessv1.ConditionRevoked,
+		Status:             metav1.ConditionFalse,
+		Reason:             reasonAccessorRefused,
+		Message:            "the token accessor the session's pod reported is refused (" + why + "); it is not revoked, the token's lifetime bounds the session's database user",
+		LastTransitionTime: metav1.NewTime(now),
+	})
+}
+
+// refused holds once the session's pod reported an accessor adopt refused.
+func refused(s *accessv1.AccessSession) bool {
+	c := meta.FindStatusCondition(s.Status.Conditions, accessv1.ConditionRevoked)
+	return c != nil && c.Reason == reasonAccessorRefused
 }
 
 // clear removes the session's objects named key in key's namespace: the pod

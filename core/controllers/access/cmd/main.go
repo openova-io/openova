@@ -195,10 +195,11 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 		return nil, err
 	}
 	env := kinds.Env{AccessNamespace: sessionNS, ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: limit,
-		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT")},
+		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT"),
+			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL")},
 		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
 	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals,
-		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion}
+		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
 	return r, r.SetupWithManager(mgr)
 }
 
@@ -234,8 +235,9 @@ func (c *recordingFlags) open() (recording.S3, openbao.Transit, error) {
 	return recording.S3{Dir: c.bindingDir}, openbao.Transit{Client: c.client(), Key: c.transitKey, Version: c.keyVersion}, nil
 }
 
-// client is the controller's own OpenBao login: it signs the manifests and
-// writes the SSH roles of the targets of kind ssh.
+// client is the controller's own OpenBao login: it signs the manifests,
+// writes the SSH roles of the targets of kind ssh and revokes, at its close,
+// the token of a database session's pod (ACC-132).
 func (c *recordingFlags) client() *openbao.Client {
 	return &openbao.Client{Addr: c.openbaoAddr, Role: c.openbaoRole, TokenFile: c.tokenFile}
 }

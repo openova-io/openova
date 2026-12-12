@@ -85,12 +85,13 @@ checks:
 - id: ACC-G08
   title: Database session without a visible credential
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Database session without a visible credential
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-132
 - id: ACC-G09
   title: Organization isolation

@@ -7,12 +7,17 @@
 #       caller's own namespace>.*), access-session-platform (update on
 #       pki/issue/access-exec), access-binder (update on
 #       transit/sign/access-recordings and transit/verify/access-recordings,
-#       and, ACC-131, create, update and delete on ssh/roles/acc.*); none of
+#       ACC-132, update on auth/token/lookup-accessor and
+#       auth/token/revoke-accessor and no other token path, and, ACC-131, create, update and delete on ssh/roles/acc.*); none of
 #       them names sys/, and no other ssh/ path.
 #   A2  auth roles of kubernetes/, payloads exactly: access-session (service
 #       account access-session, any namespace, policies workload and
 #       access-session), access-session-platform (access-session of
 #       guacamole, policy access-session-platform), both 5m and at most 10m;
+#       ACC-132, access-session-db (the account and policies of
+#       access-session, 55m and at most 55m: a session of kind database lasts
+#       at most 55 minutes and its database user dies with the token, which
+#       the controller revokes at the close by its accessor);
 #       access-binder (access-controller of guacamole only, policy
 #       access-binder, 15m and at most 1h); each takes only a token for
 #       audience openbao.
@@ -24,7 +29,7 @@
 #       reconciler to fill in).
 #   A4  transit key access-recordings: ed25519, not exportable.
 #   A5  the ops that name access, once each and in order: the three policies,
-#       the transit key, the two PKI roles, the three auth roles; pki/ and
+#       the transit key, the two PKI roles, the four auth roles; pki/ and
 #       transit/ are mounted before their objects; the reconciler's grant
 #       covers the PKI roles and the transit key it writes.
 #   A6  chart defaults (pki off): policies and auth roles, no PKI role of the
@@ -96,12 +101,19 @@ P_BINDER_BASE='path "transit/sign/access-recordings" {
 }
 path "transit/verify/access-recordings" {
   capabilities = ["update"]
+}
+path "auth/token/revoke-accessor" {
+  capabilities = ["update"]
+}
+path "auth/token/lookup-accessor" {
+  capabilities = ["update"]
 }'
 P_BINDER="$P_BINDER_BASE"'
 path "ssh/roles/acc.*" {
   capabilities = ["create", "update", "delete"]
 }'
 R_SESSION='{"bound_service_account_names":["access-session"],"bound_service_account_namespaces":["*"],"policies":["workload","access-session"],"ttl":"5m","max_ttl":"10m","audience":"openbao"}'
+R_SESSION_DB='{"bound_service_account_names":["access-session"],"bound_service_account_namespaces":["*"],"policies":["workload","access-session"],"ttl":"55m","max_ttl":"55m","audience":"openbao"}'
 R_PLATFORM='{"bound_service_account_names":["access-session"],"bound_service_account_namespaces":["guacamole"],"policies":["access-session-platform"],"ttl":"5m","max_ttl":"10m","audience":"openbao"}'
 R_BINDER='{"bound_service_account_names":["access-controller"],"bound_service_account_namespaces":["guacamole"],"policies":["access-binder"],"ttl":"15m","max_ttl":"1h","audience":"openbao"}'
 EXEC='"allow_any_name":true,"enforce_hostnames":false,"client_flag":true,"server_flag":false,"key_type":"ec","key_bits":256,"ttl":"5m","max_ttl":"10m","no_store":true'
@@ -114,6 +126,7 @@ write transit/keys/access-recordings
 write pki/roles/access-exec
 write pki/roles/access-exec-self
 write auth/kubernetes/role/access-session
+write auth/kubernetes/role/access-session-db
 write auth/kubernetes/role/access-session-platform
 write auth/kubernetes/role/access-binder'
 
@@ -127,8 +140,9 @@ for pair in "access-session:$P_SESSION" "access-session-platform:$P_PLATFORM" "a
   [ "$n" = 0 ] && pass "policy $name names no sys/ path" || fail "policy $name has $n lines on sys/"
 done
 
-echo "[bp-openbao] A2: the three auth roles"
+echo "[bp-openbao] A2: the four auth roles"
 same "role access-session" "$d/p/auth.kubernetes.role.access-session.json" "$R_SESSION"
+same "role access-session-db: 55 minutes at most, the longest session of kind database" "$d/p/auth.kubernetes.role.access-session-db.json" "$R_SESSION_DB"
 same "role access-session-platform" "$d/p/auth.kubernetes.role.access-session-platform.json" "$R_PLATFORM"
 same "role access-binder: access-controller of guacamole alone" "$d/p/auth.kubernetes.role.access-binder.json" "$R_BINDER"
 
@@ -144,7 +158,7 @@ same "transit key access-recordings" "$d/p/transit.keys.access-recordings.json" 
 echo "[bp-openbao] A5: order, once each, the reconciler's grant"
 for r in primary secondary; do
   got="$(grep -F access "$tmp/$r/manifest" || true)"
-  [ "$got" = "$ORDER" ] && pass "$r: the nine ops of the access plane, once each, in order" || fail "$r: the ops naming access are: $(tr '\n' ';' <<<"$got")"
+  [ "$got" = "$ORDER" ] && pass "$r: the ten ops of the access plane, once each, in order" || fail "$r: the ops naming access are: $(tr '\n' ';' <<<"$got")"
   before "$tmp/$r" "secrets-mount sys/mounts/pki" "write pki/roles/access-exec" "$r: pki/ is mounted before role access-exec"
   before "$tmp/$r" "secrets-mount sys/mounts/transit" "write transit/keys/access-recordings" "$r: transit/ is mounted before key access-recordings"
 done
@@ -172,4 +186,4 @@ for pair in "access-session:$P_SESSION_BASE" "access-session-platform:$P_PLATFOR
 done
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao access plane"; exit 1; fi
-echo "PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), three auth roles, two PKI roles and the transit key of ACC-105"
+echo "PASS: bp-openbao access plane — three policies (with the SSH lines of ACC-131 when the SSH authority is on), four auth roles (access-session-db of ACC-132), two PKI roles and the transit key of ACC-105"

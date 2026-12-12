@@ -239,3 +239,24 @@ func TestCredentialID(t *testing.T) {
 		t.Error("kind database without the user file gave a credential identifier")
 	}
 }
+
+// TestTokenAccessor: kind database reports the accessor of its token, trimmed;
+// a missing or empty file is an error; the other kinds report none (ACC-132).
+func TestTokenAccessor(t *testing.T) {
+	dir, empty := t.TempDir(), t.TempDir()
+	write(t, dir, "db-accessor", []byte("Xy7.ab-3\n"))
+	write(t, empty, "db-accessor", []byte(" \n"))
+	db, pod := *podConfig(0, true), podConfig(0, true)
+	db.Kind = "database"
+	if got, err := TokenAccessor(&db, dir); err != nil || got != "Xy7.ab-3" {
+		t.Errorf("kind database: got %q, %v", got, err)
+	}
+	for _, d := range []string{empty, t.TempDir()} {
+		if got, err := TokenAccessor(&db, d); err == nil {
+			t.Errorf("kind database without an accessor gave %q", got)
+		}
+	}
+	if got, err := TokenAccessor(pod, dir); err != nil || got != "" {
+		t.Errorf("kind pod: got %q, %v", got, err)
+	}
+}

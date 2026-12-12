@@ -58,7 +58,7 @@ func client(t *testing.T, answers ...int) (*Client, *ingest) {
 
 func TestReadyRetriesUntilTaken(t *testing.T) {
 	c, in := client(t, 503, 503, 204)
-	if err := c.Ready(context.Background(), "01:02:ab"); err != nil {
+	if err := c.Ready(context.Background(), "01:02:ab", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := call{"POST", "/internal/v1/sessions/" + uid + "/ready", "", `{"credentialID":"01:02:ab"}`}
@@ -67,10 +67,28 @@ func TestReadyRetriesUntilTaken(t *testing.T) {
 	}
 }
 
+// TestAccessorIsSent: kind database sends the accessor of the pod's token with
+// ready and with closed, so the controller can revoke it at the close (ACC-132).
+func TestAccessorIsSent(t *testing.T) {
+	c, in := client(t, 204, 204)
+	if err := c.Ready(context.Background(), "v-user", "Xy7.ab-3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Closed(context.Background(), "user", "Xy7.ab-3"); err != nil {
+		t.Fatal(err)
+	}
+	base := "/internal/v1/sessions/" + uid
+	want := []call{{"POST", base + "/ready", "", `{"credentialID":"v-user","tokenAccessor":"Xy7.ab-3"}`},
+		{"POST", base + "/closed", "", `{"reason":"user","tokenAccessor":"Xy7.ab-3"}`}}
+	if got := in.seen(); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestRefusalIsNotRetried(t *testing.T) {
 	c, in := client(t, 403)
 	var refused *Refused
-	if err := c.Closed(context.Background(), "user"); !errors.As(err, &refused) || refused.Status != 403 {
+	if err := c.Closed(context.Background(), "user", ""); !errors.As(err, &refused) || refused.Status != 403 {
 		t.Fatalf("got %v, want the refusal 403", err)
 	}
 	if n := len(in.seen()); n != 1 {

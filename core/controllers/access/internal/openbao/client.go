@@ -43,6 +43,39 @@ func (c *Client) Write(ctx context.Context, path string, in any) error {
 	return c.do(ctx, http.MethodPost, path, in, nil)
 }
 
+// RevokeAccessor revokes the token an accessor names, and every lease that
+// token created (ACC-132: the session's database user). OpenBao answers 204,
+// or 200 with a warning for an accessor it does not know: a second revoke is
+// no error.
+func (c *Client) RevokeAccessor(ctx context.Context, accessor string) error {
+	return c.Write(ctx, "auth/token/revoke-accessor", map[string]string{"accessor": accessor})
+}
+
+// LookupAccessor gives the metadata of the token an accessor names: for a
+// Kubernetes login of the pinned OpenBao (v2.7.2), role,
+// service_account_name, service_account_namespace, service_account_uid and
+// service_account_secret_name (internal/builtin/credential/kubernetes/
+// path_login.go, the token's Metadata; internal/vault/token_store.go,
+// handleUpdateLookupAccessor answers them as data.meta), and the token's
+// creation time (data.creation_time, unix seconds). An accessor OpenBao does
+// not know is answered 400 "invalid accessor": known is false, no error.
+func (c *Client) LookupAccessor(ctx context.Context, accessor string) (meta map[string]string, created time.Time, known bool, err error) {
+	var out struct {
+		Data struct {
+			Meta         map[string]string `json:"meta"`
+			CreationTime int64             `json:"creation_time"`
+		} `json:"data"`
+	}
+	status, err := c.send(ctx, http.MethodPost, "auth/token/lookup-accessor", map[string]string{"accessor": accessor}, &out)
+	if status == http.StatusBadRequest {
+		return nil, time.Time{}, false, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	return out.Data.Meta, time.Unix(out.Data.CreationTime, 0).UTC(), true, nil
+}
+
 // Delete deletes path (below /v1/), logged in; a path that is already gone is
 // no error. OpenBao answers 404 for a path that holds nothing, and 403 for one
 // this login is not served at all: a region whose OpenBao has no SSH engine

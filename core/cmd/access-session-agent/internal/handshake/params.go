@@ -107,6 +107,22 @@ func CredentialID(c *config.Config, dir string) (string, error) {
 	return "", fmt.Errorf("kind %q has no credential identifier", c.Kind)
 }
 
+// TokenAccessor is, for kind database, the accessor of the pod's OpenBao token
+// from the file db-accessor, never a secret: the controller revokes the token
+// by it at the close, and the session's database user with it (ACC-132). The
+// other kinds hold no database user and report none.
+func TokenAccessor(c *config.Config, dir string) (string, error) {
+	if c.Kind != "database" {
+		return "", nil
+	}
+	b, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "db-accessor")))
+	accessor := strings.TrimSpace(string(b))
+	if err == nil && accessor == "" {
+		err = errors.New("the file db-accessor is empty")
+	}
+	return accessor, err
+}
+
 // serial writes a serial number as OpenBao does: hexadecimal bytes joined by colons.
 func serial(b []byte) string {
 	if len(b) == 0 {

@@ -150,3 +150,94 @@ func TestTransitLogin(t *testing.T) {
 		t.Errorf("no signature: %v", err)
 	}
 }
+
+// TestRevokeAccessor (ACC-132): the revoke of a session's token is a logged-in
+// write of the accessor to auth/token/revoke-accessor; OpenBao's answer to an
+// accessor it does not know (200 and a warning) is no error, a refusal is.
+func TestRevokeAccessor(t *testing.T) {
+	now := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var in map[string]string
+		_ = json.Unmarshal(raw, &in)
+		switch {
+		case r.URL.Path == "/v1/auth/kubernetes/login":
+			_, _ = w.Write([]byte(`{"auth":{"client_token":"s.tok1","lease_duration":900}}`))
+		case r.Method != http.MethodPost || r.URL.Path != "/v1/auth/token/revoke-accessor" || r.Header.Get("X-Vault-Token") != "s.tok1":
+			http.NotFound(w, r)
+		case in["accessor"] == "known":
+			seen = append(seen, in["accessor"])
+			w.WriteHeader(http.StatusNoContent)
+		case in["accessor"] == "gone":
+			seen = append(seen, in["accessor"])
+			_, _ = w.Write([]byte(`{"warnings":["No token found with this accessor"]}`))
+		default:
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("eyJ.sa.token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &openbao.Client{Addr: srv.URL, Role: "access-binder", TokenFile: file, Now: func() time.Time { return now }}
+	for _, a := range []string{"known", "gone"} {
+		if err := c.RevokeAccessor(ctx, a); err != nil {
+			t.Errorf("revoke %s: %v", a, err)
+		}
+	}
+	if err := c.RevokeAccessor(ctx, "other"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("a refused revoke: %v; want the 403", err)
+	}
+	if strings.Join(seen, ",") != "known,gone" {
+		t.Errorf("OpenBao saw the revokes %v", seen)
+	}
+}
+
+// TestLookupAccessor (ACC-132): the lookup of a reported accessor is a
+// logged-in write to auth/token/lookup-accessor and gives the token's
+// metadata (data.meta, as OpenBao v2.7.2 answers it for a Kubernetes login);
+// an accessor OpenBao does not know (400, "invalid accessor") is unknown and
+// no error; a refusal (403) is an error, so the controller asks again.
+func TestLookupAccessor(t *testing.T) {
+	now := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var in map[string]string
+		_ = json.Unmarshal(raw, &in)
+		switch {
+		case r.URL.Path == "/v1/auth/kubernetes/login":
+			_, _ = w.Write([]byte(`{"auth":{"client_token":"s.tok1","lease_duration":900}}`))
+		case r.Method != http.MethodPost || r.URL.Path != "/v1/auth/token/lookup-accessor" || r.Header.Get("X-Vault-Token") != "s.tok1":
+			http.NotFound(w, r)
+		case in["accessor"] == "known":
+			_, _ = w.Write([]byte(`{"data":{"accessor":"known","creation_time":1795183200,"id":"","policies":["default","workload","access-session"],` +
+				`"meta":{"role":"access-session-db","service_account_name":"access-session","service_account_namespace":"alpha",` +
+				`"service_account_uid":"u-1","service_account_secret_name":""}}}`))
+		case in["accessor"] == "unknown":
+			http.Error(w, `{"errors":["invalid accessor"]}`, http.StatusBadRequest)
+		default:
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("eyJ.sa.token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &openbao.Client{Addr: srv.URL, Role: "access-binder", TokenFile: file, Now: func() time.Time { return now }}
+	meta, created, known, err := c.LookupAccessor(ctx, "known")
+	if err != nil || !known || meta["role"] != "access-session-db" || meta["service_account_name"] != "access-session" || meta["service_account_namespace"] != "alpha" {
+		t.Errorf("a known accessor: %v %v %v", meta, known, err)
+	}
+	if !created.Equal(now) {
+		t.Errorf("the token's creation time %v; want %v (data.creation_time)", created, now)
+	}
+	if meta, _, known, err := c.LookupAccessor(ctx, "unknown"); err != nil || known || meta != nil {
+		t.Errorf("an unknown accessor: %v %v %v; want unknown and no error", meta, known, err)
+	}
+	if _, _, known, err := c.LookupAccessor(ctx, "other"); err == nil || known || !strings.Contains(err.Error(), "403") {
+		t.Errorf("a refused lookup: %v %v; want the 403", known, err)
+	}
+}

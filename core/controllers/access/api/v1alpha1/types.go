@@ -17,7 +17,23 @@ const (
 	// KindSSH is a machine entered over SSH with a short-lived certificate
 	// that the OpenBao SSH engine signs for each session (ACC-131).
 	KindSSH = "ssh"
+	// KindDatabase is a database entered with a command-line client; the
+	// session's own sidecar holds a dynamic user that the OpenBao database
+	// engine issues for the session's mode (ACC-132).
+	KindDatabase = "database"
 )
+
+// The database engines and the modes of a target of kind database.
+const (
+	EnginePostgreSQL = "postgresql"
+	ModeReadOnly     = "ro"
+	ModeReadWrite    = "rw"
+)
+
+// DatabaseMaxDuration is the longest window and session a target of kind
+// database allows: a session's sidecar reads the dynamic user once, under a
+// login to OpenBao that lives one hour, so the session ends before that login does.
+const DatabaseMaxDuration = 55 * time.Minute
 
 // Condition types of an AccessTarget.
 const (
@@ -55,11 +71,28 @@ type AccessTarget struct {
 
 // AccessTargetSpec is the desired state of a target.
 type AccessTargetSpec struct {
-	Kind        string       `json:"kind"`
-	DisplayName string       `json:"displayName,omitempty"`
-	Pod         *PodTarget   `json:"pod,omitempty"`
-	SSH         *SSHTarget   `json:"ssh,omitempty"`
-	Policy      TargetPolicy `json:"policy,omitempty"`
+	Kind        string          `json:"kind"`
+	DisplayName string          `json:"displayName,omitempty"`
+	Pod         *PodTarget      `json:"pod,omitempty"`
+	SSH         *SSHTarget      `json:"ssh,omitempty"`
+	Database    *DatabaseTarget `json:"database,omitempty"`
+	Policy      TargetPolicy    `json:"policy,omitempty"`
+}
+
+// DatabaseTarget names a database of a CloudNativePG cluster in the target's
+// own namespace and the modes a grant may name: ro or rw, each the dynamic
+// user the database engine issues for (service account access-session, this
+// database, that mode).
+type DatabaseTarget struct {
+	Engine   string   `json:"engine,omitempty"`
+	Cluster  string   `json:"cluster"`
+	Database string   `json:"database"`
+	Modes    []string `json:"modes"`
+}
+
+// Allows reports whether account is one of the target's modes.
+func (d *DatabaseTarget) Allows(account string) bool {
+	return account != "" && slices.Contains(d.Modes, account)
 }
 
 // PodTarget names the pods of the target's own namespace that may be entered.
@@ -245,14 +278,16 @@ func (t *AccessTarget) BreakGlassAllowed() bool {
 
 // OffersAccount reports whether a grant or a session may name account on the
 // target: a target of kind pod offers no account, one of kind ssh offers its
-// principals and a grant or session on it names one of them, and a kind this
-// version does not know offers nothing.
+// principals and one of kind database its modes, and a grant or session on
+// either names one of them; a kind this version does not know offers nothing.
 func (t *AccessTarget) OffersAccount(account string) bool {
 	switch t.Spec.Kind {
 	case KindPod:
 		return account == ""
 	case KindSSH:
 		return t.Spec.SSH != nil && t.Spec.SSH.Allows(account)
+	case KindDatabase:
+		return t.Spec.Database != nil && t.Spec.Database.Allows(account)
 	}
 	return false
 }
@@ -352,6 +387,11 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 		s := *in.Spec.SSH
 		s.Principals = slices.Clone(s.Principals)
 		out.Spec.SSH = &s
+	}
+	if in.Spec.Database != nil {
+		d := *in.Spec.Database
+		d.Modes = slices.Clone(d.Modes)
+		out.Spec.Database = &d
 	}
 	if r := in.Spec.Policy.Approval.Required; r != nil {
 		v := *r
@@ -458,6 +498,9 @@ const (
 	EndRecordingFailed = "recording-failed"
 
 	EndTargetDeleted, EndBreakGlassWithdrawn, EndNotInGrant = "target-deleted", "break-glass-withdrawn", "not-in-grant"
+	// EndPoolerEnded, EndToolEnded: the agent of a session of kind database
+	// saw its container db-proxy, or its container tool, end.
+	EndPoolerEnded, EndToolEnded = "pooler-ended", "tool-ended"
 
 	ConditionIssued = "CredentialIssued"
 )
@@ -465,7 +508,7 @@ const (
 // EndReasons are the values of status.endReason.
 var EndReasons = []string{"user", "idle", "expired", "grant-suspended", "grant-deleted", "operator", "review",
 	"recording-failed", "recording-volume-full", "start-failed", "pod-failed", "credential-expired",
-	"target-deleted", "break-glass-withdrawn", "not-in-grant"}
+	"target-deleted", "break-glass-withdrawn", "not-in-grant", "pooler-ended", "tool-ended"}
 
 // AccessSession is one person's session on a target, under a grant. It lives
 // in the namespace of its target; only the access controller writes it.
@@ -509,6 +552,9 @@ const (
 	RecordingSealed           = "sealed"
 	RecordingFailed           = "failed"
 	ConditionRecordingHealthy = "RecordingHealthy"
+	// ConditionRevoked is True once the OpenBao token of a database session
+	// (status.tokenAccessor) is revoked at its close (ACC-132).
+	ConditionRevoked = "Revoked"
 )
 
 // RecordingStatus is where a session's recording is kept and how far it got (ACC-111).
@@ -560,17 +606,20 @@ type TargetPod struct {
 
 // AccessSessionStatus is written by the session reconciler only.
 type AccessSessionStatus struct {
-	Phase        string             `json:"phase,omitempty"`
-	TargetPod    *TargetPod         `json:"targetPod,omitempty"`
-	PodRef       *PodRef            `json:"podRef,omitempty"`
-	PodIP        string             `json:"podIP,omitempty"`
-	CredentialID string             `json:"credentialID,omitempty"`
-	StartedAt    *metav1.Time       `json:"startedAt,omitempty"`
-	EndedAt      *metav1.Time       `json:"endedAt,omitempty"`
-	EndReason    string             `json:"endReason,omitempty"`
-	Connections  int32              `json:"connections,omitempty"`
-	Conditions   []metav1.Condition `json:"conditions,omitempty"`
-	Recording    *RecordingStatus   `json:"recording,omitempty"`
+	Phase        string     `json:"phase,omitempty"`
+	TargetPod    *TargetPod `json:"targetPod,omitempty"`
+	PodRef       *PodRef    `json:"podRef,omitempty"`
+	PodIP        string     `json:"podIP,omitempty"`
+	CredentialID string     `json:"credentialID,omitempty"`
+	// TokenAccessor names the OpenBao token of a database session's pod
+	// (ACC-132): revoked at close, it takes the session's database user along.
+	TokenAccessor string             `json:"tokenAccessor,omitempty"`
+	StartedAt     *metav1.Time       `json:"startedAt,omitempty"`
+	EndedAt       *metav1.Time       `json:"endedAt,omitempty"`
+	EndReason     string             `json:"endReason,omitempty"`
+	Connections   int32              `json:"connections,omitempty"`
+	Conditions    []metav1.Condition `json:"conditions,omitempty"`
+	Recording     *RecordingStatus   `json:"recording,omitempty"`
 }
 
 // AccessSessionList is a list of sessions.

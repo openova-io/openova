@@ -8,6 +8,20 @@ name: Build access-session-agent
 # passes it to the access controller as ACCESS_IMAGE_AGENT, by digest only)
 # and dispatch blueprint-release for the chart, as access-controller-build.yaml
 # does for the controller's image.
+#
+# The same module builds the two images of a session of kind database (ACC-132):
+# access-db-proxy (db-proxy and PgBouncer) and access-tool-psql (hold and psql),
+# both with no shell, from images/db-proxy and images/tool-psql. The job images
+# builds them on every change, starts each binary in its image in one network
+# namespace (a PostgreSQL with TLS on, db-proxy with PgBouncer in front of it,
+# and the tool container), and runs the Go test TestImagesTogether, which checks
+# that psql through db-proxy logs in as the dynamic user over TLS and that, for
+# a normal close, the pooler killed and the pod deleted, a password set inside
+# the session is refused afterwards because the user is gone (the binder's
+# revocation statements stand in for OpenBao's revoke); on main the job
+# build pushes, signs and attests them and writes their digests into
+# access.session.images.dbProxy and access.session.images.toolPsql
+# (ACCESS_IMAGE_DB_PROXY and ACCESS_IMAGE_TOOL_PSQL of the controller).
 
 on:
   push:
@@ -23,6 +37,8 @@ on:
 
 env:
   IMAGE: ghcr.io/openova-io/openova/access-session-agent
+  IMAGE_DB_PROXY: ghcr.io/openova-io/openova/access-db-proxy
+  IMAGE_TOOL_PSQL: ghcr.io/openova-io/openova/access-tool-psql
   VALUES: platform/guacamole/chart/values.yaml
 
 jobs:
@@ -43,8 +59,89 @@ jobs:
         working-directory: core/cmd/access-session-agent
         run: go test -count=1 -race ./...
 
-  build:
+  # The two images of kind database have no shell and carry binaries copied
+  # with the libraries ldd lists: before any image is pushed, psql of one image
+  # reaches a PostgreSQL through db-proxy and PgBouncer of the other, as in a
+  # session pod.
+  images:
     needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build access-db-proxy
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/db-proxy/Containerfile
+          load: true
+          push: false
+          tags: access-db-proxy:check
+          provenance: false
+      - name: Build access-tool-psql
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-psql/Containerfile
+          load: true
+          push: false
+          tags: access-tool-psql:check
+          provenance: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.23'
+          cache-dependency-path: core/cmd/access-session-agent/go.sum
+      # As in a session pod, the three share one network namespace (the
+      # PostgreSQL container's): db-proxy reads the dynamic user from /creds and
+      # serves it on 127.0.0.1:6432, and psql in the tool container connects
+      # there as session, with no password. This step only starts the
+      # containers; TestImagesTogether (internal/dbproxy/images_test.go) checks
+      # them: the two binaries, db-proxy with no flag, psql logged in as the
+      # dynamic user over TLS, no password in the log, no shell in either image,
+      # and the user ending with the session at each close it can produce (a
+      # normal close, db-proxy killed, both containers removed): the password
+      # set inside the session is refused from elsewhere once the binder's
+      # revocation statements ran; the test kills and removes the containers.
+      - name: Run PostgreSQL, db-proxy with PgBouncer, and the tool container together
+        env:
+          # postgres:16-bookworm: the Debian image carries the snakeoil certificate.
+          POSTGRES_IMAGE: docker.io/library/postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+        run: |
+          set -euo pipefail
+          db=app
+          mkdir -m 0755 creds
+          printf 'v-check-rw-1\n' > creds/db-username
+          printf 'check-password\n' > creds/db-password
+          chmod 0644 creds/db-username creds/db-password
+          # No bind mount: the steps may reach the HOST's docker daemon through its
+          # socket (our runner), and a mounted path is then read on the host, where
+          # the steps' files are not (the daemon mounts an empty directory there).
+          # The two files are copied in by docker cp, which streams through the
+          # client, between docker create and docker start.
+          pg="pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          proxy="db-proxy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tool="tool-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # db-proxy and the tool first: they hold the PostgreSQL container's network namespace.
+          rm_all() { for c in "${tool}" "${proxy}" "${pg}"; do docker rm -f -v "${c}" > /dev/null 2>&1 || true; done; }
+          rm_all
+          trap rm_all EXIT
+          docker run -d --name "${pg}" -e POSTGRES_PASSWORD=check-admin -e POSTGRES_DB="${db}" \
+            -e POSTGRES_INITDB_ARGS='--auth-host=scram-sha-256 --auth-local=trust' "${POSTGRES_IMAGE}" \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key > /dev/null
+          docker create --name "${proxy}" --network "container:${pg}" --tmpfs /tmp:mode=1777 access-db-proxy:check \
+            -host 127.0.0.1 -database "${db}" -creds /creds > /dev/null
+          docker cp creds/. "${proxy}":/creds
+          docker start "${proxy}" > /dev/null
+          docker run -d --name "${tool}" --network "container:${pg}" access-tool-psql:check > /dev/null
+          ACCESS_IMAGES_CLI=docker ACCESS_IMAGES_PG="${pg}" ACCESS_IMAGES_PROXY="${proxy}" ACCESS_IMAGES_TOOL="${tool}" \
+            ACCESS_IMAGES_DB_PROXY=access-db-proxy:check ACCESS_IMAGES_DATABASE="${db}" ACCESS_IMAGES_CREDS="${PWD}/creds" \
+            go -C core/cmd/access-session-agent test -count=1 -v -run '^TestImagesTogether$' ./internal/dbproxy/
+
+  build:
+    needs: [test, images]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -88,25 +185,76 @@ jobs:
           digest: ${{ steps.build.outputs.digest }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
-      - name: Write access.session.images.agent.digest into values.yaml
+      - name: Build and push access-db-proxy
+        id: build_db_proxy
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/db-proxy/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_DB_PROXY }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_DB_PROXY }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-db-proxy
+          provenance: false
+      - name: Sign and attest access-db-proxy
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_DB_PROXY }}
+          digest: ${{ steps.build_db_proxy.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Build and push access-tool-psql
+        id: build_tool_psql
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-psql/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_TOOL_PSQL }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_TOOL_PSQL }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-tool-psql
+          provenance: false
+      - name: Sign and attest access-tool-psql
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_TOOL_PSQL }}
+          digest: ${{ steps.build_tool_psql.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Write the digests of access.session.images into values.yaml
         if: github.ref == 'refs/heads/main'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          AGENT: ${{ steps.build.outputs.digest }}
+          DB_PROXY: ${{ steps.build_db_proxy.outputs.digest }}
+          TOOL_PSQL: ${{ steps.build_tool_psql.outputs.digest }}
         run: |
           set -euo pipefail
           sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
           sudo chmod +x /usr/local/bin/yq
-          case "${DIGEST}" in sha256:*) ;; *) echo "::error::the build gave no digest: '${DIGEST}'"; exit 1 ;; esac
-          yq -i '.access.session.images.agent.digest = strenv(DIGEST)' "${VALUES}"
-          got="$(yq '.access.session.images.agent.digest' "${VALUES}")"
-          [ "${got}" = "${DIGEST}" ] || { echo "::error::${VALUES} holds '${got}', not ${DIGEST}"; exit 1; }
+          for pair in agent=AGENT dbProxy=DB_PROXY toolPsql=TOOL_PSQL; do
+            key="${pair%%=*}"
+            var="${pair#*=}"
+            digest="${!var}"
+            case "${digest}" in sha256:*) ;; *) echo "::error::the build of ${key} gave no digest: '${digest}'"; exit 1 ;; esac
+            DIGEST="${digest}" yq -i ".access.session.images.${key}.digest = strenv(DIGEST)" "${VALUES}"
+            got="$(yq ".access.session.images.${key}.digest" "${VALUES}")"
+            [ "${got}" = "${digest}" ] || { echo "::error::${VALUES} holds '${got}' for ${key}, not ${digest}"; exit 1; }
+          done
       - name: Commit and push values.yaml bump
         id: deploy_commit
         if: github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
           paths: ${{ env.VALUES }}
-          commit-message: "deploy: bump access-session-agent image to ${{ steps.vars.outputs.sha_short }}"
+          commit-message: "deploy: bump access-session-agent images to ${{ steps.vars.outputs.sha_short }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
       # The bump commit starts no workflow ([skip ci]): this dispatch publishes the chart.
       - name: Dispatch blueprint-release for chart re-publish

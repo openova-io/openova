@@ -1,0 +1,117 @@
+# Fixture of check ACC-G08 (products/catalyst/bootstrap/ui/e2e/gate/access/acc-g08.spec.ts); the check fills in
+# ${NAMESPACE} and ${PG_VERSION} (the version of platform/postgres/chart/Chart.yaml) and applies the part database
+# before the part target.
+#
+# The database: one CloudNativePG instance of bp-postgres, acc-g08-pg, in the check's namespace, with the database
+# app that initdb makes and two dynamic entries of its binder (platform/secrets-lib, SEC-290) for the service
+# account access-session, the one of the session pods of a target of kind database: OpenBao makes a user, member
+# of group role app_ro or app_rw, on each read of db/creds/<namespace>.access-session.app.<mode>. The instance's
+# own policy admits the CloudNativePG operator alone, so two policies here admit, on 5432, the session pods of this
+# namespace and the OpenBao servers that make and drop the users. The check labels the namespace openova.io/tier
+# org, the tier from which OpenBao may be reached on 8200 and to which it may send on 5432 (platform/network-policies).
+#
+# The user ends with the session: the controller revokes the session's OpenBao login at each close and OpenBao drops
+# the user with its lease; the check sets the user's password inside a session, logs in with it from the instance's
+# own loopback, and sees the user dropped and the password refused after the person's end and after a pod deleted.
+# The entries' ttl of 1h is the user's VALID UNTIL, the second bound, above the target's maxDuration of 55m.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: acc-g08-pg
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g08-pg
+    acc-g08/part: database
+spec:
+  interval: 1m
+  releaseName: acc-g08-pg
+  targetNamespace: ${NAMESPACE}
+  chart:
+    spec:
+      chart: bp-postgres
+      version: ${PG_VERSION}
+      sourceRef:
+        kind: HelmRepository
+        name: bp-postgres
+        namespace: flux-system
+      interval: 1m
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  values:
+    instance:
+      name: acc-g08-pg
+      storageSize: 1Gi
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {memory: 512Mi}
+    databaseCredentials:
+      dynamic:
+        - {serviceAccount: access-session, database: app, mode: ro, ttl: 1h}
+        - {serviceAccount: access-session, database: app, mode: rw, ttl: 1h}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g08-pg-from-session
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g08-pg
+    acc-g08/part: database
+spec:
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: acc-g08-pg
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            access.openova.io/session: "true"
+      toPorts:
+        - ports:
+            - {port: "5432", protocol: TCP}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g08-pg-from-openbao
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g08-pg
+    acc-g08/part: database
+spec:
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: acc-g08-pg
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: openbao
+            app.kubernetes.io/name: openbao
+            component: server
+      toPorts:
+        - ports:
+            - {port: "5432", protocol: TCP}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: g08-db
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g08/part: target
+spec:
+  kind: database
+  displayName: Gate check ACC-G08
+  database:
+    engine: postgresql
+    cluster: acc-g08-pg
+    database: app
+    modes: [ro, rw]
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 55m

@@ -85,6 +85,15 @@ func TestPhaseRules(t *testing.T) {
 		change(tg)
 		return tg
 	}
+	// ACC-132: a target of kind database offers its modes, and a grant on it
+	// names one of them.
+	dbTarget := func(modes ...string) *accessv1.AccessTarget {
+		tg := target(true, 1, "1h")
+		tg.Spec.Kind, tg.Spec.Pod, tg.Spec.Database = accessv1.KindDatabase, nil, &accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: modes}
+		return tg
+	}
+	noDatabase := dbTarget(accessv1.ModeReadOnly)
+	noDatabase.Spec.Database = nil
 	as := func(account string) *accessv1.AccessGrant {
 		g := grant("g", in, out, approver)
 		g.Spec.Account = account
@@ -124,6 +133,11 @@ func TestPhaseRules(t *testing.T) {
 		"ssh: no ssh block":                   {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.SSH = nil }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 		"an unknown kind: an account":         {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "rdp" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 		"an unknown kind: no account":         {as(""), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "rdp" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"database: ro on an ro target":        {as(accessv1.ModeReadOnly), dbTarget(accessv1.ModeReadOnly), t0, accessv1.PhaseActive, ""},
+		"database: rw on an ro target":        {as(accessv1.ModeReadWrite), dbTarget(accessv1.ModeReadOnly), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"database: rw on an ro and rw target": {as(accessv1.ModeReadWrite), dbTarget(accessv1.ModeReadOnly, accessv1.ModeReadWrite), t0, accessv1.PhaseActive, ""},
+		"database: no account":                {as(""), dbTarget(accessv1.ModeReadOnly, accessv1.ModeReadWrite), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"database: no database block":         {as(accessv1.ModeReadOnly), noDatabase, t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 	} {
 		// One subtest per row, so a check can name the row it needs (ACC-121).
 		t.Run(name, func(t *testing.T) {
