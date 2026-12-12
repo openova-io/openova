@@ -15552,7 +15552,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [SOV-930]
-  after: [FND-011, FND-095, FND-152, FND-156, FND-203, CLD-030, CLD-114, CLD-115, CLD-124, CLD-143, CLD-176, SOV-050, SOV-183, SOV-323, SOV-331, SOV-335, SOV-338, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-041, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-126, CTL-130, CTL-132, CTL-204, CTL-205, CTL-207, CTL-208, CTL-333, CTL-347, CTL-410, CTL-710, CTL-801, CMP-042, CMP-066, CMP-074, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-104, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, AIP-321, INF-054, INF-170, INF-240, ACC-121, ACC-122, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504, PRD-511]
+  after: [FND-011, FND-095, FND-152, FND-156, FND-203, CLD-030, CLD-114, CLD-115, CLD-124, CLD-143, CLD-176, SOV-050, SOV-183, SOV-323, SOV-331, SOV-335, SOV-338, SOV-721, SOV-723, SOV-724, SOV-761, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-041, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-126, CTL-130, CTL-132, CTL-204, CTL-205, CTL-207, CTL-208, CTL-333, CTL-347, CTL-410, CTL-710, CTL-801, CMP-042, CMP-066, CMP-074, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-104, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, AIP-321, INF-054, INF-170, INF-240, ACC-121, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-304, PRD-306, PRD-504, PRD-511]
   touches:
   - products/catalyst/chart/templates/*-kustomize.yaml
   - products/catalyst/chart/templates/kustomization.yaml
@@ -18419,7 +18419,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SEC-223]
-  after: [FND-011, FND-095, FND-096, FND-099, FND-152, FND-156, FND-182, FND-183, FND-184, FND-193, FND-203, CLD-023, CLD-030, CLD-106, CLD-113, CLD-114, CLD-131, CLD-132, CLD-133, CLD-143, CLD-144, CLD-151, CLD-162, CLD-171, CLD-173, CLD-174, CLD-175, SOV-035, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-183, SOV-240, SOV-260, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-342, SOV-510, SEC-061, SEC-095, SEC-096, SEC-105, SEC-153, SEC-154, SEC-164, SEC-181, SEC-197, SEC-213, SEC-214, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-244, SEC-247, SEC-249, SEC-253, SEC-257, SEC-290, SEC-292, SEC-300, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-011, NET-020, NET-032, NET-040, NET-080, NET-081, NET-102, NET-110, NET-131, NET-132, NET-133, NET-170, NET-185, NET-195, NET-212, NET-213, NET-221, NET-222, NET-226, NET-227, SVC-040, SVC-041, SVC-130, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-205, SVC-220, SVC-260, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-172, CTL-174, CTL-176, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-320, CTL-333, CTL-347, CTL-410, CTL-620, CTL-710, CTL-801, CTL-815, CMP-020, CMP-032, CMP-042, CMP-061, CMP-066, CMP-072, CMP-074, CMP-075, CMP-079, CMP-081, CMP-091, CMP-101, CMP-111, CMP-131, CMP-170, BSS-040, BSS-104, BSS-124, BSS-141, BSS-201, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-181, AIP-201, AIP-203, AIP-204, AIP-226, AIP-228, AIP-321, INF-060, INF-135, INF-160, INF-170, INF-230, INF-240, ACC-102, ACC-104, ACC-121, ACC-122, PRD-201, PRD-208, PRD-209, PRD-304, PRD-504, PRD-511]
+  after: [FND-011, FND-095, FND-096, FND-099, FND-152, FND-156, FND-182, FND-183, FND-184, FND-193, FND-203, CLD-023, CLD-030, CLD-106, CLD-113, CLD-114, CLD-131, CLD-132, CLD-133, CLD-143, CLD-144, CLD-151, CLD-162, CLD-171, CLD-173, CLD-174, CLD-175, SOV-035, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-183, SOV-240, SOV-260, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-342, SOV-510, SEC-061, SEC-095, SEC-096, SEC-105, SEC-153, SEC-154, SEC-164, SEC-181, SEC-197, SEC-213, SEC-214, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-244, SEC-247, SEC-249, SEC-253, SEC-257, SEC-290, SEC-292, SEC-300, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-011, NET-020, NET-032, NET-040, NET-080, NET-081, NET-102, NET-110, NET-131, NET-132, NET-133, NET-170, NET-185, NET-195, NET-212, NET-213, NET-221, NET-222, NET-226, NET-227, SVC-040, SVC-041, SVC-130, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-205, SVC-220, SVC-260, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-172, CTL-174, CTL-176, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-320, CTL-333, CTL-347, CTL-410, CTL-620, CTL-710, CTL-801, CTL-815, CMP-020, CMP-032, CMP-042, CMP-061, CMP-066, CMP-072, CMP-074, CMP-075, CMP-079, CMP-081, CMP-091, CMP-101, CMP-111, CMP-131, CMP-170, BSS-040, BSS-104, BSS-124, BSS-141, BSS-201, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-181, AIP-201, AIP-203, AIP-204, AIP-226, AIP-228, AIP-321, INF-060, INF-135, INF-160, INF-170, INF-230, INF-240, ACC-102, ACC-104, ACC-121, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-304, PRD-504, PRD-511]
   touches:
   - products/catalyst/chart/**
   - products/catalyst/bootstrap/api/internal/secretfile/
@@ -27967,7 +27967,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [SVC-130, SVC-135, SVC-170]
-  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-184, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, INF-110, INF-160, INF-240, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306]
+  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-184, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, INF-110, INF-160, INF-240, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-304, PRD-306]
   touches:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
@@ -31003,7 +31003,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-178, CTL-260, SOV-240]
-  after: [FND-011, FND-095, FND-152, FND-156, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, CLD-143, CLD-175, SOV-035, SOV-183, SOV-322, SOV-330, SOV-331, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-131, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-126, CTL-132, CTL-204, CTL-205, CTL-207, CTL-208, CTL-333, CTL-347, CTL-410, CTL-710, CTL-801, CMP-042, CMP-066, CMP-074, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-104, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, INF-135, INF-170, INF-230, INF-240, ACC-121, ACC-122, PRD-201, PRD-209, PRD-304, PRD-504, PRD-511]
+  after: [FND-011, FND-095, FND-152, FND-156, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, CLD-143, CLD-175, SOV-035, SOV-183, SOV-322, SOV-330, SOV-331, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-131, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-126, CTL-132, CTL-204, CTL-205, CTL-207, CTL-208, CTL-333, CTL-347, CTL-410, CTL-710, CTL-801, CMP-042, CMP-066, CMP-074, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-104, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, INF-135, INF-170, INF-230, INF-240, ACC-121, ACC-122, PRD-201, PRD-209, PRD-301, PRD-304, PRD-504, PRD-511]
   touches:
   - products/catalyst/chart/values.yaml
   - products/catalyst/chart/templates/**
@@ -48453,8 +48453,9 @@ packages:
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/PRD-301.yaml
   - docs/ledger/plan/found/PRD-301.md
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - products/cortex/blueprint.yaml
   - products/cortex/chart/Chart.yaml
-  - products/cortex/chart/ci/nodeport-render-values.yaml
   - products/cortex/chart/templates/_helpers.tpl
   - products/cortex/chart/templates/networkpolicy.yaml
   - products/cortex/chart/templates/workload.yaml
@@ -48462,8 +48463,16 @@ packages:
   - products/cortex/chart/values.yaml
   - products/cortex/cmd/cortex/main.go
   - products/cortex/cmd/cortex/main_test.go
-  - products/cortex/internal/auth/**
-  - products/cortex/internal/mcp/**
+  - products/cortex/internal/auth/agent.go
+  - products/cortex/internal/auth/agent_test.go
+  - products/cortex/internal/auth/auth.go
+  - products/cortex/internal/auth/peek.go
+  - products/cortex/internal/auth/peek_test.go
+  - products/cortex/internal/httpapi/router.go
+  - products/cortex/internal/mcp/server.go
+  - products/cortex/internal/mcp/server_test.go
+  - products/cortex/internal/mcp/tools.go
+  - products/cortex/internal/mcp/tools_test.go
   - products/cortex/internal/store/postgres_test.go
   - products/cortex/internal/store/read.go
   - products/cortex/internal/store/store.go
@@ -48478,11 +48487,11 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/cortex && go test -count=1 ./internal/mcp/ ./internal/auth/ ./internal/store/ ./cmd/cortex/ > /dev/null"
+    run: "grep -q -x -E ' +check products/cortex TestPostgresStore' .github/workflows/cortex-ci.yaml && grep -q -F 'tests were skipped; with a database every test must run' .github/workflows/cortex-ci.yaml && grep -q -F 't.Run(\"the passages and documents queries trim by themselves, without row-level security\"' products/cortex/internal/store/postgres_test.go && cd products/cortex && go test -count=1 ./internal/mcp/ ./internal/auth/ ./internal/httpapi/ ./cmd/cortex/ > /dev/null"
   - id: A2
     run: "set -o pipefail; cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestPrdG09$' ./internal/suite/ | grep -c -E '^--- PASS: TestPrdG09 ' > /dev/null"
   - id: A3
-    run: "set -o pipefail; helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml | grep -c -F -- '- --agent-keys-url=http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks' > /dev/null; ! helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml --set agentTokens.organization=Acme > /dev/null 2>&1"
+    run: "helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml | grep -q -F -- '- --agent-keys-url=http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks' && ! helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml --set agentTokens.organization=Acme > /dev/null 2>&1 && helm template x products/cortex/chart -f products/cortex/chart/ci/nodeport-render-values.yaml --set agentTokens.organization=Acme 2>&1 | grep -q -F 'the Organization \"Acme\" of the agent tokens is not a slug'"
   rollback: revert
   adr: null
   due: null
@@ -48490,7 +48499,7 @@ packages:
     files: 44
     lines: 4200
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The query process of bp-cortex answers POST /mcp as a stateless JSON-RPC 2.0 tool server with the tools knowledge_search and knowledge_get_document, admits only an agent token of its Organization signed by a key of catalyst-api's signer key set, and returns only what the token's principal may read.
 - id: PRD-302
@@ -48502,7 +48511,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [PRD-210, PRD-308, SEC-140, SEC-192]
-  after: [CLD-107, PRD-304, PRD-501]
+  after: [CLD-107, PRD-301, PRD-304, PRD-501]
   touches:
   - products/cortex/cmd/cortex-fetch/**
   - products/cortex/internal/httpapi/**
@@ -48613,7 +48622,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [PRD-302]
-  after: [FND-011, CLD-107]
+  after: [FND-011, CLD-107, PRD-301]
   touches:
   - products/cortex/internal/ingest/web/**
   - products/cortex/internal/httpapi/**
