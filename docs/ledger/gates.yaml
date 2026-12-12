@@ -96,12 +96,13 @@ checks:
 - id: ACC-G09
   title: Organization isolation
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Organization isolation
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-isolation
   delivered_by: ACC-133
 - id: ACC-G10
   title: Review findings appear
