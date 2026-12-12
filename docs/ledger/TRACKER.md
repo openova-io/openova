@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T13:30:06Z` |
+| Last refreshed | `2026-12-12T13:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9808](https://github.com/openova-io/openova/issues/9808) | CTL-205 Initial Applications and the storefront path through the API | Other |
 | [#9810](https://github.com/openova-io/openova/issues/9810) | BSS-113 Spend limit and budget are evaluated when the ledger is written | Other |
 | [#9816](https://github.com/openova-io/openova/issues/9816) | SOV-230 closure-copy, the digest copy of the signed closure | Other |
 | [#9820](https://github.com/openova-io/openova/issues/9820) | INF-310 Provider capability InventoryLister | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10325](https://github.com/openova-io/openova/issues/10325) | ACC-230 Live observation | Other |
 | [#10328](https://github.com/openova-io/openova/issues/10328) | BSS-105 The storefront reads one offer | Other |
 | [#10331](https://github.com/openova-io/openova/issues/10331) | BSS-170 The storefront's application list is generated | Other |
+| [#10333](https://github.com/openova-io/openova/issues/10333) | AIP-243 Scribe; the Blueprint file; the evaluation check | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T13:37 | [#10332](https://github.com/openova-io/openova/pull/10332) | #7087 | docs(ledger): plan update |
 | 2026-12-12T12:56 | [#10330](https://github.com/openova-io/openova/pull/10330) | #7087 | docs(ledger): plan update |
 | 2026-12-12T12:42 | [#10327](https://github.com/openova-io/openova/pull/10327) | #7087 | docs(ledger): plan update |
 | 2026-12-12T13:15 | [#10326](https://github.com/openova-io/openova/pull/10326) | #10325 | feat(access): live observation of a session still recording, |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T04:28 | [#10295](https://github.com/openova-io/openova/pull/10295) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:26 | [#10294](https://github.com/openova-io/openova/pull/10294) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:11 | [#10293](https://github.com/openova-io/openova/pull/10293) | #7087 | docs(ledger): plan update |
-| 2026-12-12T03:58 | [#10292](https://github.com/openova-io/openova/pull/10292) | #7087 | docs(ledger): plan update |
 
 ---
 
