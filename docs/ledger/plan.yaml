@@ -23185,10 +23185,14 @@ packages:
   depends_on: [NET-183]
   after: [CLD-152, FND-011]
   touches:
+  - .github/workflows/catalyst-build.yaml
   - .github/workflows/check-gateway-lb-active-standby.yaml
+  - .github/workflows/tree-guards.yaml
   - clusters/_template/bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
   - clusters/_template/sovereign-tls/cilium-gateway.yaml
   - docs/RUNBOOKS.md
+  - docs/ledger/plan/done/NET-184.yaml
+  - docs/ledger/plan/found/NET-184.md
   - infra/providers/PROVIDER-INTERFACE.md
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/outputs.tf
@@ -23202,6 +23206,8 @@ packages:
   - platform/huawei-cloud-controller/chart/templates/cloud-controller.yaml
   - platform/huawei-cloud-controller/chart/tests/render.sh
   - platform/huawei-cloud-controller/chart/values.yaml
+  - platform/network-policies/README.md
+  - platform/network-policies/chart/templates/allow/kube-system.yaml
   - products/catalyst/bootstrap/api/cmd/cloud-controller/main.go
   - products/catalyst/bootstrap/api/cmd/cloud-controller/main_test.go
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go
@@ -23217,6 +23223,11 @@ packages:
   - scripts/check-gateway-lb-active-standby.sh
   - scripts/check-live-gateway-host-ports.sh
   - scripts/provider-leak-baseline.tsv
+  - tests/e2e/bootstrap-kit/cloud_controller_tie_net184_test.go
+  - tests/e2e/bootstrap-kit/ring4_allow_net165_test.go
+  - tools/guards/README.md
+  - tools/guards/cmd/build-pins/main.go
+  - tools/guards/cmd/build-pins/main_test.go
   resources: []
   flips: []
   implements: []
@@ -23231,6 +23242,10 @@ packages:
     run: "bash scripts/check-gateway-lb-active-standby.sh > /dev/null && s=\"$(bash scripts/check-gateway-lb-active-standby.sh --self-test)\" && grep -q -x -F '  self-test ok: a member resource put back -> fail' <<<\"$s\" && grep -q -x -F '  self-test ok: the secondary weight variable is back -> fail' <<<\"$s\""
   - id: A3
     run: "o=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v ./internal/providers/huawei/ ./cmd/cloud-controller/)\" && grep -q -E '^--- PASS: TestFrontDoorNames_MatchTheModule \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestReconcileFrontDoor_EmptyPeersEndWithExactlyTheEdgeNodes \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestReconcileFrontDoor_PeerRegionFindsItsOwnDoorByExactName \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestFailedStatusWriteNeitherFailsThePassNorLoops \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestParseSettingsRefuses \\(' <<<\"$o\""
+  - id: A4
+    run: "o=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run 'TestCloudController_TieWithTheModule_NET184' .)\" && grep -q -E '^--- PASS: TestCloudController_TieWithTheModule_NET184 \\(' <<<\"$o\" && ! grep -q -E -- '--- SKIP' <<<\"$o\" && (cd tools/guards && go run ./cmd/build-pins) > /dev/null"
+  - id: A5
+    run: "m=infra/providers/huawei/main.tf && s=\"$(tr -d ' \\n' < \"$m\")\" && ! grep -q -E '^resource \"huaweicloud_elb_member\"' \"$m\" && ! grep -q -E '^ *destroy *= *true' \"$m\" && for r in https http https_peer http_peer console_https console_http console_https_peer console_http_peer; do grep -q -F \"removed{from=huaweicloud_elb_member.${r}lifecycle{destroy=false}}\" <<<\"$s\" || exit 1; done && for a in vpc_eip.elb_primary elb_loadbalancer.primary elb_pool.https elb_pool.http elb_listener.https elb_listener.http elb_monitor.https elb_monitor.http; do grep -q -F \"moved{from=huaweicloud_${a}to=huaweicloud_${a}[0]}\" <<<\"$s\" || exit 1; done"
   rollback: revert
   adr: null
   due: null
@@ -23238,9 +23253,9 @@ packages:
     files: 60
     lines: 3800
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: 'The Huawei module gives every region its own gateway balancer and, with console isolation on, its own console balancer, each with its own public address, pools, listeners and health monitors, and declares no balancer member: eight removed blocks forget the members without destroying them, and moved blocks carry the primary region''s stack to index 0 instead of replacing it. Each region''s cloud controller is the only writer of its region''s pool members: it finds its own balancers by the exact names the module gives them, from the deployment id and region keys the kit passes it, and keeps exactly its region''s edge nodes. Each region''s address is published as a module output and in the network registry, and the separate peer weight is deleted.'
+  delivers: 'The Huawei module gives every region its own gateway balancer and, with console isolation on, its own console balancer, each with its own public address, pools, listeners and health monitors, and declares no balancer member: eight removed blocks forget the members without destroying them, and moved blocks carry the primary region''s stack to index 0 instead of replacing it. Each region''s cloud controller is the only writer of its region''s pool members: it finds its own balancers by the exact names the module gives them, from the deployment id and region keys the kit passes it, and keeps exactly its region''s edge nodes. Kit slot 55c installs that controller from its own chart, whose image is the chart''s pin line that the build moves with the umbrella''s catalyst-api tag; a guard holds the move, a network policy lets the controller reach the cloud API, and a test fails when neither the module nor the slot writes the members. Each region''s address is published as a module output and in the network registry, and the separate peer weight is deleted.'
 - id: NET-185
   title: The Sovereign's name servers answer on public port 53, over UDP and TCP, in every region
   area: NET
@@ -37216,7 +37231,7 @@ packages:
   due: null
   budget:
     files: 70
-    lines: 7600
+    lines: 8800
   repeatable: false
   ticket_rev: 6
   dropped: false
