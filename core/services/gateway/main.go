@@ -131,15 +131,15 @@ func apiRoutes(u upstreams) []Route {
 		{PathPrefix: "/api/provisioning/console-ready", Upstream: provisioningURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/provisioning/", Upstream: provisioningURL, StripPrefix: "/api", Public: false},
 		// Billing (mixed — public list of plans/addons/redeem-preview for
-		// the marketplace landing + /redeem flow; webhook for Stripe;
-		// everything else requires auth).
+		// the marketplace landing + /redeem flow; everything else requires
+		// auth). There is no card-processor callback: /api/billing/webhook
+		// falls to the authenticated catch-all and billing no longer serves it.
 		// D29 fix 2026-05-16: /redeem?code=XXX page calls
 		// /api/billing/vouchers/redeem-preview unauthenticated per
 		// docs/FRANCHISE-MODEL.md §3; the catch-all entry was returning
 		// 401 and breaking the entire voucher-redeem zero-touch flow.
 		// Plans + addons must also be public so the marketplace landing
 		// can render pricing without a session.
-		{PathPrefix: "/api/billing/webhook", Upstream: billingURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/billing/vouchers/redeem-preview", Upstream: billingURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/billing/plans", Upstream: billingURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/billing/addons", Upstream: billingURL, StripPrefix: "/api", Public: true},

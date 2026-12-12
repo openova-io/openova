@@ -17,7 +17,9 @@ import (
 // Types
 // ---------------------------------------------------------------------------
 
-// Customer represents a billing customer linked to a Stripe account.
+// Customer represents a billing customer: the wallet owner the credit ledger
+// is keyed on. StripeCustomerID is read from an older database's column and
+// is never written any more; it stays empty for every new customer.
 type Customer struct {
 	ID               string    `json:"id"`
 	UserID           string    `json:"user_id"`
@@ -27,28 +29,15 @@ type Customer struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
-// Subscription represents an active or past subscription.
-type Subscription struct {
-	ID                   string    `json:"id"`
-	CustomerID           string    `json:"customer_id"`
-	TenantID             string    `json:"tenant_id"`
-	StripeSubscriptionID string    `json:"stripe_subscription_id,omitempty"`
-	PlanID               string    `json:"plan_id"`
-	Status               string    `json:"status"`
-	CurrentPeriodStart   time.Time `json:"current_period_start,omitempty"`
-	CurrentPeriodEnd     time.Time `json:"current_period_end,omitempty"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
-}
-
 // Order represents a checkout order.
 //
 // Amounts: AmountBaisa is the canonical money value in the smallest currency
 // unit (baisa, 1/1000 OMR). AmountOMR is the whole-OMR view kept for legacy
 // API consumers (Console/Admin/Marketplace clients) that still expect OMR
-// integers. Do NOT use AmountOMR for any math that originates from Stripe —
-// Stripe emits smallest-unit amounts and a 1 OMR invoice arrives as 1000
-// baisa. See store.BaisaToOMR / store.OMRToBaisa for safe conversion.
+// integers. Do NOT use AmountOMR for money math — it is rounded; the exact
+// value is AmountBaisa. See store.BaisaToOMR / store.OMRToBaisa for safe
+// conversion. StripeSessionID is only read from orders an older card path
+// left behind; nothing writes it any more.
 type Order struct {
 	ID         string          `json:"id"`
 	CustomerID string          `json:"customer_id"`
@@ -58,7 +47,7 @@ type Order struct {
 	Addons     json.RawMessage `json:"addons"`
 	// Topology is the billed BCP topology ("single-region" |
 	// "active-hot-standby") — a priced order dimension, persisted so
-	// invoices/BSS views show what the surcharge bought (#5104 facet B).
+	// the order and BSS views show what the surcharge bought (#5104 facet B).
 	Topology        string    `json:"topology"`
 	AmountOMR       int       `json:"amount_omr"`
 	AmountBaisa     int64     `json:"amount_baisa"`
@@ -174,25 +163,6 @@ func orderAddonLines(b json.RawMessage) json.RawMessage {
 	return b
 }
 
-// Invoice represents a billing invoice.
-//
-// Amounts follow the same convention as Order: AmountBaisa is authoritative,
-// AmountOMR is a derived whole-OMR view for legacy clients.
-type Invoice struct {
-	ID              string    `json:"id"`
-	CustomerID      string    `json:"customer_id"`
-	TenantID        string    `json:"tenant_id"`
-	StripeInvoiceID string    `json:"stripe_invoice_id,omitempty"`
-	AmountOMR       int       `json:"amount_omr"`
-	AmountBaisa     int64     `json:"amount_baisa"`
-	Currency        string    `json:"currency,omitempty"`
-	Status          string    `json:"status"`
-	PeriodStart     time.Time `json:"period_start,omitempty"`
-	PeriodEnd       time.Time `json:"period_end,omitempty"`
-	PDFURL          string    `json:"pdf_url,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-}
-
 // BaisaToOMR converts an integer baisa amount (1/1000 OMR) into a float OMR
 // value suitable for UI rendering at the API boundary. The returned value has
 // millibaisa precision (3 decimals) which matches the smallest unit of OMR.
@@ -287,18 +257,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 			email TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		)`,
-		`CREATE TABLE IF NOT EXISTS subscriptions (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			customer_id UUID NOT NULL REFERENCES customers(id),
-			tenant_id TEXT NOT NULL,
-			stripe_subscription_id TEXT UNIQUE,
-			plan_id TEXT NOT NULL,
-			status TEXT NOT NULL DEFAULT 'active',
-			current_period_start TIMESTAMPTZ,
-			current_period_end TIMESTAMPTZ,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`,
+		// The card subscription and the second invoice system are gone: the
+		// subscriptions, invoices and stripe_webhook_events tables of an older
+		// database stay where they are, but nothing creates, reads or writes
+		// them any more. The order is the record of what was bought.
 		`CREATE TABLE IF NOT EXISTS orders (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			customer_id UUID NOT NULL REFERENCES customers(id),
@@ -338,36 +300,6 @@ func (s *Store) Migrate(ctx context.Context) error {
 		// add-ons, handed over so BSS credits it on the first statement.
 		// Every older row collected nothing BSS can credit: 0 is truthful.
 		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS prepaid_baisa BIGINT NOT NULL DEFAULT 0`,
-		`CREATE TABLE IF NOT EXISTS invoices (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			customer_id UUID NOT NULL REFERENCES customers(id),
-			tenant_id TEXT NOT NULL,
-			stripe_invoice_id TEXT UNIQUE,
-			amount_omr INT NOT NULL,
-			amount_baisa BIGINT NOT NULL DEFAULT 0,
-			currency TEXT NOT NULL DEFAULT 'omr',
-			status TEXT NOT NULL DEFAULT 'draft',
-			period_start TIMESTAMPTZ,
-			period_end TIMESTAMPTZ,
-			pdf_url TEXT,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`,
-		`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS amount_baisa BIGINT NOT NULL DEFAULT 0`,
-		`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'omr'`,
-		// Legacy rows were written with amount_omr set to the raw Stripe baisa
-		// value (the #78 bug). We can't distinguish a legitimate 5 OMR invoice
-		// from a mis-stored 5-baisa one after the fact, so we conservatively
-		// mirror amount_omr into amount_baisa for any row that still has
-		// amount_baisa = 0. New writes use both columns correctly.
-		`UPDATE invoices SET amount_baisa = amount_omr WHERE amount_baisa = 0 AND amount_omr > 0`,
-		// Stripe webhook idempotency (#77). We INSERT-on-conflict-ignore and
-		// short-circuit the handler when the event has already been seen.
-		`CREATE TABLE IF NOT EXISTS stripe_webhook_events (
-			event_id TEXT PRIMARY KEY,
-			event_type TEXT NOT NULL DEFAULT '',
-			processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			status TEXT NOT NULL DEFAULT 'processed'
-		)`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			id INT PRIMARY KEY DEFAULT 1,
 			stripe_secret_key TEXT NOT NULL DEFAULT '',
@@ -448,13 +380,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 // Customers
 // ---------------------------------------------------------------------------
 
-// CreateCustomer inserts a new customer record.
+// CreateCustomer inserts a new customer record. The card-processor customer
+// id column is not written: there is no card payment.
 func (s *Store) CreateCustomer(ctx context.Context, c *Customer) error {
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO customers (user_id, tenant_id, stripe_customer_id, email)
-		 VALUES ($1, $2, $3, $4)
+		`INSERT INTO customers (user_id, tenant_id, email)
+		 VALUES ($1, $2, $3)
 		 RETURNING id, created_at`,
-		c.UserID, c.TenantID, nilIfEmpty(c.StripeCustomerID), c.Email,
+		c.UserID, c.TenantID, c.Email,
 	).Scan(&c.ID, &c.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("store: create customer: %w", err)
@@ -478,40 +411,6 @@ func (s *Store) GetCustomerByUserID(ctx context.Context, userID string) (*Custom
 	}
 	c.StripeCustomerID = stripeID.String
 	return &c, nil
-}
-
-// GetCustomerByStripeID returns a customer by their Stripe customer ID.
-func (s *Store) GetCustomerByStripeID(ctx context.Context, stripeID string) (*Customer, error) {
-	var c Customer
-	var sid sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, user_id, tenant_id, stripe_customer_id, email, created_at
-		 FROM customers WHERE stripe_customer_id = $1`, stripeID,
-	).Scan(&c.ID, &c.UserID, &c.TenantID, &sid, &c.Email, &c.CreatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("store: get customer by stripe_id %s: %w", stripeID, err)
-	}
-	c.StripeCustomerID = sid.String
-	return &c, nil
-}
-
-// UpdateStripeCustomerID sets the Stripe customer ID for a customer.
-func (s *Store) UpdateStripeCustomerID(ctx context.Context, customerID, stripeCustomerID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE customers SET stripe_customer_id = $1 WHERE id = $2`,
-		stripeCustomerID, customerID,
-	)
-	if err != nil {
-		return fmt.Errorf("store: update stripe customer id: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("store: customer %s not found", customerID)
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -591,22 +490,6 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 	return &o, nil
 }
 
-// UpdateOrderStatus updates the status and optional Stripe session ID of an order.
-func (s *Store) UpdateOrderStatus(ctx context.Context, id, status, stripeSessionID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE orders SET status = $1, stripe_session_id = $2 WHERE id = $3`,
-		status, nilIfEmpty(stripeSessionID), id,
-	)
-	if err != nil {
-		return fmt.Errorf("store: update order status: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("store: order %s not found", id)
-	}
-	return nil
-}
-
 // ListRecentOrders returns the most recent orders (limit 50).
 //
 // #91 — LEFT JOINs promo_codes so callers see both the promo code used and
@@ -659,8 +542,8 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 //
 // #6242. This is the durable record the settlement-launch reconciler sweeps.
 // The `orders` row is written inside the same transaction that spends the
-// customer's credit (CreditOnlyCheckout) or is flipped by the Stripe webhook,
-// so a row in `completed` is proof the customer PAID. The launch that turns
+// customer's credit (CreditOnlyCheckout), so a row in `completed` is proof
+// the customer PAID. The launch that turns
 // that payment into a running Organization is a single fire-and-forget HTTP
 // call (handlers.go launchTenant), and losing it stranded the paid Org at
 // `pending_payment` with nothing to retry it.
@@ -726,81 +609,8 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, lookback time.Dura
 }
 
 // ---------------------------------------------------------------------------
-// Subscriptions
+// Organization deletion
 // ---------------------------------------------------------------------------
-
-// CreateSubscription inserts a new subscription record.
-func (s *Store) CreateSubscription(ctx context.Context, sub *Subscription) error {
-	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO subscriptions (customer_id, tenant_id, stripe_subscription_id, plan_id, status, current_period_start, current_period_end)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
-		 RETURNING id, created_at, updated_at`,
-		sub.CustomerID, sub.TenantID, nilIfEmpty(sub.StripeSubscriptionID), sub.PlanID, sub.Status,
-		nilTimeIfZero(sub.CurrentPeriodStart), nilTimeIfZero(sub.CurrentPeriodEnd),
-	).Scan(&sub.ID, &sub.CreatedAt, &sub.UpdatedAt)
-	if err != nil {
-		return fmt.Errorf("store: create subscription: %w", err)
-	}
-	return nil
-}
-
-// ListActiveSubscriptionsByTenant returns all subscriptions for a tenant that
-// are not already in a terminal state (canceled/tenant_deleted). Used by the
-// tenant.deleted cascade (issue #94) to find subs that still need Stripe-side
-// cancellation.
-func (s *Store) ListActiveSubscriptionsByTenant(ctx context.Context, tenantID string) ([]Subscription, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, customer_id, tenant_id, stripe_subscription_id, plan_id, status,
-		        current_period_start, current_period_end, created_at, updated_at
-		 FROM subscriptions
-		 WHERE tenant_id = $1
-		   AND status NOT IN ('canceled', 'tenant_deleted')
-		 ORDER BY created_at DESC`, tenantID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list subs by tenant %s: %w", tenantID, err)
-	}
-	defer rows.Close()
-
-	var subs []Subscription
-	for rows.Next() {
-		var sub Subscription
-		var stripeSubID sql.NullString
-		var periodStart, periodEnd sql.NullTime
-		if err := rows.Scan(&sub.ID, &sub.CustomerID, &sub.TenantID, &stripeSubID, &sub.PlanID, &sub.Status,
-			&periodStart, &periodEnd, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("store: scan subscription: %w", err)
-		}
-		sub.StripeSubscriptionID = stripeSubID.String
-		if periodStart.Valid {
-			sub.CurrentPeriodStart = periodStart.Time
-		}
-		if periodEnd.Valid {
-			sub.CurrentPeriodEnd = periodEnd.Time
-		}
-		subs = append(subs, sub)
-	}
-	return subs, rows.Err()
-}
-
-// VoidOpenInvoicesByTenant marks all draft/open invoices for the tenant as
-// 'voided'. Paid/uncollectible invoices are preserved as-is — voiding those
-// would misrepresent the audit history. Returns the number of rows updated.
-//
-// Note the explicit NOT IN filter on terminal statuses: if an invoice is
-// already 'voided' we don't bump its updated_at either. See issue #94.
-func (s *Store) VoidOpenInvoicesByTenant(ctx context.Context, tenantID string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE invoices SET status = 'voided'
-		 WHERE tenant_id = $1
-		   AND status IN ('draft', 'open')`, tenantID,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("store: void invoices for tenant %s: %w", tenantID, err)
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
-}
 
 // MarkCreditLedgerTenantDeleted flips every credit-ledger entry belonging to
 // the tenant's customers to status='tenant_deleted'. Entries stay in the
@@ -823,157 +633,19 @@ func (s *Store) MarkCreditLedgerTenantDeleted(ctx context.Context, tenantID stri
 	return n, nil
 }
 
-// GetSubscriptionByTenant returns the most recent subscription for a tenant.
-func (s *Store) GetSubscriptionByTenant(ctx context.Context, tenantID string) (*Subscription, error) {
-	var sub Subscription
-	var stripeSubID sql.NullString
-	var periodStart, periodEnd sql.NullTime
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, customer_id, tenant_id, stripe_subscription_id, plan_id, status,
-		        current_period_start, current_period_end, created_at, updated_at
-		 FROM subscriptions WHERE tenant_id = $1
-		 ORDER BY created_at DESC LIMIT 1`, tenantID,
-	).Scan(&sub.ID, &sub.CustomerID, &sub.TenantID, &stripeSubID, &sub.PlanID, &sub.Status,
-		&periodStart, &periodEnd, &sub.CreatedAt, &sub.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("store: get subscription by tenant %s: %w", tenantID, err)
-	}
-	sub.StripeSubscriptionID = stripeSubID.String
-	if periodStart.Valid {
-		sub.CurrentPeriodStart = periodStart.Time
-	}
-	if periodEnd.Valid {
-		sub.CurrentPeriodEnd = periodEnd.Time
-	}
-	return &sub, nil
-}
-
-// UpdateSubscription updates a subscription by ID with the given fields.
-// Supported keys: status, stripe_subscription_id, plan_id, current_period_start, current_period_end.
-func (s *Store) UpdateSubscription(ctx context.Context, id string, fields map[string]any) error {
-	// Build SET clause dynamically from allowed fields.
-	allowed := map[string]bool{
-		"status":                 true,
-		"stripe_subscription_id": true,
-		"plan_id":                true,
-		"current_period_start":   true,
-		"current_period_end":     true,
-	}
-
-	setClauses := "updated_at = now()"
-	args := []any{}
-	argIdx := 1
-
-	for k, v := range fields {
-		if !allowed[k] {
-			continue
-		}
-		setClauses += fmt.Sprintf(", %s = $%d", k, argIdx)
-		args = append(args, v)
-		argIdx++
-	}
-
-	args = append(args, id)
-	query := fmt.Sprintf("UPDATE subscriptions SET %s WHERE id = $%d", setClauses, argIdx)
-
-	res, err := s.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("store: update subscription %s: %w", id, err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("store: subscription %s not found", id)
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Invoices
-// ---------------------------------------------------------------------------
-
-// CreateInvoice inserts a new invoice record.
-//
-// AmountBaisa is authoritative. AmountOMR is derived as baisa/1000 if not
-// explicitly provided, so legacy readers see whole-OMR integers that match
-// the previous schema.
-func (s *Store) CreateInvoice(ctx context.Context, inv *Invoice) error {
-	if inv.Currency == "" {
-		inv.Currency = "omr"
-	}
-	if inv.AmountBaisa == 0 && inv.AmountOMR > 0 {
-		inv.AmountBaisa = OMRToBaisa(inv.AmountOMR)
-	}
-	if inv.AmountOMR == 0 && inv.AmountBaisa > 0 {
-		inv.AmountOMR = int(inv.AmountBaisa / 1000)
-	}
-	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO invoices (customer_id, tenant_id, stripe_invoice_id, amount_omr, amount_baisa, currency, status, period_start, period_end, pdf_url)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		 RETURNING id, created_at`,
-		inv.CustomerID, inv.TenantID, nilIfEmpty(inv.StripeInvoiceID), inv.AmountOMR, inv.AmountBaisa, inv.Currency, inv.Status,
-		nilTimeIfZero(inv.PeriodStart), nilTimeIfZero(inv.PeriodEnd), nilIfEmpty(inv.PDFURL),
-	).Scan(&inv.ID, &inv.CreatedAt)
-	if err != nil {
-		return fmt.Errorf("store: create invoice: %w", err)
-	}
-	return nil
-}
-
-// ListInvoicesByTenant returns all invoices for a tenant, newest first.
-func (s *Store) ListInvoicesByTenant(ctx context.Context, tenantID string) ([]Invoice, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, customer_id, tenant_id, stripe_invoice_id, amount_omr, amount_baisa, currency, status,
-		        period_start, period_end, pdf_url, created_at
-		 FROM invoices WHERE tenant_id = $1
-		 ORDER BY created_at DESC`, tenantID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list invoices for tenant %s: %w", tenantID, err)
-	}
-	defer rows.Close()
-
-	var invoices []Invoice
-	for rows.Next() {
-		var inv Invoice
-		var stripeInvID, pdfURL sql.NullString
-		var periodStart, periodEnd sql.NullTime
-		if err := rows.Scan(&inv.ID, &inv.CustomerID, &inv.TenantID, &stripeInvID, &inv.AmountOMR, &inv.AmountBaisa, &inv.Currency, &inv.Status,
-			&periodStart, &periodEnd, &pdfURL, &inv.CreatedAt); err != nil {
-			return nil, fmt.Errorf("store: scan invoice: %w", err)
-		}
-		inv.StripeInvoiceID = stripeInvID.String
-		inv.PDFURL = pdfURL.String
-		if periodStart.Valid {
-			inv.PeriodStart = periodStart.Time
-		}
-		if periodEnd.Valid {
-			inv.PeriodEnd = periodEnd.Time
-		}
-		invoices = append(invoices, inv)
-	}
-	if invoices == nil {
-		invoices = []Invoice{}
-	}
-	return invoices, rows.Err()
-}
-
 // ---------------------------------------------------------------------------
 // Revenue Summary
 // ---------------------------------------------------------------------------
 
-// GetRevenueSummary returns aggregate billing metrics.
+// GetRevenueSummary returns aggregate billing metrics, read from the orders:
+// the order is the record of what was bought, there is no subscription row.
+// A failed read is an error, never a zero.
 func (s *Store) GetRevenueSummary(ctx context.Context) (*RevenueSummary, error) {
 	var rs RevenueSummary
 
-	// Total MRR: sum of amount_omr from active subscriptions' latest orders.
+	// Total MRR: sum of amount_omr over the completed orders.
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(o.amount_omr), 0)
-		 FROM subscriptions s
-		 JOIN orders o ON o.customer_id = s.customer_id AND o.tenant_id = s.tenant_id
-		 WHERE s.status = 'active'`,
+		`SELECT COALESCE(SUM(amount_omr), 0) FROM orders WHERE status = 'completed'`,
 	).Scan(&rs.TotalMRR)
 	if err != nil {
 		return nil, fmt.Errorf("store: revenue summary mrr: %w", err)
@@ -996,9 +668,9 @@ func (s *Store) GetRevenueSummary(ctx context.Context) (*RevenueSummary, error) 
 		return nil, fmt.Errorf("store: revenue summary new this month: %w", err)
 	}
 
-	// Active subscriptions.
+	// Active subscriptions: the Organizations with a completed order.
 	err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM subscriptions WHERE status = 'active'`,
+		`SELECT COUNT(DISTINCT tenant_id) FROM orders WHERE status = 'completed'`,
 	).Scan(&rs.ActiveSubscriptions)
 	if err != nil {
 		return nil, fmt.Errorf("store: revenue summary active subs: %w", err)
@@ -1247,10 +919,10 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 // RollbackPromoCodeRedemption is the compensating action for RedeemPromoCode.
 // TBD-V9 (#2000): Checkout commits the voucher redemption in its own
 // transaction up front (needed for the FOR UPDATE concurrency cap), then runs
-// downstream steps (Stripe-settings probe, order INSERT, Stripe session
-// creation). If any downstream step fails — most importantly the
-// "payment processor not configured" 503 — the voucher counter would
-// previously stay advanced even though no order was placed. The customer's
+// downstream steps (balance read, the coverage check, the credit-only order
+// transaction). If any downstream step fails — most importantly a balance
+// short of the total, answered 402 insufficient-credit — the voucher counter
+// would otherwise stay advanced even though no order was placed. The customer's
 // "one-per-customer" promo would be silently burned with nothing to show for
 // it; the admin's redemption cap accounting would diverge from reality.
 //
@@ -1581,28 +1253,23 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 	return nil
 }
 
-// CreditOnlyCheckout atomically performs the three DB writes that a
-// credit-settled checkout requires: INSERT orders, INSERT credit_ledger (when
-// the order had a non-zero total), INSERT subscriptions — all inside a single
-// transaction. Either all three land or none do (#92).
+// CreditOnlyCheckout atomically performs the DB writes that a credit-settled
+// checkout requires: INSERT orders and INSERT credit_ledger (when the order
+// had a non-zero total), inside a single transaction. Either both land or
+// neither does (#92): the customer is never left with debited credit and no
+// order, or an order and no debit. The order is the record of what was
+// bought; no subscription row is written.
 //
-// Before this existed, handlers.Checkout called CreateOrder, SpendCredit, and
-// CreateSubscription sequentially with no shared tx. If the third write
-// failed, the first two had already committed — the customer was charged
-// credit for a subscription that never got provisioned. That kind of silent
-// drift is unacceptable for billing.
-//
-// Both `order` and `sub` are populated with the returned IDs + timestamps, so
-// the caller can emit the standard "order.completed" + "subscription.created"
-// events with real IDs after Commit.
+// `order` is populated with the returned ID + timestamp, so the caller can
+// emit the order.placed event with the real ID after Commit.
 //
 // Amounts follow the same convention as CreateOrder: AmountBaisa is
 // authoritative, AmountOMR derived. The ledger debit is exact, as in
 // SpendCredit: amount_omr 0 and amount_micro_omr -(AmountBaisa * 1000), so an
 // order of 10.500 takes 10.500 from the balance, not the whole-unit 11.
-func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, sub *Subscription) error {
-	if order == nil || sub == nil {
-		return fmt.Errorf("store: credit-only checkout: order and subscription are required")
+func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) error {
+	if order == nil {
+		return fmt.Errorf("store: credit-only checkout: order is required")
 	}
 	if order.Apps == nil {
 		order.Apps = json.RawMessage(`[]`)
@@ -1654,73 +1321,8 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, sub *Subsc
 		}
 	}
 
-	// 3. Create the subscription. If this fails, the entire tx rolls back —
-	//    the customer keeps their credit AND has no phantom order.
-	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO subscriptions (customer_id, tenant_id, stripe_subscription_id, plan_id, status, current_period_start, current_period_end)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
-		 RETURNING id, created_at, updated_at`,
-		sub.CustomerID, sub.TenantID, nilIfEmpty(sub.StripeSubscriptionID), sub.PlanID, sub.Status,
-		nilTimeIfZero(sub.CurrentPeriodStart), nilTimeIfZero(sub.CurrentPeriodEnd),
-	).Scan(&sub.ID, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
-		return fmt.Errorf("store: credit-only create subscription: %w", err)
-	}
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit credit-only checkout: %w", err)
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Stripe Webhook Idempotency
-// ---------------------------------------------------------------------------
-
-// MarkWebhookEventProcessed records that a Stripe webhook event has been
-// processed. It returns (true, nil) when the event is new (insert succeeded)
-// and (false, nil) when the same event_id was already recorded (conflict).
-// Any other error is returned as-is.
-//
-// Callers MUST call this before performing any side-effecting work for the
-// event, and skip the work when the return value is false. This is the #77
-// idempotency guard — Stripe retries on non-2xx responses and also on
-// transient network failures; a duplicate delivery must NOT re-credit, nor
-// create duplicate subscriptions/invoices.
-func (s *Store) MarkWebhookEventProcessed(ctx context.Context, eventID, eventType string) (bool, error) {
-	if eventID == "" {
-		// An event with no ID cannot be deduplicated. Fail closed: the caller
-		// should reject rather than silently process, because repeat delivery
-		// would double-credit.
-		return false, fmt.Errorf("store: webhook event id required for idempotency")
-	}
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO stripe_webhook_events (event_id, event_type)
-		 VALUES ($1, $2)
-		 ON CONFLICT (event_id) DO NOTHING`,
-		eventID, eventType,
-	)
-	if err != nil {
-		return false, fmt.Errorf("store: mark webhook event: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("store: mark webhook event rows: %w", err)
-	}
-	return n > 0, nil
-}
-
-// DeleteWebhookEvent removes the idempotency record for the given event ID.
-// It is used when a handler errors AFTER the event was recorded, so that
-// Stripe's automatic retry is processed afresh (not short-circuited as a
-// duplicate).
-func (s *Store) DeleteWebhookEvent(ctx context.Context, eventID string) error {
-	if eventID == "" {
-		return nil
-	}
-	if _, err := s.db.ExecContext(ctx,
-		`DELETE FROM stripe_webhook_events WHERE event_id = $1`, eventID,
-	); err != nil {
-		return fmt.Errorf("store: delete webhook event %s: %w", eventID, err)
 	}
 	return nil
 }
@@ -1743,11 +1345,4 @@ func nilIfEmpty(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-func nilTimeIfZero(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	return &t
 }

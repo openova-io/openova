@@ -72,3 +72,22 @@ func TestRoutes_CheckoutCanonicalStillWorks(t *testing.T) {
 		t.Fatalf("/billing/checkout MUST remain registered; got 404")
 	}
 }
+
+// TestRoutes_CardProcessorPathsAreNotServed — checkout is paid from credit
+// only; the card-processor callback, the subscription and invoice reads and
+// the card portal are not served at all.
+func TestRoutes_CardProcessorPathsAreNotServed(t *testing.T) {
+	mux := (&Handler{}).Routes()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/billing/webhook"},
+		{http.MethodGet, "/billing/subscription/t1"},
+		{http.MethodGet, "/billing/invoices/t1"},
+		{http.MethodPost, "/billing/portal/t1"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}")))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s: got %d, want 404", tc.method, tc.path, rec.Code)
+		}
+	}
+}

@@ -12,128 +12,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// TestCreateInvoice_BaisaAndOMRPersisted is the regression test for #78.
-//
-// Before the fix, the invoice row stored `inv.AmountPaid` (baisa) directly
-// into `amount_omr` — so a 50 OMR Stripe invoice (AmountPaid = 50000 baisa)
-// landed as amount_omr = 50000, reading back as "50000 OMR" (1000x overcharge)
-// anywhere the integer OMR view was consumed directly.
-//
-// After the fix, AmountBaisa is the canonical value, AmountOMR is derived
-// (floor(baisa/1000)), and both columns are written on INSERT. A 50 OMR
-// invoice must land as amount_baisa=50000, amount_omr=50.
-func TestCreateInvoice_BaisaAndOMRPersisted(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock new: %v", err)
-	}
-	defer db.Close()
-
-	s := New(db)
-
-	// 50 OMR invoice arriving from Stripe webhook = 50000 baisa.
-	inv := &Invoice{
-		CustomerID:      "cust-uuid",
-		TenantID:        "tenant-42",
-		StripeInvoiceID: "in_test_50omr",
-		AmountBaisa:     50000,
-		AmountOMR:       50, // derived by caller
-		Currency:        "omr",
-		Status:          "paid",
-	}
-
-	rows := sqlmock.NewRows([]string{"id", "created_at"}).AddRow("inv-uuid", time.Now())
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO invoices`)).
-		WithArgs(
-			"cust-uuid", "tenant-42",
-			sqlmock.AnyArg(), // stripe_invoice_id (pointer via nilIfEmpty)
-			50,               // amount_omr
-			int64(50000),     // amount_baisa
-			"omr",            // currency
-			"paid",           // status
-			sqlmock.AnyArg(), sqlmock.AnyArg(),
-			sqlmock.AnyArg(),
-		).
-		WillReturnRows(rows)
-
-	if err := s.CreateInvoice(context.Background(), inv); err != nil {
-		t.Fatalf("CreateInvoice: %v", err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("sqlmock expectations: %v", err)
-	}
-
-	if inv.AmountBaisa != 50000 {
-		t.Errorf("want AmountBaisa=50000, got %d", inv.AmountBaisa)
-	}
-	if inv.AmountOMR != 50 {
-		t.Errorf("want AmountOMR=50, got %d", inv.AmountOMR)
-	}
-}
-
-// TestCreateInvoice_DerivesMissingFields locks the default-derivation behavior
-// that keeps legacy callers (who only set AmountOMR) working, and ensures
-// Stripe webhook callers (who set AmountBaisa) get AmountOMR filled in.
-func TestCreateInvoice_DerivesMissingFields(t *testing.T) {
-	cases := []struct {
-		name         string
-		in           Invoice
-		wantOMR      int
-		wantBaisa    int64
-		wantCurrency string
-	}{
-		{
-			name:         "baisa-only input (Stripe webhook path)",
-			in:           Invoice{AmountBaisa: 5750}, // 5.750 OMR
-			wantOMR:      5,
-			wantBaisa:    5750,
-			wantCurrency: "omr",
-		},
-		{
-			name:         "omr-only input (legacy path)",
-			in:           Invoice{AmountOMR: 12},
-			wantOMR:      12,
-			wantBaisa:    12000,
-			wantCurrency: "omr",
-		},
-		{
-			name:         "both set — no overwrite",
-			in:           Invoice{AmountOMR: 50, AmountBaisa: 50000, Currency: "omr"},
-			wantOMR:      50,
-			wantBaisa:    50000,
-			wantCurrency: "omr",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			if err != nil {
-				t.Fatalf("sqlmock new: %v", err)
-			}
-			defer db.Close()
-
-			s := New(db)
-			rows := sqlmock.NewRows([]string{"id", "created_at"}).AddRow("id", time.Now())
-			mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO invoices`)).
-				WillReturnRows(rows)
-
-			inv := tc.in
-			if err := s.CreateInvoice(context.Background(), &inv); err != nil {
-				t.Fatalf("CreateInvoice: %v", err)
-			}
-			if inv.AmountOMR != tc.wantOMR {
-				t.Errorf("AmountOMR: got %d, want %d", inv.AmountOMR, tc.wantOMR)
-			}
-			if inv.AmountBaisa != tc.wantBaisa {
-				t.Errorf("AmountBaisa: got %d, want %d", inv.AmountBaisa, tc.wantBaisa)
-			}
-			if inv.Currency != tc.wantCurrency {
-				t.Errorf("Currency: got %q, want %q", inv.Currency, tc.wantCurrency)
-			}
-		})
-	}
-}
-
 // TestBaisaToOMR_And_OMRToBaisa checks the conversion helpers produce the
 // expected millibaisa-precision results used at the API boundary.
 func TestBaisaToOMR_And_OMRToBaisa(t *testing.T) {
@@ -159,70 +37,6 @@ func TestBaisaToOMR_And_OMRToBaisa(t *testing.T) {
 	}
 	if got := OMRToBaisa(0); got != 0 {
 		t.Errorf("OMRToBaisa(0) = %d, want 0", got)
-	}
-}
-
-// TestMarkWebhookEventProcessed_FirstDeliveryThenDuplicate is the regression
-// test for #77. The first delivery of a Stripe event must report fresh=true;
-// any subsequent delivery of the same event_id must report fresh=false so
-// the handler short-circuits and no side effects run twice.
-func TestMarkWebhookEventProcessed_FirstDeliveryThenDuplicate(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock new: %v", err)
-	}
-	defer db.Close()
-
-	s := New(db)
-
-	// First delivery — insert succeeds, 1 row affected.
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO stripe_webhook_events`)).
-		WithArgs("evt_test_abc", "invoice.paid").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	fresh, err := s.MarkWebhookEventProcessed(context.Background(), "evt_test_abc", "invoice.paid")
-	if err != nil {
-		t.Fatalf("first delivery: %v", err)
-	}
-	if !fresh {
-		t.Fatal("first delivery: want fresh=true, got false")
-	}
-
-	// Duplicate delivery — ON CONFLICT DO NOTHING returns 0 rows affected.
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO stripe_webhook_events`)).
-		WithArgs("evt_test_abc", "invoice.paid").
-		WillReturnResult(sqlmock.NewResult(0, 0))
-
-	fresh, err = s.MarkWebhookEventProcessed(context.Background(), "evt_test_abc", "invoice.paid")
-	if err != nil {
-		t.Fatalf("duplicate delivery: %v", err)
-	}
-	if fresh {
-		t.Fatal("duplicate delivery: want fresh=false, got true")
-	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("sqlmock expectations: %v", err)
-	}
-}
-
-// TestMarkWebhookEventProcessed_EmptyIDRejected fails closed: if Stripe
-// somehow delivers an event with no ID, we refuse to process rather than
-// risk silent double-processing.
-func TestMarkWebhookEventProcessed_EmptyIDRejected(t *testing.T) {
-	db, _, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock new: %v", err)
-	}
-	defer db.Close()
-
-	s := New(db)
-	fresh, err := s.MarkWebhookEventProcessed(context.Background(), "", "invoice.paid")
-	if err == nil {
-		t.Fatal("expected error for empty event_id, got nil")
-	}
-	if fresh {
-		t.Fatal("expected fresh=false on error")
 	}
 }
 
@@ -283,7 +97,7 @@ func TestOrderWrites_RefuseAnEmptyPriceSource(t *testing.T) {
 		for name, write := range map[string]func(*Store, *Order) error{
 			"create order": func(s *Store, o *Order) error { return s.CreateOrder(context.Background(), o) },
 			"credit-only checkout": func(s *Store, o *Order) error {
-				return s.CreditOnlyCheckout(context.Background(), o, &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "m", Status: "active"})
+				return s.CreditOnlyCheckout(context.Background(), o)
 			},
 		} {
 			db, mock, err := sqlmock.New()
@@ -398,10 +212,11 @@ func TestRedeemPromoCode_SoftDeletedRejected(t *testing.T) {
 	}
 }
 
-// TestCreditOnlyCheckout_CommitsAllThreeWrites is the happy-path regression
-// for #92: the three DB writes (order, ledger, subscription) must run inside
-// one transaction and all commit together.
-func TestCreditOnlyCheckout_CommitsAllThreeWrites(t *testing.T) {
+// TestCreditOnlyCheckout_CommitsOrderAndDebit is the happy-path regression
+// for #92: the two DB writes (order, ledger debit) run inside one transaction
+// and commit together. No subscription row is written: sqlmock fails the
+// test on any statement it was not told to expect.
+func TestCreditOnlyCheckout_CommitsOrderAndDebit(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock new: %v", err)
@@ -427,34 +242,24 @@ func TestCreditOnlyCheckout_CommitsAllThreeWrites(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).
 		WithArgs("cust", int64(-9000000), "order-payment", "order-id").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
-		WithArgs("cust", "tenant", sqlmock.AnyArg(), "plan", "active", sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).
-			AddRow("sub-id", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 9, Status: "completed", PriceSource: "offer:0"}
-	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", Status: "active"}
-	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
+	if err := s.CreditOnlyCheckout(context.Background(), order); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 	if order.ID != "order-id" {
-		t.Errorf("order.ID not populated: %q", order.ID)
-	}
-	if sub.ID != "sub-id" {
-		t.Errorf("sub.ID not populated: %q", sub.ID)
+		t.Errorf("order.ID: got %q, want order-id", order.ID)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock expectations: %v", err)
 	}
 }
 
-// TestCreditOnlyCheckout_RollsBackOnSubscriptionFailure is the core of #92 —
-// if the subscription insert fails, the order insert AND the credit spend
-// must be rolled back. Before the fix this was three separate DB calls and a
-// failure on the last one left the customer debited for a subscription that
-// never got created.
-func TestCreditOnlyCheckout_RollsBackOnSubscriptionFailure(t *testing.T) {
+// TestCreditOnlyCheckout_RollsBackOnLedgerFailure is the core of #92: if the
+// ledger debit fails, the order insert is rolled back with it, so no order
+// stands without its debit and no debit without its order.
+func TestCreditOnlyCheckout_RollsBackOnLedgerFailure(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock new: %v", err)
@@ -465,18 +270,15 @@ func TestCreditOnlyCheckout_RollsBackOnSubscriptionFailure(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
+	// The second write fails — the transaction must roll back.
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger`)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	// Third write fails — the transaction must roll back.
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
 		WillReturnError(fmt.Errorf("simulated constraint violation"))
 	mock.ExpectRollback()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 12, Status: "completed", PriceSource: "offer:0"}
-	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", Status: "active"}
-	err = s.CreditOnlyCheckout(context.Background(), order, sub)
-	if err == nil {
-		t.Fatal("expected error when subscription insert fails, got nil")
+	err = s.CreditOnlyCheckout(context.Background(), order)
+	if err == nil || err.Error() != "store: credit-only spend credit: simulated constraint violation" {
+		t.Fatalf("want the ledger failure, got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock expectations: %v", err)
@@ -498,14 +300,10 @@ func TestCreditOnlyCheckout_ZeroTotalSkipsLedger(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
 	// No ledger insert expected for a zero total (AmountBaisa = 0).
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).
-			AddRow("sub-id", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 0, Status: "completed", PriceSource: "offer:0"}
-	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", Status: "active"}
-	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
+	if err := s.CreditOnlyCheckout(context.Background(), order); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -530,13 +328,10 @@ func TestCreditOnlyCheckout_DebitsExactTotal(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO credit_ledger \(customer_id, amount_omr, amount_micro_omr, reason, order_id\)\s+VALUES \(\$1, 0, \$2, \$3, \$4\)`).
 		WithArgs("cust", int64(-10500000), "order-payment", "order-m").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-m", time.Now(), time.Now()))
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
-	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "m", Status: "active"}
-	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
+	if err := s.CreditOnlyCheckout(context.Background(), order); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -719,5 +514,82 @@ func TestRollbackPromoCodeRedemption_EmptyArgsNoOp(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock expectations (must not hit DB): %v", err)
+	}
+}
+
+const (
+	revenueMRRSQL    = `SELECT COALESCE(SUM(amount_omr), 0) FROM orders WHERE status = 'completed'`
+	revenueCustSQL   = `SELECT COUNT(*) FROM customers`
+	revenueNewSQL    = `SELECT COUNT(*) FROM customers WHERE created_at >= date_trunc('month', now())`
+	revenueActiveSQL = `SELECT COUNT(DISTINCT tenant_id) FROM orders WHERE status = 'completed'`
+)
+
+func expectRevenueRead(mock sqlmock.Sqlmock, query string, value int) {
+	mock.ExpectQuery(`^` + regexp.QuoteMeta(query) + `$`).
+		WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(value))
+}
+
+// The revenue summary is read from the completed orders: the paid total, and
+// the Organizations that hold a completed order. No subscription row is read.
+func TestGetRevenueSummary_ReadsTheCompletedOrders(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock new: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	s := New(db)
+
+	expectRevenueRead(mock, revenueMRRSQL, 30)
+	expectRevenueRead(mock, revenueCustSQL, 4)
+	expectRevenueRead(mock, revenueNewSQL, 1)
+	expectRevenueRead(mock, revenueActiveSQL, 2)
+
+	rs, err := s.GetRevenueSummary(context.Background())
+	if err != nil {
+		t.Fatalf("GetRevenueSummary: %v", err)
+	}
+	want := RevenueSummary{TotalMRR: 30, TotalCustomers: 4, NewThisMonth: 1, ActiveSubscriptions: 2}
+	if *rs != want {
+		t.Errorf("revenue summary = %+v, want %+v", *rs, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock expectations: %v", err)
+	}
+}
+
+// A failed read is an error naming the figure, never a zero in the summary.
+func TestGetRevenueSummary_FailedReadIsAnError(t *testing.T) {
+	reads := []string{revenueMRRSQL, revenueCustSQL, revenueNewSQL, revenueActiveSQL}
+	wantErr := []string{
+		"store: revenue summary mrr: connection reset",
+		"store: revenue summary customers: connection reset",
+		"store: revenue summary new this month: connection reset",
+		"store: revenue summary active subs: connection reset",
+	}
+	for failAt := range reads {
+		t.Run(wantErr[failAt], func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock new: %v", err)
+			}
+			defer func() { _ = db.Close() }()
+			s := New(db)
+			for i := 0; i < failAt; i++ {
+				expectRevenueRead(mock, reads[i], 1)
+			}
+			mock.ExpectQuery(`^` + regexp.QuoteMeta(reads[failAt]) + `$`).
+				WillReturnError(errors.New("connection reset"))
+
+			rs, err := s.GetRevenueSummary(context.Background())
+			if rs != nil {
+				t.Errorf("a failed read returned a summary %+v", *rs)
+			}
+			if err == nil || err.Error() != wantErr[failAt] {
+				t.Fatalf("error = %v, want %q", err, wantErr[failAt])
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("sqlmock expectations: %v", err)
+			}
+		})
 	}
 }

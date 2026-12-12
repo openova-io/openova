@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -15,12 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/stripe/stripe-go/v81"
-	billingportal "github.com/stripe/stripe-go/v81/billingportal/session"
-	checkoutsession "github.com/stripe/stripe-go/v81/checkout/session"
-	stripecustomer "github.com/stripe/stripe-go/v81/customer"
-	"github.com/stripe/stripe-go/v81/webhook"
 
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
@@ -105,10 +98,8 @@ type Handler struct {
 	// per ADR-0001 §6 — see core/services/shared/events/bridge.go.
 	// On Sovereigns the NATS leg is the authoritative path; the
 	// Redpanda leg is intentionally nil because no Redpanda exists.
-	Producer   events.BrokerPublisher
-	SuccessURL string
-	CancelURL  string
-	TenantURL  string // internal URL to tenant service (to dispatch provisioning without broker)
+	Producer  events.BrokerPublisher
+	TenantURL string // internal URL to tenant service (to dispatch provisioning without broker)
 
 	// Packages reads the committed commerce offer every order is priced
 	// from; nil, unconfigured or unreadable answers 503 "offer-unavailable".
@@ -205,7 +196,6 @@ func (req checkoutRequest) pricing(topology string) pricingRequest {
 }
 
 type checkoutResponse struct {
-	SessionURL    string `json:"session_url,omitempty"`
 	OrderID       string `json:"order_id,omitempty"`
 	PaidByCredit  bool   `json:"paid_by_credit,omitempty"`
 	CreditBalance int    `json:"credit_balance,omitempty"`
@@ -214,12 +204,13 @@ type checkoutResponse struct {
 	*QuoteResponse
 }
 
-// Checkout creates an order and either (a) covers it fully from credit, or
-// (b) creates a Stripe checkout session for any remaining amount.
+// Checkout creates an order the wallet's credit covers in full, or refuses.
 //
-// Promo codes are redeemed as credits before charging — they never bypass
-// Stripe, they only add credit. If the total is larger than available credit
-// and Stripe isn't configured, the request fails with a real error.
+// Promo codes are redeemed as credit before the balance is read — they only
+// add credit. There is no card payment: when the balance is short of the
+// total the answer is 402 {"error":"insufficient-credit","missing_micro":n},
+// n the exact shortfall in micro-OMR, no order is written and a voucher
+// redeemed by this request is rolled back.
 func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	var req checkoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -311,14 +302,12 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	//
 	// TBD-V9 (#2000): voucher redemption MUST be transactionally tied to
 	// order placement. Track `voucherRedeemed` so any downstream failure
-	// (credit balance read error, "payment processor not configured" 503,
-	// CreateOrder failure, Stripe customer / session creation failure)
+	// (credit balance read error, a balance short of the total, a failed
+	// credit-only checkout transaction)
 	// compensates by calling RollbackPromoCodeRedemption — undoing the
 	// times_redeemed bump, the promo_redemptions row, and the credit
 	// ledger grant. The voucher counter only stays advanced once the
-	// downstream order.placed event is actually dispatched (credit-only
-	// settlement) or once the Stripe Checkout Session has been created
-	// for the user to complete (Stripe path — webhook handles the rest).
+	// order is written and the order.placed event is dispatched.
 	var voucherRedeemed bool
 	rollbackVoucher := func(reason string) {
 		if !voucherRedeemed {
@@ -358,154 +347,62 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	appsJSON, _ := json.Marshal(req.Apps)
 	addonsJSON, _ := json.Marshal(req.Addons)
 
-	// If credits cover the full order, settle in-place — no Stripe needed.
+	// The balance is compared exactly (#6971): a BSS-priced order can carry a
+	// sub-OMR total (plan M + backup = 10.500); the balance covers it only
+	// when the exact balance in micro-OMR is at least total × 1000, and the
+	// debit is that exact total, so 11 against 10.500 leaves 0.500.
 	//
-	// This short-circuit MUST run BEFORE any Stripe-settings probe, since a
-	// fully-covered order is exactly the path that has to keep working when
-	// the operator has not yet pasted Stripe keys (early-stage Sovereigns
-	// commonly run voucher-only for the first weeks). Without the explicit
-	// "remaining ≤ 0" guard the handler would fall through to the "Stripe
-	// not configured" 503 even though no payment processor is needed.
-	//
-	// #92 — the order insert, credit spend, and subscription insert are
-	// wrapped in a single transaction via CreditOnlyCheckout so we cannot
-	// leave the customer with debited credit and no subscription (or
-	// vice-versa).
-	//
-	// #6971 — compared exactly: a BSS-priced order can carry a sub-OMR total
-	// (plan M + backup = 10.500); the balance covers it only when the exact
-	// balance in micro-OMR is at least total × 1000, and the debit is that
-	// exact total, so 11 against 10.500 leaves 0.500. The balance can never
-	// go negative here: an order the balance does not cover goes to Stripe.
+	// Short of the total, nothing is written: there is no card payment to
+	// fall back to, so the answer names the exact shortfall in micro-OMR and
+	// the voucher this request redeemed is rolled back. The balance can never
+	// go negative here.
 	totalMicro := priced.TotalBaisa * store.MicroPerBaisa
-	if totalMicro <= balanceMicro {
-		order := &store.Order{
-			CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID,
-			Apps: appsJSON, Addons: addonsJSON, Topology: topology,
-			AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "completed",
-			PromoCode:   req.PromoCode,
-			PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
-			PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
-			OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
-			PrepaidBaisa: priced.PrepaidBaisa,
-		}
-		sub := &store.Subscription{
-			CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID, Status: "active",
-		}
-		if err := h.Store.CreditOnlyCheckout(ctx, order, sub); err != nil {
-			slog.Error("checkout: credit-only checkout", "error", err)
-			rollbackVoucher("credit-only-checkout-failed")
-			respond.Error(w, http.StatusInternalServerError, "failed to complete credit-only checkout")
-			return
-		}
-		// Voucher redemption is now "committed" — order is in the DB and
-		// the order.placed event is about to fire. No further rollback.
-		h.dispatchOrderPlaced(req.TenantID, order)
-
-		slog.Info("checkout: settled from credit (no Stripe)",
-			"customer_id", cust.ID, "order_id", order.ID,
-			"total_baisa", priced.TotalBaisa, "credit_micro_omr", balanceMicro,
-			"promo_code", req.PromoCode)
-
-		// credit_balance is the whole-OMR view of what is left, rounded down.
-		respond.OK(w, checkoutResponse{
-			OrderID: order.ID, PaidByCredit: true,
-			CreditBalance: int(store.FloorDiv(balanceMicro-totalMicro, store.MicroPerOMR)),
-			QuoteResponse: quote,
+	if totalMicro > balanceMicro {
+		rollbackVoucher("insufficient-credit")
+		slog.Info("checkout: insufficient credit",
+			"customer_id", cust.ID, "total_baisa", priced.TotalBaisa,
+			"credit_micro_omr", balanceMicro, "promo_code", req.PromoCode)
+		respond.JSON(w, http.StatusPaymentRequired, map[string]any{
+			"error":         "insufficient-credit",
+			"missing_micro": totalMicro - balanceMicro,
 		})
 		return
 	}
-	// The whole-OMR view of the balance, rounded down, for the Stripe
-	// metadata and the response below.
-	creditBalance := int(store.FloorDiv(balanceMicro, store.MicroPerOMR))
 
-	// Not covered — need Stripe. Load settings.
-	settings, err := h.Store.GetSettings(ctx)
-	if err != nil {
-		slog.Error("checkout: get settings", "error", err)
-		rollbackVoucher("get-settings-failed")
-		respond.Error(w, http.StatusInternalServerError, "failed to load billing settings")
-		return
-	}
-	if settings.StripeSecretKey == "" {
-		// TBD-V9 (#2000): this is the canonical t38 walk failure mode —
-		// voucher gets redeemed, total still exceeds credit, Stripe is
-		// unconfigured, 503 fires, customer sees no order placed. The
-		// rollback below is what makes the redemption transactional with
-		// the order rather than a side-effect that survives the failure.
-		rollbackVoucher("payment-processor-not-configured")
-		respond.Error(w, http.StatusServiceUnavailable,
-			"payment processor is not configured yet. Please contact support or use a promo code that covers the full amount.")
-		return
-	}
-
-	// Pending order for Stripe.
+	// #92 — the order insert and the credit spend are one transaction
+	// (CreditOnlyCheckout), so the customer is never left with debited
+	// credit and no order, or an order and no debit.
 	order := &store.Order{
 		CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID,
 		Apps: appsJSON, Addons: addonsJSON, Topology: topology,
-		AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "pending",
+		AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "completed",
 		PromoCode:   req.PromoCode,
 		PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
 		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
 	}
-	if err := h.Store.CreateOrder(ctx, order); err != nil {
-		slog.Error("checkout: create order", "error", err)
-		rollbackVoucher("create-order-failed")
-		respond.Error(w, http.StatusInternalServerError, "failed to create order")
+	if err := h.Store.CreditOnlyCheckout(ctx, order); err != nil {
+		slog.Error("checkout: credit-only checkout", "error", err)
+		rollbackVoucher("credit-only-checkout-failed")
+		respond.Error(w, http.StatusInternalServerError, "failed to complete credit-only checkout")
 		return
 	}
+	// Voucher redemption is now "committed" — order is in the DB and
+	// the order.placed event is about to fire. No further rollback.
+	h.dispatchOrderPlaced(req.TenantID, order)
 
-	// Stripe customer.
-	stripe.Key = settings.StripeSecretKey
-	if cust.StripeCustomerID == "" {
-		cp := &stripe.CustomerParams{Email: stripe.String(cust.Email)}
-		cp.AddMetadata("user_id", userID)
-		cp.AddMetadata("tenant_id", req.TenantID)
-		sc, err := stripecustomer.New(cp)
-		if err != nil {
-			slog.Error("checkout: create stripe customer", "error", err)
-			rollbackVoucher("stripe-customer-rejected")
-			respond.Error(w, http.StatusBadGateway, "payment processor rejected the request: "+err.Error())
-			return
-		}
-		if err := h.Store.UpdateStripeCustomerID(ctx, cust.ID, sc.ID); err != nil {
-			slog.Error("checkout: update stripe customer id", "error", err)
-		}
-		cust.StripeCustomerID = sc.ID
-	}
+	slog.Info("checkout: settled from credit",
+		"customer_id", cust.ID, "order_id", order.ID,
+		"total_baisa", priced.TotalBaisa, "credit_micro_omr", balanceMicro,
+		"promo_code", req.PromoCode)
 
-	// The Stripe line carries the price the offer gave this order.
-	params := &stripe.CheckoutSessionParams{
-		Customer:            stripe.String(cust.StripeCustomerID),
-		Mode:                stripe.String(string(stripe.CheckoutSessionModeSubscription)),
-		AllowPromotionCodes: stripe.Bool(true),
-		LineItems:           []*stripe.CheckoutSessionLineItemParams{priced.stripeLineItem()},
-		SuccessURL:          stripe.String(h.SuccessURL + "?order_id=" + order.ID),
-		CancelURL:           stripe.String(h.CancelURL + "?order_id=" + order.ID),
-	}
-	params.AddMetadata("order_id", order.ID)
-	params.AddMetadata("tenant_id", req.TenantID)
-	params.AddMetadata("credit_applied_omr", fmt.Sprintf("%d", creditBalance))
-
-	sess, err := checkoutsession.New(params)
-	if err != nil {
-		slog.Error("checkout: create stripe session", "error", err)
-		rollbackVoucher("stripe-session-rejected")
-		respond.Error(w, http.StatusBadGateway, "payment processor rejected the request: "+err.Error())
-		return
-	}
-	// Voucher redemption is now "committed" in the Stripe sense — the
-	// Checkout Session URL is being handed back to the customer. From this
-	// point, the redemption persists; if the customer abandons the session
-	// or Stripe declines, the credit (already on the ledger from
-	// RedeemPromoCode) stays on the customer's account and can be applied
-	// to a subsequent order, mirroring how Stripe abandoned-cart credits
-	// are conventionally handled.
-	_ = h.Store.UpdateOrderStatus(ctx, order.ID, "pending", sess.ID)
-
-	respond.OK(w, checkoutResponse{SessionURL: sess.URL, OrderID: order.ID, CreditBalance: creditBalance, QuoteResponse: quote})
+	// credit_balance is the whole-OMR view of what is left, rounded down.
+	respond.OK(w, checkoutResponse{
+		OrderID: order.ID, PaidByCredit: true,
+		CreditBalance: int(store.FloorDiv(balanceMicro-totalMicro, store.MicroPerOMR)),
+		QuoteResponse: quote,
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -542,309 +439,6 @@ func (h *Handler) Quote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.OK(w, priced.response(req.PlanID))
-}
-
-// ---------------------------------------------------------------------------
-// POST /billing/webhook
-// ---------------------------------------------------------------------------
-
-// Webhook handles Stripe callbacks. Public (no JWT) — auth via signature.
-//
-// Error semantics (contract with Stripe):
-//   - 200: event was either fresh and processed, or a confirmed duplicate.
-//   - 400: malformed body or invalid signature — Stripe will not retry.
-//   - 500: transient error (DB failure). Stripe WILL retry, and the
-//     idempotency guard (#77) ensures the retry is safe.
-//
-// The body is read, verified, recorded as processed atomically, and ONLY
-// THEN dispatched to the type-specific handler. Each handler returns an
-// error; a non-nil error propagates to a 500 so Stripe retries (fixes #80).
-func (h *Handler) Webhook(w http.ResponseWriter, r *http.Request) {
-	const maxBodyBytes = 65536
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-	if err != nil {
-		respond.Error(w, http.StatusBadRequest, "failed to read request body")
-		return
-	}
-
-	settings, err := h.Store.GetSettings(r.Context())
-	if err != nil || settings.StripeWebhookSecret == "" {
-		slog.Warn("webhook: secret not configured", "err", err)
-		respond.Error(w, http.StatusServiceUnavailable, "webhook not configured")
-		return
-	}
-
-	sig := r.Header.Get("Stripe-Signature")
-	// IgnoreAPIVersionMismatch: Stripe webhook endpoints are pinned to whatever
-	// API version was active when they were created in the Stripe dashboard.
-	// We don't use any API-version-specific fields in the handlers below
-	// (only id, type, customer, amount_paid, currency, metadata), so the
-	// version mismatch warning the SDK emits by default is noise that would
-	// flip genuine deliveries to 400. Signature + timestamp tolerance still
-	// enforced.
-	event, err := webhook.ConstructEventWithOptions(body, sig, settings.StripeWebhookSecret,
-		webhook.ConstructEventOptions{IgnoreAPIVersionMismatch: true})
-	if err != nil {
-		slog.Warn("webhook: invalid signature", "error", err)
-		respond.Error(w, http.StatusBadRequest, "invalid webhook signature")
-		return
-	}
-
-	ctx := r.Context()
-
-	// Idempotency (#77): record the event atomically. If the insert conflicts
-	// (duplicate delivery), return 200 without re-running side effects.
-	fresh, err := h.Store.MarkWebhookEventProcessed(ctx, event.ID, string(event.Type))
-	if err != nil {
-		slog.Error("webhook: idempotency record failed",
-			"event_id", event.ID, "event_type", event.Type, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to record event")
-		return
-	}
-	if !fresh {
-		slog.Info("webhook: duplicate event ignored",
-			"event_id", event.ID, "event_type", event.Type)
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	var handlerErr error
-	switch event.Type {
-	case "checkout.session.completed":
-		handlerErr = h.handleCheckoutCompleted(ctx, event)
-	case "invoice.paid":
-		handlerErr = h.handleInvoicePaid(ctx, event)
-	case "customer.subscription.updated":
-		handlerErr = h.handleSubscriptionUpdated(ctx, event)
-	case "customer.subscription.deleted":
-		handlerErr = h.handleSubscriptionDeleted(ctx, event)
-	default:
-		slog.Debug("webhook: unhandled event type", "type", event.Type)
-	}
-
-	if handlerErr != nil {
-		// The event row was inserted before the handler ran. Remove it so
-		// Stripe's retry hits the handler cleanly instead of short-circuiting
-		// as a "duplicate".
-		if delErr := h.Store.DeleteWebhookEvent(ctx, event.ID); delErr != nil {
-			slog.Error("webhook: failed to clear event after handler error",
-				"event_id", event.ID, "original_error", handlerErr, "delete_error", delErr)
-		}
-		slog.Error("webhook: handler failed",
-			"event_id", event.ID, "event_type", event.Type, "error", handlerErr)
-		respond.Error(w, http.StatusInternalServerError, "webhook handler failed")
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-}
-
-func (h *Handler) handleCheckoutCompleted(ctx context.Context, event stripe.Event) error {
-	var sess stripe.CheckoutSession
-	if err := json.Unmarshal(event.Data.Raw, &sess); err != nil {
-		slog.Error("webhook: unmarshal checkout session", "event_id", event.ID, "error", err)
-		// Malformed event body is not retryable; swallow so Stripe sees 200.
-		return nil
-	}
-	orderID := sess.Metadata["order_id"]
-	tenantID := sess.Metadata["tenant_id"]
-
-	if orderID != "" {
-		if err := h.Store.UpdateOrderStatus(ctx, orderID, "completed", sess.ID); err != nil {
-			slog.Error("webhook: update order status",
-				"event_id", event.ID, "order_id", orderID, "error", err)
-			return err
-		}
-	}
-
-	var stripeCustID string
-	if sess.Customer != nil {
-		stripeCustID = sess.Customer.ID
-	}
-	if stripeCustID == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, stripeCustID)
-	if err != nil {
-		slog.Error("webhook: get customer by stripe id",
-			"event_id", event.ID, "stripe_customer_id", stripeCustID, "error", err)
-		return err
-	}
-	if cust == nil {
-		slog.Error("webhook: customer not found",
-			"event_id", event.ID, "stripe_customer_id", stripeCustID)
-		return nil
-	}
-
-	var subID string
-	if sess.Subscription != nil {
-		subID = sess.Subscription.ID
-	}
-	sub := &store.Subscription{
-		CustomerID: cust.ID, TenantID: tenantID,
-		StripeSubscriptionID: subID, Status: "active",
-	}
-	if err := h.Store.CreateSubscription(ctx, sub); err != nil {
-		slog.Error("webhook: create subscription",
-			"event_id", event.ID, "customer_id", cust.ID, "error", err)
-		return err
-	}
-
-	if orderID != "" {
-		order, err := h.Store.GetOrder(ctx, orderID)
-		if err != nil {
-			slog.Error("webhook: get order for dispatch",
-				"event_id", event.ID, "order_id", orderID, "error", err)
-			return err
-		}
-		if order != nil {
-			h.dispatchOrderPlaced(tenantID, order)
-		}
-	}
-	return nil
-}
-
-func (h *Handler) handleInvoicePaid(ctx context.Context, event stripe.Event) error {
-	var inv stripe.Invoice
-	if err := json.Unmarshal(event.Data.Raw, &inv); err != nil {
-		slog.Error("webhook: unmarshal invoice", "event_id", event.ID, "error", err)
-		return nil
-	}
-	var cid string
-	if inv.Customer != nil {
-		cid = inv.Customer.ID
-	}
-	if cid == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, cid)
-	if err != nil {
-		slog.Error("webhook: get customer for invoice",
-			"event_id", event.ID, "stripe_customer_id", cid, "error", err)
-		return err
-	}
-	if cust == nil {
-		slog.Error("webhook: invoice customer not found",
-			"event_id", event.ID, "stripe_customer_id", cid)
-		return nil
-	}
-
-	// Currency sanity check. Stripe emits the currency as a lower-case ISO
-	// code. We only support OMR today; anything else is a config/pricing bug
-	// and the amount should NOT be trusted as a baisa value.
-	currency := strings.ToLower(string(inv.Currency))
-	if currency != "" && currency != "omr" {
-		slog.Error("webhook: unexpected invoice currency — refusing to store",
-			"event_id", event.ID, "stripe_invoice_id", inv.ID, "currency", currency)
-		// Not retryable — it will always be the wrong currency.
-		return nil
-	}
-
-	// #78 fix: Stripe returns AmountPaid in the smallest currency unit
-	// (baisa, 1/1000 OMR). Store baisa as authoritative and derive the
-	// whole-OMR view for legacy consumers.
-	baisa := inv.AmountPaid
-	if err := h.Store.CreateInvoice(ctx, &store.Invoice{
-		CustomerID: cust.ID, TenantID: cust.TenantID,
-		StripeInvoiceID: inv.ID,
-		AmountBaisa:     baisa,
-		AmountOMR:       int(baisa / 1000),
-		Currency:        "omr",
-		Status:          "paid",
-		PeriodStart:     time.Unix(inv.PeriodStart, 0),
-		PeriodEnd:       time.Unix(inv.PeriodEnd, 0),
-		PDFURL:          inv.InvoicePDF,
-	}); err != nil {
-		slog.Error("webhook: create invoice",
-			"event_id", event.ID, "stripe_invoice_id", inv.ID, "error", err)
-		return err
-	}
-	return nil
-}
-
-func (h *Handler) handleSubscriptionUpdated(ctx context.Context, event stripe.Event) error {
-	var sub stripe.Subscription
-	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
-		slog.Error("webhook: unmarshal subscription (updated)", "event_id", event.ID, "error", err)
-		return nil
-	}
-	var cid string
-	if sub.Customer != nil {
-		cid = sub.Customer.ID
-	}
-	if cid == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, cid)
-	if err != nil {
-		slog.Error("webhook: get customer for sub-updated",
-			"event_id", event.ID, "stripe_customer_id", cid, "error", err)
-		return err
-	}
-	if cust == nil {
-		return nil
-	}
-	existing, err := h.Store.GetSubscriptionByTenant(ctx, cust.TenantID)
-	if err != nil {
-		slog.Error("webhook: get existing sub", "event_id", event.ID, "error", err)
-		return err
-	}
-	if existing == nil {
-		return nil
-	}
-	fields := map[string]any{
-		"status":                 string(sub.Status),
-		"stripe_subscription_id": sub.ID,
-		"current_period_start":   time.Unix(sub.CurrentPeriodStart, 0),
-		"current_period_end":     time.Unix(sub.CurrentPeriodEnd, 0),
-	}
-	if len(sub.Items.Data) > 0 {
-		fields["plan_id"] = sub.Items.Data[0].Price.ID
-	}
-	if err := h.Store.UpdateSubscription(ctx, existing.ID, fields); err != nil {
-		slog.Error("webhook: update subscription",
-			"event_id", event.ID, "subscription_id", existing.ID, "error", err)
-		return err
-	}
-	return nil
-}
-
-func (h *Handler) handleSubscriptionDeleted(ctx context.Context, event stripe.Event) error {
-	var sub stripe.Subscription
-	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
-		slog.Error("webhook: unmarshal subscription (deleted)", "event_id", event.ID, "error", err)
-		return nil
-	}
-	var cid string
-	if sub.Customer != nil {
-		cid = sub.Customer.ID
-	}
-	if cid == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, cid)
-	if err != nil {
-		slog.Error("webhook: get customer for sub-deleted",
-			"event_id", event.ID, "stripe_customer_id", cid, "error", err)
-		return err
-	}
-	if cust == nil {
-		return nil
-	}
-	existing, err := h.Store.GetSubscriptionByTenant(ctx, cust.TenantID)
-	if err != nil {
-		slog.Error("webhook: get existing sub (deleted)", "event_id", event.ID, "error", err)
-		return err
-	}
-	if existing == nil {
-		return nil
-	}
-	if err := h.Store.UpdateSubscription(ctx, existing.ID, map[string]any{"status": "canceled"}); err != nil {
-		slog.Error("webhook: cancel subscription",
-			"event_id", event.ID, "subscription_id", existing.ID, "error", err)
-		return err
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -913,66 +507,6 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		"credit_micro": bal,
 		"entries":      view,
 	})
-}
-
-// ---------------------------------------------------------------------------
-// GET /billing/subscription/{tenantId}
-// GET /billing/invoices/{tenantId}
-// POST /billing/portal/{tenantId}
-// ---------------------------------------------------------------------------
-
-func (h *Handler) GetSubscription(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	sub, err := h.Store.GetSubscriptionByTenant(r.Context(), tenantID)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get subscription")
-		return
-	}
-	if sub == nil {
-		respond.Error(w, http.StatusNotFound, "no subscription found")
-		return
-	}
-	respond.OK(w, sub)
-}
-
-func (h *Handler) ListInvoices(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	invoices, err := h.Store.ListInvoicesByTenant(r.Context(), tenantID)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to list invoices")
-		return
-	}
-	respond.OK(w, invoices)
-}
-
-func (h *Handler) CreatePortalSession(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	ctx := r.Context()
-	sub, err := h.Store.GetSubscriptionByTenant(ctx, tenantID)
-	if err != nil || sub == nil {
-		respond.Error(w, http.StatusNotFound, "no subscription found")
-		return
-	}
-	cust, err := h.Store.GetCustomerByUserID(ctx, middleware.UserIDFromContext(ctx))
-	if err != nil || cust == nil || cust.StripeCustomerID == "" {
-		respond.Error(w, http.StatusNotFound, "customer not found")
-		return
-	}
-	settings, err := h.Store.GetSettings(ctx)
-	if err != nil || settings.StripeSecretKey == "" {
-		respond.Error(w, http.StatusServiceUnavailable, "payment processor not configured")
-		return
-	}
-	stripe.Key = settings.StripeSecretKey
-	sess, err := billingportal.New(&stripe.BillingPortalSessionParams{
-		Customer:  stripe.String(cust.StripeCustomerID),
-		ReturnURL: stripe.String(h.SuccessURL),
-	})
-	if err != nil {
-		respond.Error(w, http.StatusBadGateway, "failed to create portal session")
-		return
-	}
-	respond.OK(w, map[string]string{"portal_url": sess.URL})
 }
 
 // ---------------------------------------------------------------------------
@@ -1251,24 +785,6 @@ type pricedOrder struct {
 	// capped at TotalBaisa — never the topology price. BSS credits it on the
 	// Organization's first statement (spec.commerce.prepaidAmount).
 	PrepaidBaisa int64
-}
-
-// stripeLineItem is the order as one monthly Stripe line, priced inline at
-// the order's own total: Stripe charges the number the offer gave.
-func (p *pricedOrder) stripeLineItem() *stripe.CheckoutSessionLineItemParams {
-	name := p.PackageName
-	if name == "" {
-		name = p.PackageSKU
-	}
-	return &stripe.CheckoutSessionLineItemParams{
-		Quantity: stripe.Int64(1),
-		PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{
-			Currency:    stripe.String(strings.ToLower(p.Currency)),
-			UnitAmount:  stripe.Int64(stripeUnitAmount(p.TotalBaisa, p.Decimals)),
-			Recurring:   &stripe.CheckoutSessionLineItemPriceDataRecurringParams{Interval: stripe.String("month")},
-			ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{Name: stripe.String(name)},
-		},
-	}
 }
 
 // stripeUnitAmount rescales from the storage scale to the currency's
@@ -1798,9 +1314,9 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 		slog.Warn("dispatch order.placed", "error", err)
 	}
 
-	// #4956 — settlement gate. dispatchOrderPlaced is the SINGLE point both
-	// settlement paths (credit-only checkout AND the Stripe checkout.session
-	// .completed webhook) converge on, so this is where a funnel Org that was
+	// #4956 — settlement gate. dispatchOrderPlaced is the SINGLE point the
+	// settlement path (the credit-only checkout) reaches once the order is
+	// committed, so this is where a funnel Org that was
 	// parked at `pending_payment` (defer_launch) is finally launched. Without
 	// this the marketplace funnel would never provision a paid Org, since on a
 	// Sovereign the order.placed event above is only a no-op observer. No-op for
