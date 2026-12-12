@@ -20,9 +20,11 @@
 //     Console PAGE candidates — every console page in the list of
 //     internal/consolemenu projects one entry (source=page, id page:<name>)
 //     that defaults to DISABLED.
-//  3. Per-Sovereign OVERRIDES — the sovereign-admin's mapping, persisted as
-//     ConfigMap catalyst-system/console-ui-sidebar (key overrides.json) on the
-//     Sovereign's own cluster. An override can enable/disable an entry,
+//  3. Per-Sovereign OVERRIDES — the sovereign-admin's mapping, the ConfigMap
+//     catalyst-system/console-ui-sidebar (key overrides.json) committed as
+//     clusters/<fqdn>/intent/settings/console-sidebar.yaml of the fleet
+//     repository (intent.ConsoleSidebar); Flux applies it to the Sovereign's
+//     own cluster. An override can enable/disable an entry,
 //     rename it, re-route it, re-order it, or nest it under one of the
 //     hardcoded FLAT_NAV items as a sub-menu.
 //
@@ -38,8 +40,10 @@
 //	    → { entries: [Override…], parents, allowedHosts, namespace, name }
 //	      The RAW stored overrides (empty list when none). sovereign-admin.
 //	PUT /api/v1/sovereigns/{id}/console-ui/sidebar-overrides
-//	    ← { entries: [Override…] }   validated, then written to the ConfigMap.
-//	    → { entries, appliedAt, namespace, name }                sovereign-admin.
+//	    ← { entries: [Override…] }   validated, then the ConfigMap is committed
+//	      to Git; 200 once applied, 202 with state "committed" before that.
+//	    → { entries, appliedAt, namespace, name, commitSha, changeId, commit,
+//	      noop }                                                   sovereign-admin.
 //
 // Override validation (validateSidebarOverrides — table-tested, no cluster):
 // id = Blueprint name, app:<application-name> or page:<name> of a listed
@@ -51,9 +55,11 @@
 //
 // Every read of the k8s state goes through the k8scache Indexer (ADR-0001
 // §5 — catalyst-api consolidates, it never fans reads out to the apiserver);
-// the ConfigMap is the one exception and is read/written through the
-// per-cluster dynamic client the cache already holds, because the cache
-// marks ConfigMaps Sensitive and strips their data on the way out.
+// the ConfigMap is the one exception and is read through the per-cluster
+// dynamic client the cache already holds, because the cache marks ConfigMaps
+// Sensitive and strips their data on the way out. The cluster is never
+// written: a change is a commit, and the ConfigMap a sovereign-admin saved
+// before that is committed once at start (cmd/api settings_intent_wire.go).
 package handler
 
 import (
@@ -76,8 +82,10 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolemenu"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // SidebarEntry is the wire shape of one MERGED sidebar entry. The type lives
@@ -133,14 +141,15 @@ func isSidebarParentID(id string) bool {
 	return false
 }
 
-// Persistence coordinates. The ConfigMap lives next to the console it
-// configures; catalyst-api on a Sovereign already holds configmaps RBAC in
-// this namespace (sovereign_smtp_seed.go, org_console_tls.go).
-const (
-	sidebarOverridesNamespace = "catalyst-system"
-	sidebarOverridesConfigMap = "console-ui-sidebar"
-	sidebarOverridesDataKey   = "overrides.json"
+// Persistence coordinates: the setting intent.ConsoleSidebar, a ConfigMap
+// next to the console it configures.
+var (
+	sidebarOverridesNamespace = intent.ConsoleSidebar.Namespace
+	sidebarOverridesConfigMap = intent.ConsoleSidebar.Name
+	sidebarOverridesDataKey   = intent.ConsoleSidebar.Key
+)
 
+const (
 	sidebarLabelMaxRunes = consolemenu.LabelMaxRunes
 	sidebarRouteMaxLen   = 512
 	sidebarOrderMin      = consolemenu.OrderMin
@@ -624,71 +633,6 @@ func decodeSidebarOverrides(raw string) (SidebarOverrides, error) {
 	return ov, nil
 }
 
-// writeSidebarOverrides persists the mapping (create-or-update). The actor
-// is recorded as an annotation so the ConfigMap itself answers "who mapped
-// this" without a second audit surface.
-func writeSidebarOverrides(ctx context.Context, dyn dynamic.Interface, ov SidebarOverrides, actor string, now time.Time) error {
-	if dyn == nil {
-		return fmt.Errorf("nil dynamic client")
-	}
-	if ov.Entries == nil {
-		ov.Entries = []SidebarOverride{}
-	}
-	payload, err := json.MarshalIndent(ov, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode overrides: %w", err)
-	}
-	annotations := map[string]interface{}{
-		"catalyst.openova.io/updated-at": now.UTC().Format(time.RFC3339),
-	}
-	if actor = strings.TrimSpace(actor); actor != "" {
-		annotations["catalyst.openova.io/updated-by"] = actor
-	}
-
-	res := dyn.Resource(cmGVR).Namespace(sidebarOverridesNamespace)
-	existing, err := res.Get(ctx, sidebarOverridesConfigMap, metav1.GetOptions{})
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("get configmap: %w", err)
-		}
-		obj := &unstructured.Unstructured{Object: map[string]interface{}{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata": map[string]interface{}{
-				"name":      sidebarOverridesConfigMap,
-				"namespace": sidebarOverridesNamespace,
-				"labels": map[string]interface{}{
-					"app.kubernetes.io/managed-by":  "catalyst-api",
-					"catalyst.openova.io/component": "console-ui",
-				},
-				"annotations": annotations,
-			},
-			"data": map[string]interface{}{
-				sidebarOverridesDataKey: string(payload),
-			},
-		}}
-		if _, err := res.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-			return fmt.Errorf("create configmap: %w", err)
-		}
-		return nil
-	}
-	if err := unstructured.SetNestedField(existing.Object, string(payload), "data", sidebarOverridesDataKey); err != nil {
-		return fmt.Errorf("set data: %w", err)
-	}
-	merged := existing.GetAnnotations()
-	if merged == nil {
-		merged = map[string]string{}
-	}
-	for k, v := range annotations {
-		merged[k] = v.(string)
-	}
-	existing.SetAnnotations(merged)
-	if _, err := res.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("update configmap: %w", err)
-	}
-	return nil
-}
-
 // ── GET / PUT sidebar-overrides ──────────────────────────────────────────
 
 // requireSidebarAdmin — the mapping is a Sovereign-wide setting: an
@@ -770,9 +714,11 @@ func (h *Handler) HandleConsoleUISidebarOverridesGet(w http.ResponseWriter, r *h
 
 // HandleConsoleUISidebarOverridesPut — PUT .../console-ui/sidebar-overrides.
 //
-// Response codes: 200 written · 400 body/validation (problems listed) ·
-// 403 not sovereign-admin · 502 cluster client / write failure · 503 cache
-// disabled.
+// Response codes: 200 committed and applied · 202 committed, not applied
+// yet · 400 body/validation (problems listed) · 403 not sovereign-admin ·
+// 409 the route names a cluster other than the writer region · the codes
+// intent.WriteRefusal gives when the commit is refused (503 when the intent
+// repository is not configured or not ready).
 func (h *Handler) HandleConsoleUISidebarOverridesPut(w http.ResponseWriter, r *http.Request) {
 	if !h.requireSidebarAdmin(w, r) {
 		return
@@ -803,26 +749,47 @@ func (h *Handler) HandleConsoleUISidebarOverridesPut(w http.ResponseWriter, r *h
 		})
 		return
 	}
-	clusterID, dyn, ok := h.sidebarCluster(w, r)
-	if !ok {
+	clusterID := chi.URLParam(r, "id")
+	if clusterID == "" {
+		http.Error(w, "missing id", http.StatusBadRequest)
 		return
 	}
-	actor := ""
-	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
-		actor = claims.Email
-	}
-	now := time.Now()
-	if err := writeSidebarOverrides(r.Context(), dyn, body, actor, now); err != nil {
-		h.log.Error("console-ui: overrides write failed", "cluster", clusterID, "err", err)
-		http.Error(w, fmt.Sprintf("write overrides: %v", err), http.StatusBadGateway)
+	clusterID = h.resolveChrootClusterID(clusterID)
+	d, err := intent.Ready(r.Context(), h.appIntent, intent.PlatformOrg)
+	if err != nil {
+		intent.WriteRefusal(w, err)
 		return
 	}
-	h.log.Info("console-ui: sidebar overrides written",
-		"cluster", clusterID, "entries", len(body.Entries), "actor", actor)
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	// The overrides are read from the cluster the route names, and Flux
+	// applies the fleet intent to the writer region only: a commit for any
+	// other cluster would never reach the ConfigMap that cluster reads.
+	if clusterID != d.ClusterID {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "not-intent-cluster",
+			"code":   "409",
+			"detail": fmt.Sprintf("the route names cluster %q; the console menu is committed for the writer region %q only", clusterID, d.ClusterID),
+		})
+		return
+	}
+	payload, err := json.MarshalIndent(body, "", "  ")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("encode overrides: %v", err), http.StatusInternalServerError)
+		return
+	}
+	out, err := intent.WriteSetting(r.Context(), d, intent.ConsoleSidebar, string(payload),
+		"Console sidebar overrides on "+d.FQDN, "", intentAuthor(r.Context()), gitwrite.ViaAPI)
+	if err != nil {
+		h.log.Error("console-ui: overrides commit failed", "cluster", clusterID, "err", err)
+		intent.WriteRefusal(w, err)
+		return
+	}
+	h.log.Info("console-ui: sidebar overrides committed",
+		"cluster", clusterID, "entries", len(body.Entries), "changeId", out.ChangeID, "commit", out.Commit, "state", out.State)
+	intent.Answer(w, out, intent.OfferRepo, out.Status(http.StatusOK), map[string]interface{}{
 		"entries":   body.Entries,
-		"appliedAt": now.UTC().Format(time.RFC3339),
+		"appliedAt": time.Now().UTC().Format(time.RFC3339),
 		"namespace": sidebarOverridesNamespace,
 		"name":      sidebarOverridesConfigMap,
+		"commitSha": out.Commit,
 	})
 }

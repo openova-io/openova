@@ -5,9 +5,10 @@ package handler
 // Table-driven, cluster-free tests for the two pure seams
 // (validateSidebarOverrides, mergeSidebarEntries + the projections) plus one
 // round-trip through the real handlers against a fake dynamic client behind
-// a started k8scache.Factory — so the ConfigMap create/update path and the
-// merged GET are exercised by the same code the console calls, not by a
-// re-derivation of it.
+// a started k8scache.Factory, with the PUT committing to a fake Git whose
+// commits a stand-in for Flux applies to that client — so the commit of the
+// overrides file and the merged GET are exercised by the same code the
+// console calls, not by a re-derivation of it.
 
 import (
 	"bytes"
@@ -15,6 +16,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,9 +29,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kfake "k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolemenu"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
@@ -512,6 +519,89 @@ func newConsoleUIRig(t *testing.T, objs ...runtime.Object) (*Handler, *dynamicfa
 	return h, dyn
 }
 
+// sidebarFQDN is the Sovereign of the intent dependencies of the sidebar tests.
+const sidebarFQDN = "hw310.omani.works"
+
+// sidebarSim stands in for Git and for Flux's sovereign-intent in the tests
+// of the sidebar overrides: a commit goes through the fake commit library,
+// and a committed ConfigMap is applied at once to the fake cluster the routes
+// read and to the cache the commit waits on.
+type sidebarSim struct {
+	*fake.Writer
+	t       *testing.T
+	dyn     *dynamicfake.FakeDynamicClient
+	cluster string // the writer region of the dependencies
+	mu      sync.Mutex
+	cms     map[string]*unstructured.Unstructured // by namespace/name
+}
+
+func (s *sidebarSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	res, err := s.Writer.Commit(ctx, c)
+	if err != nil || !res.Committed {
+		return res, err
+	}
+	for _, fc := range c.Files {
+		u := &unstructured.Unstructured{Object: map[string]interface{}{}}
+		if yaml.Unmarshal(fc.Content, &u.Object) != nil || u.GetKind() != "ConfigMap" {
+			continue
+		}
+		rc := s.dyn.Resource(cmGVR).Namespace(u.GetNamespace())
+		if live, gerr := rc.Get(ctx, u.GetName(), metav1.GetOptions{}); gerr == nil {
+			u.SetResourceVersion(live.GetResourceVersion())
+			_, err = rc.Update(ctx, u, metav1.UpdateOptions{})
+		} else {
+			_, err = rc.Create(ctx, u, metav1.CreateOptions{})
+		}
+		if err != nil {
+			s.t.Errorf("apply the committed ConfigMap %s/%s: %v", u.GetNamespace(), u.GetName(), err)
+			continue
+		}
+		s.mu.Lock()
+		s.cms[u.GetNamespace()+"/"+u.GetName()] = u
+		s.mu.Unlock()
+	}
+	return res, nil
+}
+
+func (s *sidebarSim) Get(clusterID, kind, namespace, name string) *unstructured.Unstructured {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o := s.cms[namespace+"/"+name]; clusterID == s.cluster && kind == "configmap" && o != nil {
+		return o.DeepCopy()
+	}
+	return nil
+}
+
+// Watch delivers nothing: the sim applies a commit before Commit returns.
+func (s *sidebarSim) Watch(string, string) (<-chan intent.CacheEvent, func()) {
+	return make(chan intent.CacheEvent), func() {}
+}
+
+func (s *sidebarSim) deps(context.Context, string) (intent.Deps, error) {
+	return intent.Deps{Git: s, Cache: s, ClusterID: s.cluster, FQDN: sidebarFQDN, SyncWait: 2 * time.Second}, nil
+}
+
+// file is the committed overrides file, "" when there is none.
+func (s *sidebarSim) file(t *testing.T) string {
+	t.Helper()
+	b, _, err := s.Read(context.Background(), gitwrite.FleetIntent(sidebarFQDN), intent.OfferRepo, intent.SettingsPath(sidebarFQDN, intent.ConsoleSidebar.File))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// withSidebarIntent opens the routes of h to Git through a sidebarSim whose
+// writer region is cluster and which applies to dyn.
+func withSidebarIntent(t *testing.T, h *Handler, dyn *dynamicfake.FakeDynamicClient, cluster string) *sidebarSim {
+	t.Helper()
+	w := fake.New()
+	t.Cleanup(w.Close)
+	s := &sidebarSim{Writer: w, t: t, dyn: dyn, cluster: cluster, cms: map[string]*unstructured.Unstructured{}}
+	h.SetApplicationIntent(s.deps)
+	return s
+}
+
 func consoleUIRouter(h *Handler) *chi.Mux {
 	r := chi.NewRouter()
 	r.Get("/api/v1/sovereigns/{id}/console-ui/sidebar-entries", h.HandleConsoleUISidebarEntries)
@@ -534,6 +624,7 @@ func TestConsoleUISidebar_RoundTrip_MergedViewReflectsPut(t *testing.T) {
 		applicationCR("grafana", "monitoring", "bp-grafana"),
 		applicationCR("cache", "acme", "bp-valkey"),
 	)
+	sim := withSidebarIntent(t, h, dyn, "alpha")
 	r := consoleUIRouter(h)
 
 	get := func() sidebarEntriesResponse {
@@ -609,8 +700,12 @@ func TestConsoleUISidebar_RoundTrip_MergedViewReflectsPut(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("is not a console page of this Sovereign")) {
 		t.Fatalf("a PUT with an unknown page id: want 400 naming it, got %d %s", rec.Code, rec.Body.String())
 	}
+	if n := len(sim.Commits()); n != 0 || sim.file(t) != "" {
+		t.Fatalf("a refused PUT must commit nothing: %d commits, file %q", n, sim.file(t))
+	}
 
-	// 4. Valid PUT creates the ConfigMap; the merged view reflects it.
+	// 4. Valid PUT commits the overrides file; once applied, the merged view
+	//    reflects it.
 	good := `{"entries":[
 	  {"id":"app:grafana","enabled":true,"label":"Observability","route":"https://grafana.hw310.omani.works/","order":5,"parent":"cloud"},
 	  {"id":"bp-agenity","enabled":false}
@@ -622,12 +717,46 @@ func TestConsoleUISidebar_RoundTrip_MergedViewReflectsPut(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid PUT: %d %s", rec.Code, rec.Body.String())
 	}
+	commits := sim.Commits()
+	wantPath := "clusters/hw310.omani.works/intent/settings/console-sidebar.yaml"
+	if len(commits) != 1 || len(commits[0].Paths) != 1 || commits[0].Paths[0] != wantPath {
+		t.Fatalf("a valid PUT must make one commit of %s: %+v", wantPath, commits)
+	}
+	if !strings.Contains(commits[0].Message, "Requested-Via: api") {
+		t.Fatalf("the commit must say it came from the route: %q", commits[0].Message)
+	}
+	var put struct {
+		ChangeID  string            `json:"changeId"`
+		CommitSHA string            `json:"commitSha"`
+		Entries   []SidebarOverride `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &put); err != nil {
+		t.Fatal(err)
+	}
+	changeID := rec.Header().Get("Catalyst-Change-Id")
+	if changeID == "" || put.ChangeID != changeID || put.CommitSHA != commits[0].SHA || len(put.Entries) != 2 {
+		t.Fatalf("the answer must name the change %q and the commit %s: %s", changeID, commits[0].SHA, rec.Body.String())
+	}
+	var file unstructured.Unstructured
+	if err := yaml.Unmarshal([]byte(sim.file(t)), &file.Object); err != nil {
+		t.Fatal(err)
+	}
+	committed, _, _ := unstructured.NestedString(file.Object, "data", sidebarOverridesDataKey)
+	var stored SidebarOverrides
+	if err := json.Unmarshal([]byte(committed), &stored); err != nil || len(stored.Entries) != 2 ||
+		stored.Entries[0].ID != "app:grafana" || stored.Entries[0].Label != "Observability" || stored.Entries[0].Parent != "cloud" ||
+		stored.Entries[0].Order == nil || *stored.Entries[0].Order != 5 || stored.Entries[1].ID != "bp-agenity" || stored.Entries[1].Enabled {
+		t.Fatalf("the committed overrides are not the PUT body: %v %s", err, committed)
+	}
+	if file.GetNamespace() != sidebarOverridesNamespace || file.GetName() != sidebarOverridesConfigMap || file.GetAnnotations()[intent.ChangeIDAnnotation] != changeID {
+		t.Fatalf("the committed file is not the overrides ConfigMap of the change: %s", sim.file(t))
+	}
 	cm, err := dyn.Resource(cmGVR).Namespace(sidebarOverridesNamespace).Get(context.Background(), sidebarOverridesConfigMap, metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("ConfigMap must exist after PUT: %v", err)
+		t.Fatalf("the applied ConfigMap must exist after PUT: %v", err)
 	}
-	if raw, _, _ := unstructured.NestedString(cm.Object, "data", sidebarOverridesDataKey); !bytes.Contains([]byte(raw), []byte(`"Observability"`)) {
-		t.Fatalf("ConfigMap payload wrong: %s", raw)
+	if raw, _, _ := unstructured.NestedString(cm.Object, "data", sidebarOverridesDataKey); raw != committed {
+		t.Fatalf("the applied payload is not the committed one: %s", raw)
 	}
 
 	after := get()
@@ -647,6 +776,15 @@ func TestConsoleUISidebar_RoundTrip_MergedViewReflectsPut(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second PUT: %d %s", rec.Code, rec.Body.String())
 	}
+	if n := len(sim.Commits()); n != 2 {
+		t.Fatalf("the second PUT must make a second commit: %d", n)
+	}
+	if err := yaml.Unmarshal([]byte(sim.file(t)), &file.Object); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _, _ := unstructured.NestedString(file.Object, "data", sidebarOverridesDataKey); !strings.Contains(raw, `"entries": []`) {
+		t.Fatalf("the committed overrides after the reset: %s", raw)
+	}
 	reset := get()
 	if a := find(reset, "bp-agenity"); a == nil || !a.Enabled || a.Overridden {
 		t.Fatalf("clearing overrides must restore the default: %+v", a)
@@ -658,12 +796,45 @@ func TestConsoleUISidebar_RoundTrip_MergedViewReflectsPut(t *testing.T) {
 	}
 }
 
+// TestConsoleUISidebar_PutCommitsForTheWriterRegionOnly: without the intent
+// repository a PUT is refused with 503, and a PUT naming a cluster other than
+// the writer region with 409; neither commits nor writes the cluster.
+func TestConsoleUISidebar_PutCommitsForTheWriterRegionOnly(t *testing.T) {
+	put := func(r *chi.Mux) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/sovereigns/alpha/console-ui/sidebar-overrides", bytes.NewBufferString(`{"entries":[{"id":"bp-agenity","enabled":false}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	absent := func(dyn *dynamicfake.FakeDynamicClient) bool {
+		_, err := dyn.Resource(cmGVR).Namespace(sidebarOverridesNamespace).Get(context.Background(), sidebarOverridesConfigMap, metav1.GetOptions{})
+		return err != nil
+	}
+
+	h, dyn := newConsoleUIRig(t, blueprintCR("bp-agenity", agenityConsoleUI, uiEndpoints))
+	if rec := put(consoleUIRouter(h)); rec.Code != http.StatusServiceUnavailable || !absent(dyn) {
+		t.Fatalf("a PUT without the intent repository: want 503 and no ConfigMap, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	h, dyn = newConsoleUIRig(t, blueprintCR("bp-agenity", agenityConsoleUI, uiEndpoints))
+	sim := withSidebarIntent(t, h, dyn, "omega")
+	rec := put(consoleUIRouter(h))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"not-intent-cluster"`) {
+		t.Fatalf("a PUT naming another cluster than the writer region: want 409, got %d %s", rec.Code, rec.Body.String())
+	}
+	if n := len(sim.Commits()); n != 0 || sim.file(t) != "" || !absent(dyn) {
+		t.Fatalf("a refused PUT must neither commit nor write the cluster: %d commits", n)
+	}
+}
+
 func TestConsoleUISidebar_OverridesGate(t *testing.T) {
-	h, _ := newConsoleUIRig(t,
+	h, dyn := newConsoleUIRig(t,
 		blueprintCR("bp-agenity", agenityConsoleUI, uiEndpoints),
 		blueprintCR("bp-grafana", nil, uiEndpoints),
 		applicationCR("grafana", "monitoring", "bp-grafana"),
 	)
+	sim := withSidebarIntent(t, h, dyn, "alpha")
 	r := consoleUIRouter(h)
 
 	do := func(claims *auth.Claims, method string) int {
@@ -698,6 +869,9 @@ func TestConsoleUISidebar_OverridesGate(t *testing.T) {
 				t.Fatalf("want %d got %d", c.want, got)
 			}
 		})
+	}
+	if n := len(sim.Commits()); n != 1 {
+		t.Fatalf("only the admin PUT commits: %d commits", n)
 	}
 
 	// The merged view stays readable for any session — the console renders

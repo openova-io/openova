@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -83,7 +84,9 @@ func newNetworkRegistry(log *slog.Logger, h *handler.Handler) *lifecycle.Network
 // with the same intent dependencies (CTL-180). With them it starts the
 // writer of the Environment files (CTL-182), and it does the same for the
 // access routes and the live grants (CTL-210), whose dependencies also
-// commit the owner's grant at start (runBakeTimeOwnerSeed).
+// commit the owner's grant at start (runBakeTimeOwnerSeed). Last, it commits
+// the console sidebar a sovereign-admin saved in the cluster before its route
+// committed to Git (CTL-222).
 func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.SetK8sCache(f, sar, userHeader)
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
@@ -103,4 +106,6 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar 
 	h.SetAccessIntent(access.get)
 	go access.start(context.Background())
 	go runBakeTimeOwnerSeed(context.Background(), log, access.get)
+	sidebar := newSettingAdoption(log, f, apps.deps, intent.ConsoleSidebar)
+	go func() { _ = sidebar.run(context.Background(), settingRetryFirst, settingRetryMax) }()
 }
