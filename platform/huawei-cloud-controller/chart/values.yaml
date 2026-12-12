@@ -45,7 +45,7 @@ cloudController:
   # matches exactly this one line.
   image:
     repository: "ghcr.io/openova-io/openova/catalyst-api"
-    tag: "9b60783"  # catalyst-api pin
+    tag: "92c5ab2"  # catalyst-api pin
   # The label selector of the member nodes. The edge nodes of this region are
   # the only load-balancer members; this controller is their one writer (tofu
   # creates the pools empty and declares no member).
