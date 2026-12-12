@@ -73,6 +73,9 @@ if [ -s "$MACHINES_FILE" ]; then
 else
   echo "$(hostname) local heads" > "$tmp/machines"
 fi
+# Each machine and its role as this poll reads them, once: on 9 December a head's light
+# workflows queued on one machine while the light machine stood idle.
+log "machines: $(awk '{printf "%s%s (%s%s)", (NR > 1 ? ", " : ""), $1, $3, ($2 == "local" ? ", this one" : "")}' "$tmp/machines")"
 SSH="ssh -i $WORKER_KEY -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10"
 # on <address> <command>: runs a command on a machine (here when the address is "local").
 on() {
