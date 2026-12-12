@@ -48630,6 +48630,7 @@ packages:
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - products/cortex/Containerfile
   - products/cortex/blueprint.yaml
+  - products/cortex/chart/Chart.yaml
   - products/cortex/chart/ci/render-values.yaml
   - products/cortex/chart/templates/networkpolicy.yaml
   - products/cortex/chart/templates/workload.yaml
@@ -48703,7 +48704,7 @@ packages:
     files: 64
     lines: 5800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: bp-cortex reads a Git source over https in one sandboxed Kubernetes Job per sync run that a manager starts, with the credential a User supplied mounted into that Job only; the Job posts what it read to a result route that admits only its own token, and a failed or timed-out fetch leaves the source's documents as they were.
 - id: PRD-303
