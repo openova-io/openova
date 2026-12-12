@@ -30,7 +30,7 @@ function newestFirst(list: AccessSessionObject[]): AccessSessionObject[] {
 
 /** Whether a session can be observed now: active, its recording streaming, and not the reader's own. */
 function watchable(s: AccessSessionObject, me: string): boolean {
-  return s.status?.phase === 'Active' && s.status?.recording?.state === 'streaming' && !!s.metadata.uid && (s.spec?.subject?.email ?? '').toLowerCase() !== me
+  return s.status?.phase === 'Active' && s.status?.recording?.state === 'streaming' && (s.spec?.subject?.email ?? '').toLowerCase() !== me
 }
 
 export function AccessSessionListPage({ id }: { id: string }) {
@@ -51,7 +51,7 @@ export function AccessSessionListPage({ id }: { id: string }) {
     )
   else
     body = (
-      <Table testid="access-session-list" head={['Person', 'Target', 'Grant', 'Phase', 'Started', 'Ended', 'End reason', 'Recording', '']}>
+      <Table testid="access-session-list" head={['Person', 'Target', 'Grant', 'Phase', 'Started', 'Ended', 'End reason', 'Recording', 'Watch']}>
         {rows.map((s) => (
           <tr key={`${s.metadata.namespace}/${s.metadata.name}`} data-testid="access-session-row" data-key={`${s.metadata.namespace}/${s.metadata.name}`} className={rowClass}>
             <td className={cell}>{s.spec?.subject?.email ?? ''}</td>
@@ -69,7 +69,7 @@ export function AccessSessionListPage({ id }: { id: string }) {
             <td className={cell}>{recordingOf(s)}</td>
             <td className={`${cell} whitespace-nowrap`}>
               {fqdn && watchable(s, me) ? (
-                <a data-testid="access-session-watch" className={primaryClass} href={watchURL(fqdn, s.metadata.uid ?? '')} target="_blank" rel="noopener noreferrer">
+                <a data-testid="access-session-watch" className={primaryClass} href={watchURL(fqdn, s.metadata.uid)} target="_blank" rel="noopener noreferrer">
                   Watch
                 </a>
               ) : null}

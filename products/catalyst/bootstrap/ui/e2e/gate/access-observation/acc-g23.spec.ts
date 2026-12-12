@@ -2,7 +2,7 @@
 // own. A pod session under a grant, opened from the browser (the steps of ACC-G02), stays open while three people
 // read the follow route of its recording: the run's user, whose session it is, is refused as its subject; a member of
 // sovereign-viewers only is refused as no reviewer; a second member of sovereign-admins, the default reviewer group,
-// opens the player in its live mode and reads the typescript stream as it is stored. A line the run's user types
+// opens the player in its live mode from the Watch link of the console's tab Sessions and reads the typescript stream as it is stored. A line the run's user types
 // reaches that reader within 5 s of its Enter; keys the watcher presses on the player reach no target; the replay
 // event on the stream CATALYST_ORG says live true and names the watcher; the player says "ended" once the session
 // ends. Its own folder: every spec of a folder runs under each check whose implementation names it.
@@ -68,8 +68,15 @@ test('ACC-G23 A session observed live: its subject and a non-reviewer are refuse
     const watcher = ((await (await second.request.get(consoleURL('/api/v1/whoami'))).json()) as { email?: string }).email?.toLowerCase() ?? ''
     expect(watcher, 'the watcher has an address of its own').toMatch(/@/)
     expect(watcher, 'the watcher is not the subject').not.toBe(subject)
-    const player = await second.newPage()
-    await player.goto(hostURL('guacamole', `/replay/${uid}?follow=true`))
+    // The watcher opens the player from the Watch link of the session's row on the console's tab Sessions.
+    const list = await second.newPage()
+    await list.goto(consoleURL('/access/sessions'))
+    const watch = list.locator(`[data-testid="access-session-row"][data-key="${ns}/${name}"]`).getByTestId('access-session-watch')
+    await expect(watch, 'the Watch link of the open session').toHaveAttribute('target', '_blank', { timeout: 30_000 })
+    const opened = second.waitForEvent('page')
+    await watch.click()
+    const player = await opened
+    await expect(player, 'the page the Watch link opened').toHaveURL(new RegExp(`/replay/${uid}\\?follow=true$`))
     await expect(player.locator('#state'), 'the live player of the watcher').toHaveText('live', { timeout: 60_000 })
     const typed = `${run}-42` // the output of the line typed below, never its echo
     const done = `${run}-done`

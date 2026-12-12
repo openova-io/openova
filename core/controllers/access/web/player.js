@@ -101,12 +101,14 @@
           }
           tunnel.setState(Guacamole.Tunnel.State.OPEN);
           show('live');
+          // every read, not only the first, says a cut in the page's own sentence
           var reader = r.body.getReader();
+          var cut = function () { throw new Error('the observation was cut before the recording ended'); };
           return reader.read().then(function next(part) {
             if (part.done) return;
             parser.receive(utf8.decode(part.value));
-            return reader.read().then(next);
-          }, function () { throw new Error('the observation was cut before the recording ended'); });
+            return reader.read().then(next, cut);
+          }, cut);
         })
         .then(function () { if (watcher) { watcher = null; tunnel.disconnect(); show('ended'); } },
           function (e) { if (watcher) refused(e.message); });

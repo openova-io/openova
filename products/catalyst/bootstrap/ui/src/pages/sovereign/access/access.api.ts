@@ -66,7 +66,7 @@ export interface AccessGrantRow {
 
 /** An AccessSession object as the generic list returns it (the fields the page shows). */
 export interface AccessSessionObject {
-  metadata: { namespace?: string; name: string; uid?: string; creationTimestamp?: string }
+  metadata: { namespace?: string; name: string; uid: string; creationTimestamp?: string }
   spec?: {
     targetRef?: { name: string }
     grantRef?: { name: string }

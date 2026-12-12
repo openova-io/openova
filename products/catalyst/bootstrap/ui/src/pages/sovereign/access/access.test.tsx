@@ -694,6 +694,7 @@ describe('Sessions', () => {
       spec: { targetRef: { name: 'db' }, grantRef: { name: grantName }, subject: { email }, controls: { keystrokes } },
       status,
     })
+    who.email = 'ANA@example.org' // the reader's address in another case than the subject of her own session
     routes['GET /k8s/accesssession'] = ok({
       items: [
         // Ended by its user, the recording sealed: the screen only.
@@ -706,6 +707,8 @@ describe('Sessions', () => {
         },
         // The reader's own session, still open: no person observes their own, so it has no Watch link.
         s('mine', 'Ana@example.org', 'g1', false, { phase: 'Active', startedAt: '2026-12-09T08:00:00Z', recording: { state: 'streaming' } }),
+        // Open, its recording not streaming yet: nothing to observe, so no Watch link.
+        s('quiet', 'bo@example.org', 'g1', false, { phase: 'Active', startedAt: '2026-12-09T07:00:00Z' }),
         // The recording volume filled: the session ended on it, and what was written is sealed.
         s('broken', 'ana@example.org', 'g1', false, { phase: 'Closed', startedAt: '2026-12-08T12:00:00Z', endedAt: '2026-12-08T12:45:00Z', endReason: 'recording-volume-full', recording: { state: 'sealed' } }),
         // Ended by idleness, then its recording failed the integrity check.
@@ -720,12 +723,13 @@ describe('Sessions', () => {
     expect(rows.map((r) => [r.getAttribute('data-key'), ...Array.from(r.querySelectorAll('td')).map((td) => td.textContent)])).toEqual([
       ['shop/new', 'bo@example.org', 'dbshop', 'break-glass: outage', 'Active', '2026-12-09 09:00 UTC', '', '', 'keystrokes recorded', 'Watch'],
       ['shop/mine', 'Ana@example.org', 'dbshop', 'g1', 'Active', '2026-12-09 08:00 UTC', '', '', 'screen only', ''],
+      ['shop/quiet', 'bo@example.org', 'dbshop', 'g1', 'Active', '2026-12-09 07:00 UTC', '', '', 'screen only', ''],
       ['shop/cut', 'cy@example.org', 'dbshop', 'g2', 'Closing', '2026-12-08 14:00 UTC', '2026-12-08 14:20 UTC', 'recording-failed', 'recording failed', ''],
       ['shop/broken', 'ana@example.org', 'dbshop', 'g1', 'Closed', '2026-12-08 12:00 UTC', '2026-12-08 12:45 UTC', 'recording-volume-full', 'recording failed', ''],
       ['shop/lost', 'ana@example.org', 'dbshop', 'g1', 'Closed', '2026-12-08 10:00 UTC', '2026-12-08 10:30 UTC', 'idle', 'recording failed', ''],
       ['shop/old', 'ana@example.org', 'dbshop', 'g1', 'Closed', '2026-12-08 09:00 UTC', '2026-12-08 09:30 UTC', 'user', 'screen only', ''],
     ])
-    expect(rows.map((r) => within(r).getByTestId('access-session-phase').textContent)).toEqual(['Active', 'Active', 'Closing', 'Closed', 'Closed', 'Closed'])
+    expect(rows.map((r) => within(r).getByTestId('access-session-phase').textContent)).toEqual(['Active', 'Active', 'Active', 'Closing', 'Closed', 'Closed', 'Closed'])
     // The one link: the player of bp-guacamole in its live mode, by the session's UID, in a page of its own.
     const watch = screen.getAllByTestId('access-session-watch')
     expect(watch.map((a) => [a.closest('tr')?.getAttribute('data-key'), a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')])).toEqual([

@@ -110,17 +110,31 @@ func (f *follower) read(t *testing.T, want string, d time.Duration) {
 // ends fails the test unless the body ends complete within d, no byte more.
 func (f *follower) ends(t *testing.T, d time.Duration) {
 	t.Helper()
+	if err := f.end(t, d); !errors.Is(err, io.EOF) {
+		t.Fatalf("the stream ended with %v, want its end", err)
+	}
+}
+
+// cut fails the test unless the body ends unfinished within d, no byte more.
+func (f *follower) cut(t *testing.T, d time.Duration) {
+	t.Helper()
+	if err := f.end(t, d); err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("the stream ended with %v, want it cut", err)
+	}
+}
+
+// end is the error the body ends with within d, no byte more.
+func (f *follower) end(t *testing.T, d time.Duration) error {
+	t.Helper()
 	select {
 	case b, open := <-f.got:
 		if open {
 			t.Fatalf("a byte more %q, want the end of the stream", b)
 		}
-		if !errors.Is(f.err, io.EOF) {
-			t.Fatalf("the stream ended with %v, want its end", f.err)
-		}
 	case <-time.After(d):
 		t.Fatalf("the stream did not end within %s", d)
 	}
+	return f.err
 }
 
 // TestFollow_ChunkWithinASecond: a reviewer who follows a session still
@@ -151,7 +165,7 @@ func TestFollow_ChunkWithinASecond(t *testing.T) {
 	if code := ingest(h, "screen-0", "1", screen); code != http.StatusNoContent {
 		t.Fatalf("the put of screen-0: %d", code)
 	}
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond) // longer than the second within which a chunk comes: a reader polling the bucket shows
 	g.set(func() {
 		if want := []string{"list typescript-0/", "send " + replayed, "get typescript-0/00000001.chunk"}; !slices.Equal(g.log, want) {
 			t.Errorf("the calls %q, want %q: a read while nothing of the stream is stored", g.log, want)
@@ -209,7 +223,11 @@ func TestFollow_EveryCaller(t *testing.T) {
 		{name: "the subject, a reviewer", who: jane, status: 403, code: "own-session"},
 		{name: "not a reviewer", groups: viewers, status: 403, code: "not-reviewer"},
 		{name: "no reviewer group of the target", status: 403, code: "not-reviewer",
-			set: func(g *rig, _ *watched) { s := liveSession(); s.Spec.ReviewerGroups = []string{viewers + "-x"}; g.put(s) }},
+			set: func(g *rig, _ *watched) {
+				s := liveSession()
+				s.Spec.ReviewerGroups = []string{viewers + "-x"}
+				g.put(s)
+			}},
 		{name: "the recording sealed", status: 409, code: "not-live",
 			set: func(g *rig, _ *watched) { g.put(sessionIn(accessv1.RecordingSealed)) }},
 		{name: "the recording failed", status: 409, code: "not-live",
@@ -221,6 +239,7 @@ func TestFollow_EveryCaller(t *testing.T) {
 			set: func(g *rig, _ *watched) { _ = g.c.Delete(context.Background(), liveSession()) }},
 		{name: "no such stream", path: strings.Replace(observed, "typescript-0", "audio-0", 1), status: 404, code: "no-stream"},
 		{name: "no ingest in this process", status: 503, code: "unavailable", set: func(g *rig, _ *watched) { g.b.Live = nil }},
+		{name: "no bucket bound", status: 503, code: "unavailable", set: func(g *rig, _ *watched) { g.b.Store = nil }},
 		{name: "the bucket not answering", status: 503, code: "unavailable", set: func(_ *rig, w *watched) { w.Fail = errors.New("connection refused") }},
 		{name: "the event not acknowledged", status: 503, code: "audit-unavailable",
 			set: func(g *rig, _ *watched) { g.ev.fail[replayed] = errors.New("no stream") }},
@@ -283,8 +302,37 @@ func TestFollow_EveryCaller(t *testing.T) {
 
 // TestFollow_Ends: an observation begun after the recording took its last
 // chunk sends what is stored and ends; one whose session is forgotten ends;
-// one the reader leaves stops watching.
+// one the reader leaves stops watching; a chunk that does not give its chain,
+// or the bucket failing after a wake, cuts the stream unfinished.
 func TestFollow_Ends(t *testing.T) {
+	t.Run("a chunk that does not give its chain", func(t *testing.T) {
+		g, w, h := liveRig(t)
+		f := g.follow(t, observed, omar, admins)
+		f.read(t, "hello ", time.Second)
+		_, bad := link(recording.Seed(recUID, "typescript-0"), "world") // linked to the seed, not to chunk 1
+		if err := w.Put(context.Background(), recording.ChunkKey(recPrefix, "typescript-0", 2), []byte("world"), bad, time.Now().AddDate(1, 0, 0)); err != nil {
+			t.Fatal(err)
+		}
+		h.Ingest.notify(recUID, "typescript-0")
+		f.cut(t, time.Second)
+		waitUnwatched(t, h.Ingest)
+	})
+	t.Run("the bucket failing after a wake", func(t *testing.T) {
+		g, w, h := liveRig(t)
+		lists := 0
+		w.on = func(call string) { // the handler's own goroutine: the second list, after the wake, fails
+			if strings.HasPrefix(call, "list ") {
+				if lists++; lists == 2 {
+					w.Fail = errors.New("connection reset")
+				}
+			}
+		}
+		f := g.follow(t, observed, omar, admins)
+		f.read(t, "hello ", time.Second)
+		h.Ingest.notify(recUID, "typescript-0")
+		f.cut(t, time.Second)
+		waitUnwatched(t, h.Ingest)
+	})
 	t.Run("closed before the observation", func(t *testing.T) {
 		g, _, h := liveRig(t)
 		if code := ingest(h, "typescript-0", "2", "world"); code != http.StatusNoContent {
@@ -314,10 +362,11 @@ func TestFollow_Ends(t *testing.T) {
 
 // TestFollow_InABrowser: the player page with ?follow=true draws the screen of
 // a session still recording as each chunk is stored, says "live" then "ended";
-// a key pressed and a click in it send nothing to the broker; and it refuses
-// the subject and a session not recording with the broker's sentence.
+// a key pressed and a click in it send nothing to the broker; it says a stream
+// cut after its first read in its own sentence; and it refuses the subject and
+// a session not recording with the broker's sentence.
 func TestFollow_InABrowser(t *testing.T) {
-	g, _, h := liveRig(t)
+	g, w, h := liveRig(t)
 	g.b.Now = time.Now
 	g.clk.now = time.Now() // the stand-in gate's tokens live a minute from now
 	var who atomic.Value
@@ -377,6 +426,14 @@ func TestFollow_InABrowser(t *testing.T) {
 	if len(sent) != 1 || sent[0]["by"] != omar || sent[0]["stream"] != "screen-1" || sent[0]["live"] != true {
 		t.Fatalf("the replay events %v, want the one observation of screen-1 by %s, live", sent, omar)
 	}
+
+	// A third chunk that does not give its chain: the screens before it are read, then the stream is cut.
+	_, bad := link(recording.Seed(recUID, "screen-1"), "4.sync,4.3000;")
+	if err := w.Put(context.Background(), recording.ChunkKey(recPrefix, "screen-1", 3), []byte("4.sync,4.3000;"), bad, time.Now().AddDate(1, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	p.call(t, "Page.navigate", map[string]any{"url": gate.URL + "/replay/" + recUID + "?follow=true"})
+	p.state(t, "refused: the observation was cut before the recording ended")
 
 	who.Store(jane)
 	p.call(t, "Page.navigate", map[string]any{"url": gate.URL + "/replay/" + recUID + "?follow=true"})
