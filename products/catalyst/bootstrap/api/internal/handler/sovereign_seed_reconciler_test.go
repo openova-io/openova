@@ -20,11 +20,13 @@ import (
 // ("catalyst/anthropic/token", …); an absent key returns 404 so
 // openbaoPathIsHealthy reports the #4877 gap. Every PUT is recorded so a test
 // can assert exactly which paths the reconciler (re)seeded — and, crucially,
-// that a healthy path is NEVER re-written (no churn).
+// that a healthy path is NEVER re-written (no churn). Every GET is recorded
+// too, so a test can assert which paths a pass looks at.
 type rwKVServer struct {
 	mu       sync.Mutex
 	present  map[string]map[string]any // data-path → KV data (what a GET returns)
 	putPaths []string                  // KV data-paths that received a PUT
+	getPaths []string                  // KV data-paths that received a GET
 	srv      *httptest.Server
 }
 
@@ -42,6 +44,7 @@ func newRWKVServer(t *testing.T) *rwKVServer {
 		switch r.Method {
 		case http.MethodGet:
 			s.mu.Lock()
+			s.getPaths = append(s.getPaths, dataPath)
 			data, ok := s.present[dataPath]
 			s.mu.Unlock()
 			if !ok {
@@ -87,6 +90,14 @@ func (s *rwKVServer) writes() []string {
 	return out
 }
 
+func (s *rwKVServer) reads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.getPaths))
+	copy(out, s.getPaths)
+	return out
+}
+
 func (s *rwKVServer) client() *openbao.Client {
 	return &openbao.Client{Addr: s.srv.URL, Token: "test-token", HTTP: s.srv.Client()}
 }
@@ -100,7 +111,7 @@ func Test_openbaoPathIsHealthy_Presence(t *testing.T) {
 	// claude-code authenticates from the OAuth blob. A genuinely all-present
 	// pass needs a credential that can authenticate.
 	srv.seedPresent("catalyst/anthropic/token", map[string]any{"apiKey": "FAKE-not-a-real-api-key", "credentialsJson": validAnthropicCredentialsJSON()})
-	srv.seedPresent("catalyst/newapi/hollow", map[string]any{"ADMIN_API_TOKEN": "  "})
+	srv.seedPresent("catalyst/example/hollow", map[string]any{"token": "  "})
 
 	h := &Handler{log: silentLogger()}
 	h.openbao = srv.client()
@@ -111,22 +122,21 @@ func Test_openbaoPathIsHealthy_Presence(t *testing.T) {
 		t.Errorf("anthropic present: got (%v,%v), want (true,nil)", ok, err)
 	}
 	// Absent path.
-	if ok, err := h.openbaoPathIsHealthy(ctx, "secret", "catalyst/newapi/admin-token", []string{"ADMIN_API_TOKEN"}, nil); err != nil || ok {
-		t.Errorf("newapi absent: got (%v,%v), want (false,nil)", ok, err)
+	if ok, err := h.openbaoPathIsHealthy(ctx, "secret", "catalyst/example/absent", []string{"token"}, nil); err != nil || ok {
+		t.Errorf("absent path: got (%v,%v), want (false,nil)", ok, err)
 	}
 	// Present but the only property is whitespace → treated as empty (re-seed).
-	if ok, err := h.openbaoPathIsHealthy(ctx, "secret", "catalyst/newapi/hollow", []string{"ADMIN_API_TOKEN"}, nil); err != nil || ok {
+	if ok, err := h.openbaoPathIsHealthy(ctx, "secret", "catalyst/example/hollow", []string{"token"}, nil); err != nil || ok {
 		t.Errorf("hollow token: got (%v,%v), want (false,nil)", ok, err)
 	}
 }
 
 // Test_runSeedReconcilePass_NoChurnWhenAllPresent is the safety guarantee: when
-// every global path already holds a valid value, the pass issues ZERO PUTs — a
+// the global anthropic path already holds a valid value, the pass issues ZERO PUTs — a
 // healthy Sovereign is never re-written (no OpenBao version churn, no downstream
 // Secret/pod churn).
 func Test_runSeedReconcilePass_NoChurnWhenAllPresent(t *testing.T) {
 	srv := newRWKVServer(t)
-	srv.seedPresent("catalyst/newapi/admin-token", map[string]any{"ADMIN_API_TOKEN": "bridge-secret"})
 	// #6250: an apiKey with an EMPTY credentialsJson is NOT a healthy path —
 	// claude-code authenticates from the OAuth blob. A genuinely all-present
 	// pass needs a credential that can authenticate.
@@ -142,15 +152,40 @@ func Test_runSeedReconcilePass_NoChurnWhenAllPresent(t *testing.T) {
 	}
 }
 
+// Test_runSeedReconcilePass_LooksOnlyAtTheAnthropicPath proves the pass has
+// ONE leg: the administrator-token seed of the removed LLM gateway is gone, so
+// a pass reads no OpenBao path but the anthropic one and writes nothing on a
+// healthy Sovereign.
+func Test_runSeedReconcilePass_LooksOnlyAtTheAnthropicPath(t *testing.T) {
+	srv := newRWKVServer(t)
+	srv.seedPresent("catalyst/anthropic/token", map[string]any{"apiKey": "FAKE-not-a-real-api-key", "credentialsJson": validAnthropicCredentialsJSON()})
+
+	h := &Handler{log: silentLogger()}
+	h.openbao = srv.client()
+
+	h.runSeedReconcilePass(context.Background())
+
+	reads := srv.reads()
+	if len(reads) == 0 {
+		t.Fatal("precondition: the pass read no OpenBao path at all; the assertion below would prove nothing")
+	}
+	for _, p := range reads {
+		if p != "catalyst/anthropic/token" {
+			t.Errorf("the pass read %q; it must read only catalyst/anthropic/token (all reads: %v)", p, reads)
+		}
+	}
+	if got := srv.writes(); len(got) != 0 {
+		t.Errorf("the pass wrote %v on a healthy Sovereign; it must write nothing", got)
+	}
+}
+
 // Test_runSeedReconcilePass_SelfHealsAbsentGlobalSeed proves the #4877 fix: an
 // absent global path IS re-seeded. Anthropic is the cleanly-unit-testable
 // global seed (its value is env-sourced, no in-cluster Secret read), so we
 // assert it gets written exactly once when its path is absent.
 func Test_runSeedReconcilePass_SelfHealsAbsentGlobalSeed(t *testing.T) {
 	srv := newRWKVServer(t)
-	// newapi path present (so that seed no-ops and can't reach rest.InClusterConfig);
-	// anthropic path deliberately ABSENT → must self-heal.
-	srv.seedPresent("catalyst/newapi/admin-token", map[string]any{"ADMIN_API_TOKEN": "bridge-secret"})
+	// The anthropic path is deliberately ABSENT → must self-heal.
 
 	h := &Handler{log: silentLogger()}
 	h.openbao = srv.client()
@@ -165,9 +200,6 @@ func Test_runSeedReconcilePass_SelfHealsAbsentGlobalSeed(t *testing.T) {
 		if p == "catalyst/anthropic/token" {
 			found = true
 		}
-		if p == "catalyst/newapi/admin-token" {
-			t.Errorf("newapi path was present but got re-written (churn): %v", writes)
-		}
 	}
 	if !found {
 		t.Fatalf("expected a self-heal write to catalyst/anthropic/token, got writes=%v", writes)
@@ -177,8 +209,8 @@ func Test_runSeedReconcilePass_SelfHealsAbsentGlobalSeed(t *testing.T) {
 // Test_runSeedReconcilePass_MintsNoOrgBearer proves AIP-156: the pass seeds no
 // per-Organization path. Two Organizations are listed, neither has a tool
 // bearer in OpenBao, and a signer is wired, so the deleted per-Org leg would
-// have minted and written one bearer for each. Both global paths hold valid
-// values, so the only correct number of writes is zero.
+// have minted and written one bearer for each. The global path holds a valid
+// value, so the only correct number of writes is zero.
 func Test_runSeedReconcilePass_MintsNoOrgBearer(t *testing.T) {
 	h, _ := newOrgHandlerWithSeededCRs(t,
 		orgReadyCR("acme", "Acme", "omani.homes", "owner@acme.omani.homes", "Ready"),
@@ -187,7 +219,6 @@ func Test_runSeedReconcilePass_MintsNoOrgBearer(t *testing.T) {
 	srv := newRWKVServer(t)
 	h.openbao = srv.client()
 	h.handoverSigner = newTestSigner(t)
-	srv.seedPresent("catalyst/newapi/admin-token", map[string]any{"ADMIN_API_TOKEN": "bridge-secret"})
 	srv.seedPresent("catalyst/anthropic/token", map[string]any{"apiKey": "FAKE-not-a-real-api-key", "credentialsJson": validAnthropicCredentialsJSON()})
 
 	// Precondition: the fixture really lists the two Organizations; without
@@ -208,7 +239,7 @@ func Test_runSeedReconcilePass_MintsNoOrgBearer(t *testing.T) {
 	h.runSeedReconcilePass(context.Background())
 
 	if got := srv.writes(); len(got) != 0 {
-		t.Fatalf("the pass wrote %v; it must write nothing (no per-Organization bearer, and both global paths are healthy)", got)
+		t.Fatalf("the pass wrote %v; it must write nothing (no per-Organization bearer, and the global path is healthy)", got)
 	}
 }
 

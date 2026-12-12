@@ -32,7 +32,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natspub"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/newapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
@@ -630,47 +629,17 @@ func main() {
 				"err", err,
 			)
 		} else {
+			// The user-create hook issues no per-user LLM gateway key and
+			// writes no per-user key Secret: Keycloak and the created event
+			// are its only steps.
 			deps := handler.OrgDeps{
 				UserProvisionStore: ups,
-				SecretBaseURLTemplate: env(
-					"CATALYST_ORG_NEWAPI_BASE_URL_TEMPLATE",
-					"https://newapi.{otech_fqdn}",
-				),
-				OTECHFQDN: os.Getenv("CATALYST_OTECH_FQDN"),
-			}
-			// NewAPI admin client — wired only when both env vars are
-			// present (the bp-newapi blueprint provisions the
-			// catalyst-newapi-admin-token ExternalSecret per #799).
-			//
-			// Default URL fixed in TBD-V15 / #2021 (2026-05-20): pre-fix
-			// default `http://newapi.newapi.svc` was NXDOMAIN — same
-			// root cause as TBD-V14 / #2017 (bp-newapi.fullname helper
-			// renders `<Release.Name>-<Chart.Name>` = `newapi-bp-newapi`
-			// when releaseName=newapi against chart=bp-newapi per
-			// bootstrap-kit slot 80). Canonical in-cluster URL is
-			// `http://newapi-bp-newapi.newapi.svc.cluster.local:3000`.
-			// The bp-catalyst-platform chart now also exports
-			// CATALYST_NEWAPI_ADDR explicitly so the literal lives in
-			// values rather than this code default (belt-and-braces).
-			if addr := env("CATALYST_NEWAPI_ADDR", "http://newapi-bp-newapi.newapi.svc.cluster.local:3000"); addr != "" {
-				if token := os.Getenv("CATALYST_NEWAPI_ADMIN_TOKEN"); token != "" {
-					deps.NewAPIClient = newapi.New(addr, token)
-					log.Info("org-users: NewAPI admin client wired", "addr", addr)
-				} else {
-					log.Info("org-users: CATALYST_NEWAPI_ADMIN_TOKEN unset; NewAPI hook step 2 will fail-closed")
-				}
 			}
 			// Organization realm Keycloak client — uses the SA token from the
 			// existing bp-keycloak ExternalSecret pipeline.
 			if saToken := os.Getenv("CATALYST_ORG_KC_SA_TOKEN"); saToken != "" {
 				deps.KeycloakClient = handler.OrgKeycloakDirectClient{SAToken: saToken}
 				log.Info("org-users: Organization realm Keycloak client wired")
-			}
-			// K8s Secret applier — uses the catalyst-api Pod's own
-			// in-cluster client. main.go already builds homeCore above.
-			if homeCore != nil {
-				deps.SecretApplier = handler.K8sSecretApplier{Client: homeCore}
-				log.Info("org-users: K8s SSA Secret applier wired")
 			}
 			h.SetOrgDeps(deps)
 		}
@@ -746,16 +715,15 @@ func main() {
 	// once converged.
 	go h.RunSecondaryKubeconfigSecretMaterializer(context.Background())
 
-	// #4877 — level-triggered self-heal for the three OpenBao seed seams
-	// (newapi-admin-token / anthropic / per-Org mcp-bearer). Those seeds fire
-	// from EXACTLY ONE place (runOrganizationPipeline, once per HTTP Org-create,
-	// no retry). If that single write misses — catalyst-api OOM mid-pipeline
-	// (#4811) or a prereq not yet reflected — the OpenBao paths are never
-	// written and the ExternalSecrets reading them stay SecretSyncedError
-	// forever (unified-rbac 401s; agenity's agent gets no Anthropic cred / no
-	// Catalyst MCP bearer). This reconciler re-runs the seeds on startup + a
-	// periodic tick, seeding ONLY paths that are absent/empty (read-before-write
-	// → zero churn on healthy paths). Idempotent + non-fatal; dormant on the
+	// #4877 — level-triggered self-heal for the OpenBao anthropic seed seam.
+	// That seed fires from EXACTLY ONE place (runOrganizationPipeline, once per
+	// HTTP Org-create, no retry). If that single write misses — catalyst-api
+	// OOM mid-pipeline (#4811) or a prereq not yet reflected — the OpenBao path
+	// is never written and the ExternalSecrets reading it stay
+	// SecretSyncedError forever (agenity's agent gets no Anthropic cred). This
+	// reconciler re-runs the seed on startup + a periodic tick, seeding ONLY
+	// when the path is absent/empty (read-before-write → zero churn on a
+	// healthy path). Idempotent + non-fatal; dormant on the
 	// orchestrator (nil OpenBao) and behind CATALYST_SEED_RECONCILER_ENABLED.
 	// Wired here, after SetOpenBao (#189) + SetHandoverSigner (#233) +
 	// SetOrganizationDeps (all seed prerequisites) are in place.

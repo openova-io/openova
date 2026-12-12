@@ -41,8 +41,8 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// Owned by the unified-rbac slice of catalyst-api. Tenant
 	// scoping is by X-Tenant-Host header (sent by the SPA from
 	// window.location.host); the tenant must be registered with
-	// tenant_kind=org. Each create fires the 3-step user-create
-	// hook (Keycloak → NewAPI → K8s Secret) per ADR-0003 §3.
+	// tenant_kind=org. Each create fires the user-create hook
+	// (Keycloak user, then the created event) per ADR-0003 §3.
 	// State is persisted in a flat-file user_provision_state
 	// store; on partial failure the response carries the partial
 	// state and the steps[] field so the SPA can render progress.

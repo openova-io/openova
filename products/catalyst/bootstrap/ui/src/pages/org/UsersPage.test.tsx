@@ -4,8 +4,9 @@
  *   • Page heading + CTA render
  *   • Empty-state renders when no items
  *   • Populated table renders one row per user
- *   • The 3-step provisioning progress indicator renders
- *     pending/done/failed badges per the response shape
+ *   • The provisioning progress indicator renders the one Keycloak
+ *     step's pending/done/failed badge per the response shape, and no
+ *     gateway-key or key-Secret step
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -22,7 +23,7 @@ function user(overrides: Partial<OrgUser> = {}): OrgUser {
     state: 'done',
     created_at: '2026-05-04T12:00:00Z',
     updated_at: '2026-05-04T12:00:00Z',
-    steps: { kc: 'done', newapi: 'done', secret: 'done' },
+    steps: { kc: 'done' },
     ...overrides,
   }
 }
@@ -48,21 +49,32 @@ describe('UsersPage', () => {
     )
     expect(screen.getByTestId('org-users-row-uuid-1')).toBeTruthy()
     expect(screen.getByTestId('org-users-row-uuid-2')).toBeTruthy()
-    // Each row carries 3 done step badges.
-    const doneBadges = screen.getAllByTestId(/org-step-(keycloak|newapi|secret)-done/)
-    expect(doneBadges.length).toBe(6)
+    // Each row carries exactly one step badge: Keycloak, done.
+    expect(screen.getAllByTestId(/^org-step-keycloak-done$/).length).toBe(2)
+    expect(screen.queryAllByTestId(/^org-step-/).length).toBe(2)
   })
 
   it('renders pending/done/failed badges from response shape', () => {
-    const partial: OrgUser = user({
-      uuid: 'partial',
-      state: 'failed',
+    const pending: OrgUser = user({
+      uuid: 'pending',
+      state: 'pending',
       last_error: 'kc_create:transient:HTTP 502',
-      steps: { kc: 'failed', newapi: 'pending', secret: 'pending' },
+      steps: { kc: 'pending' },
     })
-    render(<UsersPage initialItems={[partial]} disableFetch />)
-    expect(screen.getByTestId('org-step-keycloak-failed')).toBeTruthy()
-    expect(screen.getByTestId('org-step-newapi-pending')).toBeTruthy()
-    expect(screen.getByTestId('org-step-secret-pending')).toBeTruthy()
+    const done: OrgUser = user({ uuid: 'done', email: 'bob@acme.example' })
+    const failed: OrgUser = user({
+      uuid: 'failed',
+      email: 'carol@acme.example',
+      state: 'failed',
+      last_error: 'kc_create:terminal:keycloak client not wired',
+      steps: { kc: 'failed' },
+    })
+    render(<UsersPage initialItems={[pending, done, failed]} disableFetch />)
+    const badge = (uuid: string) =>
+      screen.getByTestId(`org-users-row-${uuid}`).querySelectorAll('[data-testid^="org-step-"]')
+    expect(Array.from(badge('pending'), (b) => b.getAttribute('data-testid'))).toEqual(['org-step-keycloak-pending'])
+    expect(Array.from(badge('done'), (b) => b.getAttribute('data-testid'))).toEqual(['org-step-keycloak-done'])
+    expect(Array.from(badge('failed'), (b) => b.getAttribute('data-testid'))).toEqual(['org-step-keycloak-failed'])
+    expect(screen.queryAllByTestId(/^org-step-/).length).toBe(3)
   })
 })

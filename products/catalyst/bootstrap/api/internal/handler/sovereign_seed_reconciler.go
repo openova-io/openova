@@ -1,31 +1,30 @@
 // sovereign_seed_reconciler.go — #4877. LEVEL-TRIGGERED self-heal for the
-// two OpenBao seed seams (newapi-admin-token / anthropic).
+// OpenBao anthropic seed seam.
 //
 // THE GAP this file closes:
 //
-//	seedNewapiAdminToken and seedAnthropicToken are each fired from EXACTLY
-//	ONE place — runOrganizationPipeline (organization_provisioning.go,
-//	Step 1) — once per HTTP Org-create, with NO retry and NO reconcile. If
-//	that single write misses (catalyst-api OOM mid-pipeline #4811, or a
-//	prereq — the NewAPI bridge Secret, the Anthropic env cred — not yet
-//	reflected at that instant), the OpenBao paths
-//	  - secret/catalyst/newapi/admin-token
+//	seedAnthropicToken is fired from EXACTLY ONE place —
+//	runOrganizationPipeline (organization_provisioning.go, Step 1) — once
+//	per HTTP Org-create, with NO retry and NO reconcile. If that single
+//	write misses (catalyst-api OOM mid-pipeline #4811, or the prereq — the
+//	Anthropic env cred — not yet reflected at that instant), the OpenBao
+//	path
 //	  - secret/catalyst/anthropic/token
-//	are NEVER written. The ExternalSecrets that read them then stay
-//	READY=False / SecretSyncedError FOREVER (unified-rbac 401s; the agenity
-//	agent never gets its Anthropic cred), because nothing re-fires the
-//	producer — the Org is already "created".
+//	is NEVER written. The ExternalSecrets that read it then stay
+//	READY=False / SecretSyncedError FOREVER (the agenity agent never gets
+//	its Anthropic cred), because nothing re-fires the producer — the Org
+//	is already "created".
 //
 // THE FIX (this file):
 //
-//	Re-run the seeds on catalyst-api STARTUP and on a periodic reconcile so a
-//	missed write self-heals. The seeds are already idempotent (PutKVv2
+//	Re-run the seed on catalyst-api STARTUP and on a periodic reconcile so a
+//	missed write self-heals. The seed is already idempotent (PutKVv2
 //	overwrites) and non-fatal (a missing prereq is a logged skip, never an
 //	error), so a reconcile loop is safe. STARTUP is the primary recovery path:
 //	after the OOM that dropped the write, the catalyst-api Pod restarts and the
-//	startup pass immediately re-seeds every absent path. The periodic loop is
-//	the secondary safety net for a prereq that lands after startup (e.g. NewAPI
-//	finishing its install).
+//	startup pass immediately re-seeds an absent path. The periodic loop is
+//	the secondary safety net for a prereq that lands after startup (e.g. the
+//	Anthropic credential being set after the Pod started).
 //
 // READ-BEFORE-WRITE (why we don't blindly re-PutKVv2 every pass):
 //
@@ -37,7 +36,7 @@
 //	A path that already holds a valid value is a true no-op (zero writes,
 //	zero log noise).
 //
-// Both seams are Sovereign-GLOBAL (one cluster-shared path each) and are
+// The seam is Sovereign-GLOBAL (one cluster-shared path) and is
 // checked/seeded once per pass. No per-Organization path is seeded: the
 // one-year Organization tool bearer this loop once re-minted per Org is gone
 // (AIP-156); an Organization's tool identity is short-lived and renewed in
@@ -100,7 +99,7 @@ func (h *Handler) StartSovereignSeedReconciler(ctx context.Context) {
 
 	interval := durationEnv("CATALYST_SEED_RECONCILE_INTERVAL", defaultSeedReconcileInterval)
 	if h.log != nil {
-		h.log.Info("[SEED-RECONCILE] starting (self-heal for newapi-admin-token / anthropic seeds, #4877)",
+		h.log.Info("[SEED-RECONCILE] starting (self-heal for the anthropic seed, #4877)",
 			"intervalSec", int(interval.Seconds()),
 			"warmupSec", int(seedReconcileWarmup.Seconds()),
 		)
@@ -129,9 +128,8 @@ func (h *Handler) StartSovereignSeedReconciler(ctx context.Context) {
 }
 
 // runSeedReconcilePass performs one idempotent, best-effort self-heal pass:
-// for each of the two OpenBao seed paths it READS the current value and
-// re-runs the producing seed ONLY when the path is absent / empty (the #4877
-// gap). Exposed (unexported-but-package-visible) for the reconciler test.
+// it READS the OpenBao seed path and re-runs its seed ONLY when the path is
+// absent / empty (the #4877 gap); package-visible for the reconciler test.
 //
 // Never fatal: every seed already folds its own failures to a logged skip, and
 // a panic anywhere in the pass is recovered so a self-heal attempt can NEVER
@@ -147,18 +145,7 @@ func (h *Handler) runSeedReconcilePass(ctx context.Context) {
 		}
 	}()
 
-	// (1) newapi admin-token — Sovereign-GLOBAL. Seed only when the path lacks
-	// a non-empty ADMIN_API_TOKEN. seedNewapiAdminToken itself no-ops (loud
-	// skip) if NewAPI's bridge Secret hasn't rendered yet, so a still-absent
-	// path simply retries next tick once the chart lands.
-	h.reconcileGlobalSeed(ctx,
-		"newapi-admin-token",
-		newapiAdminTokenSeedMountPath, newapiAdminTokenSeedSecretPath,
-		[]string{newapiAdminTokenSeedKVProperty},
-		func() { _ = h.seedNewapiAdminToken(ctx) },
-	)
-
-	// (2) anthropic token — Sovereign-GLOBAL. seedAnthropicToken loud-skips
+	// Anthropic token — Sovereign-GLOBAL. seedAnthropicToken loud-skips
 	// when the founder cred is unset, so on a credless Sovereign the path stays
 	// absent and the loop keeps (usefully) surfacing that gap.
 	//
@@ -242,8 +229,6 @@ var seedRemediation = map[string]string{
 		"If a credential IS already set, this leg also reports unhealed when the stored credentialsJson cannot authenticate — empty, " +
 		"not a claudeAiOauth document, or EXPIRED — in which case the action is to ROTATE that Secret, not to create it (#6250). " +
 		"The preceding 'anthropic seed' line names which of the two it is.",
-	"newapi-admin-token": "NewAPI's bridge Secret has not rendered its ADMIN_SECRET yet — check the bp-newapi HelmRelease (#4477). " +
-		"Until then the catalyst-newapi-admin-token ExternalSecret stays SecretSyncedError and unified-rbac's admin-API calls 401.",
 }
 
 // reconcileGlobalSeed checks one Sovereign-global OpenBao path, invokes its
@@ -274,8 +259,8 @@ var seedRemediation = map[string]string{
 // The optional trailing `usable` predicate (#6250) upgrades the check from
 // PRESENCE to HEALTH for seams where a non-empty value can still be unusable —
 // the anthropic leg, whose stored OAuth blob expires in hours. Omit it and the
-// behaviour is exactly the pre-#6250 presence semantics, which is what the
-// newapi leg and every existing test still get.
+// behaviour is exactly the pre-#6250 presence semantics, which is what every
+// presence-only test still gets.
 func (h *Handler) reconcileGlobalSeed(ctx context.Context, label, mount, path string, props []string, seed func(), usable ...func(map[string]any) bool) SeedHealOutcome {
 	var healthy func(map[string]any) bool
 	if len(usable) > 0 {

@@ -7,7 +7,7 @@
 //
 //  1. A vCluster inside the OTECH cluster (the Organization's logical cluster).
 //  2. A namespace `org-<tenant-id>` in the OTECH cluster (Secret-as-
-//     truth for per-user NewAPI keys + per-host TLS Certificates).
+//     truth for per-host TLS Certificates).
 //  3. The 4 sister bp-* charts installed inside the Organization vcluster
 //     (bp-keycloak per-organization, bp-cnpg, bp-wordpress-tenant,
 //     bp-openclaw, bp-stalwart-tenant).
@@ -1301,21 +1301,6 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// every Org-create both makes new Orgs converge and keeps the
 		// short-lived OAuth blob fresh.
 		_ = h.seedAnthropicToken(ctx)
-
-		// #4477 (secondary; ADR-0003 §3.2/§6) — propagate NewAPI's bridge
-		// ADMIN_SECRET (the bearer the sandbox-bridge validates with
-		// subtle.ConstantTimeCompare) into the Sovereign's OpenBao
-		// `secret/catalyst/newapi/admin-token` so the cluster-shared
-		// `catalyst-newapi-admin-token` ExternalSecret resolves and
-		// unified-rbac's per-user-key issuance against NewAPI's admin API
-		// authenticates. Without it that ExternalSecret stays
-		// SecretSyncedError (the live fault on 91dc0591) and admin-API calls
-		// 401. The path is cluster-shared, so the FIRST Org-create converges
-		// the whole Sovereign. Same posture as the seed above:
-		// idempotent (PutKVv2 overwrites) and NEVER fails the pipeline (a
-		// missing bridge Secret only leaves unified-rbac's admin path
-		// unauthenticated until NewAPI's token-signing-key Secret renders).
-		_ = h.seedNewapiAdminToken(ctx)
 	}
 
 	// Step 2 — bp_charts_installed.

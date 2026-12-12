@@ -25,28 +25,30 @@ import { apiUrl } from '@/shared/config/urls'
 
 export type OrgStepState = 'pending' | 'done' | 'failed'
 
+/** The user-create hook has one step: the Keycloak user. */
 export interface OrgUserSteps {
   kc: OrgStepState
-  newapi: OrgStepState
-  secret: OrgStepState
 }
 
+/**
+ * The record's state. A record stored before the hook lost its gateway-key
+ * steps may still carry one of those older state strings, so any other
+ * string is admitted too; the page never branches on `state`, it renders
+ * `steps`.
+ */
 export type OrgProvisionState =
   | 'pending'
   | 'kc_created'
-  | 'newapi_created'
-  | 'secret_applied'
   | 'done'
   | 'failed'
   | 'deleted'
+  | (string & {})
 
 export interface OrgUser {
   uuid: string
   email: string
   state: OrgProvisionState
   kc_user_id?: string
-  newapi_user_id?: string
-  secret_name?: string
   last_error?: string
   created_at: string
   updated_at: string
