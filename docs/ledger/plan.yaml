@@ -36755,38 +36755,58 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [BSS-104]
-  after: [FND-089, NET-041, CTL-710]
+  after: []
   touches:
-  - core/marketplace/src/lib/packages.ts
-  - core/marketplace/src/lib/packages.test.ts
-  - core/marketplace/src/lib/config.ts
-  - core/marketplace/src/lib/api.ts
-  - core/marketplace/src/lib/cart.ts
-  - core/marketplace/src/env.d.ts
-  - core/marketplace/src/components/PlanStep.svelte
-  - core/marketplace/src/components/PackageTable.svelte
-  - core/marketplace/src/components/PackageLadder.svelte
-  - core/marketplace/src/components/AddonsStep.svelte
-  - core/marketplace/src/components/BCPStep.svelte
-  - core/marketplace/src/components/ReviewStep.svelte
-  - core/marketplace/src/components/CheckoutStep.svelte
+  - core/marketplace/playwright/customer-journey.spec.ts
+  - core/marketplace/playwright/offer-stub.ts
+  - core/marketplace/playwright/order-needs-package.spec.ts
   - core/marketplace/playwright/package-grow.spec.ts
   - core/marketplace/playwright/package-ladder.spec.ts
   - core/marketplace/playwright/package-table.spec.ts
+  - core/marketplace/src/components/AddonsStep.svelte
+  - core/marketplace/src/components/BCPStep.svelte
+  - core/marketplace/src/components/CheckoutStep.svelte
+  - core/marketplace/src/components/PackageLadder.svelte
+  - core/marketplace/src/components/PackageTable.svelte
+  - core/marketplace/src/components/ReviewStep.svelte
+  - core/marketplace/src/env.d.ts
+  - core/marketplace/src/lib/api.ts
+  - core/marketplace/src/lib/cart.test.ts
+  - core/marketplace/src/lib/cart.ts
+  - core/marketplace/src/lib/config.ts
+  - core/marketplace/src/lib/currency.test.ts
+  - core/marketplace/src/lib/currency.ts
+  - core/marketplace/src/lib/packages.test.ts
+  - core/marketplace/src/lib/packages.ts
+  - core/marketplace/src/lib/packagesBranding.test.ts
+  - core/marketplace/src/lib/packagesLadder.test.ts
+  - core/marketplace/src/lib/quote.test.ts
+  - core/marketplace/src/lib/quote.ts
+  - core/marketplace/src/lib/rateLimitNotice.test.ts
+  - docs/ledger/plan/done/BSS-105.yaml
+  - docs/ledger/plan/found/BSS-105.md
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "git grep -l 'catalog/plans\\|catalog/addons' -- core/marketplace/src | wc -l"
+    expect: "4"
+  acceptance:
+  - id: A1
+    run: "grep -q \"describe('settleCart: a stored cart names a package of the offer, or is emptied'\" core/marketplace/src/lib/cart.test.ts && grep -q \"describe('the order calls refuse a body without package_sku before any request'\" core/marketplace/src/lib/cart.test.ts && cd core/marketplace && npm ci --no-audit --no-fund > /dev/null && npx vitest run > /dev/null"
+  - id: A2
+    run: "grep -q \"export const OFFER_PATH = '/api/billing/offer';\" core/marketplace/src/lib/packages.ts && ! git grep -q -e 'catalog/plans' -e 'catalog/addons' -e '__ORG_CHARGEBACK_URL__' -e 'PUBLIC_CHARGEBACK_URL' -- core/marketplace"
+  - id: A3
+    run: "grep -q 'export function cartForOrder(' core/marketplace/src/lib/cart.ts && ! grep -q 'export function setPlan(' core/marketplace/src/lib/cart.ts && cd core/marketplace && npm ci --no-audit --no-fund > /dev/null && npm run build > /dev/null"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Storefront loads /api/billing/offer only; plan deck and engine base-address resolution deleted; cart always carries package_sku
+  delivers: 'The storefront reads its packages, add-ons and prices only from the offer billing serves on the storefront''s own origin at /api/billing/offer, prices the hot-standby topology from the offer''s dr_topology cell, and sends no order without a package_sku: a stored cart is re-priced from the offer or emptied with a plain sentence.'
 - id: BSS-106
   title: The engine publishes the offer and catalyst-api commits it
   area: BSS
