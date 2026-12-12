@@ -640,6 +640,12 @@ jobs:
       - name: 'agent-eval | every case of the correlator evaluation set is a request as the records build it and every listed answer one the records take as it is'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator
+      - name: 'netpol-render-inputs | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/netpol-render-inputs
+      - name: 'netpol-render-inputs | Every entry of scripts/netpol-render-inputs.json names a chart of the tree and holds only a set (a non-empty list of strings), a release (a non-empty string) and a why, no key or field written twice'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/netpol-render-inputs
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

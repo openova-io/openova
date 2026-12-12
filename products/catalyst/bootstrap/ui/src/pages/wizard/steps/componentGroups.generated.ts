@@ -116,6 +116,7 @@ export const RINGS: readonly KitRing[] = [
       { blueprint: "bp-axon", title: "Axon", class: "ai-service", lifecycle: "experimental" },
       { blueprint: "bp-ops-records", title: "Operations records", class: "ai-service", lifecycle: "experimental" },
       { blueprint: "bp-speech", title: "Transcription", class: "ai-service", lifecycle: "experimental" },
+      { blueprint: "bp-kagent", title: "Agent Runtime", class: "ai-service", lifecycle: "experimental" },
     ],
   },
   {

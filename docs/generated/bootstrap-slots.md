@@ -92,6 +92,9 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |
 | 83 | 83-bp-ops-records.yaml | bp-ops-records | ops-records | ops-records | bp-ops-records | bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
+| 86 | 86-bp-kagent.yaml | bp-kagent-crds | substrate-crds | ate-system | bp-kagent | bp-cilium | - | same |
+| 86 | 86-bp-kagent.yaml | bp-kagent-atelet | substrate-atelet | ate-system | bp-kagent | bp-kagent-crds | - | same |
+| 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi | - | same |
 | 95 | 95-bp-stalwart-sovereign.yaml | bp-stalwart-sovereign | bp-stalwart-sovereign | platform | bp-stalwart-sovereign | bp-cert-manager, storage-ready | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 99 | 99-bp-conformance.yaml | bp-conformance | conformance | catalyst-system | bp-conformance | bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 

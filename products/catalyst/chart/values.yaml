@@ -2547,6 +2547,10 @@ security:
       # addresses outside the cluster, so without this entry the catalyst-api
       # could not submit a code to it.
       - platform
+      # AIP-204: catalyst-system → ate-system for the Organization controller,
+      # the bootstrap owner of the agent Substrate (bootstrap-kit slot 86); it
+      # creates each Organization's space on api.ate-system.svc:443.
+      - ate-system
     # Adjacent namespaces whose Pods are allowed to INGRESS into
     # catalyst-system. Defaults cover:
     #   - catalyst — bp-self-sovereign-cutover Jobs (incl. the

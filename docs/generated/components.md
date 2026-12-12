@@ -49,7 +49,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/huawei-cloud-controller | bp-huawei-cloud-controller | bp-huawei-cloud-controller | unlisted | 55c |
 | platform/huawei-evs-csi | bp-huawei-evs-csi | bp-huawei-evs-csi | unlisted | 55b |
 | platform/k8s-ws-proxy | bp-k8s-ws-proxy | bp-k8s-ws-proxy | unlisted | 51 |
-| platform/kagent | bp-kagent | bp-kagent | unlisted | - |
+| platform/kagent | bp-kagent | bp-kagent | unlisted | 86 |
 | platform/keycloak | bp-keycloak | bp-keycloak | unlisted | 09 |
 | platform/knative | bp-knative | bp-knative | unlisted | - |
 | platform/kserve | bp-kserve | bp-kserve | unlisted | - |

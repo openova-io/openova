@@ -1,0 +1,644 @@
+package bootstrapkit
+
+// AIP-204: kit slot 86 installs the agent platform (bp-kagent) in cluster mode,
+// and its post-render step is what deletes the substrate's cluster-wide read of
+// Secrets, narrows its controller, gives the API server a database URL with no
+// password, mounts the CA pools from OpenBao and admits the Organization
+// controller to the API server. A post-render patch that selects nothing is a
+// silent no-op: the release still installs. So the releases substrate and
+// substrate-atelet of the slot are rendered here as helm-controller installs
+// them (helm template with the release's name, namespace and values, the
+// flags of the kit's render in tools/guards/cmd/kit-policies; then each
+// kustomize postRenderer over the release manifest, built with the kustomize
+// API of the pinned Flux, sigs.k8s.io/kustomize/api), and the RESULT is
+// asserted by value:
+//
+//	TestKagentSlot86_PostRenderResult      every assertion holds on the render
+//	TestKagentSlot86_EachPatchIsAsserted   each patch removed: its assertion fails
+//	TestKagentSlot86_RenamedObjectFails    each strategic merge, its object renamed
+//	                                       upstream: the post-render fails
+//
+// helm template reads the dependency archives under the chart's charts/; a
+// checkout that already holds every dependency of Chart.yaml there at its
+// version is not built again (the kit guard's rule), any other is built by
+// ensureChartDeps.
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/krusty"
+	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/filesys"
+)
+
+const (
+	k86SlotFile = "clusters/_template/bootstrap-kit/86-bp-kagent.yaml"
+	k86Chart    = "platform/kagent/chart"
+	k86NS       = "ate-system"
+	k86RW       = "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
+	k86Owner    = "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
+)
+
+// k86Asserted names, per release and in the order of its patches, the
+// assertion of k86Findings that each patch's removal must fail.
+var k86Asserted = map[string][]string{
+	"substrate-atelet": {"atelet-label"},
+	"substrate": {"dsn", "router-config", "credential-policy", "secret-reader", "controller-rules",
+		"api-server-ingress", "ca-pools", "enforced-label", "idp-requests", "egress-liveness",
+		"router-liveness", "credential-liveness", "rustfs-probes"},
+}
+
+// k86ControllerRules are the narrowed rules of the ClusterRole ate-controller:
+// its reads, the trust bundles and the signer it attests, and its events.
+const k86ControllerRules = `[
+ {"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]},
+ {"apiGroups":["apps"],"resources":["deployments"],"verbs":["get","list","watch"]},
+ {"apiGroups":["apps"],"resources":["replicasets"],"verbs":["get"]},
+ {"apiGroups":["ate.dev"],"resources":["sandboxconfigs"],"verbs":["get","list","patch","watch"]},
+ {"apiGroups":["ate.dev"],"resources":["workerpools"],"verbs":["get","list","watch"]},
+ {"apiGroups":["certificates.k8s.io"],"resources":["clustertrustbundles"],"verbs":["create","delete","get","list","patch","update","watch"]},
+ {"apiGroups":["certificates.k8s.io"],"resources":["signers"],"resourceNames":["egress-mitm.ate.dev/*"],"verbs":["attest"]},
+ {"apiGroups":["events.k8s.io"],"resources":["events"],"verbs":["create","patch"]},
+ {"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["get","list","watch"]}]`
+
+// k86IngressRule is the one rule the API server's policy gains: TCP 443 from
+// the Organization controller's pods of catalyst-system and from each
+// Organization's kagent controller.
+const k86IngressRule = `{"from":[
+ {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
+  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-controller"}}},
+ {"namespaceSelector":{"matchLabels":{"openova.io/tier":"org"}},
+  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"kagent","app.kubernetes.io/component":"controller"}}}],
+ "ports":[{"protocol":"TCP","port":443}]}`
+
+const k86CAState = `{"name":"ca-state","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,
+ "volumeAttributes":{"secretProviderClass":"podcertificate-controller-ca-pools"}}}`
+
+// k86Release is one HelmRelease of the slot with postRenderers.
+type k86Release struct {
+	name    string
+	values  any
+	renders []map[string]any // the kustomize block of each postRenderer
+}
+
+type k86Kit struct {
+	docs     []map[string]any
+	releases map[string]k86Release
+	upstream map[string][]map[string]any // the release manifest before its postRenderers
+}
+
+func k86Load(t *testing.T) *k86Kit {
+	t.Helper()
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	if _, err := exec.LookPath(helmBin); err != nil {
+		t.Skipf("helm not on PATH (%v)", err)
+	}
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, k86SlotFile)) // #nosec G304 -- the slot of the tree
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &k86Kit{docs: k86Docs(t, raw), releases: map[string]k86Release{}, upstream: map[string][]map[string]any{}}
+	dir := filepath.Join(root, k86Chart)
+	k86Deps(t, helmBin, dir)
+	for _, d := range k.docs {
+		if d["kind"] != "HelmRelease" || k86Get(d, "spec", "postRenderers") == nil {
+			continue
+		}
+		r := k86Release{name: k86Str(k86Get(d, "spec", "releaseName")), values: k86Get(d, "spec", "values")}
+		if r.values == nil {
+			r.values = map[string]any{}
+		}
+		if ns := k86Str(k86Get(d, "spec", "targetNamespace")); ns != k86NS {
+			t.Fatalf("release %s: targetNamespace %q, want %s", r.name, ns, k86NS)
+		}
+		for i, pr := range k86List(k86Get(d, "spec", "postRenderers")) {
+			kz, ok := k86Get(pr, "kustomize").(map[string]any)
+			if !ok {
+				t.Fatalf("release %s: postRenderer %d is not a kustomize post-renderer", r.name, i)
+			}
+			r.renders = append(r.renders, kz)
+		}
+		k.releases[r.name] = r
+		k.upstream[r.name] = k86Helm(t, helmBin, dir, r)
+	}
+	for name := range k86Asserted {
+		if _, ok := k.releases[name]; !ok {
+			t.Fatalf("%s holds no release %s with postRenderers", k86SlotFile, name)
+		}
+	}
+	return k
+}
+
+// k86Deps leaves a charts/ that holds every dependency at its version as it
+// is, and builds any other.
+func k86Deps(t *testing.T, helmBin, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "Chart.yaml")) // #nosec G304 -- a chart of the tree
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Dependencies []struct {
+			Name    string `yaml:"name"`
+			Version string `yaml:"version"`
+		} `yaml:"dependencies"`
+	}
+	if err := yaml.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range c.Dependencies {
+		if _, err := os.Stat(filepath.Join(dir, "charts", d.Name+"-"+d.Version+".tgz")); err != nil {
+			ensureChartDeps(t, helmBin, dir)
+			return
+		}
+	}
+}
+
+func k86Helm(t *testing.T, helmBin, dir string, r k86Release) []map[string]any {
+	t.Helper()
+	b, err := json.Marshal(r.values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vfile := filepath.Join(t.TempDir(), "values.json")
+	if err := os.WriteFile(vfile, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(helmBin, "template", r.name, dir, "--namespace", k86NS, "-f", vfile, //nolint:gosec // G204: the helm of the job, the chart of the tree
+		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2", "--kube-version", "v1.35.10",
+		"--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy",
+		"--skip-schema-validation")
+	out, err := cmd.Output()
+	if err != nil {
+		var stderr []byte
+		if ee, ok := err.(*exec.ExitError); ok {
+			stderr = ee.Stderr
+		}
+		t.Fatalf("helm template %s: %v\n%s", r.name, err, stderr)
+	}
+	var manifest []map[string]any
+	for _, o := range k86Docs(t, out) {
+		// Helm renders the hooks apart: helm-controller post-renders the manifest only.
+		if k86Str(k86Get(o, "metadata", "annotations", "helm.sh/hook")) == "" {
+			manifest = append(manifest, o)
+		}
+	}
+	return manifest
+}
+
+// k86PostRender applies the postRenderers in their order, one kustomization
+// over the manifest each, as helm-controller does.
+func k86PostRender(t *testing.T, objs []map[string]any, renders []map[string]any) ([]map[string]any, error) {
+	t.Helper()
+	for i, kz := range renders {
+		dir := t.TempDir()
+		var text []string
+		for _, o := range objs {
+			b, err := json.Marshal(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = append(text, string(b))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), []byte(strings.Join(text, "\n---\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kust := map[string]any{"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization", "resources": []string{"manifest.yaml"}}
+		for field, v := range kz {
+			if field != "patches" && field != "images" {
+				t.Fatalf("postRenderer %d sets kustomize.%s, which this test does not apply", i, field)
+			}
+			kust[field] = v
+		}
+		b, err := json.Marshal(kust)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts := krusty.MakeDefaultOptions()
+		opts.PluginConfig = types.DisabledPluginConfig()
+		m, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), dir)
+		if err != nil {
+			return nil, err
+		}
+		y, err := m.AsYaml()
+		if err != nil {
+			t.Fatal(err)
+		}
+		objs = k86Docs(t, y)
+	}
+	return objs, nil
+}
+
+// k86Findings returns every assertion that does not hold, each prefixed by
+// its name: the release substrate (sub, before its postRenderers up), the
+// release substrate-atelet (atelet) and the documents of the slot.
+func k86Findings(sub, up, atelet, docs []map[string]any) []string {
+	var out []string
+	add := func(name, format string, args ...any) {
+		out = append(out, name+": "+fmt.Sprintf(format, args...))
+	}
+	deploy := func(name string) map[string]any { return k86Find(sub, "Deployment", name) }
+
+	// dsn: the two database URLs, with no password and no Secret reference.
+	api := k86Container(deploy("ate-api-server"), "ate-api-server")
+	for env, want := range map[string]string{"ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING": k86RW, "ATE_API_POSTGRES_OWNER_CONNECTION_STRING": k86Owner} {
+		e := k86Named(k86Get(api, "env"), env)
+		got := k86Str(k86Get(e, "value"))
+		switch {
+		case e == nil:
+			add("dsn", "ate-api-server has no env %s", env)
+		case got != want || k86Get(e, "valueFrom") != nil:
+			add("dsn", "ate-api-server env %s is %v, want the value %s and no valueFrom", env, k86Norm(e), want)
+		default:
+			if u, err := url.Parse(got); err != nil || u.Host != "postgres.ate-system.svc:5432" || u.Query().Get("sslmode") != "verify-full" {
+				add("dsn", "env %s is not a verify-full URL of postgres.ate-system.svc:5432", env)
+			} else if _, set := u.User.Password(); set {
+				add("dsn", "env %s carries a password", env)
+			}
+		}
+	}
+	if k86Walk(deploy("ate-api-server"), "secretKeyRef") {
+		add("dsn", "ate-api-server still holds a secretKeyRef")
+	}
+
+	// router-config and credential-policy: the volumes the Organization
+	// controller's ConfigMaps fill.
+	for _, v := range []struct{ name, deploy, volume, cm string }{
+		{"router-config", "atenet-router", "agentgateway-config", "atenet-router-agent-spaces"},
+		{"credential-policy", "k8s-credential-provider", "namespace-policy", "k8s-credential-provider-agent-spaces"},
+	} {
+		want := map[string]any{"name": v.volume, "configMap": map[string]any{"name": v.cm}}
+		if got := k86Norm(k86Named(k86Get(deploy(v.deploy), "spec", "template", "spec", "volumes"), v.volume)); !reflect.DeepEqual(got, k86Norm(want)) {
+			add(v.name, "%s volume %s is %v, want %v", v.deploy, v.volume, got, want)
+		}
+	}
+
+	// secret-reader: no ClusterRoleBinding of the render grants a read of every Secret.
+	if k86Find(sub, "ClusterRoleBinding", "k8s-credential-provider-secret-reader") != nil {
+		add("secret-reader", "the ClusterRoleBinding k8s-credential-provider-secret-reader is rendered")
+	}
+	for _, crb := range k86All(sub, "ClusterRoleBinding") {
+		ref := k86Str(k86Get(crb, "roleRef", "name"))
+		if role := k86Find(sub, "ClusterRole", ref); role != nil && k86ReadsSecrets(role) {
+			add("secret-reader", "the ClusterRoleBinding %s binds %s, which reads every Secret", k86Str(k86Get(crb, "metadata", "name")), ref)
+		}
+	}
+
+	// controller-rules: exactly the narrowed rules.
+	var rules any
+	_ = json.Unmarshal([]byte(k86ControllerRules), &rules)
+	if got := k86Norm(k86Get(k86Find(sub, "ClusterRole", "ate-controller"), "rules")); !reflect.DeepEqual(got, rules) {
+		add("controller-rules", "the ClusterRole ate-controller holds %v", got)
+	}
+
+	// api-server-ingress: upstream's policy with the one rule appended, nothing wider.
+	var rule any
+	_ = json.Unmarshal([]byte(k86IngressRule), &rule)
+	upSpec, _ := k86Norm(k86Get(k86Find(up, "NetworkPolicy", "ate-api-server"), "spec")).(map[string]any)
+	if upSpec == nil {
+		add("api-server-ingress", "upstream renders no NetworkPolicy ate-api-server")
+	} else {
+		want := map[string]any{}
+		for k, v := range upSpec {
+			want[k] = v
+		}
+		want["ingress"] = append(append([]any{}, k86List(upSpec["ingress"])...), rule)
+		if got := k86Norm(k86Get(k86Find(sub, "NetworkPolicy", "ate-api-server"), "spec")); !reflect.DeepEqual(got, want) {
+			add("api-server-ingress", "the NetworkPolicy ate-api-server is %v, want upstream's with the one rule %v", got, rule)
+		}
+	}
+
+	// ca-pools: the CA pools from OpenBao through the CSI driver, no Secret object.
+	var ca any
+	_ = json.Unmarshal([]byte(k86CAState), &ca)
+	pc := deploy("podcertificate-controller")
+	if got := k86Norm(k86Named(k86Get(pc, "spec", "template", "spec", "volumes"), "ca-state")); !reflect.DeepEqual(got, ca) {
+		add("ca-pools", "podcertificate-controller volume ca-state is %v, want %v", got, ca)
+	}
+	for _, v := range k86List(k86Get(pc, "spec", "template", "spec", "volumes")) {
+		if k86Walk(v, "secret") || k86Walk(v, "secretName") {
+			add("ca-pools", "podcertificate-controller volume %s reads a Secret", k86Str(k86Get(v, "name")))
+		}
+	}
+	spc := k86Find(docs, "SecretProviderClass", "podcertificate-controller-ca-pools")
+	if spc == nil || k86Str(k86Get(spc, "metadata", "namespace")) != k86NS || k86Str(k86Get(spc, "spec", "provider")) != "openbao" {
+		add("ca-pools", "the slot holds no SecretProviderClass podcertificate-controller-ca-pools of the provider openbao in %s", k86NS)
+	} else if k86Get(spc, "spec", "secretObjects") != nil {
+		add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools syncs a Secret object")
+	}
+
+	// enforced-label and atelet-label: every workload under Cilium's mutual authentication.
+	for _, d := range k86All(sub, "Deployment") {
+		if k86Str(k86Get(d, "spec", "template", "metadata", "labels", "policy.cilium.io/enforced")) != "true" {
+			add("enforced-label", "the Deployment %s has no label policy.cilium.io/enforced=true", k86Str(k86Get(d, "metadata", "name")))
+		}
+	}
+	if k86Str(k86Get(k86Find(atelet, "DaemonSet", "atelet"), "spec", "template", "metadata", "labels", "policy.cilium.io/enforced")) != "true" {
+		add("atelet-label", "the DaemonSet atelet has no label policy.cilium.io/enforced=true")
+	}
+
+	// The requests and probes the kit's admission rules require.
+	for _, c := range []struct{ name, deploy, container, field, want string }{
+		{"idp-requests", "ate-idp-server", "ate-idp-server", "resources", `{"requests":{"cpu":"10m","memory":"64Mi"}}`},
+		{"egress-liveness", "atenet-egress", "agentgateway", "livenessProbe", `{"tcpSocket":{"port":"readiness"},"initialDelaySeconds":10,"periodSeconds":20}`},
+		{"router-liveness", "atenet-router", "agentgateway", "livenessProbe", `{"tcpSocket":{"port":"readiness"},"initialDelaySeconds":10,"periodSeconds":20}`},
+		{"credential-liveness", "k8s-credential-provider", "k8s-credential-provider", "livenessProbe", `{"httpGet":{"path":"/healthz","port":"health"},"initialDelaySeconds":10,"periodSeconds":20}`},
+		{"rustfs-probes", "rustfs", "rustfs", "livenessProbe", `{"tcpSocket":{"port":"api"},"initialDelaySeconds":10,"periodSeconds":20}`},
+		{"rustfs-probes", "rustfs", "rustfs", "readinessProbe", `{"tcpSocket":{"port":"api"},"periodSeconds":10}`},
+	} {
+		var want any
+		_ = json.Unmarshal([]byte(c.want), &want)
+		if got := k86Norm(k86Get(k86Container(deploy(c.deploy), c.container), c.field)); !reflect.DeepEqual(got, want) {
+			add(c.name, "%s container %s %s is %v, want %s", c.deploy, c.container, c.field, got, c.want)
+		}
+	}
+	return out
+}
+
+func k86Result(t *testing.T, k *k86Kit, releases map[string]k86Release) ([]string, error) {
+	t.Helper()
+	sub, err := k86PostRender(t, k.upstream["substrate"], releases["substrate"].renders)
+	if err != nil {
+		return nil, fmt.Errorf("substrate: %v", err)
+	}
+	atelet, err := k86PostRender(t, k.upstream["substrate-atelet"], releases["substrate-atelet"].renders)
+	if err != nil {
+		return nil, fmt.Errorf("substrate-atelet: %v", err)
+	}
+	return k86Findings(sub, k.upstream["substrate"], atelet, k.docs), nil
+}
+
+func TestKagentSlot86_PostRenderResult(t *testing.T) {
+	k := k86Load(t)
+	findings, err := k86Result(t, k, k.releases)
+	if err != nil {
+		t.Fatalf("the postRenderers of slot 86 fail: %v", err)
+	}
+	for _, f := range findings {
+		t.Errorf("slot 86 after its postRenderers: %s", f)
+	}
+	// By construction: a patch that is a strategic merge selects its object by
+	// its own kind, name and namespace, never by a target.
+	for name, r := range k.releases {
+		for _, p := range k86Patches(r) {
+			var v any
+			if err := yaml.Unmarshal([]byte(k86Str(k86Get(p, "patch"))), &v); err != nil {
+				t.Fatalf("release %s: a patch does not parse: %v", name, err)
+			}
+			if _, smp := v.(map[string]any); smp && k86Get(p, "target") != nil {
+				t.Errorf("release %s: the strategic merge of %s %s carries a target", name, k86Str(k86Get(v, "kind")), k86Str(k86Get(v, "metadata", "name")))
+			}
+		}
+	}
+}
+
+func TestKagentSlot86_EachPatchIsAsserted(t *testing.T) {
+	k := k86Load(t)
+	for rel, names := range k86Asserted {
+		patches := k86Patches(k.releases[rel])
+		if len(patches) != len(names) {
+			t.Fatalf("release %s holds %d patches, the test asserts %d: name the assertion of each", rel, len(patches), len(names))
+		}
+		for i := range patches {
+			mut := k86Without(k.releases, rel, i)
+			findings, err := k86Result(t, k, mut)
+			if err != nil {
+				t.Fatalf("release %s without patch %d: %v", rel, i, err)
+			}
+			caught := false
+			for _, f := range findings {
+				caught = caught || strings.HasPrefix(f, names[i]+": ")
+			}
+			if !caught {
+				t.Errorf("release %s without patch %d: the assertion %s still holds (%v)", rel, i, names[i], findings)
+			}
+		}
+	}
+}
+
+func TestKagentSlot86_RenamedObjectFails(t *testing.T) {
+	k := k86Load(t)
+	n := 0
+	for rel, r := range k.releases {
+		for _, p := range k86Patches(r) {
+			var v map[string]any
+			if yaml.Unmarshal([]byte(k86Str(k86Get(p, "patch"))), &v) != nil || v == nil {
+				continue
+			}
+			kind, name := k86Str(v["kind"]), k86Str(k86Get(v, "metadata", "name"))
+			var renamed []map[string]any
+			hit := false
+			for _, o := range k.upstream[rel] {
+				c := k86Norm(o).(map[string]any)
+				if c["kind"] == kind && k86Get(c, "metadata", "name") == name {
+					c["metadata"].(map[string]any)["name"] = name + "-renamed"
+					hit = true
+				}
+				renamed = append(renamed, c)
+			}
+			if !hit {
+				t.Errorf("release %s: upstream renders no %s %s", rel, kind, name)
+				continue
+			}
+			n++
+			if _, err := k86PostRender(t, renamed, r.renders); err == nil {
+				t.Errorf("release %s: with %s %s renamed upstream, the postRenderers still pass", rel, kind, name)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no strategic merge patch was found")
+	}
+}
+
+// k86Without copies the releases with patch i of release rel removed.
+func k86Without(releases map[string]k86Release, rel string, i int) map[string]k86Release {
+	out := map[string]k86Release{}
+	for name, r := range releases {
+		out[name] = r
+	}
+	r := releases[rel]
+	var renders []map[string]any
+	n := 0
+	for _, kz := range r.renders {
+		c := map[string]any{}
+		for f, v := range kz {
+			c[f] = v
+		}
+		var kept []any
+		for _, p := range k86List(kz["patches"]) {
+			if n != i {
+				kept = append(kept, p)
+			}
+			n++
+		}
+		c["patches"] = kept
+		renders = append(renders, c)
+	}
+	r.renders = renders
+	out[rel] = r
+	return out
+}
+
+func k86Patches(r k86Release) []any {
+	var out []any
+	for _, kz := range r.renders {
+		out = append(out, k86List(kz["patches"])...)
+	}
+	return out
+}
+
+// k86ReadsSecrets: a rule of the role reads every Secret (no resourceNames).
+func k86ReadsSecrets(role map[string]any) bool {
+	for _, r := range k86List(role["rules"]) {
+		if k86Get(r, "resourceNames") != nil {
+			continue
+		}
+		g, res, verbs := k86Strs(k86Get(r, "apiGroups")), k86Strs(k86Get(r, "resources")), k86Strs(k86Get(r, "verbs"))
+		if (k86Has(g, "") || k86Has(g, "*")) && (k86Has(res, "secrets") || k86Has(res, "*")) &&
+			(k86Has(verbs, "get") || k86Has(verbs, "list") || k86Has(verbs, "watch") || k86Has(verbs, "*")) {
+			return true
+		}
+	}
+	return false
+}
+
+func k86Docs(t *testing.T, b []byte) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	dec := yaml.NewDecoder(strings.NewReader(string(b)))
+	for {
+		var d map[string]any
+		if err := dec.Decode(&d); err != nil {
+			if err.Error() == "EOF" {
+				return out
+			}
+			t.Fatalf("a document does not parse: %v", err)
+		}
+		if d != nil {
+			out = append(out, d)
+		}
+	}
+}
+
+func k86Find(objs []map[string]any, kind, name string) map[string]any {
+	for _, o := range objs {
+		if o["kind"] == kind && k86Get(o, "metadata", "name") == name {
+			return o
+		}
+	}
+	return nil
+}
+
+func k86All(objs []map[string]any, kind string) []map[string]any {
+	var out []map[string]any
+	for _, o := range objs {
+		if o["kind"] == kind {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func k86Container(o map[string]any, name string) any {
+	return k86Named(k86Get(o, "spec", "template", "spec", "containers"), name)
+}
+
+func k86Named(l any, name string) any {
+	for _, x := range k86List(l) {
+		if k86Get(x, "name") == name {
+			return x
+		}
+	}
+	return nil
+}
+
+func k86Get(v any, path ...string) any {
+	for _, p := range path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[p]
+	}
+	return v
+}
+
+func k86List(v any) []any {
+	l, _ := v.([]any)
+	return l
+}
+
+func k86Str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func k86Strs(v any) []string {
+	var out []string
+	for _, x := range k86List(v) {
+		out = append(out, k86Str(x))
+	}
+	return out
+}
+
+func k86Has(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// k86Walk: the value holds the key at any depth.
+func k86Walk(v any, key string) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, y := range x {
+			if k == key || k86Walk(y, key) {
+				return true
+			}
+		}
+	case []any:
+		for _, y := range x {
+			if k86Walk(y, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// k86Norm is the value as JSON reads it back (numbers float64, maps
+// map[string]any), so values of the render and of the test compare.
+func k86Norm(v any) any {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	var out any
+	if json.Unmarshal(b, &out) != nil {
+		return nil
+	}
+	return out
+}

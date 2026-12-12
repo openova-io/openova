@@ -90,62 +90,15 @@ POLICY_KINDS = {"NetworkPolicy", "CiliumNetworkPolicy"}
 HELM_TIMEOUT = os.environ.get("HELM_TIMEOUT", "60s")
 DEP_TIMEOUT = os.environ.get("DEP_TIMEOUT", "180s")
 
-# ── Per-chart render overlay ─────────────────────────────────────────────
+# ── Per-chart render inputs ──────────────────────────────────────────────
 # Policies that are values-gated render as NOTHING under default values, and a
 # guard that only sees default renders is a guard that inspects nothing. Each
-# entry turns a chart's policy templates ON so the RENDERED content can be
-# asserted. Keep entries minimal and reviewable — they are test inputs, never
-# shipped values.
-RENDER_VALUES: dict[str, list[str]] = {
-    **{chart: ["home=true", "enabled=true", "networkPolicy.hubEgress=true"] for chart in ("platform/bge/chart", "platform/speech/chart")},
-    # ADR-0015 (Refs #7067): the peer-region CNPs render only when the region
-    # registry names a peer; single-region output carries none.
-    "platform/openbao/chart": [
-        "peerTrust.selfRegion=rtz-a",
-        'peerTrust.regions=[{"cloudRegion":"rtz-a"}\\,{"cloudRegion":"rtz-b"}]',
-    ],
-    "platform/cluster-autoscaler-hcloud/chart": [
-        "clusterAutoscalerHcloud.networkPolicy.enabled=true",
-    ],
-    "platform/cnpg-pair/chart": [
-        "cnpgPair.enabled=true",
-        "cnpgPair.networkPolicy.enabled=true",
-        "cnpgPair.primary.region=rtz-a",
-        "cnpgPair.replica.region=rtz-b",
-        "cnpgPair.image.tag=16.4",
-    ],
-    "platform/harbor/chart": ["harborOverlay.networkPolicy.enabled=true"],
-    "platform/kserve/chart": ["kserveOverlay.networkPolicy.enabled=true"],
-    "platform/model-gateway/chart": ["crdsAndController=false", "auth.issuer=https://console.t99.omani.works", "meter.eventSource=model-gateway/t99.omani.works/rtz-a"],
-    "platform/netbird/chart": [
-        "netbird.enabled=true",
-        "netbird.networkPolicy.enabled=true",
-        "netbird.management.domain=netbird.t99.omani.works",
-        "netbird.oidc.issuer=https://auth.t99.omani.works/realms/sovereign",
-    ],
-    "platform/oidc-gate/chart": [
-        "sovereignFQDN=t99.omani.works",
-        "instances[0].name=openova-flow",
-        "instances[0].clientId=openova-flow",
-        "instances[0].upstream=http://openova-flow-server.catalyst-system.svc.cluster.local:80",
-    ],
-    "platform/newapi/chart": [
-        "networkPolicy.enabled=true",
-        "catalystIntegration.externalSecret.remoteRef.key=catalyst/newapi/admin-token",
-    ],
-    "platform/plane-isolation/chart": ["enabled=true", "renderUnconditional=true"],
-    "platform/postgres/chart": ["topology.networkPolicy.enabled=true"],
-    "platform/seaweedfs/chart": ["seaweedfsOverlay.networkPolicy.enabled=true"],
-    "platform/stunner/chart": ["stunnerOverlay.networkPolicy.enabled=true"],
-    "platform/temporal/chart": ["catalystOverlay.networkPolicy.enabled=true"],
-    "products/agenity/chart": [
-        "networkPolicy.enabled=true",
-        "sovereignFqdn=t99.omani.works",
-        "oidcGate.enabled=true",
-    ],
-    "products/continuum/chart": ["continuum.enabled=true", "continuum.region=hw-me-east-215-a-rtz-prod", "networkPolicy.enabled=true"],
-    **{chart: ["networkPolicy.enabled=true", "networkPolicy.egress.enabled=true"] for chart in ("products/openova-mcp/chart", "products/chargeback/chart")},
-}
+# entry of scripts/netpol-render-inputs.json turns a chart's policy templates ON
+# (`set`), names the release its kit slot gives it where the chart needs one
+# (`release`, default: the folder's base name) and says `why`. Keep entries
+# minimal and reviewable — they are test inputs, never shipped values.
+with open(os.path.join(REPO, "scripts", "netpol-render-inputs.json")) as fh:
+    RENDER_INPUTS: dict[str, dict] = json.load(fh)
 DEFAULT_RENDER_VALUES = ["networkPolicy.enabled=true"]
 
 # CRDs the policy templates gate on via `.Capabilities.APIVersions.Has`. Without
@@ -388,11 +341,11 @@ def chart_name(chart_dir: str) -> str:
 
 
 def render(chart_dir: str, namespace: str) -> tuple[list[dict], str]:
-    vals = RENDER_VALUES.get(chart_dir, DEFAULT_RENDER_VALUES)
+    vals = RENDER_INPUTS.get(chart_dir, {}).get("set", DEFAULT_RENDER_VALUES)
     # Render INTO the namespace the chart really installs into, so every
     # Release.Namespace-derived selector in the templates resolves to the
     # namespace whose policy posture this guard is reasoning about.
-    cmd = ["helm", "template", os.path.basename(chart_dir), chart_dir,
+    cmd = ["helm", "template", RENDER_INPUTS.get(chart_dir, {}).get("release", os.path.basename(chart_dir)), chart_dir,
            "--namespace", namespace]
     for a in API_VERSIONS:
         cmd += ["--api-versions", a]
@@ -679,7 +632,7 @@ def main() -> int:
             print(f"FAIL: {c} carries policy templates but does not render: {err}", file=sys.stderr)
         print(
             "      A chart this guard cannot render is a blind spot. Add render values to "
-            "RENDER_VALUES, or an entry with a reason to RENDER_SKIP_ALLOWLIST.",
+            "scripts/netpol-render-inputs.json, or an entry with a reason to RENDER_SKIP_ALLOWLIST.",
             file=sys.stderr,
         )
         return 1
@@ -691,7 +644,7 @@ def main() -> int:
             )
         print(
             "      A values gate is off, so a 'clean' verdict for those charts would prove "
-            "nothing (#5639 vacuity). Add the enabling values to RENDER_VALUES, or an entry "
+            "nothing (#5639 vacuity). Add the enabling values to scripts/netpol-render-inputs.json, or an entry "
             "with a reason to POLICY_OFF_BY_DESIGN.",
             file=sys.stderr,
         )
