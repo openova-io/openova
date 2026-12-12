@@ -388,6 +388,14 @@ func TestKit(t *testing.T) {
 				"patch":  "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          livenessProbe: {tcpSocket: {port: 80}}\n          readinessProbe: {tcpSocket: {port: 80}}\n",
 			}}}}}, "spec", "postRenderers")
 		}, code: 0},
+		{name: "a postRenderer target that selects by an annotation an earlier patch adds", edit: func(k *kit) {
+			set(k.app, false, "spec", "values", "webProbes")
+			set(k.app, []any{obj{"kustomize": obj{"patches": []any{
+				obj{"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations: {probes: added}\n"},
+				obj{"target": obj{"kind": "Deployment", "annotationSelector": "probes=added"},
+					"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          livenessProbe: {tcpSocket: {port: 80}}\n          readinessProbe: {tcpSocket: {port: 80}}\n"},
+			}}}}, "spec", "postRenderers")
+		}, code: 0},
 		{name: "a policy that is not enforcing refuses nothing, the same policy denying does", edit: func(k *kit) { set(k.policies, "Deny", "spec", "values", "refusesAll") }, code: 1,
 			lines: []string{
 				"kit-policies: REFUSED Deployment apps/upstream-worker by refuses-all: refuses every Deployment; rendered by 03-app.yaml (release flux-system/bp-app, chart bp-app)",
@@ -461,4 +469,50 @@ func TestKitStops(t *testing.T) {
 			t.Fatalf("exit %d, want 2:\n%s", code, out.String())
 		}
 	})
+}
+
+// An upstream rename: the patch's target no longer names an object, which
+// kustomize applies as a no-op (AIP-204). The rule renders a release of the kit
+// and applies its postRenderers, with helm, yq and kubectl and no Kyverno CLI,
+// so this test runs in the acceptance job of a work package and never skips: a
+// missing tool fails it.
+func TestPostRendererTargetSelectsNoObject(t *testing.T) {
+	for _, tool := range []string{"helm", "yq", "kubectl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("%s is not on PATH; this test never skips", tool)
+		}
+	}
+	root, _ := tree(t, baseKit(), noGaps)
+	charts, err := chartDirs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{root: root, self: root, work: t.TempDir()}
+	web := obj{"target": obj{"kind": "Deployment", "name": "web"},
+		"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  labels: {patched: \"yes\"}\n"}
+	renamed := obj{"target": obj{"kind": "Deployment", "name": "web-renamed"},
+		"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web-renamed\n  labels: {patched: \"yes\"}\n"}
+	withPatches := func(patches ...any) obj {
+		k := baseKit()
+		set(k.app, []any{obj{"kustomize": obj{"patches": patches}}}, "spec", "postRenderers")
+		return k.app
+	}
+	r, err := e.render("03-app.yaml", withPatches(web), charts)
+	if err != nil {
+		t.Fatalf("a target that selects the Deployment web stops the render: %v", err)
+	}
+	patched := 0
+	for _, o := range r.objects {
+		if str(o["kind"]) == "Deployment" && str(dig(o, "metadata", "name")) == "web" && str(dig(o, "metadata", "labels", "patched")) == "yes" {
+			patched++
+		}
+	}
+	if patched != 1 {
+		t.Fatalf("the patch whose target selects the Deployment web was not applied: %d patched object(s)", patched)
+	}
+	_, err = e.render("03-app.yaml", withPatches(web, renamed), charts)
+	want := `03-app.yaml: the postRenderers of flux-system/bp-app: postRenderer 0, patch 1: its target {"kind":"Deployment","name":"web-renamed"} selects no rendered object`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %v, want one naming the slot and the target: %s", err, want)
+	}
 }

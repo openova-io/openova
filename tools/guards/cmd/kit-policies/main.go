@@ -16,7 +16,9 @@
 // suspended release skipped; the chart rendered with its
 // dependencies, upstream sub-charts and their sidecars included, with the
 // release's name, target namespace and values (valuesFrom names objects of the
-// cluster and is not read); then the release's postRenderers (kustomize) and
+// cluster and is not read); then the release's postRenderers (kustomize), where
+// a patch that carries a target and selects no object stops the guard, naming
+// the slot and the target (kustomize would skip it in silence); then
 // helm-controller's origin labels; the release namespace on an object of a
 // namespaced kind without one. Helm 3 renders the hooks apart from the release
 // manifest, so a hook gets neither the postRenderers nor the labels, as on a

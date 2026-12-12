@@ -464,55 +464,115 @@ func missingLibraries(dir string, chartYAML []byte) []string {
 // postRender applies the postRenderers of the release in their order, as
 // helm-controller does: one kustomization over the release manifest each.
 // Only kustomize patches and images are read; any other field stops the guard.
+// A patch that selects its objects by a target must select at least one
+// (targetsSelect).
 func (e *env) postRender(hr obj, objects []obj) ([]obj, error) {
 	for i, pr := range list(dig(hr, "spec", "postRenderers")) {
 		k, ok := dig(pr, "kustomize").(obj)
 		if !ok {
 			return nil, fmt.Errorf("postRenderer %d is not a kustomize post-renderer", i)
 		}
-		dir := filepath.Join(e.work, fmt.Sprintf("post-%d", i))
-		if err := os.RemoveAll(dir); err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		kust := obj{"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization"}
+		kust := obj{}
 		for field, v := range k {
 			if field != "patches" && field != "images" {
 				return nil, fmt.Errorf("postRenderer %d sets kustomize.%s, which the guard does not apply", i, field)
 			}
 			kust[field] = v
 		}
-		var names []any
-		for n, o := range objects {
-			b, err := json.Marshal(o)
-			if err != nil {
-				return nil, err
-			}
-			name := fmt.Sprintf("r%05d.json", n)
-			if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
-				return nil, err
-			}
-			names = append(names, name)
-		}
-		kust["resources"] = names
-		b, err := json.Marshal(kust)
-		if err != nil {
+		if err := e.targetsSelect(i, objects, list(kust["patches"])); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), b, 0o600); err != nil {
-			return nil, err
-		}
-		built, err := e.cmd(nil, "", nil, "kubectl", "kustomize", dir)
-		if err != nil {
-			return nil, err
-		}
-		if objects, err = e.objects(built); err != nil {
+		var err error
+		if objects, err = e.kustomize(fmt.Sprintf("post-%d", i), objects, kust); err != nil {
 			return nil, err
 		}
 	}
 	return objects, nil
+}
+
+// targetProbe is the annotation targetsSelect patches onto what a target
+// selects.
+const targetProbe = "kit-policies.openova.io/target-probe"
+
+// targetsSelect holds that every patch of postRenderer i that carries a target
+// selects at least one object. Kustomize applies a patch whose target matches
+// nothing as a no-op, so after an upstream rename the release would install
+// without the change and nothing would say so. A patch without a target names
+// its object by its own kind and name, and kustomize refuses it when no object
+// has them. Each target is probed the way kustomize selects: the patches before
+// it, which may add the label or the annotation it selects by, then an
+// annotation added to every object the target selects.
+func (e *env) targetsSelect(i int, objects []obj, patches []any) error {
+	for j, p := range patches {
+		raw := dig(p, "target")
+		if raw == nil {
+			continue
+		}
+		t, err := json.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		if _, ok := raw.(obj); !ok {
+			return fmt.Errorf("postRenderer %d, patch %d: its target %s is not a selector", i, j, t)
+		}
+		probe := obj{"target": raw, "patch": fmt.Sprintf(`[{"op": "add", "path": "/metadata/annotations", "value": {%q: "selected"}}]`, targetProbe)}
+		kust := obj{"patches": append(append([]any{}, patches[:j]...), probe)}
+		built, err := e.kustomize(fmt.Sprintf("post-%d-target-%d", i, j), objects, kust)
+		if err != nil {
+			return err
+		}
+		selected := 0
+		for _, o := range built {
+			if str(dig(o, "metadata", "annotations", targetProbe)) == "selected" {
+				selected++
+			}
+		}
+		if selected == 0 {
+			return fmt.Errorf("postRenderer %d, patch %d: its target %s selects no rendered object, so kustomize would skip the patch", i, j, t)
+		}
+	}
+	return nil
+}
+
+// kustomize builds the objects with the patches and images of kust, in a
+// directory of its own under the work directory, and returns the result.
+func (e *env) kustomize(name string, objects []obj, kust obj) ([]obj, error) {
+	dir := filepath.Join(e.work, name)
+	if err := os.RemoveAll(dir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	full := obj{"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization"}
+	for field, v := range kust {
+		full[field] = v
+	}
+	var names []any
+	for n, o := range objects {
+		b, err := json.Marshal(o)
+		if err != nil {
+			return nil, err
+		}
+		file := fmt.Sprintf("r%05d.json", n)
+		if err := os.WriteFile(filepath.Join(dir, file), b, 0o600); err != nil {
+			return nil, err
+		}
+		names = append(names, file)
+	}
+	full["resources"] = names
+	b, err := json.Marshal(full)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), b, 0o600); err != nil {
+		return nil, err
+	}
+	built, err := e.cmd(nil, "", nil, "kubectl", "kustomize", dir)
+	if err != nil {
+		return nil, err
+	}
+	return e.objects(built)
 }
 
 // clusterScoped names the kinds without a namespace that the kit renders; an

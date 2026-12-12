@@ -91,5 +91,6 @@ resources:
   - ../../../../bootstrap-kit/82-bp-axon.yaml
   - ../../../../bootstrap-kit/83-bp-ops-records.yaml
   - ../../../../bootstrap-kit/85-bp-speech.yaml
+  - ../../../../bootstrap-kit/86-bp-kagent.yaml
   - ../../../../bootstrap-kit/95-bp-stalwart-sovereign.yaml
   - ../../../../bootstrap-kit/99-bp-conformance.yaml

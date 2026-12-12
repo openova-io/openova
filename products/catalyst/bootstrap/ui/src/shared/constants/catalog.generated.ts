@@ -5280,6 +5280,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "ai"
   },
   {
+    "id": "bp-kagent",
+    "slug": "kagent",
+    "label": "kagent",
+    "file": "86-bp-kagent.yaml",
+    "order": 86,
+    "ring": "ai"
+  },
+  {
     "id": "bp-stalwart-sovereign",
     "slug": "stalwart-sovereign",
     "label": "stalwart-sovereign",

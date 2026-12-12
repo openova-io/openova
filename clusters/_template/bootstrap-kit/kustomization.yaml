@@ -383,6 +383,11 @@ resources:
   # Its workloads render in the primary region where MODEL_PLANE_TRANSCRIPTION
   # is true; everywhere else the release renders nothing.
   - 85-bp-speech.yaml
+  # bp-kagent (slot 86, AIP-204) — the agent platform's cluster mode, once in
+  # every region, in namespace ate-system: the kagent definitions, the
+  # Substrate's node agent and the Substrate, whose one bootstrap owner is the
+  # Organization controller (it writes each Organization's space).
+  - 86-bp-kagent.yaml
   # bp-stalwart-sovereign (slot 95) — the Sovereign's own mail server, which
   # sends the console's sign-in codes. Its setup Job is an ordinary bounded
   # Job and the release does not wait for it (install/upgrade disableWait),

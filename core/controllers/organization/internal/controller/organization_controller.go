@@ -472,6 +472,11 @@ type Reconciler struct {
 	// regionClients memoizes the per-region clients between reconciles,
 	// keyed on the bridge Secret's resourceVersion. Lazily allocated.
 	regionClients *regionClientCache
+
+	// AgentSpaces writes the Organization's space on the agent platform of
+	// slot 86 and the grants of that space (agent_space.go, AIP-204). Nil
+	// when CATALYST_AGENT_SPACE_API_URL is unset: no space is written.
+	AgentSpaces *AgentSpaceWriter
 }
 
 // httpDoer is the narrow HTTP seam the pool-DNS writer needs — *http.Client
@@ -487,6 +492,9 @@ type httpDoer interface {
 // Certificates labelled with an Organization (CTL-204) and the retired source
 // flux-system/org-tenants (CTL-208).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.AgentSpaces == nil {
+		r.AgentSpaces = NewAgentSpaceWriterFromEnv(mgr.GetAPIReader(), mgr.GetClient())
+	}
 	return r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})).
 		Complete(r)
@@ -561,6 +569,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// parentDomain), best-effort + absent-as-success, so a re-reconcile is
 		// idempotent. Run before dropping the finalizers so the CR still holds
 		// while we clean up.
+		// The Organization's agent space (AIP-204): delete the space and the two
+		// grants in its namespace, retire the name and drop the space from the
+		// router's caller list and the injector's policy. The finalizer holds
+		// the CR until that is done; without a writer it is only dropped.
+		if containsFinalizer(org.Finalizers, AgentSpaceFinalizer) {
+			if r.AgentSpaces != nil {
+				// A failed teardown is retried by the manager's back-off.
+				if err := r.AgentSpaces.Teardown(ctx, &org); err != nil {
+					return ctrl.Result{}, fmt.Errorf("agent-space teardown: %w", err)
+				}
+			}
+			if removeAgentSpaceFinalizer(&org) {
+				if uerr := r.Update(ctx, &org); uerr != nil {
+					return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", uerr)
+				}
+				return ctrl.Result{Requeue: true}, nil
+			}
+		}
 		if err := r.teardownTenantNetworking(ctx, &org); err != nil {
 			log.Error(err, "tenant-networking teardown")
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -663,6 +689,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	// Add the agent-space finalizer before the space is written (AIP-204), so
+	// a delete always reaches the teardown of the space and its grants.
+	if r.AgentSpaces != nil && ensureAgentSpaceFinalizer(&org) {
+		if err := r.Update(ctx, &org); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add agent-space finalizer: %w", err)
+		}
+		return ctrl.Result{Requeue: true}, nil
+	}
+
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────
 	// The per-Org customer console (console.<slug>.<parentDomain>) is HOW THE
 	// OWNER SIGNS IN — zero-click /auth/org-handover → catalyst_session cookie →
@@ -697,6 +732,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
 	}
 	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
+
+	// 0. The Organization's agent space (AIP-204), before its install: the
+	// space on the agent platform, its agent controller as the space's editor,
+	// the router and injector entries, and the two grants in its namespace.
+	// Pending means the namespace is not there yet; the vCluster HelmRelease
+	// that arrives with it enqueues the Org again.
+	agentSpacePending := false
+	if r.AgentSpaces != nil {
+		pending, err := r.AgentSpaces.Ensure(ctx, &org)
+		if err != nil {
+			return fail("AgentSpaceFailed", err.Error())
+		}
+		agentSpacePending = pending
+	}
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -1201,7 +1250,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
-	if !vcReady || consoleServingDegraded ||
+	if !vcReady || consoleServingDegraded || agentSpacePending ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}

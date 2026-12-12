@@ -364,7 +364,7 @@ checks:
 - id: AIP-G08
   title: An agent calls a platform tool
   owner: AIP
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []

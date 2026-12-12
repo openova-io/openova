@@ -1,0 +1,595 @@
+# bp-kagent cluster mode (slot 86, AIP-204) — the agent platform's shared
+# part, installed once in every region, in ate-system: the kagent and Substrate
+# definitions (release substrate-crds), the Substrate's node agent (release
+# substrate-atelet) and the Substrate itself (release substrate), with the
+# values of lab AIP-031 (platform/kagent/chart/values.yaml). Each
+# Organization's own kagent controller is the per-Organization release of the
+# same chart (cluster false); it is not installed here.
+#
+# The one bootstrap owner of the Substrate's API is the Organization
+# controller's Pod Certificate identity. The Organization controller
+# (core/controllers/organization/internal/controller/agent_space.go) creates an
+# Organization's space and grants that Organization's kagent controller editor
+# on it, before the Organization's install, and writes the router's caller list
+# and the credential provider's namespace policies into the two derived
+# ConfigMaps below. The post-render step of the release substrate points the
+# router and the credential provider at those derived ConfigMaps, gives the
+# API server its database URL (client certificate, no password), admits the
+# Organization controller and the Organizations' kagent controllers to the API
+# server on 443 only, mounts the Pod Certificate CA pools from OpenBao by the
+# CSI driver (no Secret object), and narrows upstream's cluster-wide rights:
+#   - the credential provider's cluster-wide read of every Secret is removed;
+#     it reads Secrets only in a namespace the Organization controller binds
+#     (an Organization's namespace);
+#   - the Substrate controller (ate-controller) keeps cluster-wide reads; its
+#     writes of Deployments, ServiceAccounts, NetworkPolicies, Pods and
+#     WorkerPools are granted per Organization namespace only.
+#
+# No NodePort: every Service of the Substrate is ClusterIP (upstream).
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent-crds
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "86"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: kagent
+spec:
+  interval: 15m
+  releaseName: substrate-crds
+  targetNamespace: ate-system
+  dependsOn:
+    - name: bp-cilium
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 0.1.1
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    timeout: 5m
+    crds: CreateReplace
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 5m
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  values:
+    cluster: true
+    clusterSubstrate: false
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent-atelet
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "86"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: kagent
+spec:
+  interval: 15m
+  releaseName: substrate-atelet
+  targetNamespace: ate-system
+  dependsOn:
+    - name: bp-kagent-crds
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 0.1.1
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    timeout: 5m
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 5m
+    remediation:
+      retries: 3
+  values:
+    cluster: true
+    clusterCRDs: false
+    clusterSubstrate: false
+    clusterAtelet: true
+  # Every workload under Cilium's mutual authentication (cilium-l7-mtls), which
+  # upstream's chart offers no value for. Every patch of this slot that can be
+  # said as a strategic merge carries no target: its own kind, name and
+  # namespace select the object, so an object upstream renames fails the
+  # render instead of leaving the patch silently unapplied
+  # (tests/e2e/bootstrap-kit/kagent_slot86_aip204_test.go asserts the result).
+  postRenderers:
+    - kustomize:
+        patches:
+          - patch: |
+              apiVersion: apps/v1
+              kind: DaemonSet
+              metadata:
+                name: atelet
+                namespace: ate-system
+              spec:
+                template:
+                  metadata:
+                    labels:
+                      policy.cilium.io/enforced: "true"
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "86"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: kagent
+spec:
+  interval: 15m
+  releaseName: substrate
+  targetNamespace: ate-system
+  dependsOn:
+    - name: bp-kagent-atelet
+    - name: bp-openbao
+    - name: bp-secrets-store-csi
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 0.1.1
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    timeout: 10m
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 10m
+    remediation:
+      retries: 3
+  values:
+    cluster: true
+    clusterCRDs: false
+    substrate:
+      ateApi:
+        authorization:
+          # The one bootstrap owner: the Organization controller, which creates
+          # each Organization's space and its editor grant (AIP-204).
+          bootstrapOwners:
+            - spiffe://cluster.local/ns/catalyst-system/sa/catalyst-organization-controller
+      postgres:
+        # The API server authenticates to PostgreSQL by its Pod Certificate;
+        # the database URL below carries no password.
+        clientCertificates:
+          enabled: true
+  postRenderers:
+    - kustomize:
+        patches:
+          # The database URL of the API server, in place of upstream's two
+          # Secret references.
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: ate-api-server
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: ate-api-server
+                        env:
+                          - name: ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING
+                            value: "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
+                            valueFrom: null
+                          - name: ATE_API_POSTGRES_OWNER_CONNECTION_STRING
+                            value: "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
+                            valueFrom: null
+          # The router reads the caller list the Organization controller
+          # writes (upstream's config plus one rule per Organization).
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: atenet-router
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    volumes:
+                      - name: agentgateway-config
+                        configMap:
+                          name: atenet-router-agent-spaces
+          # The credential provider reads the namespace policies the
+          # Organization controller writes.
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: k8s-credential-provider
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    volumes:
+                      - name: namespace-policy
+                        configMap:
+                          name: k8s-credential-provider-agent-spaces
+          # No cluster-wide read of Secrets: the Organization controller binds
+          # the reader in each Organization's namespace.
+          - patch: |
+              $patch: delete
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: ClusterRoleBinding
+              metadata:
+                name: k8s-credential-provider-secret-reader
+          # The Substrate controller keeps cluster-wide reads; its writes are
+          # bound per Organization namespace (ate-controller-agent-space-writer).
+          # The rules of a ClusterRole have no merge key: this list replaces
+          # upstream's whole.
+          - patch: |
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: ClusterRole
+              metadata:
+                name: ate-controller
+              rules:
+                - apiGroups: [""]
+                  resources: [pods]
+                  verbs: [get, list, watch]
+                - apiGroups: [apps]
+                  resources: [deployments]
+                  verbs: [get, list, watch]
+                - apiGroups: [apps]
+                  resources: [replicasets]
+                  verbs: [get]
+                - apiGroups: [ate.dev]
+                  resources: [sandboxconfigs]
+                  verbs: [get, list, patch, watch]
+                - apiGroups: [ate.dev]
+                  resources: [workerpools]
+                  verbs: [get, list, watch]
+                - apiGroups: [certificates.k8s.io]
+                  resources: [clustertrustbundles]
+                  verbs: [create, delete, get, list, patch, update, watch]
+                - apiGroups: [certificates.k8s.io]
+                  resources: [signers]
+                  resourceNames: ["egress-mitm.ate.dev/*"]
+                  verbs: [attest]
+                - apiGroups: [events.k8s.io]
+                  resources: [events]
+                  verbs: [create, patch]
+                - apiGroups: [networking.k8s.io]
+                  resources: [networkpolicies]
+                  verbs: [get, list, watch]
+          # The API server admits, on 443 only, the Organization controller
+          # (the bootstrap owner) and each Organization's kagent controller.
+          # An ingress rule has no merge key, so a strategic merge would restate
+          # upstream's rules; this one appends to them and keeps its target,
+          # which the kit's guard (tools/guards/cmd/kit-policies) holds to
+          # select an object.
+          - target:
+              kind: NetworkPolicy
+              name: ate-api-server
+              namespace: ate-system
+            patch: |
+              - op: add
+                path: /spec/ingress/-
+                value:
+                  from:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: catalyst-system
+                      podSelector:
+                        matchLabels:
+                          app.kubernetes.io/name: organization-controller
+                    - namespaceSelector:
+                        matchLabels:
+                          openova.io/tier: org
+                      podSelector:
+                        matchLabels:
+                          app.kubernetes.io/name: kagent
+                          app.kubernetes.io/component: controller
+                  ports:
+                    - protocol: TCP
+                      port: 443
+          # The Pod Certificate CA pools from OpenBao by the CSI driver, in
+          # place of upstream's three Secret volumes: the volume ca-state,
+          # selected by its name.
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: podcertificate-controller
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    volumes:
+                      - name: ca-state
+                        projected: null
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: podcertificate-controller-ca-pools
+          # The kit's admission rules (bp-kyverno-policies) that upstream's
+          # chart offers no value for: every workload under Cilium's mutual
+          # authentication (cilium-l7-mtls), a request on every container
+          # (resource-requests) and a liveness and readiness probe wherever
+          # the workload serves a listener (probes-present). ate-controller and
+          # podcertificate-controller bind none upstream; their exception is
+          # kagent-substrate in bp-kyverno-policies. The label goes on every
+          # Deployment, the ones upstream adds included, so it keeps a target.
+          - target:
+              kind: Deployment
+            patch: |
+              - op: add
+                path: /spec/template/metadata/labels/policy.cilium.io~1enforced
+                value: "true"
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: ate-idp-server
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: ate-idp-server
+                        resources:
+                          requests:
+                            cpu: 10m
+                            memory: 64Mi
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: atenet-egress
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: agentgateway
+                        livenessProbe:
+                          tcpSocket:
+                            port: readiness
+                          initialDelaySeconds: 10
+                          periodSeconds: 20
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: atenet-router
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: agentgateway
+                        livenessProbe:
+                          tcpSocket:
+                            port: readiness
+                          initialDelaySeconds: 10
+                          periodSeconds: 20
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: k8s-credential-provider
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: k8s-credential-provider
+                        livenessProbe:
+                          httpGet:
+                            path: /healthz
+                            port: health
+                          initialDelaySeconds: 10
+                          periodSeconds: 20
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: rustfs
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: rustfs
+                        livenessProbe:
+                          tcpSocket:
+                            port: api
+                          initialDelaySeconds: 10
+                          periodSeconds: 20
+                        readinessProbe:
+                          tcpSocket:
+                            port: api
+                          periodSeconds: 10
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: podcertificate-controller-ca-pools
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: "http://openbao.openbao.svc.cluster.local:8200"
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: service-dns-pool.json
+        secretPath: mounted/data/ate-system/podcert/ca-pools
+        secretKey: service-dns
+      - objectName: pod-identity-pool.json
+        secretPath: mounted/data/ate-system/podcert/ca-pools
+        secretKey: pod-identity
+      - objectName: postgres-pool.json
+        secretPath: mounted/data/ate-system/podcert/ca-pools
+        secretKey: postgres
+---
+# The Organization controller's record of every space name it ever created
+# (never reused) and the two derived configurations it writes. Flux creates
+# each once and never overwrites the controller's content.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-space-names
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+data: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: atenet-router-agent-spaces
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+data: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8s-credential-provider-agent-spaces
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+data: {}
+---
+# The Substrate controller's writes, bound by the Organization controller in an
+# Organization's namespace only (RoleBinding ate-controller-agent-space).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ate-controller-agent-space-writer
+  labels:
+    catalyst.openova.io/slot: "86"
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create, patch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [create, delete, patch, update]
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
+    verbs: [create, delete, patch, update]
+  - apiGroups: [ate.dev]
+    resources: [workerpools/finalizers]
+    verbs: [update]
+  - apiGroups: [ate.dev]
+    resources: [workerpools/status]
+    verbs: [get, patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, delete, patch, update]
+---
+# The Organization controller's rights over an Organization's agent space:
+# the two RoleBindings in each Organization's namespace, and nothing it could
+# bind beyond the two roles named.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: organization-controller-agent-space
+  labels:
+    catalyst.openova.io/slot: "86"
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, create, update, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind]
+    resourceNames:
+      - ate-controller-agent-space-writer
+      - k8s-credential-provider-secret-reader
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: organization-controller-agent-space
+  labels:
+    catalyst.openova.io/slot: "86"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: organization-controller-agent-space
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-organization-controller
+    namespace: catalyst-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: organization-controller-agent-space
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames:
+      - agent-space-names
+      - atenet-router-agent-spaces
+      - k8s-credential-provider-agent-spaces
+      - atenet-router-agentgateway-config
+      - k8s-credential-provider-namespace-policy
+    verbs: [get, update]
+  # create cannot be limited by name (Kubernetes RBAC); the controller creates
+  # only the three ConfigMaps above when the seed is missing.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: organization-controller-agent-space
+  namespace: ate-system
+  labels:
+    catalyst.openova.io/slot: "86"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: organization-controller-agent-space
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-organization-controller
+    namespace: catalyst-system

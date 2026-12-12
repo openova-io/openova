@@ -439,10 +439,12 @@ is "the stub: port 8081 from the meter Pods only" \
   "$(doc "$G" CiliumNetworkPolicy model-stub | yq '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + ":" + .spec.ingress[0].toPorts[0].ports[0].port + " " + (.spec.ingress | length | tostring)')" \
   "model-stub model-meter:8081 1"
 # The DNS guard (scripts/check-netpol-egress-completeness.py) renders the chart with three values over
-# the defaults, its entry of RENDER_VALUES; with them the chart renders what slot 81 gives the primary region.
-guard="$REPO/scripts/check-netpol-egress-completeness.py"
+# the defaults, the `set` of its entry in scripts/netpol-render-inputs.json; with them the chart renders
+# what slot 81 gives the primary region.
+inputs="$REPO/scripts/netpol-render-inputs.json"
 is "the DNS guard renders this chart with crdsAndController, auth.issuer and meter.eventSource" \
-  "$(grep -c -F '    "platform/model-gateway/chart": ["crdsAndController=false", "auth.issuer=https://console.' "$guard" || true)" "1"
+  "$(yq -p json -o yaml -N '.["platform/model-gateway/chart"].set | join(" ")' "$inputs" || true)" \
+  "crdsAndController=false auth.issuer=https://console.t99.omani.works meter.eventSource=model-gateway/t99.omani.works/rtz-a"
 render model-gateway --set crdsAndController=false --set "auth.issuer=https://console.$FQDN" \
   --set "meter.eventSource=model-gateway/$FQDN/$REGION" > "$TMP/gw-guard.yaml"
 if cmp -s "$G" "$TMP/gw-guard.yaml"; then

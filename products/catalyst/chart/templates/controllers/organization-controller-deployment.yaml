@@ -332,6 +332,11 @@ spec:
             - name: CATALYST_CONSOLE_TLS_CLUSTER_ISSUER
               value: {{ required "global.wildcardCertIssuer (the issuer of the own zone) is required when global.orgDNS is local" .Values.global.wildcardCertIssuer | quote }}
             {{- end }}
+            # AIP-204: the agent platform of kit slot 86. The controller writes each
+            # Organization's space there over mTLS with the Pod certificate mounted
+            # below (agent_space.go); unset, no space is written.
+            - name: CATALYST_AGENT_SPACE_API_URL
+              value: "https://api.ate-system.svc:443"
             {{- range $k, $v := .Values.controllers.organization.env }}
             - name: {{ $k | quote }}
               value: {{ $v | quote }}
@@ -369,6 +374,15 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            # AIP-204: the Pod certificate the agent platform's API attributes this
+            # controller by, and the CA of that API's serving certificate. Neither
+            # is a Secret object: the kubelet projects both.
+            - name: podidentity
+              mountPath: /run/podidentity.podcert.ate.dev
+              readOnly: true
+            - name: servicedns-ca
+              mountPath: /run/servicedns-ca
+              readOnly: true
             {{- if $orgDNSLocal }}
             - name: org-dns
               mountPath: /var/run/secrets/org-dns
@@ -382,6 +396,22 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
+        - name: podidentity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+        - name: servicedns-ca
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
         {{- if $orgDNSLocal }}
         # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
         - name: org-dns

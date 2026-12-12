@@ -26,6 +26,9 @@ on:
       - 'clusters/_template/bootstrap-kit/**'
       - 'core/controllers/organization/**'
       - 'scripts/check-netpol-egress-completeness.py'
+      - 'scripts/netpol-render-inputs.json'
+      - 'tools/guards/cmd/netpol-render-inputs/**'
+      - 'tools/guards/go.mod'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/check-netpol-egress-completeness.yaml'
   pull_request:
@@ -35,6 +38,9 @@ on:
       - 'clusters/_template/bootstrap-kit/**'
       - 'core/controllers/organization/**'
       - 'scripts/check-netpol-egress-completeness.py'
+      - 'scripts/netpol-render-inputs.json'
+      - 'tools/guards/cmd/netpol-render-inputs/**'
+      - 'tools/guards/go.mod'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/check-netpol-egress-completeness.yaml'
   workflow_dispatch:
@@ -66,6 +72,18 @@ jobs:
           # checkout, which would read as a policy blind spot rather than the
           # helm bug it is.
           version: v3.16.3
+
+      # The script reads its render inputs file with defaults: a misspelt
+      # chart key or field would fall back to them in silence. The Go guard judges
+      # the file first and stops the job on any such entry.
+      - name: Set up the Go of tools/guards
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+
+      - name: Every entry of the render inputs names a chart and holds only set, release and why
+        run: cd tools/guards && go run ./cmd/netpol-render-inputs
 
       - name: Run the egress-completeness class gate
         run: python3 scripts/check-netpol-egress-completeness.py --table

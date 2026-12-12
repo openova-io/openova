@@ -970,6 +970,24 @@ slots:
     depends_on: [bp-bge, storage-ready]
     wave: present
 
+  # ---- Slot 86 — bp-kagent, the agent platform's cluster mode (AIP-204), in
+  # three releases of one chart in ate-system: the definitions (bp-kagent-crds,
+  # after bp-cilium), the Substrate's node agent (bp-kagent-atelet, after the
+  # definitions) and the Substrate (bp-kagent), whose Pod Certificate CA pools
+  # mount from OpenBao by the CSI driver (bp-openbao, bp-secrets-store-csi).
+  - slot: 86
+    name: bp-kagent-crds
+    depends_on: [bp-cilium]
+    wave: present
+  - slot: 86
+    name: bp-kagent-atelet
+    depends_on: [bp-kagent-crds]
+    wave: present
+  - slot: 86
+    name: bp-kagent
+    depends_on: [bp-kagent-atelet, bp-openbao, bp-secrets-store-csi]
+    wave: present
+
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It
   # sends the console's sign-in codes. The chart renders a cert-manager
   # Certificate (bp-cert-manager) and keeps its mail store on a volume
