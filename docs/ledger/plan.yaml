@@ -496,7 +496,7 @@ epics:
 - id: PRD-300
   title: 'Epic: AI hub slice A2, fetch Job, connectors, tools, chat, speech'
   wave: W4
-  packages: [PRD-304, PRD-306, PRD-307, PRD-301, PRD-308, PRD-302, PRD-305, PRD-303]
+  packages: [PRD-304, PRD-306, PRD-307, PRD-301, PRD-308, PRD-302, PRD-303, PRD-305]
 - id: PRD-400
   title: 'Epic: GPU runtime and model choice'
   wave: W4
@@ -48581,7 +48581,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [PRD-210, PRD-308, SEC-140, SEC-192]
-  after: [CLD-107, PRD-301, PRD-304, PRD-501]
+  after: [FND-011, FND-028, FND-042, FND-065, FND-144, CLD-068, CLD-107, CLD-163, CLD-211, SOV-210, SOV-260, SEC-216, SEC-218, SEC-237, NET-184, SVC-230, CMP-041, CMP-084, CMP-125, BSS-101, AIP-204, AIP-241, PRD-301, PRD-304, PRD-501]
   touches:
   - products/cortex/cmd/cortex-fetch/**
   - products/cortex/internal/httpapi/**
@@ -48589,6 +48589,20 @@ packages:
   - scripts/check-products.py
   - tests/acceptance/sovereign/internal/suite/check_prd_cortex_fetch.go
   - docs/ledger/gates.yaml
+  - products/cortex/Containerfile
+  - products/cortex/go.mod
+  - products/cortex/go.sum
+  - products/cortex/cmd/cortex/**
+  - products/cortex/internal/auth/**
+  - products/cortex/internal/definitions/**
+  - products/cortex/internal/ingest/connector/**
+  - products/cortex/internal/store/**
+  - products/cortex/chart/**
+  - tools/guards/cmd/product-reads-only/**
+  - tests/acceptance/sovereign/internal/suite/check_prd_cortex.go
+  - tests/acceptance/sovereign/internal/suite/check_prd_cortex_fetch_test.go
+  - .github/workflows/tree-guards.yaml
+  - .github/workflows/cortex-ci.yaml
   resources: []
   flips: [PRD-G02]
   implements: []
@@ -48598,7 +48612,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 64
+    lines: 5800
   repeatable: false
   ticket_rev: 0
   dropped: false
