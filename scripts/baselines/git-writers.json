@@ -16,9 +16,7 @@
     }
   ],
   "counts": {
-    "git_exec": {
-      "products/catalyst/bootstrap/api/internal/handler/marketplace_settings.go": 2
-    },
+    "git_exec": {},
     "git_push_templates": {},
     "gitea_calls": {
     }
