@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T05:45:03Z` |
+| Last refreshed | `2026-12-12T06:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T05:59 | [#10299](https://github.com/openova-io/openova/pull/10299) | #7087 | docs(ledger): plan update |
 | 2026-12-12T05:23 | [#10296](https://github.com/openova-io/openova/pull/10296) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:28 | [#10295](https://github.com/openova-io/openova/pull/10295) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:26 | [#10294](https://github.com/openova-io/openova/pull/10294) | #7087 | docs(ledger): plan update |
@@ -328,6 +329,7 @@ flowchart LR
 | 2026-12-11T23:03 | [#10278](https://github.com/openova-io/openova/pull/10278) | #7087 | docs(ledger): plan update |
 | 2026-12-11T22:30 | [#10277](https://github.com/openova-io/openova/pull/10277) | #7087 | docs(ledger): plan update |
 | 2026-12-11T22:10 | [#10276](https://github.com/openova-io/openova/pull/10276) | #7087 | docs(ledger): plan update |
+| 2026-12-12T05:57 | [#10274](https://github.com/openova-io/openova/pull/10274) | #10273 | feat(cortex): POST /mcp with knowledge_search and knowledge_ |
 | 2026-12-11T21:49 | [#10272](https://github.com/openova-io/openova/pull/10272) | #7087 | docs(ledger): plan update |
 | 2026-12-11T21:45 | [#10271](https://github.com/openova-io/openova/pull/10271) | #7087 | docs(ledger): plan update |
 | 2026-12-11T21:41 | [#10270](https://github.com/openova-io/openova/pull/10270) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-11T21:00 | [#10266](https://github.com/openova-io/openova/pull/10266) | #7087 | docs(ledger): plan update |
 | 2026-12-11T20:41 | [#10265](https://github.com/openova-io/openova/pull/10265) | #7087 | docs(ledger): plan update |
 | 2026-12-11T23:08 | [#10264](https://github.com/openova-io/openova/pull/10264) | #10263 | feat(api): route that stores a user-supplied credential for  |
-| 2026-12-11T20:07 | [#10262](https://github.com/openova-io/openova/pull/10262) | #7087 | docs(ledger): plan update |
-| 2026-12-11T19:48 | [#10261](https://github.com/openova-io/openova/pull/10261) | #7087 | docs(ledger): plan update |
 
 ---
 
