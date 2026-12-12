@@ -139,3 +139,13 @@ jobs:
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
           tofu test -no-color
+
+      # NET-256: the unit module day2/waf (the cloud's native web application
+      # firewall in front of the region's gateway load balancer, a member of its
+      # port 80 pool) is its own root module; its tests mock the cloud.
+      - name: tofu validate and test of day2/waf (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/waf
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
