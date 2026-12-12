@@ -37710,13 +37710,16 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-070, CTL-207, SVC-150, SVC-170]
-  after: [CLD-144, NET-041, SVC-166, SVC-220, SVC-360, AIP-181]
+  after: [FND-028, FND-042, FND-043, FND-044, FND-046, FND-065, FND-078, FND-144, FND-161, FND-193, FND-208, CLD-068, CLD-144, CLD-146, CLD-163, CLD-171, CLD-211, SOV-210, SOV-212, SOV-240, SOV-260, SOV-342, SOV-510, SEC-153, SEC-154, SEC-216, SEC-218, SEC-221, SEC-237, SEC-258, SEC-264, NET-041, NET-161, NET-184, NET-310, SVC-166, SVC-220, SVC-230, SVC-360, CTL-250, CMP-020, CMP-041, CMP-067, CMP-084, CMP-086, CMP-121, CMP-125, BSS-101, AIP-141, AIP-181, AIP-204, AIP-241, AIP-242, PRD-209, PRD-210, PRD-302, PRD-307]
   touches:
   - scripts/generate-catalog.py
   - core/services/catalog/handlers/storefront.generated.json
   - core/services/catalog/handlers/seed.go
   - core/services/catalog/handlers/seed_test.go
   - core/services/catalog/handlers/retired_products_test.go
+  - docs/ledger/storefront-sold-before-supported.txt
+  - tools/guards/**
+  - .github/workflows/tree-guards.yaml
   resources: []
   flips: []
   implements: []
