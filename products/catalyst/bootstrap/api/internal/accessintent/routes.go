@@ -104,7 +104,7 @@ func (rt *Routes) begin(w http.ResponseWriter, r *http.Request) (call, bool) {
 		return call{}, false
 	}
 	if rt.Deps == nil || rt.List == nil {
-		intent.WriteAccessRefusal(w, fmt.Errorf("%w: the access routes are not wired", intent.ErrNotConfigured))
+		notConfigured(w, "the access routes are not wired")
 		return call{}, false
 	}
 	d, err := rt.Deps()
@@ -113,10 +113,10 @@ func (rt *Routes) begin(w http.ResponseWriter, r *http.Request) (call, bool) {
 		intent.WriteAccessRefusal(w, err)
 		return call{}, false
 	case err != nil:
-		intent.WriteAccessRefusal(w, fmt.Errorf("%w: %v", intent.ErrNotConfigured, err))
+		notConfigured(w, err.Error())
 		return call{}, false
 	case d.Git == nil || d.Cache == nil:
-		intent.WriteAccessRefusal(w, fmt.Errorf("%w: no commit library or informer cache", intent.ErrNotConfigured))
+		notConfigured(w, "no commit library or informer cache")
 		return call{}, false
 	}
 	for _, k := range []string{k8scache.KindAccessTarget, k8scache.KindAccessGrant} {
@@ -130,6 +130,17 @@ func (rt *Routes) begin(w http.ResponseWriter, r *http.Request) (call, bool) {
 		}
 	}
 	return call{who: who, d: d, now: rt.now()}, true
+}
+
+// notConfigured answers 404 access-not-installed when the installation has
+// no intent configuration, the state in which the dependencies answer an
+// error other than intent.ErrNotReady (the mothership: no SOVEREIGN_FQDN, so
+// no cluster of its own). That state lasts as long as the configuration: no
+// access plane can exist there, and the console behaves as without the
+// access kinds. A transient failure (503 intent-not-ready, 503
+// cache-not-synced) is never answered so: a failed read is not "absent".
+func notConfigured(w http.ResponseWriter, why string) {
+	(&refusal{http.StatusNotFound, "access-not-installed", "this installation has no intent configuration, so it has no access plane: " + why}).write(w)
 }
 
 // named is begin for a route on one object, then, in this order: with sov
