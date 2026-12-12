@@ -35766,6 +35766,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/compliance/adapters/policyreport_machine_test.go
   - products/catalyst/bootstrap/api/internal/compliance/model.go
   - products/catalyst/bootstrap/api/internal/compliance/producers.go
+  - products/catalyst/bootstrap/api/internal/compliance/readmodel.go
   - products/catalyst/bootstrap/api/internal/compliance/regions_test.go
   - products/catalyst/bootstrap/api/internal/compliance/snapshot_producers_test.go
   - products/catalyst/bootstrap/api/internal/compliance/types.go
@@ -35778,6 +35779,8 @@ packages:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/api.ts
   - tests/acceptance/sovereign/internal/suite/check_machine_report.go
   - tests/acceptance/sovereign/internal/suite/check_machine_report_test.go
+  - tests/acceptance/sovereign/internal/suite/check_regions.go
+  - tests/acceptance/sovereign/internal/suite/check_regions_test.go
   resources: []
   flips: [CMP-G28]
   implements: []
@@ -35787,23 +35790,23 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(TheMachineProducerIsItsReportWriter|TheChartNamesTheMachineReportWriter|TheChartListsEverySourceTheLoaderAccepts|CountsOfBothScanners)$' ./internal/compliance/)\" && test \"$(grep -c -E '^--- PASS: Test(TheMachineProducerIsItsReportWriter|TheChartNamesTheMachineReportWriter|TheChartListsEverySourceTheLoaderAccepts|CountsOfBothScanners) ' <<<\"$out\")\" = 4"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(TheMachineProducerIsItsReportWriter|TheMachinesProducerIsStaleAfter36Hours|TheChartNamesTheMachineReportWriter|TheChartListsEverySourceTheLoaderAccepts|TheChartNamesTheMachineChecks|TheChartModelListsTheMachineChecks|CountsOfBothScanners)$' ./internal/compliance/)\" && test \"$(grep -c -E '^--- PASS: Test(TheMachineProducerIsItsReportWriter|TheMachinesProducerIsStaleAfter36Hours|TheChartNamesTheMachineReportWriter|TheChartListsEverySourceTheLoaderAccepts|TheChartNamesTheMachineChecks|TheChartModelListsTheMachineChecks|CountsOfBothScanners) ' <<<\"$out\")\" = 7"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(PolicyReportMachineFindings|PolicyReportMachineVulnerabilityNeedsTheModel|PolicyReportReadsTheMachineControllersReports|MachineReportNamesAreTheControllers)$' ./internal/compliance/adapters/)\" && test \"$(grep -c -E '^--- PASS: Test(PolicyReportMachineFindings|PolicyReportMachineVulnerabilityNeedsTheModel|PolicyReportReadsTheMachineControllersReports|MachineReportNamesAreTheControllers) ' <<<\"$out\")\" = 4"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(PolicyReportMachineFindings|PolicyReportMachineVulnerabilityNeedsTheModel|PolicyReportReadsTheMachineControllersReports|MachineFindingsNameTheMachinesExposure|MachineFindingsAreObservedWhenTheirResultsWere|MachineReportNamesAreTheControllers)$' ./internal/compliance/adapters/)\" && test \"$(grep -c -E '^--- PASS: Test(PolicyReportMachineFindings|PolicyReportMachineVulnerabilityNeedsTheModel|PolicyReportReadsTheMachineControllersReports|MachineFindingsNameTheMachinesExposure|MachineFindingsAreObservedWhenTheirResultsWere|MachineReportNamesAreTheControllers) ' <<<\"$out\")\" = 6"
   - id: A3
     run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestVulnerabilityResultsNameTheExposureOfTheMachine$' ./internal/machines/operations/)\" && test \"$(grep -c -E '^--- PASS: TestVulnerabilityResultsNameTheExposureOfTheMachine ' <<<\"$out\")\" = 1"
   - id: A4
     run: "cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestMachineReport$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: TestMachineReport ' <<<\"$out\")\" = 1 && cd ../../.. && test \"$(awk '/^- id: CMP-G28$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_machine_report\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2"
   - id: A5
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture/ClustersTab.test.tsx --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -F '> names the machine controller (CMP-156) among the producers of a region, and counts it when it reports' \"$out\")\" = 1"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(AMachineReportReachesItsRow|AModelEventKeepsWhenAMachineWasObserved)$' ./internal/compliance/)\" && test \"$(grep -c -E '^--- PASS: Test(AMachineReportReachesItsRow|AModelEventKeepsWhenAMachineWasObserved) ' <<<\"$out\")\" = 2 && cd ../../../../tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestRegionsCheck$' ./internal/suite/)\" && test \"$(grep -c -E '^ +--- PASS: TestRegionsCheck/fault=no_machines ' <<<\"$out\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: 'The compliance read model turns the reports of the machine controller into findings on the subject row of each Machine: a hardening, patch or test run is scored by its worst result, the critical and high vulnerabilities are judged against the deadlines of rule V by the exposure the report names for the Machine, a cut report with nothing past its deadline is not measured, the model of the policy chart holds the four machine sources and their five checks while a model without them still loads, the Clusters view lists the machine controller as the fifth producer of a region, and gate check CMP-G28 is built and expected to fail until a Sovereign runs a machine controller.'
+  delivers: 'The compliance read model turns the reports of the machine controller into findings on the subject row of each Machine: a hardening, patch or test run is scored by its worst result, the critical and high vulnerabilities are judged against the deadlines of rule V by the exposure the report names for the Machine, a cut report with nothing past its deadline is not measured, the model of the policy chart holds the four machine sources and their five checks while a model without them still loads, the Clusters view and gate check CMP-G24 list the machine controller as the fifth producer of a region, and gate check CMP-G28 is built and expected to fail until a Sovereign runs a machine controller.'
 - id: CMP-170
   title: Efficiency measure
   area: CMP
