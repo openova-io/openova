@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T15:15:05Z` |
+| Last refreshed | `2026-12-12T15:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9823](https://github.com/openova-io/openova/issues/9823) | SEC-247 Roll-out: seven driver charts with one credential Secret each | Other |
 | [#9824](https://github.com/openova-io/openova/issues/9824) | SOV-405 The parent provisions with a per-child identity | Other |
 | [#9829](https://github.com/openova-io/openova/issues/9829) | SOV-340 The parent's standing loops end at hand-over | Other |
 | [#9834](https://github.com/openova-io/openova/issues/9834) | CMP-152 Break-glass uses on the Clusters view | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10336](https://github.com/openova-io/openova/issues/10336) | ACC-133 Organization isolation journey | Other |
 | [#10339](https://github.com/openova-io/openova/issues/10339) | ACC-123 The console pod shell opens an access session | Other |
 | [#10343](https://github.com/openova-io/openova/issues/10343) | NET-200 Entry failover by DNS | Other |
+| [#10346](https://github.com/openova-io/openova/issues/10346) | PRD-507 Publish bp-fingate and bp-fingate-sandbox | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T15:28 | [#10345](https://github.com/openova-io/openova/pull/10345) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
 | 2026-12-12T14:04 | [#10338](https://github.com/openova-io/openova/pull/10338) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T07:42 | [#10302](https://github.com/openova-io/openova/pull/10302) | #7087 | docs(ledger): plan update |
 | 2026-12-12T07:35 | [#10301](https://github.com/openova-io/openova/pull/10301) | #7087 | docs(ledger): plan update |
 | 2026-12-12T06:05 | [#10300](https://github.com/openova-io/openova/pull/10300) | #7087 | docs(ledger): plan update |
-| 2026-12-12T05:59 | [#10299](https://github.com/openova-io/openova/pull/10299) | #7087 | docs(ledger): plan update |
 
 ---
 
