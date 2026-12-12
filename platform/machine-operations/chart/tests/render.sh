@@ -164,6 +164,10 @@ CLUSTER_RULES = {
     ("machines.openova.io", "machines/status", "get", ""),
     ("machines.openova.io", "machines/status", "update", ""),
     ("machines.openova.io", "machines/status", "patch", ""),
+    ("compose.openova.io", "virtualmachines", "get", ""),
+    ("compose.openova.io", "virtualmachines", "list", ""),
+    ("compose.openova.io", "virtualmachines", "watch", ""),
+    ("", "configmaps", "get", "infrastructure-facts"),
 } | {("machines.openova.io", "machines", v, "")
      for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
 ROLE_RULES = {

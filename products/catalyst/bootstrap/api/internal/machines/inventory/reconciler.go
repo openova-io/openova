@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -17,47 +21,113 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	crsource "sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/source"
 )
 
 // Reconciler keeps the Machines of one MachineSource per reconcile. It is the only
-// writer of Machine objects. Reader lists what a source of type nodes reads; in the
-// manager it is the cached client, so the list comes from the Node informer.
+// writer of Machine objects. Reader lists what a source reads; in the manager it is
+// the manager's client, so Nodes come from the Node informer and VirtualMachines and
+// the facts are read from the API server.
 type Reconciler struct {
 	Client client.Client
 	Reader client.Reader
 	Now    func() time.Time
+
+	// watchVirtualMachines starts the watch of the VirtualMachines of one
+	// namespace; nil watches nothing. SetupWithManager sets it.
+	watchVirtualMachines func(namespace string) error
+	// startWatch runs a long-lived function until the manager stops; nil runs
+	// nothing. SetupWithManager sets it.
+	startWatch func(run func(context.Context)) error
+	// cloudHook, when set, sees every cloud-account source before it is read (tests).
+	cloudHook func(*source.CloudAccount)
+	// events receives one event per change a cloud account pushes.
+	events chan event.GenericEvent
+
+	mu           sync.Mutex
+	vmNamespaces map[string]bool
+	cloudWatches map[types.NamespacedName]*cloudWatch
+}
+
+// cloudWatch is the watch of one cloud-account MachineSource at one generation.
+type cloudWatch struct {
+	generation int64
+	stop       context.CancelFunc
+	done       bool
 }
 
 // SetupWithManager registers the controller: one reconcile per MachineSource when its
-// spec changes, and one reconcile of every MachineSource of type nodes when a Node is
-// added, removed or changes a fact a Machine records.
+// spec changes or a person asks for a refresh (rule 16), one reconcile of every
+// MachineSource of type nodes when a Node is added, removed or changes a fact a
+// Machine records, one reconcile of the declared MachineSources of a namespace when
+// one of its VirtualMachines changes, and one reconcile of a cloud-account
+// MachineSource when its cloud account pushes a change.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	r.events = make(chan event.GenericEvent, 64)
+	c, err := ctrl.NewControllerManagedBy(mgr).
 		Named("inventory").
-		For(newObject(v1alpha1.MachineSourceKind), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(newObject(v1alpha1.MachineSourceKind), builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, RefreshAsked()))).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.NodeSources), builder.WithPredicates(NodeFactsChanged())).
-		Complete(r)
+		WatchesRawSource(crsource.Channel[client.Object](r.events, &handler.EnqueueRequestForObject{})).
+		Build(r)
+	if err != nil {
+		return err
+	}
+	r.startWatch = func(run func(context.Context)) error {
+		return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			run(ctx)
+			return nil
+		}))
+	}
+	r.watchVirtualMachines = func(namespace string) error {
+		vms, err := cache.New(mgr.GetConfig(), cache.Options{
+			HTTPClient:        mgr.GetHTTPClient(),
+			Scheme:            mgr.GetScheme(),
+			Mapper:            mgr.GetRESTMapper(),
+			DefaultNamespaces: map[string]cache.Config{namespace: {}},
+		})
+		if err != nil {
+			return fmt.Errorf("the cache of the VirtualMachines of %s: %w", namespace, err)
+		}
+		if err := mgr.Add(vms); err != nil {
+			return fmt.Errorf("start the cache of the VirtualMachines of %s: %w", namespace, err)
+		}
+		return c.Watch(crsource.Kind[client.Object](vms, newObject(source.VirtualMachineKind), handler.EnqueueRequestsFromMapFunc(r.DeclaredSources)))
+	}
+	return nil
 }
 
 // NodeSources maps a Node event to every MachineSource of type nodes.
 func (r *Reconciler) NodeSources(ctx context.Context, _ client.Object) []reconcile.Request {
+	return r.sourcesOfType(ctx, source.TypeNodes)
+}
+
+// DeclaredSources maps a VirtualMachine event to every MachineSource of type
+// declared in the VirtualMachine's namespace.
+func (r *Reconciler) DeclaredSources(ctx context.Context, vm client.Object) []reconcile.Request {
+	return r.sourcesOfType(ctx, source.TypeDeclared, client.InNamespace(vm.GetNamespace()))
+}
+
+func (r *Reconciler) sourcesOfType(ctx context.Context, sourceType string, opts ...client.ListOption) []reconcile.Request {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(v1alpha1.MachineSourceListKind)
-	if err := r.Client.List(ctx, list); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "list MachineSources for a Node event")
+	if err := r.Client.List(ctx, list, opts...); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "list MachineSources for an event", "type", sourceType)
 		return nil
 	}
 	var out []reconcile.Request
 	for i := range list.Items {
-		if t, _, _ := unstructured.NestedString(list.Items[i].Object, "spec", "type"); t == source.TypeNodes {
+		if t, _, _ := unstructured.NestedString(list.Items[i].Object, "spec", "type"); t == sourceType {
 			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: list.Items[i].GetNamespace(), Name: list.Items[i].GetName()}})
 		}
 	}
@@ -77,37 +147,83 @@ func NodeFactsChanged() predicate.Funcs {
 	}
 }
 
+// RefreshAsked passes an update of a MachineSource whose annotation
+// machines.openova.io/refresh-requested-at asks for an enumeration now (rule 16),
+// and nothing else.
+func RefreshAsked() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if e.ObjectOld == nil || e.ObjectNew == nil {
+				return false
+			}
+			return RefreshRequested(e.ObjectOld.GetAnnotations()[v1alpha1.AnnotationRefreshRequested], e.ObjectNew.GetAnnotations()[v1alpha1.AnnotationRefreshRequested])
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
 // SourceFor returns the Source that reads a MachineSource.
 func (r *Reconciler) SourceFor(ms *v1alpha1.MachineSource) (source.Source, error) {
-	if ms.Spec.Type == source.TypeNodes {
+	switch ms.Spec.Type {
+	case source.TypeNodes:
 		return &source.Nodes{Reader: r.Reader, Now: r.Now}, nil
+	case source.TypeDeclared:
+		return &source.Declared{Reader: r.Reader, Namespace: ms.Namespace, Now: r.Now}, nil
+	case source.TypeCloudAccount:
+		if ms.Spec.Provider == "" || ms.Spec.CloudRegion == "" {
+			return nil, errors.New("a source of type cloud-account needs spec.provider and spec.cloudRegion")
+		}
+		ca := &source.CloudAccount{Reader: r.Reader, Provider: ms.Spec.Provider, CloudRegion: ms.Spec.CloudRegion, Now: r.Now}
+		if r.cloudHook != nil {
+			r.cloudHook(ca)
+		}
+		return ca, nil
 	}
 	return nil, fmt.Errorf("spec.type %q is not a source type of this controller", ms.Spec.Type)
 }
 
 // Reconcile enumerates one MachineSource and brings its Machines in line with it.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	key := req.NamespacedName
 	u := newObject(v1alpha1.MachineSourceKind)
-	if err := r.Client.Get(ctx, req.NamespacedName, u); err != nil {
+	if err := r.Client.Get(ctx, key, u); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.stopCloudWatch(key)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	ms, err := v1alpha1.MachineSourceFromUnstructured(u)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	refuse := func(reason, message string) (ctrl.Result, error) {
+		r.stopCloudWatch(key)
+		return ctrl.Result{}, r.writeSource(ctx, ms, false, reason, message)
+	}
 	settings, err := SettingsOf(ms.Spec.Stale)
 	if err != nil {
-		return ctrl.Result{}, r.writeSource(ctx, ms, false, "InvalidSpec", err.Error())
+		return refuse("InvalidSpec", err.Error())
+	}
+	interval, err := IntervalOf(ms.Spec)
+	if err != nil {
+		return refuse("InvalidSpec", err.Error())
 	}
 	if ms.Spec.Suspended {
-		return ctrl.Result{}, r.writeSource(ctx, ms, false, "Suspended", "spec.suspended is true: nothing is enumerated")
+		return refuse("Suspended", "spec.suspended is true: nothing is enumerated")
 	}
 	src, err := r.SourceFor(ms)
 	if err != nil {
-		return ctrl.Result{}, r.writeSource(ctx, ms, false, "InvalidSpec", err.Error())
+		return refuse("InvalidSpec", err.Error())
 	}
+	watchErr := r.watch(ms, src)
+
 	now := r.now()
 	e, enumErr := src.Enumerate(ctx)
+	if enumErr == nil && ms.Spec.Type != source.TypeNodes && ms.Spec.Type != source.TypeDeclared {
+		e.Sightings, enumErr = r.dropDeclared(ctx, ms.Spec.Type, e.Sightings)
+	}
 	if enumErr != nil {
 		e = source.Enumeration{StartedAt: now, FinishedAt: r.now()}
 	}
@@ -126,26 +242,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	sweep := DecideSweep(settings, e, enumErr, active, ms.Status.Held, now)
 	ms.Status.Held = sweep.Held
 
+	seen := metav1.NewTime(e.FinishedAt)
 	listed := map[string]bool{}
+	tags := map[string]map[string]string{}
 	var created int32
 	for _, sight := range e.Sightings {
 		listed[sight.ExternalID] = true
-		if machines[sight.ExternalID] == nil {
+		m := machines[sight.ExternalID]
+		if m == nil {
 			created++
+			m = newMachine(ms, sight, seen)
+			machines[sight.ExternalID] = m
 		}
-		if err := r.writeMachine(ctx, ms, machines[sight.ExternalID], sight, e); err != nil {
-			return ctrl.Result{}, err
-		}
+		observe(ms, m, sight, e.ID, seen)
+		tags[sight.ExternalID] = sight.Tags
 	}
-	stale := metav1.NewTime(e.FinishedAt)
 	for _, id := range sweep.Mark {
 		m := machines[id]
-		m.Status.Phase, m.Status.StaleSince = v1alpha1.PhaseStale, &stale
-		if err := r.putMachine(ctx, m, false); err != nil {
-			return ctrl.Result{}, err
-		}
+		m.Status.Phase, m.Status.StaleSince = v1alpha1.PhaseStale, &seen
 	}
 	var next time.Time
+	purge := map[string]bool{}
 	for id, m := range machines {
 		if listed[id] {
 			continue
@@ -154,16 +271,43 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		switch step {
 		case Retire:
 			m.Status.Phase = v1alpha1.PhaseRetired
-			if err := r.putMachine(ctx, m, false); err != nil {
-				return ctrl.Result{}, err
-			}
 		case Purge:
-			if err := r.deleteMachine(ctx, m); err != nil {
-				return ctrl.Result{}, err
-			}
+			purge[id] = true
 		}
 		if !due.IsZero() && (next.IsZero() || due.Before(next)) {
 			next = due
+		}
+	}
+
+	ids := make([]string, 0, len(machines))
+	var kept []*v1alpha1.Machine
+	for id, m := range machines {
+		ids = append(ids, id)
+		if !purge[id] {
+			kept = append(kept, m.Machine)
+		}
+	}
+	sort.Strings(ids)
+	findings := Quarantine(kept)
+	for _, id := range ids {
+		m := machines[id]
+		if purge[id] {
+			if err := r.deleteMachine(ctx, m); err != nil {
+				return ctrl.Result{}, err
+			}
+			continue
+		}
+		var finding *Finding
+		if f, ok := findings[m.Name]; ok {
+			finding = &f
+		}
+		SetQuarantine(&m.Status, finding, now)
+		t, ok := tags[id]
+		if !ok {
+			t = tagsOf(m.Labels)
+		}
+		if err := r.putMachine(ctx, m, m.obj == nil, LabelsOf(m.Machine, ms.Spec.LabelRules, t)); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -178,6 +322,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if enumErr != nil {
 		return ctrl.Result{}, enumErr
 	}
+	if watchErr != nil {
+		return ctrl.Result{}, watchErr
+	}
+	if interval > 0 {
+		if due := now.Add(interval); next.IsZero() || due.Before(next) {
+			next = due
+		}
+	}
 	if next.IsZero() {
 		return ctrl.Result{}, nil
 	}
@@ -191,8 +343,137 @@ func (r *Reconciler) now() time.Time {
 	return time.Now()
 }
 
+// watch starts what tells the controller that the source changed: the
+// VirtualMachines of the namespace for a declared source, the pushes of the cloud
+// account for a cloud-account source. A source of another type stops a cloud watch
+// the MachineSource had.
+func (r *Reconciler) watch(ms *v1alpha1.MachineSource, src source.Source) error {
+	key := types.NamespacedName{Namespace: ms.Namespace, Name: ms.Name}
+	switch s := src.(type) {
+	case *source.CloudAccount:
+		return r.watchAccount(key, ms.Generation, s)
+	case *source.Declared:
+		r.stopCloudWatch(key)
+		return r.watchNamespace(ms.Namespace)
+	}
+	r.stopCloudWatch(key)
+	return nil
+}
+
+// watchNamespace watches the VirtualMachines of a namespace, once per namespace.
+func (r *Reconciler) watchNamespace(namespace string) error {
+	if r.watchVirtualMachines == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.vmNamespaces[namespace] {
+		return nil
+	}
+	if err := r.watchVirtualMachines(namespace); err != nil {
+		return err
+	}
+	if r.vmNamespaces == nil {
+		r.vmNamespaces = map[string]bool{}
+	}
+	r.vmNamespaces[namespace] = true
+	return nil
+}
+
+// watchAccount keeps one watch of the cloud account per MachineSource and
+// generation. A pack that pushes nothing has no watch: the interval reads it. A
+// watch that ended, or a new generation, starts a new watch. Each change the
+// account pushes enqueues the MachineSource; no event is published.
+func (r *Reconciler) watchAccount(key types.NamespacedName, generation int64, ca *source.CloudAccount) error {
+	if r.startWatch == nil || !ca.Pushes() {
+		r.stopCloudWatch(key)
+		return nil
+	}
+	r.mu.Lock()
+	if w := r.cloudWatches[key]; w != nil {
+		if w.generation == generation && !w.done {
+			r.mu.Unlock()
+			return nil
+		}
+		w.stop()
+	}
+	stopped, stop := context.WithCancel(context.Background())
+	w := &cloudWatch{generation: generation, stop: stop}
+	if r.cloudWatches == nil {
+		r.cloudWatches = map[types.NamespacedName]*cloudWatch{}
+	}
+	r.cloudWatches[key] = w
+	r.mu.Unlock()
+	finish := func() {
+		r.mu.Lock()
+		w.done = true
+		r.mu.Unlock()
+	}
+	err := r.startWatch(func(ctx context.Context) {
+		defer finish()
+		wctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(stopped, cancel)()
+		err := ca.Watch(wctx, func(source.Change) {
+			obj := newObject(v1alpha1.MachineSourceKind)
+			obj.SetNamespace(key.Namespace)
+			obj.SetName(key.Name)
+			select {
+			case r.events <- event.GenericEvent{Object: obj}:
+			case <-wctx.Done():
+			}
+		})
+		if err != nil && wctx.Err() == nil {
+			ctrl.Log.WithName("inventory").Error(err, "the watch of the cloud account ended; the interval reads it until the next reconcile starts a new watch", "machineSource", key.String())
+		}
+	})
+	if err != nil {
+		finish()
+		return fmt.Errorf("start the watch of the cloud account of %s: %w", key, err)
+	}
+	return nil
+}
+
+// stopCloudWatch stops the cloud watch of a MachineSource, if it has one.
+func (r *Reconciler) stopCloudWatch(key types.NamespacedName) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w := r.cloudWatches[key]; w != nil {
+		w.stop()
+		delete(r.cloudWatches, key)
+	}
+}
+
+// dropDeclared applies rule 2 to the sightings of a source: a sighting whose
+// provider id is the provider id of a declared machine of any namespace gets no
+// Machine. A failed read of the Machines is an error: nothing is dropped and the
+// enumeration counts as failed.
+func (r *Reconciler) dropDeclared(ctx context.Context, sourceType string, sightings []source.Sighting) ([]source.Sighting, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(v1alpha1.MachineListKind)
+	if err := r.Client.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("list the Machines of every namespace for the declared machines: %w", err)
+	}
+	all := make([]*v1alpha1.Machine, 0, len(list.Items))
+	for i := range list.Items {
+		m, err := v1alpha1.MachineFromUnstructured(&list.Items[i])
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, m)
+	}
+	declared := DeclaredProviderIDs(all)
+	out := make([]source.Sighting, 0, len(sightings))
+	for _, s := range sightings {
+		if !ShadowedByDeclared(sourceType, s.ProviderID, declared) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // machine is one Machine with the object it was read from, so that a write carries
-// the resourceVersion it read.
+// the resourceVersion it read. obj is nil for a Machine not created yet.
 type machine struct {
 	*v1alpha1.Machine
 	obj *unstructured.Unstructured
@@ -217,55 +498,50 @@ func (r *Reconciler) listMachines(ctx context.Context, ms *v1alpha1.MachineSourc
 	return out, nil
 }
 
-// writeMachine creates the Machine of a sighting, or updates the one that exists.
-func (r *Reconciler) writeMachine(ctx context.Context, ms *v1alpha1.MachineSource, m *machine, sight source.Sighting, e source.Enumeration) error {
-	seen := metav1.NewTime(e.FinishedAt)
-	isNew := m == nil
-	if isNew {
-		class := string(sight.Class)
-		m = &machine{Machine: &v1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Name: MachineName(ms.Name, class, sight.ExternalID), Namespace: ms.Namespace},
-			Spec:       v1alpha1.MachineSpec{SourceRef: v1alpha1.SourceRef{Name: ms.Name}, ExternalID: sight.ExternalID, Class: class},
-			Status:     v1alpha1.MachineStatus{Phase: v1alpha1.PhaseActive, FirstSeen: &seen},
-		}}
-	}
+// newMachine is the Machine of a sighting no Machine holds yet.
+func newMachine(ms *v1alpha1.MachineSource, sight source.Sighting, seen metav1.Time) *machine {
+	class := string(sight.Class)
+	return &machine{Machine: &v1alpha1.Machine{
+		ObjectMeta: metav1.ObjectMeta{Name: MachineName(ms.Name, class, sight.ExternalID), Namespace: ms.Namespace},
+		Spec:       v1alpha1.MachineSpec{SourceRef: v1alpha1.SourceRef{Name: ms.Name}, ExternalID: sight.ExternalID, Class: class},
+		Status:     v1alpha1.MachineStatus{Phase: v1alpha1.PhaseActive, FirstSeen: &seen},
+	}}
+}
+
+// observe records a sighting on its Machine.
+func observe(ms *v1alpha1.MachineSource, m *machine, sight source.Sighting, enumeration string, seen metav1.Time) {
 	st := &m.Status
 	Revive(st)
-	st.DisplayName, st.ProviderID = sight.DisplayName, sight.ProviderID
+	st.DisplayName, st.ProviderID, st.PowerState = sight.DisplayName, sight.ProviderID, string(sight.PowerState)
 	st.Addresses, st.PrimaryAddress = nil, source.PrimaryAddress(sight.Addresses)
 	for _, a := range sight.Addresses {
 		st.Addresses = append(st.Addresses, v1alpha1.Address{Type: a.Type, IP: a.IP, MAC: a.MAC, Network: a.Network})
 	}
 	st.Fingerprint = &v1alpha1.Fingerprint{FirmwareUUID: sight.Fingerprint.FirmwareUUID, InstanceUUID: sight.Fingerprint.InstanceUUID, Serial: sight.Fingerprint.Serial, MachineID: sight.Fingerprint.MachineID}
 	st.OS = &v1alpha1.OS{Family: sight.OSFamily, Version: sight.OSVersion, Arch: sight.Arch, Kernel: sight.Kernel}
-	if sight.Class == source.ClassNode {
-		st.Ownership, st.OwnerRef = v1alpha1.OwnershipDeclared, &v1alpha1.OwnerRef{APIVersion: "v1", Kind: "Node", Name: sight.ExternalID}
-	} else {
-		st.Ownership, st.OwnerRef = v1alpha1.OwnershipUnmanaged, nil
+	st.Shape = nil
+	if sight.Flavor != "" || sight.VCPU != 0 || sight.MemoryMiB != 0 {
+		st.Shape = &v1alpha1.Shape{Flavor: sight.Flavor, VCPU: int32(sight.VCPU), MemoryMiB: int32(sight.MemoryMiB)} // #nosec G115 -- a machine's vCPUs and MiB of memory
 	}
-	st.LastSeen, st.LastEnumerationID = &seen, e.ID
-	return r.putMachine(ctx, m, isNew)
+	st.Ownership, st.OwnerRef = OwnershipOf(ms.Spec.Type, sight, m.Annotations, ms.Namespace)
+	st.LastSeen, st.LastEnumerationID = &seen, enumeration
 }
 
-// labelsOf are the five labels of a Machine: the only labels it may carry.
-func labelsOf(m *v1alpha1.Machine) map[string]string {
-	family := "unknown"
-	if m.Status.OS != nil && m.Status.OS.Family != "" {
-		family = m.Status.OS.Family
+// tagsOf are the labels of a Machine outside the group machines.openova.io: the
+// tags of a machine this enumeration did not list are the ones it carries.
+func tagsOf(labels map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range labels {
+		if !strings.HasPrefix(k, v1alpha1.Group+"/") {
+			out[k] = v
+		}
 	}
-	return map[string]string{
-		v1alpha1.LabelClass:     m.Spec.Class,
-		v1alpha1.LabelOwnership: m.Status.Ownership,
-		v1alpha1.LabelOSFamily:  family,
-		v1alpha1.LabelPhase:     strings.ToLower(m.Status.Phase),
-		v1alpha1.LabelSource:    m.Spec.SourceRef.Name,
-	}
+	return out
 }
 
-// putMachine writes a Machine: its labels first, then its status. Nothing is sent for
-// a part that did not change.
-func (r *Reconciler) putMachine(ctx context.Context, m *machine, isNew bool) error {
-	labels := labelsOf(m.Machine)
+// putMachine writes a Machine with the labels given: its labels first, then its
+// status. Nothing is sent for a part that did not change.
+func (r *Reconciler) putMachine(ctx context.Context, m *machine, isNew bool, labels map[string]string) error {
 	if isNew {
 		m.Labels = labels
 		obj, err := v1alpha1.MachineToUnstructured(m.Machine)

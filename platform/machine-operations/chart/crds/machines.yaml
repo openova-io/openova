@@ -175,3 +175,49 @@ spec:
                     collectedAt:
                       type: string
                       format: date-time
+                powerState:
+                  type: string
+                  enum: [Running, Stopped, Unknown]
+                  description: The power state the source reports.
+                shape:
+                  type: object
+                  description: The size the source reports. Absent, zero or empty when unknown.
+                  properties:
+                    flavor:
+                      type: string
+                    vcpu:
+                      type: integer
+                      minimum: 0
+                    memoryMiB:
+                      type: integer
+                      minimum: 0
+                conditions:
+                  type: array
+                  description: |
+                    Quarantined True means the operations controller does not target the
+                    machine: reason DuplicateIdentity when another active machine of the
+                    source has the same identity, AddressConflict when it has the same
+                    primary address. It clears when only one such machine is left active.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type:
+                        type: string
+                        enum: [Quarantined]
+                      status:
+                        type: string
+                        enum: ["True", "False", Unknown]
+                      observedGeneration:
+                        type: integer
+                        format: int64
+                        minimum: 0
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                      message:
+                        type: string

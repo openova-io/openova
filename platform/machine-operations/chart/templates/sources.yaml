@@ -11,3 +11,17 @@ metadata:
 spec:
   type: nodes
 {{- end }}
+{{- if and .Values.enabled .Values.sources.declared.enabled }}
+---
+# The built-in source declared: the VirtualMachines of catalyst-infra, one
+# Machine each, owned by its VirtualMachine.
+apiVersion: machines.openova.io/v1alpha1
+kind: MachineSource
+metadata:
+  name: declared
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+spec:
+  type: declared
+{{- end }}

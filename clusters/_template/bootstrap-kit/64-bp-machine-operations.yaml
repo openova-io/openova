@@ -90,7 +90,7 @@ spec:
     timeout: 10m
   values:
     enabled: true
-    image: ghcr.io/openova-io/openova/catalyst-api:8ec7d5a
+    image: ghcr.io/openova-io/openova/catalyst-api:92c5ab2
     runner:
       image: ghcr.io/openova-io/openova/machine-runner:03d25cc@sha256:424bbd191d547a558f27ac3ff8d9e7f2d81d4b0c550d7e3506b869bc68c7625e
     evidence:

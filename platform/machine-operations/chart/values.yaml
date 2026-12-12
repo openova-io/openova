@@ -28,6 +28,11 @@ sources:
     # The built-in source `nodes` (type nodes) in namespace catalyst-infra: one
     # Machine for every Kubernetes Node of this cluster.
     enabled: true
+  declared:
+    # The built-in source `declared` (type declared) in namespace
+    # catalyst-infra: one Machine for every VirtualMachine of that namespace.
+    # Off until the image of slot 64 holds the declared source.
+    enabled: false
 
 runner:
   # The machine-runner image, by digest. The operations controller starts its

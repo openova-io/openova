@@ -49,11 +49,18 @@ spec:
             spec:
               type: object
               required: [type]
+              x-kubernetes-validations:
+                - rule: "self.type != 'cloud-account' || (has(self.provider) && self.provider != '' && has(self.cloudRegion) && self.cloudRegion != '')"
+                  message: a source of type cloud-account needs spec.provider and spec.cloudRegion
               properties:
                 type:
                   type: string
-                  enum: [nodes]
-                  description: What the source lists. nodes is the Kubernetes Nodes of this cluster.
+                  enum: [nodes, declared, cloud-account]
+                  description: |
+                    What the source lists. nodes is the Kubernetes Nodes of this cluster.
+                    declared is the VirtualMachines of the source's namespace.
+                    cloud-account is the machines the cloud account of spec.provider lists in
+                    spec.cloudRegion, in the networks of this Sovereign only.
                   x-kubernetes-validations:
                     - rule: self == oldSelf
                       message: spec.type is immutable
@@ -61,6 +68,45 @@ spec:
                   type: boolean
                   default: false
                   description: true means no enumeration, and no machine becomes stale.
+                interval:
+                  type: string
+                  pattern: '^([0-9]+(h|m|s))+$'
+                  description: How often the source is enumerated when nothing else asks. Empty is 6h for cloud-account and never for the other types, which follow their objects' changes.
+                provider:
+                  type: string
+                  pattern: '^[a-z][a-z0-9-]*$'
+                  description: The provider pack of a cloud-account source: the name of its folder under infra/providers.
+                cloudRegion:
+                  type: string
+                  description: The cloud region a cloud-account source lists.
+                labelRules:
+                  type: array
+                  maxItems: 32
+                  description: Labels set on the Machines that match. A later rule wins over an earlier one; the five labels of the controller win over every rule.
+                  items:
+                    type: object
+                    required: [labels]
+                    properties:
+                      match:
+                        type: object
+                        description: Every field that is set must equal the Machine's.
+                        properties:
+                          class:
+                            type: string
+                            enum: [node, virtual-machine, host, appliance]
+                          osFamily:
+                            type: string
+                          displayNamePrefix:
+                            type: string
+                      labels:
+                        type: object
+                        maxProperties: 16
+                        additionalProperties:
+                          type: string
+                        description: Keys of the group machines.openova.io/ are refused except machines.openova.io/ring and machines.openova.io/exposure.
+                        x-kubernetes-validations:
+                          - rule: "self.all(k, !k.startsWith('machines.openova.io/') || k == 'machines.openova.io/ring' || k == 'machines.openova.io/exposure')"
+                            message: a label rule may set only machines.openova.io/ring and machines.openova.io/exposure of the group machines.openova.io/
                 stale:
                   type: object
                   description: How machines that the source no longer lists are handled.

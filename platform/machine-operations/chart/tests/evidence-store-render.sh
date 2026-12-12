@@ -112,13 +112,15 @@ check() {
   helm template object-bucket "$repo/platform/object-bucket/chart" --namespace seaweedfs -f "$w/v63.yaml" > "$w/o63.yaml"
   # binding: the Context's path; bucket: the BUCKET of its Job; endpoint and region: what
   # bp-object-bucket writes into the binding, the JSON strings ENDPOINT_JSON and
-  # REGION_JSON of that Job.
+  # REGION_JSON of that Job. Slot 63 creates a bucket for other consumers too, so the
+  # Job is the one whose CONTEXT is this chart's evidence bucket.
+  local job='select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create" and (.spec.template.spec.containers[0].env | any_c(.name == "CONTEXT" and .value == "machine-ops/machine-operations/evidence"))) | .spec.template.spec.containers[0].env[]'
   for key in binding bucket endpoint region; do
     case "$key" in
       binding) want="$ctx" ;;
-      bucket) want="$(yq ea 'select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create") | .spec.template.spec.containers[0].env[] | select(.name == "BUCKET") | .value' "$w/o63.yaml")" ;;
-      endpoint) want="$(yq ea 'select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create") | .spec.template.spec.containers[0].env[] | select(.name == "ENDPOINT_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
-      region) want="$(yq ea 'select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create") | .spec.template.spec.containers[0].env[] | select(.name == "REGION_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
+      bucket) want="$(yq ea "$job"' | select(.name == "BUCKET") | .value' "$w/o63.yaml")" ;;
+      endpoint) want="$(yq ea "$job"' | select(.name == "ENDPOINT_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
+      region) want="$(yq ea "$job"' | select(.name == "REGION_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
     esac
     got="$(yq ".$key" "$w/e64.yaml")"
     if [ -z "$want" ] || [ "$want" = null ] || [ "$got" != "$want" ]; then
