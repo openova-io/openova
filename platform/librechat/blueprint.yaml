@@ -7,11 +7,11 @@ spec:
   card:
     title: LibreChat
     summary: |
-      Multi-LLM chat UI front-end. Joins bp-llm-gateway + bp-vllm + bp-bge,
-      with Keycloak SSO via OIDC. Backed by FerretDB (MongoDB wire compat
-      over CNPG Postgres) for conversation history.
+      Chat front end of an Organization. Signs the User in through the
+      Organization's realm and sends every message to bp-cortex with that
+      User's own access token; it holds no model credential of its own.
     icon: librechat.svg
-    tags: [chat, llm, ui, openid, rag, application]
+    tags: [chat, ui, openid, cortex, application]
     documentation: https://www.librechat.ai/docs
     license: MIT
   visibility: unlisted
@@ -20,65 +20,49 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  # The parameters of an Application of bp-librechat, in the chart's values layout. The realm's
+  # issuer and the public host come from the Organization (openova.identity, openova.endpoints);
+  # the configuration secrets are the Application's credential librechat-env.
   configSchema:
     type: object
     properties:
-      host:
-        type: string
-        format: hostname
-        description: |
-          Public hostname for the LibreChat UI. Defaults to
-          chat-app.<sovereign-fqdn> per the Sovereign overlay.
-      replicas:
-        type: integer
-        default: 1
-        minimum: 1
-        maximum: 10
-      llmGateway:
+      route:
+        type: object
+        properties:
+          host:
+            type: string
+            format: hostname
+            description: Public host of the chat; empty means the ui endpoint of the Organization.
+      cortex:
         type: object
         properties:
           baseURL:
             type: string
-            description: Base URL of the OpenAI-compatible LLM gateway (bp-llm-gateway).
-            default: http://llm-gateway.llm-gateway.svc.cluster.local:8080/v1
-      embeddings:
-        type: object
-        properties:
-          provider:
-            type: string
-            enum: [bge, openai, huggingface, ollama]
-            default: bge
-          baseURL:
-            type: string
-            description: Base URL of the embeddings service (bp-bge).
-            default: http://bge.bge.svc.cluster.local:8080/v1
-          model:
-            type: string
-            default: BAAI/bge-large-en-v1.5
+            description: The cortex API of the Organization, http://<cortex Service>:<port>/v1.
+          models:
+            type: object
+            properties:
+              default:
+                type: array
+                minItems: 1
+                items:
+                  type: string
+                description: The cortex assistant ids the chat offers.
       keycloak:
         type: object
         properties:
           enabled:
             type: boolean
             default: true
-          issuer:
-            type: string
-            description: |
-              Keycloak realm issuer URL (e.g. https://keycloak.<location-code>
-              .<sovereign-domain>/realms/<org>). Operator-supplied; never
-              hardcoded.
   placementSchema:
     modes: [single-region, active-active]
     default: single-region
   manifests:
     chart: ./chart
   depends:
-    - blueprint: bp-vllm
-      version: ^1.0
-      alias: vllm
-    - blueprint: bp-bge
-      version: ^1.0
-      alias: bge
+    - blueprint: bp-cortex
+      version: ^0.1
+      alias: cortex
     - blueprint: bp-keycloak
       version: ^1.1
       alias: idp

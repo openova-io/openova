@@ -258,7 +258,7 @@ EOF
     # default-values render BY DESIGN — Inviolable-Principle-4-style
     # `required` guards demanding the per-cluster overlay supply a
     # SHA-pinned tag / the Sovereign FQDN (bp-anthropic-adapter,
-    # bp-knative, bp-librechat today). That fail-fast is the feature;
+    # bp-knative today). That fail-fast is the feature;
     # GUARD 2 must not flag it. The annotation makes the intent
     # explicit and keeps accidental render-breaks fatal for everyone
     # else. (The empty-render sibling mode is `default-off` below.)

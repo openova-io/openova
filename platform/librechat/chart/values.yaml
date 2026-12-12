@@ -1,52 +1,31 @@
-# Catalyst Blueprint scratch chart for LibreChat.
-#
-# Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every
-# operationally-meaningful value is configurable; cluster overlays in
-# clusters/<sovereign>/bootstrap-kit/ may override any of these without
-# rebuilding the Blueprint OCI artifact. The Sovereign FQDN, Keycloak
-# issuer, llm-gateway URL, embeddings URL, and TLS issuer are all
-# operator-supplied at install time.
+# bp-librechat: the chat front end of an Organization. It talks to bp-cortex only, and every
+# message carries the signed-in User's own access token: cortex answers with the assistants that
+# User may use. The release holds no credential of its own in the cluster: the LibreChat
+# configuration secrets are one file the Secrets Store CSI driver mounts from OpenBao. The
+# application controller writes openova (endpoints, identity) at install time; the values below
+# render the chart without any of them.
 
 catalystBlueprint:
   upstream:
-    chart: ""              # scratch chart — no upstream Helm chart
+    chart: ""              # scratch chart: no upstream Helm chart
     version: ""
     repo: ""
     images:
-      librechat: "ghcr.io/danny-avila/librechat"
+      librechat: "ghcr.io/librechat-ai/librechat"
 
-# ─── G117.5 (W3.D2 #2744) Tier-3 SSO — per-Org realm wiring ──────────────
-# Catalyst Organization slug + realm name + Sovereign FQDN drive the
-# AppRegistration ConfigMap, the per-app ExternalSecret OpenBao path,
-# and the auto-derived `OPENID_ISSUER` env var. application-controller
-# materialises these from the Org + Sovereign at Application install
-# time; values shown are placeholders so `helm template` smoke-renders
-# cleanly without `--set`.
-org:
-  slug: ""                              # e.g. "acme" — Org slug (also Subdomain segment)
-  # Per-Org KC realm name — defaults to the Org slug (matches bp-keycloak
-  # `tenantRealms[].slug` becoming the realm name). Operator may override
-  # for non-standard realm naming.
-  realm: ""
-sovereign:
-  fqdn: ""                              # e.g. "openova.example.com" (per-Sovereign overlay)
-
-# ─── LibreChat application ───────────────────────────────────────────────
 librechat:
   enabled: true
-  # Solo-Sovereign minimum — single replica. Per-Sovereign overlays bump
-  # to 2+ once HA is needed (LibreChat is stateless once Mongo wire
-  # backend is FerretDB on CNPG).
   replicas: 1
 
-  # Pin upstream image tag — DO NOT use floating tags per
-  # docs/INVIOLABLE-PRINCIPLES.md #4.
+  # Pinned by tag and digest. v0.8.8 forwards the signed-in User's OpenID access token to a
+  # custom endpoint (OPENID_REUSE_TOKENS and the {{LIBRECHAT_OPENID_ACCESS_TOKEN}} header).
   image:
-    repository: ghcr.io/danny-avila/librechat
-    tag: "v0.7.5"
+    repository: ghcr.io/librechat-ai/librechat
+    tag: "v0.8.8"
+    digest: "sha256:5b706bcee1ca154a1e2987303aaeca0eb27f97919cccee4bb604226c2f8abf61"
     pullPolicy: IfNotPresent
 
-  # LibreChat HTTP listener — port 3080 is the upstream default.
+  # The HTTP listener: 3080 is the upstream default.
   port: 3080
 
   resources:
@@ -57,7 +36,6 @@ librechat:
       cpu: 1
       memory: 1Gi
 
-  # SecurityContext — non-root.
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
@@ -66,8 +44,6 @@ librechat:
     capabilities:
       drop: ["ALL"]
 
-  # Liveness / readiness — LibreChat exposes /api/health (verified via
-  # upstream code path src/api/healthCheck.js).
   probes:
     liveness:
       path: /api/health
@@ -84,146 +60,85 @@ librechat:
       timeoutSeconds: 5
       failureThreshold: 3
 
-# ─── MongoDB wire-protocol backend ───────────────────────────────────────
-# LibreChat persists conversations, users, and presets to a MongoDB-
-# compatible store. Catalyst routes this to FerretDB (MongoDB wire
-# protocol on top of bp-cnpg Postgres) — operator-supplied connection
-# string, never hardcoded credentials.
-mongo:
-  # FerretDB ClusterIP service — typically deployed alongside bp-cnpg.
-  # See platform/librechat/README.md for the FerretDB topology.
-  uri: "mongodb://ferretdb.ferretdb.svc.cluster.local:27017/librechat"
-  # ExternalSecret name (created out-of-band) holding the full URI with
-  # credentials — when set, mongo.uri is overridden by the secret value.
-  existingSecret: ""              # e.g. "librechat-mongo-uri"
-  existingSecretKey: "MONGO_URI"
-
-# ─── LLM Gateway backend (bp-llm-gateway) ────────────────────────────────
-# OpenAI-compatible chat completions endpoint. LibreChat treats this as
-# a "custom" endpoint (named "Catalyst LLM"). The gateway routes per-model
-# to bp-vllm / bp-anthropic-adapter / etc.
-llmGateway:
-  baseURL: "http://llm-gateway.llm-gateway.svc.cluster.local:8080/v1"
-  # ExternalSecret name with the API key the gateway expects in
-  # `Authorization: Bearer <key>`. When empty, no auth header is sent.
-  existingSecret: ""              # e.g. "librechat-llm-gateway-apikey"
-  existingSecretKey: "API_KEY"
+# The one model endpoint: bp-cortex's OpenAI-compatible API (GET /v1/models, POST
+# /v1/chat/completions; a model is an assistant id). LibreChat sends the User's access token as
+# the bearer; apiKey is the placeholder the LibreChat schema requires, which that header replaces
+# and which grants nothing.
+cortex:
+  # The cortex Service of the same namespace, port 8080.
+  baseURL: "http://cortex:8080/v1"
+  apiKey: "user-access-token"
+  name: "Cortex"
   models:
+    # The assistant ids LibreChat offers. LibreChat would fetch the list with apiKey, not with a
+    # User's token, and keep one list for all Users, so the list is written here; cortex answers
+    # assistant-not-found for an id the User may not use.
+    fetch: false
     default:
-      - deep-thinker
-      - quick-thinker
-      - compliance-advisor
-    titleModel: quick-thinker
+      - assistant
+  titleConvo: false
 
-# ─── Embeddings backend (bp-bge) ─────────────────────────────────────────
-# RAG embeddings via the BGE service exposed by bp-bge. LibreChat
-# supports an OpenAI-compatible embeddings endpoint via
-# EMBEDDINGS_PROVIDER=openai with a custom RAG_OPENAI_BASEURL. We map
-# `provider: bge` to that pattern at template-render time.
-embeddings:
-  provider: bge                   # bge | openai | huggingface | ollama
-  baseURL: "http://bge.bge.svc.cluster.local:8080/v1"
-  model: "BAAI/bge-large-en-v1.5"
-  existingSecret: ""              # e.g. "librechat-bge-apikey"
-  existingSecretKey: "API_KEY"
+# The LibreChat configuration secrets: the OpenBao entry
+# mounted/data/<namespace>/shared/user-<credential>/e1, key "value", a dotenv file catalyst-api
+# stores (PUT .../applications/<app>/credentials/<credential>) with MONGO_URI, CREDS_KEY,
+# CREDS_IV, JWT_SECRET, JWT_REFRESH_SECRET, OPENID_CLIENT_SECRET and OPENID_SESSION_SECRET.
+# LibreChat reads it as /app/.env.
+secrets:
+  credential: librechat-env
 
-# ─── Keycloak OIDC SSO ───────────────────────────────────────────────────
-# LibreChat speaks the standard OpenID Connect protocol — point at a
-# Keycloak realm. The G117.5 W3.D2 (#2744) Tier-3 SSO pattern wires
-# LibreChat to a per-Org KC realm (named by `.Values.org.realm`, which
-# defaults to `.Values.org.slug`); the realm's Identity Provider
-# Redirector (`defaultProvider=sovereign-broker`, bp-keycloak W2.C4
-# PR #2794) auto-delegates to the sovereign realm broker → catalyst-pin
-# for silent SSO.
+openbao:
+  addr: http://openbao.openbao.svc.cluster.local:8200
+  role: workload
+
+identity:
+  # The issuer of the Organization's realm, an https address; empty: openova.identity.issuerURL.
+  issuerURL: ""
+
+route:
+  # The public host; empty: the launch endpoint of openova.endpoints. No host renders no route
+  # and no client registration.
+  host: ""
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+# OpenID Connect sign-in through the Organization's realm. The client is confidential; its
+# secret is OPENID_CLIENT_SECRET of the credential above.
 keycloak:
   enabled: true
-  # G117.5 W3.D2 (#2744): issuer auto-derives from `sovereign.fqdn` +
-  # `org.realm` when empty — drop operator burden of pasting the URL.
-  # Per-Sovereign overlay can still pin an explicit issuer for non-
-  # standard topologies. Auto = https://auth.<sovereign.fqdn>/realms/<org.realm>
-  issuer: ""
   clientId: "librechat"
-  scope: "openid profile email groups"
+  scope: "openid profile email"
   callbackPath: "/oauth/openid/callback"
-  buttonLabel: "Sign in with Catalyst"
-  # ExternalSecret carrying client secret + session secret. The chart-
-  # rendered ExternalSecret (sso-externalsecret.yaml) defaults to
-  # `librechat-oidc`. Operators may override to keep legacy Secret
-  # names. Required keys: OPENID_CLIENT_SECRET, OPENID_SESSION_SECRET.
-  existingSecret: "librechat-oidc"
+  buttonLabel: "Sign in"
+  # Seconds; empty: the realm's lifespan. 300 or more (LibreChat signs the User out ahead of a
+  # shorter expiry).
+  accessTokenLifespan: ""
   allowSocialLogin: true
   allowSocialRegistration: true
-  # G117.5 W3.D2 (#2744): per-app ExternalSecret store + refresh cadence.
-  # Defaults match the platform-wide bp-openbao store.
-  externalSecretStoreName: "vault-region1"
-  refreshInterval: "1h"
 
-# ─── App credentials (LibreChat-internal) ────────────────────────────────
-# CREDS_KEY (32-byte hex), CREDS_IV (16-byte hex), JWT_SECRET, and
-# JWT_REFRESH_SECRET are LibreChat-internal cryptographic material.
-# Generated out-of-band, mounted via ExternalSecret. Required keys:
-# CREDS_KEY, CREDS_IV, JWT_SECRET, JWT_REFRESH_SECRET.
-credentials:
-  existingSecret: ""              # e.g. "librechat-app-creds"
-
-# ─── Service ─────────────────────────────────────────────────────────────
 service:
   type: ClusterIP
   port: 3080
   targetPort: 3080
 
-# ─── ServiceAccount ──────────────────────────────────────────────────────
 serviceAccount:
   create: true
   name: ""
 
-# ─── Ingress + cert-manager TLS ──────────────────────────────────────────
-# Hosted at chat-app.<sovereign-fqdn> per the operator's overlay (the
-# `host` value is mandatory at install — there is no platform-wide
-# default per docs/INVIOLABLE-PRINCIPLES.md #4).
-ingress:
-  enabled: true
-  className: "traefik"
-  host: ""                        # operator-supplied (e.g. chat-app.omantel.omani.works)
-  pathType: Prefix
-  path: "/"
-  annotations: {}
-  tls:
-    enabled: true
-    issuer: "letsencrypt-prod"    # cert-manager ClusterIssuer
-    secretName: "librechat-tls"
-
-# ─── NetworkPolicy ───────────────────────────────────────────────────────
-# Default-allow ingress from the platform's gateway namespace; egress
-# to llm-gateway, bge, ferretdb, keycloak, and DNS. Per
-# docs/INVIOLABLE-PRINCIPLES.md #4 every selector / namespace / port is
-# operator-tunable.
+# Ingress from the gateway namespace; egress to cluster DNS, the Pods of the same namespace
+# (cortex and the MongoDB wire store) and the realm's issuer on 443.
 networkPolicy:
   enabled: true
   ingress:
     fromNamespaceLabels:
-      kubernetes.io/metadata.name: traefik
-  egress:
-    # bp-llm-gateway
-    - namespaceLabel: llm-gateway
-      port: 8080
-    # bp-bge
-    - namespaceLabel: bge
-      port: 8080
-    # FerretDB (Mongo wire) on the bp-cnpg layer
-    - namespaceLabel: ferretdb
-      port: 27017
-    # Keycloak realm OIDC discovery + token endpoint
-    - namespaceLabel: keycloak
-      port: 8443
+      kubernetes.io/metadata.name: kube-system
+  sameNamespacePorts: [8080, 27017]
+  # The issuer is the public auth host: the outside on 443, without the private ranges.
+  issuerEgress: true
 
-# ─── ServiceMonitor ──────────────────────────────────────────────────────
-# DEFAULT FALSE per docs/BLUEPRINT-AUTHORING.md §11.2 (Observability
-# toggles must default false). Operator opts in via per-cluster overlay
-# at clusters/<sovereign>/bootstrap-kit/48-librechat.yaml once
-# kube-prometheus-stack reconciles. LibreChat has no /metrics endpoint
-# by default — this knob is a forward-compatibility guard for the
-# eventual telemetry surface.
+# DEFAULT FALSE (observability toggles default false). LibreChat has no /metrics endpoint by
+# default; this knob is a forward-compatibility guard.
 serviceMonitor:
   enabled: false
   interval: "30s"
@@ -231,11 +146,7 @@ serviceMonitor:
   path: "/metrics"
   labels: {}
 
-# ─── HorizontalPodAutoscaler ─────────────────────────────────────────────
-# DEFAULT FALSE — single-replica solo-Sovereigns don't need autoscaling,
-# and LibreChat is stateless once the Mongo wire backend is FerretDB on
-# CNPG. Multi-tenant Sovereigns enable HPA via the per-cluster overlay
-# once kube-prometheus-stack + metrics-server reconcile.
+# DEFAULT FALSE: a single replica needs no autoscaling.
 hpa:
   enabled: false
   minReplicas: 1

@@ -651,7 +651,7 @@ slots:
     wave: W2.K4
   - slot: 48
     name: bp-librechat
-    depends_on: [bp-llm-gateway, bp-vllm, bp-bge, bp-keycloak]
+    depends_on: [bp-keycloak]
     wave: W2.K4
 
   # ---- Slot 49 — DNS-01 wildcard TLS solvers: the central PowerDNS, and the

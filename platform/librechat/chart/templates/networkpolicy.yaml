@@ -1,15 +1,10 @@
 {{- /*
-NetworkPolicy — default-deny shell scoped to bp-librechat pods, with
-explicit allow rules for:
-  - ingress from the Sovereign's gateway/ingress namespace
-    (.Values.networkPolicy.ingress.fromNamespaceLabels),
-  - egress to the dependent backend services
-    (bp-llm-gateway, bp-bge, FerretDB, bp-keycloak)
-    declared in .Values.networkPolicy.egress,
-  - egress to kube-dns (DNS resolution).
-
-Per docs/INVIOLABLE-PRINCIPLES.md #4 every selector / namespace label /
-port is operator-tunable.
+The one NetworkPolicy of the LibreChat Pods: ingress from the gateway namespace
+(networkPolicy.ingress.fromNamespaceLabels) on the HTTP port; egress to cluster DNS, to the Pods
+of the same namespace on networkPolicy.sameNamespacePorts (cortex 8080, the MongoDB wire store
+27017), and, with networkPolicy.issuerEgress, to the realm's issuer: the public auth host,
+reached on 443 outside the private ranges. No egress to any model provider: cortex is the only
+model endpoint.
 */}}
 {{- if and .Values.librechat.enabled .Values.networkPolicy.enabled -}}
 apiVersion: networking.k8s.io/v1
@@ -34,23 +29,37 @@ spec:
         - port: {{ .Values.librechat.port }}
           protocol: TCP
   egress:
-    # DNS — kube-dns / coredns in kube-system.
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
         - port: 53
           protocol: UDP
         - port: 53
           protocol: TCP
-    {{- range .Values.networkPolicy.egress }}
+    {{- with .Values.networkPolicy.sameNamespacePorts }}
     - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .namespaceLabel | quote }}
+        - podSelector: {}
       ports:
-        - port: {{ .port }}
+        {{- range . }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+    {{- if .Values.networkPolicy.issuerEgress }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - port: 443
           protocol: TCP
     {{- end }}
 {{- end }}

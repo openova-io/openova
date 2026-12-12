@@ -1,0 +1,32 @@
+{{- /*
+The public route of LibreChat: the HTTPRoute on the Sovereign's gateway (route.parentRef) for
+the public host, to the LibreChat Service. Rendered only when the host is known (route.host or
+the launch endpoint of openova.endpoints).
+*/}}
+{{- $host := include "bp-librechat.publicHost" . }}
+{{- if and .Values.librechat.enabled $host }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "bp-librechat.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-librechat.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.parentRef.name }}
+      namespace: {{ .Values.route.parentRef.namespace }}
+      {{- with .Values.route.parentRef.sectionName }}
+      sectionName: {{ . }}
+      {{- end }}
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "bp-librechat.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- end }}

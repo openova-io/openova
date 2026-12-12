@@ -2123,15 +2123,14 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-librechat",
     "slug": "librechat",
     "title": "LibreChat",
-    "summary": "Multi-LLM chat UI front-end. Joins bp-llm-gateway + bp-vllm + bp-bge,\nwith Keycloak SSO via OIDC. Backed by FerretDB (MongoDB wire compat\nover CNPG Postgres) for conversation history.\n",
+    "summary": "Chat front end of an Organization. Signs the User in through the\nOrganization's realm and sends every message to bp-cortex with that\nUser's own access token; it holds no model credential of its own.\n",
     "icon": "librechat.svg",
     "tagline": null,
     "tags": [
       "chat",
-      "llm",
       "ui",
       "openid",
-      "rag",
+      "cortex",
       "application"
     ],
     "visibility": "unlisted",
@@ -2139,8 +2138,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "lifecycle": "experimental",
     "version": "1.1.0",
     "depends": [
-      "bp-vllm",
-      "bp-bge",
+      "bp-cortex",
       "bp-keycloak"
     ],
     "shareable": false,

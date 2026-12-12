@@ -126,5 +126,5 @@ Entries of `scripts/expected-bootstrap-deps.yaml` whose HelmRelease is in no slo
 | 45 | bp-openmeter | bp-cnpg, bp-nats-jetstream | W2.K4 |
 | 46 | bp-livekit | bp-stunner, bp-cert-manager | W2.K4 |
 | 47 | bp-matrix | bp-cnpg, bp-keycloak, bp-cert-manager | W2.K4 |
-| 48 | bp-librechat | bp-llm-gateway, bp-vllm, bp-bge, bp-keycloak | W2.K4 |
+| 48 | bp-librechat | bp-keycloak | W2.K4 |
 | 53 | bp-netbird | bp-cilium, bp-cert-manager, bp-keycloak, bp-nats-jetstream | present |
