@@ -51,6 +51,25 @@ route:
     namespace: kube-system
     sectionName: ""
 
+# The fetch Jobs of the git connector: the index process creates one Kubernetes Job per sync run
+# that reads the remote in a sandbox and posts what it read to the result route on 9091. Only
+# these Jobs talk to the outside; their fence (templates/networkpolicy.yaml) renders whatever
+# networkPolicy.enabled says. A source's credential is the OpenBao entry
+# mounted/data/<namespace>/shared/user-<credential>/e1, key "value", mounted into the Job only.
+fetch:
+  # The run time of a Job; its run times out a minute after it.
+  deadline: 10m
+  cpu: 500m
+  memory: 256Mi
+  maxItems: 2000
+  maxItemBytes: 1048576
+  maxBytes: 67108864
+  # The issuer of the cluster's service account tokens, which sign the Jobs' result-route token.
+  issuer: https://kubernetes.default.svc.cluster.local
+  # The cluster's pod and service ranges: a fetch refuses an address in them beside the fixed
+  # private, loopback, link-local and metadata ranges.
+  clusterCIDRs: []
+
 networkPolicy:
   enabled: true
   # The S3 endpoint of the originals bucket, which the Organization's baseline does not admit.

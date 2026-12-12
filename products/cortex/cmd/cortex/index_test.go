@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/products/cortex/internal/httpapi"
 	"github.com/openova-io/openova/products/cortex/internal/ingest"
 	"github.com/openova-io/openova/products/cortex/internal/jobs"
 	"github.com/openova-io/openova/products/cortex/internal/store"
@@ -22,11 +23,15 @@ import (
 type fakeIndex struct {
 	ingest.IndexStore
 	jobs.Queue
+	httpapi.RunStore
 	applied chan []store.SourceDefinition
 	claimed chan struct{}
 	closed  chan struct{}
 }
 
+func (f *fakeIndex) BeginRun(context.Context, string, string, time.Duration) (bool, error) {
+	return false, nil
+}
 func (f *fakeIndex) Ping(context.Context) error { return nil }
 func (f *fakeIndex) Close()                     { close(f.closed) }
 func (f *fakeIndex) ApplyDefinitions(_ context.Context, defs []store.SourceDefinition) error {

@@ -1,8 +1,9 @@
 // Package httpapi is the HTTP interface of the cortex query process.
 //
 // Handler serves the routes that the Organization's gateway publishes: POST /v1/search,
-// GET /v1/sources, the document routes of documents.go and the assistant routes of
-// assistants.go. The token check wraps the whole
+// GET /v1/sources, the document routes of documents.go, POST /v1/sources/{id}/sync of sync.go
+// and the assistant routes of assistants.go. Results of results.go is the internal route of the
+// index process that only a fetch Job reaches. The token check wraps the whole
 // router, so it runs before routing: a call
 // without an accepted token ends with 401 unauthenticated whatever it addresses, and a route
 // handler also refuses a request that reached it without a caller. Health serves the
@@ -55,6 +56,7 @@ type Config struct {
 	Heartbeat time.Duration                   // the silence after which GET /v1/events writes a comment line; 0: 20 seconds
 	StreamFor time.Duration                   // how long one GET /v1/events runs; 0: 5 minutes
 	Ready     func(ctx context.Context) error // nil error: the process can serve
+	Metrics   func(w io.Writer)               // more counters of GET /metrics; nil: none
 	Log       *slog.Logger                    // nil: slog.Default()
 }
 
@@ -81,6 +83,7 @@ func New(cfg Config) *Server {
 	s.route("POST /v1/search", s.search)
 	s.route("GET /v1/sources", s.sources)
 	s.route("POST /v1/sources/{id}/documents", s.upload)
+	s.route("POST /v1/sources/{id}/sync", s.startSync)
 	s.route("GET /v1/documents/{id}", s.document)
 	s.route("GET /v1/documents/{id}/content", s.content)
 	s.route("DELETE /v1/documents/{id}", s.deleteDocument)
@@ -255,6 +258,9 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	_, _ = fmt.Fprintf(w, "# HELP cortex_http_requests_total Calls answered, by route and status.\n# TYPE cortex_http_requests_total counter\n%s\n",
 		strings.Join(lines, "\n"))
+	if s.cfg.Metrics != nil {
+		s.cfg.Metrics(w)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

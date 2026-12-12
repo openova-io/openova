@@ -158,6 +158,19 @@ func (c *Checker) Check(ctx context.Context, compact string) (Caller, error) {
 	return principals(raw), nil
 }
 
+// Claims applies the checks of Check in the same order, with audience as the value aud must
+// contain, and returns the claims of an accepted token.
+func (c *Checker) Claims(ctx context.Context, compact, audience string) (map[string]json.RawMessage, error) {
+	raw, _, _, err := c.signed(ctx, compact, Algorithms)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.registered(raw, audience); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 // signed applies the format, algorithm and signature checks, with algs the algorithms allowed,
 // and returns the claims, the key that verified the signature and the header's kid.
 func (c *Checker) signed(ctx context.Context, compact string, algs []string) (map[string]json.RawMessage, any, string, error) {
@@ -211,7 +224,7 @@ func (c *Checker) registered(raw map[string]json.RawMessage, audience string) er
 	} else if claim(raw, "aud", &aud) != nil {
 		aud = nil
 	}
-	if !slices.Contains(aud, audience) {
+	if audience == "" || !slices.Contains(aud, audience) {
 		return fail("audience", "aud %q does not contain %q", aud, audience)
 	}
 	exp, ok := date(raw, "exp")

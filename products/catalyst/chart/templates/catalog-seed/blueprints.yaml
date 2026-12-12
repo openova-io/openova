@@ -1022,7 +1022,35 @@ spec:
               properties:
                 type:
                   type: string
-                  enum: [upload]
+                  enum: [upload, git]
+                git:
+                  type: object
+                  required: [url]
+                  additionalProperties: false
+                  description: The repository of a git source; a fetch Job reads it when a manager starts a sync.
+                  properties:
+                    url:
+                      type: string
+                      pattern: ^https://[^/@?#\s]+/[^?#\s]*$
+                      maxLength: 2048
+                      description: https address, without a user, query or fragment.
+                    ref:
+                      type: string
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$
+                      default: main
+                      description: Branch or tag.
+                    paths:
+                      type: array
+                      maxItems: 50
+                      description: "Path patterns of the files to read (* within a name, ** across names); none: every text file."
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                credential:
+                  type: string
+                  pattern: ^[a-z][a-z0-9-]{0,40}$
+                  description: Name of the Org's user secret that holds the credential, user:token or a token; mounted into the fetch Job only.
             parse:
               type: object
               additionalProperties: false
