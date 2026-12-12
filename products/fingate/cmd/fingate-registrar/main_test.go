@@ -558,6 +558,9 @@ func TestRegistrarRefusesABadStart(t *testing.T) {
 		{"OpenBao authority absent", map[string]string{"--openbao-ca-file": absent}, nil, "no such file"},
 		{"empty database address", map[string]string{"--database-url-file": empty}, nil, "--database-url-file " + empty + " is empty"},
 		{"no database address", map[string]string{"--database-url-file": absent}, nil, "no such file"},
+		{"two database sources", map[string]string{"--database-dir": dir}, nil, "exactly one of --database-url-file and --database-dir is required"},
+		{"no database source", map[string]string{"--database-url-file": ""}, nil, "required: --database-url-file or --database-dir\n"},
+		{"a binding without its keys", map[string]string{"--database-url-file": "", "--database-dir": absent}, nil, "no readable key type"},
 		{"bad health address", map[string]string{"--health-listen": "127.0.0.1:99999"}, nil, "invalid port"},
 	}
 	for _, c := range cases {
@@ -590,7 +593,7 @@ func TestRegistrarRefusesABadStart(t *testing.T) {
 	}
 	out := newLines()
 	if code := run(context.Background(), nil, out, deps{}); code != 2 || !strings.Contains(out.text(),
-		"required: --database-url-file, --namespace, --profiles-dir, --openbao-url, --openbao-token-file\n") {
+		"required: --database-url-file or --database-dir, --namespace, --profiles-dir, --openbao-url, --openbao-token-file\n") {
 		t.Errorf("no flags: exit %d\n%s", code, out.text())
 	}
 	out = newLines()

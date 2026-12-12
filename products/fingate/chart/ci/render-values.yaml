@@ -1,0 +1,23 @@
+# Read by chart/tests/render.sh only: the values the application controller and the Organization
+# write for one Application of bp-fingate in namespace default, so that every template renders. The
+# binding path is the one the controller writes for that namespace.
+image:
+  tag: "0000000"
+bindings:
+  db:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-db/e1
+    mountPath: /bindings/db
+openova:
+  identity:
+    realm: acme
+    issuerURL: https://auth.t01.omani.works/realms/acme
+definitions:
+  profile: rw-4.0.0
+  host: fingate.acme.omani.homes
+  ledger:
+    target: dns:///fingate-ledger.default.svc.cluster.local:8443
+    serverName: fingate-ledger.default.svc
+  products: [accounts]
+  partners: []

@@ -1,0 +1,113 @@
+{{- /*
+The test ledger of the fingate image in the Organization's namespace: the core-banking ledger
+port over TLS on 8443, with a fixed test data set, for fingate-api's definitions.ledger
+(target dns:///<release>.<namespace>.svc:8443, serverName <release>.<namespace>.svc). Its serving
+certificate is issued by the pki-partner/ issuing CA for <release>.<namespace>.svc and mounted as
+files by the Secrets Store CSI driver: the chart creates no Secret. The ServiceAccount name is fixed,
+because the OpenBao role fingate-server names it. One Service, of type ClusterIP. With the image tag
+empty (the source tree; build-bp-fingate.yaml pins it on main) only the ServiceAccount renders.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fingate-ledger
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ledger.labels" (dict "root" . "component" "ledger") | nindent 4 }}
+automountServiceAccountToken: false
+{{- if .Values.image.tag }}
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ .Release.Name }}-tls
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ledger.labels" (dict "root" . "component" "ledger") | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ .Values.openbao.addr | quote }}
+    roleName: {{ .Values.openbao.serverRole | quote }}
+    audience: openbao
+    objects: |
+      {{- range $o := list (list "tls.crt" "certificate") (list "tls.key" "private_key") (list "ca.crt" "issuing_ca") }}
+      - objectName: {{ index $o 0 | quote }}
+        secretPath: "pki-partner/issue/fingate-server"
+        secretKey: {{ index $o 1 | quote }}
+        method: "PUT"
+        secretArgs:
+          common_name: {{ include "ledger.serverName" $ | quote }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ledger.labels" (dict "root" . "component" "ledger") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ledger.selector" . | nindent 4 }}
+  ports:
+    - name: ledger
+      port: 8443
+      targetPort: ledger
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ledger.labels" (dict "root" . "component" "ledger") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ledger.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ledger.labels" (dict "root" . "component" "ledger") | nindent 8 }}
+    spec:
+      serviceAccountName: fingate-ledger
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: ledger
+          image: {{ include "ledger.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/fingate-ledger]
+          args:
+            - --listen=:8443
+            - --cert-file=/tls/tls.crt
+            - --key-file=/tls/tls.key
+          ports:
+            - {name: ledger, containerPort: 8443, protocol: TCP}
+          # The ledger port speaks gRPC over TLS only; a TCP connect is its probe.
+          livenessProbe:
+            tcpSocket: {port: ledger}
+            periodSeconds: 20
+          readinessProbe:
+            tcpSocket: {port: ledger}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.ledger | nindent 12 }}
+          securityContext:
+            {{- include "ledger.securityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        {{- include "ledger.tlsVolume" . | nindent 8 }}
+{{- end }}

@@ -1,0 +1,20 @@
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders its ServiceAccounts
+# alone (no bound alias), so the guard renders it a second time with these values, in namespace
+# default, and scans that render for a NodePort. The binding path is the one the application
+# controller writes for that namespace.
+image:
+  tag: "0000000"
+bindings:
+  db:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-db/e1
+    mountPath: /bindings/db
+identity:
+  issuerURL: https://auth.t01.omani.works/realms/acme
+definitions:
+  profile: rw-4.0.0
+  host: fingate.acme.omani.homes
+  ledger:
+    target: dns:///fingate-ledger.default.svc.cluster.local:8443
+  products: [accounts]

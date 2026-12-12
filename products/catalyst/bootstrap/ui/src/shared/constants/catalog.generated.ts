@@ -1133,6 +1133,56 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-fingate",
+    "slug": "fingate",
+    "title": "Open banking",
+    "summary": "The open-banking resource server of one Organization, with its partner registry, serving the accounts family to approved partners.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "listed",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-fingate-sandbox",
+    "slug": "fingate-sandbox",
+    "title": "Open banking sandbox ledger",
+    "summary": "A core-banking ledger with a fixed test data set, for trying the open-banking server of an Organization without a bank's own ledger.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "listed",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-flux",
     "slug": "flux",
     "title": "Flux",
@@ -4808,6 +4858,8 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/external-secrets-stores/blueprint.yaml",
   "platform/external-secrets/blueprint.yaml",
   "platform/falco/blueprint.yaml",
+  "platform/fingate-sandbox/blueprint.yaml",
+  "platform/fingate/blueprint.yaml",
   "platform/flux/blueprint.yaml",
   "platform/gateway-api/blueprint.yaml",
   "platform/gitea/blueprint.yaml",

@@ -233,6 +233,7 @@ common() {
   same "$1: mount pki/" "$d/p/sys.mounts.pki.json" '{"type":"pki","config":{"max_lease_ttl":"8760h"}}'
   same "$1: mount pki-partner/" "$d/p/sys.mounts.pki-partner.json" '{"type":"pki","config":{"max_lease_ttl":"8760h"}}'
   before "$d" "secrets-mount sys/mounts/pki-partner" "write pki-partner/roles/fingate-partner" "$1: pki-partner/ is mounted before its role"
+  before "$d" "secrets-mount sys/mounts/pki-partner" "write pki-partner/roles/fingate-server" "$1: pki-partner/ is mounted before its serving role"
   [ ! -e "$d/p/pki.roles.fingate-partner.json" ] && pass "$1: no partner role on the shared pki/" || fail "$1: pki/ holds the role fingate-partner"
   same "$1: role internal-server" "$d/p/pki.roles.internal-server.json" "$INTERNAL"
   same "$1: role mesh" "$d/p/pki.roles.mesh.json" "$MESH"

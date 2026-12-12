@@ -117,6 +117,31 @@ func TestUntrustedCertificateFails(t *testing.T) {
 	}
 }
 
+// TestVerdictLine: the pass line is printed last on a pass, the fail line last on a failed check
+// and on a run that could not start, and neither without the flags.
+func TestVerdictLine(t *testing.T) {
+	lines := []string{"--pass-line", "FUNCTION-TEST pass kit ok", "--fail-line", "FUNCTION-TEST fail kit"}
+	addr, _ := tlsLedger(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		tail string
+	}{
+		{"pass", []string{"--target", "inmemory"}, 0, "operations called: 14/14\nFUNCTION-TEST pass kit ok\n"},
+		{"failed check", []string{"--target", addr, "--fixture", fixtureFile(t), "--timeout", "20s"}, 1, "\nFUNCTION-TEST fail kit\n"},
+		{"could not start", []string{"--target", "127.0.0.1:1"}, 2, "FUNCTION-TEST fail kit\n"},
+	} {
+		code, out, errOut := runCmd(append(append([]string{}, lines...), tc.args...)...)
+		if code != tc.code || !strings.HasSuffix(out, tc.tail) || strings.Count(out, "FUNCTION-TEST") != 1 {
+			t.Errorf("%s: exit %d, want %d and an output ending %q\n%s%s", tc.name, code, tc.code, tc.tail, out, errOut)
+		}
+	}
+	if code, out, _ := runCmd("--target", "inmemory"); code != 0 || strings.Contains(out, "FUNCTION-TEST") {
+		t.Errorf("no verdict flags: exit %d, output\n%s", code, out)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	unknownKey := write(t, "unknown.json", []byte(`{"customer":{"scheme":"kit","subject":"alice"},"colour":"blue"}`))
 	cases := map[string][]string{
