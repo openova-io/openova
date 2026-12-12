@@ -1125,12 +1125,13 @@ checks:
 - id: CMP-G28
   title: 'A machine report is scored: the counts for one Machine equal its report objects'
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: 'A machine report is scored: the counts for one Machine equal its report objects'
+  implementation: tests/acceptance/sovereign/internal/suite/check_machine_report.go
   delivered_by: CMP-156
 - id: CMP-G29
   title: The three secrets signals equal the objects the secrets area publishes

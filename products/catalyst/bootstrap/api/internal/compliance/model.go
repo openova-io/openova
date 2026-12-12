@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -170,6 +171,8 @@ var (
 	validSources = map[Source]bool{
 		SourceKyverno: true, SourceEvaluator: true, SourceTrivyVulnerability: true,
 		"trivy-configaudit": true, "trivy-exposedsecret": true, "trivy-rbac": true,
+		SourceMachineHardening: true, SourceMachineVulnerability: true,
+		SourceMachinePatch: true, SourceMachineTest: true,
 	}
 	validSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true}
 	validOwnerSides = map[string]bool{"organization": true, "sovereign": true}
@@ -545,6 +548,25 @@ const (
 	CheckVulnerabilityHigh     = "vuln-high-within-deadline"
 )
 
+// The sources of the reports of the machine controller: one PolicyReport
+// per Machine and kind of run, whose scope is the Machine.
+const (
+	SourceMachineHardening     Source = "machine-hardening"
+	SourceMachineVulnerability Source = "machine-vulnerability"
+	SourceMachinePatch         Source = "machine-patch"
+	SourceMachineTest          Source = "machine-test"
+)
+
+// The checks of the machine reports. The two vulnerability checks are
+// judged by rule V, like the two checks of the scanner.
+const (
+	CheckMachineHardening             = "machine-hardening-passes"
+	CheckMachineVulnerabilityCritical = "machine-vuln-critical-within-deadline"
+	CheckMachineVulnerabilityHigh     = "machine-vuln-high-within-deadline"
+	CheckMachinePatch                 = "machine-patch-current"
+	CheckMachineTest                  = "machine-test-passes"
+)
+
 // The exposures of a subject (rule E), the keys of each deadline row.
 const (
 	ExposureInternet   = "internet"
@@ -567,14 +589,31 @@ type rawVulnerability struct {
 
 var exposures = []string{ExposureInternet, ExposureProduction, ExposureOther}
 
+// PropertyExposure is the property of a finding that names the exposure of
+// its subject when its source knows it and rule E does not: the machine
+// controller's vulnerability report names a Machine's (CMP-156). The view
+// gives the subject the strictest exposure its findings name.
+const PropertyExposure = "exposure"
+
+// StricterExposure returns the stricter of two exposures, in the order of
+// exposures; an empty or unknown b never wins.
+func StricterExposure(a, b string) string {
+	if j := slices.Index(exposures, b); j >= 0 {
+		if i := slices.Index(exposures, a); i < 0 || j < i {
+			return b
+		}
+	}
+	return a
+}
+
 // loadVulnerability reads spec.vulnerability. The object may leave it out
-// only while no check has the source trivy-vulnerability: a model of an
-// older policy chart has neither.
+// only while no check has the source trivy-vulnerability or
+// machine-vulnerability: a model of an older policy chart has neither.
 func loadVulnerability(raw *rawModel, m *Model) error {
 	rv := raw.Vulnerability
 	if rv == nil {
 		for _, c := range m.Checks {
-			if c.Source == SourceTrivyVulnerability {
+			if c.Source == SourceTrivyVulnerability || c.Source == SourceMachineVulnerability {
 				return fmt.Errorf("vulnerability: required by the check %s of source %s", c.ID, c.Source)
 			}
 		}

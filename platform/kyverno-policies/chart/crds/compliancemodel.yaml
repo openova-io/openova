@@ -173,7 +173,7 @@ spec:
                         maxLength: 80
                       source:
                         type: string
-                        enum: [kyverno, evaluator, trivy-vulnerability, trivy-configaudit, trivy-exposedsecret, trivy-rbac]
+                        enum: [kyverno, evaluator, trivy-vulnerability, trivy-configaudit, trivy-exposedsecret, trivy-rbac, machine-hardening, machine-vulnerability, machine-patch, machine-test]
                       axis:
                         type: string
                         minLength: 1
@@ -234,7 +234,7 @@ spec:
                       minItems: 1
                       items: {type: string, pattern: '^[a-z][a-z0-9-]*$'}
                 vulnerability:
-                  description: Rule V (CMP-091). Which vulnerabilities of the scanner's reports have a clock, and their deadlines in days from the publication date by severity and by the exposure of the workload (rule E). Required by the loader while a check has the source trivy-vulnerability.
+                  description: Rule V (CMP-091). Which vulnerabilities of the scanner's reports have a clock, and their deadlines in days from the publication date by severity and by the exposure of the workload (rule E) or of the Machine. Required by the loader while a check has the source trivy-vulnerability or machine-vulnerability.
                   type: object
                   required: [onlyFixable, deadlines]
                   properties:

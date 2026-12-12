@@ -59,7 +59,7 @@ func TestSnapshotHoldsTheProducersAsRouteR18(t *testing.T) {
 				}
 			}
 		}
-		if rec.Code != http.StatusAccepted || err != nil || len(want) != 8 || !reflect.DeepEqual(doc.Producers, want) {
+		if rec.Code != http.StatusAccepted || err != nil || len(want) != 10 || !reflect.DeepEqual(doc.Producers, want) {
 			t.Errorf("%s: HTTP %d (%v); the snapshot holds the producers\n%v\nroute R18 answers\n%v", c, rec.Code, err, doc.Producers, want)
 		}
 		// Each field takes more than one value across the two regions: a field the snapshot dropped or fixed would differ.

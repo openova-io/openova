@@ -25,8 +25,9 @@ const (
 
 // Source is the enum of ComplianceModel.spec.checks[].source: the only
 // producer whose findings count for a check. The loader accepts kyverno,
-// evaluator, trivy-vulnerability, trivy-configaudit, trivy-exposedsecret and
-// trivy-rbac.
+// evaluator, trivy-vulnerability, trivy-configaudit, trivy-exposedsecret,
+// trivy-rbac and the four sources of the machine controller,
+// machine-hardening, machine-vulnerability, machine-patch and machine-test.
 type Source string
 
 // The sources that have a producer today.

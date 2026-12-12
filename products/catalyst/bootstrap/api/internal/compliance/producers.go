@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -51,6 +52,20 @@ const (
 // before it is stale (rule 5): its numbers are still shown, with the mark.
 const ProducerSilentAfter = 24 * time.Hour
 
+// MachinesSilentAfter is the silence of the producer machines: the machine
+// controller writes its reports once a day, at the rematch, so a match that
+// ends later than the day before is not silence.
+const MachinesSilentAfter = 36 * time.Hour
+
+// silentAfter is how long the producer may write no report before it is
+// stale, and the reason it then gives.
+func (p producer) silentAfter() (time.Duration, string) {
+	if p.name == "machines" {
+		return MachinesSilentAfter, ReasonMachinesSilent
+	}
+	return ProducerSilentAfter, ReasonProducerSilent
+}
+
 // The reasons of the answers. A reason that names objects ends with them.
 const (
 	ReasonRegionNoCache    = "The API holds no cache of this region: its data is not delivered"
@@ -61,6 +76,7 @@ const (
 	ReasonConformanceNever = "No conformance run has reported in this region"
 	ReasonProducerNever    = "has never reported in this region"
 	ReasonProducerSilent   = "has not reported in 24 hours"
+	ReasonMachinesSilent   = "has not reported in 36 hours"
 	ReasonProducerAbsent   = "is not installed in this region"
 	ReasonProducerNotReady = "is not ready"
 	reasonRuntimeNotRead   = "Runtime detections are not read by this API"
@@ -135,19 +151,32 @@ func (rm *ReadModel) Region(cluster string) RegionAnswer {
 }
 
 // producer is one producer of the findings of a region: its workload, found
-// by the label app.kubernetes.io/name, and the cache kinds of its reports.
+// by the label app.kubernetes.io/name or else by its name, and the cache
+// kinds of its reports, of which only those the selector keeps are its own
+// (nil: every object).
 type producer struct {
 	name, title string
-	kind, label string
+	kind, label string   // label: the value of app.kubernetes.io/name; "" when the workload is found by its name
+	workload    string   // the name of the workload, for a producer whose label is shared with workloads that write none of its reports
 	reports     []string // none for the sensor, whose last report is its newest event (rule R)
+	selector    labels.Selector
 }
 
-// Producers are the four producers of every region, in the order route R18 lists them.
+// MachineReportWriter is the name of the workload of the machine controller
+// that writes the reports of the Machines (the Deployment of its operations
+// controllers). Its inventory Deployment carries the same app.kubernetes.io/name
+// label (only app.kubernetes.io/component differs: inventory, not operations)
+// and writes no report, so the producer is found by this name: facts lists
+// every Deployment of the region and keeps the one of this name.
+const MachineReportWriter = "machine-controller-operations"
+
+// Producers are the five producers of every region, in the order route R18 lists them.
 var Producers = []producer{
-	{"engine", "The policy engine", "deployment", "kyverno-admission-controller", []string{"policyreport", "clusterpolicyreport"}},
-	{"scanner", "The scanner", "deployment", "trivy-operator", []string{k8scache.KindVulnerabilityReport, "configauditreport", k8scache.KindExposedSecretReport}},
-	{"sensor", "The runtime sensor", "daemonset", "falco", nil},
-	{"backup", "The backup tool", "deployment", "velero", []string{k8scache.KindVeleroBackup}},
+	{"engine", "The policy engine", "deployment", "kyverno-admission-controller", "", []string{"policyreport", "clusterpolicyreport"}, engineReports},
+	{"scanner", "The scanner", "deployment", "trivy-operator", "", []string{k8scache.KindVulnerabilityReport, "configauditreport", k8scache.KindExposedSecretReport}, nil},
+	{"sensor", "The runtime sensor", "daemonset", "falco", "", nil, nil},
+	{"backup", "The backup tool", "deployment", "velero", "", []string{k8scache.KindVeleroBackup}, nil},
+	{"machines", "The machine controller", "deployment", "", MachineReportWriter, []string{"policyreport"}, machineReports},
 }
 
 // ProducerRow is one producer of one region on route R18.
@@ -172,9 +201,10 @@ type producerFacts struct {
 // answer is the row of the producer: not known without the cache or the
 // workload kind; not reporting when the workload is not installed or not
 // ready; not known while the last report is not known; not reporting when
-// it never reported; stale when its last report is ProducerSilentAfter old.
+// it never reported; stale when its last report is silentAfter old.
 func (p producer) answer(f producerFacts, now time.Time) ProducerRow {
 	row := ProducerRow{Producer: p.name}
+	silence, silent := p.silentAfter()
 	if !f.lastReport.IsZero() && f.unknown == "" {
 		last := f.lastReport.UTC()
 		row.LastReport = &last
@@ -203,8 +233,8 @@ func (p producer) answer(f producerFacts, now time.Time) ProducerRow {
 		row.State, row.Reason = ProducerNotKnown, f.unknown
 	case f.lastReport.IsZero():
 		row.State, row.Reason = ProducerNotReporting, p.title+" "+ReasonProducerNever
-	case now.Sub(f.lastReport) >= ProducerSilentAfter:
-		row.State, row.Reason = ProducerStale, p.title+" "+ReasonProducerSilent
+	case now.Sub(f.lastReport) >= silence:
+		row.State, row.Reason = ProducerStale, p.title+" "+silent
 	default:
 		row.State = ProducerReporting
 	}
@@ -280,6 +310,18 @@ func reportTime(o *unstructured.Unstructured) time.Time {
 // engineReports keeps the reports the engine wrote: those labelled as managed by it.
 var engineReports = labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": "kyverno"})
 
+// MachineReportLabel is the label the machine controller puts on each of its
+// reports, valued with the kind of run; machineReports keeps those reports.
+const MachineReportLabel = "machines.openova.io/report"
+
+var machineReports = func() labels.Selector {
+	r, err := labels.NewRequirement(MachineReportLabel, selection.Exists, nil)
+	if err != nil {
+		panic(err)
+	}
+	return labels.NewSelector().Add(*r)
+}()
+
 // facts reads the facts of the producer in the cluster from the cache.
 func (rm *ReadModel) facts(p producer, cluster string, sync map[string]bool, held bool) producerFacts {
 	var f producerFacts
@@ -292,10 +334,16 @@ func (rm *ReadModel) facts(p producer, cluster string, sync map[string]bool, hel
 	if f.noCache != "" {
 		return f
 	}
-	sel := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": p.label})
+	sel := labels.Everything()
+	if p.label != "" {
+		sel = labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": p.label})
+	}
 	ws, _, err := rm.store.List(cluster, p.kind, sel)
 	f.listed = err == nil && len(notListed(sync, p.kind)) == 0
 	if f.listed {
+		if p.workload != "" { // a copy: the list may be the cache's own
+			ws = slices.DeleteFunc(slices.Clone(ws), func(w *unstructured.Unstructured) bool { return w.GetName() != p.workload })
+		}
 		sort.Slice(ws, func(i, j int) bool {
 			return ws[i].GetNamespace()+"/"+ws[i].GetName() < ws[j].GetNamespace()+"/"+ws[j].GetName()
 		})
@@ -319,11 +367,7 @@ func (rm *ReadModel) facts(p producer, cluster string, sync map[string]bool, hel
 		return f
 	}
 	for _, kind := range p.reports {
-		var sel labels.Selector
-		if p.name == "engine" {
-			sel = engineReports
-		}
-		objs, _, err := rm.store.List(cluster, kind, sel)
+		objs, _, err := rm.store.List(cluster, kind, p.selector)
 		if err != nil {
 			f.unknown = ReasonRegionNotListed + ": " + kind
 			return f
@@ -465,8 +509,9 @@ func (rm *ReadModel) clusterRows(regions []string, now time.Time) ([]clusterRow,
 		for _, p := range Producers {
 			pr := p.answer(rm.facts(p, c, sync, held), now)
 			row.Producers = append(row.Producers, pr)
-			if at := pr.LastReport; pr.State == ProducerReporting && (wakes[c].IsZero() || at.Add(ProducerSilentAfter).Before(wakes[c])) {
-				wakes[c] = at.Add(ProducerSilentAfter)
+			silence, _ := p.silentAfter()
+			if at := pr.LastReport; pr.State == ProducerReporting && (wakes[c].IsZero() || at.Add(silence).Before(wakes[c])) {
+				wakes[c] = at.Add(silence)
 			}
 		}
 		if m := rm.modelOf(c); m != nil && row.State == RegionDelivered {
@@ -481,7 +526,7 @@ func (rm *ReadModel) clusterRows(regions []string, now time.Time) ([]clusterRow,
 }
 
 // R18 GET /clusters: every region of the Sovereign with the answer of its
-// findings, its four producers, the lock violations (not known: no count is
+// findings, its five producers, the lock violations (not known: no count is
 // published in the cluster), the group "Platform conformance" and the
 // exemptions of its model, and the break-glass uses of each region, with
 // those whose region is not known beside them (CMP-152). It sets the stream

@@ -144,6 +144,15 @@ describe('posture hub — Clusters (S12)', () => {
     expect(text('posture-oldest-input')).toBe('Oldest input: n/a — no producer of the regions in view has reported.')
   })
 
+  it('names the machine controller (CMP-156) among the producers of a region, and counts it when it reports', async () => {
+    const withMachines = { ...C1, producers: [...C1.producers, p('machines', 'reporting', '2026-12-04T12:00:00Z', '', 'v0.4.0')] }
+    answer = { status: 200, body: { items: [withMachines] } }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(keys()).toEqual(['c1|engine', 'c1|scanner', 'c1|sensor', 'c1|backup', 'c1|machines']))
+    expect(cells('c1|machines').slice(0, 6)).toEqual(['c1', 'Machine controller', 'reporting', 'v0.4.0', 'yes', '2026-12-04T12:00:00Z'])
+    expect(value('clusters-reporting')).toBe('3')
+  })
+
   it('filtered to a region not delivered, the Overview shows its reason, not an empty view', async () => {
     renderHub('/posture?region=c2')
     await waitFor(() => expect(text('posture-error')).toBe(`Region c2: ${NO_CACHE}.`))
@@ -277,6 +286,21 @@ describe('posture hub — Clusters, pushed', () => {
     await waitFor(() => expect(reads).toBe(settled + 2))
     act(() => k8s.emit('message', { ...workloadEvent('velerobackup', 'nightly-1'), object: { metadata: { namespace: 'velero', name: 'nightly-1' } } }))
     await waitFor(() => expect(reads).toBe(settled + 3))
+  })
+
+  it('an event of the machine controller\x27s report writer (label bp-machine-operations) reads the regions again; a workload of another label does not', async () => {
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(keys()).toHaveLength(8))
+    const k8s = await stream('/sovereigns/d1/k8s/stream')
+    await stream('/sovereigns/d1/compliance/stream')
+    await advance(1000)
+    const settled = reads
+    act(() => k8s.emit('message', workloadEvent('deployment', 'machine-controller-web')))
+    await advance(1000)
+    expect(reads).toBe(settled)
+    act(() => k8s.emit('message', { ...workloadEvent('deployment', 'machine-controller-operations'), object: { metadata: { namespace: 'machine-ops',
+      name: 'machine-controller-operations', labels: { 'app.kubernetes.io/name': 'bp-machine-operations', 'app.kubernetes.io/component': 'operations' } } } }))
+    await waitFor(() => expect(reads).toBe(settled + 1))
   })
 
   it('a frame of a break-glass use shows the new count; with the stream closed the count still arrives', async () => {

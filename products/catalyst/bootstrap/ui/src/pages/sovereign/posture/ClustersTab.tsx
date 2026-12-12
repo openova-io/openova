@@ -3,8 +3,9 @@
  * region equipped and reporting?
  *
  * Route R18 lists every region of the Sovereign (the Region filter keeps
- * one): the answer of its findings, its four producers (the policy engine,
- * the scanner, the runtime sensor and the backup tool) with the version of
+ * one): the answer of its findings, its five producers (the policy engine,
+ * the scanner, the runtime sensor, the backup tool and the machine
+ * controller) with the version of
  * the workload and the last report, the intent-lock violations, the results
  * of the conformance suite as their own group "Platform conformance" (never
  * scored) and the platform exemptions of the region's model. Every number
@@ -36,6 +37,7 @@ export const PRODUCER_TITLES: Record<ProducerRow['producer'], string> = {
   scanner: 'Scanner',
   sensor: 'Runtime sensor',
   backup: 'Backup tool',
+  machines: 'Machine controller',
 }
 
 /** One cell of the matrix: a producer of a region. */
