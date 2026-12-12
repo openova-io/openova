@@ -1,0 +1,25 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000006", "title": "search index lag", "severity": 2, "state": "resolved", "openedAt": "2026-11-06T10:00:00Z", "resolvedAt": "2026-11-06T10:52:00Z", "entities": ["statefulset/search/indexer"]},
+    "timeline": [
+      {"at": "2026-11-06T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000000601"},
+      {"at": "2026-11-06T10:12:00Z", "actorKind": "person", "actor": "maya", "kind": "severity", "text": "severity 4 to 2: the shop shows stale prices"},
+      {"at": "2026-11-06T10:52:00Z", "actorKind": "person", "actor": "maya", "kind": "resolved", "text": "the indexer caught up after it got a second replica"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000601", "kind": "queue-lag", "entity": "statefulset/search/indexer", "title": "the indexer is 40 minutes behind", "firstSeen": "2026-11-06T10:00:00Z", "lastSeen": "2026-11-06T10:50:00Z", "state": "cleared", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000006: the indexer fell 40 minutes behind (01JFSA00000000000000000601) and the shop showed stale prices, so maya raised the severity from 4 to 2 at 10:12. The indexer caught up with a second replica and maya resolved it at 10:52."}
+  ],
+  "reject": [
+    {"summary": "The indexer fell 40 minutes behind (01JFSA00000000000000000601); maya raised the severity to 2 and resolved it at 10:52."},
+    {"summary": "INC-01JFRB00000000000000000006: the shop showed stale prices until the indexer got a second replica."}
+  ],
+  "notes": "A person raised the severity because of what users saw; the summary says so and names the one signal."
+}

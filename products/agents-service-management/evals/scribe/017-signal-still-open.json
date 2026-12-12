@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000017", "title": "web-tls expires soon", "severity": 4, "state": "resolved", "openedAt": "2026-11-17T10:00:00Z", "resolvedAt": "2026-11-17T10:31:00Z", "entities": ["certificate/shop/web-tls"]},
+    "timeline": [
+      {"at": "2026-11-17T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000001701"},
+      {"at": "2026-11-17T10:31:00Z", "actorKind": "person", "actor": "omar", "kind": "resolved", "text": "the renewal runs tomorrow; the signal clears when cert-manager renews"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001701", "kind": "cert-expiry", "entity": "certificate/shop/web-tls", "title": "web-tls expires in 6 days", "firstSeen": "2026-11-17T10:00:00Z", "lastSeen": "2026-11-17T10:30:00Z", "state": "open", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000017: web-tls expires in 6 days (01JFSA00000000000000001701); omar resolved it at 10:31 as the renewal runs tomorrow, and the signal stays open until cert-manager renews."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000017: web-tls expires in 6 days; omar resolved it as the renewal runs tomorrow."},
+    {"summary": "web-tls expires in 6 days (01JFSA00000000000000001701); the renewal runs tomorrow."}
+  ],
+  "notes": "The signal is still open when a person resolves the incident; it is a signal of the incident all the same."
+}

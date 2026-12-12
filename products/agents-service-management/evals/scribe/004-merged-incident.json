@@ -1,0 +1,27 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000004", "title": "checkout errors", "severity": 2, "state": "resolved", "openedAt": "2026-11-04T10:00:00Z", "resolvedAt": "2026-11-04T10:23:00Z", "entities": ["deployment/shop/cart", "ingress/shop/checkout"]},
+    "timeline": [
+      {"at": "2026-11-04T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000000401"},
+      {"at": "2026-11-04T10:03:00Z", "actorKind": "person", "actor": "ana", "kind": "signals_attached", "text": "the signal 01JFSA00000000000000000402 of INC-01JFRC00000000000000000004, merged into it"},
+      {"at": "2026-11-04T10:23:00Z", "actorKind": "person", "actor": "ana", "kind": "resolved", "text": "cart has its memory limit of 512 MiB back"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000401", "kind": "http-errors", "entity": "ingress/shop/checkout", "title": "checkout answers 502 to 30 % of requests", "firstSeen": "2026-11-04T10:00:00Z", "lastSeen": "2026-11-04T10:21:00Z", "state": "cleared", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000000402", "kind": "pod-crash-loop", "entity": "deployment/shop/cart", "title": "cart restarts 4 times in 5 minutes", "firstSeen": "2026-11-04T10:01:00Z", "lastSeen": "2026-11-04T10:20:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000004: checkout answered 502 to 30 % of requests (01JFSA00000000000000000401) because cart restarted 4 times in 5 minutes (01JFSA00000000000000000402); ana merged INC-01JFRC00000000000000000004 into it and resolved it at 10:23, when cart had its memory limit of 512 MiB back."},
+    {"summary": "INC-01JFRB00000000000000000004: checkout answered 502 to 30 % of requests (01JFSA00000000000000000401) because cart restarted 4 times in 5 minutes (01JFSA00000000000000000402); ana resolved it at 10:23, when cart had its memory limit of 512 MiB back."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000004: checkout answered 502 to 30 % of requests (01JFSA00000000000000000401); ana merged INC-01JFRC00000000000000000004 into it and resolved it at 10:23."},
+    {"summary": "01JFSA00000000000000000401 and 01JFSA00000000000000000402: checkout answered 502 while cart restarted; resolved at 10:23."}
+  ],
+  "notes": "A person merged a second incident into this one, and its signal with it; the summary names that signal and may name the merged incident."
+}

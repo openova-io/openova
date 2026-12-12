@@ -20,6 +20,11 @@
 // gives the incident: "severity=2". The summary and the evidence are not
 // compared, but an answer the records would refuse (less urgent than the
 // incident, or another severity than the one a person set) is never an entry.
+// For the scribe it is the identifiers its summary names, sorted:
+// "names=01J…,INC-01J…". The text is not compared, but a summary that names an
+// identifier the request does not hold or that the guard of the records changes
+// is invalid, and an accepted answer names the incident and every signal of it
+// and no other signal.
 //
 //	agent-eval --validate <dir>
 //
@@ -29,13 +34,18 @@
 // signalId, at most 5 candidates for one group, the entities of a candidate
 // sorted, each once, at most 10; for the investigator the signals of the
 // incident in the same order, its entities those of its signals, and its
-// severity as urgent as every floor unless a person set it), every entry is an
+// severity as urgent as every floor unless a person set it; for the scribe a
+// resolved incident, its timeline as the records write it, from the event that
+// opened it to the one that resolved it and after that only a note or judge_late,
+// each event by a kind of actor that writes it, and its signals as the
+// investigator gets them), every entry is an
 // answer the records take as it is (no attach taken as new, no incidentId
 // dropped from a decision that is not attach), no answer is listed twice
 // and none is both accepted and rejected, and the folder holds at least 20
 // cases and nothing else. It prints how many cases the rules of the records
 // alone would pass, where those are known (for the correlator one group, or no
-// candidate; for the investigator always, the severity the incident has).
+// candidate; for the investigator always, the severity the incident has; for
+// the scribe never, as the rules write no summary).
 //
 //	agent-eval --run <dir> --url <A2A URL> --token-file <file> [--user ops-records]
 //	           [--runs 3] [--threshold 0.9] [--timeout 2m]
@@ -86,7 +96,7 @@ var (
 	caseKeys = []string{"accept", "agent", "input", "notes", "reject", "schema"}
 
 	// agents builds the offer of one case input, per agent with an evaluation set.
-	agents = map[string]func(json.RawMessage) (offer, error){"correlator": correlatorOffer, "investigator": investigatorOffer}
+	agents = map[string]func(json.RawMessage) (offer, error){"correlator": correlatorOffer, "investigator": investigatorOffer, "scribe": scribeOffer}
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

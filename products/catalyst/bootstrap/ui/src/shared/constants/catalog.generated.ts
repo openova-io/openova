@@ -177,6 +177,40 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-agents-service-management",
+    "slug": "agents-service-management",
+    "title": "Service Management Agents",
+    "summary": "The agents of service management — a correlator, an investigator and a scribe that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "agent-plane",
+      "agents",
+      "service-management",
+      "incidents"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.1",
+    "depends": [
+      "bp-kagent",
+      "bp-ops-records"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-axon",
     "slug": "axon",
     "title": "Axon",
@@ -4785,6 +4819,7 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 /** Source files this catalog was built from (for diagnostics / CI logs). */
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/agenity/blueprint.yaml",
+  "platform/agents-service-management/blueprint.yaml",
   "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
   "platform/capability-probe/blueprint.yaml",

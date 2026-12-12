@@ -1,0 +1,26 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000016", "title": "loki-data filling", "severity": 3, "state": "resolved", "openedAt": "2026-11-16T10:00:00Z", "resolvedAt": "2026-11-16T11:01:00Z", "entities": ["persistentvolumeclaim/logs/loki-data"]},
+    "timeline": [
+      {"at": "2026-11-16T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000001601"},
+      {"at": "2026-11-16T10:01:00Z", "actorKind": "agent", "actor": "correlator", "kind": "severity", "text": "severity 4 to 3: the disk fills 2 % an hour"},
+      {"at": "2026-11-16T10:30:00Z", "actorKind": "agent", "actor": "investigator", "kind": "note", "text": "at this rate loki-data is full at 14:30"},
+      {"at": "2026-11-16T11:01:00Z", "actorKind": "person", "actor": "lena", "kind": "resolved", "text": "grew loki-data to 200 GiB"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001601", "kind": "disk-usage", "entity": "persistentvolumeclaim/logs/loki-data", "title": "loki-data is 91 % full", "firstSeen": "2026-11-16T10:00:00Z", "lastSeen": "2026-11-16T10:58:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000016: loki-data was 91 % full and filled 2 % an hour (01JFSA00000000000000001601), so the correlator raised the severity to 3; lena grew it to 200 GiB and resolved it at 11:01, before it was full."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000016: loki-data was filling; lena grew it to 200 GiB at 11:01."},
+    {"summary": "loki-data was 91 % full (01JFSA00000000000000001601) until lena grew it to 200 GiB."}
+  ],
+  "notes": "An agent raised the severity and another wrote a forecast in a note; the summary keeps both facts and names the incident and its signal."
+}
