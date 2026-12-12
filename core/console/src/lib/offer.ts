@@ -1,0 +1,106 @@
+// The Organization console reads its plans from the offer document that
+// billing serves at `/api/billing/offer` — the same document the storefront
+// renders — and never from the catalog's plan list. This module is the one
+// mapping from the document's `packages` to the fields the console's pages
+// use: the plan id an Organization's subscription carries, the name, the
+// monthly price and the shape. It has no imports so it runs under
+// `node --test` as it is.
+
+/** The resources one package grants; every field is optional in the document. */
+export interface PlanShape {
+  vcpu?: number;
+  memory_gb?: number;
+  disk_gb?: number;
+  vcpu_guaranteed?: number;
+  memory_gb_guaranteed?: number;
+}
+
+/** One plan, as the console's pages use it. */
+export interface Plan {
+  /** The plan id an Organization or subscription carries: the package sku without its `plan.` prefix ("m"). */
+  id: string;
+  /** The package sku as the offer states it ("plan.m"). */
+  sku: string;
+  name: string;
+  /** The monthly price in the currency's minor unit (baisa for OMR), parsed exactly from the document's decimal string. */
+  price_minor: number;
+  currency: string;
+  shape: PlanShape;
+}
+
+/** The prefix billing puts before a plan id to name its package (`planPackageSKU`). */
+const PLAN_SKU_PREFIX = 'plan.';
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Parses a money string at the currency's minor unit ("4.490" with three
+ * decimals) into an integer count of minor units (4490), digit by digit so
+ * no binary float rounding enters a price. Returns null for anything that is
+ * not a plain non-negative decimal with at most `decimals` fraction digits.
+ */
+export function parseMinor(amount: unknown, decimals: number): number | null {
+  // A negative `decimals` needs no test of its own: no fraction is shorter than it.
+  if (typeof amount !== 'string' || !Number.isInteger(decimals)) return null;
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(amount);
+  if (!m) return null;
+  const frac = m[2] ?? '';
+  if (frac.length > decimals) return null;
+  return Number(m[1] + frac.padEnd(decimals, '0'));
+}
+
+/**
+ * The shape's quantities. The engine writes a quantity as a decimal string
+ * ("2", "0.17"); a JSON number is accepted too, as the offer contract says.
+ */
+function shapeOf(v: unknown): PlanShape {
+  const out: PlanShape = {};
+  if (!isRecord(v)) return out;
+  for (const k of ['vcpu', 'memory_gb', 'disk_gb', 'vcpu_guaranteed', 'memory_gb_guaranteed'] as const) {
+    const q = v[k];
+    const n = typeof q === 'string' && /^\d+(?:\.\d+)?$/.test(q) ? Number(q) : q;
+    if (typeof n === 'number' && Number.isFinite(n)) out[k] = n;
+  }
+  return out;
+}
+
+/**
+ * Maps the offer document's `packages` to plans. A package without a
+ * `plan.` sku, a name or a readable monthly price is not a plan the console
+ * can show and is left out.
+ */
+export function plansFromOffer(doc: unknown): Plan[] {
+  if (!isRecord(doc) || !Array.isArray(doc.packages)) return [];
+  const decimals = typeof doc.currency_decimals === 'number' ? doc.currency_decimals : -1;
+  const currency = typeof doc.currency === 'string' ? doc.currency : '';
+  const plans: Plan[] = [];
+  for (const p of doc.packages) {
+    if (!isRecord(p) || typeof p.sku !== 'string' || typeof p.name !== 'string') continue;
+    // The sku is taken exactly as the offer states it, as billing looks a package sku up.
+    if (!p.sku.startsWith(PLAN_SKU_PREFIX)) continue;
+    const id = p.sku.slice(PLAN_SKU_PREFIX.length);
+    const price = parseMinor(p.price_month, decimals);
+    if (!id || price === null) continue;
+    plans.push({ id, sku: p.sku, name: p.name, price_minor: price, currency, shape: shapeOf(p.shape) });
+  }
+  return plans;
+}
+
+/**
+ * The plan an Organization or subscription names, decided the way billing
+ * prices its order: a package sku decides the package (exact match), and
+ * without one the `plan_id` is matched trimmed and lower-cased ("M" and " m "
+ * both name `plan.m`). A storefront purchase carries the package sku beside a
+ * `plan_id` that is the catalog's plan uuid, so the sku comes first.
+ */
+export function planFor(
+  plans: readonly Plan[],
+  planID: string | null | undefined,
+  packageSKU?: string | null,
+): Plan | undefined {
+  if (packageSKU) return plans.find(p => p.sku === packageSKU);
+  const key = (planID ?? '').trim().toLowerCase();
+  return plans.find(p => p.id === key);
+}

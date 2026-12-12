@@ -1,6 +1,6 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getSubscription, getInvoices, getPlans, getCreditBalance, type User, type Org, type Subscription, type Invoice, type Plan, type CreditBalance } from '../lib/api';
+  import { getSubscription, getInvoices, getPlans, planFor, getCreditBalance, type User, type Org, type Subscription, type Invoice, type Plan, type CreditBalance } from '../lib/api';
   import { formatOMR } from '../lib/currency';
 
   let subscription = $state<Subscription | null>(null);
@@ -72,7 +72,7 @@
       {#if subscription}
         <div class="flex items-center justify-between">
           <div>
-            <p class="text-lg font-bold text-[var(--color-accent)]">{plans.find(p => p.id === subscription.plan_id)?.name ?? subscription.plan_id.toUpperCase()}</p>
+            <p class="text-lg font-bold text-[var(--color-accent)]">{planFor(plans, subscription.plan_id, org?.package_sku)?.name ?? subscription.plan_id.toUpperCase()}</p>
             <p class="text-sm text-[var(--color-text-dim)]">
               Status: <span class="text-[var(--color-success)]">{subscription.status}</span>
             </p>
