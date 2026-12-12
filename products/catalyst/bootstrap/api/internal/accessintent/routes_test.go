@@ -118,6 +118,12 @@ func TestRoutes(t *testing.T) {
 	two := func(s string) func(e *env) { // g1 of s and g2 of another person
 		return func(e *env) { e.grant("shop", "g1", pending(s)); e.grant("shop", "g2", pending("op@example.org")) }
 	}
+	// g1 of the Organization session in its own namespace shop, and gb in
+	// north, another Organization's namespace, naming the same address
+	crossed := func(e *env) {
+		e.grant("shop", "g1", pending("orgdev@example.org"))
+		e.grant("north", "gb", pending("orgdev@example.org").on("vault"))
+	}
 	devOpen := pending("dev@example.org").on("open").window(-30*time.Minute, 30*time.Minute)
 	strict := pending("op@example.org").on("strict")
 	rows := []row{
@@ -310,6 +316,37 @@ func TestRoutes(t *testing.T) {
 			check: func(t *testing.T, e *env, body map[string]any) {
 				if l := items(body); len(l) != 1 || l[0]["name"] != "g1" {
 					t.Fatalf("items = %v", l)
+				}
+			}},
+
+		// ★ Organization isolation: a grant in another Organization's
+		// namespace that names the session's own address
+		{name: "★ an Organization session lists its own grant and nothing of another Organization that names it", seed: crossed, who: orgDev, call: "GET /grants", status: 200,
+			check: func(t *testing.T, e *env, body map[string]any) {
+				if l := items(body); len(l) != 1 || l[0]["namespace"] != "shop" || l[0]["name"] != "g1" {
+					t.Fatalf("items = %v, want shop/g1 alone", l)
+				}
+			}},
+		{name: "★ an Organization session asks for the other Organization's namespace", seed: crossed, who: orgDev, call: "GET /grants?namespace=north", status: 200,
+			check: func(t *testing.T, e *env, body map[string]any) {
+				if l := items(body); len(l) != 0 {
+					t.Fatalf("items = %v, want none", l)
+				}
+			}},
+		{name: "★ an Organization session withdraws a grant of another Organization that names it", seed: crossed, who: orgDev, call: "DELETE /grants/north/gb", status: 404, code: "grant-not-found", text: "no grant north/gb",
+			check: func(t *testing.T, e *env, body map[string]any) {
+				if e.file(pluralGrants, "north", "gb") == nil {
+					t.Fatal("the grant north/gb is gone")
+				}
+			}},
+		{name: "★ a Sovereign session sees the grants of both Organizations", seed: crossed, who: viewer, call: "GET /grants", status: 200,
+			check: func(t *testing.T, e *env, body map[string]any) {
+				seen := map[string]bool{}
+				for _, g := range items(body) {
+					seen[g["namespace"].(string)+"/"+g["name"].(string)] = true
+				}
+				if len(seen) != 2 || !seen["shop/g1"] || !seen["north/gb"] {
+					t.Fatalf("items = %v, want shop/g1 and north/gb", items(body))
 				}
 			}},
 	}
