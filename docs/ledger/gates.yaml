@@ -472,12 +472,13 @@ checks:
 - id: AIP-G22
   title: Exemplar agents installed
   owner: AIP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Exemplar agents installed
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g11.go
   delivered_by: AIP-243
 - id: BSS-G01
   title: Self-service onboarding

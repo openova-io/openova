@@ -1,0 +1,28 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000012", "title": "cache misses", "severity": 3, "state": "resolved", "openedAt": "2026-11-12T10:00:00Z", "resolvedAt": "2026-11-12T10:21:00Z", "entities": ["deployment/shop/api", "statefulset/shop/redis"]},
+    "timeline": [
+      {"at": "2026-11-12T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000001201"},
+      {"at": "2026-11-12T10:02:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "signals_attached", "text": "attached the signal 01JFSA00000000000000001202"},
+      {"at": "2026-11-12T10:05:00Z", "actorKind": "person", "actor": "lena", "kind": "signals_detached", "text": "detached 01JFSA00000000000000001202"},
+      {"at": "2026-11-12T10:08:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "signals_attached", "text": "attached the signal 01JFSA00000000000000001202 again"},
+      {"at": "2026-11-12T10:21:00Z", "actorKind": "person", "actor": "lena", "kind": "resolved", "text": "redis has its eviction policy back"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001201", "kind": "cache-hit-rate", "entity": "statefulset/shop/redis", "title": "redis hit rate fell to 20 %", "firstSeen": "2026-11-12T10:00:00Z", "lastSeen": "2026-11-12T10:19:00Z", "state": "cleared", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000001202", "kind": "latency", "entity": "deployment/shop/api", "title": "api answers in 1.8 s at p95", "firstSeen": "2026-11-12T10:02:00Z", "lastSeen": "2026-11-12T10:19:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000012: the hit rate of redis fell to 20 % (01JFSA00000000000000001201) and api answered in 1.8 s at p95 (01JFSA00000000000000001202); lena gave redis its eviction policy back and resolved it at 10:21."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000012: the hit rate of redis fell to 20 % (01JFSA00000000000000001201); lena gave redis its eviction policy back and resolved it at 10:21."},
+    {"summary": "INC-01JFRB00000000000000000012: api answered in 1.8 s at p95 (01JFSA00000000000000001202); lena resolved it at 10:21."}
+  ],
+  "notes": "A person detached a signal and the rules attached it again; it is a signal of the incident, and the summary names it."
+}

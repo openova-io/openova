@@ -110,36 +110,9 @@ func (r invRequest) check() error {
 	case len(r.Signals) == 0:
 		return fmt.Errorf("incident %s has no signal; the records open an incident for a signal", in.IncidentID)
 	}
-	taken := map[string]bool{}
-	floor := severityLeast
-	for i, s := range r.Signals {
-		switch {
-		case s.SignalID == "" || taken[s.SignalID]:
-			return fmt.Errorf("signal %d: signalId %q is empty or taken", i+1, s.SignalID)
-		case s.Kind == "" || s.Entity == "" || s.Title == "":
-			return fmt.Errorf("signal %s: kind, entity and title are required", s.SignalID)
-		case s.FirstSeen.IsZero() || s.LastSeen.IsZero():
-			return fmt.Errorf("signal %s: firstSeen and lastSeen are required", s.SignalID)
-		case s.FirstSeen.Location() != time.UTC:
-			return fmt.Errorf("signal %s: firstSeen %s is not in UTC; the records send UTC", s.SignalID, s.FirstSeen.Format(offsetLayout))
-		case s.LastSeen.Location() != time.UTC:
-			return fmt.Errorf("signal %s: lastSeen %s is not in UTC; the records send UTC", s.SignalID, s.LastSeen.Format(offsetLayout))
-		case s.LastSeen.Before(s.FirstSeen):
-			return fmt.Errorf("signal %s: lastSeen is before firstSeen; the records never store that", s.SignalID)
-		case s.State != signalOpen && s.State != signalCleared:
-			return fmt.Errorf("signal %s: state %q is not open or cleared", s.SignalID, s.State)
-		case s.SeverityFloor < severityMost || s.SeverityFloor > severityLeast:
-			return fmt.Errorf("signal %s: severityFloor %d is not from 1 to 4", s.SignalID, s.SeverityFloor)
-		}
-		// The records order signals by firstSeen, then signalId (correlate.go 473-480).
-		if i > 0 {
-			p := r.Signals[i-1]
-			if s.FirstSeen.Before(p.FirstSeen) || (s.FirstSeen.Equal(p.FirstSeen) && s.SignalID < p.SignalID) {
-				return fmt.Errorf("signal %s comes after %s; the records order signals by firstSeen, then signalId", s.SignalID, p.SignalID)
-			}
-		}
-		taken[s.SignalID] = true
-		floor = min(floor, s.SeverityFloor)
+	floor, err := checkSignals(r.Signals)
+	if err != nil {
+		return err
 	}
 	// The entities of an incident are those of its signals, each once, sorted, at most 10
 	// (correlate.go 457-471).
@@ -152,6 +125,43 @@ func (r invRequest) check() error {
 		return fmt.Errorf("incident %s: severity %d is less urgent than the floor %d of its signals, which the records never keep unless a person set it", in.IncidentID, in.Severity, floor)
 	}
 	return nil
+}
+
+// checkSignals checks the signals of one incident as the records store and order them, and
+// returns the most urgent of their floors.
+func checkSignals(signals []invSignal) (int, error) {
+	taken := map[string]bool{}
+	floor := severityLeast
+	for i, s := range signals {
+		switch {
+		case s.SignalID == "" || taken[s.SignalID]:
+			return 0, fmt.Errorf("signal %d: signalId %q is empty or taken", i+1, s.SignalID)
+		case s.Kind == "" || s.Entity == "" || s.Title == "":
+			return 0, fmt.Errorf("signal %s: kind, entity and title are required", s.SignalID)
+		case s.FirstSeen.IsZero() || s.LastSeen.IsZero():
+			return 0, fmt.Errorf("signal %s: firstSeen and lastSeen are required", s.SignalID)
+		case s.FirstSeen.Location() != time.UTC:
+			return 0, fmt.Errorf("signal %s: firstSeen %s is not in UTC; the records send UTC", s.SignalID, s.FirstSeen.Format(offsetLayout))
+		case s.LastSeen.Location() != time.UTC:
+			return 0, fmt.Errorf("signal %s: lastSeen %s is not in UTC; the records send UTC", s.SignalID, s.LastSeen.Format(offsetLayout))
+		case s.LastSeen.Before(s.FirstSeen):
+			return 0, fmt.Errorf("signal %s: lastSeen is before firstSeen; the records never store that", s.SignalID)
+		case s.State != signalOpen && s.State != signalCleared:
+			return 0, fmt.Errorf("signal %s: state %q is not open or cleared", s.SignalID, s.State)
+		case s.SeverityFloor < severityMost || s.SeverityFloor > severityLeast:
+			return 0, fmt.Errorf("signal %s: severityFloor %d is not from 1 to 4", s.SignalID, s.SeverityFloor)
+		}
+		// The records order signals by firstSeen, then signalId (correlate.go 473-480).
+		if i > 0 {
+			p := signals[i-1]
+			if s.FirstSeen.Before(p.FirstSeen) || (s.FirstSeen.Equal(p.FirstSeen) && s.SignalID < p.SignalID) {
+				return 0, fmt.Errorf("signal %s comes after %s; the records order signals by firstSeen, then signalId", s.SignalID, p.SignalID)
+			}
+		}
+		taken[s.SignalID] = true
+		floor = min(floor, s.SeverityFloor)
+	}
+	return floor, nil
 }
 
 // entitiesOf is the entities the records name for the signals of an incident.
