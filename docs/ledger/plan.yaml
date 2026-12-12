@@ -40345,6 +40345,7 @@ packages:
   after: [FND-011]
   touches:
   - .github/workflows/check-netpol-egress-completeness.yaml
+  - .github/workflows/tree-guards.yaml
   - clusters/_template/bootstrap-kit/86-bp-kagent.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
   - clusters/_template/bootstrap-kit/placement.yaml
@@ -40356,6 +40357,7 @@ packages:
   - docs/generated/bootstrap-slots.md
   - docs/generated/components.md
   - docs/ledger/gates.yaml
+  - docs/ledger/plan/done/AIP-204.yaml
   - docs/ledger/plan/found/AIP-204.md
   - platform/kyverno-policies/chart/templates/exceptions/kagent-substrate.yaml
   - platform/model-gateway/chart/tests/render.sh
@@ -40370,6 +40372,12 @@ packages:
   - scripts/expected-bootstrap-deps.yaml
   - scripts/netpol-render-inputs.json
   - scripts/network-guards-exceptions.tsv
+  - tests/e2e/bootstrap-kit/kagent_slot86_aip204_test.go
+  - tools/guards/cmd/kit-policies/main.go
+  - tools/guards/cmd/kit-policies/main_test.go
+  - tools/guards/cmd/kit-policies/render.go
+  - tools/guards/cmd/netpol-render-inputs/main.go
+  - tools/guards/cmd/netpol-render-inputs/main_test.go
   resources: []
   flips: [AIP-G08]
   implements: []
@@ -40379,19 +40387,21 @@ packages:
     expect: "exit code: 0"
   acceptance:
   - id: A1
-    run: "out=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^(TestAgentSpace.*|TestDeriveRouterConfig.*|TestDeriveNamespacePolicy|TestMergeEditor|TestPBParse|TestPodCertTransport|TestReconcileAgentSpaceFinalizer)$' ./organization/internal/controller/)\" && test \"$(grep -c '^--- PASS: ' <<<\"$out\")\" = 19"
+    run: "out=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^(TestAgentSpace.*|TestDeriveRouterConfig.*|TestDeriveNamespacePolicy|TestMergeEditor|TestPBParse|TestPodCertTransport|TestReconcileAgentSpaceFinalizer)$' ./organization/internal/controller/)\" && test \"$(grep -c '^--- PASS: ' <<<\"$out\")\" = 20"
   - id: A2
     run: "out=\"$(yq '.checks[] | select(.id == \"AIP-G08\") | [.state, (.runs_in | join(\",\")), .implementation, .implemented_by, .delivered_by] | join(\" \")' docs/ledger/gates.yaml)\" && test \"$out\" = \"required cloud tests/acceptance/sovereign/internal/suite/check_aip_g08.go AIP-203 AIP-204\""
   - id: A3
     run: "k=clusters/_template/bootstrap-kit && bash scripts/check-bootstrap-deps.sh > /dev/null && python3 scripts/generators/slots.py --check && python3 scripts/generators/components.py --check && python3 scripts/check-reserved-slugs.py && test \"$(yq ea -N '[select(.kind == \"HelmRelease\") | .metadata.name + \":\" + .spec.releaseName + \":\" + .spec.targetNamespace + \":\" + ([.spec.dependsOn[].name] | join(\"+\"))] | join(\" \")' \"$k/86-bp-kagent.yaml\")\" = \"bp-kagent-crds:substrate-crds:ate-system:bp-cilium bp-kagent-atelet:substrate-atelet:ate-system:bp-kagent-crds bp-kagent:substrate:ate-system:bp-kagent-atelet+bp-openbao+bp-secrets-store-csi\" && test \"$(yq '[.resources[] | select(. == \"86-bp-kagent.yaml\")] | length' \"$k/kustomization.yaml\")\" = 1 && test \"$(yq '[.. | select(tag == \"!!map\" and .file == \"86-bp-kagent.yaml\") | .hr + \":\" + .target + \":\" + .namespace] | join(\" \")' \"$k/placement.yaml\")\" = \"bp-kagent:host:ate-system\""
   - id: A4
-    run: "k=clusters/_template/bootstrap-kit/86-bp-kagent.yaml && h='select(.kind == \"HelmRelease\" and .metadata.name == \"bp-kagent\")' && bash scripts/helm-dep.sh build platform/kagent/chart > /dev/null && out=\"$(yq ea -N \"$h | .spec.values\" \"$k\" | helm template substrate platform/kagent/chart --namespace ate-system -f -)\" && p=\"$(yq ea -N \"$h | .spec.postRenderers[0].kustomize.patches\" \"$k\")\" && test \"$(yq ea -N '[select(.kind == \"Deployment\")] | length' <<<\"$out\")\" = 8 && test \"$(yq ea -N '[select(.kind == \"Service\" and (.spec.type == \"NodePort\" or .spec.type == \"LoadBalancer\"))] | length' <<<\"$out\")\" = 0 && test \"$(yq ea -N '[select(.kind == \"ClusterRoleBinding\" and .metadata.name == \"k8s-credential-provider-secret-reader\")] | length' <<<\"$out\")\" = 1 && test \"$(yq '[.[] | select(.target.kind == \"ClusterRoleBinding\" and .target.name == \"k8s-credential-provider-secret-reader\") | .patch | from_yaml | .\"$patch\"] | join(\" \")' <<<\"$p\")\" = \"delete\" && test \"$(yq ea -N '[select(.kind == \"ClusterRole\" and .metadata.name == \"ate-controller\")] | length' <<<\"$out\")\" = 1 && test \"$(yq '[.[] | select(.target.kind == \"ClusterRole\" and .target.name == \"ate-controller\") | .patch | from_yaml | .[] | select(.op == \"replace\" and .path == \"/rules\") | .value[] | select(.resources[] | test(\"^(pods|deployments|serviceaccounts|networkpolicies|workerpools|secrets)$\")) | .verbs[] | select(. != \"get\" and . != \"list\" and . != \"watch\")] | length' <<<\"$p\")\" = 0 && test \"$(yq ea -N '[select(.kind == \"Deployment\" and .metadata.name == \"ate-api-server\") | .spec.template.spec.containers[].env[] | select(.valueFrom.secretKeyRef) | .name] | sort | join(\" \")' <<<\"$out\")\" = \"$(yq '[.[] | select(.target.kind == \"Deployment\" and .target.name == \"ate-api-server\") | .patch | from_yaml | .spec.template.spec.containers[].env[] | select(has(\"valueFrom\") and .valueFrom == null) | .name] | sort | join(\" \")' <<<\"$p\")\" && test \"$(yq ea -N '[select(.kind == \"Deployment\" and .metadata.name == \"podcertificate-controller\") | .spec.template.spec.volumes[0] | .name + \":\" + ([.projected.sources[].secret.name] | join(\",\"))] | join(\" \")' <<<\"$out\")\" = \"ca-state:service-dns-ca-pool,pod-identity-ca-pool,postgres-ca-pool\" && test \"$(yq '[.[] | select(.target.kind == \"Deployment\" and .target.name == \"podcertificate-controller\") | .patch | from_yaml | .[] | select(.op == \"replace\" and .path == \"/spec/template/spec/volumes/0\") | .value.csi.volumeAttributes.secretProviderClass] | join(\" \")' <<<\"$p\")\" = \"podcertificate-controller-ca-pools\" && test \"$(yq ea -N '[select(.kind == \"SecretProviderClass\" and .metadata.name == \"podcertificate-controller-ca-pools\") | .metadata.namespace] | join(\" \")' \"$k\")\" = \"ate-system\" && test \"$(yq '[.[] | select(.target.kind == \"Deployment\" and (.target | has(\"name\") | not)) | .patch | from_yaml | .[] | select(.path == \"/spec/template/metadata/labels/policy.cilium.io~1enforced\") | .value] | join(\" \")' <<<\"$p\")\" = \"true\""
+    run: "k=clusters/_template/bootstrap-kit/86-bp-kagent.yaml && h='select(.kind == \"HelmRelease\" and .metadata.name == \"bp-kagent\")' && bash scripts/helm-dep.sh build platform/kagent/chart > /dev/null && out=\"$(yq ea -N \"$h | .spec.values\" \"$k\" | helm template substrate platform/kagent/chart --namespace ate-system -f -)\" && test \"$(yq ea -N '[select(.kind == \"Deployment\")] | length' <<<\"$out\")\" = 8 && test \"$(yq ea -N '[select(.kind == \"Service\" and (.spec.type == \"NodePort\" or .spec.type == \"LoadBalancer\"))] | length' <<<\"$out\")\" = 0 && test \"$(yq ea -N '[select(.kind == \"HelmRelease\") | .spec.postRenderers[].kustomize.patches[] | select(has(\"target\")) | .patch | from_yaml | tag] | join(\" \")' \"$k\")\" = '!!seq !!seq' && t=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run '^TestKagentSlot86_' .)\" && test \"$(grep -c '^--- PASS: TestKagentSlot86_' <<<\"$t\")\" = 3 && ! grep -q -F -- '--- SKIP' <<<\"$t\""
   - id: A5
     run: "c=products/catalyst/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(helm template catalyst \"$c\" --namespace catalyst-system --show-only templates/controllers/organization-controller-deployment.yaml)\" && test \"$(yq '[.spec.template.spec.containers[].env[] | select(.name == \"CATALYST_AGENT_SPACE_API_URL\") | .value] | join(\" \")' <<<\"$out\")\" = \"https://api.ate-system.svc:443\" && test \"$(yq '[.spec.template.spec.volumes[] | select(.name == \"podidentity\" or .name == \"servicedns-ca\") | .name + \":\" + ((.projected.sources[0].podCertificate.signerName // \"\") + (.projected.sources[0].clusterTrustBundle.signerName // \"\"))] | join(\" \")' <<<\"$out\")\" = \"podidentity:podidentity.podcert.ate.dev/identity servicedns-ca:servicedns.podcert.ate.dev/identity\" && test \"$(yq '[.spec.template.spec.containers[].volumeMounts[] | select(.name == \"podidentity\" or .name == \"servicedns-ca\") | .mountPath] | join(\" \")' <<<\"$out\")\" = \"/run/podidentity.podcert.ate.dev /run/servicedns-ca\" && test \"$(yq '[.spec.template.spec.volumes[] | select(has(\"secret\"))] | length' <<<\"$out\")\" = 0 && np=\"$(helm template catalyst \"$c\" --namespace catalyst-system --show-only templates/network-policies/baseline-catalyst-system.yaml)\" && grep -q 'ate-system' <<<\"$np\" && grep -q 'alloy, ate-system, axon,' \"$c/crds/organization.yaml\" && grep -q 'alloy ate-system axon ' core/services/tenant/handlers/handlers.go"
   - id: A6
     run: "p=platform/kyverno-policies/chart && bash scripts/helm-dep.sh build \"$p\" > /dev/null && out=\"$(helm template kp \"$p\" --namespace policies --show-only templates/exceptions/kagent-substrate.yaml)\" && test \"$(yq '.metadata.namespace + \" \" + ([.spec.policyRefs[] | .kind + \"/\" + .name] | join(\",\")) + \" \" + .spec.matchConditions[0].expression' <<<\"$out\")\" = \"catalyst-policy-exceptions ValidatingPolicy/probes-present object.metadata.?namespace.orValue('') == 'ate-system' && object.kind == 'Deployment' && object.metadata.name in ['ate-controller', 'podcertificate-controller']\""
   - id: A7
     run: "j=scripts/netpol-render-inputs.json && k=\"$(yq -p json -oy '.[\"platform/kagent/chart\"] | .release + \":\" + (.set | join(\" \"))' \"$j\")\" && test \"$k\" = \"substrate:cluster=true clusterCRDs=false\" && m=\"$(yq -p json -oy '.[\"platform/model-gateway/chart\"].set | join(\" \")' \"$j\")\" && test \"$m\" = \"crdsAndController=false auth.issuer=https://console.t99.omani.works meter.eventSource=model-gateway/t99.omani.works/rtz-a\" && grep -q -F 'netpol-render-inputs.json' scripts/check-netpol-egress-completeness.py && ! grep -q '^RENDER_VALUES' scripts/check-netpol-egress-completeness.py && grep -q -F 'netpol-render-inputs.json' platform/model-gateway/chart/tests/render.sh && w=\"$(grep -c -F 'scripts/netpol-render-inputs.json' .github/workflows/check-netpol-egress-completeness.yaml)\" && test \"$w\" = 2"
+  - id: A8
+    run: "r=\"$(cd tools/guards && go test -count=1 -v -run '^(TestEveryRuleCanFail|TestTheFileOfTheTree)$' ./cmd/netpol-render-inputs)\" && test \"$(grep -c '^--- PASS: ' <<<\"$r\")\" = 2 && (cd tools/guards && go run ./cmd/netpol-render-inputs) && out=\"$(cd tools/guards && go test -count=1 -v -run '^TestKitStops$' ./cmd/kit-policies)\" && grep -q -F -- '--- PASS: TestKitStops/a_postRenderer_patch_whose_target_selects_no_object (' <<<\"$out\" && ! grep -q -F -- '--- SKIP' <<<\"$out\""
   rollback: revert
   adr: null
   due: null
@@ -40399,7 +40409,7 @@ packages:
     files: 70
     lines: 4800
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: 'Kit slot 86 installs bp-kagent in cluster mode once in every region: the releases substrate-crds, substrate-atelet and substrate in ate-system with the values of spike AIP-031, the Organization controller''s principal their one bootstrap owner, the substrate''s database URL with no password, the pod-certificate CA pools mounted from OpenBao through the CSI driver with no Secret object, and the router and the credential provider reading the per-Organization rules from ConfigMaps. The Organization controller is the one writer of an Organization''s space: before the Organization''s install it creates the space and the editor grant of that Organization''s agent controller, adds the Organization to the router''s caller list with a rule that refuses another space, its namespace policy and two RoleBindings; it deletes them when the Organization is removed and never reuses a space name. Gate check AIP-G08 is entered required; its first green run is owed in the validation phase.'
 - id: AIP-221
