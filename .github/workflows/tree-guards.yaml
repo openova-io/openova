@@ -649,6 +649,12 @@ jobs:
       - name: 'netpol-render-inputs | Every entry of scripts/netpol-render-inputs.json names a chart of the tree and holds only a set (a non-empty list of strings), a release (a non-empty string) and a why, no key or field written twice'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/netpol-render-inputs
+      - name: 'storefront-list | Tests of the generator and guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/storefront-list
+      - name: 'storefront-list | The storefront application list is the one the Blueprints give, and docs/ledger/storefront-sold-before-supported.txt names no Blueprint it did not name at the base (go run ./cmd/storefront-list in tools/guards writes the list)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/storefront-list --check --base HEAD^1
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

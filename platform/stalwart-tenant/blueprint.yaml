@@ -78,6 +78,31 @@ spec:
   visibility: listed
   class: application
   lifecycle: experimental
+  # The row the storefront sells for this Blueprint (tools/guards/cmd/storefront-list writes
+  # core/services/catalog/handlers/storefront.generated.json from it). One key per line, its value in JSON.
+  storefront:
+    product: "stalwart-mail"
+    name: "Stalwart Mail"
+    tagline: "All-in-one mail server with IMAP, JMAP, SMTP, CalDAV, and CardDAV"
+    description: "Modern, high-performance mail server written in Rust. Supports every protocol you need: IMAP, JMAP, SMTP, CalDAV, CardDAV, and WebDAV. Built-in spam filter and web admin."
+    category: "email"
+    tags: ["email", "smtp", "imap", "calendar", "contacts"]
+    icon: "✉"
+    iconBg: "#4F46E5"
+    minimumSize: "m"
+    recommendedSize: "m"
+    website: "https://stalw.art"
+    license: "AGPL-3.0"
+    featured: true
+    popular: true
+    free: true
+    features: ["All protocols: IMAP, JMAP, SMTP, CalDAV, CardDAV, WebDAV", "Built-in spam filter (sieve scripting)", "Web-based admin panel", "Single Rust binary, low resource usage", "Full-text search", "DKIM, SPF, DMARC support"]
+    relatedApps: ["wordpress", "rocket-chat", "listmonk"]
+    ramMB: 400
+    cpuMilli: 250
+    diskGB: 10
+    helmChart: "stalwart"
+    helmRepo: ""
   owner:
     team: platform
     contact: catalyst@openova.io

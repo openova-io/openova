@@ -71,7 +71,7 @@ UNPUBLISHED = "scripts/expected-unpublished-catalog-seed-pins.yaml"
 SOURCE = (("kind", "HelmRepository"), ("type", "oci"), ("url", "oci://ghcr.io/openova-io"))
 # Keys of a Blueprint file that neither the application controller nor the console reads from the object; the
 # seed does not carry them (catalyst-catalog reads upgrades from Git, core/services/catalyst-catalog/internal/source).
-NOT_SEEDED = ("upgrades", "owner", "observability", "outputs", "dependsOn")
+NOT_SEEDED = ("upgrades", "owner", "observability", "outputs", "dependsOn", "storefront")
 SEED_LABELS = (("catalyst.openova.io/managed-by", "catalog-seed"), ("catalyst.openova.io/origin", "openova-public"),
                ("catalyst.openova.io/curation", "openova-public"))
 # Values written in place of a Helm template, then replaced by it once the objects are escaped.

@@ -14,11 +14,15 @@ import (
 // ui/src/shared/constants/catalog.generated.ts) is the SOVEREIGN-ADMIN console's
 // catalog, built from every blueprint.yaml. The customer storefront
 // (core/marketplace) renders GET /catalog/apps?published=true, which this
-// service answers from its own App rows — seeded by seedAppRows and gated by
+// service answers from its own App rows — seeded by seedAppRows from the
+// generated storefront.generated.json (BSS-170) and gated by
 // store.ListPublishedApps on `published && !system && deployable`.
 //
 // So flipping a Blueprint to `visibility: unlisted` delists it from the admin
-// surface and changes nothing about what is on sale. Sandbox was retired on
+// surface and, before BSS-170 generated the storefront rows from listed
+// Blueprints, changed nothing about what is on sale; a row already in a
+// Sovereign's database still stays on sale until the migrations below take it
+// off. Sandbox was retired on
 // 2026-06-30 and was still a FREE card with a live "Add to stack" button on
 // hw292 six weeks later. A `grep -rn sandbox core/marketplace/src/` returns two
 // incidental comments, so the sweep that should have caught it came back clean.
@@ -257,7 +261,10 @@ func TestPublishMigrationUnpublishesRetiredProducts(t *testing.T) {
 // above and silently empty the entire storefront. Live apps must stay published
 // by default (#710: operators opt OUT per app, not IN).
 func TestLiveProductsStayPublishedByDefault(t *testing.T) {
-	live := []string{"wordpress", "gitea", "nextcloud", "stalwart-mail"}
+	// The storefront sells what storefront.generated.json lists (BSS-170):
+	// wordpress and stalwart-mail. gitea and nextcloud left with ten others
+	// because no listed Blueprint installs them (TestStorefrontNoLongerSellsTheTwelve).
+	live := []string{"wordpress", "stalwart-mail"}
 	for _, slug := range live {
 		if !PublishedForSlug(slug) {
 			t.Errorf("PublishedForSlug(%q) = false — the opt-OUT default is broken "+
@@ -271,7 +278,7 @@ func TestLiveProductsStayPublishedByDefault(t *testing.T) {
 		seeded[a.Slug] = true
 	}
 	deployable := DeployableAppSlugs()
-	for _, slug := range []string{"wordpress", "gitea", "nextcloud"} {
+	for _, slug := range live {
 		if !seeded[slug] {
 			t.Errorf("live product %q is no longer seeded — the retirement change "+
 				"removed more than it should have", slug)

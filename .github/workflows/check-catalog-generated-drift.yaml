@@ -45,6 +45,7 @@ on:
       - 'tools/guards/cmd/kit-rings/main.go'
       - 'tools/guards/cmd/kit-rings/write.sh'
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
+      - 'tools/guards/cmd/storefront-list/main.go'
       - '.github/workflows/check-catalog-generated-drift.yaml'
   merge_group:
   push:
@@ -68,6 +69,7 @@ on:
       - 'tools/guards/cmd/kit-rings/main.go'
       - 'tools/guards/cmd/kit-rings/write.sh'
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
+      - 'tools/guards/cmd/storefront-list/main.go'
   workflow_dispatch:
 
 jobs:
@@ -131,6 +133,12 @@ jobs:
 
       - name: Fail if the wizard ring list and the component logos drifted (SVC-230)
         run: sh tools/guards/cmd/kit-rings/write.sh --check
+
+      # Output 6 of the catalogue (BSS-170): the storefront's application list, written in Go from
+      # blueprints.json and the spec.storefront block of each blueprint.yaml. It reads the lifecycle the
+      # generator writes, so a Blueprint that becomes supported changes it in the same commit.
+      - name: Fail if the storefront application list drifted (BSS-170)
+        run: cd tools/guards && go run ./cmd/storefront-list --check
 
       - name: Prove the generator is deterministic (run it twice)
         run: |

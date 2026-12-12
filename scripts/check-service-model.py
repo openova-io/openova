@@ -76,7 +76,7 @@ METRICS = [
     ("G2.api-version-not-v1", "fall", BP, "Blueprint files whose apiVersion is not catalyst.openova.io/v1"),
     ("G3.wizard-groups-entries", "fall", (GROUPS_TS,), "lines \"{ id: '<id>'\" in the GROUPS list"),
     ("G3.hand-seed-blueprints", "fall", (HAND_SEED,), "lines \"kind: Blueprint\"; 0 when line 1 names generate-catalog.py"),
-    ("G3.storefront-seed-rows", "cap", (SEED_GO,), "rows of seedAppRows plus rows of systemApps"),
+    ("G3.storefront-seed-rows", "cap", (SEED_GO,), "rows of seedAppRows (0 when it calls mustStorefrontRows()) plus rows of systemApps"),
     ("G3.provisioning-map-keys", "cap", (APPS_GO,), "keys of KnownApps"),
     ("G4.bp-literal-lines-api", "fall", (GO_API,), "lines of non-test .go files holding a literal \"bp-<name>\""),
     ("G4.bp-literal-lines-controllers", "fall", (GO_CONTROLLERS,), "the same as G4.bp-literal-lines-api"),
@@ -190,7 +190,7 @@ def measure_lists(root, c):
         system = [line for line in block(seed, "\tsystemApps := []store.App{", "\t}", SEED_GO) if row.match(line)]
         sold = set(m.group(1) for m in map(re.compile(r'^\t\t"([a-z0-9-]+)": +true').match,
                                          block(seed, "func DeployableAppSlugs()", "}", SEED_GO)) if m)
-        if not app_rows or not sold:
+        if not (app_rows or any(x.endswith(" mustStorefrontRows()") for x in block(seed, "func seedAppRows(", "}", SEED_GO))) or not sold:
             raise Unreadable("%s: seedAppRows or DeployableAppSlugs has no entry" % SEED_GO)
         c["G3.storefront-seed-rows"] = len(app_rows) + len(system)
         c["G9.coming-soon-rows"] = sum(s not in sold for s in app_rows)
@@ -560,8 +560,8 @@ def self_test():
          "raise the baseline to 1")
     case("rise: a function test that is removed fails", lambda r: (put(r, FT, FUNCTION_TEST), run(r, "write"),
          os.remove(os.path.join(r, FT))), 1, "FAIL G6.function-test-charts fell")
-    case("cap: a storefront count below its baseline passes with a note", lambda r: edit(
-        r, SEED_GO, '\t\t{Slug: "later", Name: "L"},\n', ""), 0, "note G3.storefront-seed-rows")
+    case("cap: generated rows count 0 and a count below its baseline is a note", lambda r: edit(r, SEED_GO,
+        '[]store.App{\n\t\t{Slug: "sold", Name: "S"},\n\t\t{Slug: "later", Name: "L"},\n\t}\n', 'mustStorefrontRows()\n'), 0, "note G3.storefront-seed-rows")
     case("a missing source with a baseline above 0 judges nothing", lambda r: os.remove(os.path.join(r, APPS_GO)), 2,
          "a source it reads is missing")
     case("a missing baseline judges nothing", lambda r: os.remove(os.path.join(r, BASELINE)), 2, "does not exist")
