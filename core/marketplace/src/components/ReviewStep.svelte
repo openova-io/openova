@@ -1,20 +1,20 @@
 <script lang="ts">
-  import { getPlans, getApps, getAddons, getQuote, type Plan, type App, type AddOn, type QuoteResponse } from '../lib/api';
-  import { readCart, setPlan, setPackage, setOverage } from '../lib/cart';
-  import { formatOMR, formatOMRAmount } from '../lib/currency';
-  import { chargebackBaseURL } from '../lib/config';
+  import { getApps, getQuote, NO_PACKAGE_MESSAGE, type App, type AddOn, type QuoteResponse } from '../lib/api';
+  import { readCart, setPackage, setOverage, settleCart } from '../lib/cart';
+  import { formatOMR } from '../lib/currency';
   import { documentQuote, overageSummary, quoteRequestFor, quoteable, lineAmountLabel, QUOTE_STRINGS } from '../lib/quote';
   import {
-    catalogPlanIdForPackage,
     drTopologyFor,
     funnelAddonsFor,
     growModelFor,
     growSelectionFor,
     documentOf,
+    hideOnError,
     loadPublicPackages,
     packageCapacity,
     packageForCart,
     packageSpecsLine,
+    planIdForPackage,
     pruneAddonsForPackage,
     readableOn,
     skuTail,
@@ -25,47 +25,40 @@
     type PublicPackages,
   } from '../lib/packages';
 
-  // One row of the plan picker. With the BSS document every option IS a
-  // package of the document — in its order, with its price, shape, icon and
-  // accent — and a catalog plan the document does not publish is not shown.
-  // Without the document the options are the catalog plans, as before.
+  // One row of the plan picker: a package of the offer — in its order, with
+  // its price, shape, icon and accent. The storefront holds no plan list of
+  // its own; without the offer there is nothing to pick.
   type PlanOption = {
     id: string;
     slug: string;
     name: string;
     popular: boolean;
-    pkg: PublicPackage | null;
-    plan: Plan | null;
+    pkg: PublicPackage;
   };
 
   let cart = $state(readCart());
-  let plans = $state<Plan[]>([]);
   let apps = $state<App[]>([]);
   let addons = $state<AddOn[]>([]);
-  // #6971 — the raw catalog list and the BSS package document, kept so a plan
-  // change here can re-derive the add-on list for the new package. Null
-  // document → `addons` is the catalog list, exactly as before.
-  let catalogAddons = $state<AddOn[]>([]);
+  // The offer, kept so a plan change here can re-derive the add-on list for
+  // the new package.
   let doc = $state<PublicPackages | null>(null);
   let loading = $state(true);
+  // A sentence for a page that has nothing to price: the offer could not be
+  // read, the cart names no package, or a stored cart was emptied.
+  let planNotice = $state<string | null>(null);
   let concurrency = $state<'small' | 'medium' | 'large'>('small');
 
-  const planOptions = $derived.by((): PlanOption[] => {
-    if (doc) {
-      return doc.packages.map(pkg => ({
-        id: catalogPlanIdForPackage(pkg, plans),
-        slug: skuTail(pkg.sku),
-        name: pkg.name,
-        popular: pkg.recommended === true,
-        pkg,
-        plan: plans.find(p => p.id === catalogPlanIdForPackage(pkg, plans)) ?? null,
-      }));
-    }
-    return plans.map(p => ({ id: p.id, slug: p.slug, name: p.name, popular: Boolean(p.popular), pkg: null, plan: p }));
-  });
+  const planOptions = $derived.by((): PlanOption[] =>
+    (doc?.packages ?? []).map(pkg => ({
+      id: planIdForPackage(pkg),
+      slug: skuTail(pkg.sku),
+      name: pkg.name,
+      popular: pkg.recommended === true,
+      pkg,
+    })),
+  );
   const selectedPlan = $derived(
-    (doc && cart.packageSku ? planOptions.find(o => o.pkg?.sku === cart.packageSku) : undefined)
-      ?? planOptions.find(o => o.id === cart.plan),
+    cart.packageSku ? planOptions.find(o => o.pkg.sku === cart.packageSku) : undefined,
   );
   const selectedPackage = $derived(selectedPlan?.pkg ?? null);
   const selectedApps = $derived(apps.filter(a => cart.apps.includes(a.id)));
@@ -101,21 +94,20 @@
   const replicaRegion = $derived(regionLabel(pgConfig.replica_region));
 
   // #6971 — every figure in the cost sidebar comes from POST /billing/quote,
-  // the pricing seam /billing/checkout bills through: the plan (from the BSS
-  // package or the catalog), one line per add-on in the cart's list (a BSS
-  // SKU from the package's cell, a catalog id from /catalog/addons,
-  // "Included" when the package already has it), the topology surcharge and
-  // the total. The package table, this page, the checkout and the receipt
+  // the pricing seam /billing/checkout bills through: the package, one line
+  // per add-on SKU in the cart's list ("Included" when the package already
+  // has it), the topology surcharge and the total. The package table, this page, the checkout and the receipt
   // therefore show ONE number; nothing here sums money. Re-quoted whenever a
   // priced input changes (changePlan / toggleAddon rewrite `cart`); when the
   // quote is unavailable the total says so.
   let quote = $state<QuoteResponse | null>(null);
   let quoteError = $state<string | null>(null);
   $effect(() => {
-    // With the document in hand the grow fields are made consistent with the
-    // package first (a package that cannot grow is quoted capped).
+    // Nothing is priced before the offer is in hand: the cart is settled
+    // against it first, and the grow fields are made consistent with the
+    // package (a package that cannot grow is quoted capped).
     const req = quoteRequestFor(cart, doc);
-    if (!quoteable(req)) { quote = null; quoteError = null; return; }
+    if (!doc || !quoteable(req)) { quote = null; quoteError = null; return; }
     let stale = false;
     getQuote(req)
       .then(q => { if (!stale) { quote = q; quoteError = null; } })
@@ -123,7 +115,7 @@
     return () => { stale = true; };
   });
   // When the quote cannot answer (billing 503s "prices unavailable" while
-  // /plans priced the same cart from the same document a step ago), the
+  // /plans priced the same cart from the same offer a step ago), the
   // sidebar prices it from that document by the quote's own rules
   // (quote.ts::documentQuote) and says so; checkout still bills through the
   // quote. Unavailable only when neither can price it.
@@ -180,35 +172,18 @@
     { id: 'large' as const, label: 'High', multiplier: 2.2 },
   ];
 
-  // Plan slug → capacity in numeric units: the catalog's shape, used ONLY when
-  // there is no package document (today's fallback).
-  const planCapMap: Record<string, PackageCapacity> = {
-    s: { ram: 4096, cpu: 2000, disk: 25 },
-    m: { ram: 8192, cpu: 4000, disk: 50 },
-    l: { ram: 16384, cpu: 8000, disk: 100 },
-    xl: { ram: 32768, cpu: 16000, disk: 200 },
-    flexi: { ram: 65536, cpu: 32000, disk: 500 },
-  };
-
-  // #6971 — ONE shape source for this page: the package document's `shape`
+  // #6971 — ONE shape source for this page: the offer package's `shape`
   // (packageCapacity) feeds the plan cards' price + specs, the headroom ring
-  // and the "fits your N apps" hint alike; the catalog shape is the fallback
-  // without a document.
+  // and the "fits your N apps" hint alike. A package without a shape has no
+  // capacity to compare against.
   function capFor(opt: PlanOption): PackageCapacity {
-    const fromDoc = opt.pkg ? packageCapacity(opt.pkg) : null;
-    return fromDoc ?? planCapMap[opt.slug] ?? { ram: 0, cpu: 0, disk: 0 };
+    return packageCapacity(opt.pkg) ?? { ram: 0, cpu: 0, disk: 0 };
   }
   function priceLineFor(opt: PlanOption): string {
-    if (opt.pkg) return opt.pkg.price_month;
-    return opt.plan ? formatOMRAmount(opt.plan.monthly_price) : '';
+    return opt.pkg.price_month;
   }
   function specsLineFor(opt: PlanOption): string {
-    if (opt.pkg) {
-      const line = packageSpecsLine(opt.pkg);
-      if (line) return line;
-    }
-    const r = opt.plan?.resources;
-    return r ? `${r.cpu} · ${r.memory} · ${r.storage}` : '';
+    return packageSpecsLine(opt.pkg) ?? '';
   }
   /** The accent custom properties for a package option; empty without one. */
   function accentStyle(pkg: PublicPackage | null): string {
@@ -228,17 +203,17 @@
   );
 
   const planCap = $derived(selectedPlan ? capFor(selectedPlan) : { ram: 0, cpu: 0, disk: 0 });
+  // A package that states no shape has nothing to measure the stack against:
+  // no gauge and no "fits" note, rather than a green 0 % of 0 MiB.
+  const planSized = $derived(planCap.ram > 0 && planCap.cpu > 0 && planCap.disk > 0);
   const ramPct = $derived(planCap.ram > 0 ? Math.round((grossRam / planCap.ram) * 100) : 0);
   const cpuPct = $derived(planCap.cpu > 0 ? Math.round((grossCpu / planCap.cpu) * 100) : 0);
   const diskPct = $derived(planCap.disk > 0 ? Math.round((grossDisk / planCap.disk) * 100) : 0);
   const maxPct = $derived(Math.max(ramPct, cpuPct, diskPct));
 
-  // Find the smallest plan that fits — the plans in the document's order
-  // (by shape) when there is one, else the catalog's fixed ladder.
+  // Find the smallest package that fits, by the offer's shapes.
   const suggestedPlan = $derived.by(() => {
-    const ordered: PlanOption[] = doc
-      ? [...planOptions].filter(p => capFor(p).ram > 0).sort((a, b) => capFor(a).ram - capFor(b).ram)
-      : ['s', 'm', 'l', 'xl', 'flexi'].map(slug => planOptions.find(p => p.slug === slug)).filter((p): p is PlanOption => Boolean(p));
+    const ordered = [...planOptions].filter(p => capFor(p).ram > 0).sort((a, b) => capFor(a).ram - capFor(b).ram);
     for (const plan of ordered) {
       const cap = capFor(plan);
       if (grossRam <= cap.ram && grossCpu <= cap.cpu && grossDisk <= cap.disk) return plan;
@@ -256,81 +231,62 @@
     return 'XL';
   });
 
-  // #6971 — the add-on list the cart's ids resolve against: the catalog list,
-  // or, with the BSS document and a package to stand on, that package's
-  // optional features plus the catalog add-ons with no BSS twin. Same shape,
-  // same arithmetic below.
-  function addonsForCart(catalog: AddOn[], d: PublicPackages | null): AddOn[] {
-    const pkg = d ? packageForCart(d, cart) : null;
-    return d && pkg ? funnelAddonsFor(d, pkg.sku).addons : catalog;
-  }
-
+  // The offer and the apps load together. The stored cart is settled against
+  // the offer first (settleCart): a cart from before the offer is re-priced
+  // onto its package or emptied with a plain sentence — it is never priced or
+  // sent without a package.
   $effect(() => {
-    Promise.all([getPlans(), getApps(), getAddons(), loadPublicPackages(chargebackBaseURL()).then(documentOf)])
-      .then(([p, a, ad, d]) => {
-        plans = p;
+    Promise.all([getApps().catch(() => [] as App[]), loadPublicPackages().then(documentOf)])
+      .then(([a, d]) => {
         apps = a.filter(x => !x.system);
-        catalogAddons = ad;
         doc = d;
-        const pkg = d ? packageForCart(d, cart) : null;
-        if (d && pkg) {
-          // With a document the cart's add-ons are BSS SKUs this package
-          // sells; a catalog id from before the document existed is carried
-          // over to its BSS twin or dropped (it is not in the price book).
-          const pruned = pruneAddonsForPackage(d, pkg.sku, cart.addons, ad);
-          if (pruned.join('\u0000') !== cart.addons.join('\u0000')) {
-            cart = setPackage({
-              planId: cart.plan || catalogPlanIdForPackage(pkg, p),
-              planName: pkg.name,
-              packageSku: pkg.sku,
-              addons: pruned,
-            });
-          }
+        if (!d) { planNotice = PACKAGE_STRINGS.pricesUnavailable; loading = false; return; }
+        const settled = settleCart(d);
+        cart = settled.cart;
+        const pkg = packageForCart(d, cart);
+        if (pkg) {
+          planNotice = null;
+          addons = funnelAddonsFor(d, pkg.sku).addons;
+        } else {
+          planNotice = settled.reset ? settled.message : NO_PACKAGE_MESSAGE;
+          addons = [];
         }
-        addons = addonsForCart(ad, d);
         // A grow choice the package cannot honour (XL, or a package switched
         // to since) is capped here, so the checkout POST — built from the
         // cart — carries what this page quoted.
-        if (cart.overageMode === 'grow' && growSelectionFor(d, cart.packageSku, cart).mode === 'capped' && d) {
+        if (cart.overageMode === 'grow' && growSelectionFor(d, cart.packageSku, cart).mode === 'capped') {
           cart = setOverage({ mode: 'capped' });
         }
         loading = false;
       })
-      .catch(() => { loading = false; });
+      .catch(() => { planNotice = PACKAGE_STRINGS.pricesUnavailable; loading = false; });
   });
 
-  // A plan change here is a package change when the document is in hand: stamp
-  // the matching package, drop a BSS add-on the new package no longer offers
-  // as optional, and re-derive the add-on list. Without the document it is
-  // today's setPlan.
+  // A plan change here is a package change: stamp the package, drop an add-on
+  // the new package no longer sells, and re-derive the add-on list.
   function changePlan(plan: PlanOption) {
+    if (!doc) return;
     const pkg = plan.pkg;
-    if (doc && pkg) {
-      cart = setPackage({
-        planId: plan.id,
-        planName: pkg.name,
-        packageSku: pkg.sku,
-        addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons, catalogAddons),
-      });
-      addons = funnelAddonsFor(doc, pkg.sku).addons;
-    } else {
-      cart = setPlan(plan.id, plan.name);
-    }
+    cart = setPackage({
+      planId: planIdForPackage(pkg),
+      planName: pkg.name,
+      packageSku: pkg.sku,
+      addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons),
+    });
+    addons = funnelAddonsFor(doc, pkg.sku).addons;
+    planNotice = null;
   }
 
-  // #85 — shared helper. `formatOMRAmount` is used where the "OMR" label is
-  // already rendered as a separate span (plan-opt-price hero); `formatOMR`
-  // prefixes "OMR " and is used everywhere else so every baisa figure in the
-  // review sidebar matches the checkout and the console.
+  // #85 — `formatOMR` prefixes "OMR " so every baisa figure in the review
+  // sidebar matches the checkout and the console.
 
   function upgradePlan() {
     if (suggestedPlan) changePlan(suggestedPlan);
   }
 
-  // The chosen add-ons, for the summary: from the add-on list the cart's ids
-  // resolve against (the package's BSS add-ons with the document's icons, or
-  // the catalog list without a document). Nothing is picked here — the
-  // summary links back to the Add-ons step.
+  // The chosen add-ons, for the summary: from the package's add-on list with
+  // the offer's icons. Nothing is picked here — the summary links back to the
+  // Add-ons step.
   const chosenAddons = $derived(addons.filter(a => !a.included && cart.addons.includes(a.id)));
   function addonImage(a: AddOn): PackageIcon | null {
     return a.image ?? null;
@@ -400,7 +356,7 @@
         <section class="rv-section">
           <div class="rv-head">
             <h2>Plan</h2>
-            {#if selectedApps.length > 0 && selectedPlan}
+            {#if selectedApps.length > 0 && selectedPlan && planSized}
               <span class="rv-note {maxPct > 100 ? 'rv-warn' : ''}">
                 {#if maxPct > 100}
                   Upgrade recommended
@@ -412,13 +368,16 @@
               <span class="rv-note">Recommended: {recommendedPlan}</span>
             {/if}
           </div>
+          {#if planNotice}
+            <p class="plan-notice" data-testid="review-plan-notice" role="status">{planNotice}</p>
+          {/if}
           <div class="plan-row" style="--plan-cols: {Math.max(planOptions.length, 1)}" data-testid="review-plan-row">
-            {#each planOptions as plan (plan.pkg?.sku ?? plan.id)}
+            {#each planOptions as plan (plan.pkg.sku)}
               {@const isChecked = selectedPlan === plan}
               <label
-                class="plan-option {plan.popular ? 'popular' : ''} {isChecked ? 'checked' : ''} {suggestedPlan === plan && maxPct > 100 ? 'suggested' : ''} {plan.pkg?.accent ? 'has-accent' : ''}"
+                class="plan-option {plan.popular ? 'popular' : ''} {isChecked ? 'checked' : ''} {suggestedPlan === plan && maxPct > 100 ? 'suggested' : ''} {plan.pkg.accent ? 'has-accent' : ''}"
                 style={accentStyle(plan.pkg)}
-                data-testid="review-plan-{plan.pkg?.sku ?? plan.id}"
+                data-testid="review-plan-{plan.pkg.sku}"
               >
                 <input
                   type="radio"
@@ -429,19 +388,15 @@
                 />
                 <span class="plan-opt-body">
                   <span class="plan-opt-head">
-                    {#if plan.pkg?.icon}
+                    {#if plan.pkg.icon}
                       <span class="plan-opt-icon" style={plan.pkg.icon.bg ? `background: ${plan.pkg.icon.bg}` : ''}>
-                        <img src={plan.pkg.icon.src} alt="" width="16" height="16" loading="lazy" decoding="async" />
+                        <img src={plan.pkg.icon.src} alt="" width="16" height="16" loading="lazy" decoding="async" use:hideOnError />
                       </span>
                     {/if}
                     <span class="plan-opt-name">{plan.name}</span>
                   </span>
                   <span class="plan-opt-price">
-                    {#if !plan.pkg && (plan.slug === 'flexi' || plan.name === 'Flexi')}
-                      <strong>2</strong> OMR/CU/mo
-                    {:else}
-                      <strong>{priceLineFor(plan)}</strong> OMR/mo
-                    {/if}
+                    <strong>{priceLineFor(plan)}</strong> OMR/mo
                   </span>
                   <span class="plan-opt-specs" data-testid="review-plan-specs-{plan.id}">{specsLineFor(plan)}</span>
                 </span>
@@ -470,7 +425,9 @@
               {/each}
             </div>
 
-            {#if selectedPlan && selectedApps.length > 0}
+            {#if selectedPlan && !planSized}
+              <p class="cs-hint" data-testid="review-cap-unsized">{PACKAGE_STRINGS.noCapacity}</p>
+            {:else if selectedPlan && selectedApps.length > 0}
               {@const gaugeColor = maxPct > 100 ? '#EF4444' : maxPct >= 80 ? '#F59E0B' : '#22C55E'}
               {@const dashArray = `${Math.min(maxPct, 100) * 2.51327} ${251.327 - Math.min(maxPct, 100) * 2.51327}`}
               <div class="capacity-compact">
@@ -602,7 +559,7 @@
             <div class="sum-pkg {selectedPackage.accent ? 'has-accent' : ''}" style={accentStyle(selectedPackage)} data-testid="review-package-summary">
               {#if selectedPackage.icon}
                 <span class="sum-icon" style={selectedPackage.icon.bg ? `background: ${selectedPackage.icon.bg}` : ''}>
-                  <img src={selectedPackage.icon.src} alt="" width="22" height="22" loading="lazy" decoding="async" />
+                  <img src={selectedPackage.icon.src} alt="" width="22" height="22" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {/if}
               <span class="sum-name">{PACKAGE_STRINGS.ladder.packageLine(selectedPackage.name)}</span>
@@ -617,7 +574,7 @@
                 <li class="sum-item" data-testid="review-addon-{addon.id}">
                   {#if img}
                     <span class="sum-icon small" style={img.bg ? `background: ${img.bg}` : ''}>
-                      <img src={img.src} alt="" width="16" height="16" loading="lazy" decoding="async" />
+                      <img src={img.src} alt="" width="16" height="16" loading="lazy" decoding="async" use:hideOnError />
                     </span>
                   {/if}
                   <span class="sum-item-name">{addon.name}</span>
@@ -637,7 +594,7 @@
                   <li class="sum-floor-item">
                     {#if f.icon}
                       <span class="sum-icon tiny" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                        <img src={f.icon.src} alt="" width="13" height="13" loading="lazy" decoding="async" />
+                        <img src={f.icon.src} alt="" width="13" height="13" loading="lazy" decoding="async" use:hideOnError />
                       </span>
                     {/if}
                     <span>{f.name}</span>
@@ -809,7 +766,7 @@
   .stack-empty { text-align: center; padding: 2rem; color: var(--color-text-dim); }
   .stack-empty a { color: var(--color-accent); text-decoration: none; font-weight: 600; }
 
-  /* Plan row — one card per package (or catalog plan) in one line */
+  /* Plan row — one card per offer package in one line */
   .plan-row {
     display: grid;
     grid-template-columns: repeat(var(--plan-cols, 5), minmax(0, 1fr));
@@ -926,6 +883,7 @@
   }
   .cs-upgrade:hover { filter: brightness(0.9); }
   .cs-hint { color: var(--color-text-dim); font-size: 0.82rem; text-align: center; padding: 0.5rem; margin: 0; }
+  .plan-notice { color: #EF4444; font-size: 0.82rem; margin: 0 0 0.5rem; line-height: 1.4; }
 
   /* Two-column row for Expected Usage + Workspace */
   .rv-two-col {

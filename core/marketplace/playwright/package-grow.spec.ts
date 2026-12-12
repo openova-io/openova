@@ -7,8 +7,9 @@
 // cheaper). DR (active-passive) is included on XL and, on S / M / L, available
 // only with Grow, the standby billed as usage.
 //
-// Renders the REAL pages against `npm run build && npm run preview`, the BSS
-// document mocked via page.route() — fixtures/public-packages-v4-grow.json is
+// Renders the REAL pages against `npm run build && npm run preview`, the offer
+// stubbed at the storefront's own /api/billing/offer (offer-stub.ts) —
+// fixtures/public-packages-v4-grow.json is
 // the v3 document plus `packages[].grow` (ceiling + overage_rates) on all four
 // packages (XL's ceiling is its own headline: it cannot grow) and DR
 // `grow_only` cells on S / M / L. package-ladder.spec.ts keeps the v2 / v3
@@ -21,20 +22,13 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { MARKETPLACE_ORIGIN, atMarketplaceHost, readFixture, stubOffer } from './offer-stub'
 
-const CHARGEBACK = 'https://chargeback.t99.omani.works'
-const PACKAGES_URL = `${CHARGEBACK}/api/v1/public/packages`
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-const FIXTURE_V4 = JSON.parse(readFileSync(join(HERE, '..', 'fixtures', 'public-packages-v4-grow.json'), 'utf8'))
-const FIXTURE_V3 = JSON.parse(readFileSync(join(HERE, '..', 'fixtures', 'public-packages-v3-icons.json'), 'utf8'))
+const FIXTURE_V4 = readFixture('public-packages-v4-grow.json')
+const FIXTURE_V3 = readFixture('public-packages-v3-icons.json')
 const SHOTS = join(HERE, '..', '..', '..', 'docs', 'ledger', 'screenshots')
 
-const CATALOG_PLANS = [
-  { id: 's', slug: 's', name: 'S', cpu: '1 vCPU', memory: '2 GB', storage: '25 GB', price_omr: 2.49, popular: false, features: [], description: '' },
-  { id: 'm', slug: 'm', name: 'M', cpu: '2 vCPU', memory: '4 GB', storage: '50 GB', price_omr: 4.49, popular: true, features: [], description: '' },
-  { id: 'l', slug: 'l', name: 'L', cpu: '4 vCPU', memory: '8 GB', storage: '100 GB', price_omr: 7.99, popular: false, features: [], description: '' },
-  { id: 'xl', slug: 'xl', name: 'XL', cpu: '8 vCPU', memory: '16 GB', storage: '250 GB', price_omr: 13.99, popular: false, features: [], description: '' },
-]
 const APPS = [
   { id: '1', name: 'WordPress', slug: 'wordpress', tagline: 'Website & blog platform', description: 'Blogs and sites.', category: 'cms', icon: 'W', color: '#21759b', free: true, features: [], website: '', license: 'GPL-2.0', system: false, kind: 'business', deployable: true, dependencies: [] },
 ]
@@ -43,21 +37,8 @@ function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v))
 }
 
-async function pointAtChargeback(page: Page): Promise<void> {
-  await page.addInitScript((url) => {
-    ;(window as any).__ORG_CHARGEBACK_URL__ = url
-  }, CHARGEBACK)
-}
-
 async function mockPackages(page: Page, body: unknown = FIXTURE_V4): Promise<void> {
-  await page.route(PACKAGES_URL, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=60' },
-      body: JSON.stringify(body),
-    }),
-  )
+  await stubOffer(page, 200, body)
 }
 
 const ICON_DIR = join(HERE, 'fixtures', 'icons')
@@ -78,8 +59,6 @@ async function mockIcons(page: Page): Promise<void> {
 }
 
 async function mockCatalog(page: Page): Promise<void> {
-  await page.route('**/api/catalog/plans**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG_PLANS) }))
-  await page.route('**/api/catalog/addons', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }))
   await page.route('**/api/catalog/apps**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(APPS) }))
   await page.route('**/api/catalog/industries', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }))
   await page.route('**/api/catalog/regions', (route) =>
@@ -172,7 +151,6 @@ test.describe('grow mode on the wizard (#6971, document v4)', () => {
   test.beforeEach(async ({ page }) => {
     await mockCatalog(page)
     await mockIcons(page)
-    await pointAtChargeback(page)
   })
 
   // The grow information is a GROUP of the table — "When you reach your
@@ -480,15 +458,18 @@ test.describe('grow mode on the wizard (#6971, document v4)', () => {
   })
 })
 
+// The screenshots load the pages as the Sovereign's marketplace host, so the
+// package icons resolve against its chargeback host and are drawn.
 test.describe('grow screenshots (#6971)', () => {
+  test.use({ baseURL: MARKETPLACE_ORIGIN })
   for (const [width, scheme] of [[1400, 'light'], [400, 'light'], [1400, 'dark'], [400, 'dark']] as const) {
     test(`addons grow block, bcp and review at ${width}px, ${scheme}`, async ({ page }) => {
       test.setTimeout(60_000)
       await page.emulateMedia({ colorScheme: scheme })
+      await atMarketplaceHost(page)
       await mockCatalog(page)
       await mockIcons(page)
       await mockQuote(page)
-      await pointAtChargeback(page)
       await mockPackages(page)
       await seedCart(page, {
         addons: ['addon.backup', 'addon.domain'],
@@ -533,13 +514,14 @@ test.describe('grow screenshots (#6971)', () => {
 // The founder's walk of /plans: the floor and the grow information are rows
 // of the table, the cards right under the subtitle.
 test.describe('ladder rows screenshots (#6971)', () => {
+  test.use({ baseURL: MARKETPLACE_ORIGIN })
   for (const [width, scheme] of [[1400, 'light'], [1400, 'dark'], [1700, 'light'], [1700, 'dark'], [400, 'light']] as const) {
     test(`plans at ${width}px, ${scheme}: top of page and the grow group`, async ({ page }) => {
       test.setTimeout(60_000)
       await page.emulateMedia({ colorScheme: scheme })
+      await atMarketplaceHost(page)
       await mockCatalog(page)
       await mockIcons(page)
-      await pointAtChargeback(page)
       await mockPackages(page)
       await page.setViewportSize({ width, height: 900 })
       await page.goto('/plans')

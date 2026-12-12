@@ -1,18 +1,25 @@
+import { NO_PACKAGE_MESSAGE } from './api';
+import {
+  PACKAGE_STRINGS,
+  packageForCart,
+  planIdForPackage,
+  pruneAddonsForPackage,
+  skuTail,
+  type PublicPackages,
+} from './packages';
+
 export interface CartState {
   plan: string | null;
   planName: string;
-  // One list for every add-on the customer picked on /addons. Ids are catalog
-  // add-on ids, or — when the Sovereign's BSS publishes the package document
-  // (#6971) — BSS add-on SKUs such as `addon.backup`, since the chosen
-  // package's optional features ARE that step's add-ons. Review, Checkout and
-  // both POSTs treat the list the same either way.
+  // One list for every add-on the customer picked on /addons: the offer's
+  // add-on SKUs such as `addon.backup`, since the chosen package's optional
+  // features ARE that step's add-ons.
   apps: string[];
   addons: string[];
-  // #6971 — the BSS package chosen on the step-1 comparison table (`plan.m`).
-  // `plan` above stays the CATALOG plan id billing resolves
-  // (packages.ts::catalogPlanIdForPackage), exactly as the legacy deck set it;
-  // the sku travels beside it as `package_sku`. Null when the legacy deck (no
-  // BSS) made the choice.
+  // The offer package chosen on the step-1 comparison table (`plan.m`); every
+  // order sends it as `package_sku`, and `plan` above is its tail (`m`). Null
+  // only before a package is chosen, or in a cart stored before the storefront
+  // read the offer — settleCart below re-prices or empties such a cart.
   packageSku: string | null;
   // #6971 — what happens when the Organization reaches its package, chosen on
   // /addons ("When you reach your package"). `capped` (the default): the
@@ -102,24 +109,9 @@ export function toggleApp(appId: string): CartState {
   return cart;
 }
 
-export function setPlan(planId: string, planName?: string): CartState {
-  const cart = readCart();
-  if (cart.plan !== planId) {
-    // #6971 — a plan change made without the package document in hand (the
-    // legacy deck) cannot know which package the new plan stands for, so the
-    // stamp is dropped rather than left pointing at the old package. Steps
-    // that hold the document use setPackage instead.
-    cart.packageSku = null;
-  }
-  cart.plan = planId;
-  if (planName) cart.planName = planName;
-  writeCart(cart);
-  return cart;
-}
-
 /**
- * #6971 — persist a package choice: the catalog plan id billing needs and the
- * display name (exactly what setPlan writes), plus the BSS package sku. Pass
+ * #6971 — persist a package choice: the plan id (the sku's tail), the display
+ * name and the offer package sku. Pass
  * `addons` to replace the add-on list in the same write — the step-1 table
  * and the Review radios use it to drop a BSS add-on the new package no longer
  * offers as optional (packages.ts::pruneAddonsForPackage).
@@ -213,6 +205,81 @@ export function setAppConfig(
 export function clearCart(): void {
   localStorage.removeItem(STORAGE_KEY);
   window.dispatchEvent(new CustomEvent('cart-updated', { detail: defaultCart }));
+}
+
+export const CART_STRINGS = {
+  reset: 'Your earlier selection is no longer offered. Please choose a package again.',
+  /** The cart read at Purchase is not the one the total on the page priced. */
+  changed: 'Your order changed since it was priced. Check the new total, then press Purchase again.',
+} as const;
+
+/** What settleCart did: the cart now names an offer package, or it was emptied. */
+export type SettleResult =
+  | { reset: false; cart: CartState }
+  | { reset: true; cart: CartState; message: string };
+
+/**
+ * Make the stored cart name a package of the offer before any step prices or
+ * sends it. A cart whose stamp is a package of the offer is kept as it is. A
+ * cart without one (stored before the storefront read the offer, or stamped
+ * with a package the offer no longer sells) is re-priced to the package its
+ * plan stands for, by billing's own rule `plan.<plan>`, and its add-ons are
+ * pruned to that package; when no package matches, the cart is emptied and
+ * the result carries the sentence to show. With no offer in hand (null) the
+ * cart is left unchanged and nothing is settled: cartForOrder refuses it.
+ */
+export function settleCart(doc: PublicPackages | null): SettleResult {
+  const cart = readCart();
+  if (!doc) return { reset: false, cart };
+  const pkg = packageForCart(doc, cart);
+  if (pkg) {
+    const addons = pruneAddonsForPackage(doc, pkg.sku, cart.addons);
+    const sameAddons = addons.length === cart.addons.length && addons.every((a, i) => a === cart.addons[i]);
+    if (pkg.sku === cart.packageSku && cart.plan === planIdForPackage(pkg) && sameAddons) return { reset: false, cart };
+    const settled = setPackage({
+      planId: planIdForPackage(pkg),
+      planName: pkg.name,
+      packageSku: pkg.sku,
+      addons,
+    });
+    return { reset: false, cart: settled };
+  }
+  if (!cart.packageSku && !cart.plan) return { reset: false, cart };
+  clearCart();
+  return { reset: true, cart: readCart(), message: CART_STRINGS.reset };
+}
+
+/** The cart as an order may send it, or the sentence that says why it may not. */
+export type OrderCart =
+  | { ok: true; cart: CartState; packageSku: string; planId: string }
+  | { ok: false; cart: CartState; message: string };
+
+/**
+ * Read the stored cart at the moment an order is placed, settle it against
+ * the offer, and hand back the package sku and plan id every order request
+ * carries. A cart that names no package is never sent, nor is any cart while
+ * the offer is unreadable (a stamp cannot be checked against an offer not in
+ * hand): the result carries the sentence to show instead.
+ */
+export function cartForOrder(doc: PublicPackages | null): OrderCart {
+  if (!doc) return { ok: false, cart: readCart(), message: PACKAGE_STRINGS.pricesUnavailable };
+  const settled = settleCart(doc);
+  if (settled.reset) return { ok: false, cart: settled.cart, message: settled.message };
+  const packageSku = settled.cart.packageSku?.trim() ?? '';
+  if (!packageSku) return { ok: false, cart: settled.cart, message: NO_PACKAGE_MESSAGE };
+  return { ok: true, cart: settled.cart, packageSku, planId: skuTail(packageSku) };
+}
+
+/**
+ * Where the tenant made for an order is cached: under the user, the order's
+ * plan id (the package's sku tail, `cartForOrder(...).planId`) and the slug.
+ * A key stored under any other plan id (another package, or the catalog plan
+ * id a cart held before the storefront read the offer) is simply not found,
+ * and a new tenant is made: a tenant made for one package is never reused for
+ * an order of another, whose billing would read the first package's plan.
+ */
+export function tenantCacheKey(userId: string, planId: string, slug: string): string {
+  return `org-tenant:${userId}:${planId}:${slug}`;
 }
 
 export function cartItemCount(cart: CartState): number {

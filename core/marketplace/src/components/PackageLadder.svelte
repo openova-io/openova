@@ -33,7 +33,7 @@
   // stylesheet here would be dropped from the production bundle with the
   // unreachable branch. Its classes are styled by src/styles/package-ladder.css,
   // imported by plans.astro as a page stylesheet (bundled unconditionally).
-  import { PACKAGE_STRINGS as S, type LadderCard, type LadderModel } from '../lib/packages';
+  import { hideOnError, PACKAGE_STRINGS as S, type LadderCard, type LadderModel } from '../lib/packages';
 
   let {
     model,
@@ -175,7 +175,7 @@
               </div>
               {#if card.icon}
                 <span class="ld-card-icon" style={tileStyle(card.icon.bg)}>
-                  <img src={card.icon.src} alt="" width="28" height="28" loading="lazy" decoding="async" data-testid="package-icon-{card.sku}" />
+                  <img use:hideOnError src={card.icon.src} alt="" width="28" height="28" loading="lazy" decoding="async" data-testid="package-icon-{card.sku}" />
                 </span>
               {:else if reserve.icon}
                 <span class="ld-card-icon-slot" aria-hidden="true"></span>
@@ -232,7 +232,7 @@
             <div role="columnheader" class="ld-group" aria-colspan={model.cards.length + 1}>
               <span class="ld-group-label">
                 {#if group.icon}
-                  <img class="ld-group-icon" src={group.icon.src} alt="" width="16" height="16" loading="lazy" decoding="async" />
+                  <img use:hideOnError class="ld-group-icon" src={group.icon.src} alt="" width="16" height="16" loading="lazy" decoding="async" />
                 {/if}
                 <span class="ld-group-name">{group.name}</span>
               </span>
@@ -243,7 +243,7 @@
               <div role="rowheader" class="ld-feature {row.icon ? 'has-ico' : ''}">
                 {#if row.icon}
                   <span class="ld-ico" style={tileStyle(row.icon.bg)}>
-                    <img src={row.icon.src} alt="" width="16" height="16" loading="lazy" decoding="async" />
+                    <img use:hideOnError src={row.icon.src} alt="" width="16" height="16" loading="lazy" decoding="async" />
                   </span>
                 {/if}
                 <span class="ld-feature-text">

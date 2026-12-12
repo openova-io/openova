@@ -23,19 +23,3 @@ export function formatOMR(baisa: number | null | undefined, opts: { signed?: boo
   }
   return `OMR ${formatted}`;
 }
-
-/** omrToBaisa converts a whole-OMR integer into baisa. API-boundary only. */
-export function omrToBaisa(omr: number | null | undefined): number {
-  const n = typeof omr === 'number' && isFinite(omr) ? omr : 0;
-  return Math.round(n * 1000);
-}
-
-/**
- * formatOMRAmount returns only the numeric portion of formatOMR (no "OMR "
- * prefix), e.g. `12.345` — for the plan-card UI where "OMR" is styled as a
- * separate <span> next to the strong price. Still millibaisa precision.
- */
-export function formatOMRAmount(baisa: number | null | undefined): string {
-  const n = typeof baisa === 'number' && isFinite(baisa) ? baisa : 0;
-  return (Math.abs(n) / 1000).toFixed(3);
-}

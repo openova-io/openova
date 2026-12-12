@@ -51,7 +51,9 @@ function mockFetch(...responses: Response[]): ReturnType<typeof vi.fn> {
   return fn;
 }
 
-const CHECKOUT_BODY = { plan_id: 'plan-m', tenant_id: 'org-1', apps: [], subdomain: 'acme' } as any;
+// Every order carries the offer package it buys (the request is refused before
+// any fetch without one), so the 429 paths are exercised with a package.
+const CHECKOUT_BODY = { plan_id: 'm', package_sku: 'plan.m', tenant_id: 'org-1', apps: [], subdomain: 'acme' } as any;
 
 beforeEach(() => {
   localStorage.clear();

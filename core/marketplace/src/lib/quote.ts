@@ -1,29 +1,27 @@
 // quote.ts — the server-priced cart (#6971).
 //
-// Money has ONE source. The S/M/L/XL table on /plans renders from the BSS
-// public packages document; `POST /billing/checkout` prices the order from
-// that same document (core/services/billing/handlers/handlers.go priceOrder).
-// Before this module the /review and /checkout totals were summed in the
-// browser from the catalog plan price, the catalog add-on prices, the cart's
-// snapshot of the package add-on prices and a hardcoded topology surcharge —
-// four lists, none of them the one the order was billed from.
+// Money has ONE source: the offer. The S/M/L/XL table on /plans renders from
+// the offer document billing serves at /api/billing/offer, and
+// `POST /billing/checkout` prices the order from that same offer
+// (core/services/billing/handlers/handlers.go priceOrder).
 //
-// Now both pages ask `POST /billing/quote` (public, creates nothing) with the
-// SAME body the checkout POST will carry, and render every figure from the
-// answer: the plan amount, one line per add-on (BSS SKU or catalog id, with
+// The /review and /checkout pages ask `POST /billing/quote` (public, creates
+// nothing) with the SAME body the checkout POST will carry, and render every
+// figure from the answer: the plan amount, one line per add-on SKU (with
 // "Included" for a redundant one), the topology surcharge and the total.
+// Every body names the offer package (`package_sku`); `plan_id` is its tail.
 // This module shapes that request from the cart and holds the strings; the
 // components do no arithmetic on money.
 
 import type { CartState } from './cart';
 import type { OverageFields, QuoteLine, QuoteRequest, QuoteResponse } from './api';
 import {
-  drTopologyFor,
   growCeilingLine,
   growModelFor,
   growSelectionFor,
   minorUnits,
   PACKAGE_STRINGS,
+  skuTail,
   type PublicPackages,
 } from './packages';
 
@@ -51,18 +49,19 @@ export function topologyFor(cart: CartState): Topology {
 
 /**
  * The quote body — byte-for-byte the pricing fields of the checkout POST
- * (CheckoutStep.svelte handleCheckout): the catalog plan id, the apps, the
- * cart's one add-on list (catalog ids, or the chosen package's optional
- * features as BSS `addon.*` SKUs — the Add-ons step writes both into the
- * same list), the package sku and the topology. Keeping them identical is
- * what makes the quoted total the billed total.
+ * (CheckoutStep.svelte handleCheckout): the package sku and its tail as the
+ * plan id, the apps, the cart's one add-on list (the chosen package's add-on
+ * SKUs), and the topology. Keeping them identical is what makes the quoted
+ * total the billed total. A cart without a package yields an empty
+ * `package_sku`, which quoteable refuses and api.ts never sends.
  */
 export function quoteRequestFor(cart: CartState, doc: PublicPackages | null = null): QuoteRequest {
+  const packageSku = (cart.packageSku ?? '').trim();
   return {
-    plan_id: cart.plan || '',
+    plan_id: packageSku ? skuTail(packageSku) : '',
     apps: cart.apps || [],
     addons: [...(cart.addons || [])],
-    package_sku: cart.packageSku || undefined,
+    package_sku: packageSku,
     topology: topologyFor(cart),
     ...overageFieldsFor(cart, doc),
   };
@@ -122,9 +121,47 @@ export function overageSummary(
   return { mode: 'grow', title: S.reviewGrow, detail };
 }
 
-/** A cart with neither a plan nor a package has nothing to price. */
+/** Only a body that names an offer package is priced (or ever sent). */
 export function quoteable(req: QuoteRequest): boolean {
-  return Boolean(req.plan_id || req.package_sku);
+  return typeof req.package_sku === 'string' && req.package_sku.trim() !== '';
+}
+
+/** The level label billing prices the hot-standby topology against. */
+const DR_ACTIVE_PASSIVE = 'active-passive';
+
+/**
+ * The hot-standby surcharge for a package in minor units, read the way billing
+ * reads it (Document.DRTopology, then drTopologyBaisa, in that order): only the
+ * `dr_topology` level feature counts, and only a cell with a level. Free where
+ * the cell's own level is active-passive; refused unless the level above it
+ * is active-passive; free on a grow-only cell in grow mode (billed as usage);
+ * else the next-level add-on's price — free when a priced line of the cart
+ * already carries that add-on. Null when billing refuses hot standby on this
+ * package. The Topology step's gate (drTopologyFor) also finds a level
+ * feature by its label; it never prices one.
+ */
+export function hotStandbyMinorUnits(
+  doc: PublicPackages,
+  sku: string,
+  overageMode: OverageFields['overage_mode'],
+  lines: ReadonlyArray<QuoteLine>,
+): number | null {
+  const f = doc.features.find(x => x.key === 'dr_topology' && x.kind === 'level');
+  const levels = f?.levels ?? [];
+  const cell = f?.cells[sku];
+  if (!cell) return null;
+  const grow = overageMode === 'grow';
+  // Billing refuses a cell without a level. The grow fixture's grow-only
+  // cells state none (docs/ledger/plan/found/BSS-105.md), so until it states
+  // level 0 such a cell reads free in grow mode and refused when capped.
+  if (cell.level === undefined) return cell.grow_only && grow ? 0 : null;
+  if (cell.level >= levels.length) return null;
+  if (levels[cell.level] === DR_ACTIVE_PASSIVE) return 0;
+  if (levels[cell.level + 1] !== DR_ACTIVE_PASSIVE) return null;
+  if (cell.grow_only && grow) return 0;
+  const next = cell.next_level_addon;
+  if (!next) return null;
+  return lines.some(l => !l.redundant && l.sku === next.addon_sku) ? 0 : minorUnits(next.price_month);
 }
 
 /** What a line's amount cell reads: "Included" for a redundant line, else "+OMR 1.500". */
@@ -141,11 +178,11 @@ export function lineAmountLabel(line: QuoteLine, format: (baisa: number) => stri
  * It is the quote's rules, not a second price list: the package's
  * `price_month`; each cart add-on from the package's own cell (optional → its
  * price, the next level of an included level feature → that add-on's price,
- * an add-on the package includes → 0 and redundant); the topology free when
- * the package includes the active-passive level. Null — the page then says
- * the total is unavailable — whenever the document cannot price the cart the
- * way billing would: the cart has no package of this document, an add-on the
- * package does not sell, or hot-standby on a package without it.
+ * an add-on the package includes → 0 and redundant); the topology by
+ * hotStandbyMinorUnits. Null — the page then says the total is unavailable —
+ * whenever the document cannot price the cart the way billing would: the
+ * cart has no package of this document, an add-on the package does not sell,
+ * or hot standby billing refuses on this package.
  */
 export function documentQuote(doc: PublicPackages | null, cart: CartState): QuoteResponse | null {
   if (!doc || !cart.packageSku) return null;
@@ -176,24 +213,24 @@ export function documentQuote(doc: PublicPackages | null, cart: CartState): Quot
   }
   const topology = topologyFor(cart);
   const overage = overageFieldsFor(cart, doc);
+  let topologyBaisa = 0;
   if (topology === 'active-hot-standby') {
-    // Included on the package, or — on a grow_only cell — in grow mode, the
-    // standby billed as usage after the month (nothing on the monthly total).
-    const dr = drTopologyFor(doc, pkg.sku);
-    if (!dr?.activePassive && !(dr?.growOnly && overage.overage_mode === 'grow')) return null;
+    const surcharge = hotStandbyMinorUnits(doc, pkg.sku, overage.overage_mode, lines);
+    if (surcharge === null) return null;
+    topologyBaisa = surcharge;
   }
   const plan = minorUnits(pkg.price_month);
-  const total = plan + lines.reduce((s, l) => s + l.amount_baisa, 0);
+  const total = plan + topologyBaisa + lines.reduce((s, l) => s + l.amount_baisa, 0);
   return {
     ...overage,
     ...(overage.overage_mode === 'grow' && pkg.grow ? { overage_rates: pkg.grow.overage_rates.map(r => ({ ...r })) } : {}),
     currency: doc.currency,
     price_source: `document:${doc.price_book ?? ''}@${doc.prices_as_of ?? ''}`,
     package_sku: pkg.sku,
-    plan_id: cart.plan || undefined,
+    plan_id: skuTail(pkg.sku),
     plan_amount_baisa: plan,
     topology,
-    topology_amount_baisa: 0,
+    topology_amount_baisa: topologyBaisa,
     lines,
     amount_baisa: total,
     amount_omr: Math.ceil(total / 1000),
