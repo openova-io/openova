@@ -1,0 +1,299 @@
+{{- /*
+The two processes of the fingate image in the Organization's namespace. fingate-api serves the
+accounts API of the definitions' profile on 8443 (mutual TLS: it terminates the TLS the Gateway
+passes through and verifies each partner's client certificate itself) and the authorisation API
+Keycloak's consent step dials on 8081. The registrar signs the partners' client certificates
+through OpenBao and keeps one PartnerClient per partner application, the only object a pod of
+this chart writes. Both read the database binding and the serving certificate as files the
+Secrets Store CSI driver mounts from OpenBao: the chart creates no Secret and puts no credential
+in an environment value. The ServiceAccount, Role and ConfigMap names are fixed, because the
+OpenBao roles and the processes name them, so one release serves one namespace. Unbound, only
+the ServiceAccounts render.
+*/ -}}
+{{- $bindings := include "fingate.bindings" . | fromJsonArray }}
+{{- range $sa := list "fingate-api" "fingate-registrar" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" $ "component" (trimPrefix "fingate-" $sa)) | nindent 4 }}
+automountServiceAccountToken: true
+---
+{{- end }}
+{{- if $bindings }}
+{{- $host := include "fingate.host" . }}
+{{- $issuer := include "fingate.issuer" . }}
+{{- range $b := $bindings }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $.Release.Name }}-{{ $b.alias }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" $) | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $.Values.openbao.addr | quote }}
+    roleName: {{ $.Values.openbao.role | quote }}
+    audience: openbao
+    objects: |
+      {{- range $k := $b.keys }}
+      - objectName: {{ $k | quote }}
+        secretPath: {{ $b.path | quote }}
+        secretKey: {{ $k | quote }}
+      {{- end }}
+---
+{{- end }}
+{{- /*
+The serving certificate of fingate-api, issued by the pki-partner/ issuing CA for the public host
+and the Service's name: the three objects ask the same issue, so the driver makes one request
+per mount. ca.crt is the issuing CA, the chain partners' client certificates are signed under
+and the ledger's serving certificate is issued from.
+*/}}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ .Release.Name }}-tls
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ .Values.openbao.addr | quote }}
+    roleName: {{ .Values.openbao.serverRole | quote }}
+    audience: openbao
+    objects: |
+      {{- range $o := list (list "tls.crt" "certificate") (list "tls.key" "private_key") (list "ca.crt" "issuing_ca") }}
+      - objectName: {{ index $o 0 | quote }}
+        secretPath: "pki-partner/issue/fingate-server"
+        secretKey: {{ index $o 1 | quote }}
+        method: "PUT"
+        secretArgs:
+          common_name: {{ $host | quote }}
+          alt_names: {{ printf "%s.%s.svc" $.Release.Name $.Release.Namespace | quote }}
+      {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fingate-definitions
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" .) | nindent 4 }}
+data:
+  definitions.yaml: |
+    {{- .Values.definitions | toYaml | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fingate-registrar
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "registrar") | nindent 4 }}
+rules:
+  # Exactly registrar.RoleRules() (products/fingate/internal/registrar/role.go); chart/tests/render.sh
+  # compares the two, and guard G-P6 (tools/guards/cmd/product-reads-only) admits these writes on
+  # partnerclients and no other.
+  - apiGroups: [orgs.openova.io]
+    resources: [partnerclients]
+    verbs: [create, get, list, watch, update, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fingate-definitions]
+    verbs: [get, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fingate-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "api") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fingate-definitions]
+    verbs: [get, watch]
+---
+{{- range $c := list "api" "registrar" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fingate-{{ $c }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" $ "component" $c) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fingate-{{ $c }}
+subjects:
+  - kind: ServiceAccount
+    name: fingate-{{ $c }}
+    namespace: {{ $.Release.Namespace }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fingate.selector" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - name: tls
+      port: 8443
+      targetPort: tls
+      protocol: TCP
+    - name: authz
+      port: 8081
+      targetPort: authz
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "fingate.selector" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fingate.labels" (dict "root" . "component" "api") | nindent 8 }}
+        # The CiliumNetworkPolicy org-fence-authz admits Keycloak to port 8081 of these pods.
+        fingate.openova.io/listener: authz
+    spec:
+      serviceAccountName: fingate-api
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ include "fingate.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/fingate-api]
+          args:
+            - --listen=:8443
+            - --authz-listen=:8081
+            - --health-listen=:8080
+            - --cert-file=/tls/tls.crt
+            - --key-file=/tls/tls.key
+            - --client-ca-file=/tls/ca.crt
+            - --ledger-ca-file=/tls/ca.crt
+            - --database-dir=/bindings/db
+            - --namespace={{ .Release.Namespace }}
+            - --profiles-dir=/profiles
+            - --issuer={{ $issuer }}
+            - --jwks-url={{ $issuer }}/protocol/openid-connect/certs
+          ports:
+            - {name: tls, containerPort: 8443, protocol: TCP}
+            - {name: authz, containerPort: 8081, protocol: TCP}
+            - {name: health, containerPort: 8080, protocol: TCP}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.api | nindent 12 }}
+          securityContext:
+            {{- include "fingate.securityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "fingate.dbMount" (dict "bindings" $bindings) | nindent 12 }}
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        {{- include "fingate.dbVolume" (dict "root" . "bindings" $bindings) | nindent 8 }}
+        - name: tls
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ .Release.Name }}-tls
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-registrar
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "registrar") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "fingate.selector" (dict "root" . "component" "registrar") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fingate.labels" (dict "root" . "component" "registrar") | nindent 8 }}
+    spec:
+      serviceAccountName: fingate-registrar
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: registrar
+          image: {{ include "fingate.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/fingate-registrar]
+          args:
+            - --health-listen=:8080
+            - --database-dir=/bindings/db
+            - --namespace={{ .Release.Namespace }}
+            - --profiles-dir=/profiles
+            - --openbao-url={{ .Values.openbao.registrarURL }}
+            - --openbao-role={{ .Values.openbao.registrarRole }}
+            - --openbao-token-file=/var/run/secrets/openbao/token
+          ports:
+            - {name: health, containerPort: 8080, protocol: TCP}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.registrar | nindent 12 }}
+          securityContext:
+            {{- include "fingate.securityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "fingate.dbMount" (dict "bindings" $bindings) | nindent 12 }}
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+      volumes:
+        {{- include "fingate.dbVolume" (dict "root" . "bindings" $bindings) | nindent 8 }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+{{- end }}

@@ -117,7 +117,8 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/chargeback | bp-chargeback, docrender (docrender/chart) | bp-chargeback | unlisted | 13f |
 | products/continuum | bp-continuum | bp-continuum (chart/blueprint.yaml) | listed | 62 |
 | products/cortex | bp-cortex | bp-cortex | listed | - |
-| products/fingate | - | - | - | - |
+| products/fingate | bp-fingate | bp-fingate | listed | - |
+| products/fingate-sandbox | bp-fingate-sandbox | bp-fingate-sandbox | listed | - |
 | products/machine-runner | - | - | - | - |
 | products/openova-flow | - | - | - | - |
 | products/openova-mcp | bp-openova-mcp | bp-openova-mcp | unlisted | 13d |

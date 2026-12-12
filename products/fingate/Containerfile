@@ -1,0 +1,31 @@
+# fingate: the open-banking product of one Organization (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
+# One image carries the four commands: fingate-api (the resource server and the authorisation API
+# Keycloak's consent step dials), fingate-registrar (it signs partner client certificates), and the
+# sandbox ledger with its conformance kit (bp-fingate-sandbox serves the one and its function test
+# runs the other). Built by .github/workflows/build-bp-fingate.yaml with the repository ROOT as the
+# build context.
+#
+# Stage 1 builds the four static binaries and writes the kit's fixture of the sandbox ledger's data
+# set; stage 2 is empty but for them, the API profiles and the CA certificates: no shell, no package
+# manager, a numeric non-root user. The charts name the command of each container, so the image has
+# no entrypoint of its own and nothing needs a shell.
+
+FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+WORKDIR /workspace/products/fingate
+COPY products/fingate/go.mod products/fingate/go.sum ./
+RUN go mod download
+COPY products/fingate/ ./
+RUN for c in fingate-api fingate-registrar fingate-sandbox-ledger fingate-ledger-conformance; do \
+      CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "/out/$c" "./cmd/$c" || exit 1; \
+    done \
+ && mv /out/fingate-sandbox-ledger /out/fingate-ledger \
+ && mkdir -p /out/fixtures \
+ && /out/fingate-ledger --print-kit-fixture > /out/fixtures/kit.json
+
+# The ledger command is installed as /fingate-ledger.
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /out/fingate-api /out/fingate-registrar /out/fingate-ledger /out/fingate-ledger-conformance /
+COPY --from=build /out/fixtures/kit.json /fixtures/kit.json
+COPY products/fingate/profiles/ /profiles/
+USER 65534:65534

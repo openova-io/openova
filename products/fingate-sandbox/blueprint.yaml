@@ -1,0 +1,25 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-fingate-sandbox
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: listed
+  card:
+    title: Open banking sandbox ledger
+    summary: A core-banking ledger with a fixed test data set, for trying the open-banking server of an Organization without a bank's own ledger.
+  # It serves the ledger port of the fingate image over TLS, with a serving certificate of the OpenBao
+  # partner CA for <release>.<namespace>.svc, inside the Organization's namespace only; its function
+  # test runs the ledger conformance kit against it
+  # (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
+  manifests:
+    chart: bp-fingate-sandbox
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}
+  configSchema:
+    type: object
+    additionalProperties: false
+    properties: {}

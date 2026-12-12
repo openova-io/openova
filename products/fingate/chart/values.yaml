@@ -1,0 +1,50 @@
+# bp-fingate. The application controller writes bindings and openova.*; the Organization writes
+# definitions (the configSchema of products/fingate/blueprint.yaml). Unbound, only the
+# ServiceAccounts render.
+
+image:
+  repository: ghcr.io/openova-io/openova/fingate
+  # Pinned by .github/workflows/build-bp-fingate.yaml; empty fails a bound render.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+# bindings.db: the postgres v1 binding of the registrar's and the API's tables, mounted at
+# /bindings/db by the Secrets Store CSI driver from OpenBao.
+bindings: {}
+
+# The definitions document fingate-api and the registrar read from the ConfigMap
+# fingate-definitions: profile, host, ledger, products, partners, bindings.
+definitions: {}
+
+openbao:
+  # The mount driver's address and the role of the database binding.
+  addr: http://openbao.openbao.svc.cluster.local:8200
+  role: workload
+  # The role whose policy issues the serving certificate (pki-partner/issue/fingate-server).
+  serverRole: fingate-server
+  # The registrar's own client of OpenBao: it signs partner certificates over https only.
+  registrarURL: https://openbao.openbao.svc:8200
+  registrarRole: fingate-registrar
+
+identity:
+  # The issuer of the partners' access tokens; empty takes openova.identity.issuerURL.
+  issuerURL: ""
+
+route:
+  # The console Gateway; the organization-controller holds the passthrough listener of
+  # fingate.<the Organization's domain> on it once the Organization lists the label fingate.
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+resources:
+  api:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  registrar:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}

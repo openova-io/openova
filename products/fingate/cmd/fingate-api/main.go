@@ -12,7 +12,7 @@
 // Usage:
 //
 //	fingate-api --cert-file <tls.crt> --key-file <tls.key> --client-ca-file <ca.crt>
-//	    --database-url-file <file> --namespace <namespace> --profiles-dir <folder>
+//	    (--database-url-file <file> | --database-dir <folder>) --namespace <namespace> --profiles-dir <folder>
 //	    --issuer <https address> --jwks-url <https address> [--issuer-ca-file <ca.crt>]
 //	    [--ledger-ca-file <ca.crt>] [--definitions-configmap fingate-definitions]
 //	    [--listen :8443] [--authz-listen :8081] [--health-listen :8080]
@@ -21,6 +21,8 @@
 // mounts them. The server certificate and key are read again on the first handshake after either
 // file changed. --database-url-file names a file that holds the PostgreSQL connection address,
 // as a secrets agent mounts it; the address is never a flag or an environment variable.
+// --database-dir, in place of it, names the folder of a binding of contract postgres v1, one file
+// per key, from which the address is built (store.ConnString).
 // --profiles-dir is the folder that holds one folder per profile; the profile named by the
 // definitions is loaded from it. --issuer is the realm's issuer (rule T3), --jwks-url the address
 // of its key set (rule T2); --issuer-ca-file, when given, holds the only authorities trusted for
@@ -271,7 +273,8 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	certFile := fs.String("cert-file", "", "the PEM file of the server certificate; required")
 	keyFile := fs.String("key-file", "", "the PEM file of the certificate's private key; required")
 	clientCAFile := fs.String("client-ca-file", "", "the PEM file of the authorities that issue client certificates; required")
-	dbFile := fs.String("database-url-file", "", "the file that holds the PostgreSQL connection address; required")
+	dbFile := fs.String("database-url-file", "", "the file that holds the PostgreSQL connection address; this or --database-dir is required")
+	dbDir := fs.String("database-dir", "", "the folder of a binding of contract postgres v1, one file per key; this or --database-url-file is required")
 	namespace := fs.String("namespace", "", "the namespace of the definitions ConfigMap; required")
 	configMap := fs.String("definitions-configmap", definitions.ConfigMapName, "the name of the definitions ConfigMap")
 	profilesDir := fs.String("profiles-dir", "", "the folder that holds one folder per profile; required")
@@ -289,7 +292,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	}
 	var missing []string
 	for _, f := range []struct{ name, value string }{{"cert-file", *certFile}, {"key-file", *keyFile},
-		{"client-ca-file", *clientCAFile}, {"database-url-file", *dbFile}, {"namespace", *namespace},
+		{"client-ca-file", *clientCAFile}, {"database-url-file or --database-dir", *dbFile + *dbDir}, {"namespace", *namespace},
 		{"profiles-dir", *profilesDir}, {"issuer", *issuer}, {"jwks-url", *jwksURL}} {
 		if f.value == "" {
 			missing = append(missing, "--"+f.name)
@@ -328,13 +331,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 			return usage(err)
 		}
 	}
-	raw, err := os.ReadFile(filepath.Clean(*dbFile))
+	dbURL, err := store.Address(*dbFile, *dbDir, "fingate-api")
 	if err != nil {
 		return usage(err)
-	}
-	dbURL := strings.TrimSpace(string(raw))
-	if dbURL == "" {
-		return usage(fmt.Errorf("--database-url-file %s is empty", *dbFile))
 	}
 
 	apiLis, err := net.Listen("tcp", *listen)

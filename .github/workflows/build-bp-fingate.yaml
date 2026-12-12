@@ -1,0 +1,212 @@
+name: Build bp-fingate
+
+# fingate (products/fingate): the open-banking product of one Organization
+# (docs/adr/0034-later-products-ai-hub-and-open-banking.md). One image carries its four commands:
+# bp-fingate (products/fingate/chart) runs fingate-api and fingate-registrar from it, and
+# bp-fingate-sandbox (products/fingate-sandbox/chart) runs the sandbox ledger and, as its function
+# test, the ledger conformance kit. Every image that runs on OpenOva infra is built here from a
+# committed SHA (docs/PRINCIPLES.md #4a), with the flow of build-bp-cortex.yaml: Buildx, the shared
+# signing action, then the promote job pins the new tag in BOTH charts and dispatches
+# blueprint-release for each.
+#
+# The store tests against a real PostgreSQL skip here without a database; the unit tests run, and
+# the built image must print the kit's fixture before anything is pushed.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'products/fingate/cmd/**'
+      - 'products/fingate/internal/**'
+      - 'products/fingate/conformance/**'
+      - 'products/fingate/api/**'
+      - 'products/fingate/profiles/**'
+      - 'products/fingate/go.mod'
+      - 'products/fingate/go.sum'
+      - 'products/fingate/Containerfile'
+      - '.github/workflows/build-bp-fingate.yaml'
+  pull_request:
+    paths:
+      - 'products/fingate/cmd/**'
+      - 'products/fingate/internal/**'
+      - 'products/fingate/conformance/**'
+      - 'products/fingate/api/**'
+      - 'products/fingate/profiles/**'
+      - 'products/fingate/go.mod'
+      - 'products/fingate/go.sum'
+      - 'products/fingate/Containerfile'
+      - '.github/workflows/build-bp-fingate.yaml'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/openova-io/openova/fingate
+  FINGATE_VALUES: products/fingate/chart/values.yaml
+  FINGATE_CHART: products/fingate/chart/Chart.yaml
+  SANDBOX_VALUES: products/fingate-sandbox/chart/values.yaml
+  SANDBOX_CHART: products/fingate-sandbox/chart/Chart.yaml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      # id-token write is required by cosign keyless signing (Sigstore).
+      id-token: write
+    outputs:
+      sha_short: ${{ steps.vars.outputs.sha_short }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set short SHA
+        id: vars
+        run: echo "sha_short=$(echo "$GITHUB_SHA" | head -c 7)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/fingate/go.mod
+          cache-dependency-path: products/fingate/go.sum
+
+      - name: Unit tests
+        working-directory: products/fingate
+        run: go test -count=1 -race ./...
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build the image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: products/fingate/Containerfile
+          load: true
+          push: false
+          tags: fingate:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=fingate
+            org.opencontainers.image.description=Open banking API, partner registrar and sandbox ledger of one Organization
+          # provenance=false: containerd 1.7.x on k3s cannot pull images that carry an attestation
+          # manifest. The bill of materials is attested by the signing action below.
+          provenance: false
+          sbom: false
+
+      # The image has no entrypoint: the charts name each command. The sandbox ledger prints the
+      # kit's fixture and exits 0, so the image starts as its non-root user and carries the binary
+      # and the data set bp-fingate-sandbox names.
+      - name: The built image starts and prints the kit's fixture
+        run: |
+          set -euo pipefail
+          docker run --rm fingate:ci /fingate-ledger --print-kit-fixture > "$RUNNER_TEMP/kit.json"
+          jq -e 'type == "object"' "$RUNNER_TEMP/kit.json" > /dev/null
+
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image the check ran is pushed as it is, not built a second time, so the digest signed
+      # below is the digest of the image that was checked.
+      - name: Push the image
+        id: push
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          docker tag fingate:ci "$REF"
+          docker push "$REF"
+          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
+          case "$digest" in
+          sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::no digest for $REF: $digest"; exit 1 ;;
+          esac
+
+      - name: Sign and attest the image
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.push.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+  promote:
+    # Pin the new tag in both charts and bump each chart's patch version, so blueprint-release
+    # publishes a bp-fingate and a bp-fingate-sandbox that run this image.
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install yq
+        run: |
+          sudo wget -qO /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Pin the image tag in both values.yaml
+        env:
+          SHA_SHORT: ${{ needs.build.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          for values in "${FINGATE_VALUES}" "${SANDBOX_VALUES}"; do
+            yq eval -i ".image.tag = \"${SHA_SHORT}\"" "${values}"
+            yq eval '.image' "${values}"
+          done
+
+      - name: Bump both Chart.yaml patch versions
+        run: |
+          set -euo pipefail
+          for chart in "${FINGATE_CHART}" "${SANDBOX_CHART}"; do
+            current=$(yq eval '.version' "${chart}")
+            IFS='.' read -r major minor patch <<<"${current}"
+            next="${major}.${minor}.$((patch + 1))"
+            yq eval -i ".version = \"${next}\"" "${chart}"
+            echo "${chart}: ${current} -> ${next}"
+          done
+          echo "FINGATE_NEW_VERSION=$(yq eval '.version' "${FINGATE_CHART}")" >> "$GITHUB_ENV"
+          echo "SANDBOX_NEW_VERSION=$(yq eval '.version' "${SANDBOX_CHART}")" >> "$GITHUB_ENV"
+
+      - name: Commit and push chart bump
+        id: deploy_commit
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: |
+            ${{ env.FINGATE_VALUES }}
+            ${{ env.FINGATE_CHART }}
+            ${{ env.SANDBOX_VALUES }}
+            ${{ env.SANDBOX_CHART }}
+          commit-message: "deploy: bump bp-fingate to image ${{ needs.build.outputs.sha_short }} chart ${{ env.FINGATE_NEW_VERSION }}, bp-fingate-sandbox chart ${{ env.SANDBOX_NEW_VERSION }}"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+      # A commit pushed with GITHUB_TOKEN starts no workflow, so blueprint-release is dispatched,
+      # once for each chart.
+      - name: Trigger blueprint-release for both chart bumps
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for blueprint in fingate fingate-sandbox; do
+            gh workflow run blueprint-release.yaml \
+              --repo "${{ github.repository }}" \
+              --ref main \
+              -f blueprint="${blueprint}" \
+              -f tree=products
+          done

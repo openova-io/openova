@@ -1,0 +1,30 @@
+{{- /*
+The route of the public host: a TLS passthrough to fingate-api's 8443, never an HTTPRoute, so the
+partner's client certificate reaches fingate-api. It attaches to the Organization's passthrough
+listener console-tls-<slug>-fingate, which the organization-controller holds while the
+Organization lists the label fingate in spec.tenantPublic.passthroughHosts (catalyst-api adds it
+when the Application is created).
+*/ -}}
+{{- $bindings := include "fingate.bindings" . | fromJsonArray }}
+{{- if $bindings }}
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TLSRoute
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.parentRef.name | quote }}
+      namespace: {{ .Values.route.parentRef.namespace | quote }}
+      {{- with .Values.route.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
+  hostnames:
+    - {{ include "fingate.host" . | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ .Release.Name }}
+          port: 8443
+{{- end }}

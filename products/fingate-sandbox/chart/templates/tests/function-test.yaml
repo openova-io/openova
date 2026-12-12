@@ -1,0 +1,54 @@
+{{- /*
+The function test (docs/RUNBOOKS.md, function tests of a chart): the fingate image's
+fingate-ledger-conformance runs the ledger conformance kit against this release's ledger over TLS,
+trusting it only through the pki-partner/ issuing CA and the name <release>.<namespace>.svc, with the
+kit's fixture of the ledger's test data set, and prints one last line
+"FUNCTION-TEST <pass|fail> <the chart's name> <reason>". It runs as the ledger's ServiceAccount,
+the one the OpenBao role names, to mount the issuing CA; it reads ca.crt only. It ends within 240
+seconds, 60 under the deadline of 300. Nothing renders while the image tag is empty.
+*/ -}}
+{{- if .Values.image.tag }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  labels:
+    {{- include "ledger.labels" (dict "root" . "component" "function-test") | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  serviceAccountName: fingate-ledger
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: function-test
+      image: {{ include "ledger.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: [/fingate-ledger-conformance]
+      args:
+        - --target={{ include "ledger.serverName" . }}:8443
+        - --server-name={{ include "ledger.serverName" . }}
+        - --ca-file=/tls/ca.crt
+        - --fixture=/fixtures/kit.json
+        - --timeout=240s
+        - "--pass-line=FUNCTION-TEST pass {{ .Chart.Name }} "
+        - "--fail-line=FUNCTION-TEST fail {{ .Chart.Name }} "
+      resources:
+        {{- toYaml .Values.resources.functionTest | nindent 8 }}
+      securityContext:
+        {{- include "ledger.securityContext" . | nindent 8 }}
+      volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+  volumes:
+    {{- include "ledger.tlsVolume" . | nindent 4 }}
+{{- end }}

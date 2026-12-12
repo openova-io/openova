@@ -5,7 +5,7 @@
 //
 // Usage:
 //
-//	fingate-registrar --database-url-file <file> --namespace <namespace> --profiles-dir <folder>
+//	fingate-registrar (--database-url-file <file> | --database-dir <folder>) --namespace <namespace> --profiles-dir <folder>
 //	    --openbao-url <https address> --openbao-token-file <file>
 //	    [--openbao-ca-file <ca.crt>] [--openbao-role fingate-registrar]
 //	    [--definitions-configmap fingate-definitions] [--ttl 8760h] [--health-listen :8080]
@@ -72,6 +72,7 @@ import (
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
 	"github.com/openova-io/openova/products/fingate/internal/profile"
 	"github.com/openova-io/openova/products/fingate/internal/registrar"
+	"github.com/openova-io/openova/products/fingate/internal/store"
 )
 
 // listenRetry is the wait before the registrar listens again for new requests after the
@@ -164,7 +165,8 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	fs := flag.NewFlagSet("fingate-registrar", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	healthListen := fs.String("health-listen", ":8080", "the address of /healthz and /readyz, plain HTTP")
-	dbFile := fs.String("database-url-file", "", "the file that holds the PostgreSQL connection address; required")
+	dbFile := fs.String("database-url-file", "", "the file that holds the PostgreSQL connection address; this or --database-dir is required")
+	dbDir := fs.String("database-dir", "", "the folder of a binding of contract postgres v1, one file per key; this or --database-url-file is required")
 	namespace := fs.String("namespace", "", "the namespace of the definitions ConfigMap, of the PartnerClient objects and of the registrar; required")
 	configMap := fs.String("definitions-configmap", definitions.ConfigMapName, "the name of the definitions ConfigMap")
 	profilesDir := fs.String("profiles-dir", "", "the folder that holds one folder per profile; required")
@@ -182,7 +184,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		return usage(fmt.Errorf("unexpected argument %q", fs.Arg(0)))
 	}
 	var missing []string
-	for _, f := range []struct{ name, value string }{{"database-url-file", *dbFile}, {"namespace", *namespace},
+	for _, f := range []struct{ name, value string }{{"database-url-file or --database-dir", *dbFile + *dbDir}, {"namespace", *namespace},
 		{"profiles-dir", *profilesDir}, {"openbao-url", *openbaoURL}, {"openbao-token-file", *tokenFile}} {
 		if f.value == "" {
 			missing = append(missing, "--"+f.name)
@@ -212,13 +214,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if err != nil {
 		return usage(err)
 	}
-	raw, err := os.ReadFile(filepath.Clean(*dbFile))
+	dbURL, err := store.Address(*dbFile, *dbDir, "fingate-registrar")
 	if err != nil {
 		return usage(err)
-	}
-	dbURL := strings.TrimSpace(string(raw))
-	if dbURL == "" {
-		return usage(fmt.Errorf("--database-url-file %s is empty", *dbFile))
 	}
 
 	healthLis, err := net.Listen("tcp", *healthListen)

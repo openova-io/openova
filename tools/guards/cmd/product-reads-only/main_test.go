@@ -65,10 +65,19 @@ func needTools(t *testing.T) {
 	}
 }
 
+// hold makes the guard hold the given charts for the test alone.
+func hold(t *testing.T, list ...string) {
+	t.Helper()
+	was := charts
+	charts = list
+	t.Cleanup(func() { charts = was })
+}
+
 // Each case is a tree: its files, the exit and what the output holds (want)
 // and does not hold (not). Each rule is the one rule a case fails on.
 func TestRunOnATree(t *testing.T) {
 	needTools(t)
+	hold(t, "products/cortex/chart")
 	for _, c := range []struct {
 		name  string
 		files map[string]string
@@ -180,6 +189,7 @@ func TestRunOnATree(t *testing.T) {
 // no Chart.yaml, a chart whose renders hold no object, and a missing tool.
 func TestNothingMeasuredIsNotAPass(t *testing.T) {
 	needTools(t)
+	hold(t, "products/cortex/chart")
 	for _, c := range []struct {
 		name  string
 		files map[string]string
@@ -204,6 +214,78 @@ func TestNothingMeasuredIsNotAPass(t *testing.T) {
 				t.Errorf("stderr lacks %q:\n%s", c.want, errw.String())
 			}
 		})
+	}
+}
+
+// The one admitted write: the rule of the partner registrar's Role that keeps
+// the PartnerClient records, and its read of the definitions.
+const (
+	fingateAt     = "products/fingate/chart/"
+	registrarRule = "  - apiGroups: [orgs.openova.io]\n    resources: [partnerclients]\n    verbs: [create, get, list, watch, update, delete]\n"
+	readRule      = "  - apiGroups: [\"\"]\n    resources: [configmaps]\n    resourceNames: [fingate-definitions]\n    verbs: [get, watch]\n"
+)
+
+func namedRole(kind, name, rules string) string {
+	return "apiVersion: rbac.authorization.k8s.io/v1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nrules:\n" + rules
+}
+
+// The registrar's rule passes only whole, in the Role fingate-registrar of
+// products/fingate/chart; one word more, another role, another chart or a
+// ClusterRole is a finding.
+func TestTheAdmittedWrite(t *testing.T) {
+	needTools(t)
+	hold(t, "products/cortex/chart", "products/fingate/chart")
+	exact := namedRole("Role", "fingate-registrar", registrarRule+readRule)
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		code  int
+		want  []string
+	}{
+		{"the registrar's rule in its Role", map[string]string{fingateAt + "templates/rbac.yaml": exact},
+			0, []string{"OK, 2 renders of 2 product charts, 3 Role"}},
+		{"one verb more", map[string]string{fingateAt + "templates/rbac.yaml": strings.Replace(exact, "delete]", "delete, patch]", 1)},
+			1, []string{`FAIL write-verb products/fingate/chart with the default values: Role fingate-registrar rule 1: verb "patch"`, "4 findings"}},
+		{"one resource more", map[string]string{fingateAt + "templates/rbac.yaml": strings.Replace(exact, "[partnerclients]", "[partnerclients, secrets]", 1)},
+			1, []string{`FAIL write-verb products/fingate/chart with the default values: Role fingate-registrar rule 1: verb "create"`, "3 findings"}},
+		{"the rule in another Role", map[string]string{fingateAt + "templates/rbac.yaml": namedRole("Role", "fingate-api", registrarRule)},
+			1, []string{`FAIL write-verb products/fingate/chart with the default values: Role fingate-api rule 1: verb "create"`, "3 findings"}},
+		{"the Role in another chart", map[string]string{fingateAt + "templates/rbac.yaml": exact, at + "templates/rbac.yaml": namedRole("Role", "fingate-registrar", registrarRule)},
+			1, []string{`FAIL write-verb products/cortex/chart with the default values: Role fingate-registrar rule 1: verb "delete"`, "3 findings"}},
+		{"the rule in a ClusterRole", map[string]string{fingateAt + "templates/rbac.yaml": namedRole("ClusterRole", "fingate-registrar", registrarRule)},
+			1, []string{"FAIL cluster-kind products/fingate/chart with the default values: ClusterRole fingate-registrar: ", `write-verb products/fingate/chart with the default values: ClusterRole fingate-registrar rule 1: verb "update"`, "4 findings"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, at+"Chart.yaml", chartYAML)
+			put(t, root, at+"templates/workload.yaml", clean)
+			put(t, root, fingateAt+"Chart.yaml", "apiVersion: v2\nname: bp-fingate\nversion: 0.1.0\n")
+			for p, text := range c.files {
+				put(t, root, p, text)
+			}
+			var out, errw bytes.Buffer
+			if code := run([]string{"--root", root}, &out, &errw); code != c.code {
+				t.Fatalf("exit %d, want %d\n%s%s", code, c.code, out.String(), errw.String())
+			}
+			for _, w := range c.want {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output lacks %q:\n%s", w, out.String())
+				}
+			}
+		})
+	}
+}
+
+// The charts of the repository pass, all three held: the guard measures the
+// published product charts, not only the trees above.
+func TestTheRepositoryCharts(t *testing.T) {
+	needTools(t)
+	var out, errw bytes.Buffer
+	if code := run(nil, &out, &errw); code != 0 {
+		t.Fatalf("exit %d, want 0\n%s%s", code, out.String(), errw.String())
+	}
+	if want := "of 3 product charts"; !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
 	}
 }
 

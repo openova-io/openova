@@ -193,6 +193,19 @@ path "pki-partner/sign/fingate-partner" {
 }
 {{ end -}}
 
+{{- /* PRD-507 — the serving certificates of bp-fingate (service account
+fingate-api) and its test ledger Blueprint (service account fingate-ledger)
+in an Organization's namespace, role fingate-server, with the PKI on: exactly
+one path, the issue path of role fingate-server of pki-partner/, whose names
+carry the caller's own namespace. A partner trusts fingate's host through the
+same chain it holds its client certificate from, and fingate-api trusts its
+ledger through it. */ -}}
+{{- define "openbao.policy.fingate-server" -}}
+path "pki-partner/issue/fingate-server" {
+  capabilities = ["update"]
+}
+{{ end -}}
+
 {{- /* SEC-290 — the binder Job of a database cluster (platform/secrets-lib,
 openova.dbBinder), with engines.db: it writes the connection of a cluster of
 its own namespace, the static and the dynamic roles of that namespace, and may
@@ -819,6 +832,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- if $drill }}{{ $policies = append $policies "sec-g10-drill" }}{{ end -}}
 {{- if $pki.enabled }}{{ $policies = append $policies "pki-sign-internal" }}{{ end -}}
 {{- if $pki.enabled }}{{ $policies = append $policies "fingate-registrar" }}{{ end -}}
+{{- if $pki.enabled }}{{ $policies = append $policies "fingate-server" }}{{ end -}}
 {{- if $boot.render }}{{ $policies = append $policies "pki-bootstrap" }}{{ end -}}
 {{- if $db }}{{ $policies = append $policies "db-binder" }}{{ end -}}
 
@@ -843,6 +857,10 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
 namespace, with the PKI on: policy workload for its mounted files, policy
 fingate-registrar to sign a partner's certificate. */ -}}
 {{- if $pki.enabled }}{{ $roles = append $roles (dict "name" "fingate-registrar" "sa" "fingate-registrar" "ns" "*" "policies" (list "workload" "fingate-registrar") "ttl" "15m" "max" "1h" "aud" "openbao") }}{{ end -}}
+{{- /* PRD-507: the serving processes of bp-fingate and of its test ledger
+in an Organization's namespace, with the PKI on: policy fingate-server alone,
+to issue their own serving certificate. */ -}}
+{{- if $pki.enabled }}{{ $roles = append $roles (dict "name" "fingate-server" "sa" (list "fingate-api" "fingate-ledger") "ns" "*" "policies" (list "fingate-server") "ttl" "15m" "max" "1h" "aud" "openbao") }}{{ end -}}
 {{- /* SEC-200: the birth Job of any namespace. Its service account is
 <release>-secrets-birth (secrets-lib names it per release, so several releases
 install into one namespace), or secrets-birth, the name of a release whose
@@ -1033,6 +1051,16 @@ and honours one only while the registrar's table holds its thumbprint in an
 active row. */ -}}
 {{- $partnerMaxTTL := "8760h" -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki-partner/roles/fingate-partner" "payload" (dict "allow_any_name" false "allowed_domains" (list $idNs) "allowed_domains_template" true "allow_bare_domains" false "allow_subdomains" true "allow_glob_domains" false "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" true "require_cn" true "cn_validations" (list "hostname") "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:fingate-partner:%s:*" $idNs)) "client_flag" true "server_flag" false "key_type" "any" "max_ttl" $partnerMaxTTL "no_store" false)) -}}
+{{- /* PRD-507: the second role of pki-partner/, the serving certificate of
+fingate's public host and of a ledger in the caller's namespace: server only,
+issued (the key never leaves OpenBao's answer to the mount), not stored, at
+most 720h (the mount driver fetches a new one every hour). Its names are fingate.<namespace of the caller>.<anything>, the
+public host on the Organization's own domain, and <name>.<namespace of the
+caller>.svc; never a name of another namespace, a wildcard, localhost or an IP
+address. A partner certificate and a serving certificate share the chain and
+are told apart by their key usage: fingate-api asks for client
+authentication, a partner's client for server authentication. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki-partner/roles/fingate-server" "payload" (dict "allow_any_name" false "allowed_domains" (list (printf "fingate.%s.*" $idNs) (printf "%s.svc" $idNs)) "allowed_domains_template" true "allow_bare_domains" false "allow_subdomains" true "allow_glob_domains" true "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" true "require_cn" true "cn_validations" (list "hostname") "client_flag" false "server_flag" true "key_type" "ec" "key_bits" 256 "ttl" "72h" "max_ttl" "720h" "no_store" true)) -}}
 {{- end -}}
 {{- /* SEC-310: role node-admin of ssh/ signs user certificates for user
 catalyst only, 30 minutes unless the request names a ttl, at most 1h, with extension
