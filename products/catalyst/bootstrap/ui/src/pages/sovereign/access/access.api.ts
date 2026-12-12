@@ -66,7 +66,7 @@ export interface AccessGrantRow {
 
 /** An AccessSession object as the generic list returns it (the fields the page shows). */
 export interface AccessSessionObject {
-  metadata: { namespace?: string; name: string; creationTimestamp?: string }
+  metadata: { namespace?: string; name: string; uid?: string; creationTimestamp?: string }
   spec?: {
     targetRef?: { name: string }
     grantRef?: { name: string }
@@ -263,6 +263,11 @@ export function deleteGrant(id: string, ns: string, name: string): Promise<unkno
 /** The address of the access client of bp-guacamole for a grant. */
 export function clientURL(fqdn: string, ns: string, grant: string): string {
   return `https://guacamole.${fqdn}/connect?${new URLSearchParams({ namespace: ns, grant }).toString()}`
+}
+
+/** The address of the player of bp-guacamole that observes a session still recording, by its UID. */
+export function watchURL(fqdn: string, uid: string): string {
+  return `https://guacamole.${fqdn}/replay/${encodeURIComponent(uid)}?follow=true`
 }
 
 /** Whether a grant waits for approvals: fewer than it needs, not suspended, not ended. */

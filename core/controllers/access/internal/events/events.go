@@ -160,4 +160,5 @@ type RecordingReplayed struct {
 	Stream        string `json:"stream"`
 	By            string `json:"by"`
 	ClientAddress string `json:"clientAddress"`
+	Live          bool   `json:"live"` // the stream of a session still recording, followed as it is stored (ACC-230)
 }

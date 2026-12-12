@@ -242,12 +242,13 @@ checks:
 - id: ACC-G23
   title: Live observation
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Live observation
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-observation
   delivered_by: ACC-230
 - id: ACC-G24
   title: Node session by certificate

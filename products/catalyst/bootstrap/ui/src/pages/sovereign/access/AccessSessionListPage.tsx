@@ -3,11 +3,16 @@
  * the access tool on this Sovereign, newest first, with the grant it ran
  * under (or the break-glass reason), how it ended and what was recorded.
  * The list is the AccessSession kind of bp-guacamole read through the
- * generic list of catalyst-api; the replay of a recording is a later story.
+ * generic list of catalyst-api. An active session whose recording is still
+ * streaming carries a Watch link to the player of bp-guacamole, which observes
+ * it live (ACC-230); the broker decides who may: a reviewer of the recording,
+ * never the person whose session it is, so no link is offered on one's own.
  */
 
-import { useAccessSessionList, when, type AccessSessionObject } from './access.api'
-import { Loading, ReadFailed, Table, cell, rowClass } from './parts'
+import { useSession } from '@/shared/lib/useSession'
+import { DETECTED_MODE } from '@/shared/lib/detectMode'
+import { useAccessSessionList, watchURL, when, type AccessSessionObject } from './access.api'
+import { Loading, ReadFailed, Table, cell, primaryClass, rowClass } from './parts'
 
 const startOf = (s: AccessSessionObject) => s.status?.startedAt || s.metadata.creationTimestamp || ''
 
@@ -23,8 +28,16 @@ function newestFirst(list: AccessSessionObject[]): AccessSessionObject[] {
   return [...list].sort((a, b) => startOf(b).localeCompare(startOf(a)))
 }
 
+/** Whether a session can be observed now: active, its recording streaming, and not the reader's own. */
+function watchable(s: AccessSessionObject, me: string): boolean {
+  return s.status?.phase === 'Active' && s.status?.recording?.state === 'streaming' && !!s.metadata.uid && (s.spec?.subject?.email ?? '').toLowerCase() !== me
+}
+
 export function AccessSessionListPage({ id }: { id: string }) {
   const q = useAccessSessionList(id)
+  const session = useSession()
+  const me = (session.email ?? '').toLowerCase()
+  const fqdn = DETECTED_MODE.sovereignFQDN ?? null
   const rows = newestFirst(q.data ?? [])
 
   let body
@@ -38,7 +51,7 @@ export function AccessSessionListPage({ id }: { id: string }) {
     )
   else
     body = (
-      <Table testid="access-session-list" head={['Person', 'Target', 'Grant', 'Phase', 'Started', 'Ended', 'End reason', 'Recording']}>
+      <Table testid="access-session-list" head={['Person', 'Target', 'Grant', 'Phase', 'Started', 'Ended', 'End reason', 'Recording', '']}>
         {rows.map((s) => (
           <tr key={`${s.metadata.namespace}/${s.metadata.name}`} data-testid="access-session-row" data-key={`${s.metadata.namespace}/${s.metadata.name}`} className={rowClass}>
             <td className={cell}>{s.spec?.subject?.email ?? ''}</td>
@@ -54,6 +67,13 @@ export function AccessSessionListPage({ id }: { id: string }) {
             <td className={cell}>{when(s.status?.endedAt)}</td>
             <td className={cell}>{s.status?.endReason ?? ''}</td>
             <td className={cell}>{recordingOf(s)}</td>
+            <td className={`${cell} whitespace-nowrap`}>
+              {fqdn && watchable(s, me) ? (
+                <a data-testid="access-session-watch" className={primaryClass} href={watchURL(fqdn, s.metadata.uid ?? '')} target="_blank" rel="noopener noreferrer">
+                  Watch
+                </a>
+              ) : null}
+            </td>
           </tr>
         ))}
       </Table>

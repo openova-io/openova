@@ -32,9 +32,11 @@ const (
 
 // The chunks of a recording: at most ChunkBytes, sent once ChunkSeconds have
 // passed since their first byte; the ingest takes chunks of up to 4 MiB.
+// ChunkSeconds bounds how late a watcher of the session sees a typed line
+// (ACC-230: within 5 s), so a chunk leaves the pod 2 s after its first byte.
 const (
 	ChunkBytes   = 1 << 20
-	ChunkSeconds = 5
+	ChunkSeconds = 2
 )
 
 // Env is what a kind needs from the controller.

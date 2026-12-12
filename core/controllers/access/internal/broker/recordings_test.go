@@ -424,7 +424,7 @@ func TestReplay_EveryCaller(t *testing.T) {
 			if c.events == 1 {
 				delete(sent[0], "@id")
 				want := map[string]any{"sessionUID": recUID, "namespace": "acme", "session": "s-1", "prefix": recPrefix, "stream": "typescript-0",
-					"by": "omar.said@example.org", "clientAddress": "203.0.113.24"}
+					"by": "omar.said@example.org", "clientAddress": "203.0.113.24", "live": false}
 				if b1, _ := json.Marshal(sent[0]); string(b1) != string(must(json.Marshal(want))) {
 					t.Fatalf("the replay event %s, want %v", b1, want)
 				}
