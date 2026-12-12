@@ -70,6 +70,7 @@ type Broker struct {
 	Page            http.Handler
 	Store           recording.Store    // the recordings bucket (ACC-111); nil refuses every replay
 	Verifier        recording.Verifier // the transit key that verifies a manifest's signature
+	Live            *Ingest            // the ingest in this process, which signals each chunk stored (ACC-230); nil refuses every observation
 
 	mu      sync.Mutex
 	opening sync.Mutex // one opening at a time: the limit check reads holds at the create

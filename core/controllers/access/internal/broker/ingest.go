@@ -44,13 +44,15 @@ type Ingest struct {
 	Every time.Duration
 	Now   func() time.Time
 
-	mu sync.Mutex
-	m  map[types.UID]*recState
+	mu      sync.Mutex
+	m       map[types.UID]*recState
+	watches map[types.UID]map[*watch]struct{}
 }
 
 type recState struct {
 	session      *accessv1.AccessSession // name and namespace, for a wake-up
 	closed       bool
+	drained      bool // closed, and every chunk taken before is stored
 	failingSince time.Time
 	woke         time.Time
 	timer        *time.Timer
@@ -205,9 +207,14 @@ func (x *Ingest) Close(uid types.UID) {
 		st.mu.Lock()
 		st.mu.Unlock() //nolint:staticcheck // the lock is taken only to wait
 	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	r.drained = true
+	x.end(uid)
 }
 
-// Forget drops what is kept of a session that is final.
+// Forget drops what is kept of a session that is final, and ends the watches
+// of its streams.
 func (x *Ingest) Forget(uid types.UID) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -215,6 +222,82 @@ func (x *Ingest) Forget(uid types.UID) {
 		r.timer.Stop()
 	}
 	delete(x.m, uid)
+	x.end(uid)
+}
+
+// A watch is a reader that follows a stream as it is stored (ACC-230): more
+// gets a signal after each chunk of the stream is stored, and once more when
+// the recording takes no more chunks, which ended then says. A signal not yet
+// taken absorbs the next ones, so the ingest never waits for a reader and the
+// reader never asks the store before a chunk is stored.
+type watch struct {
+	stream string
+	more   chan struct{}
+	ended  bool // read and written under the Ingest's lock
+}
+
+func (w *watch) signal() {
+	select {
+	case w.more <- struct{}{}:
+	default:
+	}
+}
+
+// watch registers a reader of the session's stream; the reader reads the
+// session after this, so a recording closed before that read is seen closed
+// there, and one closed after it ends the watch.
+func (x *Ingest) watch(uid types.UID, stream string) *watch {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	w := &watch{stream: stream, more: make(chan struct{}, 1)}
+	if x.watches == nil {
+		x.watches = map[types.UID]map[*watch]struct{}{}
+	}
+	if x.watches[uid] == nil {
+		x.watches[uid] = map[*watch]struct{}{}
+	}
+	x.watches[uid][w] = struct{}{}
+	if r := x.m[uid]; r != nil && r.drained {
+		w.ended = true
+		w.signal()
+	}
+	return w
+}
+
+func (x *Ingest) unwatch(uid types.UID, w *watch) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	delete(x.watches[uid], w)
+	if len(x.watches[uid]) == 0 {
+		delete(x.watches, uid)
+	}
+}
+
+// ended reports whether the recording the watch follows takes no more chunks;
+// every chunk it took is stored by then.
+func (x *Ingest) ended(w *watch) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return w.ended
+}
+
+// notify signals the watches of the stream that a chunk of it is stored.
+func (x *Ingest) notify(uid types.UID, stream string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for w := range x.watches[uid] {
+		if w.stream == stream {
+			w.signal()
+		}
+	}
+}
+
+// end ends every watch of the session; the caller holds the lock.
+func (x *Ingest) end(uid types.UID) {
+	for w := range x.watches[uid] {
+		w.ended = true
+		w.signal()
+	}
 }
 
 // load reads the stream's last chunk back from the store: its sequence, the
@@ -349,5 +432,6 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 		return
 	}
 	st.seq, st.prev, st.chain, st.bytes = seq, st.chain, next, st.bytes+int64(len(body))
+	h.Ingest.notify(uid, stream)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
@@ -25,6 +27,14 @@ import (
 // The bytes sent are checked again chunk by chunk against the chain: a chunk
 // whose bytes no longer give its stored chain is never sent, and a stream
 // whose chain or size breaks after its first chunk is cut there.
+//
+// The observation of a session still recording (ACC-230): ?follow=true reads
+// a stream of a session whose recording is streaming, under the same rules of
+// reviewer and own session, its chunks stored so far and then each chunk as
+// the ingest in this process stores it, until the recording takes no more.
+// The reader waits on the ingest's signal, never on a timer, so no read of the
+// bucket comes while nothing is stored; the event says live true. The route is
+// a GET that reads no body: a watcher sends nothing to the session.
 
 // maxManifest bounds the read of a manifest before it is verified.
 const maxManifest = 1 << 20
@@ -62,6 +72,10 @@ func (b *Broker) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := identityOf(r)
+	if r.URL.Query().Get("follow") == "true" {
+		b.follow(w, r, id)
+		return
+	}
 	m, prefix, ok := b.verified(w, r, id)
 	if !ok {
 		return
@@ -113,6 +127,85 @@ func (b *Broker) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		chain = next
+	}
+}
+
+// follow answers GET /api/v1/recordings/{uid}/streams/{stream}?follow=true:
+// the stream of a session still recording, open until its recording takes no
+// more chunks or the reader leaves. A chunk that does not give its chain cuts
+// the stream; the response has no length, so the reader sees it end unfinished.
+func (b *Broker) follow(w http.ResponseWriter, r *http.Request, id Identity) {
+	uid, name := types.UID(r.PathValue("uid")), r.PathValue("stream")
+	var wt *watch
+	if b.Live != nil { // before the session is read: a recording closed after the read ends the watch
+		wt = b.Live.watch(uid, name)
+		defer b.Live.unwatch(uid, wt)
+	}
+	sess, prefix, ok := b.recordingOf(w, r)
+	if !ok {
+		return
+	}
+	if sess != nil {
+		if _, groups := sess.Retention(); !mayReplay(w, id, sess.Spec.Subject.Email, groups) {
+			return
+		}
+		if rec := sess.Status.Recording; rec == nil || rec.Prefix != prefix || rec.State != accessv1.RecordingStreaming || rec.SealedAt != nil {
+			sess = nil
+		}
+	}
+	switch {
+	case sess == nil:
+		fail(w, http.StatusConflict, "not-live", "the session is not recording now; a recording is replayed once it is sealed")
+		return
+	case b.Store == nil || wt == nil:
+		fail(w, http.StatusServiceUnavailable, "unavailable", "no recordings bucket is bound to this broker")
+		return
+	case !recording.ValidStream(name):
+		fail(w, http.StatusNotFound, "no-stream", "the recording has no stream "+strconv.Quote(name))
+		return
+	}
+	objs, err := b.Store.List(r.Context(), prefix+name+"/")
+	if err != nil {
+		refuseRead(w, r, err)
+		return
+	}
+	if err := b.send(r.Context(), events.SubjectRecordingReplayed, "", events.RecordingReplayed{SessionUID: string(sess.UID), Namespace: sess.Namespace,
+		Session: sess.Name, Prefix: prefix, Stream: name, By: id.Email, ClientAddress: id.Address, Live: true}); err != nil {
+		unavailable(w, r, "audit-unavailable", "the observation could not be recorded, so it is refused", err)
+		return
+	}
+	h, rc := w.Header(), http.NewResponseController(w)
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if rc.Flush() != nil {
+		return
+	}
+	chain, sent, ended := recording.Seed(string(sess.UID), name), 0, false
+	for {
+		for ; sent < len(objs); sent++ {
+			next, body, err := b.chunk(r.Context(), objs[sent], recording.ChunkKey(prefix, name, sent+1), chain)
+			if err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			if _, err := w.Write(body); err != nil || rc.Flush() != nil {
+				return
+			}
+			chain = next
+		}
+		if ended {
+			return
+		}
+		select {
+		case <-wt.more:
+		case <-r.Context().Done():
+			return
+		}
+		ended = b.Live.ended(wt) // read before the list: once ended, every chunk the recording took is stored
+		if objs, err = b.Store.List(r.Context(), prefix+name+"/"); err != nil {
+			panic(http.ErrAbortHandler)
+		}
 	}
 }
 
