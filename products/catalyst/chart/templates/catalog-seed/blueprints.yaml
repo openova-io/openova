@@ -992,6 +992,14 @@ spec:
             maximum: 1024
             default: 50
             description: Largest upload in megabytes.
+      agentTokens:
+        type: object
+        additionalProperties: false
+        properties:
+          organization:
+            type: string
+            pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+            description: "Slug of the Organization whose agent tokens POST /mcp admits; unset: the Organization of the realm, and none in the realm sovereign, where POST /mcp answers 503."
       sources:
         type: array
         maxItems: 500

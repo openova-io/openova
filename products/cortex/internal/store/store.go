@@ -112,6 +112,13 @@ type Document struct {
 	UpdatedAt time.Time
 }
 
+// Passage is one chunk of a document as a reader reads it.
+type Passage struct {
+	Ordinal int
+	Page    int // 0 when the document has no pages
+	Text    string
+}
+
 // Store is the port of the cortex database, the one place a second vector implementation
 // would enter.
 type Store interface {
@@ -125,6 +132,9 @@ type Store interface {
 	Sources(ctx context.Context, principals []string) ([]SourceStatus, error)
 	// Documents returns, sorted by id, the documents of ids that any of the principals may read.
 	Documents(ctx context.Context, principals []string, ids []string) ([]Document, error)
+	// Passages returns, in order, the chunks of the document that any of the principals may
+	// read; an id that is not a uuid is ErrNotFound.
+	Passages(ctx context.Context, principals []string, documentID string) ([]Passage, error)
 	// ReplaceChunks writes a document's chunks and, when readers is not nil, its access rows, in one transaction.
 	ReplaceChunks(ctx context.Context, documentID string, chunks []Chunk, readers []string) error
 	// ApplyDefinitions makes source and source_acl equal to the definitions; removed sources are deleted.

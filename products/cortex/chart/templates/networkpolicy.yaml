@@ -1,10 +1,18 @@
 {{- /*
-Egress the Organization's baseline policy does not admit: the S3 endpoint of the originals bucket.
-The baseline already admits the same namespace, cluster DNS, OpenBao, the model gateway and the
-API server; policies add up, so this one only adds the bucket's port, and cluster DNS so that it
-is complete on its own. It selects every Pod of the release, the function test's included, and
-renders whenever networkPolicy.enabled is true, bound or not, so no Pod of the release is unfenced.
+Egress of the release: the S3 endpoint of the originals bucket, which the Organization's baseline
+policy does not admit, and catalyst-api, whose signer key set checks the agent tokens of POST /mcp.
+The baseline admits the same namespace, cluster DNS, OpenBao, the model gateway, the API server and
+catalyst-api; policies add up, so this one names catalyst-api and cluster DNS only to be complete on
+its own. The catalyst-api peer carries io.cilium.k8s.policy.cluster Exists: a selector that names no
+cluster matches the local cluster alone, and the key set's Service may answer from another region.
+Its port is the one of agentTokens.keySetURL: written, else 443 for https, else 80.
+It selects every Pod of the release, the function test's included, and renders whenever
+networkPolicy.enabled is true, bound or not, so no Pod of the release is unfenced.
 */ -}}
+{{- $keys := urlParse (toString .Values.agentTokens.keySetURL) }}
+{{- $hostPort := splitList ":" $keys.host }}
+{{- $keysPort := "80" }}
+{{- if gt (len $hostPort) 1 }}{{ $keysPort = last $hostPort }}{{ else if eq $keys.scheme "https" }}{{ $keysPort = "443" }}{{ end }}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -37,4 +45,17 @@ spec:
       ports:
         - protocol: TCP
           port: {{ int64 .Values.networkPolicy.objectStorage.port }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.catalystApi.namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: catalyst-api
+            matchExpressions:
+              - key: io.cilium.k8s.policy.cluster
+                operator: Exists
+      ports:
+        - protocol: TCP
+          port: {{ int64 $keysPort }}
 {{- end }}

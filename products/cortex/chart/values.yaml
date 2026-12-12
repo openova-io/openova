@@ -31,6 +31,18 @@ identity:
   # The issuer of the Organization's realm, an https address; empty: openova.identity.issuerURL.
   issuerURL: ""
 
+# The agent tokens POST /mcp admits: catalyst-api issues them for one Organization.
+agentTokens:
+  # Their issuer; empty: https://console.<domain> of the realm's issuer https://auth.<domain>/realms/<realm>.
+  issuer: ""
+  # The Organization's slug (configSchema agentTokens.organization); empty: the realm's name,
+  # which is the Organization's own. The realm sovereign names no Organization: the release
+  # renders, the hub works and POST /mcp answers 503 until this value is set.
+  organization: ""
+  # catalyst-api's signer key set, read without credentials. The egress policy takes its host's
+  # port from this address.
+  keySetURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
+
 route:
   # The public host; empty: the launch endpoint of openova.endpoints.
   host: ""
@@ -45,6 +57,11 @@ networkPolicy:
   objectStorage:
     namespace: seaweedfs
     port: 8333
+  # catalyst-api, the host of agentTokens.keySetURL, in any region of the mesh. The Organization's
+  # baseline admits it too; this policy names it so that it is complete on its own. The port is
+  # the one of agentTokens.keySetURL.
+  catalystApi:
+    namespace: catalyst-system
 
 # The Application's parameters (configSchema). models.embed is required once bound.
 models: {}

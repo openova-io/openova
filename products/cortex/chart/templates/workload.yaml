@@ -154,6 +154,11 @@ spec:
             - --health-listen=:9090
             {{- include "cortex.modelArgs" . | nindent 12 }}
             - --issuer={{ include "cortex.issuer" . }}
+            - --agent-issuer={{ include "cortex.agentIssuer" . }}
+            {{- with include "cortex.organization" . }}
+            - --organization={{ . }}
+            {{- end }}
+            - --agent-keys-url={{ .Values.agentTokens.keySetURL }}
             - --definitions-file=/etc/cortex/definitions.yaml
             - --max-upload-mb={{ int64 (dig "maxUploadMb" 50 (.Values.policy | default dict)) }}
             {{- with dig "rerank" "alias" "" (.Values.models | default dict) }}

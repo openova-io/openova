@@ -52,7 +52,8 @@ const FetchTimeout = 30 * time.Second
 var Algorithms = []string{"RS256", "PS256", "ES256"}
 
 // Error is a token that failed one check. Check is format, algorithm, signature, issuer,
-// audience or expiry.
+// audience or expiry, and for an agent token also type, not-before, organization, agent or
+// acting (agent.go).
 type Error struct {
 	Check  string
 	Reason string
@@ -147,15 +148,28 @@ func get(ctx context.Context, client *http.Client, address string) ([]byte, erro
 
 // Check applies the checks in order and returns the caller of an accepted token.
 func (c *Checker) Check(ctx context.Context, compact string) (Caller, error) {
+	raw, _, _, err := c.signed(ctx, compact, Algorithms)
+	if err != nil {
+		return Caller{}, err
+	}
+	if err := c.registered(raw, Audience); err != nil {
+		return Caller{}, err
+	}
+	return principals(raw), nil
+}
+
+// signed applies the format, algorithm and signature checks, with algs the algorithms allowed,
+// and returns the claims, the key that verified the signature and the header's kid.
+func (c *Checker) signed(ctx context.Context, compact string, algs []string) (map[string]json.RawMessage, any, string, error) {
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
-		return Caller{}, fail("format", "the token is not a compact JWS")
+		return nil, nil, "", fail("format", "the token is not a compact JWS")
 	}
 	var seg [3][]byte
 	for i, p := range parts {
 		b, err := base64.RawURLEncoding.DecodeString(p)
 		if err != nil {
-			return Caller{}, fail("format", "part %d is not base64url", i+1)
+			return nil, nil, "", fail("format", "part %d is not base64url", i+1)
 		}
 		seg[i] = b
 	}
@@ -166,24 +180,29 @@ func (c *Checker) Check(ctx context.Context, compact string) (Caller, error) {
 	}
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(seg[0], &header) != nil || json.Unmarshal(seg[1], &raw) != nil || raw == nil {
-		return Caller{}, fail("format", "the header or the claims are not a JSON object")
+		return nil, nil, "", fail("format", "the header or the claims are not a JSON object")
 	}
 	if header.Crit != nil {
-		return Caller{}, fail("format", "the header has crit")
+		return nil, nil, "", fail("format", "the header has crit")
 	}
-	if !slices.Contains(Algorithms, header.Alg) {
-		return Caller{}, fail("algorithm", "%q is not one of %v", header.Alg, Algorithms)
+	if !slices.Contains(algs, header.Alg) {
+		return nil, nil, "", fail("algorithm", "%q is not one of %v", header.Alg, algs)
 	}
 	key, err := c.key(ctx, header.Kid, header.Alg)
 	if err != nil {
-		return Caller{}, err
+		return nil, nil, "", err
 	}
 	if !verify(header.Alg, key, []byte(parts[0]+"."+parts[1]), seg[2]) {
-		return Caller{}, fail("signature", "the signature does not verify")
+		return nil, nil, "", fail("signature", "the signature does not verify")
 	}
+	return raw, key, header.Kid, nil
+}
+
+// registered applies the issuer, audience and expiry checks; aud must contain audience.
+func (c *Checker) registered(raw map[string]json.RawMessage, audience string) error {
 	var iss string
 	if claim(raw, "iss", &iss) != nil || iss != c.cfg.Issuer {
-		return Caller{}, fail("issuer", "iss %q is not the issuer", iss)
+		return fail("issuer", "iss %q is not the issuer", iss)
 	}
 	var aud []string
 	var one string
@@ -192,17 +211,27 @@ func (c *Checker) Check(ctx context.Context, compact string) (Caller, error) {
 	} else if claim(raw, "aud", &aud) != nil {
 		aud = nil
 	}
-	if !slices.Contains(aud, Audience) {
-		return Caller{}, fail("audience", "aud %q does not contain %q", aud, Audience)
+	if !slices.Contains(aud, audience) {
+		return fail("audience", "aud %q does not contain %q", aud, audience)
 	}
-	var exp float64
-	if _, ok := raw["exp"]; !ok || claim(raw, "exp", &exp) != nil || math.IsNaN(exp) || math.Abs(exp) > 1e12 {
-		return Caller{}, fail("expiry", "exp is missing or not a number")
+	exp, ok := date(raw, "exp")
+	if !ok {
+		return fail("expiry", "exp is missing or not a number")
 	}
-	if sec, frac := math.Modf(exp); !c.cfg.Now().Before(time.Unix(int64(sec), int64(frac*1e9))) {
-		return Caller{}, fail("expiry", "the token has expired")
+	if !c.cfg.Now().Before(exp) {
+		return fail("expiry", "the token has expired")
 	}
-	return principals(raw), nil
+	return nil
+}
+
+// date reads the NumericDate claim name. It is false when the claim is absent or not a number.
+func date(raw map[string]json.RawMessage, name string) (time.Time, bool) {
+	var v float64
+	if _, ok := raw[name]; !ok || claim(raw, name, &v) != nil || math.IsNaN(v) || math.Abs(v) > 1e12 {
+		return time.Time{}, false
+	}
+	sec, frac := math.Modf(v)
+	return time.Unix(int64(sec), int64(frac*1e9)), true
 }
 
 // principals derives the caller from the claims of an accepted token. A claim of the wrong

@@ -7,12 +7,17 @@
 #    contract file in its order, each read from the binding's path; the model key from the shared
 #    tier; no Secret, no secretKeyRef, no secretObjects, no Job, no ClusterRole (the A3 count);
 #    one ClusterIP Service on 8080 that selects the query process alone and no NodePort; the
-#    arguments of both processes; probes on every container; the Role reads its definitions only
+#    arguments of both processes, the agent-token issuer and Organization named from the realm or
+#    set, and in the realm sovereign without one no --organization (POST /mcp answers 503 there);
+#    the key set's port in the fence taken from its address; probes on every container; the Role
+#    reads its definitions only
 #    and only the index pod mounts an API token;
 #    the sign-on client is public with PKCE, the audience cortex and one exact callback; the route;
 #    the egress policy compared whole with the expected document FENCE.
 # R  The render refuses a partial binding, a wrong contract, a path or mount path elsewhere, an
-#    empty tag, no or out-of-range embedding, an http issuer and a model key that is not a name.
+#    empty tag, no or out-of-range embedding, an http issuer, a model key that is not a name, an
+#    agent-token issuer it cannot name, an Organization that is not a slug and a key set that is
+#    not an http address. A missing Organization is never refused.
 # G  Without a realm no sign-on client renders; without a host neither the client nor the route.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
@@ -25,9 +30,12 @@ q() { yq ea "[$1] | .[]" "$2"; }   # q <expression> <render>: every result over 
 kinds() { yq ea '[.kind] | sort | join(" ")' "$1"; }
 # fence <render>: every NetworkPolicy of the render, whole but its labels (they carry the chart's
 # version), keys sorted, as one line of JSON. FENCE is the one policy expected, every rule, peer and
-# port exactly: a rule, a peer, a port or a field added, removed or changed fails U1 and B12.
+# port exactly: a rule, a peer, a port or a field added, removed or changed fails U1 and B12. Its
+# rules: cluster DNS, the object store's port, catalyst-api's pods in any cluster of the mesh
+# (io.cilium.k8s.policy.cluster Exists) on 8080, the port of the default key set address.
 fence() { yq ea -o=json -I=0 '[select(.kind == "NetworkPolicy") | del(.metadata.labels)] | sort_keys(..)' "$1"; }
-FENCE='[{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-egress","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":8333,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"seaweedfs"}}}]}],"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}},"policyTypes":["Egress"]}}]'
+FENCE='[{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"x-egress","namespace":"default"},"spec":{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":8333,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"seaweedfs"}}}]},{"ports":[{"port":8080,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}],"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}}]}],"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"x","app.kubernetes.io/name":"bp-cortex"}},"policyTypes":["Egress"]}}]'
+keysport() { q 'select(.kind == "NetworkPolicy") | .spec.egress[2].ports[0].port' "$1"; }
 CI=$CHART/ci/render-values.yaml
 refused() {  # refused <message> [helm flags]: the ci render with these flags fails with <message>
   local msg=$1
@@ -39,12 +47,12 @@ echo "U  defaults"
 helm template x "$CHART" >"$TMP/off.yaml"
 check "U1 only the three ServiceAccounts and the release fence render" \
   test "$(kinds "$TMP/off.yaml")" = "NetworkPolicy ServiceAccount ServiceAccount ServiceAccount"
-check "U1 the fence of an unbound release is the whole expected policy: DNS and the object store's port, nothing more" \
+check "U1 the fence of an unbound release is the whole expected policy: DNS, the object store's port and catalyst-api, nothing more" \
   test "$(fence "$TMP/off.yaml")" = "$FENCE"
 check "U1 networkPolicy.enabled=false renders no fence" \
   test "$(helm template x "$CHART" --set networkPolicy.enabled=false | grep -c -x -F 'kind: NetworkPolicy')" = 0
 check "U1 named query, index and function-test; only index mounts an API token" \
-  test "$(q '.metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
+  test "$(q 'select(.kind == "ServiceAccount") | .metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
 
 echo "B  bound"
 helm template x "$CHART" -f "$CI" >"$TMP/on.yaml"
@@ -75,9 +83,31 @@ skips() { ! selects "$1"; }
 check "B5 the Service does not select the index Pods" skips "$(pods Deployment | tail -n 1)"
 check "B5 the Service does not select the function test" skips "$(pods Pod)"
 check "B5 no NodePort anywhere" test "$(grep -c -E 'NodePort|nodePort' "$TMP/on.yaml" || true)" = 0
+KEYS=http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
+AGENT="--agent-issuer=https://console.t01.omani.works --organization=acme --agent-keys-url=$KEYS"
 MODEL="--database-dir=/bindings/db --originals-dir=/bindings/originals --embed-alias=embed-small --embed-dimensions=768 --model-gateway-url=http://model-gateway.model-gateway.svc.cluster.local:8080/v1 --model-key-file=/var/run/secrets/openova/model-key"
 check "B6 the query process's arguments" \
-  test "$(q 'select(.metadata.name == "x-query" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "query --listen=:8080 --health-listen=:9090 $MODEL --issuer=https://auth.t01.omani.works/realms/acme --definitions-file=/etc/cortex/definitions.yaml --max-upload-mb=25 --rerank-alias=rerank-small"
+  test "$(q 'select(.metadata.name == "x-query" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "query --listen=:8080 --health-listen=:9090 $MODEL --issuer=https://auth.t01.omani.works/realms/acme $AGENT --definitions-file=/etc/cortex/definitions.yaml --max-upload-mb=25 --rerank-alias=rerank-small"
+qargs() { q 'select(.metadata.name == "x-query" and .kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(agent-issuer|organization|agent-keys-url)="))' "$1" | tr '\n' ' '; }
+helm template x "$CHART" -f "$CI" --set agentTokens.issuer=https://console.other.example --set agentTokens.organization=ops \
+  --set agentTokens.keySetURL=https://keys.other.example/jwks >"$TMP/set.yaml"
+check "B6 agentTokens.issuer, organization and keySetURL win over what the realm names" \
+  test "$(qargs "$TMP/set.yaml")" = "--agent-issuer=https://console.other.example --organization=ops --agent-keys-url=https://keys.other.example/jwks "
+check "B6 an https key set without a port: the fence admits catalyst-api on 443" test "$(keysport "$TMP/set.yaml")" = 443
+check "B6 a key set with a port: the fence admits catalyst-api on that port" \
+  test "$(helm template x "$CHART" -f "$CI" --set agentTokens.keySetURL=http://catalyst-api.catalyst-system.svc:9443/jwks >"$TMP/port.yaml" && keysport "$TMP/port.yaml")" = 9443
+check "B6 an http key set without a port: the fence admits catalyst-api on 80" \
+  test "$(helm template x "$CHART" -f "$CI" --set agentTokens.keySetURL=http://catalyst-api.catalyst-system.svc/jwks >"$TMP/http.yaml" && keysport "$TMP/http.yaml")" = 80
+helm template x "$CHART" -f "$CI" --set openova.identity.realm=sovereign --set openova.identity.issuerURL=https://auth.t02.omani.works/realms/sovereign \
+  --set agentTokens.organization=operations >"$TMP/own.yaml"
+check "B6 the realm sovereign with agentTokens.organization (configSchema): the issuer from the realm's domain, the Organization set" \
+  test "$(qargs "$TMP/own.yaml")" = "--agent-issuer=https://console.t02.omani.works --organization=operations --agent-keys-url=$KEYS "
+helm template x "$CHART" -f "$CI" --set openova.identity.realm=sovereign --set openova.identity.issuerURL=https://auth.t02.omani.works/realms/sovereign >"$TMP/hub.yaml"
+check "B6 the realm sovereign without an Organization renders the hub whole, with no --organization: POST /mcp answers 503" \
+  test "$(kinds "$TMP/hub.yaml") | $(qargs "$TMP/hub.yaml")" = "$(kinds "$TMP/on.yaml") | --agent-issuer=https://console.t02.omani.works --agent-keys-url=$KEYS "
+helm template x "$CHART" -f "$CI" --set openova.identity.realm= >"$TMP/noorg.yaml"
+check "B6 no realm and no Organization renders, with no --organization" \
+  test "$(qargs "$TMP/noorg.yaml")" = "--agent-issuer=https://console.t01.omani.works --agent-keys-url=$KEYS "
 check "B6 the index process's arguments" \
   test "$(q 'select(.metadata.name == "x-index" and .kind == "Deployment") | .spec.template.spec.containers[0].args | join(" ")' "$TMP/on.yaml")" = "index --health-listen=:9090 $MODEL --definitions-configmap=x-definitions"
 check "B6 both Deployments roll with Recreate, one replica" \
@@ -125,9 +155,15 @@ check "R7 dimensions 4097" refused "dimensions 4097 is not 64 to 4096" --set mod
 check "R8 an http issuer" refused 'the issuer "http://auth.t01.omani.works/realms/acme" is not an https' --set openova.identity.issuerURL=http://auth.t01.omani.works/realms/acme
 check "R8 identity.issuerURL wins over the controller's issuer" refused 'the issuer "http://x"' --set identity.issuerURL=http://x
 check "R9 a model key that is not a name" refused 'modelKey.name "Cortex_Key"' --set modelKey.name=Cortex_Key
+check "R10 a realm issuer not on auth.<domain>: no agent-token issuer is named" \
+  refused 'the agent-token issuer "" is not an https host; set agentTokens.issuer' --set identity.issuerURL=https://idp.t01.omani.works/realms/acme
+check "R10 an http agent-token issuer" refused 'the agent-token issuer "http://console.t01.omani.works" is not' --set agentTokens.issuer=http://console.t01.omani.works
+check "R10 an agent-token issuer with a path" refused 'the agent-token issuer "https://console.t01.omani.works/x" is not' --set agentTokens.issuer=https://console.t01.omani.works/x
+check "R11 an Organization that is not a slug" refused 'the Organization "Acme" of the agent tokens is not a slug' --set agentTokens.organization=Acme
+check "R12 a key set over ftp" refused 'agentTokens.keySetURL "ftp://catalyst-api/jwks" is not an http' --set agentTokens.keySetURL=ftp://catalyst-api/jwks
 
 echo "G  gaps"
-helm template x "$CHART" -f "$CI" --set openova.identity.realm= >"$TMP/norealm.yaml"
+helm template x "$CHART" -f "$CI" --set openova.identity.realm= --set agentTokens.organization=acme >"$TMP/norealm.yaml"
 check "G1 without a realm: no sign-on client, the route stays" \
   test "$(q 'select(.kind == "ConfigMap" or .kind == "HTTPRoute") | .kind + "/" + .metadata.name' "$TMP/norealm.yaml" | tr '\n' ' ')" = "ConfigMap/x-definitions HTTPRoute/x "
 helm template x "$CHART" -f "$CI" --set-json 'openova.endpoints=[]' >"$TMP/nohost.yaml"

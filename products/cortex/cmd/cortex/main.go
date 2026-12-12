@@ -4,6 +4,7 @@
 //	cortex query --database-dir <folder> --issuer <https address> --embed-alias <alias>
 //	    --embed-dimensions <64..4096> [--rerank-alias <alias>] [--model-gateway-url <address>]
 //	    --originals-dir <folder> --definitions-file <file> [--max-upload-mb 50] [--model-key-file <file>]
+//	    --agent-issuer <https address> --agent-keys-url <address> [--organization <slug>]
 //	    [--listen :8080] [--health-listen :9090]
 //
 // The query process applies the store's migrations, connects with the role cortex_query and
@@ -11,7 +12,12 @@
 // /v1/documents/{id}, GET /v1/documents/{id}/content, DELETE /v1/documents/{id}, GET /v1/events,
 // GET /v1/models and POST /v1/chat/completions, every call behind the check of a token
 // of the Organization's realm, whose issuer is --issuer (the chart value identity.issuerURL);
-// the realm's key set is found through the issuer's OpenID configuration. On --health-listen,
+// the realm's key set is found through the issuer's OpenID configuration. It serves POST /mcp,
+// the tools of package mcp, to agents only, counted as every other route: behind the check of an
+// agent token of catalyst-api whose issuer is --agent-issuer and whose Organization is
+// --organization, signed by a key of the key set at --agent-keys-url (never found through
+// discovery); a realm token is refused there. Without --organization it logs one line at start
+// and POST /mcp answers every call 503 (mcp.NotConfigured). On --health-listen,
 // which no route publishes, it serves GET /healthz, GET /readyz (200 only while the database
 // answers) and GET /metrics.
 //
@@ -40,8 +46,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -53,6 +61,7 @@ import (
 	"github.com/openova-io/openova/products/cortex/internal/gateway"
 	"github.com/openova-io/openova/products/cortex/internal/httpapi"
 	"github.com/openova-io/openova/products/cortex/internal/ingest"
+	"github.com/openova-io/openova/products/cortex/internal/mcp"
 	"github.com/openova-io/openova/products/cortex/internal/search"
 	"github.com/openova-io/openova/products/cortex/internal/store"
 )
@@ -75,6 +84,7 @@ type deps struct {
 	kube       func() (kubernetes.Interface, error)                                    // nil: the in-cluster client
 	listening  func(api, health net.Addr)                                              // called when the addresses are bound
 	poll       time.Duration                                                           // 0: the function test reads a job each second
+	client     *http.Client                                                            // nil: a client with a 30 s timeout, for the key sets and the gateway
 }
 
 func main() {
@@ -116,40 +126,62 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	originals := fs.String("originals-dir", "", "folder of the originals bucket's binding")
 	maxUpload := fs.Int("max-upload-mb", 50, "largest upload in megabytes, 1 to 1024")
 	defsFile := fs.String("definitions-file", "", "the definitions document, the ConfigMap mounted as a file")
+	agentIssuer := fs.String("agent-issuer", "", "issuer of catalyst-api's agent tokens, https://console.<Sovereign domain>")
+	organization := fs.String("organization", "", "slug of the Organization cortex serves, the org_id of its agent tokens")
+	agentKeys := fs.String("agent-keys-url", "", "address of catalyst-api's key set for agent tokens, http or https")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	start := func() (*httpapi.Server, database, error) {
+	start := func() (http.Handler, http.Handler, database, error) {
 		switch {
 		case fs.NArg() != 0:
-			return nil, nil, fmt.Errorf("unexpected arguments %q", fs.Args())
+			return nil, nil, nil, fmt.Errorf("unexpected arguments %q", fs.Args())
 		case *dbDir == "" || *embedAlias == "" || *originals == "" || *defsFile == "":
-			return nil, nil, errors.New("--database-dir, --embed-alias, --originals-dir and --definitions-file are required")
+			return nil, nil, nil, errors.New("--database-dir, --embed-alias, --originals-dir and --definitions-file are required")
 		case *maxUpload < 1 || *maxUpload > 1024:
-			return nil, nil, fmt.Errorf("--max-upload-mb %d is not between 1 and 1024", *maxUpload)
+			return nil, nil, nil, fmt.Errorf("--max-upload-mb %d is not between 1 and 1024", *maxUpload)
 		case *dims < 64 || *dims > 4096:
-			return nil, nil, fmt.Errorf("--embed-dimensions %d is not between 64 and 4096", *dims)
+			return nil, nil, nil, fmt.Errorf("--embed-dimensions %d is not between 64 and 4096", *dims)
+		}
+		if u, err := url.Parse(*agentKeys); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, nil, nil, fmt.Errorf("--agent-keys-url %q is not an http or https address", *agentKeys)
 		}
 		dbURL, err := store.ConnString(*dbDir, "cortex-query")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		client := &http.Client{Timeout: 30 * time.Second}
+		client := d.client
+		if client == nil {
+			client = &http.Client{Timeout: 30 * time.Second}
+		}
 		checker, err := auth.New(auth.Config{Issuer: *issuer, Keys: auth.DiscoveryKeySource(client, *issuer)})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+		// Without an Organization no agent token can be admitted: /mcp answers every call 503.
+		var agentCheck func(context.Context, string) (auth.Caller, error)
+		if *organization != "" {
+			agents, err := auth.NewAgent(auth.AgentConfig{Issuer: *agentIssuer, Organization: *organization, Keys: auth.URLKeySource(client, *agentKeys)})
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("agent tokens: %w", err)
+			}
+			agentCheck = agents.Check
+		} else if _, err := auth.New(auth.Config{Issuer: *agentIssuer, Keys: auth.URLKeySource(client, *agentKeys)}); err != nil {
+			return nil, nil, nil, fmt.Errorf("agent tokens: %w", err)
+		} else {
+			log.Info(mcp.NotConfigured, "reason", "no --organization: POST /mcp answers 503")
 		}
 		gw, err := gateway.New(*gatewayURL, *keyFile, client)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		bucket, err := openBucket(d, *originals)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		defs := &assistant.File{Path: *defsFile, Log: log}
 		if _, err := defs.Config(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		open := d.openStore
 		if open == nil {
@@ -157,7 +189,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		}
 		db, err := open(ctx, dbURL, *dims)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		svc := &search.Service{Store: db, Embedder: gw.Embedder(*embedAlias, *dims)}
 		if *rerankAlias != "" {
@@ -165,21 +197,31 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		}
 		hub := events.NewHub()
 		go hub.Run(ctx, db, log, 5*time.Second)
-		return httpapi.New(httpapi.Config{Auth: checker, Search: svc, Store: db, Uploads: &ingest.Intake{Objects: bucket, Queue: db},
+		srv := httpapi.New(httpapi.Config{Auth: checker, Search: svc, Store: db, Uploads: &ingest.Intake{Objects: bucket, Queue: db},
 			Assistant: &assistant.Service{Config: defs.Config, Search: svc, Gateway: gw},
-			Originals: bucket, Hub: hub, MaxUpload: int64(*maxUpload) << 20, Ready: db.Ping, Log: log}), db, nil
+			Originals: bucket, Hub: hub, MaxUpload: int64(*maxUpload) << 20, Ready: db.Ping, Log: log})
+		version := "(devel)"
+		if info, ok := debug.ReadBuildInfo(); ok {
+			version = info.Main.Version
+		}
+		// /mcp checks agent tokens itself, counted as every other route; every other route checks
+		// the realm's token.
+		api := http.NewServeMux()
+		api.Handle("/mcp", srv.Observe("/mcp", &mcp.Server{Search: svc, Store: db, Check: agentCheck, Version: version, Log: log}))
+		api.Handle("/", srv.Handler())
+		return api, srv.Health(), db, nil
 	}
-	srv, db, err := start()
+	api, health, db, err := start()
 	if err != nil {
 		log.Error("cortex query cannot start", "error", err.Error())
 		return 2
 	}
 	defer db.Close()
-	return serve(ctx, log, d, srv, *listen, *healthListen)
+	return serve(ctx, log, d, api, health, *listen, *healthListen)
 }
 
 // serve runs both listeners until ctx ends or one fails.
-func serve(ctx context.Context, log *slog.Logger, d deps, srv *httpapi.Server, listen, healthListen string) int {
+func serve(ctx context.Context, log *slog.Logger, d deps, apiHandler, healthHandler http.Handler, listen, healthListen string) int {
 	var lc net.ListenConfig
 	api, err := lc.Listen(ctx, "tcp", listen)
 	if err != nil {
@@ -195,8 +237,8 @@ func serve(ctx context.Context, log *slog.Logger, d deps, srv *httpapi.Server, l
 	if d.listening != nil {
 		d.listening(api.Addr(), health.Addr())
 	}
-	servers := []*http.Server{{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second},
-		{Handler: srv.Health(), ReadHeaderTimeout: 10 * time.Second}}
+	servers := []*http.Server{{Handler: apiHandler, ReadHeaderTimeout: 10 * time.Second},
+		{Handler: healthHandler, ReadHeaderTimeout: 10 * time.Second}}
 	errs := make(chan error, 2)
 	for i, ln := range []net.Listener{api, health} {
 		go func() { errs <- servers[i].Serve(ln) }()

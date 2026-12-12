@@ -2121,12 +2121,13 @@ checks:
 - id: PRD-G09
   title: Agent tool access trimmed
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Agent tool access trimmed
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_cortex_mcp.go
   delivered_by: PRD-301
 - id: PRD-G10
   title: Chat uses the user's identity
