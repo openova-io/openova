@@ -223,7 +223,7 @@
       "visibility": "unlisted",
       "class": "platform-component",
       "lifecycle": "experimental",
-      "version": "1.4.2743",
+      "version": "1.4.2744",
       "depends": [],
       "shareable": false,
       "contextSchema": null,
