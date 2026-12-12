@@ -89,7 +89,7 @@ func newResultsFixture(t *testing.T, maxItems int) *resultsFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := &runFake{runs: map[string]*store.SyncRun{runID: {ID: runID, SourceID: "repo", State: "running", JobName: fetchJob}},
+	runs := &runFake{runs: map[string]*store.SyncRun{runID: {ID: runID, SourceID: "repo", State: "running", JobName: fetchJob, Connector: "git"}},
 		seen: map[string]map[string]string{}, ended: map[string]string{}}
 	logs := &bytes.Buffer{}
 	return &resultsFixture{fixture: f, runs: runs, logs: logs, x: &Results{Auth: checker, Runs: runs, Objects: f.objects,
@@ -216,6 +216,17 @@ func TestResultsStoreAndEnd(t *testing.T) {
 	}
 	if DocumentID("other", "git:docs/guide.md") == job.DocumentID {
 		t.Error("two sources share a document id")
+	}
+	// A page of a web run is named by its own connector.
+	w := newResultsFixture(t, 10)
+	w.runs.runs[runID].Connector = "web"
+	if code, body := w.post(t, w.fetchToken(t, nil), item("docs.example.com/guide", "Guide")); code != http.StatusNoContent || len(w.runs.jobs) != 1 {
+		t.Fatalf("a page of a web run: %d %s", code, body)
+	}
+	var page ingest.Item
+	if err := json.Unmarshal(w.runs.jobs[0].Item, &page); err != nil || page.ExternalID != "web:docs.example.com/guide" ||
+		w.runs.jobs[0].DocumentID != DocumentID("repo", "web:docs.example.com/guide") || page.Title != "guide" {
+		t.Fatalf("the queued page: %+v %+v", w.runs.jobs[0], page)
 	}
 	for what, c := range map[string]struct {
 		body any

@@ -158,6 +158,26 @@ func TestSyncStartRefusesACredentialThatIsNotASecretName(t *testing.T) {
 	}
 }
 
+// TestSyncStartRefusesASourceThatDoesNotFetch: an upload source opens no run; a web source opens
+// one, as a git source does.
+func TestSyncStartRefusesASourceThatDoesNotFetch(t *testing.T) {
+	s := syncFixture{setup(t)}
+	for _, connector := range []string{"upload", "web"} {
+		s.reset(t)
+		if _, err := s.index.pool.Exec(s.ctx, `UPDATE source SET connector = $1 WHERE id = $2`, connector, syncSource); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.query.StartSync(s.ctx, syncSource)
+		runs := s.count(t, `SELECT count(*) FROM sync_run`)
+		switch {
+		case connector == "web" && (err != nil || runs != 1):
+			t.Errorf("a web source: %v, %d runs; want one run", err, runs)
+		case connector == "upload" && (!errors.Is(err, ErrNotFetched) || runs != 0):
+			t.Errorf("an upload source: %v, %d runs; want ErrNotFetched and no run", err, runs)
+		}
+	}
+}
+
 // TestSeeItemHoldsItsLimitUnderConcurrency: posts of one run at the same moment never record
 // more items than the limit: the run's row is taken FOR UPDATE, so they take their turns.
 func TestSeeItemHoldsItsLimitUnderConcurrency(t *testing.T) {

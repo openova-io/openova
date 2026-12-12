@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/products/cortex/internal/ingest/web"
 	"github.com/openova-io/openova/products/cortex/internal/store"
 )
 
@@ -240,6 +241,55 @@ func TestGitBlock(t *testing.T) {
 		`{type: upload, git: {url: "https://git.example.com/a.git"}}`, `{type: web, credential: x}`} {
 		if defs, err := Parse([]byte(src(conn))); err == nil {
 			t.Errorf("%s: accepted %+v", conn, defs)
+		}
+	}
+}
+
+// TestWebBlockAndSchedule reads the web block of a web source into Config and admits a schedule
+// on a git or web source; it refuses a web source without addresses, addresses the connector's
+// rules refuse, two addresses of one item, a block of another connector, a schedule on an upload
+// source and a schedule Kubernetes would not read the same way.
+func TestWebBlockAndSchedule(t *testing.T) {
+	src := func(conn string) string {
+		return "sources:\n  - {id: hr, title: HR, connector: " + conn + ", access: {readers: [], managers: [\"group:a\"]}}\n"
+	}
+	block := `web: {urls: ["https://docs.example.com/guide/", "https://docs.example.com/"]}`
+	defs, err := Parse([]byte(src(`{type: web, schedule: "* * * * *", ` + block + `}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"urls":["https://docs.example.com/guide/","https://docs.example.com/"]}`; defs[0].Connector != "web" || string(defs[0].Config) != want {
+		t.Errorf("%s config %s; want web and %s", defs[0].Connector, defs[0].Config, want)
+	}
+	manual, err := Parse([]byte(src(`{type: web, ` + block + `}`)))
+	if err != nil || manual[0].Digest == defs[0].Digest {
+		t.Errorf("a source without a schedule: %v; its digest must differ from the scheduled one", err)
+	}
+	for _, s := range []string{"*/15 * * * *", "0 2 * * 1-5", "5,35 0-23/2 1,15 1-12 0", "59 23 31 12 6"} {
+		if _, err := Parse([]byte(src(`{type: git, schedule: "` + s + `", git: {url: "https://git.example.com/a.git"}}`))); err != nil {
+			t.Errorf("schedule %q: %v", s, err)
+		}
+	}
+	many := make([]string, web.MaxURLs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf(`"https://docs.example.com/p%d"`, i)
+	}
+	for _, conn := range []string{`{type: web}`, `{type: web, web: {urls: []}}`, `{type: web, web: {}}`,
+		`{type: web, web: {urls: ["http://docs.example.com/a"]}}`, `{type: web, web: {urls: ["https://10.0.0.1/a"]}}`,
+		`{type: web, web: {urls: ["https://docs.example.com/a?b=c"]}}`, `{type: web, web: {urls: ["https://u@docs.example.com/a"]}}`,
+		`{type: web, web: {urls: ["https://docs.example.com/a", "https://docs.example.com/a/"]}}`,
+		`{type: web, web: {urls: [` + strings.Join(many, ", ") + `]}}`,
+		`{type: web, git: {url: "https://git.example.com/a.git"}, ` + block + `}`,
+		`{type: git, git: {url: "https://git.example.com/a.git"}, ` + block + `}`, `{type: upload, ` + block + `}`,
+		`{type: upload, schedule: "* * * * *"}`} {
+		if defs, err := Parse([]byte(src(conn))); err == nil {
+			t.Errorf("%s: accepted %+v", conn, defs)
+		}
+	}
+	for _, s := range []string{"* * * *", "* * * * * *", "@hourly", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *",
+		"* * * * 7", "* * * * MON", "*/0 * * * *", "5-1 * * * *", "*  * * * *", " * * * * *", "TZ=UTC * * * * *", "1,,2 * * * *"} {
+		if defs, err := Parse([]byte(src(`{type: web, schedule: "` + s + `", ` + block + `}`))); err == nil {
+			t.Errorf("schedule %q: accepted %+v", s, defs)
 		}
 	}
 }

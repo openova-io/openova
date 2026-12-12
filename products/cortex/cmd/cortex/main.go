@@ -1,5 +1,6 @@
 // Command cortex runs the processes of the AI hub's document search: the query process, the
-// index process of index.go and the chart's function test of functiontest.go:
+// index process of index.go, the chart's function test of functiontest.go and the request of a
+// scheduled sync of requestsync.go:
 //
 //	cortex query --database-dir <folder> --issuer <https address> --embed-alias <alias>
 //	    --embed-dimensions <64..4096> [--rerank-alias <alias>] [--model-gateway-url <address>]
@@ -108,8 +109,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if len(args) > 0 && args[0] == "function-test" {
 		return runFunctionTest(ctx, args[1:], stderr, d)
 	}
+	if len(args) > 0 && args[0] == "request-sync" {
+		return runRequestSync(ctx, args[1:], stderr, d)
+	}
 	if len(args) == 0 || args[0] != "query" {
-		_, _ = fmt.Fprintln(stderr, "usage: cortex query|index|function-test [flags]; run cortex <process> -h for the flags")
+		_, _ = fmt.Fprintln(stderr, "usage: cortex query|index|function-test|request-sync [flags]; run cortex <process> -h for the flags")
 		return 2
 	}
 	fs := flag.NewFlagSet("cortex query", flag.ContinueOnError)

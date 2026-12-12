@@ -194,9 +194,10 @@ func (x *Results) post(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// item stores one fetched file and queues its index job, unless the source holds it with the
-// same content. Its document id is derived from the source and the path, so a later fetch of
-// the same path replaces the same document.
+// item stores one fetched file or page and queues its index job, unless the source holds it with
+// the same content. Its external id is the run's connector and the path (git:docs/guide.md,
+// web:docs.example.com/guide); its document id is derived from the source and the external id,
+// so a later fetch of the same path replaces the same document.
 func (x *Results) item(w http.ResponseWriter, r *http.Request, run store.SyncRun, it *connector.ResultItem) {
 	ctx := r.Context()
 	switch {
@@ -212,7 +213,7 @@ func (x *Results) item(w http.ResponseWriter, r *http.Request, run store.SyncRun
 	}
 	sum := sha256.Sum256(it.Content)
 	hexSum := hex.EncodeToString(sum[:])
-	externalID := "git:" + it.Path
+	externalID := run.Connector + ":" + it.Path
 	docID := DocumentID(run.SourceID, externalID)
 	entry := ingest.Item{ExternalID: externalID, Title: itemTitle(it.Path), URI: "/v1/documents/" + docID + "/content",
 		MediaType: "text/plain", SHA256: hexSum, Object: docID + "/" + hexSum}

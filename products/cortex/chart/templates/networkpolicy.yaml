@@ -6,9 +6,10 @@ catalyst-api; policies add up, so this one names catalyst-api and cluster DNS on
 its own. The catalyst-api peer carries io.cilium.k8s.policy.cluster Exists: a selector that names no
 cluster matches the local cluster alone, and the key set's Service may answer from another region.
 Its port is the one of agentTokens.keySetURL: written, else 443 for https, else 80.
-It selects every Pod of the release but the fetch Jobs', the function test's included, and renders
-whenever networkPolicy.enabled is true, bound or not, so no Pod of the release is unfenced. The
-fetch Jobs have their own fence below.
+It selects every Pod of the release but the fetch Jobs' and the schedule pods' (the label
+cortex.openova.io/role), the function test's included, and renders whenever networkPolicy.enabled
+is true, bound or not, so no Pod of the release is unfenced. The fetch Jobs and the schedule pods
+have their own fences below.
 */ -}}
 {{- $keys := urlParse (toString .Values.agentTokens.keySetURL) }}
 {{- $hostPort := splitList ":" $keys.host }}
@@ -112,6 +113,52 @@ spec:
               {{- include "cortex.selector" (dict "root" . "component" "index") | nindent 14 }}
       ports:
         - {protocol: TCP, port: 9091}
+{{- /*
+The fence of the schedule pods (cortex.openova.io/role: schedule), the CronJobs of
+templates/cronjob-sync.yaml. It renders whatever networkPolicy.enabled says, when the release is
+bound and a source carries connector.schedule, as those CronJobs do. It admits cluster DNS and the
+schedule route of this release's index pod on 9091, and nothing else of this policy's own; the pod
+calls nothing else.
+*/ -}}
+{{- $scheduled := false }}
+{{- range $s := .Values.sources | default list }}
+{{- if dig "connector" "schedule" "" $s | toString }}{{ $scheduled = true }}{{ end }}
+{{- end }}
+{{- if and (include "cortex.bindings" . | fromJsonArray) $scheduled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-schedule
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "schedule") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-cortex
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      cortex.openova.io/role: schedule
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "cortex.selector" (dict "root" . "component" "index") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 9091}
+{{- end }}
 {{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
 ---
 {{- /*

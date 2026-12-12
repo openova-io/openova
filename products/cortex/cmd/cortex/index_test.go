@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ type fakeIndex struct {
 	ingest.IndexStore
 	jobs.Queue
 	httpapi.RunStore
+	httpapi.SyncStarter
 	applied chan []store.SourceDefinition
 	claimed chan struct{}
 	closed  chan struct{}
@@ -110,5 +113,54 @@ func TestIndexServesAndStops(t *testing.T) {
 	case <-db.closed:
 	default:
 		t.Fatal("the database was not closed")
+	}
+}
+
+// TestIndexServesTheInternalRoutes: with --fetch-image the index process serves the result route
+// and the schedule route on --results-listen, both refusing a call without a token, and counts
+// both routes' refusals on /metrics.
+func TestIndexServesTheInternalRoutes(t *testing.T) {
+	db := &fakeIndex{applied: make(chan []store.SourceDefinition, 4), claimed: make(chan struct{}, 1), closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	addrs := make(chan [2]net.Addr, 1)
+	done := make(chan int, 1)
+	var out bytes.Buffer
+	go func() {
+		done <- run(ctx, indexFlags(t, "--fetch-image", "ghcr.io/x/cortex-fetch:1", "--release", "cortex",
+			"--fetch-results-url", "http://cortex-results:9091", "--results-listen", "127.0.0.1:0"), &out, deps{openBucket: bucket,
+			kube:      func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(), nil },
+			openIndex: func(context.Context, string, int) (indexDB, error) { return db, nil },
+			listening: func(r, h net.Addr) { addrs <- [2]net.Addr{r, h} }})
+	}()
+	var a [2]net.Addr
+	select {
+	case a = <-addrs:
+	case code := <-done:
+		t.Fatalf("exit code %d:\n%s", code, &out)
+	}
+	call := func(method, url string) (int, string) {
+		req, _ := http.NewRequestWithContext(context.Background(), method, url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	for _, p := range []string{httpapi.ResultsPath, "/internal/v1/sources/docs/sync"} {
+		if code, body := call(http.MethodPost, "http://"+a[0].String()+p); code != http.StatusForbidden || !strings.Contains(body, `"refused"`) {
+			t.Errorf("POST %s: %d %s", p, code, body)
+		}
+	}
+	_, metrics := call(http.MethodGet, "http://"+a[1].String()+"/metrics")
+	for _, line := range []string{`cortex_fetch_results_refused_total{reason="token"} 1`, `cortex_schedule_sync_refused_total{reason="token"} 1`} {
+		if !strings.Contains(metrics, line) {
+			t.Errorf("/metrics lacks %s:\n%s", line, metrics)
+		}
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit code %d:\n%s", code, &out)
 	}
 }

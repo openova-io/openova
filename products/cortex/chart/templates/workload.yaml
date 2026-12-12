@@ -152,8 +152,9 @@ spec:
       protocol: TCP
 ---
 {{- /*
-The result route of the fetch Jobs on the index pod: in the cluster only, never a node port;
-only a fetch Job's token for this namespace is admitted, and the fence admits only the fetch Jobs.
+The internal routes of the index pod: in the cluster only, never a node port. The result route
+admits only a fetch Job's token for this namespace, and the fetch Jobs' fence admits no other place
+of the namespace; the schedule route admits only the token of a pod of the source's own CronJob.
 */ -}}
 apiVersion: v1
 kind: Service
