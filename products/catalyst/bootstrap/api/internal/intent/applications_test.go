@@ -364,6 +364,46 @@ func TestAdoptApplicationsCommitsTheMissingFilesOnce(t *testing.T) {
 	}
 }
 
+// The adopt pass is the one writer that removes the retired Applications: an
+// Organization signed up before AIP-181 has newapi.yaml and openclaw.yaml;
+// the pass deletes both in ONE commit, by the controller, never adopts the
+// live objects, and the next pass commits nothing.
+func TestAdoptApplicationsRemovesTheRetiredFilesInOneCommit(t *testing.T) {
+	f, _, d := newAppTest(t, nil)
+	var live []*unstructured.Unstructured
+	for _, n := range RetiringApplications {
+		o := app(t, n)
+		putFile(t, f, o)
+		live = append(live, o)
+	}
+	keep := app(t, "agenity")
+	putFile(t, f, keep)
+	live = append(live, keep)
+	before := len(f.Commits())
+	adopted, err := AdoptApplications(context.Background(), d, "acme", live)
+	if err != nil || len(adopted) != 0 {
+		t.Fatalf("adopt: %v %v; want nothing adopted", adopted, err)
+	}
+	commits := f.Commits()[before:]
+	if len(commits) != 1 || !reflect.DeepEqual(commits[0].Paths, []string{"intent/applications/newapi.yaml", "intent/applications/openclaw.yaml"}) ||
+		!strings.HasPrefix(commits[0].Message, "Remove the retired Applications\n") || !strings.Contains(commits[0].Message, "Requested-Via: controller") {
+		t.Fatalf("commits %+v; want one removal commit of newapi.yaml and openclaw.yaml", commits)
+	}
+	for _, n := range RetiringApplications {
+		if _, _, err := d.Git.Read(context.Background(), gitwrite.OrgIntent("acme"), TenantRepo("acme"), ApplicationPath(n)); !errors.Is(err, gitwrite.ErrNotFound) {
+			t.Fatalf("%s.yaml after the pass: %v; want it removed", n, err)
+		}
+	}
+	if _, _, err := d.Git.Read(context.Background(), gitwrite.OrgIntent("acme"), TenantRepo("acme"), ApplicationPath("agenity")); err != nil {
+		t.Fatalf("agenity.yaml after the pass: %v; want it kept", err)
+	}
+	// Removed and live without a file: never adopted back, nothing committed.
+	again, err := AdoptApplications(context.Background(), d, "acme", live)
+	if err != nil || len(again) != 0 || len(f.Commits()) != before+1 {
+		t.Fatalf("second pass: %v %v, %d commits; want nothing adopted and no commit", again, err, len(f.Commits())-before)
+	}
+}
+
 // An Application marked for deletion has no file (the DELETE route deleted
 // it) and a finalizer holds it while it uninstalls. Adopting it would commit
 // the file back, and Flux would recreate the Application the user deleted.

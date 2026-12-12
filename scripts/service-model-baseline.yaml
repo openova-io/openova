@@ -7,10 +7,10 @@ counts:
   G2.api-version-not-v1: 1
   G3.wizard-groups-entries: 0
   G3.hand-seed-blueprints: 0
-  G3.storefront-seed-rows: 31
+  G3.storefront-seed-rows: 30
   G3.provisioning-map-keys: 0
   G4.bp-literal-lines-api: 38
-  G4.bp-literal-lines-controllers: 19
+  G4.bp-literal-lines-controllers: 13
   G5.card-category: 1
   G5.card-family: 0
   G5.label-category: 0

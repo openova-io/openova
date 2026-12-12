@@ -212,7 +212,7 @@ func TestBlueprints_NoEndpointComposesOrgSlugWithSovereignFQDN_VacuityCheck(t *t
 
 // ── Guard 2 — a listed Blueprint with an HTTPRoute chart must declare
 //    endpoints (the bp-newapi row-114 shape; bp-openclaw was the second
-//    instance) ──────────────────────────────────────────────────────────
+//    instance; both are unlisted since AIP-181) ─────────────────────────
 
 // chartRendersHTTPRoute reports whether the Blueprint's co-located chart has a
 // template that emits a Gateway-API HTTPRoute — i.e. the Blueprint publishes a
@@ -269,7 +269,9 @@ func TestBlueprints_ListedWithHTTPRouteChartDeclaresEndpoints(t *testing.T) {
 				rel, doc.Metadata.Name)
 		}
 	}
-	if examined < 5 {
+	// The floor is the count on the tree: 4 since bp-newapi and bp-openclaw
+	// became deprecated and unlisted (AIP-181).
+	if examined < 4 {
 		t.Fatalf("only %d listed Blueprints with an HTTPRoute-rendering chart were examined — the "+
 			"HTTPRoute detection or the visibility filter is broken, and this guard would pass on nothing",
 			examined)
@@ -280,50 +282,53 @@ func TestBlueprints_ListedWithHTTPRouteChartDeclaresEndpoints(t *testing.T) {
 // TestBlueprints_ListedWithHTTPRouteChartDeclaresEndpoints_VacuityCheck —
 // the OTHER direction, proven against the REAL trees rather than a fixture:
 //
-//	(a) bp-openclaw — the blueprint this PR fixes — must be seen by BOTH
-//	    halves of the predicate (listed AND HTTPRoute-rendering); if either
-//	    half missed it, the guard would have been green on the broken tree.
-//	(b) the predicate must be capable of firing: with bp-openclaw's endpoints
-//	    removed (its exact pre-#5389 shape) the rule must reject it.
+//	(a) a listed Blueprint whose chart publishes an HTTPRoute must be seen
+//	    by BOTH halves of the predicate (listed AND HTTPRoute-rendering); if
+//	    either half missed it, the guard would be green on a broken tree.
+//	    The anchor was bp-openclaw, the blueprint #5389 fixed, until it became
+//	    deprecated and unlisted (AIP-181); bp-wordpress-tenant has the same
+//	    shape: a per-Organization front door on {{.OrgDomain}}.
+//	(b) the predicate must be capable of firing: with the anchor's endpoints
+//	    removed (the pre-#5389 shape) the rule must reject it.
 //	(c) a Blueprint with no HTTPRoute template must NOT be examined, so the
 //	    guard cannot be trivially true by matching everything.
 func TestBlueprints_ListedWithHTTPRouteChartDeclaresEndpoints_VacuityCheck(t *testing.T) {
 	root := repoRootFor5389(t)
 
-	openclawDir := filepath.Join(root, "platform", "openclaw")
-	doc := readBlueprintDoc(t, filepath.Join(openclawDir, "blueprint.yaml"))
+	anchorDir := filepath.Join(root, "platform", "wordpress-tenant")
+	doc := readBlueprintDoc(t, filepath.Join(anchorDir, "blueprint.yaml"))
 
-	// (a) both halves of the predicate see bp-openclaw.
+	// (a) both halves of the predicate see the anchor.
 	if !strings.EqualFold(doc.Spec.Visibility, "listed") {
-		t.Fatalf("bp-openclaw visibility = %q — the guard's `listed` filter would skip the very blueprint "+
-			"this PR fixes, making it vacuous", doc.Spec.Visibility)
+		t.Fatalf("bp-wordpress-tenant visibility = %q — the guard's `listed` filter would skip the anchor, "+
+			"making this check vacuous", doc.Spec.Visibility)
 	}
-	if !chartRendersHTTPRoute(t, openclawDir) {
-		t.Fatal("chartRendersHTTPRoute(platform/openclaw) = false, but platform/openclaw/chart/templates/" +
-			"httproute.yaml exists — the HTTPRoute detector is broken and the guard would never fire")
+	if !chartRendersHTTPRoute(t, anchorDir) {
+		t.Fatal("chartRendersHTTPRoute(platform/wordpress-tenant) = false, but platform/wordpress-tenant/chart/" +
+			"templates/httproute.yaml exists — the HTTPRoute detector is broken and the guard would never fire")
 	}
 
-	// (b) the rule fires on bp-openclaw's exact pre-#5389 shape.
+	// (b) the rule fires on the pre-#5389 shape of the anchor.
 	pre := doc
 	pre.Spec.Endpoints = nil
 	if len(pre.Spec.Endpoints) != 0 {
 		t.Fatal("test setup error")
 	}
 	violates := strings.EqualFold(pre.Spec.Visibility, "listed") &&
-		chartRendersHTTPRoute(t, openclawDir) &&
+		chartRendersHTTPRoute(t, anchorDir) &&
 		len(pre.Spec.Endpoints) == 0
 	if !violates {
-		t.Fatal("the pre-#5389 bp-openclaw shape (listed + HTTPRoute chart + endpoints absent) does NOT " +
+		t.Fatal("the pre-#5389 shape (listed + HTTPRoute chart + endpoints absent) does NOT " +
 			"trip the rule — the guard is vacuous")
 	}
 
 	// (b') and the SHIPPED shape must not.
 	if len(doc.Spec.Endpoints) == 0 {
-		t.Fatal("platform/openclaw/blueprint.yaml still declares NO endpoints — #5389 is not fixed")
+		t.Fatal("platform/wordpress-tenant/blueprint.yaml declares NO endpoints — the anchor has the #5389 defect")
 	}
-	if got, want := strings.TrimSpace(doc.Spec.Endpoints[0].HostnameTemplate), "openclaw.{{.OrgDomain}}"; got != want {
-		t.Fatalf("bp-openclaw hostnameTemplate = %q, want %q — README.md §Exposure and the org-gitops "+
-			"overlay (organization_gitops.go owHost) both serve openclaw.<subdomain>.<parentDomain>", got, want)
+	if got, want := strings.TrimSpace(doc.Spec.Endpoints[0].HostnameTemplate), "{{.AppName}}.{{.OrgDomain}}"; got != want {
+		t.Fatalf("bp-wordpress-tenant hostnameTemplate = %q, want %q — the per-Organization front door "+
+			"is <app>.<subdomain>.<parentDomain>", got, want)
 	}
 
 	// (c) a Blueprint whose chart renders no HTTPRoute is not examined.

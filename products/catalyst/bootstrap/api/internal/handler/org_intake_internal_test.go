@@ -42,10 +42,11 @@ import (
 )
 
 // initialBlueprints are the Blueprints of the plans' initial Applications.
-var initialBlueprints = []string{"bp-agenity", "bp-newapi", "bp-openclaw", "bp-stalwart-tenant", "bp-wordpress-tenant"}
+var initialBlueprints = []string{"bp-agenity", "bp-stalwart-tenant", "bp-wordpress-tenant"}
 
-// initialNames are the Applications every plan names (orgintake's list).
-var initialNames = []string{"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"}
+// initialNames are the Applications every plan names (orgintake's list). An
+// Organization runs no gateway or proxy shell of its own (AIP-181).
+var initialNames = []string{"agenity", "stalwart-tenant", "wordpress-tenant"}
 
 // nsCache answers the namespace kind from the fake cluster, as the informer
 // cache does, and every other kind from the Organization sim.
@@ -188,25 +189,25 @@ func TestInternalOrgCreate_AnOrderIsAcceptedOnce(t *testing.T) {
 		name  string
 		steps []step
 	}{
-		{"a new order: the Organization and its five initial Applications (no cart)", []step{
-			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 5, 5, 0},
+		{"a new order: the Organization and its three initial Applications (no cart)", []step{
+			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
 		}},
 		{"the same order twice: one Organization, no second commit, already-accepted", []step{
-			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 5, 5, 0},
-			{order("zeta", "order-1", "m"), false, http.StatusOK, "already-accepted", 1, 5, 0, 0},
+			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
+			{order("zeta", "order-1", "m"), false, http.StatusOK, "already-accepted", 1, 3, 0, 0},
 		}},
 		{"two orders for one name: the first wins, the second is told", []step{
-			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 5, 5, 0},
-			{order("zeta", "order-2", "m"), false, http.StatusConflict, "organization-taken", 1, 5, 0, 0},
+			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
+			{order("zeta", "order-2", "m"), false, http.StatusConflict, "organization-taken", 1, 3, 0, 0},
 		}},
 		{"the second order first in its own name, after the first was half done", []step{
-			{order("zeta", "order-1", "m"), false, http.StatusAccepted, "accepted", 1, 0, 0, 5},
+			{order("zeta", "order-1", "m"), false, http.StatusAccepted, "accepted", 1, 0, 0, 3},
 			{order("zeta", "order-2", "l"), false, http.StatusConflict, "organization-taken", 1, 0, 0, 0},
 		}},
 		{"half way (file committed, namespace not there) is repaired by the same call", []step{
-			{order("zeta", "order-1", "s"), false, http.StatusAccepted, "accepted", 1, 0, 0, 5},
-			{order("zeta", "order-1", "s"), true, http.StatusOK, "already-accepted", 1, 5, 5, 0},
-			{order("zeta", "order-1", "s"), false, http.StatusOK, "already-accepted", 1, 5, 0, 0},
+			{order("zeta", "order-1", "s"), false, http.StatusAccepted, "accepted", 1, 0, 0, 3},
+			{order("zeta", "order-1", "s"), true, http.StatusOK, "already-accepted", 1, 3, 3, 0},
+			{order("zeta", "order-1", "s"), false, http.StatusOK, "already-accepted", 1, 3, 0, 0},
 		}},
 		{"a live Organization without a file is not taken over", []step{
 			{order("acme", "order-1", "m"), false, http.StatusConflict, "organization-exists", 0, 0, 0, 0},
@@ -421,7 +422,7 @@ func TestInternalOrgCreate_EveryRegionOfAMultiRegionOrganization(t *testing.T) {
 // it holds. The field goes in the release after the first one carrying
 // CTL-207; this test then asserts the refusal again.
 func TestInternalOrgCreate_EveryOrderGetsAllInitialApplications(t *testing.T) {
-	want := []any{"agenity", "newapi", "openclaw", "stalwart-tenant", "wordpress-tenant"}
+	want := []any{"agenity", "stalwart-tenant", "wordpress-tenant"}
 	olds := map[string]any{
 		"none":                  nil,
 		"wordpress":             []any{"wordpress"},
@@ -514,7 +515,7 @@ func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, b
 // install again nothing more (200 present).
 func TestInternalOrgApplications_OneApplicationPerProduct(t *testing.T) {
 	for product, app := range map[string]string{"wordpress": "wordpress-tenant", "stalwart-mail": "stalwart-tenant",
-		"openclaw": "openclaw", "agenity": "agenity", "newapi": "newapi"} {
+		"agenity": "agenity"} {
 		t.Run(product, func(t *testing.T) {
 			f := newIntakeFixture(t)
 			f.controllerRan(t, "zeta")
@@ -567,6 +568,10 @@ func TestInternalOrgApplications_Refusals(t *testing.T) {
 		want                              int
 	}{
 		{"a product without an Application", http.MethodPost, "zeta", "ghost", provisioningBearer, nil, "unknown-product", http.StatusUnprocessableEntity},
+		// AIP-181: an Organization runs no gateway and no proxy shell of its own;
+		// both are retiring, so an install is refused with the sentence.
+		{"an install of the per-Organization gateway", http.MethodPost, "zeta", "newapi", provisioningBearer, nil, "retired-product", http.StatusUnprocessableEntity},
+		{"an install of the per-Organization proxy shell", http.MethodPost, "zeta", "openclaw", provisioningBearer, nil, "retired-product", http.StatusUnprocessableEntity},
 		{"an uninstall of a product not in the catalogue", http.MethodDelete, "zeta", "no-such-app", provisioningBearer, nil, "unknown-product", http.StatusUnprocessableEntity},
 		{"no product", http.MethodPost, "zeta", "", provisioningBearer, nil, "unknown-product", http.StatusUnprocessableEntity},
 		{"an Organization that has no file", http.MethodPost, "omega", "wordpress", provisioningBearer, nil, "no-organization", http.StatusNotFound},
@@ -578,6 +583,29 @@ func TestInternalOrgApplications_Refusals(t *testing.T) {
 	} {
 		if code, ans := f.day2(t, c.method, c.slug, c.product, c.auth, c.body); code != c.want || ans["error"] != c.code || f.appCommits("zeta") != n {
 			t.Errorf("%s: %d %v, %d commits; want %d %s and none", c.name, code, ans, f.appCommits("zeta")-n, c.want, c.code)
+		}
+	}
+}
+
+// TestInternalOrgApplications_RetiringProducts — the gateway and the proxy
+// shell are retiring (AIP-181): an install answers 422 with the sentence and
+// commits nothing; an uninstall is accepted and does what any uninstall does
+// (here the Organization runs neither, so it answers 200 "absent").
+func TestInternalOrgApplications_RetiringProducts(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	for _, product := range []string{"newapi", "openclaw"} {
+		n := f.appCommits("zeta")
+		code, ans := f.day2(t, http.MethodPost, "zeta", product, provisioningBearer, nil)
+		detail, _ := ans["detail"].(string)
+		if code != http.StatusUnprocessableEntity || ans["error"] != "retired-product" || !strings.Contains(detail, intent.RetiredSentence) || f.appCommits("zeta") != n {
+			t.Errorf("install %s: %d %v, %d commits; want 422 retired-product with the sentence and none", product, code, ans, f.appCommits("zeta")-n)
+		}
+		if code, ans := f.day2(t, http.MethodDelete, "zeta", product, provisioningBearer, nil); code != http.StatusOK || ans["status"] != "absent" {
+			t.Errorf("uninstall %s: %d %v; want 200 absent", product, code, ans)
 		}
 	}
 }
@@ -594,9 +622,9 @@ func TestInternalOrgApplications_UninstallOfALiveApplication(t *testing.T) {
 	}
 	ctx := context.Background()
 	apps := f.dyn.Resource(ApplicationGVR()).Namespace("zeta")
-	live, err := apps.Get(ctx, "newapi", metav1.GetOptions{})
+	live, err := apps.Get(ctx, "agenity", metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("the order did not apply the Application newapi: %v", err)
+		t.Fatalf("the order did not apply the Application agenity: %v", err)
 	}
 	copyOf := func(owned bool) *unstructured.Unstructured {
 		o := live.DeepCopy()
@@ -614,13 +642,13 @@ func TestInternalOrgApplications_UninstallOfALiveApplication(t *testing.T) {
 		return o
 	}
 	fileThere := func() bool {
-		_, _, err := f.app.Read(ctx, gitwrite.OrgIntent("zeta"), intent.TenantRepo("zeta"), intent.ApplicationPath("newapi"))
+		_, _, err := f.app.Read(ctx, gitwrite.OrgIntent("zeta"), intent.TenantRepo("zeta"), intent.ApplicationPath("agenity"))
 		return err == nil
 	}
-	if code, ans := f.day2(t, http.MethodDelete, "zeta", "newapi", provisioningBearer, nil); code != http.StatusAccepted {
-		t.Fatalf("the uninstall of the order's newapi: %d %v", code, ans)
+	if code, ans := f.day2(t, http.MethodDelete, "zeta", "agenity", provisioningBearer, nil); code != http.StatusAccepted {
+		t.Fatalf("the uninstall of the order's agenity: %d %v", code, ans)
 	}
-	if _, err := apps.Get(ctx, "newapi", metav1.GetOptions{}); !apierrors.IsNotFound(err) || fileThere() {
+	if _, err := apps.Get(ctx, "agenity", metav1.GetOptions{}); !apierrors.IsNotFound(err) || fileThere() {
 		t.Fatalf("after the uninstall the object is still there (%v) or the file (%v)", err, fileThere())
 	}
 
@@ -628,24 +656,24 @@ func TestInternalOrgApplications_UninstallOfALiveApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := f.appCommits("zeta")
-	if code, ans := f.day2(t, http.MethodDelete, "zeta", "newapi", provisioningBearer, nil); code != http.StatusConflict || ans["error"] != "platform-owned" || f.appCommits("zeta") != n {
-		t.Fatalf("the uninstall of the platform's newapi: %d %v, %d commits; want 409 platform-owned and none", code, ans, f.appCommits("zeta")-n)
+	if code, ans := f.day2(t, http.MethodDelete, "zeta", "agenity", provisioningBearer, nil); code != http.StatusConflict || ans["error"] != "platform-owned" || f.appCommits("zeta") != n {
+		t.Fatalf("the uninstall of the platform's agenity: %d %v, %d commits; want 409 platform-owned and none", code, ans, f.appCommits("zeta")-n)
 	}
-	if _, err := apps.Get(ctx, "newapi", metav1.GetOptions{}); err != nil || fileThere() {
-		t.Fatalf("the platform's newapi was touched: %v, file there %v", err, fileThere())
+	if _, err := apps.Get(ctx, "agenity", metav1.GetOptions{}); err != nil || fileThere() {
+		t.Fatalf("the platform's agenity was touched: %v, file there %v", err, fileThere())
 	}
 
-	if err := apps.Delete(ctx, "newapi", metav1.DeleteOptions{}); err != nil {
+	if err := apps.Delete(ctx, "agenity", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := apps.Create(ctx, copyOf(false), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if code, ans := f.day2(t, http.MethodDelete, "zeta", "newapi", provisioningBearer, nil); code != http.StatusAccepted || f.appCommits("zeta") == n {
-		t.Fatalf("the uninstall of a newapi without a file: %d %v, %d commits; want 202 and a commit", code, ans, f.appCommits("zeta")-n)
+	if code, ans := f.day2(t, http.MethodDelete, "zeta", "agenity", provisioningBearer, nil); code != http.StatusAccepted || f.appCommits("zeta") == n {
+		t.Fatalf("the uninstall of an agenity without a file: %d %v, %d commits; want 202 and a commit", code, ans, f.appCommits("zeta")-n)
 	}
-	if _, err := apps.Get(ctx, "newapi", metav1.GetOptions{}); !apierrors.IsNotFound(err) || fileThere() {
-		t.Fatalf("the newapi without a file is still there (%v) or a file was left (%v)", err, fileThere())
+	if _, err := apps.Get(ctx, "agenity", metav1.GetOptions{}); !apierrors.IsNotFound(err) || fileThere() {
+		t.Fatalf("the agenity without a file is still there (%v) or a file was left (%v)", err, fileThere())
 	}
 }
 
@@ -703,7 +731,7 @@ func TestInternalOrgCreate_ACommerceBlockWithoutAnOrder(t *testing.T) {
 		f := newIntakeFixture(t)
 		f.controllerRan(t, "zeta")
 		body := eventOrder("zeta", "evt-1")
-		if code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false); code != http.StatusCreated || ans["order"] != "event evt-1" || f.appCommits("zeta") != 5 {
+		if code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false); code != http.StatusCreated || ans["order"] != "event evt-1" || f.appCommits("zeta") != len(initialNames) {
 			t.Fatalf("%d %v", code, ans)
 		}
 		file := f.org.orgFile(t, "zeta")
@@ -758,12 +786,15 @@ func TestInstallInitialApplications_ThePlanPicksThem(t *testing.T) {
 			t.Fatalf("the initial Application %s has no overlay template", n)
 		}
 	}
+	if len(funnelApplicationFiles) != len(initialNames) {
+		t.Fatalf("the funnel installs %d Applications %v, want exactly the initial ones %v", len(funnelApplicationFiles), funnelApplicationFiles, initialNames)
+	}
 	rec.PlanSlug = "s"
 	apps, err := f.h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf)
-	if err != nil || !reflect.DeepEqual(apps.Committed, initialNames) || f.appCommits("acme") != 5 {
+	if err != nil || !reflect.DeepEqual(apps.Committed, initialNames) || f.appCommits("acme") != len(initialNames) {
 		t.Fatalf("plan s: %+v %v, %d commits", apps, err, f.appCommits("acme"))
 	}
-	if again, _ := f.h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); !reflect.DeepEqual(again.Present, initialNames) || f.appCommits("acme") != 5 {
+	if again, _ := f.h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); !reflect.DeepEqual(again.Present, initialNames) || f.appCommits("acme") != len(initialNames) {
 		t.Fatalf("a second pass: %+v, %d commits", again, f.appCommits("acme"))
 	}
 }
@@ -806,8 +837,8 @@ func TestPipeline_CommitsTheInitialApplicationsOfThePlan(t *testing.T) {
 	if err := orgStore.Save(&rec); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSDone || f.appCommits("acme") != 5 {
-		t.Fatalf("state %q, %d Application commits, want done and 5", got.State, f.appCommits("acme"))
+	if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSDone || f.appCommits("acme") != len(initialNames) {
+		t.Fatalf("state %q, %d Application commits, want done and %d", got.State, f.appCommits("acme"), len(initialNames))
 	}
 }
 

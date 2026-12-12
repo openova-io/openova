@@ -2808,9 +2808,9 @@ spec:
     license: MIT
     tags: [llm, gateway, marketplace, multi-tenant, credits, byok, openai-compatible, reseller]
     docs: https://github.com/Calcium-Ion/new-api
-  visibility: listed
+  visibility: unlisted
   class: ai-service
-  lifecycle: experimental
+  lifecycle: deprecated
   placementSchema:
     modes: [single-region, active-passive]
     default: single-region
@@ -3060,9 +3060,9 @@ spec:
     license: Apache-2.0
     tags: [openclaw, agentic, workspace, org, keycloak, newapi, multi-tenant, per-user-pod]
     docs: https://github.com/openova-io/openova/blob/main/platform/openclaw/README.md
-  visibility: listed
+  visibility: unlisted
   class: ai-service
-  lifecycle: experimental
+  lifecycle: deprecated
   placementSchema:
     modes: [single-region]
     default: single-region

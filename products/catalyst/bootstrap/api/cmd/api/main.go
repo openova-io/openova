@@ -701,9 +701,7 @@ func main() {
 			tdeps.GitOps = handler.DefaultOrganizationGitOpsWriter{
 				ChartVersions: handler.OrganizationChartVersions{
 					WordPress: os.Getenv("CATALYST_ORG_BP_WORDPRESS_VER"),
-					OpenClaw:  os.Getenv("CATALYST_ORG_BP_OPENCLAW_VER"),
 					Stalwart:  os.Getenv("CATALYST_ORG_BP_STALWART_VER"),
-					NewAPI:    os.Getenv("CATALYST_ORG_BP_NEWAPI_VER"),
 					Agenity:   os.Getenv("CATALYST_ORG_BP_AGENITY_VER"),
 				},
 			}

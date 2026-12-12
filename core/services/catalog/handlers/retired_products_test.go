@@ -49,6 +49,25 @@ func TestRetiredAppSlugsIsNotEmpty(t *testing.T) {
 		t.Error("sandbox is not in the retired set; it was retired 2026-06-30 " +
 			"by founder decision and superseded by agenity + openova-mcp")
 	}
+	// The per-Organization model gateway and the proxy shell (#10245).
+	for _, slug := range []string{"openclaw", "newapi"} {
+		if why := retired[slug]; why != retiredByTheModelPlane {
+			t.Errorf("retired[%q] = %q, want %q", slug, why, retiredByTheModelPlane)
+		}
+	}
+}
+
+// Defends: no seeded row points a buyer at a retired product through its
+// related apps — the card would link to a product that is not for sale.
+func TestNoSeededRowRelatesToARetiredProduct(t *testing.T) {
+	retired := RetiredAppSlugs()
+	for _, row := range seedAppRows(time.Now().UTC()) {
+		for _, rel := range row.RelatedApps {
+			if _, ok := retired[rel]; ok {
+				t.Errorf("seeded row %q relates to the retired product %q", row.Slug, rel)
+			}
+		}
+	}
 }
 
 // Defends: a fresh Sovereign must not be seeded with the row at all.
@@ -238,7 +257,7 @@ func TestPublishMigrationUnpublishesRetiredProducts(t *testing.T) {
 // above and silently empty the entire storefront. Live apps must stay published
 // by default (#710: operators opt OUT per app, not IN).
 func TestLiveProductsStayPublishedByDefault(t *testing.T) {
-	live := []string{"wordpress", "gitea", "nextcloud", "openclaw", "stalwart-mail"}
+	live := []string{"wordpress", "gitea", "nextcloud", "stalwart-mail"}
 	for _, slug := range live {
 		if !PublishedForSlug(slug) {
 			t.Errorf("PublishedForSlug(%q) = false — the opt-OUT default is broken "+

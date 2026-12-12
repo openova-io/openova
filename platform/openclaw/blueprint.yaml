@@ -12,9 +12,11 @@ spec:
     license: Apache-2.0
     tags: [openclaw, agentic, workspace, org, keycloak, newapi, multi-tenant, per-user-pod]
     docs: https://github.com/openova-io/openova/blob/main/platform/openclaw/README.md
-  visibility: listed
+  # Deprecated and unlisted: the signup funnel no longer installs it into an
+  # Organization (ADR-0030, AIP-181); AIP-184 deletes the chart.
+  visibility: unlisted
   class: ai-service
-  lifecycle: experimental
+  lifecycle: deprecated
   owner:
     team: ai-platform
     contact: ai-platform@openova.io

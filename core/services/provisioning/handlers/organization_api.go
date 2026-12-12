@@ -284,6 +284,12 @@ func answerSentence(answer map[string]any) string {
 // products that do install.
 func day2Products(data appChangeData, op string) ([]string, error) {
 	target := strings.TrimSpace(data.AppSlug)
+	if _, retired := retiredProducts[target]; retired {
+		if op == "install" {
+			return nil, fmt.Errorf("%q: %s", target, retiredSentence)
+		}
+		return []string{target}, nil
+	}
 	if _, ok := applicationOfProduct[target]; !ok {
 		return nil, fmt.Errorf("%q has no Application on this Sovereign; the products that install are %s",
 			target, strings.Join(installableProducts(), ", "))
@@ -295,6 +301,9 @@ func day2Products(data appChangeData, op string) ([]string, error) {
 	var out []string
 	for _, p := range append(append([]string{}, data.DeploySlugs...), target) {
 		p = strings.TrimSpace(p)
+		if _, retired := retiredProducts[p]; retired {
+			return nil, fmt.Errorf("%q: %s", p, retiredSentence)
+		}
 		if _, ok := applicationOfProduct[p]; ok && !seen[p] {
 			seen[p] = true
 			out = append(out, p)

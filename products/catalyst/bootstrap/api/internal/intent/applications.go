@@ -102,6 +102,28 @@ func ApplicationPath(name string) string {
 	return ApplicationsDir + "/" + name + ".yaml"
 }
 
+// RetiringApplications are the Applications a retired product made at
+// sign-up: the per-Organization gateway (newapi) and the proxy shell
+// (openclaw). They are never written again and still known: an uninstall
+// is accepted, an install is refused with RetiredSentence, and the adopt pass
+// (AdoptApplications) deletes their files. The Organization controller keeps
+// their pods in the platform scope while they exist (gitops platform_scope.go,
+// retiring).
+var RetiringApplications = []string{"newapi", "openclaw"}
+
+// RetiredSentence is the answer to an install of a retired product.
+const RetiredSentence = "this product is retired: the model plane of the Sovereign replaces it"
+
+// IsRetiring reports whether name is one of RetiringApplications.
+func IsRetiring(name string) bool {
+	for _, r := range RetiringApplications {
+		if r == name {
+			return true
+		}
+	}
+	return false
+}
+
 func applicationPathOf(obj *unstructured.Unstructured) string {
 	return ApplicationPath(obj.GetName())
 }
@@ -381,8 +403,12 @@ func (c deleting) Get(clusterID, kind, namespace, name string) *unstructured.Uns
 // annotations and spec; never status, finalizers or deletionTimestamp. An
 // object marked for deletion had its file deleted and a finalizer holds it
 // while it uninstalls: a file would bring it back. It does not wait for Flux.
-// Nothing to adopt commits nothing. An Organization without its repository is
-// gitwrite.ErrNotFound.
+// The file of a retired Application (RetiringApplications) is deleted in the
+// same commit, "Remove the retired Applications" when there is nothing to
+// adopt, and a live one is never adopted: this pass, run for every
+// Organization at every catalyst-api start, is the one writer that removes
+// them. Nothing to adopt and no retired file commits nothing. An Organization
+// without its repository is gitwrite.ErrNotFound.
 func AdoptApplications(ctx context.Context, d Deps, org string, live []*unstructured.Unstructured) ([]string, error) {
 	return adopt(ctx, d, org, live, false)
 }
@@ -403,8 +429,16 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 	}
 	var adopted []string
 	var files []appFile
+	// The retired Applications are removed as desired state: their files are
+	// deleted in the same commit, Flux prunes what they made. Never adopted.
+	var removals []gitwrite.FileChange
+	for _, name := range RetiringApplications {
+		if have[ApplicationPath(name)] {
+			removals = append(removals, gitwrite.FileChange{Path: ApplicationPath(name), Op: gitwrite.OpDelete})
+		}
+	}
 	for _, o := range live {
-		if o == nil || o.GetNamespace() != org || PlatformOwned(o) || o.GetDeletionTimestamp() != nil || have[ApplicationPath(o.GetName())] {
+		if o == nil || o.GetNamespace() != org || PlatformOwned(o) || o.GetDeletionTimestamp() != nil || have[ApplicationPath(o.GetName())] || IsRetiring(o.GetName()) {
 			continue
 		}
 		f := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": o.GetAPIVersion(), "kind": o.GetKind(), "spec": o.Object["spec"]}}
@@ -417,8 +451,12 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 		files = append(files, appFile{f, gitwrite.AbsentSHA})
 		adopted = append(adopted, o.GetName())
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(removals) == 0 {
 		return nil, nil
+	}
+	msg := "Adopt existing Applications"
+	if len(files) == 0 {
+		msg = "Remove the retired Applications"
 	}
 	// Adopted files that name a Context are checked on the tree read after the mark, and the mark is committed
 	// with them: a path another Context names is ErrPathTaken and nothing is adopted; a conflict on the mark is
@@ -431,7 +469,7 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 	}
 	var out Outcome
 	for try := 0; ; try++ {
-		var extra []gitwrite.FileChange
+		extra := append([]gitwrite.FileChange(nil), removals...)
 		if contexts {
 			ep, err := readEpochs(ctx, d, org)
 			if err != nil {
@@ -445,7 +483,7 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 				extra = append(extra, *mark)
 			}
 		}
-		out, err = commitFiles(ctx, d, org, files, "Adopt existing Applications", gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
+		out, err = commitFiles(ctx, d, org, files, msg, gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
 		var conflict *gitwrite.ConflictError
 		if errors.As(err, &conflict) && conflict.Path == EpochsPath && try < updateRetries {
 			continue

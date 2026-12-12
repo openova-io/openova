@@ -272,14 +272,15 @@ func TestFunnelApplicationsFromOverlay_ValuesBecomeParameters(t *testing.T) {
 	if len(wp.Parameters) == 0 {
 		t.Fatal("the overlay's Helm values did not become Application parameters")
 	}
-	if len(apps) != 5 {
-		t.Fatalf("funnel apps = %d, want 5", len(apps))
+	// AIP-181: the three initial Applications, no gateway and no proxy shell.
+	if len(apps) != 3 {
+		t.Fatalf("funnel apps = %d, want 3", len(apps))
 	}
 }
 
 func TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate(t *testing.T) {
 	var seed []runtime.Object
-	for _, bp := range []string{"bp-newapi", "bp-wordpress-tenant", "bp-openclaw", "bp-stalwart-tenant", "bp-agenity"} {
+	for _, bp := range []string{"bp-wordpress-tenant", "bp-stalwart-tenant", "bp-agenity"} {
 		seed = append(seed, refTestBlueprint(bp))
 	}
 	h, dyn := newTestHandlerWithEndpoint(t, seed...)
@@ -296,8 +297,8 @@ func TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate(t 
 		t.Fatalf("InstallInitialApplications = %+v, %v", apps, err)
 	}
 	list, _ := dyn.Resource(ApplicationGVR()).Namespace("acme").List(context.Background(), metav1.ListOptions{})
-	if len(list.Items) != 5 {
-		t.Fatalf("Application CRs = %d, want 5", len(list.Items))
+	if len(list.Items) != 3 {
+		t.Fatalf("Application CRs = %d, want 3", len(list.Items))
 	}
 	for _, a := range list.Items {
 		env, _, _ := unstructured.NestedString(a.Object, "spec", "environmentRef")
@@ -307,7 +308,7 @@ func TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate(t 
 		}
 	}
 	// Idempotent re-run.
-	if again, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); err != nil || !again.Complete() || len(again.Present) != 5 {
+	if again, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); err != nil || !again.Complete() || len(again.Present) != 3 {
 		t.Fatalf("re-run = %+v, %v", again, err)
 	}
 	// An Org whose boundary is not reconciled holds the pipeline.

@@ -25,11 +25,10 @@ import (
 // bookstack pod), plan-quota sat at requests.cpu 5205m / 4694m, and the
 // post-upgrade hook `bp-keycloak-keycloak-config-cli` (250m / 256Mi) was
 // refused "exceeded quota: plan-quota" for 14h+ — bp-keycloak Failed, and
-// bp-newapi, bp-openclaw, bp-stalwart-tenant and bp-wordpress-tenant all
-// waited on it. Customer usage starved a platform hook and the whole
-// Organization wedged permanently: a namespace quota cannot reserve room for a
-// pod that does not exist yet, so slack shared with the customer is slack the
-// customer takes first.
+// every release that depends on it waited on it. Customer usage starved a
+// platform hook and the whole Organization wedged permanently: a namespace
+// quota cannot reserve room for a pod that does not exist yet, so slack shared
+// with the customer is slack the customer takes first.
 //
 // The structural fix is to stop sharing. Admission is split by SCOPE with the
 // ResourceQuota PriorityClass scope selector (GA since Kubernetes 1.17):
@@ -38,8 +37,9 @@ import (
 //     Organization's boundary tree, identical bytes, never pruned).
 //   - Kyverno NamespacedMutatingPolicy org-platform-scope (in the Org
 //     namespace, with the NamespacedValidatingPolicy
-//     org-platform-scope-synced-pods beside it) stamps that class onto every platform pod at CREATE — the long-running
-//     stack, its hook Jobs, its CronJob runs, its surge replicas and its CNPG
+//     org-platform-scope-synced-pods beside it) stamps that class onto every
+//     platform pod at CREATE — the long-running stack, its hook Jobs, its
+//     CronJob runs, its surge replicas and its CNPG
 //     pods alike. A mutating admission policy is used, not chart values,
 //     because the hook that wedged hw307 is the bitnami subchart's
 //     keycloak-config-cli Job, whose template has NO priorityClassName knob
@@ -67,10 +67,7 @@ import (
 //     vCluster syncer (which stamps vcluster.loft.sh/managed-by on it — the
 //     Policy excludes every such pod from the mutation and REFUSES one that
 //     arrives already carrying the class) or through the BSS door's purchase
-//     charts, whose labels are not in platformScope;
-//   - openclaw's per-user workspace pods carry app.kubernetes.io/name
-//     bp-openclaw but are the customer's usage, so they are excluded by their
-//     app.kubernetes.io/component=per-user-pod label.
+//     charts, whose labels are not in platformScope.
 //
 // coredns: the vCluster's coredns is created by the syncer from the virtual
 // kube-system and so carries vcluster.loft.sh/managed-by like every synced
@@ -135,36 +132,60 @@ const PlatformScopeReadRoleName = "org-controller-platform-scope-read"
 
 // InPlatformScope reports whether a pod with these labels is one the Policy
 // stamps with the class — the Policy's selection rule in Go, built from the
-// SAME platformScope table the template renders
-// (TestPlatformScope_PolicyMatchesTable pins the two together). The
-// controller uses it to credit the platform pods admitted before the
-// Policy existed.
+// SAME recognisedScope the template renders (platformScope plus every
+// retiring release; TestPlatformScope_PolicyMatchesTable pins the two
+// together). The controller uses it to credit the platform pods admitted
+// before the Policy existed.
 func InPlatformScope(labels map[string]string) bool {
 	if _, synced := labels["vcluster.loft.sh/managed-by"]; synced {
 		return false
 	}
-	for _, c := range platformScope.ExcludeComponents {
+	for _, c := range recognisedScope.ExcludeComponents {
 		if labels["app.kubernetes.io/component"] == c {
 			return false
 		}
 	}
+	return recognisedScope.matches(labels)
+}
+
+// matches is one selector set's positive clauses (any clause suffices).
+func (s platformScopeSelectors) matches(labels map[string]string) bool {
 	in := func(v string, set []string) bool {
-		for _, s := range set {
-			if v != "" && v == s {
+		for _, x := range set {
+			if v != "" && v == x {
 				return true
 			}
 		}
 		return false
 	}
-	switch {
-	case in(labels["app.kubernetes.io/instance"], platformScope.InstanceReleases),
-		in(labels["app.kubernetes.io/name"], platformScope.ChartNames),
-		in(labels["catalyst.openova.io/blueprint"], platformScope.Blueprints),
-		labels["app"] == platformScope.ControlPlaneApp:
+	if in(labels["app.kubernetes.io/instance"], s.InstanceReleases) ||
+		in(labels["app.kubernetes.io/name"], s.ChartNames) ||
+		in(labels["catalyst.openova.io/blueprint"], s.Blueprints) ||
+		(s.ControlPlaneApp != "" && labels["app"] == s.ControlPlaneApp) {
 		return true
 	}
 	c := labels["cnpg.io/cluster"]
-	return c != "" && strings.HasSuffix(c, platformScope.CNPGClusterSuffix)
+	for _, suffix := range s.CNPGClusterSuffixes {
+		if c != "" && strings.HasSuffix(c, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// RetiringReleaseOf names the retiring release a pod belongs to, or "" for a
+// pod of no retiring release (the controller reads which retiring releases
+// still run in an Organization from its pods: Inputs.RetiringReleases).
+func RetiringReleaseOf(labels map[string]string) string {
+	if !InPlatformScope(labels) {
+		return ""
+	}
+	for _, r := range retiring {
+		if r.Scope.matches(labels) {
+			return r.Release
+		}
+	}
+	return ""
 }
 
 // platformScopeSelectors is how a pod is recognised as platform. Each entry is
@@ -175,38 +196,178 @@ type platformScopeSelectors struct {
 	// InstanceReleases — app.kubernetes.io/instance values: the HelmRelease
 	// names the BSS door renders (bp-keycloak's bitnami keycloak, its
 	// postgresql AND its keycloak-config-cli hook all carry instance
-	// bp-keycloak; the legacy bare bp-newapi / bp-openclaw / bp-agenity HRs
-	// still live on Organizations created before ADR-0015 D5).
+	// bp-keycloak; the legacy bare bp-agenity HR still lives on
+	// Organizations created before ADR-0015 D5).
 	InstanceReleases []string
 	// ChartNames — app.kubernetes.io/name values the OpenOva-authored stack
 	// charts fix independently of the release name (an Application-rendered
 	// HelmRelease is named <app>-<cluster>, so the instance label is not
 	// stable across doors; these are).
 	ChartNames []string
-	// Blueprints — catalyst.openova.io/blueprint values (bp-newapi's
-	// external-secrets webhook gate hook carries only this label).
+	// Blueprints — catalyst.openova.io/blueprint values.
 	Blueprints []string
-	// CNPGClusterSuffix — the bp-newapi database pods (and its initdb Job
-	// pod) carry only cnpg.io/cluster=<fullname>-newapi-pg.
-	CNPGClusterSuffix string
 	// ControlPlaneApp — the loft-sh vcluster chart labels vcluster-0 app=vcluster.
 	ControlPlaneApp string
+	// CNPGClusterSuffixes — a database pod (and its initdb Job pod) that
+	// carries only cnpg.io/cluster=<fullname><suffix>.
+	CNPGClusterSuffixes []string
 	// ExcludeComponents — app.kubernetes.io/component values that are the
-	// customer's usage even inside a platform chart.
+	// customer's usage even under a platform release (they apply to every
+	// clause, as the Policy's not-the-customers-usage condition).
 	ExcludeComponents []string
 }
 
+// platformScope is what every Organization runs. It holds no per-Organization
+// gateway and no proxy shell: the platform no longer writes either
+// (AIP-181, ADR-0030); while one still runs in an Organization it is a
+// retiring release (below).
 var platformScope = platformScopeSelectors{
-	InstanceReleases: []string{"bp-keycloak", "bp-newapi", "bp-openclaw", "bp-agenity"},
-	ChartNames: []string{
-		"bp-newapi", "newapi-admin-seed", "newapi-admin-promote", "newapi-db-dsn-sync", "newapi-channel-seed",
-		"bp-openclaw",
-		"bp-agenity", "bp-oidc-gate",
+	InstanceReleases: []string{"bp-keycloak", "bp-agenity"},
+	ChartNames:       []string{"bp-agenity", "bp-oidc-gate"},
+	Blueprints:       []string{"bp-agenity"},
+	ControlPlaneApp:  "vcluster",
+}
+
+// retiringRelease is a per-Organization release the platform no longer writes
+// and never waits for, still RECOGNISED while it exists in an Organization:
+// its pods keep the platform class and the classless credit, and its rows are
+// added to platform-quota's hard cap for as long as the Organization's
+// namespace runs a pod of it (Inputs.RetiringReleases). A new Organization
+// never has one, so its platform-quota is the static table from the first
+// render. The figures are the last ones the platform rendered for the release
+// (its charts are deprecated and no door renders them any more).
+type retiringRelease struct {
+	Release    string
+	Scope      platformScopeSelectors
+	Stack      []platformStackWorkload
+	Transients []platformTransient
+}
+
+// retiring holds the per-Organization gateway and the proxy shell (AIP-181).
+// catalyst-api's intent adoption removes their Application files from an
+// existing Organization's repository; Flux prunes the releases; once their
+// pods are gone the rows no longer apply. Each release is named once; every
+// selector and row name of it derives from that name.
+const (
+	newapiRelease   = "bp-newapi"
+	openclawRelease = "bp-openclaw"
+)
+
+var retiring = []retiringRelease{
+	{
+		Release: newapiRelease,
+		Scope: platformScopeSelectors{
+			InstanceReleases:    []string{newapiRelease},
+			ChartNames:          []string{newapiRelease, "newapi-admin-seed", "newapi-admin-promote", "newapi-db-dsn-sync", "newapi-channel-seed"},
+			Blueprints:          []string{newapiRelease},
+			CNPGClusterSuffixes: []string{"-newapi-pg"},
+		},
+		Stack: []platformStackWorkload{
+			{
+				Name: newapiRelease + "-<hash>", Release: newapiRelease,
+				Source: "newapi: spec.values.newapi.resources of the release the BSS door rendered; " +
+					"sandbox-bridge (native sidecar): platform/newapi/chart/values.yaml sandboxBridge.resources; " +
+					"wait-for-sql-dsn: platform/newapi/chart/templates/deployment.yaml (inline)",
+				Surge: true,
+				Containers: []containerShape{
+					{RequestsCPU: "500m", RequestsMemory: "256Mi", LimitsCPU: "500m", LimitsMemory: "1Gi"}, // newapi
+					{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "200m", LimitsMemory: "128Mi"}, // sandbox-bridge
+				},
+				Inits: []containerShape{{RequestsCPU: "10m", RequestsMemory: "16Mi", LimitsCPU: "100m", LimitsMemory: "32Mi"}}, // wait-for-sql-dsn
+			},
+			{
+				Name: newapiRelease + "-newapi-pg-1", Release: newapiRelease,
+				Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block",
+				Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
+				Inits:      []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
+			},
+		},
+		Transients: []platformTransient{
+			{
+				Name: newapiRelease + "-admin-seed", Release: newapiRelease,
+				Source:     "platform/newapi/chart/templates/admin-sso-seed-job.yaml admin-seed default resources (post-install/post-upgrade hook)",
+				Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "64Mi", LimitsCPU: "200m", LimitsMemory: "128Mi"}},
+			},
+			{
+				Name: newapiRelease + "-admin-promote", Release: newapiRelease,
+				Source:     "platform/newapi/chart/templates/admin-sso-seed-job.yaml admin-promote (CronJob, inline)",
+				Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "64Mi", LimitsCPU: "100m", LimitsMemory: "128Mi"}},
+			},
+			{
+				Name: newapiRelease + "-db-dsn-sync", Release: newapiRelease,
+				Source:     "platform/newapi/chart/templates/database-secret-sync-job.yaml sync (post-install/post-upgrade hook, inline)",
+				Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "100m", LimitsMemory: "64Mi"}},
+			},
+		},
 	},
-	Blueprints:        []string{"bp-newapi", "bp-openclaw", "bp-agenity"},
-	CNPGClusterSuffix: "-newapi-pg",
-	ControlPlaneApp:   "vcluster",
-	ExcludeComponents: []string{"per-user-pod"},
+	{
+		Release: openclawRelease,
+		Scope: platformScopeSelectors{
+			InstanceReleases: []string{openclawRelease},
+			ChartNames:       []string{openclawRelease},
+			Blueprints:       []string{openclawRelease},
+			// The per-user pods the openclaw controller creates carry the
+			// release's labels but are the customer's usage.
+			ExcludeComponents: []string{"per-user-pod"},
+		},
+		Stack: []platformStackWorkload{
+			{
+				Name: openclawRelease + "-<hash>", Release: openclawRelease,
+				Source:     "platform/openclaw/chart/values.yaml controller.resources",
+				Surge:      true,
+				Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "512Mi", LimitsCPU: "250m", LimitsMemory: "512Mi"}},
+			},
+		},
+	},
+}
+
+// recognisedScope is the selection the Policy renders and InPlatformScope
+// applies: platformScope plus every retiring release's selectors.
+var recognisedScope = func() platformScopeSelectors {
+	s := platformScopeSelectors{
+		InstanceReleases: append([]string(nil), platformScope.InstanceReleases...),
+		ChartNames:       append([]string(nil), platformScope.ChartNames...),
+		Blueprints:       append([]string(nil), platformScope.Blueprints...),
+		ControlPlaneApp:  platformScope.ControlPlaneApp,
+	}
+	for _, r := range retiring {
+		s.InstanceReleases = append(s.InstanceReleases, r.Scope.InstanceReleases...)
+		s.ChartNames = append(s.ChartNames, r.Scope.ChartNames...)
+		s.Blueprints = append(s.Blueprints, r.Scope.Blueprints...)
+		s.CNPGClusterSuffixes = append(s.CNPGClusterSuffixes, r.Scope.CNPGClusterSuffixes...)
+		s.ExcludeComponents = append(s.ExcludeComponents, r.Scope.ExcludeComponents...)
+	}
+	return s
+}()
+
+// retiringIn is the retiring releases whose rows platform-quota carries for
+// these Inputs: the ones the controller saw running (Inputs.RetiringReleases).
+// With the pods unlistable none is added here; the hard cap is then held at
+// the live platform-quota instead (platformQuotaHardFor), so it never shrinks
+// under pods that still run and a new Organization gets the static table.
+func retiringIn(in Inputs) []retiringRelease {
+	var out []retiringRelease
+	for _, r := range retiring {
+		for _, name := range in.RetiringReleases {
+			if name == r.Release {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// modelledPlatform is the long-running stack and the transients of the
+// static table plus the rows of the retiring releases rs.
+func modelledPlatform(rs []retiringRelease) ([]platformStackWorkload, []platformTransient) {
+	stack := append([]platformStackWorkload(nil), platformStack...)
+	transients := append([]platformTransient(nil), platformTransients...)
+	for _, r := range rs {
+		stack = append(stack, r.Stack...)
+		transients = append(transients, r.Transients...)
+	}
+	return stack, transients
 }
 
 // platformTransient is one pod the platform stack creates only while a Helm
@@ -229,21 +390,6 @@ var platformTransients = []platformTransient{
 		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.keycloakConfigCli.resources (post-install/post-upgrade hook)",
 		Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "256Mi", LimitsCPU: "250m", LimitsMemory: "256Mi"}},
 	},
-	{
-		Name: "bp-newapi-admin-seed", Release: "bp-newapi",
-		Source:     "platform/newapi/chart/templates/admin-sso-seed-job.yaml admin-seed default resources (post-install/post-upgrade hook)",
-		Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "64Mi", LimitsCPU: "200m", LimitsMemory: "128Mi"}},
-	},
-	{
-		Name: "bp-newapi-admin-promote", Release: "bp-newapi",
-		Source:     "platform/newapi/chart/templates/admin-sso-seed-job.yaml admin-promote (CronJob, inline)",
-		Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "64Mi", LimitsCPU: "100m", LimitsMemory: "128Mi"}},
-	},
-	{
-		Name: "bp-newapi-db-dsn-sync", Release: "bp-newapi",
-		Source:     "platform/newapi/chart/templates/database-secret-sync-job.yaml sync (post-install/post-upgrade hook, inline)",
-		Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "100m", LimitsMemory: "64Mi"}},
-	},
 }
 
 // PlatformTransientHeadroom is the room platform-quota keeps on top of the
@@ -255,7 +401,7 @@ type PlatformTransientHeadroom = PlatformStackOverhead
 // worst concurrent case the stack produces: Helm runs a release's hooks
 // sequentially, a release's Deployments surge by one replica each
 // (maxSurge 25% of one replica rounds up to 1), and the BSS door's dependsOn
-// chain (bp-newapi / bp-openclaw / bp-agenity wait on bp-keycloak) keeps a
+// chain (bp-agenity waits on bp-keycloak) keeps a
 // keycloak hook from overlapping the first rollout of its dependants.
 // StatefulSets and the single-instance CNPG cluster replace a pod in place
 // and do not surge.
@@ -337,12 +483,14 @@ var (
 )
 
 // platformQuotaHard sizes platform-quota: vcluster-0 + the platform stack +
-// the transient headroom, requests and limits each with their own figures.
-// It does not depend on the overage mode (grow moves only the customer's
-// limits).
-func platformQuotaHard(q PlanQuota) quotaHard {
-	ps := platformStackOverheadFor(q)
-	th := transientHeadroomFor(q)
+// the transient headroom, requests and limits each with their own figures,
+// over the static table plus the rows of the retiring releases rs. It does
+// not depend on the overage mode (grow moves only the customer's limits).
+func platformQuotaHard(q PlanQuota, rs []retiringRelease) quotaHard {
+	stack, transients := modelledPlatform(rs)
+	def := limitRangeDefaults(q)
+	ps := platformStackOverheadOf(stack, def)
+	th := transientHeadroomOf(stack, transients, def)
 	add := func(qs ...resource.Quantity) string {
 		var sum resource.Quantity
 		for _, x := range qs {
@@ -355,6 +503,41 @@ func platformQuotaHard(q PlanQuota) quotaHard {
 		RequestsMemory: add(vclusterPodOverhead.RequestsMemory, ps.RequestsMemory, th.RequestsMemory),
 		LimitsCPU:      add(vclusterPodOverhead.LimitsCPU, ps.LimitsCPU, th.LimitsCPU),
 		LimitsMemory:   add(vclusterPodOverhead.LimitsMemory, ps.LimitsMemory, th.LimitsMemory),
+	}
+}
+
+// presentPlatformOverhead is the stack and transient terms platform-quota is
+// sized from for these Inputs (the static table plus the present retiring
+// rows), for the quota's annotations.
+func presentPlatformOverhead(q PlanQuota, in Inputs) (PlatformStackOverhead, PlatformTransientHeadroom) {
+	stack, transients := modelledPlatform(retiringIn(in))
+	def := limitRangeDefaults(q)
+	return platformStackOverheadOf(stack, def), transientHeadroomOf(stack, transients, def)
+}
+
+// platformQuotaHardFor is platform-quota's hard cap for these Inputs: the
+// static table plus the rows of every retiring release still running
+// (retiringIn). With the pods unlistable it never shrinks: per resource, the
+// larger of the live platform-quota hard (LivePlatformQuotaHard) and the
+// static table, so an existing Organization keeps the room its running
+// retiring pods hold and a new one (no live quota) gets the static table.
+func platformQuotaHardFor(q PlanQuota, in Inputs) quotaHard {
+	h := platformQuotaHard(q, retiringIn(in))
+	if !in.CreditUnknown {
+		return h
+	}
+	floor := func(computed, key string) string {
+		live, err := resource.ParseQuantity(strings.TrimSpace(in.LivePlatformQuotaHard[key]))
+		if err == nil && live.Cmp(mustQuantity(computed)) > 0 {
+			return live.String()
+		}
+		return computed
+	}
+	return quotaHard{
+		RequestsCPU:    floor(h.RequestsCPU, "requests.cpu"),
+		RequestsMemory: floor(h.RequestsMemory, "requests.memory"),
+		LimitsCPU:      floor(h.LimitsCPU, "limits.cpu"),
+		LimitsMemory:   floor(h.LimitsMemory, "limits.memory"),
 	}
 }
 
@@ -593,16 +776,16 @@ spec:
       expression: "object.metadata.?labels.orValue({})"
   matchConditions:
     - name: not-synced-out-of-the-vcluster
-      expression: "!('vcluster.loft.sh/managed-by' in variables.labels)"
+      expression: "!('vcluster.loft.sh/managed-by' in variables.labels)"{{ if .Scope.ExcludeComponents }}
     - name: not-the-customers-usage
       expression: >-
-        !(variables.labels[?'app.kubernetes.io/component'].orValue('') in [{{ celList .Scope.ExcludeComponents }}])
+        !(variables.labels[?'app.kubernetes.io/component'].orValue('') in [{{ celList .Scope.ExcludeComponents }}]){{ end }}
     - name: platform-pod
       expression: >-
         variables.labels[?'app.kubernetes.io/instance'].orValue('') in [{{ celList .Scope.InstanceReleases }}] ||
         variables.labels[?'app.kubernetes.io/name'].orValue('') in [{{ celList .Scope.ChartNames }}] ||
-        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||
-        variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('{{ .Scope.CNPGClusterSuffix }}') ||
+        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||{{ range .Scope.CNPGClusterSuffixes }}
+        variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('{{ . }}') ||{{ end }}
         variables.labels[?'app'].orValue('') == '{{ .Scope.ControlPlaneApp }}'
   mutations:
     - patchType: JSONPatch

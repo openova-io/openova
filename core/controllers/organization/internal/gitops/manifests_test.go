@@ -402,7 +402,9 @@ func planQuotaGolden(t *testing.T, out map[string][]byte, files []string) []byte
 // TestRender_PlanQuotaGolden holds the boundary of the four packages in
 // capped and in grow mode byte for byte against testdata/plan-quota, written
 // from the render before the quota table was built from the default offer
-// (BSS-101) and never written again. A missing golden file fails.
+// (BSS-101); only the platform-quota figures were written again, when
+// bp-newapi and bp-openclaw left the platform stack (AIP-181). A missing
+// golden file fails.
 func TestRender_PlanQuotaGolden(t *testing.T) {
 	t.Parallel()
 	const platform, apps = "vcluster/platformquota.yaml", "vcluster/apps/" + appStorageQuotaDoc

@@ -36,24 +36,38 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 )
 
 // classlessPlatformCredit returns the credit for the Organization namespace
-// slug, or ok=false (with the reason) when the pods cannot be listed.
-func (r *Reconciler) classlessPlatformCredit(ctx context.Context, slug string) (credit gitops.PlatformCredit, ok bool, why string) {
+// slug and the retiring releases that still run a pod there (stamped or
+// classless; gitops.RetiringReleaseOf), or ok=false (with the reason) when
+// the Role that lets the controller list the pods is not there
+// (podReadWithheld). Any other failure of the list is returned as an error:
+// the credit is then unknown, and the reconcile writes nothing and retries.
+// The retiring releases are read from the pods, not from HelmReleases: the
+// quota charges pods, this list is already read through the boundary-tree
+// Role, and a pod is found whatever release object (or none, once orphaned)
+// installed it.
+func (r *Reconciler) classlessPlatformCredit(ctx context.Context, slug string) (credit gitops.PlatformCredit, retiring []string, ok bool, why string, err error) {
 	reader := r.PodReader
 	if reader == nil {
 		reader = r.Client
 	}
 	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.InNamespace(slug)); err != nil {
-		return credit, false, fmt.Sprintf("cannot list pods in %s: %v", slug, err)
+	if lerr := reader.List(ctx, &pods, client.InNamespace(slug)); lerr != nil {
+		if podReadWithheld(lerr) {
+			return credit, nil, false, fmt.Sprintf("cannot list pods in %s: %v", slug, lerr), nil
+		}
+		return credit, nil, false, "", fmt.Errorf("list the pods in %s: %w", slug, lerr)
 	}
+	seen := map[string]bool{}
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		// Terminal pods are charged to no quota. A terminating pod still is
@@ -61,6 +75,10 @@ func (r *Reconciler) classlessPlatformCredit(ctx context.Context, slug string) (
 		// few seconds of its grace period is the safe direction).
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
+		}
+		if rel := gitops.RetiringReleaseOf(p.Labels); rel != "" && !seen[rel] {
+			seen[rel] = true
+			retiring = append(retiring, rel)
 		}
 		if !gitops.InPlatformScope(p.Labels) || p.Spec.PriorityClassName == gitops.OrgPlatformPriorityClassName {
 			continue
@@ -72,21 +90,58 @@ func (r *Reconciler) classlessPlatformCredit(ctx context.Context, slug string) (
 		credit.LimitsMemory.Add(lim[corev1.ResourceMemory])
 		credit.Pods++
 	}
-	return credit, true, ""
+	sort.Strings(retiring)
+	return credit, retiring, true, "", nil
+}
+
+// podReadWithheld is the designed case of an unlistable namespace: the pod
+// list is Forbidden because the Role that grants it is not there. That Role is
+// gitops platformScopeRBACTemplate (platform_scope.go: resources ["pods"],
+// verbs ["get", "list"]), and the one line that gives or withholds it is in
+// gitops manifests.go, inside `if PlanRendersResourceQuota(in.PlanSlug)`:
+//
+//	files["vcluster/"+platformScopeRBACDoc] = platformScopeRBACTemplate
+//
+// So a plan that renders no quota never has it, and the first render after an
+// upgrade precedes it (the Role lands in the same Flux apply as the quota).
+// This is a known state: the credit is unknown and the live quotas are read
+// as the floor. Every other failure of the list is not this case.
+func podReadWithheld(err error) bool {
+	return apierrors.IsForbidden(err)
 }
 
 // livePlanQuotaHard reads the plan-quota hard cap currently on the cluster
 // (the floor of a render whose credit is unknown). Empty when absent.
-func (r *Reconciler) livePlanQuotaHard(ctx context.Context, slug string) map[string]string {
+func (r *Reconciler) livePlanQuotaHard(ctx context.Context, slug string) (map[string]string, error) {
+	return r.liveQuotaHard(ctx, slug, gitops.BoundaryResourceQuotaName)
+}
+
+// livePlatformQuotaHard reads the platform-quota hard cap currently on the
+// cluster (the floor of a render whose pods are unlistable, so the rows of a
+// retiring release still running are never dropped). Empty when absent.
+func (r *Reconciler) livePlatformQuotaHard(ctx context.Context, slug string) (map[string]string, error) {
+	return r.liveQuotaHard(ctx, slug, gitops.PlatformResourceQuotaName)
+}
+
+// liveQuotaHard answers one of three things: the hard cap of the quota; nil
+// with no error when the quota is not found (a real 404, so there is no floor
+// and the render takes the static table); or an error for every other failure
+// (5xx, a timeout, a refused connection, a Forbidden). A failed read never
+// shrinks the quota: on that error the reconcile writes nothing and returns
+// it, so the work queue retries with its back-off.
+func (r *Reconciler) liveQuotaHard(ctx context.Context, slug, name string) (map[string]string, error) {
 	rq := &corev1.ResourceQuota{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: slug, Name: gitops.BoundaryResourceQuotaName}, rq); err != nil {
-		return nil
+	if err := r.Get(ctx, client.ObjectKey{Namespace: slug, Name: name}, rq); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read the ResourceQuota %s/%s: %w", slug, name, err)
 	}
 	out := map[string]string{}
 	for k, v := range rq.Spec.Hard {
 		out[string(k)] = v.String()
 	}
-	return out
+	return out, nil
 }
 
 // podQuotaUsage is what the ResourceQuota admission plugin charges for a pod,

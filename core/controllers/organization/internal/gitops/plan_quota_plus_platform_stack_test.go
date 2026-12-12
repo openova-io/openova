@@ -15,8 +15,7 @@
 //     the BSS door's HelmRelease values (parsed out of organization_gitops.go,
 //     since CTL-207 the only door that renders them), the Keycloak
 //     HelmRelease this controller renders, and the chart defaults
-//     (values.yaml of bp-newapi, bp-openclaw and bp-agenity, plus the inline
-//     init container in bp-newapi's deployment.yaml). Each pod's container inventory is checked against its
+//     (values.yaml of bp-agenity). Each pod's container inventory is checked against its
 //     template, so a new sidecar cannot land in the quota unaccounted, and the
 //     one container modelled as unsized is proven unsized.
 //  3. FIGURES — the derived per-plan overhead, pinned by value; the figures are
@@ -55,10 +54,10 @@ import (
 // 2 fails first and names it; this fails second and names the doc lines that
 // must move with it.
 var wantPlatformStackOverhead = map[string]map[string]string{
-	"s":  {"requests.cpu": "3820m", "requests.memory": "6016Mi", "limits.cpu": "4010m", "limits.memory": "6880Mi"},
-	"m":  {"requests.cpu": "3820m", "requests.memory": "6016Mi", "limits.cpu": "4010m", "limits.memory": "6880Mi"},
-	"l":  {"requests.cpu": "3820m", "requests.memory": "6016Mi", "limits.cpu": "4010m", "limits.memory": "6880Mi"},
-	"xl": {"requests.cpu": "3820m", "requests.memory": "6016Mi", "limits.cpu": "4010m", "limits.memory": "6880Mi"},
+	"s":  {"requests.cpu": "2560m", "requests.memory": "4704Mi", "limits.cpu": "2560m", "limits.memory": "4704Mi"},
+	"m":  {"requests.cpu": "2560m", "requests.memory": "4704Mi", "limits.cpu": "2560m", "limits.memory": "4704Mi"},
+	"l":  {"requests.cpu": "2560m", "requests.memory": "4704Mi", "limits.cpu": "2560m", "limits.memory": "4704Mi"},
+	"xl": {"requests.cpu": "2560m", "requests.memory": "4704Mi", "limits.cpu": "2560m", "limits.memory": "4704Mi"},
 }
 
 // The pod names platformStack uses, so the tests below address rows by name
@@ -66,9 +65,6 @@ var wantPlatformStackOverhead = map[string]map[string]string{
 const (
 	wlKeycloak   = "bp-keycloak-0"
 	wlKeycloakPG = "bp-keycloak-postgresql-0"
-	wlNewAPI     = "bp-newapi-<hash>"
-	wlNewAPIPG   = "bp-newapi-newapi-pg-1"
-	wlOpenClaw   = "bp-openclaw-<hash>"
 	wlAgenity    = "bp-agenity-0"
 	wlOIDCGate   = "oidc-gate-agenity-<slug>"
 )
@@ -82,8 +78,8 @@ const (
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join("..", "..", "..", "..", "..")
-	if _, err := os.Stat(filepath.Join(root, "platform", "newapi", "chart", "Chart.yaml")); err != nil {
-		t.Fatalf("repo root not found at %s (platform/newapi/chart/Chart.yaml): %v — the package moved; re-point repoRoot", root, err)
+	if _, err := os.Stat(filepath.Join(root, "products", "agenity", "chart", "Chart.yaml")); err != nil {
+		t.Fatalf("repo root not found at %s (products/agenity/chart/Chart.yaml): %v — the package moved; re-point repoRoot", root, err)
 	}
 	return root
 }
@@ -98,6 +94,7 @@ func repoRoot(t *testing.T) string {
 // agenity chart change that did not run this workflow).
 var pinnedSources = []string{
 	"clusters/_template/bootstrap-kit/09-keycloak.yaml",
+	// The retiring releases: still pinned while an existing Organization runs them.
 	"platform/newapi/chart/Chart.yaml",
 	"platform/newapi/chart/templates/000-external-secrets-webhook-readiness-job.yaml",
 	"platform/newapi/chart/templates/admin-sso-seed-job.yaml",
@@ -418,17 +415,6 @@ func containerBlock(t *testing.T, tmpl, name string) string {
 
 var inlineResourcesRe = regexp.MustCompile(`(?s)\bresources:\s*\n\s*requests:\s*\n\s*cpu:\s*(\S+)\s*\n\s*memory:\s*(\S+)\s*\n\s*limits:\s*\n\s*cpu:\s*(\S+)\s*\n\s*memory:\s*(\S+)`)
 
-// inlineShape reads a resources block written literally inside one container
-// of a template (the only place bp-newapi's wait-for-sql-dsn figures exist).
-func inlineShape(t *testing.T, tmpl, name string) containerShape {
-	t.Helper()
-	m := inlineResourcesRe.FindStringSubmatch(containerBlock(t, tmpl, name))
-	if m == nil {
-		t.Fatalf("container %q has no literal requests/limits block — if it moved to values.yaml, re-point this lookup; a missing term must never read as zero", name)
-	}
-	return containerShape{RequestsCPU: m[1], RequestsMemory: m[2], LimitsCPU: m[3], LimitsMemory: m[4]}
-}
-
 func namesEqual(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	g, w := append([]string(nil), got...), append([]string(nil), want...)
@@ -477,7 +463,7 @@ func TestPlatformStack_CoversTheBSSDoorInstallList(t *testing.T) {
 	for _, m := range orgTenantTemplateEntryRe.FindAllStringSubmatch(src, -1) {
 		rendered[m[1]] = true
 	}
-	if len(rendered) < 4 {
+	if len(rendered) < 3 {
 		t.Fatalf("vacuity: found only %d bp-*.yaml entries in orgTenantTemplates (%v) — the scanner missed; re-point it", len(rendered), rendered)
 	}
 	// The Organization's own Keycloak is rendered by this controller since
@@ -532,8 +518,8 @@ func TestPlatformStack_CoversTheBSSDoorInstallList(t *testing.T) {
 			t.Errorf("platformStack carries release %s, which orgTenantTemplates does not render — the overhead is overstated", r)
 		}
 	}
-	if len(modelled) != 4 {
-		t.Errorf("platformStack spans %d releases %v, want the four platform HelmReleases", len(modelled), modelled)
+	if len(modelled) != 2 {
+		t.Errorf("platformStack spans %d releases %v, want the two platform HelmReleases", len(modelled), modelled)
 	}
 }
 
@@ -559,79 +545,6 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 		t.Errorf("%s: modelled as %d containers / %d inits, want one", wlKeycloakPG, len(pgPod.Containers), len(pgPod.Inits))
 	}
 	sameShape(t, wlKeycloakPG+" postgresql primary", pgPod.Containers[0], shapeAt(t, kc, "keycloak", "postgresql", "primary", "resources"))
-
-	// bp-newapi: the newapi container is pinned by BOTH doors (lockstep); the
-	// sidecars and the init are chart defaults / inline.
-	na := helmReleaseValues(t, goRawString(t, bss, "const orgTenantBPNewAPI = "))
-	naPod := workload(t, byName, wlNewAPI)
-	if len(naPod.Containers) != 2 || len(naPod.Inits) != 1 {
-		t.Fatalf("%s: modelled as %d containers / %d inits, want newapi + sandbox-bridge and the wait-for-sql-dsn init (the metering-sidecar is off since AIP-040)", wlNewAPI, len(naPod.Containers), len(naPod.Inits))
-	}
-	sameShape(t, wlNewAPI+" newapi (BSS door)", naPod.Containers[0], shapeAt(t, na, "newapi", "resources"))
-	if v := scalarAt(t, na, "valkey", "enabled"); v != "false" {
-		t.Errorf("BSS door bp-newapi valkey.enabled = %q — a valkey pod would be a platform workload platformStack does not carry", v)
-	}
-	nv := yamlFile(t, "platform", "newapi", "chart", "values.yaml")
-	if v := scalarAt(t, nv, "sandboxBridge", "enabled"); v != "true" {
-		t.Errorf("sandboxBridge.enabled = %q — platformStack models the sandbox-bridge sidecar as rendered", v)
-	}
-	sameShape(t, wlNewAPI+" sandbox-bridge", naPod.Containers[1], shapeAt(t, nv, "sandboxBridge", "resources"))
-	// The metering sidecar is off since AIP-040, and platformStack carries no
-	// term for it (AIP-041). A sidecar that renders again is a container the
-	// quota does not hold.
-	if v := scalarAt(t, nv, "meteringSidecar", "enabled"); v != "false" {
-		t.Errorf("meteringSidecar.enabled = %q — platformStack models no metering-sidecar (off since AIP-040)", v)
-	}
-	dep := readRepo(t, "platform", "newapi", "chart", "templates", "deployment.yaml")
-	sameShape(t, wlNewAPI+" wait-for-sql-dsn", naPod.Inits[0], inlineShape(t, dep, "wait-for-sql-dsn"))
-	// wait-for-redis (FND-G04) is a plain init the template renders only under
-	// valkey.enabled, which both doors set false (asserted above), so the per-Org
-	// pod does not carry it; and were it rendered it would not move the pod's
-	// effective shape, because an init competes only as a max branch.
-	if !strings.Contains(dep, "{{- $redisGateOn := .Values.valkey.enabled -}}") {
-		t.Errorf("%s: deployment.yaml no longer gates wait-for-redis as `$redisGateOn := .Values.valkey.enabled` — re-derive whether the per-Org pod carries it", wlNewAPI)
-	}
-	gateOpen := strings.Index(dep, "{{- if $redisGateOn }}")
-	gateAt := strings.Index(dep, "        - name: wait-for-redis\n")
-	if gateOpen < 0 || gateAt < gateOpen || strings.Contains(dep[gateOpen+len("{{- if $redisGateOn }}"):gateAt], "{{") {
-		t.Errorf("%s: wait-for-redis is not declared directly under `{{- if $redisGateOn }}` — re-derive whether the per-Org pod carries it", wlNewAPI)
-	}
-	withRedisWait := append(append([]containerShape(nil), naPod.Inits...), inlineShape(t, dep, "wait-for-redis"))
-	if got, want := podEffectiveShape(naPod.Containers, withRedisWait), podEffectiveShape(naPod.Containers, naPod.Inits); got != want {
-		t.Errorf("%s: wait-for-redis would move the pod's effective shape from %+v to %+v — model it in platformStack", wlNewAPI, want, got)
-	}
-	var declared []string
-	for _, n := range podSpecContainerNames(t, dep, "bp-newapi deployment.yaml") {
-		if n != "wait-for-redis" {
-			declared = append(declared, n)
-		}
-	}
-	namesEqual(t, wlNewAPI, declared,
-		[]string{"newapi", "sandbox-bridge", "metering-sidecar", "wait-for-sql-dsn"})
-
-	// bp-newapi's CNPG database: chart default, one instance.
-	cnpg := workload(t, byName, wlNewAPIPG)
-	if v := scalarAt(t, nv, "cnpg", "enabled"); v != "true" {
-		t.Errorf("cnpg.enabled = %q — platformStack models the newapi database pod as rendered", v)
-	}
-	if v := scalarAt(t, nv, "cnpg", "cluster", "instances"); v != "1" {
-		t.Errorf("cnpg.cluster.instances = %q — platformStack models one database pod; a second instance is a second pod", v)
-	}
-	if len(cnpg.Containers) != 1 || len(cnpg.Inits) != 1 {
-		t.Fatalf("%s: modelled as %d containers / %d inits, want the instance container and the operator's bootstrap init", wlNewAPIPG, len(cnpg.Containers), len(cnpg.Inits))
-	}
-	sameShape(t, wlNewAPIPG+" instance", cnpg.Containers[0], shapeAt(t, nv, "cnpg", "cluster", "resources"))
-	sameShape(t, wlNewAPIPG+" bootstrap-controller init", cnpg.Inits[0], shapeAt(t, nv, "cnpg", "cluster", "resources"))
-
-	// bp-openclaw: chart default, one container.
-	ov := yamlFile(t, "platform", "openclaw", "chart", "values.yaml")
-	oc := workload(t, byName, wlOpenClaw)
-	if len(oc.Containers) != 1 || len(oc.Inits) != 0 {
-		t.Fatalf("%s: modelled as %d containers / %d inits, want one", wlOpenClaw, len(oc.Containers), len(oc.Inits))
-	}
-	sameShape(t, wlOpenClaw+" controller", oc.Containers[0], shapeAt(t, ov, "controller", "resources"))
-	namesEqual(t, wlOpenClaw, podSpecContainerNames(t, readRepo(t, "platform", "openclaw", "chart", "templates", "controller-deployment.yaml"), "bp-openclaw controller-deployment.yaml"),
-		[]string{"controller"})
 
 	// bp-agenity: chart defaults; the init containers are unsized by the chart.
 	av := yamlFile(t, "products", "agenity", "chart", "values.yaml")
@@ -679,8 +592,8 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 
 	// Every workload was addressed above; a new row would otherwise be a
 	// figure nothing pins.
-	if len(platformStack) != 7 {
-		t.Errorf("platformStack has %d workloads, this test pins 7 — add the new workload's source pin here", len(platformStack))
+	if len(platformStack) != 4 {
+		t.Errorf("platformStack has %d workloads, this test pins 4 — add the new workload's source pin here", len(platformStack))
 	}
 }
 
@@ -810,14 +723,14 @@ func TestPlatformStackOverheadOf_RuleAndDefaults(t *testing.T) {
 }
 
 // TestPlatformStack_NoZeroTerm guards the table's shape: every release is one
-// of the four, every sized container carries all four figures, and every
+// of the two, every sized container carries all four figures, and every
 // hard-capped plan's overhead is non-zero on every resource.
 func TestPlatformStack_NoZeroTerm(t *testing.T) {
 	t.Parallel()
-	releases := map[string]bool{"bp-keycloak": true, "bp-newapi": true, "bp-openclaw": true, "bp-agenity": true}
+	releases := map[string]bool{"bp-keycloak": true, "bp-agenity": true}
 	for _, w := range platformStack {
 		if !releases[w.Release] {
-			t.Errorf("%s: release %q is not one of the four platform HelmReleases", w.Name, w.Release)
+			t.Errorf("%s: release %q is not one of the two platform HelmReleases", w.Name, w.Release)
 		}
 		if len(w.Containers) == 0 {
 			t.Errorf("%s: no app container — a pod without one cannot exist", w.Name)

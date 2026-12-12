@@ -100,24 +100,20 @@ func TestExpectedSandboxPlans_Shape(t *testing.T) {
 	}
 }
 
-// TestDeployableAppSlugs_OpenclawStalwartEnabled asserts that openclaw and
-// stalwart-mail ARE deployable now that the generic provisioning generator
-// emits their HelmRelease overlays (#4272/#4307,
-// core/services/provisioning/gitops/helmrelease_apps.go). Before this fix they
-// were flagged non-deployable since #941 because the generator only rendered a
-// single Deployment (Image + Port) and both apps need HelmRelease-shaped
-// overlays — the live failure being `Deployment.apps "openclaw" is invalid:
-// containers[0].image: Required value` on tenant "test11" (2026-05-06).
-//
-// Deployable=true is load-bearing twice: it re-opens the marketplace cards
-// (no "COMING SOON" overlay) AND admits both apps through the funnel cart
-// filter (#4364 dispatches ONLY deployable apps), so a cart Org now renders
-// their HelmReleases into the per-Org gitops vcluster/apps tree.
-func TestDeployableAppSlugs_OpenclawStalwartEnabled(t *testing.T) {
+// TestDeployableAppSlugs_StalwartEnabledOpenclawRetired asserts that
+// stalwart-mail IS deployable (the generic provisioning generator emits its
+// HelmRelease overlay, #4307) and that openclaw and newapi are NOT (#10245):
+// Deployable=true admits an app through the funnel cart filter (#4364
+// dispatches ONLY deployable apps), so a retired product left here would be
+// written for a new cart.
+func TestDeployableAppSlugs_StalwartEnabledOpenclawRetired(t *testing.T) {
 	d := DeployableAppSlugs()
-	for _, slug := range []string{"openclaw", "stalwart-mail"} {
-		if !d[slug] {
-			t.Errorf("%q must be deployable now that the generic generator emits its HelmRelease overlay (#4272/#4307)", slug)
+	if !d["stalwart-mail"] {
+		t.Errorf("stalwart-mail must be deployable: the generic generator emits its HelmRelease overlay (#4307)")
+	}
+	for _, slug := range []string{"openclaw", "newapi"} {
+		if d[slug] {
+			t.Errorf("%q is retired (#10245) and must not be deployable", slug)
 		}
 	}
 }
@@ -131,10 +127,10 @@ func TestDeployableAppSlugs_StableShape(t *testing.T) {
 		"wordpress", "ghost", "nextcloud", "bookstack", "uptime-kuma",
 		"gitea", "vaultwarden", "umami", "nocodb", "cal-com",
 		"invoiceshelf", "formbricks", "listmonk",
-		// HelmRelease-shaped per-Org apps (#4272/#4307) — render via the
-		// generic generator's HelmRelease overlay path, not the one-Deployment
-		// template.
-		"openclaw", "stalwart-mail",
+		// HelmRelease-shaped per-Org app (#4307) — renders via the generic
+		// generator's HelmRelease overlay path, not the one-Deployment
+		// template. openclaw was listed beside it and is retired (#10245).
+		"stalwart-mail",
 		"postgres", "mysql", "redis",
 		// `sandbox` was listed here as the Wave 4 marketplace catalog entry
 		// and is deliberately GONE (#5920). The product was retired on

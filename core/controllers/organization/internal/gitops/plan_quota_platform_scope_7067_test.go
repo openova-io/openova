@@ -12,12 +12,14 @@
 //     force-recreate on the immutable scopeSelector, autogen off).
 //  2. SELECTORS — the Policy's match clauses are exactly platformScope, and the
 //     predicate classifies every pod the Organization namespace actually holds:
-//     the 16 pods of hw307 acmewalk307 (2026-11-08, read-only kubectl) and the
-//     hook / CronJob / per-user pods `helm template` renders from the stack
-//     charts with the BSS door's values — including the keycloak-config-cli
-//     hook that wedged hw307.
-//  3. TRANSIENTS — every hook / CronJob figure in platformTransients equals
-//     its Source, and the Surge flag matches each workload's controller kind.
+//     the pods of hw307 acmewalk307 (2026-11-08, read-only kubectl) and the
+//     hook pods `helm template` renders from the stack charts with the BSS
+//     door's values — including the keycloak-config-cli hook that wedged
+//     hw307 — and the label sets of the retired bp-newapi and bp-openclaw,
+//     which an Organization created before AIP-181 still runs and which are
+//     no longer platform scope.
+//  3. TRANSIENTS — every hook figure in platformTransients equals its Source,
+//     and the Surge flag matches each workload's controller kind.
 //  4. FIGURES — platform-quota pinned by value.
 //  5. INSTALL LIST — every HelmRelease the org-controller renders into the
 //     namespace is the vCluster (the control plane modelled in
@@ -28,10 +30,12 @@
 package gitops
 
 import (
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"text/template"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
@@ -274,7 +278,7 @@ func TestPlatformScope_PolicyMatchesTable(t *testing.T) {
 		cond[c.Name] = c.Expression
 	}
 	if len(cond) != 3 {
-		t.Errorf("stamp match conditions %v, want the synced exclusion, the component exclusion and the selection", cond)
+		t.Errorf("stamp match conditions %v, want the synced exclusion, the customer's-usage exclusion and the selection", cond)
 	}
 	in := regexp.MustCompile(`variables\.labels\[\?'([^']+)'\]\.orValue\(''\) in \[([^\]]*)\]`)
 	got := map[string][]string{}
@@ -283,33 +287,66 @@ func TestPlatformScope_PolicyMatchesTable(t *testing.T) {
 			got[m[1]] = append(got[m[1]], strings.Trim(v, "'"))
 		}
 	}
-	if m := regexp.MustCompile(`variables\.labels\[\?'cnpg\.io/cluster'\]\.orValue\(''\)\.endsWith\('([^']*)'\)`).FindStringSubmatch(cond["platform-pod"]); m != nil {
-		got["cnpg.io/cluster suffix"] = []string{m[1]}
-	}
 	if m := regexp.MustCompile(`variables\.labels\[\?'app'\]\.orValue\(''\) == '([^']*)'`).FindStringSubmatch(cond["platform-pod"]); m != nil {
 		got["app"] = []string{m[1]}
 	}
-	want := map[string][]string{
-		"app.kubernetes.io/instance":    platformScope.InstanceReleases,
-		"app.kubernetes.io/name":        platformScope.ChartNames,
-		"catalyst.openova.io/blueprint": platformScope.Blueprints,
-		"cnpg.io/cluster suffix":        {platformScope.CNPGClusterSuffix},
-		"app":                           {platformScope.ControlPlaneApp},
+	for _, m := range regexp.MustCompile(`variables\.labels\[\?'cnpg\.io/cluster'\]\.orValue\(''\)\.endsWith\('([^']*)'\)`).FindAllStringSubmatch(cond["platform-pod"], -1) {
+		got["cnpg.io/cluster"] = append(got["cnpg.io/cluster"], m[1])
 	}
-	if len(got) != len(want) || strings.Count(cond["platform-pod"], "||") != len(want)-1 {
+	// The stamp recognises the static table AND every retiring release
+	// (recognisedScope): a retiring release's pods keep the platform class
+	// while they exist, whether the funnel still writes it or not.
+	want := map[string][]string{
+		"app.kubernetes.io/instance":    recognisedScope.InstanceReleases,
+		"app.kubernetes.io/name":        recognisedScope.ChartNames,
+		"catalyst.openova.io/blueprint": recognisedScope.Blueprints,
+		"cnpg.io/cluster":               recognisedScope.CNPGClusterSuffixes,
+		"app":                           {recognisedScope.ControlPlaneApp},
+	}
+	if len(got) != len(want) || strings.Count(cond["platform-pod"], "||") != len(want)-2+len(recognisedScope.CNPGClusterSuffixes) {
 		t.Errorf("selection keys %v, want %v, joined by ||: %q", keys(got), keys(want), cond["platform-pod"])
 	}
 	for k, w := range want {
 		if strings.Join(sorted(got[k]), ",") != strings.Join(sorted(w), ",") {
-			t.Errorf("selection %s = %v, platformScope says %v", k, got[k], w)
+			t.Errorf("selection %s = %v, recognisedScope says %v", k, got[k], w)
+		}
+	}
+	for _, r := range retiring {
+		for _, b := range r.Scope.Blueprints {
+			if !strings.Contains(cond["platform-pod"], "'"+b+"'") {
+				t.Errorf("stamp selection drops retiring %s's blueprint %s: %q", r.Release, b, cond["platform-pod"])
+			}
 		}
 	}
 	if cond["not-synced-out-of-the-vcluster"] != "!('vcluster.loft.sh/managed-by' in variables.labels)" {
 		t.Errorf("stamp does not exclude synced pods (vcluster.loft.sh/managed-by): %q", cond["not-synced-out-of-the-vcluster"])
 	}
-	ex := regexp.MustCompile(`^!\(variables\.labels\[\?'app\.kubernetes\.io/component'\]\.orValue\(''\) in \[([^\]]*)\]\)$`).FindStringSubmatch(cond["not-the-customers-usage"])
-	if ex == nil || strings.ReplaceAll(ex[1], "'", "") != strings.Join(platformScope.ExcludeComponents, ", ") {
-		t.Errorf("stamp component exclusion = %q, platformScope says %v", cond["not-the-customers-usage"], platformScope.ExcludeComponents)
+	if want := "!(variables.labels[?'app.kubernetes.io/component'].orValue('') in ['" + strings.Join(recognisedScope.ExcludeComponents, "', '") + "'])"; len(recognisedScope.ExcludeComponents) == 0 || cond["not-the-customers-usage"] != want {
+		t.Errorf("stamp customer's-usage exclusion %q, want %q", cond["not-the-customers-usage"], want)
+	}
+}
+
+// TestPlatformScope_EmptyListsRenderNoCondition: celList of an empty list
+// renders ” — `in [”]` would match every pod without the label. The static
+// table alone has no exclusion and no CNPG suffix, so a render over it must
+// carry neither condition, never an empty list.
+func TestPlatformScope_EmptyListsRenderNoCondition(t *testing.T) {
+	t.Parallel()
+	if len(platformScope.ExcludeComponents) != 0 || len(platformScope.CNPGClusterSuffixes) != 0 {
+		t.Fatalf("vacuity: the static table now carries %v / %v", platformScope.ExcludeComponents, platformScope.CNPGClusterSuffixes)
+	}
+	tpl := template.Must(template.New("p").Funcs(funcs()).Parse(platformScopePolicyTemplate))
+	var b strings.Builder
+	if err := tpl.Execute(&b, map[string]any{"Slug": "acme", "Scope": platformScope, "PlatformScopePolicy": PlatformScopePolicyName, "PlatformPriorityClass": OrgPlatformPriorityClassName}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"not-the-customers-usage", "endsWith", "in ['']", "in []"} {
+		if strings.Contains(b.String(), bad) {
+			t.Errorf("a render over the static table carries %q", bad)
+		}
+	}
+	if !strings.Contains(b.String(), "'bp-keycloak'") {
+		t.Fatalf("vacuity: the render does not carry the static table: %s", b.String())
 	}
 }
 
@@ -320,16 +357,17 @@ type platformScopeFixture struct {
 	platform bool
 }
 
-// hw307Pods are the label sets of the 16 pods in acmewalk307 on hw307 region
-// A, 2026-11-08 (kubectl get pods -o json, read-only), with the scope each one
-// belongs in. The live Kyverno CLI run in the PR applies the rendered Policy
-// to these same objects with the same result.
+// hw307Pods are the label sets of the pods in acmewalk307 on hw307 region A,
+// 2026-11-08 (kubectl get pods -o json, read-only), with the scope each one
+// belongs in. bp-newapi and bp-openclaw are retiring (platform_scope.go,
+// retiring): the funnel no longer writes them, but while an existing
+// Organization still runs them their pods stay platform.
 var hw307Pods = []platformScopeFixture{
 	{"vcluster-0", map[string]string{"app": "vcluster", "release": "vcluster"}, true},
 	{"bp-keycloak-0", map[string]string{"app.kubernetes.io/instance": "bp-keycloak", "app.kubernetes.io/name": "keycloak", "app.kubernetes.io/component": "keycloak"}, true},
 	{"bp-keycloak-postgresql-0", map[string]string{"app.kubernetes.io/instance": "bp-keycloak", "app.kubernetes.io/name": "postgresql", "app.kubernetes.io/component": "primary"}, true},
-	{"bp-newapi-newapi-pg-1", map[string]string{"app.kubernetes.io/instance": "bp-newapi-newapi-pg", "app.kubernetes.io/name": "postgresql", "cnpg.io/cluster": "bp-newapi-newapi-pg"}, true},
-	{"bp-openclaw-controller", map[string]string{"app.kubernetes.io/instance": "bp-openclaw", "app.kubernetes.io/name": "bp-openclaw"}, true},
+	{"bp-newapi-newapi-pg-1 (retiring)", map[string]string{"app.kubernetes.io/instance": "bp-newapi-newapi-pg", "app.kubernetes.io/name": "postgresql", "cnpg.io/cluster": "bp-newapi-newapi-pg"}, true},
+	{"bp-openclaw-controller (retiring)", map[string]string{"app.kubernetes.io/instance": "bp-openclaw", "app.kubernetes.io/name": "bp-openclaw"}, true},
 	{"bp-agenity-0", map[string]string{"app.kubernetes.io/instance": "bp-agenity", "app.kubernetes.io/name": "bp-agenity"}, true},
 	{"oidc-gate-agenity-acmewalk307", map[string]string{"app.kubernetes.io/name": "bp-oidc-gate"}, true},
 	{"bp-stalwart-tenant-0", map[string]string{"app.kubernetes.io/instance": "bp-stalwart-tenant", "app.kubernetes.io/name": "bp-stalwart-tenant"}, false},
@@ -348,16 +386,21 @@ var hw307Pods = []platformScopeFixture{
 var renderedHookPods = []platformScopeFixture{
 	// The hook that wedged hw307: bitnami keycloak 25.2.0 keycloak-config-cli-job.yaml.
 	{"bp-keycloak-keycloak-config-cli (hook)", map[string]string{"app.kubernetes.io/instance": "bp-keycloak", "app.kubernetes.io/name": "keycloak", "app.kubernetes.io/component": "keycloak-config-cli"}, true},
-	{"bp-newapi-admin-seed (hook)", map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "newapi-admin-seed"}, true},
-	{"bp-newapi-db-dsn-sync (hook)", map[string]string{"app.kubernetes.io/name": "newapi-db-dsn-sync"}, true},
-	{"bp-newapi-admin-promote (CronJob)", map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "newapi-admin-promote"}, true},
-	{"newapi-eswebhook-gate (pre hook)", map[string]string{"catalyst.openova.io/blueprint": "bp-newapi", "catalyst.openova.io/component": "external-secrets-webhook-gate"}, true},
-	// ADR-0015 D5: an Application-rendered HelmRelease is <app>-<cluster>,
-	// so the instance label is not bp-newapi any more; the chart name is.
-	{"newapi-hz-a deployment (Application-rendered release)", map[string]string{"app.kubernetes.io/instance": "newapi-hz-a", "app.kubernetes.io/name": "bp-newapi"}, true},
-	{"newapi-hz-a db-dsn-sync (Application-rendered release)", map[string]string{"app.kubernetes.io/name": "newapi-db-dsn-sync"}, true},
-	{"newapi-hz-a CNPG", map[string]string{"cnpg.io/cluster": "newapi-hz-a-newapi-pg"}, true},
-	// The customer's own usage inside a platform chart.
+	// ADR-0015 D5: an Application-rendered HelmRelease is <app>-<cluster>, so
+	// the instance label is the Application's; the chart name is fixed.
+	{"agenity-hz-a (Application-rendered release)", map[string]string{"app.kubernetes.io/instance": "agenity-hz-a", "app.kubernetes.io/name": "bp-agenity"}, true},
+	{"pod stamped catalyst.openova.io/blueprint: bp-agenity", map[string]string{"catalyst.openova.io/blueprint": "bp-agenity"}, true},
+	// The retiring bp-newapi and bp-openclaw: every label set their charts
+	// render stays platform while they exist, on whichever selector it
+	// matches — the instance, the chart name, the blueprint, the CNPG cluster.
+	{"bp-newapi-admin-seed (retiring hook)", map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "newapi-admin-seed"}, true},
+	{"bp-newapi-db-dsn-sync (retiring hook)", map[string]string{"app.kubernetes.io/name": "newapi-db-dsn-sync"}, true},
+	{"bp-newapi-admin-promote (retiring CronJob)", map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "newapi-admin-promote"}, true},
+	{"newapi-eswebhook-gate (retiring pre hook)", map[string]string{"catalyst.openova.io/blueprint": "bp-newapi", "catalyst.openova.io/component": "external-secrets-webhook-gate"}, true},
+	{"newapi-hz-a deployment (retiring)", map[string]string{"app.kubernetes.io/instance": "newapi-hz-a", "app.kubernetes.io/name": "bp-newapi"}, true},
+	{"newapi-hz-a CNPG (retiring)", map[string]string{"cnpg.io/cluster": "newapi-hz-a-newapi-pg"}, true},
+	// The per-user pod is the customer's usage, never platform: its
+	// component label keeps it out (retiring bp-openclaw ExcludeComponents).
 	{"openclaw per-user workspace pod", map[string]string{"app.kubernetes.io/name": "bp-openclaw", "app.kubernetes.io/component": "per-user-pod", "catalyst.openova.io/blueprint": "bp-openclaw"}, false},
 	// The purchase's hooks.
 	{"bp-wordpress-tenant-admin-user (hook)", map[string]string{"app.kubernetes.io/name": "wordpress-admin-user"}, false},
@@ -380,7 +423,7 @@ func TestPlatformScope_ClassifiesEveryPod(t *testing.T) {
 			nCust++
 		}
 	}
-	if nPlat < 10 || nCust < 10 {
+	if nPlat < 8 || nCust < 10 {
 		t.Fatalf("vacuity: %d platform / %d customer fixtures", nPlat, nCust)
 	}
 }
@@ -390,8 +433,10 @@ func TestPlatformScope_ClassifiesEveryPod(t *testing.T) {
 // hook Job with a new name label cannot land outside the platform scope.
 func TestPlatformScope_ChartLabelsAreInTheTable(t *testing.T) {
 	t.Parallel()
+	// The recognised scope: the written stack plus every retiring release,
+	// whose pods stay platform while an existing Organization runs them.
 	names := map[string]bool{}
-	for _, n := range platformScope.ChartNames {
+	for _, n := range recognisedScope.ChartNames {
 		names[n] = true
 	}
 	lit := regexp.MustCompile(`(?m)^\s+app\.kubernetes\.io/name:\s*([a-z0-9-]+)\s*$`)
@@ -402,14 +447,18 @@ func TestPlatformScope_ChartLabelsAreInTheTable(t *testing.T) {
 		{"platform", "newapi", "chart", "templates", "channel-seed-job.yaml"},
 		{"products", "agenity", "chart", "templates", "oidc-gate.yaml"},
 	} {
-		for _, m := range lit.FindAllStringSubmatch(readRepo(t, f...), -1) {
+		ms := lit.FindAllStringSubmatch(readRepo(t, f...), -1)
+		if len(ms) == 0 {
+			t.Errorf("vacuity: %s holds no app.kubernetes.io/name literal — the scanner missed", strings.Join(f, "/"))
+		}
+		for _, m := range ms {
 			seen++
 			if !names[m[1]] {
-				t.Errorf("%s stamps app.kubernetes.io/name %s, which platformScope.ChartNames does not carry — that pod would be admitted against the customer's plan-quota", strings.Join(f, "/"), m[1])
+				t.Errorf("%s stamps app.kubernetes.io/name %s, which recognisedScope.ChartNames does not carry — that pod would be admitted against the customer's plan-quota", strings.Join(f, "/"), m[1])
 			}
 		}
 	}
-	if seen < 5 {
+	if seen < 8 {
 		t.Fatalf("vacuity: found only %d name literals — the scanner missed", seen)
 	}
 	// The chart-derived names come from each chart's name helper = Chart.yaml name.
@@ -420,13 +469,13 @@ func TestPlatformScope_ChartLabelsAreInTheTable(t *testing.T) {
 	} {
 		m := regexp.MustCompile(`(?m)^name:\s*(\S+)`).FindStringSubmatch(readRepo(t, c...))
 		if m == nil || !names[m[1]] {
-			t.Errorf("%s chart name %v is not in platformScope.ChartNames", strings.Join(c, "/"), m)
+			t.Errorf("%s chart name %v is not in recognisedScope.ChartNames", strings.Join(c, "/"), m)
 		}
 	}
 	// The eswebhook gate hook carries only the blueprint label.
 	if !strings.Contains(readRepo(t, "platform", "newapi", "chart", "templates", "000-external-secrets-webhook-readiness-job.yaml"),
 		"catalyst.openova.io/blueprint: bp-newapi") {
-		t.Errorf("newapi eswebhook gate no longer carries catalyst.openova.io/blueprint: bp-newapi — re-point platformScope.Blueprints")
+		t.Errorf("newapi eswebhook gate no longer carries catalyst.openova.io/blueprint: bp-newapi — re-point the retiring bp-newapi Blueprints")
 	}
 	// The per-user pod's component label is what keeps it in the customer scope.
 	if !strings.Contains(readRepo(t, "platform", "openclaw", "chart", "templates", "per-user-pod-template.yaml"),
@@ -446,19 +495,29 @@ func TestPlatformTransients_PinnedToSources(t *testing.T) {
 	kc := helmReleaseValues(t, controllerKeycloakDoc(t))
 	sameShape(t, "keycloak-config-cli", by["bp-keycloak-keycloak-config-cli"].Containers[0], shapeAt(t, kc, "keycloak", "keycloakConfigCli", "resources"))
 
+	// The retiring bp-newapi's hooks: still pinned to the chart while an
+	// existing Organization runs the release.
+	_, modelled := modelledPlatform(retiring)
+	ret := map[string]platformTransient{}
+	for _, tr := range modelled {
+		ret[tr.Name] = tr
+	}
 	seed := readRepo(t, "platform", "newapi", "chart", "templates", "admin-sso-seed-job.yaml")
 	def := regexp.MustCompile(`\$seed\.resources \| default \(dict "requests" \(dict "cpu" "(\S+)" "memory" "(\S+)"\) "limits" \(dict "cpu" "(\S+)" "memory" "(\S+)"\)\)`).FindStringSubmatch(seed)
 	if def == nil {
 		t.Fatal("admin-seed default resources literal not found — re-point the pin")
 	}
-	sameShape(t, "newapi admin-seed", by["bp-newapi-admin-seed"].Containers[0], containerShape{RequestsCPU: def[1], RequestsMemory: def[2], LimitsCPU: def[3], LimitsMemory: def[4]})
+	sameShape(t, "newapi admin-seed", ret["bp-newapi-admin-seed"].Containers[0], containerShape{RequestsCPU: def[1], RequestsMemory: def[2], LimitsCPU: def[3], LimitsMemory: def[4]})
 	promote := seed[strings.Index(seed, "- name: admin-promote"):]
-	sameShape(t, "newapi admin-promote", by["bp-newapi-admin-promote"].Containers[0], firstInlineShape(t, "admin-promote", promote))
+	sameShape(t, "newapi admin-promote", ret["bp-newapi-admin-promote"].Containers[0], firstInlineShape(t, "admin-promote", promote))
 	sync := readRepo(t, "platform", "newapi", "chart", "templates", "database-secret-sync-job.yaml")
-	sameShape(t, "newapi db-dsn-sync", by["bp-newapi-db-dsn-sync"].Containers[0], firstInlineShape(t, "db-dsn-sync", sync[strings.Index(sync, "- name: sync"):]))
+	sameShape(t, "newapi db-dsn-sync", ret["bp-newapi-db-dsn-sync"].Containers[0], firstInlineShape(t, "db-dsn-sync", sync[strings.Index(sync, "- name: sync"):]))
 
-	if len(platformTransients) != 4 {
-		t.Errorf("platformTransients has %d rows, this test pins 4 — add the new row's source pin here", len(platformTransients))
+	if len(platformTransients) != 1 {
+		t.Errorf("platformTransients has %d rows, this test pins 1 — add the new row's source pin here", len(platformTransients))
+	}
+	if n := len(modelled) - len(platformTransients); n != 3 {
+		t.Errorf("the retiring releases carry %d transient rows, this test pins 3 — add the new row's source pin here", n)
 	}
 	// The largest hook is the one that wedged hw307; if a bigger one lands
 	// the headroom grows with it (TestPlatformQuota_PinnedFigures).
@@ -468,6 +527,8 @@ func TestPlatformTransients_PinnedToSources(t *testing.T) {
 	}
 }
 
+// firstInlineShape reads the first resources block written literally in a
+// template fragment; a missing block is fatal, never read as zero.
 func firstInlineShape(t *testing.T, what, block string) containerShape {
 	t.Helper()
 	m := inlineResourcesRe.FindStringSubmatch(block)
@@ -478,16 +539,18 @@ func firstInlineShape(t *testing.T, what, block string) containerShape {
 }
 
 // TestPlatformStack_SurgeMatchesController: a Deployment on RollingUpdate
-// surges one pod; a StatefulSet or the CNPG instance does not.
+// surges one pod; a StatefulSet or the CNPG instance does not. The retiring
+// releases' rows are held to the same rule while they exist.
 func TestPlatformStack_SurgeMatchesController(t *testing.T) {
 	t.Parallel()
 	deployment := map[string][]string{
-		wlNewAPI:   {"platform", "newapi", "chart", "templates", "deployment.yaml"},
-		wlOpenClaw: {"platform", "openclaw", "chart", "templates", "controller-deployment.yaml"},
-		wlOIDCGate: {"products", "agenity", "chart", "templates", "oidc-gate.yaml"},
+		wlOIDCGate:           {"products", "agenity", "chart", "templates", "oidc-gate.yaml"},
+		"bp-newapi-<hash>":   {"platform", "newapi", "chart", "templates", "deployment.yaml"},
+		"bp-openclaw-<hash>": {"platform", "openclaw", "chart", "templates", "controller-deployment.yaml"},
 	}
+	stack, _ := modelledPlatform(retiring)
 	surging := 0
-	for _, w := range platformStack {
+	for _, w := range stack {
 		f, isDeploy := deployment[w.Name]
 		if w.Surge != isDeploy {
 			t.Errorf("%s: Surge=%v, want %v (Deployments surge, StatefulSets/CNPG do not)", w.Name, w.Surge, isDeploy)
@@ -505,20 +568,19 @@ func TestPlatformStack_SurgeMatchesController(t *testing.T) {
 		}
 	}
 	if surging != 3 {
-		t.Errorf("vacuity: %d surging workloads, want 3", surging)
+		t.Errorf("vacuity: %d surging workloads, want 3 (the oidc-gate and the two retiring Deployments)", surging)
 	}
 }
 
 // ─── 4. FIGURES ──────────────────────────────────────────────────────────────
 
-// wantPlatformQuota: vcluster-0 500m/1Gi + stack (3820m/6016Mi, 4010m/6880Mi) +
+// wantPlatformQuota: vcluster-0 500m/1Gi + stack (2560m/4704Mi, 2560m/4704Mi) +
 // transient headroom = largest hook (keycloak-config-cli 250m/256Mi) + one
-// surge replica per resource (requests: newapi pod 510m, openclaw 512Mi;
-// limits: newapi pod 700m/1152Mi) = 760m/768Mi requests, 950m/1408Mi limits.
-// Identical on every plan for the reason TestPlatformStackOverhead_PinnedFigures
-// gives.
+// surge replica of the only surging workload (the oidc-gate pod 50m/64Mi) =
+// 300m/320Mi requests and limits. Identical on every plan for the reason
+// TestPlatformStackOverhead_PinnedFigures gives.
 var wantPlatformQuota = map[string]string{
-	"requests.cpu": "5080m", "requests.memory": "7808Mi", "limits.cpu": "5460m", "limits.memory": "9312Mi",
+	"requests.cpu": "3360m", "requests.memory": "6048Mi", "limits.cpu": "3360m", "limits.memory": "6048Mi",
 }
 
 func TestPlatformQuota_PinnedFigures(t *testing.T) {
@@ -528,8 +590,8 @@ func TestPlatformQuota_PinnedFigures(t *testing.T) {
 		got  resource.Quantity
 		want string
 	}{
-		"requests.cpu": {th.RequestsCPU, "760m"}, "requests.memory": {th.RequestsMemory, "768Mi"},
-		"limits.cpu": {th.LimitsCPU, "950m"}, "limits.memory": {th.LimitsMemory, "1408Mi"},
+		"requests.cpu": {th.RequestsCPU, "300m"}, "requests.memory": {th.RequestsMemory, "320Mi"},
+		"limits.cpu": {th.LimitsCPU, "300m"}, "limits.memory": {th.LimitsMemory, "320Mi"},
 	} {
 		if w.got.Cmp(mustQ(t, res, w.want)) != 0 {
 			t.Errorf("transient headroom %s = %s, pinned %s", res, w.got.String(), w.want)
@@ -550,10 +612,123 @@ func TestPlatformQuota_PinnedFigures(t *testing.T) {
 			}
 		}
 	}
-	// The live hw307 platform pods (requests) fit with the headroom free for
-	// the hook that was refused: 3805m running + newapi 510m + 250m hook.
-	if c := mustQ(t, "", wantPlatformQuota["requests.cpu"]); c.Cmp(mustQ(t, "", "4565m")) < 0 {
-		t.Errorf("platform-quota requests.cpu %s cannot hold the hw307 stack + newapi + the keycloak hook (4565m)", c.String())
+	// A new Organization's platform pods (requests) fit with the headroom free
+	// for the hook that was refused on hw307: vcluster-0 500m + the stack
+	// 2560m + the keycloak-config-cli hook 250m.
+	if c := mustQ(t, "", wantPlatformQuota["requests.cpu"]); c.Cmp(mustQ(t, "", "3310m")) < 0 {
+		t.Errorf("platform-quota requests.cpu %s cannot hold vcluster-0 + the stack + the keycloak hook (3310m)", c.String())
+	}
+}
+
+// wantPlatformQuotaRetiring: an existing Organization still running BOTH
+// retiring releases — the static table plus their rows (bp-newapi with its
+// CNPG pod and three hooks, bp-openclaw's controller), which is exactly the
+// figure every Organization carried before the funnel stopped writing them.
+var wantPlatformQuotaRetiring = map[string]string{
+	"requests.cpu": "5080m", "requests.memory": "7808Mi", "limits.cpu": "5460m", "limits.memory": "9312Mi",
+}
+
+func hardMap(h quotaHard) map[string]string {
+	return map[string]string{"requests.cpu": h.RequestsCPU, "requests.memory": h.RequestsMemory,
+		"limits.cpu": h.LimitsCPU, "limits.memory": h.LimitsMemory}
+}
+
+// TestPlatformQuota_RetiringRowsWhileTheyExist: platform-quota is the static
+// table for an Organization without a retiring release, and gains each
+// retiring release's rows while that release still runs.
+func TestPlatformQuota_RetiringRowsWhileTheyExist(t *testing.T) {
+	t.Parallel()
+	q := planQuota("m")
+	static := hardMap(platformQuotaHardFor(q, Inputs{}))
+	both := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-openclaw", "bp-newapi", "bp-nothing"}}))
+	newapi := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-newapi"}}))
+	openclaw := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-openclaw"}}))
+	for res, w := range wantPlatformQuota {
+		if static[res] != w {
+			t.Errorf("no retiring release: %s = %s, want the static table %s", res, static[res], w)
+		}
+		if both[res] != wantPlatformQuotaRetiring[res] {
+			t.Errorf("both retiring releases: %s = %s, want %s", res, both[res], wantPlatformQuotaRetiring[res])
+		}
+		s, b := mustQ(t, res, static[res]), mustQ(t, res, both[res])
+		for name, one := range map[string]string{"bp-newapi": newapi[res], "bp-openclaw": openclaw[res]} {
+			o := mustQ(t, res, one)
+			if o.Cmp(s) <= 0 || o.Cmp(b) >= 0 {
+				t.Errorf("%s alone: %s = %s, want strictly between %s and %s", name, res, one, static[res], both[res])
+			}
+		}
+	}
+	// The rendered quota carries the same figure for an existing Organization.
+	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: "m",
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*",
+		RetiringReleases: []string{"bp-newapi", "bp-openclaw"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		Spec struct {
+			Hard map[string]string `json:"hard"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(out["vcluster/"+platformQuotaDoc], &d); err != nil {
+		t.Fatal(err)
+	}
+	for res, w := range wantPlatformQuotaRetiring {
+		if d.Spec.Hard[res] != w {
+			t.Errorf("rendered platform-quota %s = %s, want %s", res, d.Spec.Hard[res], w)
+		}
+	}
+}
+
+// TestPlatformQuota_CreditUnknownFloorsAtLive: with the pods unlistable the
+// platform hard is, per resource, the larger of the live hard and the static
+// table — each branch reached.
+func TestPlatformQuota_CreditUnknownFloorsAtLive(t *testing.T) {
+	t.Parallel()
+	q := planQuota("m")
+	// A new Organization: no live quota yet, so the static table.
+	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true})); !reflect.DeepEqual(got, wantPlatformQuota) {
+		t.Errorf("unknown, no live quota: %v, want the static table %v", got, wantPlatformQuota)
+	}
+	// An existing Organization whose live quota still holds the retiring rows:
+	// the live figure wins, so the running pods keep their room.
+	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, LivePlatformQuotaHard: wantPlatformQuotaRetiring})); !reflect.DeepEqual(got, wantPlatformQuotaRetiring) {
+		t.Errorf("unknown, live above the table: %v, want the live %v", got, wantPlatformQuotaRetiring)
+	}
+	// A live quota below the table on two sides, above on two: per resource.
+	mixed := map[string]string{"requests.cpu": "1", "requests.memory": "9000Mi", "limits.cpu": "6", "limits.memory": "1Gi"}
+	want := map[string]string{"requests.cpu": wantPlatformQuota["requests.cpu"], "requests.memory": "9000Mi",
+		"limits.cpu": "6", "limits.memory": wantPlatformQuota["limits.memory"]}
+	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, LivePlatformQuotaHard: mixed})); !reflect.DeepEqual(got, want) {
+		t.Errorf("unknown, mixed live: %v, want %v", got, want)
+	}
+	// With the credit known the live figure is never read.
+	if got := hardMap(platformQuotaHardFor(q, Inputs{LivePlatformQuotaHard: wantPlatformQuotaRetiring})); !reflect.DeepEqual(got, wantPlatformQuota) {
+		t.Errorf("known, no retiring release: %v, want the static table %v", got, wantPlatformQuota)
+	}
+}
+
+// TestRetiringReleaseOf names the retiring release a pod belongs to, and no
+// release for the written stack or the customer's per-user pod.
+func TestRetiringReleaseOf(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		labels map[string]string
+		want   string
+	}{
+		{map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "bp-newapi"}, "bp-newapi"},
+		{map[string]string{"cnpg.io/cluster": "bp-newapi-newapi-pg"}, "bp-newapi"},
+		{map[string]string{"app.kubernetes.io/name": "newapi-db-dsn-sync"}, "bp-newapi"},
+		{map[string]string{"catalyst.openova.io/blueprint": "bp-newapi"}, "bp-newapi"},
+		{map[string]string{"app.kubernetes.io/instance": "bp-openclaw", "app.kubernetes.io/name": "bp-openclaw"}, "bp-openclaw"},
+		{map[string]string{"app.kubernetes.io/name": "bp-openclaw", "app.kubernetes.io/component": "per-user-pod", "catalyst.openova.io/blueprint": "bp-openclaw"}, ""},
+		{map[string]string{"app.kubernetes.io/instance": "bp-keycloak", "app.kubernetes.io/name": "keycloak"}, ""},
+		{map[string]string{"app": "vcluster", "release": "vcluster"}, ""},
+		{map[string]string{"app.kubernetes.io/instance": "wordpress", "app.kubernetes.io/name": "wordpress"}, ""},
+	} {
+		if got := RetiringReleaseOf(c.labels); got != c.want {
+			t.Errorf("RetiringReleaseOf(%v) = %q, want %q", c.labels, got, c.want)
+		}
 	}
 }
 
@@ -680,8 +855,8 @@ func TestPlatformScope_CreditUnknownNeverShrinks(t *testing.T) {
 	t.Parallel()
 	static := staticPlatformCredit(planQuota("m"))
 	// plan + coredns + given + vcluster-0 + stack =
-	// 354m+428m+500m+3820m / 1430Mi+1154Mi+1Gi+6016Mi …
-	bound := map[string]string{"requests.cpu": "5102m", "requests.memory": "9624Mi", "limits.cpu": "10010m", "limits.memory": "15498Mi"}
+	// 354m+428m+500m+2560m / 1430Mi+1154Mi+1Gi+4704Mi …
+	bound := map[string]string{"requests.cpu": "3842m", "requests.memory": "8312Mi", "limits.cpu": "8560m", "limits.memory": "13322Mi"}
 	if static.Pods != len(platformStack)+1 {
 		t.Errorf("static credit covers %d pods, want the stack + vcluster-0", static.Pods)
 	}
@@ -691,10 +866,10 @@ func TestPlatformScope_CreditUnknownNeverShrinks(t *testing.T) {
 		t.Errorf("unknown credit with a larger live hard: %v, want the live hard kept %v", got, live)
 	}
 	// The live acmewalk307 hard after #7078 (unscoped transitional) is larger
-	// than the bound on requests.cpu only since the given applications are
-	// held: that side is kept, the others take the bound.
+	// than the bound on every side since the stack no longer holds bp-newapi
+	// and bp-openclaw (AIP-181): it is kept whole, never cut to the bound.
 	acme := map[string]string{"requests.cpu": "5479m", "requests.memory": "9286Mi", "limits.cpu": "9500m", "limits.memory": "14122Mi"}
-	acmeWant := map[string]string{"requests.cpu": "5479m", "requests.memory": "9624Mi", "limits.cpu": "10010m", "limits.memory": "15498Mi"}
+	acmeWant := acme
 	if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: acme}).Spec.Hard; !equalHard(got, acmeWant) {
 		t.Errorf("unknown credit with the acmewalk307 live hard: %v, want per-resource max %v", got, acmeWant)
 	}
@@ -711,7 +886,7 @@ func TestPlatformScope_CreditUnknownNeverShrinks(t *testing.T) {
 	// Mixed: each resource takes its own maximum.
 	mixed := map[string]string{"requests.cpu": "9000m", "requests.memory": "1Mi", "limits.cpu": "1", "limits.memory": "99Gi"}
 	got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: mixed}).Spec.Hard
-	want := map[string]string{"requests.cpu": "9", "requests.memory": "9624Mi", "limits.cpu": "10010m", "limits.memory": "99Gi"}
+	want := map[string]string{"requests.cpu": "9", "requests.memory": "8312Mi", "limits.cpu": "8560m", "limits.memory": "99Gi"}
 	if !equalHard(got, want) {
 		t.Errorf("unknown credit, mixed live: %v, want per-resource max %v", got, want)
 	}

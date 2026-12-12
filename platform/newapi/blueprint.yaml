@@ -12,9 +12,11 @@ spec:
     license: MIT
     tags: [llm, gateway, marketplace, multi-tenant, credits, byok, openai-compatible, reseller]
     docs: https://github.com/Calcium-Ion/new-api
-  visibility: listed
+  # Deprecated and unlisted: the signup funnel no longer installs a gateway
+  # into an Organization (ADR-0030, AIP-181); AIP-184 deletes the chart.
+  visibility: unlisted
   class: ai-service
-  lifecycle: experimental
+  lifecycle: deprecated
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
