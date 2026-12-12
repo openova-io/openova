@@ -1,292 +1,67 @@
 # LibreChat
 
-Open-source chat UI with multi-model support and file uploads. **Application Blueprint** (see [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) §4.6). Default end-user chat surface in `bp-cortex` — fronts the LLM Gateway and routes through NeMo Guardrails for safety.
+The chat front end of an Organization: [LibreChat](https://www.librechat.ai/docs) talking to
+one model endpoint, [bp-cortex](../../products/cortex/), with the signed-in User's identity.
 
-**Status:** Accepted | **Updated:** 2026-04-30
+**Role in Catalyst:** an Application Blueprint (`bp-librechat`, unlisted, experimental),
+installed into an Organization's Environment next to bp-cortex. It is not part of the control
+plane. Its place in the model: [`docs/adr/0034-later-products-ai-hub-and-open-banking.md`](../../docs/adr/0034-later-products-ai-hub-and-open-banking.md)
+and [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 
----
+## How the User's identity reaches cortex
+
+1. The User signs in to LibreChat through the Organization's realm (OpenID Connect, client
+   `librechat`, registered by `templates/sso-app-registration.yaml` through bp-sso-bridge).
+2. `OPENID_REUSE_TOKENS=true` keeps the User's tokens in the session.
+3. The one custom endpoint (`templates/configmap.yaml`) sends every request to
+   `http://cortex:8080/v1` with the header `Authorization: Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}`,
+   which LibreChat fills with that User's access token.
+4. The client's audience mapper puts `cortex` in the token's audience, which cortex requires.
+   Cortex answers with the assistants that User may use.
+
+The release holds no model credential: the endpoint's `apiKey` is a fixed placeholder the
+LibreChat schema requires, which the header replaces.
 
 ## Chart layout
 
-`platform/librechat/chart/` is a Catalyst-authored scratch chart (no upstream Helm chart is published by LibreChat). It hand-wires the official `ghcr.io/danny-avila/librechat` container as a Deployment + Service + Ingress (with cert-manager TLS) + ConfigMap + ServiceAccount + NetworkPolicy + ServiceMonitor (gated by Capabilities, default off) + HPA (default off).
+`chart/` is a scratch chart (the upstream publishes no Helm chart):
 
-The chart's `Chart.yaml` declares a stub `sigstore/common` library subchart **only** to satisfy the platform-wide hollow-chart CI gate (issue #181) — `common` is a tiny library chart (helper templates, zero runtime resources) and contributes nothing to the rendered manifests.
-
-| File | Purpose |
+| Template | What it renders |
 |---|---|
-| `chart/Chart.yaml` | Umbrella metadata + stub library dependency (hollow-chart gate). |
-| `chart/values.yaml` | Operator-tunable values (every endpoint URL, model, secret ref). |
-| `chart/templates/deployment.yaml` | LibreChat container, env wiring (Mongo URI, JWT/CREDS, OpenID, RAG embeddings). |
-| `chart/templates/service.yaml` | ClusterIP on port 3080. |
-| `chart/templates/ingress.yaml` | cert-manager-issued TLS at `chat-app.<sovereign-fqdn>` (host is operator-supplied; never defaulted, per [PRINCIPLES.md #4](../../docs/PRINCIPLES.md)). |
-| `chart/templates/configmap.yaml` | `librechat.yaml` declaring the bp-llm-gateway custom endpoint, model list, file-upload limits. |
-| `chart/templates/networkpolicy.yaml` | Default-deny shell + explicit allows to bp-llm-gateway, bp-bge, FerretDB, bp-keycloak, kube-dns. |
-| `chart/templates/serviceaccount.yaml` | Per-release SA. |
-| `chart/templates/servicemonitor.yaml` | `monitoring.coreos.com/v1` ServiceMonitor — default off, double-gated by `.Values.serviceMonitor.enabled` AND `Capabilities.APIVersions.Has` per [`docs/RUNBOOKS.md` §11.2](../../docs/RUNBOOKS.md). |
-| `chart/templates/hpa.yaml` | HorizontalPodAutoscaler — default off; flipped on by multi-Org Sovereigns. |
-| `chart/templates/_helpers.tpl` | Standard `bp-librechat.{name,fullname,labels,selectorLabels,serviceAccountName,configMapName}`. |
-| `chart/tests/observability-toggle.sh` | CI gate ([`docs/RUNBOOKS.md` §11.2](../../docs/RUNBOOKS.md)) — proves `serviceMonitor.enabled` defaults false, opt-in renders cleanly, explicit-off renders cleanly. |
-
-### Connectors
-
-| Connector | Backend | Wire shape |
-|---|---|---|
-| Chat completions | `bp-llm-gateway` (transitively `bp-vllm` + `bp-anthropic-adapter`) | OpenAI-compatible `/v1/chat/completions` exposed as a "custom" endpoint named `Catalyst LLM`. |
-| Embeddings (RAG) | `bp-bge` | OpenAI-compatible `/v1/embeddings`; LibreChat configured with `EMBEDDINGS_PROVIDER=openai` + `RAG_OPENAI_BASEURL=<bge.svc>`. |
-| SSO | `bp-keycloak` | OpenID Connect — operator-supplied issuer + client secret via ExternalSecret. Callback `/oauth/openid/callback`. |
-| Conversation store | FerretDB on `bp-cnpg` | MongoDB wire protocol over Postgres — operator-supplied connection URI. |
-
-### Observability
-
-`serviceMonitor.enabled` defaults `false` per [`docs/RUNBOOKS.md` §11.2](../../docs/RUNBOOKS.md). Operators flip it on at `clusters/<sovereign>/bootstrap-kit/48-librechat.yaml` once `bp-kube-prometheus-stack` reconciles.
-
-### Hosting
-
-`chat-app.${SOVEREIGN_FQDN}` (e.g. `chat-app.omantel.omani.works`). The host MUST be supplied by the cluster overlay — the chart `fail`s render if `ingress.host` is empty.
-
----
-
-## Overview
-
-LibreChat provides a ChatGPT-like interface supporting multiple AI backends, file uploads, and customizable agent presets.
-
-```mermaid
-flowchart LR
-    subgraph LibreChat["LibreChat"]
-        UI[Chat UI]
-        Presets[Agent Presets]
-        Files[File Handling]
-    end
-
-    subgraph Backends["AI Backends"]
-        OpenAI[OpenAI API]
-        Custom[Custom Endpoints]
-        RAG[RAG Service]
-    end
-
-    subgraph Storage["Storage"]
-        FerretDB[FerretDB]
-        FileStore[File Storage]
-    end
-
-    User[User] --> UI
-    UI --> Presets
-    UI --> Files
-    Presets --> Backends
-    Files --> FileStore
-    UI --> FerretDB
-```
-
----
-
-## Why LibreChat?
-
-| Feature | Benefit |
-|---------|---------|
-| Multi-model | Switch between AI backends |
-| Agent presets | Pre-configured assistants |
-| File uploads | Document analysis |
-| Conversation history | Persistent chat storage |
-| SSO integration | Enterprise authentication |
-
----
+| `deployment.yaml` | LibreChat `v0.8.8`, pinned by digest; no `secretKeyRef` |
+| `configmap.yaml` | `librechat.yaml` with the cortex endpoint |
+| `secretproviderclass.yaml` | the configuration secrets as one file from OpenBao |
+| `sso-app-registration.yaml` | the confidential sign-on client with the cortex audience |
+| `httproute.yaml` | the public route on the Sovereign's gateway |
+| `networkpolicy.yaml` | the one NetworkPolicy of the Pods |
+| `service.yaml`, `serviceaccount.yaml`, `servicemonitor.yaml`, `hpa.yaml` | the rest |
 
 ## Configuration
 
-### Helm Values
+| Value | Default | Meaning |
+|---|---|---|
+| `cortex.baseURL` | `http://cortex:8080/v1` | the cortex Service of the same namespace |
+| `cortex.models.default` | `[assistant]` | the assistant ids offered; the list is not fetched |
+| `secrets.credential` | `librechat-env` | the Application credential holding the configuration file |
+| `identity.issuerURL` | empty | the realm's issuer; empty means `openova.identity.issuerURL` |
+| `route.host` | empty | the public host; empty means the launch endpoint of `openova.endpoints` |
+| `keycloak.accessTokenLifespan` | empty | per-client token lifespan in seconds, 300 or more |
+| `networkPolicy.issuerEgress` | `true` | egress to the issuer on 443 outside the private ranges |
 
-```yaml
-librechat:
-  replicas: 2
+The configuration file is the OpenBao entry `mounted/data/<namespace>/shared/user-<credential>/e1`,
+key `value`, written through catalyst-api's credential route of the Application. It is a dotenv
+file with `MONGO_URI`, `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`, `JWT_REFRESH_SECRET`,
+`OPENID_CLIENT_SECRET` and `OPENID_SESSION_SECRET`, mounted at `/app/.env` by the Secrets Store
+CSI driver.
 
-  config:
-    endpoints:
-      custom:
-        - name: "AI Hub"
-          apiKey: "${RAG_SERVICE_API_KEY}"
-          baseURL: "http://rag-service.ai-hub.svc:8000/v1"
-          models:
-            default: ["deep-thinker", "quick-thinker", "compliance-advisor"]
-          titleModel: "quick-thinker"
-          dropParams: ["stop", "user"]
+## Operational notes
 
-    registration:
-      socialLogins: ["openid"]
-
-    fileConfig:
-      endpoints:
-        custom:
-          fileLimit: 10
-          fileSizeLimit: 50  # MB
-          supportedMimeTypes:
-            - "application/pdf"
-            - "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            - "text/plain"
-
-ferretdb:
-  enabled: true
-  # FerretDB provides MongoDB wire protocol compatibility
-  # backed by CNPG PostgreSQL
-  auth:
-    rootPassword: ""  # From ESO
-  persistence:
-    size: 10Gi
-```
-
----
-
-## Agent Presets
-
-### Deep Thinker
-
-```json
-{
-  "name": "Deep Thinker",
-  "model": "deep-thinker",
-  "description": "Complex reasoning with visible chain-of-thought",
-  "systemPrompt": "You are a thoughtful analyst. Think step by step and show your reasoning.",
-  "temperature": 0.7,
-  "maxTokens": 8192
-}
-```
-
-### Quick Thinker
-
-```json
-{
-  "name": "Quick Thinker",
-  "model": "quick-thinker",
-  "description": "Fast responses for simple queries",
-  "systemPrompt": "You are a helpful assistant. Be concise and direct.",
-  "temperature": 0.3,
-  "maxTokens": 2048
-}
-```
-
-### Compliance Advisor
-
-```json
-{
-  "name": "Compliance Advisor",
-  "model": "compliance-advisor",
-  "description": "Regulatory knowledge with citations",
-  "systemPrompt": "You are a compliance expert. Always cite your sources with document references.",
-  "temperature": 0.1,
-  "maxTokens": 4096
-}
-```
-
----
-
-## SSO Configuration
-
-### Azure AD OIDC
-
-```yaml
-socialLogins:
-  - openid
-
-openidConfig:
-  issuer: "https://login.microsoftonline.com/${TENANT_ID}/v2.0"
-  clientId: "${CLIENT_ID}"
-  clientSecret: "${CLIENT_SECRET}"
-  scope: ["openid", "profile", "email"]
-  callbackURL: "https://chat.<env>.<sovereign-domain>/oauth/openid/callback"
-```
-
-### Keycloak
-
-```yaml
-openidConfig:
-  issuer: "https://keycloak.<location-code>.<sovereign-domain>/realms/<org>"
-  clientId: "librechat"
-  clientSecret: ""  # From ESO
-  scope: ["openid", "profile", "email"]
-```
-
----
-
-## File Upload Flow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant LibreChat
-    participant RAG as RAG Service
-    participant Milvus
-
-    User->>LibreChat: Upload PDF
-    LibreChat->>RAG: POST /ingest/file
-    RAG->>RAG: Parse & chunk
-    RAG->>Milvus: Store vectors (ephemeral)
-    RAG-->>LibreChat: file_id
-
-    User->>LibreChat: Ask question about file
-    LibreChat->>RAG: Query with file_id context
-    RAG->>Milvus: Search ephemeral partition
-    RAG-->>LibreChat: Response with citations
-```
-
----
-
-## Environment Variables
-
-| Variable | Purpose |
-|----------|---------|
-| `MONGO_URI` | FerretDB connection string (MongoDB wire protocol) |
-| `OPENID_CLIENT_ID` | SSO client ID |
-| `OPENID_CLIENT_SECRET` | SSO client secret |
-| `CREDS_KEY` | Encryption key for credentials |
-| `CREDS_IV` | Encryption IV |
-| `JWT_SECRET` | JWT signing secret |
-
----
-
-## Custom Endpoints
-
-```yaml
-endpoints:
-  custom:
-    - name: "RAG Service"
-      baseURL: "http://rag-service.ai-hub.svc:8000/v1"
-      apiKey: "${API_KEY}"
-      models:
-        default:
-          - deep-thinker
-          - quick-thinker
-          - compliance-advisor
-          - aiops-advisor
-          - dev-advisor
-          - internet-search
-```
-
----
-
-## Monitoring
-
-| Metric | Description |
-|--------|-------------|
-| Active users | Concurrent chat sessions |
-| Message count | Total messages sent |
-| File uploads | Documents processed |
-| Response time | Backend latency |
-
----
-
-## Consequences
-
-**Positive:**
-- ChatGPT-like experience
-- Multi-model switching
-- File upload support
-- Enterprise SSO
-- Customizable presets
-
-**Negative:**
-- Requires FerretDB (MongoDB wire protocol on CNPG)
-- Complex configuration
-- UI customization limited
-
----
-
-*Part of [OpenOva](https://openova.io)*
+- **Conversation store:** LibreChat needs a MongoDB wire-protocol store, named by `MONGO_URI`;
+  the chart does not install one.
+- **Token lifespan:** LibreChat signs the User out ahead of the access token's expiry, so the
+  realm's (or the client's) lifespan must be 300 seconds or more.
+- **Network:** ingress only from the gateway namespace; egress only to cluster DNS, the same
+  namespace (cortex, the store) and the issuer. No egress to any model provider.
+- **Scaling:** one replica by default; the HPA is off.
+- **Multi-region:** the chart holds no state of its own; conversation history lives in the
+  store named by `MONGO_URI`.

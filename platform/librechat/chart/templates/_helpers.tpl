@@ -61,3 +61,36 @@ ConfigMap name.
 {{- define "bp-librechat.configMapName" -}}
 {{- printf "%s-config" (include "bp-librechat.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}
+
+{{/*
+SecretProviderClass name: the OpenBao file of the LibreChat configuration secrets.
+*/}}
+{{- define "bp-librechat.secretProviderClassName" -}}
+{{- printf "%s-env" (include "bp-librechat.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+The issuer of the Organization's realm: identity.issuerURL, else openova.identity.issuerURL.
+*/}}
+{{- define "bp-librechat.issuer" -}}
+{{- .Values.identity.issuerURL | default (dig "openova" "identity" "issuerURL" "" (.Values | toJson | fromJson)) -}}
+{{- end }}
+
+{{/*
+The Organization's realm, which the application controller writes in openova.identity.realm.
+*/}}
+{{- define "bp-librechat.realm" -}}
+{{- dig "openova" "identity" "realm" "" (.Values | toJson | fromJson) -}}
+{{- end }}
+
+{{/*
+The public host: route.host, else the launch endpoint of openova.endpoints, else its first
+endpoint with a hostname.
+*/}}
+{{- define "bp-librechat.publicHost" -}}
+{{- $pick := .Values.route.host | default "" -}}
+{{- $eps := dig "openova" "endpoints" (list) (.Values | toJson | fromJson) -}}
+{{- range $eps -}}{{- if and (not $pick) .launchDefault .hostname -}}{{- $pick = .hostname -}}{{- end -}}{{- end -}}
+{{- range $eps -}}{{- if and (not $pick) .hostname -}}{{- $pick = .hostname -}}{{- end -}}{{- end -}}
+{{- $pick -}}
+{{- end }}

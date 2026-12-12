@@ -121,7 +121,6 @@ API_VERSIONS = [
 RENDER_SKIP_ALLOWLIST: dict[str, str] = {
     "platform/anthropic-adapter/chart": "image.tag MUST be SHA-pinned by the per-cluster overlay (fail-loud, same entry as check-no-nodeports.sh)",
     "platform/knative/chart": "fail-loud required-values guard (same entry as check-no-nodeports.sh)",
-    "platform/librechat/chart": "fail-loud required-values guard (same entry as check-no-nodeports.sh)",
 }
 
 # ── Charts whose policy templates legitimately render nothing ────────────

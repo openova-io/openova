@@ -2136,12 +2136,13 @@ checks:
 - id: PRD-G10
   title: Chat uses the user's identity
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Chat uses the user's identity
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_cortex_chat.go
   delivered_by: PRD-303
 - id: PRD-G11
   title: Scheduled sync and refusals

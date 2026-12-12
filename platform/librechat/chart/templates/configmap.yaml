@@ -1,19 +1,10 @@
 {{- /*
-LibreChat config — `librechat.yaml` in the upstream's expected format.
-
-Mounted at /app/librechat.yaml inside the container (set by env var
-CONFIG_PATH on the Deployment). Declares:
-  - the bp-llm-gateway custom endpoint (OpenAI-compatible) and the
-    Catalyst-curated model list,
-  - the bp-bge embeddings backend wired through the OpenAI-compatible
-    embeddings shape,
-  - registration / social-login flags,
-  - file-upload limits.
-
-Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every endpoint
-URL, model name, and capability flag is operator-tunable via values.
-The plaintext API key NEVER appears here — the Deployment mounts it
-from an ExternalSecret and LibreChat substitutes ${API_KEY} at runtime.
+LibreChat config: librechat.yaml in the upstream format, mounted at /app/librechat.yaml
+(CONFIG_PATH on the Deployment). It declares one custom endpoint, bp-cortex. The Authorization
+header carries the signed-in User's OpenID access token, a placeholder LibreChat fills per
+request; the endpoint's apiKey is the fixed value the schema requires, which that header
+replaces. The release so holds no credential for cortex: cortex answers with what the token's
+User may use. dropParams keeps LibreChat's own user id out of the request body.
 */}}
 {{- if .Values.librechat.enabled -}}
 apiVersion: v1
@@ -24,40 +15,30 @@ metadata:
     {{- include "bp-librechat.labels" . | nindent 4 }}
 data:
   librechat.yaml: |
-    version: 1.1.0
+    version: 1.2.8
     cache: true
     registration:
       socialLogins:
         {{- if .Values.keycloak.enabled }}
         - openid
         {{- end }}
-    fileConfig:
-      endpoints:
-        custom:
-          fileLimit: 10
-          fileSizeLimit: 50
-          supportedMimeTypes:
-            - "application/pdf"
-            - "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            - "text/plain"
-            - "text/markdown"
     endpoints:
       custom:
-        - name: "Catalyst LLM"
-          apiKey: "${LLM_GATEWAY_API_KEY}"
-          baseURL: "{{ .Values.llmGateway.baseURL }}"
+        - name: {{ .Values.cortex.name | quote }}
+          apiKey: {{ .Values.cortex.apiKey | quote }}
+          baseURL: {{ .Values.cortex.baseURL | quote }}
+          headers:
+            Authorization: "Bearer {{ "{{" }}LIBRECHAT_OPENID_ACCESS_TOKEN{{ "}}" }}"
           models:
             default:
-              {{- range .Values.llmGateway.models.default }}
+              {{- range .Values.cortex.models.default }}
               - {{ . | quote }}
               {{- end }}
-            fetch: false
-          titleConvo: true
-          titleModel: {{ .Values.llmGateway.models.titleModel | quote }}
+            fetch: {{ .Values.cortex.models.fetch }}
+          titleConvo: {{ .Values.cortex.titleConvo }}
           summarize: false
-          summaryModel: {{ .Values.llmGateway.models.titleModel | quote }}
           forcePrompt: false
-          modelDisplayLabel: "Catalyst"
+          modelDisplayLabel: {{ .Values.cortex.name | quote }}
           dropParams:
             - "stop"
             - "user"

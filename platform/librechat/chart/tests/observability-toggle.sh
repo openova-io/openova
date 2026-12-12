@@ -24,15 +24,13 @@ if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
   helm dependency build >/dev/null
 fi
 
-# bp-librechat's ingress.host is required (the chart `fail`s render
-# without it, by design — see templates/ingress.yaml). Provide a stub
-# host for every render below so the toggle assertions can run.
-INGRESS_HOST="chat-app.toggle-test.example"
+# A stub public host for every render below, so the route renders too.
+ROUTE_HOST="chat-app.toggle-test.example"
 
 # ── Case 1: default render must NOT contain monitoring.coreos.com ────────
 echo "[observability-toggle] Case 1: default render produces no ServiceMonitor"
 helm template smoke-librechat . \
-    --set ingress.host="${INGRESS_HOST}" \
+    --set route.host="${ROUTE_HOST}" \
     > "$TMP/default.yaml"
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-librechat contains monitoring.coreos.com references." >&2
@@ -50,7 +48,7 @@ echo "  PASS"
 echo "[observability-toggle] Case 2: opt-in (serviceMonitor.enabled=true) renders cleanly"
 if ! helm template smoke-librechat . \
     --api-versions monitoring.coreos.com/v1 \
-    --set ingress.host="${INGRESS_HOST}" \
+    --set route.host="${ROUTE_HOST}" \
     --set serviceMonitor.enabled=true \
     > "$TMP/optin.yaml" 2> "$TMP/optin.err"; then
   echo "FAIL: opt-in render failed:" >&2
@@ -66,7 +64,7 @@ echo "  PASS"
 # ── Case 3: explicit-off render must be clean ───────────────────────────
 echo "[observability-toggle] Case 3: explicit serviceMonitor.enabled=false renders cleanly"
 if ! helm template smoke-librechat . \
-    --set ingress.host="${INGRESS_HOST}" \
+    --set route.host="${ROUTE_HOST}" \
     --set serviceMonitor.enabled=false \
     > "$TMP/off.yaml" 2> "$TMP/off.err"; then
   echo "FAIL: explicit-off render failed:" >&2

@@ -418,3 +418,5 @@ products/catalyst/chart/templates/org-services/org-repo-kustomization.yaml
 products/catalyst/bootstrap/api/internal/handler/organization_newapi_catalyst_integration_test.go
 products/catalyst/bootstrap/api/internal/handler/orgtenant_newapi_plan_quota_row232_test.go
 products/catalyst/bootstrap/api/internal/handler/orgtenant_newapi_pod_quota_arithmetic_6324_test.go
+platform/librechat/chart/templates/ingress.yaml
+platform/librechat/chart/templates/sso-externalsecret.yaml

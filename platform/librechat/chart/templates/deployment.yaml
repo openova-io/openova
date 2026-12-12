@@ -1,21 +1,17 @@
 {{- /*
 LibreChat Deployment.
 
-Wires the official `ghcr.io/danny-avila/librechat` container against:
-  - bp-llm-gateway (OpenAI-compatible chat completions) — base URL +
-    optional bearer key from ExternalSecret,
-  - bp-bge (OpenAI-compatible embeddings) — base URL + optional bearer
-    key from ExternalSecret,
-  - bp-keycloak (OIDC SSO) — issuer/client-id from values, secret
-    material from ExternalSecret,
-  - FerretDB (Mongo wire) — full URI either inline (no creds) or from
-    ExternalSecret (with creds).
-
-Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every connector
-target is values-driven; per docs/SECURITY.md every credential is
-sourced from ExternalSecret, never from chart values.
+The one model endpoint is bp-cortex (configmap.yaml): every chat request carries the signed-in
+User's OpenID access token, which LibreChat keeps because OPENID_REUSE_TOKENS is true. The
+configuration secrets (MONGO_URI, CREDS_KEY, CREDS_IV, JWT_SECRET, JWT_REFRESH_SECRET,
+OPENID_CLIENT_SECRET, OPENID_SESSION_SECRET) are one dotenv file the Secrets Store CSI driver
+mounts from OpenBao at /app/.env (secretproviderclass.yaml); the environment below carries no
+secret and names no Secret object. The OpenID settings render once the realm's issuer is known.
 */}}
 {{- if .Values.librechat.enabled -}}
+{{- $issuer := include "bp-librechat.issuer" . }}
+{{- $host := include "bp-librechat.publicHost" . }}
+{{- $img := .Values.librechat.image }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,9 +28,9 @@ spec:
       labels:
         {{- include "bp-librechat.selectorLabels" . | nindent 8 }}
       annotations:
-        # Roll the Deployment when the rendered config changes (avoids
-        # operator pod-bounce after a values overlay edit).
+        # Roll the Deployment when the rendered config or the mounted file's source changes.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secretproviderclass: {{ include (print $.Template.BasePath "/secretproviderclass.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ include "bp-librechat.serviceAccountName" . }}
       securityContext:
@@ -43,103 +39,24 @@ spec:
         fsGroup: {{ .Values.librechat.securityContext.runAsUser | default 1000 }}
       containers:
         - name: librechat
-          image: "{{ .Values.librechat.image.repository }}:{{ .Values.librechat.image.tag }}"
-          imagePullPolicy: {{ .Values.librechat.image.pullPolicy }}
+          image: "{{ $img.repository }}:{{ $img.tag }}{{ with $img.digest }}@{{ . }}{{ end }}"
+          imagePullPolicy: {{ $img.pullPolicy }}
           ports:
             - name: http
               containerPort: {{ .Values.librechat.port }}
               protocol: TCP
           env:
-            # ─── Core ──────────────────────────────────────────────────
             - name: HOST
               value: "0.0.0.0"
             - name: PORT
               value: {{ .Values.librechat.port | quote }}
             - name: CONFIG_PATH
               value: "/app/librechat.yaml"
-            # ─── Mongo wire backend (FerretDB on bp-cnpg) ──────────────
-            {{- if .Values.mongo.existingSecret }}
-            - name: MONGO_URI
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.mongo.existingSecret | quote }}
-                  key: {{ .Values.mongo.existingSecretKey | quote }}
-            {{- else }}
-            - name: MONGO_URI
-              value: {{ .Values.mongo.uri | quote }}
-            {{- end }}
-            # ─── App credentials (CREDS_KEY/IV, JWT_*) ─────────────────
-            {{- if .Values.credentials.existingSecret }}
-            - name: CREDS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.credentials.existingSecret | quote }}
-                  key: CREDS_KEY
-            - name: CREDS_IV
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.credentials.existingSecret | quote }}
-                  key: CREDS_IV
-            - name: JWT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.credentials.existingSecret | quote }}
-                  key: JWT_SECRET
-            - name: JWT_REFRESH_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.credentials.existingSecret | quote }}
-                  key: JWT_REFRESH_SECRET
-            {{- end }}
-            # ─── LLM Gateway ───────────────────────────────────────────
-            {{- if .Values.llmGateway.existingSecret }}
-            - name: LLM_GATEWAY_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.llmGateway.existingSecret | quote }}
-                  key: {{ .Values.llmGateway.existingSecretKey | quote }}
-            {{- else }}
-            - name: LLM_GATEWAY_API_KEY
-              value: ""
-            {{- end }}
-            # ─── Embeddings (bp-bge) ───────────────────────────────────
-            # LibreChat speaks the OpenAI-compatible embeddings shape via
-            # EMBEDDINGS_PROVIDER=openai + RAG_OPENAI_BASEURL when the
-            # backend (bp-bge) exposes an OpenAI-compatible /v1/embeddings
-            # endpoint. We map provider=bge to that pattern.
-            {{- if eq .Values.embeddings.provider "bge" }}
-            - name: EMBEDDINGS_PROVIDER
-              value: "openai"
-            - name: RAG_OPENAI_BASEURL
-              value: {{ .Values.embeddings.baseURL | quote }}
-            {{- else }}
-            - name: EMBEDDINGS_PROVIDER
-              value: {{ .Values.embeddings.provider | quote }}
-            - name: EMBEDDINGS_BASE_URL
-              value: {{ .Values.embeddings.baseURL | quote }}
-            {{- end }}
-            - name: EMBEDDINGS_MODEL
-              value: {{ .Values.embeddings.model | quote }}
-            {{- if .Values.embeddings.existingSecret }}
-            - name: RAG_OPENAI_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.embeddings.existingSecret | quote }}
-                  key: {{ .Values.embeddings.existingSecretKey | quote }}
-            {{- end }}
-            # ─── OpenID (Keycloak SSO) ─────────────────────────────────
-            {{- if .Values.keycloak.enabled }}
+            {{- if and .Values.keycloak.enabled $issuer }}
             - name: ALLOW_SOCIAL_LOGIN
               value: {{ .Values.keycloak.allowSocialLogin | quote }}
             - name: ALLOW_SOCIAL_REGISTRATION
               value: {{ .Values.keycloak.allowSocialRegistration | quote }}
-            # G117.5 W3.D2 (#2744): auto-derive OPENID_ISSUER from
-            # sovereign.fqdn + org.realm when keycloak.issuer is empty.
-            # Falls back to the literal `keycloak.issuer` if pre-set.
-            {{- $issuer := .Values.keycloak.issuer -}}
-            {{- if and (not $issuer) .Values.sovereign.fqdn .Values.org.realm -}}
-              {{- $issuer = printf "https://auth.%s/realms/%s" .Values.sovereign.fqdn .Values.org.realm -}}
-            {{- end }}
             - name: OPENID_ISSUER
               value: {{ $issuer | quote }}
             - name: OPENID_CLIENT_ID
@@ -148,21 +65,16 @@ spec:
               value: {{ .Values.keycloak.scope | quote }}
             - name: OPENID_BUTTON_LABEL
               value: {{ .Values.keycloak.buttonLabel | quote }}
-            {{- if .Values.ingress.host }}
+            # Keep the User's OpenID tokens and send the access token to cortex.
+            - name: OPENID_REUSE_TOKENS
+              value: "true"
+            {{- if $host }}
+            - name: DOMAIN_CLIENT
+              value: "https://{{ $host }}"
+            - name: DOMAIN_SERVER
+              value: "https://{{ $host }}"
             - name: OPENID_CALLBACK_URL
-              value: "https://{{ .Values.ingress.host }}{{ .Values.keycloak.callbackPath }}"
-            {{- end }}
-            {{- if .Values.keycloak.existingSecret }}
-            - name: OPENID_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.existingSecret | quote }}
-                  key: OPENID_CLIENT_SECRET
-            - name: OPENID_SESSION_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.existingSecret | quote }}
-                  key: OPENID_SESSION_SECRET
+              value: {{ .Values.keycloak.callbackPath | quote }}
             {{- end }}
             {{- end }}
           livenessProbe:
@@ -190,8 +102,18 @@ spec:
               mountPath: /app/librechat.yaml
               subPath: librechat.yaml
               readOnly: true
+            - name: env
+              mountPath: /app/.env
+              subPath: librechat.env
+              readOnly: true
       volumes:
         - name: config
           configMap:
             name: {{ include "bp-librechat.configMapName" . }}
+        - name: env
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "bp-librechat.secretProviderClassName" . }}
 {{- end }}
