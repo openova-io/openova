@@ -23200,8 +23200,6 @@ packages:
   - infra/providers/huawei/user_data_worst_case.py
   - infra/providers/huawei/variables.tf
   - infra/providers/huawei/versions.tf
-  - platform/huawei-cloud-controller/blueprint.yaml
-  - platform/huawei-cloud-controller/chart/Chart.yaml
   - platform/huawei-cloud-controller/chart/ci/nodeport-render-values.yaml
   - platform/huawei-cloud-controller/chart/templates/cloud-controller.yaml
   - platform/huawei-cloud-controller/chart/tests/render.sh
@@ -23212,14 +23210,12 @@ packages:
   - products/catalyst/bootstrap/api/cmd/cloud-controller/main_test.go
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler_test.go
-  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/api/internal/handler/cutover_secondary_kubeconfigs.go
   - products/catalyst/bootstrap/api/internal/providers/capabilities.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/front_door.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/front_door_names_test.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/front_door_test.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/gateway_elb.go
-  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - scripts/check-gateway-lb-active-standby.sh
   - scripts/check-live-gateway-host-ports.sh
   - scripts/provider-leak-baseline.tsv
@@ -23253,9 +23249,9 @@ packages:
     files: 60
     lines: 3800
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
-  delivers: 'The Huawei module gives every region its own gateway balancer and, with console isolation on, its own console balancer, each with its own public address, pools, listeners and health monitors, and declares no balancer member: eight removed blocks forget the members without destroying them, and moved blocks carry the primary region''s stack to index 0 instead of replacing it. Each region''s cloud controller is the only writer of its region''s pool members: it finds its own balancers by the exact names the module gives them, from the deployment id and region keys the kit passes it, and keeps exactly its region''s edge nodes. Kit slot 55c installs that controller from its own chart, whose image is the chart''s pin line that the build moves with the umbrella''s catalyst-api tag; a guard holds the move, a network policy lets the controller reach the cloud API, and a test fails when neither the module nor the slot writes the members. Each region''s address is published as a module output and in the network registry, and the separate peer weight is deleted.'
+  delivers: 'The Huawei module gives every region its own gateway balancer and, with console isolation on, its own console balancer, each with its own public address, pools, listeners and health monitors, and declares no balancer member: eight removed blocks forget the members without destroying them, and moved blocks carry the primary region''s stack to index 0 instead of replacing it. Each region''s cloud controller is the only writer of its region''s pool members: it finds its own balancers by the exact names the module gives them, from the deployment id and region keys the kit passes it. By default it leaves every member outside its region''s node network, read from the network registry, removes the stale ones inside it, and removes none while it cannot read that network; it removes the other regions'' members only when Git sets the full sweep, after every door serves (make before break). Kit slot 55c installs that controller from its own chart at the version the release writer publishes, with the image of the chart''s pin line; the build moves that line with the umbrella''s catalyst-api tag and dispatches the chart''s release, and a guard holds the move and the dispatch. A network policy lets the controller reach the cloud API, and a test fails when neither the module nor the slot writes the members. Each region''s address is published as a module output and in the network registry, and the separate peer weight is deleted.'
 - id: NET-185
   title: The Sovereign's name servers answer on public port 53, over UDP and TCP, in every region
   area: NET
@@ -27982,7 +27978,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [SVC-130, SVC-135, SVC-170]
-  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-184, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, INF-110, INF-160, INF-240, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-304, PRD-306]
+  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-203, AIP-204, AIP-226, AIP-228, INF-110, INF-160, INF-240, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-304, PRD-306]
   touches:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
@@ -44415,7 +44411,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-101, SVC-170]
-  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-152, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-184, NET-221, NET-222, NET-227, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-330, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-181, AIP-203, AIP-204, AIP-221, AIP-226, AIP-241, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, INF-240, ACC-050, ACC-103, ACC-104, ACC-121, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504]
+  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-152, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-222, NET-227, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-330, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-181, AIP-203, AIP-204, AIP-221, AIP-226, AIP-241, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, INF-240, ACC-050, ACC-103, ACC-104, ACC-121, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504]
   touches:
   - products/vm-migration/chart/Chart.yaml
   - products/vm-migration/chart/values.yaml
