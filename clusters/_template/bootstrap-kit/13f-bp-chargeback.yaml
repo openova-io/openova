@@ -200,9 +200,13 @@ spec:
     # INFO level. A signed-in operator sees an app with no customers in it.
     adapter:
       enabled: true
+      # On a Sovereign the order's wallet in the billing service pays each
+      # issued invoice (BSS-122): the engine debits it with its projected
+      # token of audience billing-wallet; billing admits only this release's
+      # ServiceAccount (system:serviceaccount:chargeback:chargeback).
       billingHook:
-        # Secret with key BILLING_HOOK_CALLBACK_SECRET: the gateway signs its callbacks with it (#6867).
-        callbackSecret: chargeback-gateway-callback
+        walletProvider: commerce
+        url: http://billing.org-services.svc.cluster.local:8085
     # #6867 — the DOCUMENT RENDERER (DESIGN.md §14). A Sovereign issues
     # invoices and credit notes of its own, so the customer must be able to
     # download the document rather than a JSON body: `GET /statements/{id}.pdf`

@@ -225,6 +225,10 @@ func (h *Handler) recordPayment(w http.ResponseWriter, r *http.Request) {
 			purpose = store.PurposeCollection
 		}
 	}
+	// Under WALLET_PROVIDER=commerce an Organization's payment is accepted
+	// only when it is allocated in full to its open issued statements; that
+	// rule is the store's (postAccountCreditTx), so it holds for every writer and
+	// answers 409 wallet-owned-by-commerce here through storeErr.
 	if purpose == store.PurposeCollection {
 		if _, err := h.Commercial.AllowsCollection(r.Context()); err != nil {
 			storeErr(w, err)
@@ -394,6 +398,13 @@ func (h *Handler) applyCredit(w http.ResponseWriter, r *http.Request) {
 // account.topup): it asks the gateway to collect — nothing is booked until
 // the gateway confirms. An operator with billing.collect may request it on
 // the customer's behalf.
+//
+// When commerce owns an Organization's wallet, the engine keeps no credit
+// for it: an intent that does not settle an open issued statement in full
+// (a top-up, a part, more than it owes) is refused with 409
+// wallet-owned-by-commerce before any gateway is asked, and so is such a
+// recorded payment (the store's postAccountCreditTx guards both). An external
+// customer has no order, so its top-up stays ours.
 func (h *Handler) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
 	s, ok := h.requireAnyPermission(w, r, r.PathValue("id"), access.AccountTopup, access.BillingCollect)
 	if !ok {
@@ -431,6 +442,13 @@ func (h *Handler) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, intent)
 }
+
+// errWalletOwnedByCommerce is the code of the refusal (store
+// ErrWalletOwnedByCommerce) of an operation that would put credit on the
+// engine's account of an Organization, or hand it money back, while commerce
+// owns its wallet: a second store of credit here would drift from the wallet
+// in billing.
+const errWalletOwnedByCommerce = "wallet-owned-by-commerce"
 
 func (h *Handler) listPaymentIntents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

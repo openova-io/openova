@@ -36,6 +36,10 @@
 #      egress to the bus; nats.url renders NATS_URL, EVENT_SOURCE and the
 #      egress to nats-system on 4222; nats.credsSecret the mounted
 #      credentials file, only with a URL.
+#  11. The wallet (BSS-122): default values render WALLET_PROVIDER internal
+#      and nothing of the billing wallet; walletProvider commerce renders
+#      BILLING_HOOK_URL, BILLING_HOOK_BEARER_FILE and the projected token of
+#      audience billing-wallet, adapter on or off; never a hook Secret.
 #
 # Usage: tests/render-contract.sh [chart_dir]   (blueprint-release.yaml passes chart_dir)
 
@@ -205,12 +209,30 @@ lacks "$(platform_token "$enf")" 'audience:' "platformApi: an audience rendered 
 lacks "$enf" 'name: PLATFORM_API_TOKEN$' "platformApi: a literal PLATFORM_API_TOKEN env rendered — the bearer is the projected file, never a literal"
 aud="$(render --set "sovereignFqdn=$FQDN" --set platformApi.url=http://x:8080 --set platformApi.tokenAudience=sovereign-admin-api)"
 has "$(platform_token "$aud")" 'audience: "sovereign-admin-api"' "platformApi: tokenAudience did not propagate to the projection"
-# The billing callback secret is a Secret NAME (secretKeyRef), never a literal.
-lacks "$enf" 'BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET rendered with callbackSecret empty"
-cb="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true --set adapter.billingHook.callbackSecret=chargeback-billing-callback)"
-has "$cb" 'name: BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET not wired"
-has "$cb" 'name: chargeback-billing-callback' "billingHook: callbackSecret Secret name not referenced"
-has "$cb" 'key: BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET is not a secretKeyRef"
+# The wallet (BSS-122): by default the engine owns it — WALLET_PROVIDER
+# internal, no billing URL, no wallet bearer, no third projected token.
+# With commerce the URL, the bearer PATH and a projected token of audience
+# billing-wallet (the billing service's TokenReview audience) all render,
+# also with the adapter off (the binary then refuses to start), and no
+# Secret-fed hook credential renders in either case.
+[ "$(env_of "$enf" WALLET_PROVIDER)" = '              value: "internal"' ] || fail "wallet: WALLET_PROVIDER is not internal by default"
+lacks "$enf" 'name: BILLING_HOOK_URL' "wallet: BILLING_HOOK_URL rendered with the engine owning the wallet"
+lacks "$enf" 'name: BILLING_HOOK_BEARER_FILE' "wallet: BILLING_HOOK_BEARER_FILE rendered with the engine owning the wallet"
+lacks "$enf" 'billing-wallet' "wallet: the billing-wallet token rendered with the engine owning the wallet"
+wal="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true --set adapter.billingHook.walletProvider=Commerce \
+  --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085)"
+[ "$(env_of "$wal" WALLET_PROVIDER)" = '              value: "commerce"' ] || fail "wallet: walletProvider did not reach WALLET_PROVIDER lower-cased"
+[ "$(env_of "$wal" BILLING_HOOK_URL)" = '              value: "http://billing.org-services.svc.cluster.local:8085"' ] || fail "wallet: url did not reach BILLING_HOOK_URL"
+[ "$(env_of "$wal" BILLING_HOOK_BEARER_FILE)" = '              value: /var/run/secrets/billing-wallet/token' ] || fail "wallet: BILLING_HOOK_BEARER_FILE does not point at the projected token"
+has "$wal" 'mountPath: /var/run/secrets/billing-wallet$' "wallet: the token volume is not mounted"
+# wallet_token <render>: the volume billing-wallet-token, the Deployment's last.
+wallet_token() { sed -n '/^        - name: billing-wallet-token$/,$p' <<<"$(deployment "$1")"; }
+has "$(wallet_token "$wal")" 'audience: billing-wallet$' "wallet: the bearer is not a projected token of audience billing-wallet"
+has "$(wallet_token "$wal")" 'expirationSeconds: 3600' "wallet: the projected token is not rotated hourly"
+off="$(render --set "sovereignFqdn=$FQDN" --set adapter.billingHook.walletProvider=commerce)"
+lacks "$off" 'name: ADAPTER_ENABLED' "wallet: ADAPTER_ENABLED rendered with the adapter off"
+[ "$(env_of "$off" WALLET_PROVIDER)" = '              value: "commerce"' ] || fail "wallet: WALLET_PROVIDER dropped with the adapter off — the broken pair would go quiet"
+lacks "$wal$enf" 'BILLING_HOOK_TOKEN\|BILLING_HOOK_CALLBACK_SECRET\|secretKeyRef' "wallet: a Secret-fed hook credential rendered — the wallet bearer is the projected token"
 
 # ── 4b. the committed offer (BSS-107) ────────────────────────────────────
 # With the adapter on, a Role in catalyst-system grants get, list and watch on
@@ -373,12 +395,16 @@ grep -qE '^\s+work_mem: "32MB"' <<<"$cnpg_params" || fail "CNPG Cluster spec.pos
 grep -qE '^\s+random_page_cost: "1.1"' <<<"$cnpg_params" || fail "CNPG Cluster spec.postgresql.parameters.random_page_cost missing (the 4.0 default plans for spinning disks the volume is not)"
 # secret-not-in-env: no env whose NAME matches the policy regex may carry a
 # literal value. Mirror the policy's own predicate over every env entry.
-# The billing hook's bearer is set so the render carries a secretKeyRef-fed
+# The renderer's shared secret is set so the render carries a secretKeyRef-fed
 # secret-shaped name for the control below (the master key is a file since
-# SEC-257, no env).
+# SEC-257, no env; the wallet bearer is a projected file since BSS-122, its
+# env a path the scan must pass).
 scan="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
   --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080 \
-  --set adapter.billingHook.tokenSecret=chargeback-billing-hook)"
+  --set adapter.billingHook.walletProvider=commerce \
+  --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085 \
+  --set docrender.enabled=true --set docrender.auth.existingSecret=chargeback-docrender)"
+has "$scan" 'name: BILLING_HOOK_BEARER_FILE' "secret-not-in-env: the scan render carries no wallet bearer path to judge"
 plain_secret_env="$(awk '
   /^ *- name: [A-Za-z_]+$/ { n=$3; if ((getline nx) > 0 && toupper(n) ~ /PASSWORD|TOKEN|KEY|SECRET/ && nx ~ /^ *value:/) print n }
 ' <<<"$scan" | sort -u | tr '\n' ' ')"
@@ -386,7 +412,7 @@ plain_secret_env="$(awk '
 # control: the same scan must see the secretKeyRef-fed secret names, else it
 # is not reading the render at all.
 seen_secret_env="$(awk '/^ *- name: [A-Za-z_]+$/ { if (toupper($3) ~ /PASSWORD|TOKEN|KEY|SECRET/) print $3 }' <<<"$scan" | sort -u | tr '\n' ' ')"
-[ "$seen_secret_env" = "BILLING_HOOK_TOKEN " ] || fail "secret-not-in-env control: the env scan saw '$seen_secret_env', not exactly the secretKeyRef-fed BILLING_HOOK_TOKEN"
+[ "$seen_secret_env" = "DOCRENDER_TOKEN RENDER_TOKEN " ] || fail "secret-not-in-env control: the env scan saw '$seen_secret_env', not exactly the secretKeyRef-fed DOCRENDER_TOKEN (engine) and RENDER_TOKEN (renderer)"
 
 # ── 9. the master key (SEC-257) ──────────────────────────────────────────
 # A mounted value of the secret store through platform/secrets-lib, for the
@@ -470,4 +496,4 @@ nourl="$(render --set "sovereignFqdn=$FQDN" --set nats.credsSecret=chargeback-na
 lacks "$nourl" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered without nats.url"
 lacks "$nourl" 'name: nats-creds' "bus: the credentials volume rendered without nats.url"
 
-echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus)"
+echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus + wallet)"

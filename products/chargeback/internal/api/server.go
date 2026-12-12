@@ -471,6 +471,7 @@ func build(d Deps) (http.Handler, *routeTable) {
 	mux.HandleFunc("PATCH /api/v1/statements/{id}", h.patchStatement)
 	mux.HandleFunc("POST /api/v1/statements/{id}/send", h.sendStatement)
 	mux.HandleFunc("POST /api/v1/statements/{id}/payments", h.recordStatementPayment)
+	mux.HandleFunc("POST /api/v1/statements/{id}/wallet-attempt/resolve", h.resolveWalletAttempt)
 	mux.HandleFunc("GET /api/v1/statements/{id}/payments", h.listStatementPayments)
 	// The e-invoice (DESIGN.md §17): the structured document and the signed
 	// archival XML. Both follow reading the statement.

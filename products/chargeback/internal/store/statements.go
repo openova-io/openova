@@ -165,6 +165,10 @@ func (s *Store) WriteDraftStatement(ctx context.Context, d StatementDraft) (Stat
 		// Anything past draft is a document the customer has: an issued
 		// invoice, one that was sent, paid or voided. Re-rating the period
 		// must never rewrite it.
+		// the hold (BSS-122): ReRate
+		if err := walletHoldTx(ctx, tx, existingID); err != nil {
+			return Statement{}, err
+		}
 		return Statement{}, fmt.Errorf("%w: statement for this period is already %s", ErrConflict, status)
 	default:
 		if _, err := tx.ExecContext(ctx, `UPDATE statements SET period_end = $2, currency = $3, subtotal = $4, tax_rate = $5, tax = $6, total = $7, discount_total = $8::numeric, discount_detail = $9, discount_rule = $10,
@@ -418,15 +422,15 @@ func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st St
 		return Statement{}, false, err
 	}
 	defer tx.Rollback()
-	var status, poRef, customerID, currency, rate, total, paymentModel, kind string
+	var status, poRef, customerID, currency, rate, total, paymentModel, kind, custKind string
 	var terms sql.NullInt64
 	var custPO string
 	var custTerms int
 	var autoApply bool
 	err = tx.QueryRowContext(ctx, `SELECT st.status, st.po_reference, st.payment_terms_days, c.po_reference, c.payment_terms_days,
-		st.customer_id, st.currency, st.tax_rate::text, st.total::text, COALESCE(c.payment_model, ''), c.auto_apply_credit, st.statement_kind
+		st.customer_id, st.currency, st.tax_rate::text, st.total::text, COALESCE(c.payment_model, ''), c.auto_apply_credit, st.statement_kind, c.kind
 		FROM statements st JOIN customers c ON c.id = st.customer_id WHERE st.id = $1 FOR UPDATE OF st`, id).
-		Scan(&status, &poRef, &terms, &custPO, &custTerms, &customerID, &currency, &rate, &total, &paymentModel, &autoApply, &kind)
+		Scan(&status, &poRef, &terms, &custPO, &custTerms, &customerID, &currency, &rate, &total, &paymentModel, &autoApply, &kind, &custKind)
 	if err != nil {
 		return Statement{}, false, mapErr(err)
 	}
@@ -493,8 +497,13 @@ func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st St
 			// who asked for it gets the same (DESIGN.md §9.5). Otherwise the
 			// invoice is left due on terms and credit is applied when the
 			// customer chooses.
-			if paymentModel == PaymentModelPrepaid || autoApply {
-				if _, err := applyCreditTx(ctx, tx, customerID, id, actor, now); err != nil {
+			// An Organization whose wallet commerce owns keeps no credit here
+			// (postAccountCreditTx): its statement is settled from that wallet
+			// by the settle path, never from engine credit, so earlier credit
+			// is not consumed silently at issue.
+			walletInBilling := s.walletInBilling(custKind)
+			if (paymentModel == PaymentModelPrepaid || autoApply) && !walletInBilling {
+				if _, err := s.applyCreditTx(ctx, tx, customerID, id, actor, now); err != nil {
 					return Statement{}, false, err
 				}
 			}

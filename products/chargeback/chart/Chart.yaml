@@ -156,7 +156,15 @@ version: 0.1.89
 # cluster holds (committed_at) and report one left open. The plans book has no
 # built-in plan list any more. rbac.yaml: a Role in catalyst-system grants get,
 # list and watch on commerce-offer only.
-appVersion: 0.1.82
+# 0.1.83 (BSS-122): with WALLET_PROVIDER commerce the engine settles each
+# issued invoice by one debit of the Organization's order wallet at the
+# billing service, presenting a projected ServiceAccount token of audience
+# billing-wallet; an Organization's recorded payment is taken there only when
+# allocated in full to its open issued invoices (a top-up of an external
+# customer is still taken). deployment.yaml renders
+# WALLET_PROVIDER, BILLING_HOOK_URL and the token volume; the token Secrets
+# of the old hook are gone.
+appVersion: 0.1.83
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

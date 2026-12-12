@@ -17,11 +17,16 @@ Secrets reach the container ONLY as secretKeyRefs or mounted files:
   - the master key     ← the file /var/run/secrets/openova/app-encryption-key,
                          a mounted value of the secret store (SEC-257,
                          templates/generated-secrets.yaml); no variable.
+  - the wallet bearer  ← with adapter.billingHook.walletProvider commerce, the
+                         projected token /var/run/secrets/billing-wallet/token
+                         (audience billing-wallet) the billing service's debit
+                         port reviews; no Secret.
 The binary applies its migrations at startup (spec §1), so the
 wait-for-database initContainer holds the Pod until the database accepts
 connections; the binary then waits for its first user (internal/baocreds,
 cmd/chargeback) while the binder Job writes the role.
 */ -}}
+{{- $wallet := .Values.adapter.billingHook.walletProvider | default "internal" | lower }}
 {{- if not .Values.cnpg.enabled }}
 {{- fail "cnpg.enabled=false is not supported: the engine logs in as users that OpenBao issues for its own CNPG Cluster (SEC-300)" }}
 {{- end }}
@@ -203,28 +208,24 @@ spec:
             {{- if .Values.adapter.enabled }}
             - name: ADAPTER_ENABLED
               value: "true"
-            {{- if .Values.adapter.billingHook.url }}
+            {{- end }}
+            # Who owns a billed Organization's wallet (DESIGN.md §9.2). With
+            # commerce the engine settles each issued invoice by one debit at
+            # the billing service's wallet port, presenting the projected
+            # ServiceAccount token mounted below; the binary refuses to
+            # start on a provider with no URL, a URL with no provider, or
+            # commerce with the adapter off. Rendered whatever adapter.enabled
+            # says, so a broken pair fails at start instead of going quiet.
+            - name: WALLET_PROVIDER
+              value: {{ $wallet | quote }}
+            {{- with .Values.adapter.billingHook.url }}
             - name: BILLING_HOOK_URL
-              value: {{ .Values.adapter.billingHook.url | quote }}
+              value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.adapter.billingHook.tokenSecret }}
-            - name: BILLING_HOOK_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . }}
-                  key: BILLING_HOOK_TOKEN
-                  optional: true
-            {{- end }}
-            {{- with .Values.adapter.billingHook.callbackSecret }}
-            # The billing service's payment-callback signing secret
-            # (DESIGN.md §9.2). A Secret NAME, never a literal.
-            - name: BILLING_HOOK_CALLBACK_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . }}
-                  key: BILLING_HOOK_CALLBACK_SECRET
-                  optional: true
-            {{- end }}
+            {{- if eq $wallet "commerce" }}
+            # A PATH, named without TOKEN/KEY/SECRET (Kyverno secret-not-in-env).
+            - name: BILLING_HOOK_BEARER_FILE
+              value: /var/run/secrets/billing-wallet/token
             {{- end }}
             {{- if .Values.docrender.enabled }}
             # Document renderer (EPIC #6867). With this set,
@@ -356,6 +357,11 @@ spec:
               mountPath: /var/run/secrets/platform-api
               readOnly: true
             {{- end }}
+            {{- if eq $wallet "commerce" }}
+            - name: billing-wallet-token
+              mountPath: /var/run/secrets/billing-wallet
+              readOnly: true
+            {{- end }}
             {{- if .Values.einvoice.signingKey.existingSecret }}
             - name: einvoice-signing-key
               mountPath: /var/run/secrets/einvoice
@@ -428,4 +434,17 @@ spec:
                   {{- with .Values.platformApi.tokenAudience }}
                   audience: {{ . | quote }}
                   {{- end }}
+        {{- end }}
+        {{- if eq $wallet "commerce" }}
+        # The bearer of the wallet debit (DESIGN.md §9.2): a projected
+        # ServiceAccount token of audience billing-wallet, the one audience the
+        # billing service's TokenReview accepts on its debit port; rotated by
+        # the kubelet, re-read by the engine on every debit.
+        - name: billing-wallet-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: billing-wallet
+                  expirationSeconds: 3600
         {{- end }}

@@ -918,6 +918,10 @@ func (s *Store) cancelStatement(ctx context.Context, id, reason, actor string) (
 	if err != nil {
 		return Statement{}, false, err
 	}
+	// the hold (BSS-122): Cancel
+	if err := walletHoldTx(ctx, tx, id); err != nil {
+		return Statement{}, false, err
+	}
 	cur := effectiveStatus(l, time.Now().UTC())
 	switch {
 	case cur == StatusCancelled:
@@ -929,12 +933,12 @@ func (s *Store) cancelStatement(ctx context.Context, id, reason, actor string) (
 		}
 		transitioned = true
 	default:
-		if _, err := createCreditNoteTx(ctx, tx, id, CreditNoteInput{Reason: reason, Actor: actor}, CreditNoteFull); err != nil {
+		if _, err := s.createCreditNoteTx(ctx, tx, id, CreditNoteInput{Reason: reason, Actor: actor}, CreditNoteFull); err != nil {
 			return Statement{}, false, err
 		}
 		transitioned = true
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return Statement{}, false, err
 	}
 	st, err = s.GetStatement(ctx, OperatorScope, id)
@@ -967,10 +971,37 @@ func (s *Store) RecordStatementPayment(ctx context.Context, id string, in Paymen
 	if err != nil {
 		return Statement{}, p, err
 	}
+	if err := s.wholeMinorUnits(ctx, tx, l.customerID, decOf(amt)); err != nil {
+		return Statement{}, p, err
+	}
+	// the hold (BSS-122): StatementPayment
+	if err := walletHoldTx(ctx, tx, id); err != nil {
+		return Statement{}, p, err
+	}
+	paymentID, err := s.statementPaymentTx(ctx, tx, id, l, in, amt)
+	if err != nil {
+		return Statement{}, StatementPayment{}, err
+	}
+	if err := s.commitTx(ctx, tx); err != nil {
+		return Statement{}, StatementPayment{}, err
+	}
+	if p, err = s.GetPayment(ctx, OperatorScope, paymentID); err != nil {
+		return Statement{}, StatementPayment{}, err
+	}
+	st, err = s.GetStatement(ctx, OperatorScope, id)
+	return st, p, err
+}
+
+// statementPaymentTx is the body of a payment against one statement, inside
+// tx with the statement locked as l: the lifecycle and overpayment checks,
+// the store's one-store-of-credit rule, the payment row, its allocation and
+// its ledger credit. RecordStatementPayment and BookWalletAttempt share it,
+// so a wallet payment is booked exactly as any statement payment is.
+func (s *Store) statementPaymentTx(ctx context.Context, tx *sql.Tx, id string, l lockedStatement, in PaymentInput, amt *big.Rat) (int64, error) {
 	now := time.Now().UTC()
 	cur := effectiveStatus(l, now)
 	if !LegalStatementTransition(cur, StatusPaid) {
-		return Statement{}, p, refuseTransition(cur, StatusPaid)
+		return 0, refuseTransition(cur, StatusPaid)
 	}
 	newPaid := new(big.Rat).Add(ratOf(l.paid), amt)
 	if in.Status != PaymentReceived {
@@ -984,17 +1015,18 @@ func (s *Store) RecordStatementPayment(ctx context.Context, id string, in Paymen
 	remaining := new(big.Rat).Sub(ratOf(l.total), newPaid)
 	if overpaysAt(remaining, l.currency) {
 		outstanding := Statement{Total: l.total, Paid: l.paid}.OutstandingAt()
-		return Statement{}, p, fmt.Errorf("%w: payment of %s exceeds the outstanding balance of %s", ErrConflict, decOf(amt), outstanding)
+		return 0, fmt.Errorf("%w: payment of %s exceeds the outstanding balance of %s", ErrConflict, decOf(amt), outstanding)
 	}
 	customerID, currency := l.customerID, l.currency
 	if customerID == "" {
-		return Statement{}, p, fmt.Errorf("%w: statement %s has no customer", ErrInvalid, id)
+		return 0, fmt.Errorf("%w: statement %s has no customer", ErrInvalid, id)
 	}
-	var paymentID int64
-	if err := tx.QueryRowContext(ctx, `INSERT INTO payments (customer_id, statement_id, amount, paid_at, method, reference, status, gateway, recorded_by, purpose)
-		VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, $8, $9, 'collection') RETURNING id`,
-		customerID, id, string(decOf(amt)), in.PaidAt.UTC(), in.Method, strings.TrimSpace(in.Reference), in.Status, in.Gateway, in.Actor).Scan(&paymentID); err != nil {
-		return Statement{}, StatementPayment{}, mapErr(err)
+	paymentID, _, err := s.postAccountCreditTx(ctx, tx, accountCredit{CustomerID: customerID, Amount: amt,
+		Allocs: []AllocationInput{{StatementID: id, Amount: decOf(amt)}},
+		Payment: &paymentRow{StatementID: id, PaidAt: in.PaidAt, Method: in.Method, Reference: in.Reference, Status: in.Status,
+			Gateway: in.Gateway, Actor: in.Actor, Purpose: "collection"}})
+	if err != nil {
+		return 0, err
 	}
 	if in.Status == PaymentReceived {
 		// A pending or failed payment is recorded but settles nothing: no
@@ -1002,22 +1034,15 @@ func (s *Store) RecordStatementPayment(ctx context.Context, id string, in Paymen
 		// received one is allocated whole to this invoice — clipped to what
 		// is owed when it overshoots by less than a minor unit, which is
 		// where allocateTx flips the invoice to paid.
-		if err := allocateTx(ctx, tx, customerID, id, paymentID, "", amt, in.Actor, in.PaidAt); err != nil {
-			return Statement{}, StatementPayment{}, err
+		if err := s.allocateTx(ctx, tx, customerID, id, paymentID, "", amt, in.Actor, in.PaidAt); err != nil {
+			return 0, err
 		}
 		if err := postEntry(ctx, tx, AccountEntry{CustomerID: customerID, Kind: EntryPayment, Amount: negate(decOf(amt)), Currency: currency,
 			StatementID: id, PaymentID: paymentID, Reference: in.Reference, EnteredAt: in.PaidAt, EnteredBy: in.Actor}); err != nil {
-			return Statement{}, StatementPayment{}, err
+			return 0, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return Statement{}, StatementPayment{}, err
-	}
-	if p, err = s.GetPayment(ctx, OperatorScope, paymentID); err != nil {
-		return Statement{}, StatementPayment{}, err
-	}
-	st, err = s.GetStatement(ctx, OperatorScope, id)
-	return st, p, err
+	return paymentID, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,9 +1268,10 @@ func (s *Store) ApplyExternalInvoiceStatus(ctx context.Context, in ExternalInvoi
 			if _, _, err := s.RecordStatementPayment(ctx, st.ID, PaymentInput{
 				Amount: decOf(delta), PaidAt: in.PaidAt, Method: method, Reference: ref, Status: PaymentReceived,
 				Gateway: "external", Actor: in.Actor,
-			}); err != nil && !IsConflict(err) {
+			}); err != nil && (!IsConflict(err) || isWalletHeld(err)) {
 				// A conflict here is a repeated import of the same payment
-				// reference, which is exactly what the unique index is for.
+				// reference, which is exactly what the unique index is for;
+				// the hold's refusal is not a repeat and is passed on.
 				return Statement{}, err
 			}
 			st, err = s.GetStatement(ctx, OperatorScope, st.ID)
@@ -1262,18 +1288,30 @@ func (s *Store) ApplyExternalInvoiceStatus(ctx context.Context, in ExternalInvoi
 	if st.Status == StatusPaid || st.Status == StatusCancelled {
 		return Statement{}, fmt.Errorf("%w: %s is already %s", ErrConflict, in.Ref, st.Status)
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Statement{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// the hold (BSS-122): ExternalStatus
+	if err := walletHoldTx(ctx, tx, st.ID); err != nil {
+		return Statement{}, err
+	}
 	// One whole statement per state, each passing only the arguments it uses:
 	// lib/pq refuses an argument the statement does not use.
 	switch in.Status {
 	case StatusSent:
-		_, err = s.db.ExecContext(ctx, `UPDATE statements SET status = $2, sent_at = COALESCE(sent_at, now()) WHERE id = $1`, st.ID, in.Status)
+		_, err = tx.ExecContext(ctx, `UPDATE statements SET status = $2, sent_at = COALESCE(sent_at, now()) WHERE id = $1`, st.ID, in.Status)
 	case StatusPaid:
-		_, err = s.db.ExecContext(ctx, `UPDATE statements SET status = $2, paid_at = COALESCE(paid_at, $3) WHERE id = $1`, st.ID, in.Status, in.PaidAt.UTC())
+		_, err = tx.ExecContext(ctx, `UPDATE statements SET status = $2, paid_at = COALESCE(paid_at, $3) WHERE id = $1`, st.ID, in.Status, in.PaidAt.UTC())
 	case StatusCancelled:
-		_, err = s.db.ExecContext(ctx, `UPDATE statements SET status = $2, cancelled_at = COALESCE(cancelled_at, now()), cancel_reason = 'cancelled in the billing system' WHERE id = $1`, st.ID, in.Status)
+		_, err = tx.ExecContext(ctx, `UPDATE statements SET status = $2, cancelled_at = COALESCE(cancelled_at, now()), cancel_reason = 'cancelled in the billing system' WHERE id = $1`, st.ID, in.Status)
 	}
 	if err != nil {
 		return Statement{}, mapErr(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Statement{}, err
 	}
 	return s.GetStatement(ctx, OperatorScope, st.ID)
 }

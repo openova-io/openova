@@ -86,8 +86,18 @@ func (s *Intents) Request(ctx context.Context, in IntentRequest) (store.PaymentI
 		if eff := st.EffectiveStatusAt(time.Now().UTC()); eff != store.StatusIssued && eff != store.StatusSent && eff != store.StatusOverdue {
 			return store.PaymentIntent{}, fmt.Errorf("%w: a %s invoice has nothing to collect", store.ErrConflict, eff)
 		}
+		// THE WALLET (BSS-122): a collection from the wallet in billing is the
+		// one wallet attempt, the same as the issue's: written down and
+		// committed before billing is asked, holding the statement while it
+		// is asked, booked exactly as written down. An empty amount is the
+		// attempt's own whole open amount, read under the statement's lock.
+		if s.Settlement.CollectsFromWallet(c, s.Store.WalletOwnedByCommerce()) {
+			return s.collectFromWallet(ctx, st, c, amount, in.Actor)
+		}
 		if strings.TrimSpace(string(amount)) == "" {
 			amount = st.Balance
+		} else if err := s.Store.WholeMinorUnits(ctx, c.ID, amount); err != nil {
+			return store.PaymentIntent{}, fmt.Errorf("%w; nothing was requested from billing", err)
 		}
 		currency = st.Currency
 	case store.PurposeCheckout:
@@ -97,8 +107,17 @@ func (s *Intents) Request(ctx context.Context, in IntentRequest) (store.PaymentI
 	default:
 		return store.PaymentIntent{}, fmt.Errorf("%w: purpose must be checkout or collection", store.ErrInvalid)
 	}
+	// Any other intent is held by the store's one-store-of-credit rule
+	// (postAccountCreditTx) before an intent row is written.
+	var guarded []store.AllocationInput
+	if purpose == store.PurposeCollection {
+		guarded = []store.AllocationInput{{StatementID: st.ID, Amount: amount}}
+	}
+	if err := s.Store.WalletGuard(ctx, c.ID, amount, guarded); err != nil {
+		return store.PaymentIntent{}, err
+	}
 	intent, err := s.Store.CreatePaymentIntent(ctx, store.PaymentIntent{
-		CustomerID: c.ID, Purpose: purpose, StatementID: in.StatementID, Amount: amount, Currency: currency,
+		CustomerID: c.ID, Purpose: purpose, StatementID: in.StatementID, Amount: amount, Currency: strings.ToUpper(strings.TrimSpace(currency)),
 		Gateway: c.GatewayName, Reference: strings.TrimSpace(in.Reference), RequestedBy: in.Actor,
 	})
 	if err != nil {
@@ -113,6 +132,9 @@ func (s *Intents) Request(ctx context.Context, in IntentRequest) (store.PaymentI
 		status = store.IntentFailed
 		res.Detail = strings.TrimSpace(res.Detail + " " + gerr.Error())
 		slog.Warn("payment intent: gateway refused", "intent", intent.ID, "purpose", purpose, "error", gerr)
+	case res.Outcome == settle.Settled && res.Gateway == settle.GatewayWallet:
+		// Billing's wallet debit is booked only under a wallet attempt
+		// (collectFromWallet): outside one it books nothing here.
 	case res.Outcome == settle.Settled:
 		status = store.IntentSettled
 	case res.Outcome == settle.AwaitingTransfer:
@@ -144,4 +166,24 @@ func (s *Intents) Request(ctx context.Context, in IntentRequest) (store.PaymentI
 		intent, err = s.Store.GetPaymentIntent(ctx, store.OperatorScope, intent.ID)
 	}
 	return intent, err
+}
+
+// collectFromWallet is a collection intent paid from the wallet in billing:
+// the one wallet attempt (settle.CollectFromWallet), the intent being the
+// attempt itself. A booked attempt is a settled intent; a declined one is a
+// failed intent; one whose answer disagreed is refused with the store's
+// sentence and books nothing; one still asked (billing failed to answer) is
+// returned as it is and the next request continues it under the same id.
+func (s *Intents) collectFromWallet(ctx context.Context, st store.Statement, c store.Customer, amount store.Decimal, actor string) (store.PaymentIntent, error) {
+	a, _, err := s.Settlement.CollectFromWallet(ctx, s.Store, st, c, amount, store.WalletTriggerIntent, actor, actor)
+	if a.ID == "" {
+		return store.PaymentIntent{}, err
+	}
+	if err == nil && a.State == store.AttemptMismatch {
+		err = fmt.Errorf("%w: %s", store.ErrConflict, a.Detail)
+	}
+	if err != nil {
+		return store.PaymentIntent{}, err
+	}
+	return s.Store.GetPaymentIntent(ctx, store.OperatorScope, a.ID)
 }

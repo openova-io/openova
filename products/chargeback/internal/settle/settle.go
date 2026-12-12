@@ -59,15 +59,20 @@ import (
 )
 
 // The payment methods the registry routes on (store.PaymentMethod*), and
-// the one gateway implementation that exists today.
+// the gateway names the platform billing service is registered under.
 const (
 	MethodGateway  = store.PaymentMethodGateway
 	MethodTransfer = store.PaymentMethodTransfer
 	MethodInternal = store.PaymentMethodInternal
 
-	// GatewayStripe is the registry key the platform billing service (and
-	// so Stripe) is registered under.
+	// GatewayStripe is the gateway name a synced Organization carries by
+	// default; when commerce owns the wallet it is an alias of GatewayWallet.
 	GatewayStripe = store.GatewayStripe
+
+	// GatewayWallet is the registry key of the wallet debit: an issued
+	// invoice of a billed Organization is settled from the wallet of the
+	// order that created it, through the billing service's debit port.
+	GatewayWallet = store.GatewayWallet
 )
 
 // Outcome is what a settlement request came to.
@@ -86,6 +91,14 @@ const (
 	// NotApplicable — this statement is not one the gateway collects (an
 	// informational customer, a zero total).
 	NotApplicable Outcome = "not-applicable"
+	// Declined — the gateway looked the request up and refused the debit
+	// (too little credit): it proves nothing was taken under the request.
+	Declined Outcome = "declined"
+	// NotLooked — the gateway refused BEFORE it looked the request up, a
+	// refusal it documents as coming first (an unknown order, a malformed
+	// request): on a retry it proves nothing about an earlier ask under the
+	// same request id. Any other refusal is no answer.
+	NotLooked Outcome = "not-looked"
 )
 
 // Purpose says WHY a gateway is asked for money (DESIGN.md §9.2, founder
@@ -124,6 +137,9 @@ type Request struct {
 	// caller recorded one; a gateway echoes it in its own reference so the
 	// confirmation can be matched.
 	IntentID string
+	// OrderID is the billing order a wallet attempt debits, as the attempt
+	// recorded it (WalletOrders decided it before the attempt existed).
+	OrderID string
 }
 
 // IsCheckout reports whether the request is a sale rather than a collection.
@@ -154,6 +170,12 @@ type Result struct {
 	PayURL string
 	// Detail is one human-readable line for the operator.
 	Detail string
+	// Duplicate says the gateway answered a repeat of a request it already
+	// took (billing's wallet debit: the same request id). Amount is what the
+	// gateway says it took, when its answer carries one; billing's wallet
+	// answer carries none today, so it is empty there.
+	Duplicate bool
+	Amount    store.Decimal
 }
 
 // Confirmation is the asynchronous "money arrived" message: a gateway
@@ -415,6 +437,19 @@ func (r *Registry) For(c store.Customer) (Gateway, string) {
 		return r.byGateway[name], name
 	}
 	return nil, c.PaymentMethod
+}
+
+// CollectsFromWallet says whether billing collects for this customer from its
+// wallet: commerce owns the wallet and the customer is an Organization whose
+// gateway route is the wallet debit (gateway wallet, or stripe as its alias).
+// Both callers of the wallet (the issue of a statement and a collection
+// intent) ask this before they judge the booking's precondition.
+func (r *Registry) CollectsFromWallet(c store.Customer, commerceOwnsWallet bool) bool {
+	if !commerceOwnsWallet || c.Kind != "organization" || c.PaymentMethod != MethodGateway {
+		return false
+	}
+	_, route := r.For(c)
+	return route == GatewayWallet || route == GatewayStripe
 }
 
 // RequestSettlement resolves the customer's gateway and asks it to collect
