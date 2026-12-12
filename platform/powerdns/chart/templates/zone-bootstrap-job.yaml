@@ -40,9 +40,42 @@ A fresh Sovereign install with no zones configured renders a no-op.
 The zone is created only for the issuer pair of the own zone (issuer
 ending in -own-zone): the parent's kept decision, which the provider module
 passes as the kit key WILDCARD_CERT_ISSUER; the child does not decide again.
+
+Two or more regions (values.yaml regions, NET-200): every zone this Job
+serves, the own zone and each pool zone, is the same in every region. One
+region writes (role primary, the network registry's first region); every
+other region holds each zone as a Slave of the writer's address on port 53,
+filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer, whose
+secret both regions derive from the shared PowerDNS API key. The zones are
+unsigned (a presigned secondary cannot answer LUA records). A dynamic update
+signed with that key, from a private range, reaches a secondary and is
+forwarded to the writer. When the registry holds two or more edge addresses
+the writer answers the apex and *.<name> with ifportup(443) over them in
+region order, so a resolver gets the first region whose port 443 answers.
 */}}
 {{- $dz := .Values.delegatedZone | default dict }}
 {{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
+{{- $reg := .Values.regions | default dict }}
+{{- $regionList := list }}
+{{- if $reg.json }}{{- $regionList = fromJsonArray (toString $reg.json) }}{{- end }}
+{{- $regionCount := max 1 (len $regionList) }}
+{{- $multi := and $delegated (gt (int $regionCount) 1) }}
+{{- $secondary := and $multi (ne (default "primary" $reg.role) "primary") }}
+{{- $registry := dict }}
+{{- if $reg.registry }}{{- $registry = fromJson (toString $reg.registry) }}
+{{- else if $multi }}
+{{- /* The network registry is read where the release renders (an empty lookup under helm template); a Flux valuesFrom targetPath cannot carry it, Flux parses that value as --set and splits a JSON document at its commas. */}}
+{{- $cm := lookup "v1" "ConfigMap" "flux-system" "sovereign-network-registry" | default dict }}
+{{- $doc := (get (default dict $cm.data) "NETWORK_REGISTRY_JSON") | default "" }}
+{{- if $doc }}{{- $registry = fromJson $doc }}{{- end }}
+{{- end }}
+{{- $writerAddress := default "" $reg.writerAddress }}
+{{- $edges := list }}
+{{- range $i, $r := (default list $registry.regions) }}
+{{- if and (eq $i 0) (not $writerAddress) $r.meshEndpoint }}{{- $writerAddress = default "" (first (default (list "") $r.meshEndpoint.ips)) }}{{- end }}
+{{- if $r.edgeAddress }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
+{{- end }}
+{{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
 {{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
 ---
 {{- /*
@@ -260,7 +293,7 @@ spec:
             - name: SOVEREIGN_ZONE
               value: {{ $dz.name | quote }}
             - name: NAME_SERVER_COUNT
-              value: "1"
+              value: {{ $regionCount | quote }}
             - name: LB_IP
               value: {{ default "" $dz.lbIP | quote }}
             - name: CONSOLE_LB_IP
@@ -272,6 +305,19 @@ spec:
               value: {{ ternary "true" "false" .Release.IsInstall | quote }}
             - name: JOB_DEADLINE_SECONDS
               value: {{ .Values.zoneBootstrap.activeDeadlineSeconds | default 300 | quote }}
+            {{- end }}
+            {{- if $multi }}
+            # NET-200: two or more regions serve every zone, one writer.
+            - name: ZONE_ROLE
+              value: {{ ternary "secondary" "writer" $secondary | quote }}
+            - name: WRITER_ADDRESS
+              value: {{ $writerAddress | quote }}
+            - name: TSIG_KEY_NAME
+              value: {{ default "zone-transfer" $reg.tsigKeyName | quote }}
+            - name: UPDATE_FROM
+              value: {{ toJson (default (list "10.0.0.0/8") $reg.updateFrom) | quote }}
+            - name: ENTRY_SETS
+              value: {{ join "," $edges | quote }}
             {{- end }}
           command:
             - /bin/sh
@@ -431,7 +477,55 @@ spec:
                 esac
               }
 
-              {{- if $delegated }}
+              {{- if $multi }}
+
+              # ─── Two or more regions: one writer, the others Slaves (NET-200)
+              # call <method> <path> [<body>]: one API call; 2xx and 409 pass.
+              call() {
+                code=$(curl --silent --show-error --output /tmp/zone-resp --write-out '%{http_code}' --max-time 10 \
+                  -X "$1" -H "X-API-Key: ${key}" -H "Content-Type: application/json" --data "${3:-}" \
+                  "${api}/api/v1/servers/localhost$2")
+                case "${code}" in
+                  2??|409) return 0 ;;
+                  *) echo "  [FAIL] $1 $2 HTTP ${code}:"; cat /tmp/zone-resp; return 1 ;;
+                esac
+              }
+              # The TSIG key of transfers and updates; every region derives
+              # the same secret from the PowerDNS API key they share.
+              tsig="${TSIG_KEY_NAME}"
+              tk="{\"name\":\"${tsig}\",\"algorithm\":\"hmac-sha256\",\"key\":\"$(printf 'zone-transfer/%s' "${key}" | sha256sum | cut -c1-64)\"}"
+              call POST /tsigkeys "${tk}"
+              call PUT "/tsigkeys/${tsig}." "${tk}"
+              # replicate <zone>: the writer serves the zone as its Master,
+              # unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
+              # Both accept updates signed with the key from UPDATE_FROM; a
+              # secondary forwards them to the writer.
+              replicate() {
+                z="$1."
+                if [ "${ZONE_ROLE}" = writer ]; then
+                  call PUT "/zones/${z}" "{\"kind\":\"Master\",\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
+                else
+                  if [ -z "${WRITER_ADDRESS}" ]; then
+                    echo "  [SKIP] ${z}: the writer's address is not known yet (regions.writerAddress or the network registry)"
+                    return 0
+                  fi
+                  slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
+                  call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
+                  call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
+                fi
+                for m in "TSIG-ALLOW-DNSUPDATE:[\"${tsig}\"]" 'NOTIFY-DNSUPDATE:["1"]' "ALLOW-DNSUPDATE-FROM:${UPDATE_FROM}"; do
+                  call PUT "/zones/${z}/metadata/${m%%:*}" "{\"kind\":\"${m%%:*}\",\"metadata\":${m#*:}}"
+                done
+                [ "${ZONE_ROLE}" = writer ] || call PUT "/zones/${z}/axfr-retrieve"
+                echo "  [OK]  ${z} is replicated, this region is its ${ZONE_ROLE}"
+              }
+              {{- end }}
+
+              {{- if $secondary }}
+              replicate "${SOVEREIGN_ZONE%.}"
+              {{- end }}
+
+              {{- if and $delegated (not $secondary) }}
 
               # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────
               #
@@ -484,7 +578,7 @@ spec:
               code=$(curl --silent --show-error --output /tmp/zone-resp \
                 --write-out '%{http_code}' --max-time 10 \
                 -X POST -H "X-API-Key: ${key}" -H "Content-Type: application/json" \
-                --data "{\"name\":\"${zone}.\",\"kind\":\"Native\",\"masters\":[],\"nameservers\":[${ns_names}],\"dnssec\":true,\"api_rectify\":true,\"soa_edit_api\":\"DEFAULT\",\"rrsets\":[${front}]}" \
+                --data "{\"name\":\"${zone}.\",\"kind\":\"Native\",\"masters\":[],\"nameservers\":[${ns_names}],\"dnssec\":{{ ternary "false" "true" $multi }},\"api_rectify\":true,\"soa_edit_api\":\"DEFAULT\",\"rrsets\":[${front}]}" \
                 "${api}/api/v1/servers/localhost/zones")
               case "${code}" in
                 201)
@@ -500,6 +594,17 @@ spec:
                   exit 1
                   ;;
               esac
+              {{- if $multi }}
+              replicate "${zone}"
+              {{- end }}
+              {{- if $entry }}
+              # The apex and *.<zone> answer the first region, in the
+              # registry's order, whose edge address answers on port 443.
+              del() { printf '{"name":"%s","type":"A","changetype":"DELETE"}' "$1"; }
+              lua="$(rec "A \\\"ifportup(443, {${ENTRY_SETS}})\\\"")"
+              patch_zone "$(del "${zone}."),$(del "*.${zone}."),$(rr "${zone}." LUA "${lua}"),$(rr "*.${zone}." LUA "${lua}")"
+              echo "  [OK]  ${zone} and *.${zone} fail over by port 443 over ${ENTRY_SETS}"
+              {{- end }}
 
               # referral <address>: the reply of <address> to the query NS
               # <zone>, asked over TCP without recursion, as lines "NS <name>"
@@ -627,6 +732,7 @@ spec:
               echo "Bootstrapping {{ len .Values.zones }} zone(s) at ${api}"
               {{- range $i, $z := .Values.zones }}
               echo "[{{ add $i 1 }}/{{ len $.Values.zones }}] {{ $z.name }} (role={{ default "primary" $z.role }})"
+              {{- if not $secondary }}
               create_zone \
                 {{ $z.name | quote }} \
                 {{ default "Native" $z.kind | quote }} \
@@ -649,6 +755,10 @@ spec:
                 {{- else }}
                 "true"
                 {{- end }}
+              {{- end }}
+              {{- if $multi }}
+              replicate {{ $z.name | quote }}
+              {{- end }}
               {{- end }}
 
               echo "Zone bootstrap complete."

@@ -313,11 +313,15 @@ powerdns:
     zoneName: ""
 
     # ─── DNS UPDATE (RFC 2136) ──────────────────────────────────────────
-    # Off — Catalyst writes records via the REST API only (cert-manager
-    # webhook + external-dns webhook + crossplane DNS XR all use the
-    # API).
+    # On (NET-200). Catalyst still writes records through the REST API;
+    # an update is accepted only for a zone whose metadata allows it
+    # (TSIG-ALLOW-DNSUPDATE + ALLOW-DNSUPDATE-FROM), which the
+    # zone-bootstrap Job writes only on a Sovereign of two or more regions:
+    # there a secondary region forwards an update signed with the
+    # zone-transfer key to the writer. Every other zone accepts none (the
+    # global allow-dnsupdate-from stays the loopback default).
     dnsupdate:
-      enabled: false
+      enabled: true
 
     # ─── Database backend (gpgsql via CNPG) ─────────────────────────────
     # The CNPG-managed `pdns-pg` cluster is rendered by
@@ -371,6 +375,17 @@ powerdns:
       # docs/MULTI-REGION-DNS.md for the lua-record patterns. Reference:
       # https://doc.powerdns.com/authoritative/lua-records/index.html
       enable-lua-records=yes
+
+      # ── Replication between regions (NET-200) ────────────────────────
+      # On a Sovereign of two or more regions one region serves each zone
+      # as its Master and sends NOTIFY; the others hold it as a Slave and
+      # transfer it by AXFR. A Native zone (every zone of one region) is
+      # neither, so these change nothing there. NOTIFY reaches this server
+      # through the dnsdist companion, a pod address: the private ranges
+      # are trusted to relay it.
+      primary=yes
+      secondary=yes
+      trusted-notification-proxy=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
       # ── Performance tuning ───────────────────────────────────────────
       # `query-cache-ttl=20` smooths bursts (normal default) without
@@ -691,12 +706,14 @@ zones: []
 # `issuer` is the kit key WILDCARD_CERT_ISSUER, through which the provider
 # module passes the parent's kept decision (its input zone_delegated): only the
 # issuer pair of the own zone (a name ending in -own-zone, a Sovereign whose
-# zone the parent delegates, of one region) makes the zone-bootstrap Job create
-# the zone `name` (the Sovereign's FQDN) with its name server ns1.<name>., the
-# name the parent writes (products/catalyst/bootstrap/api/internal/provisioner/
-# delegation.go). Every other issuer (the central pair, a Sovereign of two or
-# more regions, one created before the decision existed) renders nothing of
-# this: the zone stays on the central path. At creation the zone gets its SOA,
+# zone the parent delegates, of any number of regions) makes the zone-bootstrap
+# Job create the zone `name` (the Sovereign's FQDN) with its name servers
+# ns1..ns<N>.<name>., one per region (N from `regions.json` below), the names
+# the parent writes (products/catalyst/bootstrap/api/internal/provisioner/
+# delegation.go). Every other issuer (the central pair, one created before the
+# decision existed) renders nothing of this: the zone stays on the central
+# path. With two or more regions the zone is replicated (`regions` below).
+# At creation the zone gets its SOA,
 # whose negative TTL is `ttl`, and its front doors: the apex and *.<name> at
 # `lbIP`, and console, api and marketplace at `consoleLBIP` when that is set,
 # as the parent wrote them into its own zone before the delegation. A zone
@@ -717,6 +734,42 @@ delegatedZone:
   lbIP: ""
   consoleLBIP: ""
   ttl: 300
+
+# ─── Regions: every zone the same in every region (NET-200) ──────────────
+# Read only when the own zone is delegated (delegatedZone above) and `json`
+# lists two or more regions. Then every zone the zone-bootstrap Job serves,
+# the own zone and each entry of `zones`, is the same in every region:
+#   - the region of role `primary` writes: it creates each zone, serves it
+#     as its Master, unsigned, and sends NOTIFY on every change;
+#   - every other region creates no zone: it holds each as a Slave of
+#     `writerAddress` (port 53), filled by AXFR, both signed with the TSIG
+#     key `tsigKeyName`, whose secret each region derives from the PowerDNS
+#     API key the regions share;
+#   - an update signed with that key, sent from `updateFrom`, is accepted
+#     by every region; a secondary forwards it to the writer;
+#   - when the network registry holds two or more edge addresses, the
+#     writer answers the apex and *.<zone> with a LUA record ifportup(443)
+#     over them in the registry's order: the first region whose port 443
+#     answers.
+# Kit slot 11 fills `role` (SOVEREIGN_REGION_ROLE) and `json`
+# (SOVEREIGN_REGIONS_JSON, the Sovereign's region list). `registry`, a JSON
+# document, empty by default: the chart then reads the ConfigMap
+# flux-system/sovereign-network-registry (key NETWORK_REGISTRY_JSON) where
+# the release renders. Its regions[0].meshEndpoint.ips[0] is the writer's
+# address unless `writerAddress` is set, and its regions[].edgeAddress are
+# the entry addresses. A secondary rendered before the registry exists skips
+# its zones and holds them at the next upgrade of the release.
+# One region (`json` empty or of one entry) renders exactly as before.
+regions:
+  role: primary
+  json: ""
+  registry: ""
+  writerAddress: ""
+  tsigKeyName: zone-transfer
+  updateFrom:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
 
 # ─── Geo-failover lua-records (G93.4, Refs #2669) ────────────────────────
 # Per-Application geo-failover via PowerDNS lua-records (the `ifurlup`
