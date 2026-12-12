@@ -1968,12 +1968,13 @@ checks:
 - id: NET-G14
   title: Entry follows edge health
   owner: NET
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Entry follows edge health
+  implementation: tests/acceptance/sovereign/internal/suite/entry_failover.go
   delivered_by: NET-200
 - id: NET-G15
   title: Firewall proof

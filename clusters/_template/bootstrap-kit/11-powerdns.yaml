@@ -331,3 +331,14 @@ spec:
       name: ${SOVEREIGN_FQDN}
       lbIP: "${SOVEREIGN_LB_IP:=}"
       consoleLBIP: "${SOVEREIGN_CONSOLE_LB_IP:=}"
+    # NET-200: with the own zone delegated and two or more regions listed,
+    # every zone is the same in every region: the primary region writes,
+    # the others hold each zone as a Slave of the writer, whose address and
+    # the regions' edge addresses come from the network registry
+    # (flux-system/sovereign-network-registry, read where the release
+    # renders; slot 12b writes it, so until then a secondary region skips
+    # its zones and the next upgrade holds them). One region renders as before
+    # (platform/powerdns/chart/values.yaml regions).
+    regions:
+      role: ${SOVEREIGN_REGION_ROLE:=primary}
+      json: '${SOVEREIGN_REGIONS_JSON:-}'

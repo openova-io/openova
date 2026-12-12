@@ -72,7 +72,7 @@ func TestDecideOrgNamesIsLocalExactlyWhenTheZoneIsDelegated(t *testing.T) {
 	}{
 		"delegated":      {delegate, OrgNames{Local: true, PoolZones: []string{"omani.homes", "omani.rest"}}},
 		"created before": {ZoneDelegation{}, OrgNames{}},
-		"two regions":    {ZoneDelegation{Decision: zoneDelegationOf("delegated", 2)}, OrgNames{}},
+		"two regions":    {ZoneDelegation{Decision: zoneDelegationOf("delegated", 2)}, OrgNames{Local: true, PoolZones: []string{"omani.homes", "omani.rest"}}},
 		"upstream":       {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 1)}, OrgNames{}},
 	} {
 		req.ZoneDelegation = c.zone

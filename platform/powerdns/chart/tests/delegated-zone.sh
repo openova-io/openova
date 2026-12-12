@@ -20,7 +20,8 @@
 #   D1 the default render holds no delegated zone (no SOVEREIGN_ZONE).
 #   D2 kit slot 11 takes the four values from the kit keys
 #      WILDCARD_CERT_ISSUER, SOVEREIGN_FQDN, SOVEREIGN_LB_IP and
-#      SOVEREIGN_CONSOLE_LB_IP, and no longer reads DNS_MODE or the regions.
+#      SOVEREIGN_CONSOLE_LB_IP; the decision no longer reads DNS_MODE or the
+#      regions.
 #   D3 the issuer of the own zone (prod or staging): an install render waits
 #      (DELEGATION_WAIT true), an upgrade render does not, the Job may read its
 #      own start and names one name server; the central issuers (prod,
@@ -37,6 +38,14 @@
 #   D7 a zone that exists: its NS set is written again.
 #   D8 a Job that started 100 s before a deadline of 60 s: the script fails
 #      at once with its reason, because the wait counts from the Job's start.
+#   D9 two regions, the writer (the registry's first region): each zone an
+#      unsigned Master with the transfer key, updates signed with that key,
+#      and the apex and *.<zone> a LUA record over the edges in region order.
+#   D10 two regions, a secondary: each zone a Slave of the writer's address
+#      on port 53, the same update metadata, retrieved at once.
+#   D11 a secondary rendered before the network registry exists skips its
+#      zones and ends well.
+#   D12 one region listed renders the Job as before.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -225,3 +234,64 @@ JOB_START="$(date -u -d '-100 seconds' +%Y-%m-%dT%H:%M:%SZ)" DEADLINE=60 run "$t
 [ "$rc" = 1 ] && grep -q 'has not delegated t1.sov.test before the deadline of this Job' "$tmp/out" \
   || fail "D8 a Job that started 100 s before a deadline of 60 s did not fail at once with its reason (exit $rc): $(tail -3 "$tmp/out")"
 pass "D8 the wait counts from the Job's start: a late Pod prints why before the deadline"
+
+# D9-D12: two regions. The registry lists the writer region first.
+printf '%s' '[{"cloudRegion":"a"},{"cloudRegion":"b"}]' > "$tmp/two.json"
+printf '%s' '[{"cloudRegion":"a"}]' > "$tmp/one.json"
+printf '%s' '{"regions":[{"meshEndpoint":{"ips":["10.1.0.5"]},"edgeAddress":"192.0.2.21"},{"meshEndpoint":{"ips":["10.2.0.5"]},"edgeAddress":"192.0.2.22"}]}' > "$tmp/registry.json"
+multi() { "$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/two.json" "$@"; }
+multi --set-file "regions.registry=$tmp/registry.json" > "$tmp/writer.yaml"
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary > "$tmp/secondary.yaml"
+multi --set regions.role=secondary > "$tmp/lonely.yaml"
+api=http://powerdns:8081/api/v1/servers/localhost
+has() { grep -qxF "$1" "$tmp/calls" || fail "$2: no call '$1' in: $(cat "$tmp/calls")"; }
+replicated() { # replicated <zone> <D>: the three metadata of updates
+  has "PUT $api/zones/$1/metadata/TSIG-ALLOW-DNSUPDATE {\"kind\":\"TSIG-ALLOW-DNSUPDATE\",\"metadata\":[\"zone-transfer\"]}" "$2"
+  has "PUT $api/zones/$1/metadata/NOTIFY-DNSUPDATE {\"kind\":\"NOTIFY-DNSUPDATE\",\"metadata\":[\"1\"]}" "$2"
+  has "PUT $api/zones/$1/metadata/ALLOW-DNSUPDATE-FROM {\"kind\":\"ALLOW-DNSUPDATE-FROM\",\"metadata\":[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\"]}" "$2"
+}
+
+# D9
+reply 128 yes
+[ "$(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)" = "2 writer 10.1.0.5" ] \
+  || fail "D9 the writer's env: $(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)"
+run "$tmp/writer.yaml" || fail "D9 the writer's script failed: $(tail -5 "$tmp/out")"
+tk="$(printf 'zone-transfer/%s' k | sha256sum | cut -c1-64)"
+has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
+has "PUT $api/tsigkeys/zone-transfer. {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
+grep -qF '"name":"t1.sov.test.","kind":"Native","masters":[],"nameservers":["ns1.t1.sov.test.","ns2.t1.sov.test."],"dnssec":false,' "$tmp/calls" \
+  || fail "D9 the own zone is not created unsigned with ns1 and ns2: $(grep -F '"kind":"Native"' "$tmp/calls")"
+for z in t1.sov.test. sov.test.; do
+  has "PUT $api/zones/$z {\"kind\":\"Master\",\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
+  replicated "$z" "D9 $z"
+done
+lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.21'"'"'},{'"'"'192.0.2.22'"'"'}})\"","disabled":false}'
+has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"*.t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]},{\"name\":\"*.t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]}]}" D9
+grep -q 'axfr-retrieve' "$tmp/calls" && fail "D9 the writer retrieves a zone: $(grep axfr-retrieve "$tmp/calls")"
+pass "D9 two regions, the writer: unsigned Masters with the transfer key, updates signed with it, the apex and *.<zone> fail over by port 443 in region order"
+
+# D10
+run "$tmp/secondary.yaml" || fail "D10 the secondary's script failed: $(tail -5 "$tmp/out")"
+grep -qF '"kind":"Native"' "$tmp/calls" && fail "D10 a secondary creates a zone of its own: $(grep -F '"kind":"Native"' "$tmp/calls")"
+grep -q -e PATCH -e LUA "$tmp/calls" && fail "D10 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
+slave='"kind":"Slave","masters":["10.1.0.5:53"],"slave_tsig_key_ids":["zone-transfer."]'
+for z in t1.sov.test. sov.test.; do
+  has "POST $api/zones {\"name\":\"$z\",$slave,\"nameservers\":[]}" "D10 $z"
+  has "PUT $api/zones/$z {$slave,\"dnssec\":false}" "D10 $z"
+  replicated "$z" "D10 $z"
+  has "PUT $api/zones/$z/axfr-retrieve " "D10 $z"
+done
+pass "D10 two regions, a secondary: each zone a Slave of the writer's address on port 53, retrieved at once"
+
+# D11
+run "$tmp/lonely.yaml" || fail "D11 a secondary without the writer's address failed: $(tail -5 "$tmp/out")"
+grep -q -e '/zones ' -e '/zones/' "$tmp/calls" && fail "D11 a zone call without the writer's address: $(grep /zones "$tmp/calls")"
+[ "$(grep -c '\[SKIP\]' "$tmp/out")" = 2 ] || fail "D11 the skips are not said: $(cat "$tmp/out")"
+pass "D11 a secondary rendered before the network registry exists skips its zones and ends well"
+
+# D12
+"$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/one.json" \
+  --set-file "regions.registry=$tmp/registry.json" > "$tmp/one.yaml"
+diff <(yq "$job" "$tmp/upgrade.yaml") <(yq "$job" "$tmp/one.yaml") > /dev/null || fail "D12 one region listed changes the Job"
+grep -q -e 'primary=yes' -e 'secondary=yes' "$tmp/one.yaml" || fail "D12 the server is not ready to replicate"
+pass "D12 one region renders the Job as before"

@@ -14,8 +14,8 @@ import (
 // A pool domain for Organizations (a ParentDomain of role org-pool) is given
 // whole to one Sovereign. The parent decides once, right after the decision on
 // the Sovereign's own zone, and keeps it (Request.OrgNames): local exactly when
-// the own zone is delegated (one region); a Sovereign of two regions and every
-// deployment created before keep the central write. The child reads it as the
+// the own zone is delegated (one region or more, NET-200); every deployment
+// decided otherwise or created before keeps the central write. The child reads it as the
 // kit keys ORG_DNS=local, the one switch of both writers of the names, and
 // ORG_POOL_DOMAINS, the pool domains it serves. At T1 the parent delegates each
 // pool zone at its registrar to the names of the Sovereign's name servers once
