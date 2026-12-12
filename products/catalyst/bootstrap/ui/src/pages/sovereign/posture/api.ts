@@ -498,7 +498,7 @@ export type ProducerState = 'reporting' | 'stale' | 'not-reporting' | 'not-known
 
 /** One producer of a region on route R18. */
 export interface ProducerRow {
-  producer: 'engine' | 'scanner' | 'sensor' | 'backup'
+  producer: 'engine' | 'scanner' | 'sensor' | 'backup' | 'machines'
   state: ProducerState
   /** null: the workload is not read or not installed. */
   ready: boolean | null
@@ -545,8 +545,8 @@ export interface ClustersAnswer {
   breakGlass?: { since: string | null; regionNotKnown: BreakGlassAnswer }
 }
 
-/** The workloads of the producers on the state stream, by their label app.kubernetes.io/name. */
-const PRODUCER_LABELS: ReadonlySet<string> = new Set(['kyverno-admission-controller', 'trivy-operator', 'falco', 'velero'])
+/** The workloads of the producers on the state stream, by their label app.kubernetes.io/name; bp-machine-operations is the machine controller's (CMP-156). */
+const PRODUCER_LABELS: ReadonlySet<string> = new Set(['kyverno-admission-controller', 'trivy-operator', 'falco', 'velero', 'bp-machine-operations'])
 
 /** The kinds of the state stream route R18 reads: the producers' workloads and the runs of the backup tool. */
 export const PRODUCER_KINDS = ['deployment', 'daemonset', 'velerobackup'] as const

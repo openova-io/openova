@@ -34,7 +34,8 @@ func (a *regionsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	item := func(c string) map[string]any {
 		return map[string]any{"cluster": c, "state": "delivered", "reason": "", "conformance": conformance, "producers": []any{
 			producer("engine", "reporting", ""), producer("scanner", "stale", "The scanner has not reported in 24 hours"),
-			producer("sensor", "not-known", "Runtime detections are not delivered from this region"), producer("backup", "reporting", "")}}
+			producer("sensor", "not-known", "Runtime detections are not delivered from this region"), producer("backup", "reporting", ""),
+			producer("machines", "not-reporting", "No machine report was received from this region")}}
 	}
 	axes := func(rel, relDen, exp, expDen int) []any {
 		return []any{map[string]any{"id": "reliability", "num": rel, "den": relDen}, map[string]any{"id": "exposure", "num": exp, "den": expDen}}
@@ -60,14 +61,18 @@ func (a *regionsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "not delivered":
 			c2["state"], c2["reason"] = "not-delivered", "The API holds no cache of this region: its data is not delivered"
 		case "no backup":
-			c2["producers"] = c2["producers"].([]any)[:3]
+			c2["producers"] = []any{producer("engine", "reporting", ""), producer("scanner", "stale", "The scanner has not reported in 24 hours"),
+				producer("sensor", "not-known", "Runtime detections are not delivered from this region"), producer("machines", "not-reporting", "No machine report was received from this region")}
+		case "no machines":
+			c2["producers"] = c2["producers"].([]any)[:4]
 		case "reporting with a reason":
 			c2["producers"].([]any)[0].(map[string]any)["reason"] = "why"
 		case "unknown state":
 			c2["producers"].([]any)[0].(map[string]any)["state"] = "fine"
 		case "none reporting":
 			c2["producers"] = []any{producer("engine", "not-reporting", "The policy engine is not ready: 0 of 1 ready"), producer("scanner", "stale", "The scanner has not reported in 24 hours"),
-				producer("sensor", "not-known", "Runtime detections are not delivered from this region"), producer("backup", "not-reporting", "The backup tool is not installed in this region")}
+				producer("sensor", "not-known", "Runtime detections are not delivered from this region"), producer("backup", "not-reporting", "The backup tool is not installed in this region"),
+				producer("machines", "not-reporting", "No machine report was received from this region")}
 		case "conformance without counts":
 			c2["conformance"] = map[string]any{"group": "Platform conformance", "state": "reporting", "counts": nil, "results": conformance["results"]}
 		case "conformance without results":
@@ -112,7 +117,8 @@ func TestRegionsCheck(t *testing.T) {
 		"other names":                 "R18 lists the regions [c1 c3], which do not name the regions [c2] of the run",
 		"twice":                       "R18 lists the region c1 twice",
 		"not delivered":               "the findings of region c2 are not-delivered: The API holds no cache of this region",
-		"no backup":                   "region c2 lists the producers [engine scanner sensor], want [backup engine scanner sensor]",
+		"no backup":                   "region c2 lists the producers [engine machines scanner sensor], want [backup engine machines scanner sensor]",
+		"no machines":                 "region c2 lists the producers [backup engine scanner sensor], want [backup engine machines scanner sensor]",
 		"reporting with a reason":     `region c2: the producer engine has the state "reporting" and the reason "why"`,
 		"unknown state":               `region c2: the producer engine has the state "fine"`,
 		"none reporting":              "region c2: no producer is reporting: the region is not equipped",

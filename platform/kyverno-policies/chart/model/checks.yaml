@@ -519,3 +519,74 @@ checks:
     remediation: >-
       Narrow the role's rules to the verbs and resources the workload needs, as
       each failed check of the role assessment report says.
+  # machines (CMP-156: one finding per Machine and source, from the reports
+  # the machine controller writes with the scope kind Machine; the
+  # vulnerabilities are judged by the deadlines of model.yaml vulnerability
+  # with the exposure each result names)
+  - id: machine-hardening-passes
+    title: The hardening scan of the machine passes
+    source: machine-hardening
+    axis: hardening
+    severity: high
+    ownerSide: organization
+    description: >-
+      The last hardening scan of the Machine reports no failed or warned rule.
+      The finding takes the worst result of the scan and names the first rule
+      with it. A Machine with no hardening report is not measured.
+    remediation: >-
+      Apply the remediation of each failed rule of the Machine's hardening
+      report, or change its hardening policy, then let the controller scan it
+      again.
+  - id: machine-vuln-critical-within-deadline
+    title: Critical vulnerabilities of the machine are fixed within their deadline
+    source: machine-vulnerability
+    axis: vulnerabilities
+    severity: critical
+    mandatory: true
+    ownerSide: organization
+    description: >-
+      No critical vulnerability of a package installed on the Machine is past
+      its deadline: its publication date plus the days of the model for the
+      exposure of the Machine, internet when it has a public address. A cut
+      report with none overdue is not measured.
+    remediation: >-
+      Upgrade each overdue package to the fixed version of its critical
+      vulnerability, then let the controller match the Machine again.
+  - id: machine-vuln-high-within-deadline
+    title: High vulnerabilities of the machine are fixed within their deadline
+    source: machine-vulnerability
+    axis: vulnerabilities
+    severity: high
+    ownerSide: organization
+    description: >-
+      No high vulnerability of a package installed on the Machine is past its
+      deadline: its publication date plus the days of the model for the
+      exposure of the Machine, internet when it has a public address. A cut
+      report with none overdue is not measured.
+    remediation: >-
+      Upgrade each overdue package to the fixed version of its high
+      vulnerability, then let the controller match the Machine again.
+  - id: machine-patch-current
+    title: The machine has its pending updates installed
+    source: machine-patch
+    axis: vulnerabilities
+    severity: high
+    ownerSide: organization
+    description: >-
+      The last patch run of the Machine reports no failed or warned result. A
+      Machine with no patch report is not measured.
+    remediation: >-
+      Run the patch plan of the Machine in its maintenance window, then let the
+      controller report it again.
+  - id: machine-test-passes
+    title: The tests of the machine pass
+    source: machine-test
+    axis: reliability
+    severity: medium
+    ownerSide: organization
+    description: >-
+      The last test run of the Machine reports no failed or warned test. A
+      Machine with no test report is not measured.
+    remediation: >-
+      Fix the Machine as each failed test of its test report says, then run the
+      tests again.

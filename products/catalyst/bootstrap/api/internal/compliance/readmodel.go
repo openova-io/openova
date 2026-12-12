@@ -576,6 +576,15 @@ func (rm *ReadModel) view(cluster string) view {
 	for _, f := range all {
 		v.bySubject[f.Subject] = append(v.bySubject[f.Subject], f)
 	}
+	for i, s := range v.subjects { // a finding that names its subject's exposure is its one writer
+		named := ""
+		for _, f := range v.bySubject[s.Key] {
+			named = StricterExposure(named, f.Properties[PropertyExposure])
+		}
+		if named != "" {
+			v.subjects[i].Exposure = named
+		}
+	}
 	return v
 }
 

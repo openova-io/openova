@@ -106,9 +106,9 @@ type decision struct {
 	reason func(p string) string
 }
 
-var titles = map[string]string{"engine": "The policy engine", "scanner": "The scanner", "sensor": "The runtime sensor", "backup": "The backup tool"}
-var workloadKinds = map[string]string{"engine": "deployment", "scanner": "deployment", "sensor": "daemonset", "backup": "deployment"}
-var reportKinds = map[string]string{"engine": "clusterpolicyreport, policyreport", "scanner": "configauditreport, exposedsecretreport, vulnerabilityreport", "backup": "velerobackup"}
+var titles = map[string]string{"engine": "The policy engine", "scanner": "The scanner", "sensor": "The runtime sensor", "backup": "The backup tool", "machines": "The machine controller"}
+var workloadKinds = map[string]string{"engine": "deployment", "scanner": "deployment", "sensor": "daemonset", "backup": "deployment", "machines": "deployment"}
+var reportKinds = map[string]string{"engine": "clusterpolicyreport, policyreport", "scanner": "configauditreport, exposedsecretreport, vulnerabilityreport", "backup": "velerobackup", "machines": "policyreport"}
 
 func fixed(s string) func(string) string { return func(string) string { return s } }
 
@@ -121,6 +121,8 @@ var producerTable = []decision{
 	{func(c cell, p string) bool { return p == "sensor" && c.reports == "not-listed" }, "not-known", fixed("Runtime detections are not known now: the stream is not read")},
 	{func(c cell, _ string) bool { return c.reports == "not-listed" }, "not-known", func(p string) string { return "The cache of this region has not listed: " + reportKinds[p] }},
 	{func(c cell, _ string) bool { return c.reports == "none" }, "not-reporting", func(p string) string { return titles[p] + " has never reported in this region" }},
+	// the machine controller reports once a day: its last report, 30.5 hours old, is not silence before 36 hours
+	{func(c cell, p string) bool { return c.reports == "old" && p == "machines" }, "reporting", fixed("")},
 	{func(c cell, _ string) bool { return c.reports == "old" }, "stale", func(p string) string { return titles[p] + " has not reported in 24 hours" }},
 	{func(c cell, _ string) bool { return c.reports == "fresh" }, "reporting", fixed("")},
 }
@@ -174,11 +176,36 @@ func sampleModel(t *testing.T) map[string]any {
 	return o
 }
 
-var producerLabels = map[string]string{"engine": "kyverno-admission-controller", "scanner": "trivy-operator", "sensor": "falco", "backup": "velero"}
+var producerLabels = map[string]string{"engine": "kyverno-admission-controller", "scanner": "trivy-operator", "sensor": "falco", "backup": "velero", "machines": "bp-machine-operations"}
+
+// workloadNames are the names of the workloads that are not named as their
+// label: the machine controller's report writer, labelled as its chart labels
+// every Deployment of it.
+var workloadNames = map[string]string{"machines": "machine-controller-operations"}
+
+// workloadComponents are the app.kubernetes.io/component labels of the
+// workloads whose chart sets one: the machine controller's report writer is
+// its operations component, its inventory Deployment the inventory one.
+var workloadComponents = map[string]string{"machines": "operations"}
 
 // images are the images of the producers' workloads and the versions R18 reads.
 var images = map[string][2]string{"engine": {"harbor.example:5000/proxy/engine:v1.2.3@sha256:0123", "v1.2.3"}, "sensor": {"harbor.example:5000/proxy/sensor", "latest"},
-	"scanner": {"harbor.example:5000/proxy/scanner@sha256:0123456789abcdef0123", "pinned by digest 0123456789ab"}, "backup": {"harbor.example:5000/proxy/backup:v1.4.0", "v1.4.0"}}
+	"scanner": {"harbor.example:5000/proxy/scanner@sha256:0123456789abcdef0123", "pinned by digest 0123456789ab"}, "backup": {"harbor.example:5000/proxy/backup:v1.4.0", "v1.4.0"},
+	"machines": {"harbor.example:5000/proxy/machines:v0.4.0", "v0.4.0"}}
+
+// machineLag is how much older the machine controller's last report is than
+// the engine's: the two producers read the same kind, each its own reports.
+const machineLag = 30 * time.Minute
+
+// machineReport is a report of the machine controller on Machine acme/m1: labelled
+// as its own, never managed by the engine, its one advisory row at the time.
+func machineReport(name string, at time.Time) map[string]any {
+	return map[string]any{"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+		"metadata": map[string]any{"namespace": "acme", "name": name, "labels": map[string]any{"machines.openova.io/report": "vulnerability"}},
+		"scope":    map[string]any{"apiVersion": "machines.openova.io/v1alpha1", "kind": "Machine", "namespace": "acme", "name": "m1"},
+		"results": []any{map[string]any{"policy": "CVE-2026-0001", "rule": "openssl", "result": "fail", "severity": "critical", "source": "machine-vulnerability",
+			"timestamp": map[string]any{"seconds": at.Unix(), "nanos": int64(0)}}}}
+}
 
 // workload is the workload of a producer: one replica wanted, ready or not.
 func workload(p string, ready bool) map[string]any {
@@ -186,8 +213,16 @@ func workload(p string, ready bool) map[string]any {
 	if ready {
 		n = 1
 	}
+	name := producerLabels[p]
+	if w, ok := workloadNames[p]; ok {
+		name = w
+	}
+	ls := map[string]any{"app.kubernetes.io/name": producerLabels[p]}
+	if c, ok := workloadComponents[p]; ok {
+		ls["app.kubernetes.io/component"] = c
+	}
 	o := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
-		"metadata": map[string]any{"namespace": p, "name": producerLabels[p], "labels": map[string]any{"app.kubernetes.io/name": producerLabels[p]}},
+		"metadata": map[string]any{"namespace": p, "name": name, "labels": ls},
 		"spec":     map[string]any{"replicas": int64(1), "template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": p, "image": images[p][0]}}}}},
 		"status":   map[string]any{"readyReplicas": n}}
 	if workloadKinds[p] == "daemonset" {
@@ -278,9 +313,13 @@ func newRig(t *testing.T, c cell, now time.Time) rig {
 		if at.IsZero() {
 			return
 		}
-		// The last report of each producer is at; each has an older one beside it.
+		// The last report of each producer is at, the machine controller's half an hour
+		// before (each producer reads only its own reports); each has an older one beside it.
 		s.add(cluster, "policyreport", policyReport("PolicyReport", "kyverno", "KyvernoValidatingPolicy", "probes-present", "fail", at))
 		s.add(cluster, "policyreport", named(policyReport("PolicyReport", "kyverno", "KyvernoValidatingPolicy", "hpa-effective", "pass", at.Add(-2*time.Hour)), "older"))
+		s.add(cluster, "policyreport", machineReport("machine-m1-vulnerability", at.Add(-machineLag)))
+		s.add(cluster, "policyreport", machineReport("machine-m0-vulnerability", at.Add(-2*time.Hour)))
+		s.add(cluster, "policyreport", named(policyReport("PolicyReport", "someone-else", "machine-vulnerability", "CVE-2026-0002", "fail", now), "unlabelled")) // neither the engine's nor the machine controller's: not read
 		s.add(cluster, "clusterpolicyreport", policyReport("ClusterPolicyReport", "kyverno", "KyvernoValidatingPolicy", "forbid-nodeport-service", "pass", at.Add(-3*time.Hour)))
 		s.add(cluster, "vulnerabilityreport", map[string]any{"metadata": map[string]any{"namespace": "acme", "name": "v"}, "report": map[string]any{"updateTimestamp": at.Format(time.RFC3339)}})
 		s.add(cluster, "configauditreport", map[string]any{"metadata": map[string]any{"namespace": "acme", "name": "c"}, "report": map[string]any{"updateTimestamp": at.Add(-2 * time.Hour).Format(time.RFC3339)}})
@@ -301,7 +340,9 @@ func newRig(t *testing.T, c cell, now time.Time) rig {
 	if c.reports == "not-listed" {
 		src.unknown = "the stream is not read"
 	}
-	rm := compliance.NewReadModel(nil, compliance.NewCacheResolver(s), adapters.PolicyReport{}).ReadModelsFrom(s).RuntimeFrom(src)
+	resolver := compliance.NewCacheResolver(s)
+	rm := compliance.NewReadModel(nil, resolver, adapters.PolicyReport{}).ReadModelsFrom(s).RuntimeFrom(src)
+	resolver.ModelsFrom(rm.Model)             // as the handler wires it: the machine reports' deadlines read the region's model
 	for _, cl := range []string{"c1", "c2"} { // the events reach the read model whatever the cache: c2's finding is left out, never lost
 		rep := policyReport("PolicyReport", "kyverno", "KyvernoValidatingPolicy", "probes-present", "fail", now)
 		rm.Apply(k8scache.Event{Cluster: cl, Kind: "policyreport", Type: k8scache.EventAdded, Object: &unstructured.Unstructured{Object: rep}, At: now})
@@ -362,7 +403,7 @@ func TestEveryAnswerOfRegionsAndProducers(t *testing.T) {
 		if r2["state"] != regionState || r2["reason"] != regionReason {
 			t.Errorf("%s: R18 region %q %q, want %q %q", c, r2["state"], r2["reason"], regionState, regionReason)
 		}
-		for _, p := range []string{"engine", "scanner", "sensor", "backup"} {
+		for _, p := range []string{"engine", "scanner", "sensor", "backup", "machines"} {
 			pr := row(r2["producers"], "producer", p)
 			state, reason := decide(producerTable, c, p)
 			if pr["state"] != state || pr["reason"] != reason {
@@ -379,6 +420,9 @@ func TestEveryAnswerOfRegionsAndProducers(t *testing.T) {
 			// The last report: the newest report of the producer (the sensor: its newest event), by value.
 			wantLast := any(nil)
 			if at, ok := map[string]time.Time{"fresh": now.Add(-time.Hour), "old": now.Add(-30 * time.Hour)}[c.reports]; ok && c.held && (p != "sensor" || c.own) {
+				if p == "machines" {
+					at = at.Add(-machineLag)
+				}
 				wantLast = at.Format(time.RFC3339)
 			}
 			if pr["lastReport"] != wantLast {
@@ -483,6 +527,31 @@ func laterModel(t *testing.T) map[string]any {
 			"ownerSide": "organization", "valuesKey": c[0], "description": c[0], "remediation": "Make " + c[0] + " hold for every workload."})
 	}
 	return later
+}
+
+// machineModel is the sample model with the axis vulnerabilities and the two
+// checks of the machine reports, as the chart's model lists them: the read
+// model keeps a machine finding only when its region's model has its source.
+func machineModel(t *testing.T) map[string]any {
+	m := sampleModel(t)
+	m["metadata"].(map[string]any)["resourceVersion"] = "3" // the read model loads each resourceVersion once
+	spec := m["spec"].(map[string]any)
+	spec["axes"] = append(spec["axes"].([]any), map[string]any{"id": "vulnerabilities", "title": "Vulnerabilities", "group": "security", "type": "checks", "naText": "No Machine in view."})
+	for id, severity := range map[string]string{compliance.CheckMachineVulnerabilityCritical: "critical", compliance.CheckMachineVulnerabilityHigh: "high"} {
+		spec["checks"] = append(spec["checks"].([]any), map[string]any{"id": id, "title": id, "source": "machine-vulnerability", "axis": "vulnerabilities", "severity": severity,
+			"ownerSide": "organization", "description": id, "remediation": "Upgrade the package."})
+	}
+	return m
+}
+
+// useMachineModel stores machineModel as c1's model and applies it.
+func (g *rig) useMachineModel(t *testing.T, at time.Time) {
+	o := &unstructured.Unstructured{Object: machineModel(t)}
+	if _, err := compliance.LoadModel(o); err != nil {
+		t.Fatal(err)
+	}
+	g.store.objs["c1"]["compliancemodel"] = []*unstructured.Unstructured{o}
+	g.model.Apply(k8scache.Event{Cluster: "c1", Kind: k8scache.KindComplianceModel, Type: k8scache.EventModified, Object: o, At: at})
 }
 
 // resultKeys are the keys of a count of route R1 or R2 by the result of a finding row.
@@ -723,8 +792,16 @@ func TestAStaleProducerIsPushed(t *testing.T) {
 	defer stop()
 	// The engine of c1 last reported 24 hours ago less 1.5 seconds (a report time has whole
 	// seconds: 0.5 to 1.5 seconds before it turns stale); its other producers an hour ago;
-	// every producer of c2 30 hours ago.
+	// every producer of c2 30 hours ago, and c2 holds no machine report (the machine
+	// controller is silent only after 36 hours: a report 30 hours old would keep it reporting).
 	g.store.objs["c1"]["policyreport"], g.store.objs["c1"]["clusterpolicyreport"] = nil, nil
+	var kept []*unstructured.Unstructured
+	for _, o := range g.store.objs["c2"]["policyreport"] {
+		if !strings.HasPrefix(o.GetName(), "machine-") {
+			kept = append(kept, o)
+		}
+	}
+	g.store.objs["c2"]["policyreport"] = kept
 	g.store.add("c1", "policyreport", policyReport("PolicyReport", "kyverno", "KyvernoValidatingPolicy", "probes-present", "pass", now.Add(-compliance.ProducerSilentAfter+1500*time.Millisecond)))
 	// The instants an earlier read set, before the producers reported again: 0.3 seconds from now.
 	soon := time.Now().Add(300 * time.Millisecond)
@@ -752,5 +829,205 @@ func TestAStaleProducerIsPushed(t *testing.T) {
 	want := []string{`"cluster":"c1","scopes":[{"scope":"sovereign","id":""}],"kinds":["producer"]}`}
 	if !reflect.DeepEqual(got, want) || first < 500*time.Millisecond {
 		t.Fatalf("frames %q, the first after %s; want only one of kind producer for c1, when its engine turned stale (0.5 s or later), none at the instants R18 moved or dropped", got, first)
+	}
+}
+
+// TestTheMachineProducerIsItsReportWriter holds the producer of the machine
+// controller to the Deployment that writes its reports. The inventory
+// Deployment carries the same app.kubernetes.io/name label (its component is
+// inventory, not operations), sorts before it and is not ready: it decides
+// neither the state, the readiness nor the version of the producer. The last
+// report is the newest report of the controller in either case.
+func TestTheMachineProducerIsItsReportWriter(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	all := cell{held: true, modelListed: true, model: true, workloadListed: true, workload: "ready", reports: "fresh", own: true}
+	for _, tc := range []struct {
+		name          string
+		writer        bool
+		state, reason string
+		version       string
+		ready         any
+	}{
+		{"the writer ready, the inventory not", true, "reporting", "", "v0.4.0", true},
+		{"only the inventory", false, "not-reporting", "The machine controller is not installed in this region", "", nil},
+	} {
+		g := newRig(t, all, now)
+		if !tc.writer {
+			var kept []*unstructured.Unstructured
+			for _, o := range g.store.objs["c2"]["deployment"] {
+				if o.GetName() != "machine-controller-operations" {
+					kept = append(kept, o)
+				}
+			}
+			g.store.objs["c2"]["deployment"] = kept
+		}
+		inventory := workload("machines", false)
+		inventory["metadata"].(map[string]any)["name"] = "machine-controller-inventory"
+		inventory["metadata"].(map[string]any)["labels"] = map[string]any{"app.kubernetes.io/name": "bp-machine-operations", "app.kubernetes.io/component": "inventory"}
+		inventory["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "harbor.example:5000/proxy/machines:v9.9.9"
+		g.store.add("c2", "deployment", inventory)
+		code, body := g.get(t, "/clusters")
+		pr := row(row(body["items"], "cluster", "c2")["producers"], "producer", "machines")
+		if code != http.StatusOK || pr == nil {
+			t.Fatalf("%s: R18 HTTP %d %v", tc.name, code, body)
+		}
+		if pr["state"] != tc.state || pr["reason"] != tc.reason || pr["version"] != tc.version || pr["ready"] != tc.ready {
+			t.Errorf("%s: machines %q %q version %v ready %v, want %q %q %q %v", tc.name, pr["state"], pr["reason"], pr["version"], pr["ready"], tc.state, tc.reason, tc.version, tc.ready)
+		}
+		if want := now.Add(-time.Hour - machineLag).Format(time.RFC3339); pr["lastReport"] != want {
+			t.Errorf("%s: machines lastReport %v, want %v", tc.name, pr["lastReport"], want)
+		}
+	}
+}
+
+// TestTheMachinesProducerIsStaleAfter36Hours holds the silence of the machine
+// controller, which reports once a day: a last report 25 hours old is not
+// silence (the other producers' 24 hours would call it so), 37 hours is.
+func TestTheMachinesProducerIsStaleAfter36Hours(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		age           time.Duration
+		state, reason string
+	}{
+		{25 * time.Hour, "reporting", ""},
+		{37 * time.Hour, "stale", "The machine controller has not reported in 36 hours"},
+	} {
+		g := newRig(t, cell{held: true, modelListed: true, model: true, workloadListed: true, workload: "ready", reports: "none", own: true}, now)
+		g.store.add("c2", "policyreport", machineReport("machine-m1-vulnerability", now.Add(-tc.age)))
+		code, body := g.get(t, "/clusters")
+		pr := row(row(body["items"], "cluster", "c2")["producers"], "producer", "machines")
+		if code != http.StatusOK || pr == nil {
+			t.Fatalf("%s: R18 HTTP %d %v", tc.age, code, body)
+		}
+		if want := now.Add(-tc.age).Format(time.RFC3339); pr["state"] != tc.state || pr["reason"] != tc.reason || pr["lastReport"] != want {
+			t.Errorf("%s: machines %q %q lastReport %v, want %q %q %v", tc.age, pr["state"], pr["reason"], pr["lastReport"], tc.state, tc.reason, want)
+		}
+	}
+}
+
+// vulnRow is one vulnerability result fail of a machine report, fixable,
+// published at published, with the exposure it names ("" names none).
+func vulnRow(id, severity, exposure string, published, at time.Time) any {
+	p := map[string]any{"installedVersion": "1", "fixedVersion": "2", "publishedAt": published.Format(time.RFC3339)}
+	if exposure != "" {
+		p["exposure"] = exposure
+	}
+	return map[string]any{"policy": id, "rule": "openssl", "result": "fail", "severity": severity, "source": "machine-vulnerability",
+		"properties": p, "timestamp": map[string]any{"seconds": at.Unix(), "nanos": int64(0)}}
+}
+
+// TestAMachineReportReachesItsRow sends machine reports through the read model
+// to the rows of their Machines (route R5). Rule E gives a Machine the exposure
+// other; m3's report names production (m1 is the Machine of the rig's stored
+// report), which its row shows, and rule V counts
+// its results by value. m2's result names no exposure: it is judged by the
+// internet deadline (7 days: 10 days old is overdue, by other's 30 it is not)
+// and its row keeps other.
+func TestAMachineReportReachesItsRow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	g := newRig(t, cell{held: true, modelListed: true, model: true, workloadListed: true, workload: "ready", reports: "none", own: true}, now)
+	g.useMachineModel(t, now)
+	at, days := now.Add(-2*time.Hour), func(n int) time.Time { return now.AddDate(0, 0, -n) }
+	for machine, rows := range map[string][]any{
+		"m3": {vulnRow("CVE-2026-0001", "critical", "production", days(20), at), vulnRow("CVE-2026-0002", "high", "other", days(10), at)},
+		"m2": {vulnRow("CVE-2026-0003", "critical", "", days(10), at)},
+	} {
+		rep := machineReport("machine-"+machine+"-vulnerability", at)
+		rep["scope"].(map[string]any)["name"], rep["results"] = machine, rows
+		g.model.Apply(k8scache.Event{Cluster: "c1", Kind: "policyreport", Type: k8scache.EventAdded, Object: &unstructured.Unstructured{Object: rep}, At: now})
+	}
+	for _, tc := range []struct {
+		machine, exposure string
+		vulns             map[string]any
+	}{
+		{"m3", "production", map[string]any{"critical": 1.0, "high": 1.0, "criticalOverdue": 1.0, "fixable": 2.0, "scanned": true}},
+		{"m2", "other", map[string]any{"critical": 1.0, "high": 0.0, "criticalOverdue": 1.0, "fixable": 1.0, "scanned": true}},
+	} {
+		code, body := g.get(t, "/subjects/c1/acme/Machine/"+tc.machine)
+		s, _ := body["subject"].(map[string]any)
+		if code != http.StatusOK || s == nil {
+			t.Fatalf("%s: R5 HTTP %d %v", tc.machine, code, body)
+		}
+		if s["exposure"] != tc.exposure || !reflect.DeepEqual(s["vulnerabilities"], tc.vulns) {
+			t.Errorf("%s: exposure %v vulnerabilities %v, want %s %v", tc.machine, s["exposure"], s["vulnerabilities"], tc.exposure, tc.vulns)
+		}
+	}
+}
+
+// TestAModelEventKeepsWhenAMachineWasObserved applies a machine report, then
+// a model event an hour later, which applies the report again from the store:
+// the Machine's findings keep the time of the report's results, never the
+// time an event carries.
+func TestAModelEventKeepsWhenAMachineWasObserved(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	g := newRig(t, cell{held: true, modelListed: true, model: true, workloadListed: true, workload: "ready", reports: "none", own: true}, now)
+	g.useMachineModel(t, now)
+	observed := now.Add(-time.Hour - machineLag)
+	rep := &unstructured.Unstructured{Object: machineReport("machine-m1-vulnerability", observed)}
+	g.store.objs["c1"]["policyreport"] = append(g.store.objs["c1"]["policyreport"], rep)
+	k := compliance.SubjectKey{Cluster: "c1", Namespace: "acme", Kind: "Machine", Name: "m1"}
+	for _, ev := range []k8scache.Event{
+		{Cluster: "c1", Kind: "policyreport", Type: k8scache.EventAdded, Object: rep, At: now},
+		{Cluster: "c1", Kind: k8scache.KindComplianceModel, Type: k8scache.EventModified, Object: g.store.objs["c1"]["compliancemodel"][0], At: now.Add(time.Hour)},
+	} {
+		g.model.Apply(ev)
+		if sv, ok := g.model.Subject(k); !ok || !sv.UpdatedAt.Equal(observed) {
+			t.Errorf("after the %s event: Machine m1 held %v, observed at %v, want %v", ev.Kind, ok, sv.UpdatedAt, observed)
+		}
+	}
+}
+
+// TestTheChartNamesTheMachineReportWriter reads the Deployment of the machine
+// controller's operations controllers, which write the reports of the
+// Machines, from its chart: the producer finds it by that name.
+func TestTheChartNamesTheMachineReportWriter(t *testing.T) {
+	b, err := os.ReadFile("../../../../../../platform/machine-operations/chart/templates/deployment-operations.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "  name: ") {
+			name = strings.TrimPrefix(line, "  name: ")
+			break
+		}
+	}
+	if name != compliance.MachineReportWriter || !strings.Contains(string(b), "- --controllers=operations\n") {
+		t.Fatalf("the chart's operations Deployment is named %q (want %q) or does not run the operations controllers", name, compliance.MachineReportWriter)
+	}
+}
+
+// TestTheChartModelListsTheMachineChecks ties the five checks of the machine
+// reports in the chart's model to the ids and sources the adapter writes: a
+// renamed id or source on either side leaves the findings dropped.
+func TestTheChartModelListsTheMachineChecks(t *testing.T) {
+	b, err := os.ReadFile("../../../../../../platform/kyverno-policies/chart/model/checks.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Checks []struct {
+			ID     string `json:"id"`
+			Source string `json:"source"`
+		} `json:"checks"`
+	}
+	if err := yaml.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range file.Checks {
+		if strings.HasPrefix(c.Source, "machine-") {
+			got[c.ID] = c.Source
+		}
+	}
+	want := map[string]string{
+		compliance.CheckMachineHardening:             string(compliance.SourceMachineHardening),
+		compliance.CheckMachineVulnerabilityCritical: string(compliance.SourceMachineVulnerability),
+		compliance.CheckMachineVulnerabilityHigh:     string(compliance.SourceMachineVulnerability),
+		compliance.CheckMachinePatch:                 string(compliance.SourceMachinePatch),
+		compliance.CheckMachineTest:                  string(compliance.SourceMachineTest),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the chart's model lists the machine checks %v, the adapter writes %v", got, want)
 	}
 }

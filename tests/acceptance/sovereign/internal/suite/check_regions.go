@@ -17,9 +17,11 @@ import (
 // to the Sovereign's (CMP-150). It only reads the compliance routes:
 //
 //  1. Route R18 names every region of the run (regionsNamed), each region
-//     once, and each item lists the producers engine, scanner, sensor and
-//     backup, each once, in one of the states reporting, stale, not-reporting
-//     or not-known, with a reason exactly when it is not reporting, one at
+//     once, and each item lists the producers engine, scanner, sensor,
+//     backup and machines, each once (the API lists the five for every
+//     region, a region with no Machine as well), in one of the states
+//     reporting, stale, not-reporting or not-known, with a reason exactly
+//     when it is not reporting, one at
 //     least reporting (a region of silent producers is not equipped); the
 //     region's findings are delivered; the group "Platform conformance" has
 //     a state, and counts and a result at least exactly when it reports.
@@ -35,7 +37,7 @@ const regionsID = "CMP-G24"
 const regionsRounds = 5
 
 // regionsProducers are the producers route R18 lists for every region.
-var regionsProducers = []string{"backup", "engine", "scanner", "sensor"}
+var regionsProducers = []string{"backup", "engine", "machines", "scanner", "sensor"}
 
 type regionsCheck struct{}
 
@@ -167,7 +169,7 @@ func (regionsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder)
 		return err
 	}
 	var regions []string
-	if !checkStep(rec, regionsID, 1, "route R18 lists every region of the run, each with its four producers and the group Platform conformance (GET .../compliance/clusters)", func(ev Evidence) error {
+	if !checkStep(rec, regionsID, 1, "route R18 lists every region of the run, each with its five producers and the group Platform conformance (GET .../compliance/clusters)", func(ev Evidence) error {
 		var body struct {
 			Items []regionsItem `json:"items"`
 		}
