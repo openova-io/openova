@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T08:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-12T08:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T08:24 | [#10306](https://github.com/openova-io/openova/pull/10306) | #7087 | docs(ledger): plan update |
 | 2026-12-12T07:47 | [#10304](https://github.com/openova-io/openova/pull/10304) | #7087 | docs(ledger): plan update |
 | 2026-12-12T07:42 | [#10302](https://github.com/openova-io/openova/pull/10302) | #7087 | docs(ledger): plan update |
 | 2026-12-12T07:35 | [#10301](https://github.com/openova-io/openova/pull/10301) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T05:57 | [#10274](https://github.com/openova-io/openova/pull/10274) | #10273 | feat(cortex): POST /mcp with knowledge_search and knowledge_ |
 | 2026-12-11T21:49 | [#10272](https://github.com/openova-io/openova/pull/10272) | #7087 | docs(ledger): plan update |
 | 2026-12-11T21:45 | [#10271](https://github.com/openova-io/openova/pull/10271) | #7087 | docs(ledger): plan update |
-| 2026-12-11T21:41 | [#10270](https://github.com/openova-io/openova/pull/10270) | #7087 | docs(ledger): plan update |
 
 ---
 
