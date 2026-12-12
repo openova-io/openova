@@ -356,6 +356,78 @@ func TestPostgresStore(t *testing.T) {
 		}
 	})
 
+	t.Run("the passages of a document are trimmed to the caller", func(t *testing.T) {
+		for _, tc := range []struct {
+			principal, doc string
+			want           string // ordinal/page/text of each passage
+		}{
+			{"group:staff", hrOpen, "0/1/" + hrOpen + " part,1/2/" + hrOpen + " part,2/3/" + hrOpen + " part"},
+			{"user:alice", hrClosed, "0/1/" + hrClosed + " part,1/2/" + hrClosed + " part"},
+			{"user:hr-admin", hrClosed, "0/1/" + hrClosed + " part,1/2/" + hrClosed + " part"},
+			{"group:staff", hrClosed, ""},
+			{"user:bob", hrOpen, ""},
+			{"group:staff", boardDoc, ""},
+			{"agent:acme/helper", hrOpen, ""},
+		} {
+			got, err := f.query.Passages(f.ctx, []string{tc.principal}, tc.doc)
+			var list []string
+			for _, p := range got {
+				list = append(list, fmt.Sprintf("%d/%d/%s", p.Ordinal, p.Page, p.Text))
+			}
+			if err != nil || strings.Join(list, ",") != tc.want {
+				t.Errorf("%s reads %s as %v (%v), want %q", tc.principal, tc.doc, list, err, tc.want)
+			}
+		}
+		if _, err := f.query.Passages(f.ctx, []string{"group:staff"}, "hr-1"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("an id that is not a uuid gave %v, want ErrNotFound", err)
+		}
+		if _, err := f.query.Passages(f.ctx, nil, hrOpen); !errors.Is(err, ErrNoPrincipals) {
+			t.Errorf("no principals gave %v, want ErrNoPrincipals", err)
+		}
+	})
+
+	t.Run("the passages and documents queries trim by themselves, without row-level security", func(t *testing.T) {
+		// The superuser passes every row policy, so only the readers term of each query trims here:
+		// knowledge_search and knowledge_get_document read a document's title, address and state
+		// through documentsSQL and its text through documentChunksSQL.
+		u, err := url.Parse(os.Getenv("CORTEX_TEST_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Path = "/cortex_store_test"
+		conn, err := pgx.Connect(f.ctx, u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(f.ctx) }()
+		for _, tc := range []struct {
+			principal string
+			want      int
+		}{{"user:alice", 2}, {"group:staff", 0}, {"agent:acme/helper", 0}} {
+			var n int
+			err := conn.QueryRow(f.ctx, `SELECT count(*) FROM (`+documentChunksSQL+`) q`, hrClosed, []string{tc.principal}).Scan(&n)
+			if err != nil || n != tc.want {
+				t.Errorf("without row policies %s reads %d chunks of %s (%v), want %d", tc.principal, n, hrClosed, err, tc.want)
+			}
+			rows, err := conn.Query(f.ctx, documentsSQL, []string{hrClosed}, []string{tc.principal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for rows.Next() {
+				var id, source, title, uri, state, updated any
+				if err := rows.Scan(&id, &source, &title, &uri, &state, &updated); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, fmt.Sprint(title, " ", uri, " ", state))
+			}
+			rows.Close()
+			if wantRows := min(tc.want, 1); len(got) != wantRows {
+				t.Errorf("without row policies %s reads %q of %s, want %d documents", tc.principal, got, hrClosed, wantRows)
+			}
+		}
+	})
+
 	t.Run("a grant change rewrites the readers of the chunks it covers", func(t *testing.T) {
 		defs := []SourceDefinition{
 			{ID: "hr", Title: "HR policies", Digest: "d1b", Readers: []string{"group:staff", "group:board"}, Managers: []string{"user:hr-admin", "user:bob"},

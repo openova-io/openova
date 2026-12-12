@@ -159,6 +159,12 @@ func (r *recorder) WriteHeader(code int) {
 // Unwrap lets http.ResponseController flush the stream of GET /v1/events.
 func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
+// Observe counts and logs each call of h as the route pattern, as every route of Handler is:
+// for a handler that checks its callers itself (POST /mcp).
+func (s *Server) Observe(pattern string, h http.Handler) http.Handler {
+	return s.observe(pattern, h.ServeHTTP)
+}
+
 // observe counts and logs each call of the route pattern.
 func (s *Server) observe(pattern string, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

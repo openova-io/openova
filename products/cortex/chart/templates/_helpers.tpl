@@ -15,7 +15,8 @@ cortex.bindings: the checked bindings as a JSON list sorted by alias (alias, pat
 keys), or an empty list when .Values.bindings is empty: then the chart renders its
 ServiceAccounts and its NetworkPolicy alone. Once anything is bound, both aliases must be, each with its contract, a
 path in this namespace's shared tier and the mount path /bindings/<alias>; and the image tag,
-models.embed and an https issuer must be set. The render fails on anything else.
+models.embed, an https issuer, an https agent-token issuer, the Organization's slug and an http or
+https key set must be set. The render fails on anything else.
 */ -}}
 {{- define "cortex.bindings" -}}
 {{- $contracts := include "cortex.contracts" . | fromJson }}
@@ -48,6 +49,17 @@ models.embed and an https issuer must be set. The render fails on anything else.
 {{- if not (regexMatch "^https://[^/?#@ ]+(/[^?# ]*)?$" (include "cortex.issuer" .)) }}
 {{- fail (printf "bp-cortex: the issuer %q is not an https address; set identity.issuerURL or openova.identity.issuerURL" (include "cortex.issuer" .)) }}
 {{- end }}
+{{- if not (regexMatch "^https://[^/?#@ ]+$" (include "cortex.agentIssuer" .)) }}
+{{- fail (printf "bp-cortex: the agent-token issuer %q is not an https host; set agentTokens.issuer" (include "cortex.agentIssuer" .)) }}
+{{- end }}
+{{- /* No Organization renders: POST /mcp then answers 503, and the rest of the hub works. */ -}}
+{{- $org := include "cortex.organization" . }}
+{{- if and $org (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $org)) }}
+{{- fail (printf "bp-cortex: the Organization %q of the agent tokens is not a slug; set agentTokens.organization" $org) }}
+{{- end }}
+{{- if not (regexMatch "^https?://[^/?#@ ]+(/[^?# ]*)?$" (toString .Values.agentTokens.keySetURL)) }}
+{{- fail (printf "bp-cortex: agentTokens.keySetURL %q is not an http or https address" (toString .Values.agentTokens.keySetURL)) }}
+{{- end }}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" (toString .Values.modelKey.name)) }}
 {{- fail (printf "bp-cortex: modelKey.name %q is not a name" (toString .Values.modelKey.name)) }}
 {{- end }}
@@ -58,6 +70,28 @@ models.embed and an https issuer must be set. The render fails on anything else.
 {{- /* cortex.issuer: identity.issuerURL, else the issuer the application controller writes. */ -}}
 {{- define "cortex.issuer" -}}
 {{- .Values.identity.issuerURL | default (dig "openova" "identity" "issuerURL" "" (.Values | toJson | fromJson)) -}}
+{{- end }}
+
+{{- /*
+cortex.agentIssuer: agentTokens.issuer, else https://console.<domain> when the realm's issuer is
+https://auth.<domain>/realms/<realm> (catalyst-api signs as console.<the Sovereign's domain>), else empty.
+*/ -}}
+{{- define "cortex.agentIssuer" -}}
+{{- $realm := include "cortex.issuer" . -}}
+{{- $pattern := "^https://auth\\.([^/?#@ ]+)/realms/[^/?#@ ]+$" -}}
+{{- $derived := "" -}}
+{{- if regexMatch $pattern $realm }}{{ $derived = regexReplaceAll $pattern $realm "https://console.${1}" }}{{ end -}}
+{{- .Values.agentTokens.issuer | default $derived -}}
+{{- end }}
+
+{{- /*
+cortex.organization: agentTokens.organization, else the name of the realm the application
+controller writes, which is the Organization's own; the realm sovereign names none, so empty.
+*/ -}}
+{{- define "cortex.organization" -}}
+{{- $realm := toString (dig "openova" "identity" "realm" "" (.Values | toJson | fromJson)) -}}
+{{- if eq $realm "sovereign" }}{{ $realm = "" }}{{ end -}}
+{{- .Values.agentTokens.organization | default $realm -}}
 {{- end }}
 
 {{- /*
