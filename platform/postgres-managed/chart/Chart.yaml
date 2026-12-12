@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-postgres-managed
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 description: |
   The managed implementation of capability postgres, contract v1
