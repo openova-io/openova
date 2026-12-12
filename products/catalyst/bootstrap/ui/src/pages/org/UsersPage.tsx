@@ -5,9 +5,9 @@
  *
  *   • Header + "+ New user" CTA
  *   • Create form (inline) — fires POST /api/v1/org/users which
- *     orchestrates the ADR-0003 3-step hook (Keycloak → NewAPI →
- *     K8s Secret). Renders a 3-step progress bar so the Organization admin
- *     sees each step transition pending → done in real time.
+ *     runs the ADR-0003 user-create hook (the Keycloak user). Renders
+ *     the step's progress so the Organization admin sees it move
+ *     pending → done.
  *   • List table — Email | Status (with mini step indicator) |
  *     Created | Last error | (Delete)
  *
@@ -26,6 +26,7 @@ import {
   listOrgUsers,
   type OrgUser,
   type OrgStepState,
+  type OrgUserSteps,
 } from './org.api'
 
 export interface UsersPageProps {
@@ -88,7 +89,7 @@ export function UsersPage({
   }
 
   async function onDelete(item: OrgUser) {
-    if (!confirm(`Delete user ${item.email}? This revokes Keycloak + NewAPI access.`)) {
+    if (!confirm(`Delete user ${item.email}? The user is marked deleted; their Keycloak account is not removed.`)) {
       return
     }
     try {
@@ -105,7 +106,7 @@ export function UsersPage({
         <div>
           <h1 className="text-xl font-semibold text-[var(--color-text-strong)]">Users</h1>
           <p className="text-sm text-[var(--color-text-dim)]">
-            Organization-scoped user CRUD. Create fires the unified-rbac hook to materialise the user across Keycloak, NewAPI, and the K8s Secret store.
+            Organization-scoped user CRUD. Create fires the unified-rbac hook to create the user in Keycloak.
           </p>
         </div>
         <button
@@ -222,13 +223,11 @@ function ProgressSteps({
   steps,
   compact = false,
 }: {
-  steps: { kc: OrgStepState; newapi: OrgStepState; secret: OrgStepState }
+  steps: OrgUserSteps
   compact?: boolean
 }) {
   const items: { label: string; state: OrgStepState }[] = [
     { label: 'Keycloak', state: steps.kc },
-    { label: 'NewAPI', state: steps.newapi },
-    { label: 'Secret', state: steps.secret },
   ]
   return (
     <div className="flex items-center gap-2">

@@ -136,7 +136,7 @@ test.describe('@org-demo Organization end-to-end happy path (issue #805)', () =>
 
   /* ── STEP 4 — Create user "alice" via unified-rbac console ──── */
 
-  test('step 4 — create alice + 3-step progress (1440×900)', async ({ page }, testInfo) => {
+  test('step 4 — create alice + Keycloak step progress (1440×900)', async ({ page }, testInfo) => {
     // OrgUsersPage is mounted under the pathless `consoleLayoutRoute`
     // at `path: '/org/users'` — see router.tsx `consoleOrgUsersRoute`.
     // The route is at `/org/users`, NOT `/console/org/users`.
@@ -157,15 +157,17 @@ test.describe('@org-demo Organization end-to-end happy path (issue #805)', () =>
     await page.getByRole('button', { name: 'Create' }).click()
 
     // The mock returns 202 + state=done synchronously; the progress
-    // card paints with all three step indicators in the `done` state.
+    // card paints its one step, Keycloak, in the `done` state. Creating
+    // a user issues no gateway key and writes no Secret, so no indicator
+    // of either renders.
     await expect(page.getByTestId('org-users-progress')).toBeVisible({
       timeout: 5_000,
     })
 
     const progress = page.getByTestId('org-users-progress')
     await expect(progress.getByTestId('org-step-keycloak-done')).toBeVisible()
-    await expect(progress.getByTestId('org-step-newapi-done')).toBeVisible()
-    await expect(progress.getByTestId('org-step-secret-done')).toBeVisible()
+    await expect(progress.locator('[data-testid^="org-step-newapi-"]')).toHaveCount(0)
+    await expect(progress.locator('[data-testid^="org-step-secret-"]')).toHaveCount(0)
 
     // Alice now appears in the user list.
     await expect(page.getByTestId(`org-users-row-${UUIDS.alice}`)).toBeVisible()
