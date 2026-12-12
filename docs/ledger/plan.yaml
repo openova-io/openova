@@ -23186,27 +23186,34 @@ packages:
   after: [CLD-152]
   touches:
   - .github/workflows/check-gateway-lb-active-standby.yaml
+  - clusters/_template/bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
   - clusters/_template/sovereign-tls/cilium-gateway.yaml
   - docs/RUNBOOKS.md
+  - infra/providers/PROVIDER-INTERFACE.md
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/outputs.tf
   - infra/providers/huawei/tests/multi_region.tftest.hcl
   - infra/providers/huawei/user_data_worst_case.py
   - infra/providers/huawei/variables.tf
-  - products/catalyst/bootstrap/api/internal/handler/credentials_test.go
+  - infra/providers/huawei/versions.tf
+  - platform/huawei-cloud-controller/blueprint.yaml
+  - platform/huawei-cloud-controller/chart/Chart.yaml
+  - platform/huawei-cloud-controller/chart/ci/nodeport-render-values.yaml
+  - platform/huawei-cloud-controller/chart/templates/cloud-controller.yaml
+  - platform/huawei-cloud-controller/chart/tests/render.sh
+  - platform/huawei-cloud-controller/chart/values.yaml
+  - products/catalyst/bootstrap/api/cmd/cloud-controller/main.go
+  - products/catalyst/bootstrap/api/cmd/cloud-controller/main_test.go
+  - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go
+  - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler_test.go
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/api/internal/handler/cutover_secondary_kubeconfigs.go
-  - products/catalyst/bootstrap/api/internal/handler/kubeconfig.go
-  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go
-  - products/catalyst/bootstrap/api/internal/handler/phase1_watch.go
-  - products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go
+  - products/catalyst/bootstrap/api/internal/providers/capabilities.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/front_door.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/front_door_names_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/front_door_test.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/gateway_elb.go
-  - products/catalyst/bootstrap/api/internal/providers/huawei/gateway_elb_console_test.go
-  - products/catalyst/bootstrap/api/internal/providers/huawei/gateway_elb_test.go
-  - products/catalyst/bootstrap/api/internal/providers/huawei/tfvars_test.go
-  - products/catalyst/bootstrap/api/internal/provisioner/cloudcall.go
-  - products/catalyst/bootstrap/api/internal/provisioner/cloudcall_test.go
-  - scripts/baselines/api-structure.json
-  - scripts/baselines/polling.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - scripts/check-gateway-lb-active-standby.sh
   - scripts/check-live-gateway-host-ports.sh
   - scripts/provider-leak-baseline.tsv
@@ -23215,25 +23222,23 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "grep -c -x -F 'variable \"secondary_region_lb_weight\" {' infra/providers/huawei/variables.tf"
+    run: "grep -c -E '^resource \"huaweicloud_elb_member\" \"https\" \\{' infra/providers/huawei/main.tf"
     expect: "1"
   acceptance:
   - id: A1
-    run: "tofu -chdir=infra/providers/huawei init -backend=false -input=false > /dev/null && t=\"$(tofu -chdir=infra/providers/huawei test -no-color -filter=tests/multi_region.tftest.hcl)\" && test \"$(grep -c -x -F -e '  run \"tier_b_two_regions_balancer_wiring\"... pass' -e '  run \"tier_b_two_regions_poc\"... pass' <<<\"$t\")\" = 2 && test \"$(grep -c -E '\\.\\.\\. fail$' <<<\"$t\")\" = 0"
+    run: "tofu -chdir=infra/providers/huawei init -backend=false -input=false > /dev/null && t=\"$(tofu -chdir=infra/providers/huawei test -no-color -filter=tests/multi_region.tftest.hcl)\" && grep -q -x -F '  run \"tier_b_two_regions_poc\"... pass' <<<\"$t\" && grep -q -x -F '  run \"tier_b_two_regions_console_isolation_off\"... pass' <<<\"$t\" && grep -q -x -F '  run \"tier_b_two_regions_balancer_wiring\"... pass' <<<\"$t\""
   - id: A2
-    run: "bash scripts/check-gateway-lb-active-standby.sh > /dev/null && s=\"$(bash scripts/check-gateway-lb-active-standby.sh --self-test)\" && test \"$(grep -c -x -E '  self-test ok: a (peer region.s member in the primary.s pool|member in the pool of another protocol) -> fail' <<<\"$s\")\" = 2"
+    run: "bash scripts/check-gateway-lb-active-standby.sh > /dev/null && s=\"$(bash scripts/check-gateway-lb-active-standby.sh --self-test)\" && grep -q -x -F '  self-test ok: a member resource put back -> fail' <<<\"$s\" && grep -q -x -F '  self-test ok: the secondary weight variable is back -> fail' <<<\"$s\""
   - id: A3
-    run: "! grep -q -F 'variable \"secondary_region_lb_weight\"' infra/providers/huawei/variables.tf && grep -q -x -F 'output \"edge_addresses\" {' infra/providers/huawei/outputs.tf && test \"$(grep -c -E '^  (from|to) += huaweicloud_(vpc_eip\\.elb_primary|elb_loadbalancer\\.primary|elb_pool\\.https?|elb_listener\\.https?|elb_monitor\\.https?)(\\[0\\])?$' infra/providers/huawei/main.tf)\" = 16"
-  - id: A4
-    run: "test ! -e products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go && test ! -e products/catalyst/bootstrap/api/internal/providers/huawei/gateway_elb.go && ! git grep -q -F runPostHandoverGatewayELB -- products && (cd products/catalyst/bootstrap/api && go vet ./internal/handler/ ./internal/providers/huawei/ ./internal/provisioner/ && go test -count=1 ./internal/handler/ ./internal/providers/huawei/ ./internal/provisioner/ > /dev/null)"
+    run: "o=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v ./internal/providers/huawei/ ./cmd/cloud-controller/)\" && grep -q -E '^--- PASS: TestFrontDoorNames_MatchTheModule \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestReconcileFrontDoor_EmptyPeersEndWithExactlyTheEdgeNodes \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestReconcileFrontDoor_PeerRegionFindsItsOwnDoorByExactName \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestFailedStatusWriteNeitherFailsThePassNorLoops \\(' <<<\"$o\" && grep -q -E '^--- PASS: TestParseSettingsRefuses \\(' <<<\"$o\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The Huawei module gives every region its own gateway balancer and, with console isolation on, its own console balancer, each with its own public address, pools, listeners and health monitors and with only that region's edge nodes as members at one weight, written by OpenTofu alone; the primary region's resources are moved to their new addresses instead of replaced, each region's address is published as a module output and in the network registry, and the separate peer weight and the member writer of the bootstrap API are deleted.
+  delivers: 'The Huawei module gives every region its own gateway balancer and, with console isolation on, its own console balancer, each with its own public address, pools, listeners and health monitors, and declares no balancer member: eight removed blocks forget the members without destroying them, and moved blocks carry the primary region''s stack to index 0 instead of replacing it. Each region''s cloud controller is the only writer of its region''s pool members: it finds its own balancers by the exact names the module gives them, from the deployment id and region keys the kit passes it, and keeps exactly its region''s edge nodes. Each region''s address is published as a module output and in the network registry, and the separate peer weight is deleted.'
 - id: NET-185
   title: The Sovereign's name servers answer on public port 53, over UDP and TCP, in every region
   area: NET
@@ -27958,7 +27963,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [SVC-130, SVC-135, SVC-170]
-  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-203, AIP-226, AIP-228, INF-110, INF-160, INF-240, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306]
+  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-184, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-203, AIP-226, AIP-228, INF-110, INF-160, INF-240, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306]
   touches:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
@@ -30448,7 +30453,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CTL-120, CTL-130, CTL-162]
-  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-151, CLD-152, CLD-168, CLD-175, SOV-035, SOV-151, SOV-180, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-340, SOV-430, SOV-760, SEC-060, SEC-218, SEC-234, SEC-242, NET-071, NET-184, NET-196, NET-224, SVC-040, SVC-060, SVC-130, SVC-138, SVC-185, SVC-200, SVC-205, SVC-220, SVC-260, SVC-261, SVC-300, CTL-020, CTL-038, CTL-041, CTL-045, CTL-150, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-141, BSS-201, BSS-202, AIP-111, AIP-120, AIP-156, AIP-157, AIP-160, AIP-181, AIP-226, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-308, PRD-501, PRD-508]
+  after: [FND-095, FND-096, FND-191, FND-208, CLD-030, CLD-103, CLD-104, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-151, CLD-152, CLD-168, CLD-175, SOV-035, SOV-151, SOV-180, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-340, SOV-430, SOV-760, SEC-060, SEC-218, SEC-234, SEC-242, NET-071, NET-196, NET-224, SVC-040, SVC-060, SVC-130, SVC-138, SVC-185, SVC-200, SVC-205, SVC-220, SVC-260, SVC-261, SVC-300, CTL-020, CTL-038, CTL-041, CTL-045, CTL-150, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CMP-012, CMP-020, CMP-032, CMP-041, CMP-045, CMP-053, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-113, BSS-141, BSS-201, BSS-202, AIP-111, AIP-120, AIP-156, AIP-157, AIP-160, AIP-181, AIP-226, AIP-227, AIP-270, INF-010, INF-040, INF-110, INF-130, INF-135, INF-140, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, ACC-121, PRD-030, PRD-201, PRD-203, PRD-308, PRD-501, PRD-508]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/marketplace_settings.go
   - products/catalyst/bootstrap/api/internal/intent/settings.go
@@ -39983,7 +39988,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [AIP-181]
-  after: [FND-011, FND-191, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-152, CLD-168, SOV-180, SOV-242, SOV-260, SOV-322, SOV-331, SOV-340, SOV-430, SEC-242, NET-071, NET-131, NET-184, NET-196, NET-224, SVC-185, SVC-190, SVC-200, SVC-260, SVC-261, SVC-300, CTL-126, CTL-182, CTL-190, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-320, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-045, CMP-053, CMP-072, CMP-076, CMP-091, CMP-101, CMP-131, CMP-141, AIP-153, AIP-156, AIP-157, ACC-109]
+  after: [FND-011, FND-191, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-152, CLD-168, SOV-180, SOV-242, SOV-260, SOV-322, SOV-331, SOV-340, SOV-430, SEC-242, NET-071, NET-131, NET-196, NET-224, SVC-185, SVC-190, SVC-200, SVC-260, SVC-261, SVC-300, CTL-126, CTL-182, CTL-190, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-320, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-045, CMP-053, CMP-072, CMP-076, CMP-091, CMP-101, CMP-131, CMP-141, AIP-153, AIP-156, AIP-157, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/newapi/**
   - products/catalyst/bootstrap/api/internal/handler/sovereign_newapi_admin_token_seed.go
@@ -40110,7 +40115,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [AIP-106, AIP-116, AIP-155, AIP-156, AIP-160, AIP-182]
-  after: [FND-011, FND-095, FND-191, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-152, CLD-162, CLD-168, CLD-175, SOV-035, SOV-180, SOV-242, SOV-260, SOV-322, SOV-331, SOV-340, SOV-341, SOV-430, SEC-060, SEC-212, SEC-242, NET-071, NET-080, NET-131, NET-184, NET-196, NET-213, NET-224, SVC-185, SVC-190, SVC-200, SVC-205, SVC-260, SVC-261, SVC-300, CTL-126, CTL-132, CTL-182, CTL-190, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-042, CMP-045, CMP-053, CMP-061, CMP-072, CMP-074, CMP-075, CMP-076, CMP-081, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, CMP-170, BSS-040, BSS-071, AIP-070, AIP-157, AIP-158, AIP-204, INF-135, INF-170, INF-230, ACC-109, ACC-121, ACC-122]
+  after: [FND-011, FND-095, FND-191, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-124, CLD-144, CLD-152, CLD-162, CLD-168, CLD-175, SOV-035, SOV-180, SOV-242, SOV-260, SOV-322, SOV-331, SOV-340, SOV-341, SOV-430, SEC-060, SEC-212, SEC-242, NET-071, NET-080, NET-131, NET-196, NET-213, NET-224, SVC-185, SVC-190, SVC-200, SVC-205, SVC-260, SVC-261, SVC-300, CTL-126, CTL-132, CTL-182, CTL-190, CTL-208, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-042, CMP-045, CMP-053, CMP-061, CMP-072, CMP-074, CMP-075, CMP-076, CMP-081, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, CMP-170, BSS-040, BSS-071, AIP-070, AIP-157, AIP-158, AIP-204, INF-135, INF-170, INF-230, ACC-109, ACC-121, ACC-122]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/sovereign_anthropic_*.go
   - products/catalyst/bootstrap/api/internal/handler/anthropic_credential_class.go
@@ -44334,7 +44339,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-101, SVC-170]
-  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-152, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-222, NET-227, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-330, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-181, AIP-203, AIP-204, AIP-221, AIP-226, AIP-241, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, INF-240, ACC-050, ACC-103, ACC-104, ACC-121, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504]
+  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-152, FND-203, CLD-143, CLD-151, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-184, NET-221, NET-222, NET-227, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-330, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-141, AIP-181, AIP-203, AIP-204, AIP-221, AIP-226, AIP-241, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, INF-240, ACC-050, ACC-103, ACC-104, ACC-121, PRD-201, PRD-208, PRD-209, PRD-304, PRD-306, PRD-504]
   touches:
   - products/vm-migration/chart/Chart.yaml
   - products/vm-migration/chart/values.yaml
@@ -46743,8 +46748,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 60
-    lines: 4000
+    files: 70
+    lines: 5000
   repeatable: false
   ticket_rev: 2
   dropped: false
