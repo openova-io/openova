@@ -40078,6 +40078,9 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/sovereign_seed_reconciler_test.go
   - products/catalyst/bootstrap/api/internal/newapi/client.go
   - products/catalyst/bootstrap/api/internal/newapi/client_test.go
+  - products/catalyst/bootstrap/ui/e2e/lib/org-fixtures.ts
+  - products/catalyst/bootstrap/ui/e2e/org-demo.spec.ts
+  - products/catalyst/bootstrap/ui/e2e/org-tier-rbac.spec.ts
   - products/catalyst/bootstrap/ui/src/pages/org/UsersPage.test.tsx
   - products/catalyst/bootstrap/ui/src/pages/org/UsersPage.tsx
   - products/catalyst/bootstrap/ui/src/pages/org/org.api.ts
@@ -40101,12 +40104,14 @@ packages:
     run: "set -o pipefail\nfor f in api-deployment.yaml api-deployment-kustomize.yaml; do p=\"products/catalyst/chart/templates/$f\"; test -f \"$p\" || exit 1; ! grep -q -F CATALYST_NEWAPI_ \"$p\" || exit 1; done"
   - id: A4
     run: "set -o pipefail\nfor f in org.api.ts UsersPage.tsx; do p=\"products/catalyst/bootstrap/ui/src/pages/org/$f\"; test -f \"$p\" || exit 1; ! grep -q -i -F newapi \"$p\" || exit 1; done\ncd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/org/UsersPage.test.tsx --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/org/UsersPage\\.test\\.tsx > UsersPage > (renders heading \\+ new-user CTA|renders empty state when no users|renders one row per user with all-done step indicators|renders pending/done/failed badges from response shape)' \"$out\")\" = 4"
+  - id: A5
+    run: "set -o pipefail\nfor f in e2e/lib/org-fixtures.ts e2e/org-demo.spec.ts e2e/org-tier-rbac.spec.ts; do p=\"products/catalyst/bootstrap/ui/$f\"; test -f \"$p\" || exit 1; ! grep -q -F -e org-step-newapi-done -e org-step-secret-done -e newapi_user_id -e secret_name \"$p\" || exit 1; done\nfor f in e2e/org-demo.spec.ts e2e/org-tier-rbac.spec.ts; do p=\"products/catalyst/bootstrap/ui/$f\"; grep -q -F \"getByTestId('org-step-keycloak-done')\" \"$p\" || exit 1; grep -q -F \"locator('[data-testid^=\\\"org-step-newapi-\\\"]')).toHaveCount(0)\" \"$p\" || exit 1; grep -q -F \"locator('[data-testid^=\\\"org-step-secret-\\\"]')).toHaveCount(0)\" \"$p\" || exit 1; done\ngrep -q -F \"steps: { kc: 'done' }\" products/catalyst/bootstrap/ui/e2e/lib/org-fixtures.ts || exit 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: catalyst-api no longer carries a client of the per-Organization model gateway, no longer issues a gateway key per Organization user, and no longer seeds the gateway administrator token; the user-create hook is the Keycloak step alone, the console shows that one step, and the chart no longer passes the gateway address or token to catalyst-api.
 - id: AIP-183
