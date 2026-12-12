@@ -483,6 +483,12 @@ var DefaultKinds = []Kind{
 	// with a spurious 400; align the registry with the CRD scope so every
 	// path resolves the cluster-scoped Blueprint correctly.
 	{Name: "blueprint", GVR: schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1", Resource: "blueprints"}, Namespaced: false},
+	// catalyst.openova.io/v1alpha1 Sovereign — the one object sovereign-self
+	// of a Sovereign (SVC-300): the capability registry reads its catalogue
+	// choices, spec.catalog.capabilities, and PUT /api/v1/catalog/policy waits
+	// here for the commit it made to be applied. Optional: a cluster that does
+	// not serve the definition must not hot-loop the reflector (#5352).
+	{Name: "sovereign", GVR: schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "sovereigns"}, Namespaced: false, Optional: true},
 	// orgs.openova.io/v1 Organization — top-level tenancy CRD
 	// surfaced on the /organizations page. CRD ships v1 only. Refs #1946.
 	{Name: "organization", GVR: schema.GroupVersionResource{Group: "orgs.openova.io", Version: "v1", Resource: "organizations"}, Namespaced: false},
@@ -689,16 +695,16 @@ type Registry struct {
 // not derivable from the GVR.Resource (the simple "trim trailing s"
 // rule the plural index handles).
 var kindShortAliases = map[string]string{
-	"ns":     "namespace",
-	"no":     "node",
-	"po":     "pod",
-	"svc":    "service",
-	"cm":     "configmap",
-	"sec":    "secret", // not a real kubectl alias but unambiguous
-	"pvc":    "persistentvolumeclaim",
-	"pvcs":   "persistentvolumeclaim", // pluralised short form (matrix usage)
-	"pv":     "persistentvolume",
-	"pvs":    "persistentvolume",
+	"ns":   "namespace",
+	"no":   "node",
+	"po":   "pod",
+	"svc":  "service",
+	"cm":   "configmap",
+	"sec":  "secret", // not a real kubectl alias but unambiguous
+	"pvc":  "persistentvolumeclaim",
+	"pvcs": "persistentvolumeclaim", // pluralised short form (matrix usage)
+	"pv":   "persistentvolume",
+	"pvs":  "persistentvolume",
 	// #5611 — kubectl's own short form for StorageClass.
 	"sc":     "storageclass",
 	"scs":    "storageclass",
@@ -716,8 +722,8 @@ var kindShortAliases = map[string]string{
 	// plural-alias index handles "customresourcedefinitions" naturally
 	// (trim-trailing-s rule); these short forms are not derivable so
 	// they live here.
-	"crd":    "customresourcedefinition",
-	"crds":   "customresourcedefinition",
+	"crd":  "customresourcedefinition",
+	"crds": "customresourcedefinition",
 	// Issue #3978 (Refs #3970) — CNPG Cluster is registered under Name
 	// `cnpgcluster` (not `cluster`) to avoid colliding with the cloud-side
 	// Cluster concept. The GVR plural is `clusters`, so the natural

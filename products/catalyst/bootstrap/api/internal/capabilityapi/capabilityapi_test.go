@@ -66,16 +66,20 @@ type fakeCache struct {
 	clusters []string
 	synced   map[string]map[string]bool
 	objects  map[string][]*unstructured.Unstructured // cluster → Blueprint objects
+	sovs     map[string][]*unstructured.Unstructured // cluster → Sovereign objects
 	err      error
 }
 
 func (f *fakeCache) Clusters() []string                 { return f.clusters }
 func (f *fakeCache) Synced() map[string]map[string]bool { return f.synced }
 func (f *fakeCache) List(cluster, kind string, _ labels.Selector) ([]*unstructured.Unstructured, time.Duration, error) {
-	if kind != BlueprintKind {
-		return nil, 0, errors.New("unexpected kind " + kind)
+	switch kind {
+	case BlueprintKind:
+		return f.objects[cluster], 0, f.err
+	case SovereignKind:
+		return f.sovs[cluster], 0, f.err
 	}
-	return f.objects[cluster], 0, f.err
+	return nil, 0, errors.New("unexpected kind " + kind)
 }
 
 // cloudOffers answers yes for every capability.
@@ -103,7 +107,10 @@ func newRoutes(t *testing.T, cache lister) *Routes {
 func syncedCache() *fakeCache {
 	return &fakeCache{
 		clusters: []string{"sovereign-t01.omani.works", "a-secondary"},
-		synced:   map[string]map[string]bool{"sovereign-t01.omani.works": {BlueprintKind: true}, "a-secondary": {BlueprintKind: true}},
+		synced: map[string]map[string]bool{
+			"sovereign-t01.omani.works": {BlueprintKind: true, SovereignKind: true},
+			"a-secondary":               {BlueprintKind: true, SovereignKind: true},
+		},
 		objects: map[string][]*unstructured.Unstructured{
 			"sovereign-t01.omani.works": fixtureBlueprints(),
 			"a-secondary":               {provider("bp-elsewhere", "in-cluster", "", "")},
@@ -116,6 +123,8 @@ func serve(rt *Routes, path string, claims *auth.Claims) *httptest.ResponseRecor
 	r := chi.NewRouter()
 	r.Get("/api/v1/catalog/capabilities", rt.List)
 	r.Get("/api/v1/catalog/capabilities/{name}", rt.Get)
+	r.Get("/api/v1/catalog/policy", rt.Policy)
+	r.Put("/api/v1/catalog/policy", rt.PutPolicy)
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	if claims != nil {
 		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
@@ -271,7 +280,7 @@ func TestHomeCluster(t *testing.T) {
 
 // The embedded index of the binary is the one the routes read in production, and it names object-storage.
 func TestNewReadsTheEmbeddedIndex(t *testing.T) {
-	rt := New(func() *k8scache.Factory { return nil })
+	rt := New(func() *k8scache.Factory { return nil }, nil)
 	idx, err := rt.index()
 	if err != nil {
 		t.Fatal(err)

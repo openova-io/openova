@@ -45,6 +45,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
@@ -724,16 +725,16 @@ func applicationUpdateAnswer(updated *unstructured.Unstructured) applicationUpda
 	return resp
 }
 
-// writeApplicationUpdateSoftError was removed in #5542: it emitted HTTP
-// 200 for every PUT failure so an external matrix runner could read
-// must_contain tokens off the body, and it had NO callers anywhere in the
-// module — dead code carrying the docs/PRINCIPLES.md A8 shape, which is
-// the template the next handler would have copied. A8's ruling is that
-// this shape gets deleted, not patched. The live PUT error paths use
-// writeBadRequest / writeNotFound / writeInternalError, which already
-// return their true status.
+// writeApplicationUpdateSoftError (HTTP 200 for every PUT failure, the docs/PRINCIPLES.md A8 shape) was removed
+// in #5542; the PUT error paths answer their true status.
 
 // ── HTTP handler — uninstall (DELETE) ───────────────────────────────
+
+// writeAlreadyDeleted answers 200: Application name in namespace ns is already deleted; how qualifies it.
+func writeAlreadyDeleted(w http.ResponseWriter, name, ns, how string) {
+	writeJSON(w, http.StatusOK, applicationDeleteResponse{Kind: "Application", Name: name, Namespace: ns, Status: "already-deleted",
+		HTTPStatus: "200", Deleted: true, Message: fmt.Sprintf("Application %q already deleted%s; status: deleted", name, how)})
+}
 
 // HandleApplicationDelete — DELETE
 // /api/v1/sovereigns/{id}/applications/{name}
@@ -774,6 +775,15 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 	cur, getErr := getApplicationCR(r.Context(), client, name, ns)
 	if getErr != nil {
 		if apierrors.IsNotFound(getErr) {
+			// The same delete sent again after a removal whose last rebuild failed rebuilds the sections.
+			if ref, gone := binding.RebuildAfterRemoval(r.Context(), h.appIntent, h.endpointDeps.CapabilityIndex, ns, name, intentAuthor(r.Context())); gone {
+				if ref != nil {
+					ref.Write(w)
+					return
+				}
+				writeAlreadyDeleted(w, name, ns, "")
+				return
+			}
 			writeJSON(w, http.StatusNotFound, map[string]string{
 				"error":  "application-not-found",
 				"detail": fmt.Sprintf("Application %q not found", name),
@@ -790,10 +800,10 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 	// CTL-162 — the file is deleted (a live one without is adopted first), Flux
 	// prunes the object; the platform's own are deleted in the cluster as before.
 	if !intent.PlatformOwned(cur) {
-		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
-		var out intent.Outcome
-		if err == nil {
-			out, err = intent.DeleteApplication(r.Context(), d, cur.GetNamespace(), name, intentAuthor(r.Context()), gitwrite.ViaAPI)
+		d, out, ref, err := binding.DeleteApplication(r.Context(), h.appIntent, h.endpointDeps.CapabilityIndex, cur, name, intentAuthor(r.Context()))
+		if ref != nil {
+			ref.Write(w)
+			return
 		}
 		if err != nil {
 			h.log.Warn("application delete: commit failed", "depId", depID, "name", name, "err", err)
@@ -813,15 +823,7 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 		r.Context(), name, metav1.DeleteOptions{}); delErr != nil {
 		if apierrors.IsNotFound(delErr) {
 			// Already gone — idempotent success.
-			writeJSON(w, http.StatusOK, applicationDeleteResponse{
-				Kind:       "Application",
-				Name:       name,
-				Namespace:  cur.GetNamespace(),
-				Status:     "already-deleted",
-				HTTPStatus: "200",
-				Deleted:    true,
-				Message:    fmt.Sprintf("Application %q already deleted (cascade complete); status: deleted", name),
-			})
+			writeAlreadyDeleted(w, name, cur.GetNamespace(), " (cascade complete)")
 			return
 		}
 		h.log.Warn("application delete: failed",

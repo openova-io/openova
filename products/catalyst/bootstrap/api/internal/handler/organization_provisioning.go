@@ -65,6 +65,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
@@ -1141,30 +1142,35 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 	}
 	id := chi.URLParam(r, "id")
 	rec, ok := deps.Store.Get(id)
+	slug := func(rec store.OrganizationProvisionRecord) string {
+		return strings.ToLower(strings.TrimSpace(rec.Subdomain))
+	}
 	if !ok {
+		del, write := binding.RemoveBefore(d, h.endpointDeps.CapabilityIndex, slug, intentAuthor(r.Context()), func(ctx context.Context, rec store.OrganizationProvisionRecord) error {
+			_, err := deleteOrganizationFile(ctx, d, rec)
+			return err
+		}, func(_ context.Context, rec store.OrganizationProvisionRecord) {
+			// A record of the deletion: the same delete sent again takes the recorded path below, which rebuilds.
+			rec.State = store.STSDeleted
+			if err := deps.Store.Put(rec); err != nil {
+				h.log.Warn("org-tenant: persist deleted failed", "err", err)
+			}
+		}, writeJSON)
 		orgdelete.Unrecorded(r.Context(), w, id, func() (dynamic.Interface, error) {
 			sd, err := h.sovereignDepsFor()
 			if err != nil || sd == nil {
 				return nil, err
 			}
 			return sd.dyn, nil
-		}, func(ctx context.Context, rec store.OrganizationProvisionRecord) error {
-			_, err := deleteOrganizationFile(ctx, d, rec)
-			return err
-		}, writeJSON)
+		}, del, write)
 		return
 	}
-
-	// #5426 — deleting the Organization is what actually tears it down:
-	// marking it for deletion fires the `orgs.openova.io/tenant-networking`
-	// finalizer cascade in the org-controller (namespace, vCluster, Keycloak
-	// realm, per-Org Flux sources, gateway listeners, certs).
-	//
-	// #5426 second half — a refused delete is the RESPONSE, not a log line:
-	// on hw293 a refusal reported as 204 left the CR, its finalizer and every
-	// downstream surface alive. Bail out here: the Organization is still
-	// LIVE, so dropping its console host and DNS records would strip the
-	// front door off a running Organization.
+	// The sections of shared Contexts go first, then the Organization (#5426: its delete fires the org-controller's
+	// finalizer cascade; a refused delete is the answer, never a 204 over a live Organization).
+	if ref := binding.RemoveSections(r.Context(), d, h.endpointDeps.CapabilityIndex, slug(rec), nil, intentAuthor(r.Context())); ref != nil {
+		ref.Write(w)
+		return
+	}
 	out, err := deleteOrganizationFile(r.Context(), d, rec)
 	if err != nil {
 		// Persist the reason on the audit row WITHOUT stamping STSDeleted —
@@ -1196,6 +1202,11 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		if err := deps.Events.EmitOrganizationDeleted(r.Context(), rec); err != nil {
 			h.log.Warn("org-tenant: nats emit deleted failed", "err", err)
 		}
+	}
+	// Last, the sections are rebuilt from the repository as it is now: binding.Rebuild says why and how it fails.
+	if ref := binding.Rebuild(r.Context(), d, h.endpointDeps.CapabilityIndex, slug(rec), true, intentAuthor(r.Context())); ref != nil {
+		ref.Write(w)
+		return
 	}
 	if out.State != "" {
 		intent.Answer(w, out, intent.OfferRepo, 0, nil)

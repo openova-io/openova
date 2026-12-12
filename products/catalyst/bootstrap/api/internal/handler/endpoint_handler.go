@@ -705,7 +705,16 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		admission.BlueprintMultiInstance{Enabled: mi.Enabled, MaxPerOrg: mi.MaxPerOrg},
 		existing,
 	)
-	if rejection := instances.MapDecision(decision); rejection != nil {
+	chartVersion := func(ctx context.Context, bp string) (string, error) {
+		doc, err := h.resolveBlueprintMeta(ctx, bp, "")
+		if doc == nil {
+			return "", err
+		}
+		return doc.Version, err
+	}
+	// A name in use goes on to binding.Add: the same request again answers as the first call, other content 409.
+	rejection := instances.MapDecision(decision)
+	if rejection != nil && rejection.Code != admission.CodeNameCollision {
 		return nil, "", &refError{Status: rejection.StatusCode, Code: string(rejection.Code), Message: rejection.Message}
 	}
 
@@ -743,25 +752,17 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	if err := binding.Write(obj.Object, bindings); err != nil {
 		return nil, "", &refError{Status: http.StatusInternalServerError, Code: "create-failed", Message: err.Error()}
 	}
-	// The CRD requires an exact semver on blueprintRef.version: the
-	// Blueprint CR's own spec.version (validateInstallRefs), falling back
-	// to the catalog projection.
-	version := strings.TrimSpace(refs.BlueprintVersion)
-	if version == "" && bpDoc != nil {
-		version = strings.TrimSpace(bpDoc.Version)
-	}
-	if version != "" {
-		_ = unstructured.SetNestedField(obj.Object, version, "spec", "blueprintRef", "version")
-	}
+	// The Blueprint CR's own spec.version (validateInstallRefs), falling back to the catalog projection.
+	binding.StampVersion(obj, refs.BlueprintVersion, bpDoc.Version)
 	if len(dependsOnEntries) > 0 {
 		_ = unstructured.SetNestedSlice(obj.Object, dependsOnEntries, "spec", "dependsOn")
 	}
-	// One commit of the consumer, its new backing Applications and the Context
-	// of each reused instance (CTL-162); ErrExists answers as AlreadyExists did.
-	o, err := intent.CreateApplications(ctx, d, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), intentAuthor(ctx), gitwrite.ViaAPI, edits...)
-	if conflict := (*gitwrite.ConflictError)(nil); (errors.As(err, &conflict) && conflict.Path == intent.ApplicationPath(obj.GetName())) || errors.Is(err, intent.ErrExists) {
-		return nil, "", &refError{Status: http.StatusConflict, Code: string(admission.CodeNameCollision),
-			Message: fmt.Sprintf("Application %q already exists in Org %s", body.Name, body.Org)}
+	// The dry check, the one commit of the consumer, its new backing Applications and the Context of each
+	// reused instance (CTL-162) on exactly the mark the check read, then the shared sections (binding.AddConsumer).
+	o, err := binding.AddConsumer(ctx, h.appIntent, d, h.endpointDeps.CapabilityIndex, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...),
+		edits, rejection != nil, chartVersion, intentAuthor(ctx), gitwrite.ViaAPI)
+	if r := (*binding.Refusal)(nil); errors.As(err, &r) {
+		return nil, "", &refError{Status: r.Status, Code: r.Code, Message: r.Message}
 	}
 	if err != nil {
 		return nil, "", err
@@ -816,7 +817,7 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 	// identity). The reflected-credential target namespace, the backing CR
 	// create, and the consumer's dependsOn pointer all use this so they
 	// agree with where the consumer + backing CRs actually live.
-	orgNS := refs.Namespace
+	orgNS := binding.OrganizationNamespace(refs.Namespace)
 	dependsOn, bindings, plan := make([]interface{}, 0, len(body.Backing)), map[string]interface{}{}, &binding.Plan{}
 	for i, sel := range body.Backing {
 		// ADR-0015 D4 — the backing Blueprint is named exactly.
@@ -834,9 +835,14 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 
 		contextName := body.Name
 		entry := binding.ContextEntry(resolved[i], body.Blueprint, body.Name, orgNS, ctxSchema.Kind)
-		binding.Add(bindings, resolved[i], orgNS)
+		// The chart's rules, then the binding; a shared implementation's element answers binding.ModeShared,
+		// which no case below takes: no Application of its own, no dependsOn (the section is written after).
+		mode, r := binding.Attach(bindings, resolved[i], bpFull, orgNS, entry, sel.Mode, sel.Instance)
+		if r != nil {
+			return nil, nil, &backingError{status: r.Status, code: r.Code, message: r.Message}
+		}
 
-		switch sel.Mode {
+		switch mode {
 		case "", "create":
 			backingName := binding.ProviderName(resolved[i], body.Name, slug)
 			backing := instances.CreateInstanceRequest{
@@ -852,30 +858,14 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			if bpErr != nil {
 				return nil, nil, &backingError{status: http.StatusServiceUnavailable, code: "blueprint-unavailable", message: bpErr.Error()}
 			}
-			// The backing instance is placed like its consumer: the regions
-			// THIS install asked for decide multi- vs single-region. The
-			// Sovereign-wide probe only decides when no region was chosen —
-			// on hw307 it answered single-region for a two-region install,
-			// so the backing bp-postgres went in as singleton across BOTH
-			// regions, failed placement, and blocked the consumer that
-			// dependsOn it (Refs #7067).
-			multiRegion := len(refs.Regions) > 1
-			if len(refs.Regions) == 0 {
-				multiRegion = h.detectMultiRegion(ctx)
-			}
-			backingTopology := ""
-			if bpDoc != nil && bpDoc.Topology != nil {
-				if multiRegion {
-					backingTopology = bpDoc.Topology.Defaults.MultiRegion
-				} else {
-					backingTopology = bpDoc.Topology.Defaults.SingleRegion
+			// The backing instance is placed like its consumer (Refs #7067).
+			single, multi, version := "", "", ""
+			if bpDoc != nil {
+				if version = bpDoc.Version; bpDoc.Topology != nil {
+					single, multi = bpDoc.Topology.Defaults.SingleRegion, bpDoc.Topology.Defaults.MultiRegion
 				}
 			}
-			backingRegions := refs.Regions
-			if backingTopology == "singleton" && len(backingRegions) > 1 {
-				// A singleton runs in exactly one region: the consumer's first.
-				backingRegions = backingRegions[:1]
-			}
+			backingTopology, backingRegions := binding.ProviderTopology(refs.Regions, single, multi, func() bool { return h.detectMultiRegion(ctx) })
 			backingRefs, rerr := validateInstallRefs(ctx, client, installRefs{
 				Org: body.Org, Environment: refs.Environment, Blueprint: bpFull,
 				Mode: backingTopology, Regions: backingRegions,
@@ -889,16 +879,8 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			}
 			backingSeed.Regions = backingRefs.Regions
 			backingObj := newApplicationCRFromSeed(backingSeed)
-			// Stamp the backing Blueprint's resolved version — the CRD
-			// requires an exact semver on blueprintRef.version (#3370,
-			// same admission contract as the consumer CR below).
-			if v := strings.TrimSpace(backingRefs.BlueprintVersion); v != "" {
-				_ = unstructured.SetNestedField(backingObj.Object, v, "spec", "blueprintRef", "version")
-			} else if bpDoc != nil {
-				if v := strings.TrimSpace(bpDoc.Version); v != "" {
-					_ = unstructured.SetNestedField(backingObj.Object, v, "spec", "blueprintRef", "version")
-				}
-			}
+			// The backing Blueprint's resolved version (#3370, the consumer's admission contract).
+			binding.StampVersion(backingObj, backingRefs.BlueprintVersion, version)
 			plan.Create(orgNS, body.Org, backingObj)
 			dependsOn = append(dependsOn, map[string]interface{}{
 				"name":      backingName,

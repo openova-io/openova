@@ -103,7 +103,7 @@ for n in $(seq 1 64); do MANY="$MANY${MANY:+,}$(ctx "n$n" probe database)"; done
 render "$TMP/many.yaml" "[$MANY]"
 check "R5 64 Contexts render one PostgresInstance with 64 databases" test "$(docs "$TMP/many.yaml") $(q '.spec.databases | length' "$TMP/many.yaml")" = "1 64"
 check "R6 refuses 65 Contexts, more than the definition holds" \
-  refused 'databases has 65 Contexts, more than 64, the most one PostgresInstance holds' "[$MANY,$(ctx n65 probe database)]"
+  refused 'databases and organizationContexts have 65 Contexts, more than 64, the most one PostgresInstance holds' "[$MANY,$(ctx n65 probe database)]"
 
 # The server values, one row each: <label> | <server JSON> | ok <the spec fields but databases, as JSON> or refused <message>.
 while IFS='|' read -r label server want; do
@@ -158,6 +158,55 @@ check "R6 refuses two Contexts of one namespace and alias, one binding path" \
 check "R6 refuses a release with Contexts outside catalyst-infra" \
   bash -c '! helm template pm "$1" --namespace acme --set-json "databases=[$2]" >/dev/null 2>"$3" && grep -q -F "a release with Contexts runs in namespace catalyst-infra (namespace), not acme" "$3"' \
   _ "$CHART" "$(ctx acme probe database)" "$TMP/err"
+
+echo "R8 the Organizations' sections (organizationContexts) beside databases"
+render "$TMP/merged.yaml" "[$(ctx acme probe database)]" --set-json "organizationContexts={\"o\":{\"acme-prod\":[$(ctx acme-prod probe database)]}}"
+check "R8 one Context of databases and one of a section render one PostgresInstance with two databases, in that order" \
+  test "$(docs "$TMP/merged.yaml") $(q '.spec.databases | to_json(0)' "$TMP/merged.yaml")" = "1 [$(db acme probe database),$(db acme-prod probe database)]"
+check "R8 refuses a section entry of another namespace" refused "consumer.namespace \"acme\" is not the section's namespace other" '[]' \
+  --set-json "organizationContexts={\"o\":{\"other\":[$(ctx acme probe database)]}}"
+check "R8 refuses a Context in databases and in a section" refused 'the Context acme/probe/database is listed twice' "[$(ctx acme probe database)]" \
+  --set-json "organizationContexts={\"o\":{\"acme\":[$(ctx acme probe database)]}}"
+check "R8 refuses a section that is not a list" refused 'organizationContexts.o.acme is not a list' '[]' \
+  --set-json 'organizationContexts={"o":{"acme":{"name":"x"}}}'
+check "R8 refuses 65 Contexts of databases and sections together" \
+  refused 'databases and organizationContexts have 65 Contexts, more than 64' "[$MANY]" \
+  --set-json "organizationContexts={\"o\":{\"n65\":[$(ctx n65 probe database)]}}"
+
+# R9 The cases the install route's Go check reads too (tests/contexts.json): the same verdict, the same message.
+CASES=$(dirname "$0")/contexts.json
+for i in $(seq 0 $(($(jq '.cases | length' "$CASES") - 1))); do
+  name=$(jq -r ".cases[$i].case" "$CASES")
+  want=$(jq -r ".cases[$i][\"bp-postgres-managed\"]" "$CASES")
+  entry=$(jq -c ".base * .cases[$i].set" "$CASES")
+  if [ -z "$want" ]; then check "R9 renders $name" render "$TMP/case.yaml" "[$entry]"
+  else check "R9 refuses $name" refused ": $want" "[$entry]"; fi
+done
+
+# R10 The whole documents of tests/contexts.json (documents), which the API's CheckDocument reads too: the
+#     shape, the most Contexts, the section's namespace, a Context listed twice, one binding path, the release.
+DOCUMENT='.base as $b | .documents[$i] as $d
+  | ($d.document | if type == "object" then with_entries(.value |= (if type == "object" then with_entries(.value |=
+      (if type == "array" then map(if type == "object" then $b * . else . end) else . end)) else . end)) else . end) as $doc
+  | reduce (($d.fill // {}) | to_entries[]) as $f ($doc; .[$f.key][$f.key] += [range(1; $f.value + 1) | $b * {name: "c\(.)",
+      alias: "a\(.)", consumer: {namespace: $f.key}, binding: {path: "mounted/data/\($f.key)/shared/binding-a\(.)/e1"}}])'
+for i in $(seq 0 $(($(jq '.documents | length' "$CASES") - 1))); do
+  name=$(jq -r ".documents[$i].case" "$CASES")
+  want=$(jq -r ".documents[$i][\"bp-postgres-managed\"]" "$CASES")
+  doc=$(jq -c --argjson i "$i" "$DOCUMENT" "$CASES")
+  release=(--namespace "$(jq -r ".documents[$i].release // \"catalyst-infra\"" "$CASES")")
+  if [ -z "$want" ]; then check "R10 renders $name" render "$TMP/doc.yaml" '[]' --set-json "organizationContexts=$doc" "${release[@]}"
+  else check "R10 refuses $name" refused "bp-postgres-managed: $want" '[]' --set-json "organizationContexts=$doc" "${release[@]}"; fi
+done
+
+# R11 Every document the API projects for a case of the shared file, tests/projected.json (written and checked by
+#     the API's Go test TestProjectedDocumentsAreCommitted), renders: a document the API writes, the chart accepts.
+PROJECTED=$(dirname "$0")/projected.json
+for i in $(seq 0 $(($(jq '.documents | length' "$PROJECTED") - 1))); do
+  doc=$(jq -c ".documents[$i].organizationContexts" "$PROJECTED")
+  check "R11 renders the projection of $(jq -r ".documents[$i].case" "$PROJECTED")" render "$TMP/doc.yaml" '[]' \
+    --set-json "organizationContexts=$doc" --namespace catalyst-infra
+done
 
 # The values the NodePort guard renders the chart with, as it renders it: no --namespace, so default.
 helm template pm "$CHART" --include-crds -f "$CHART/ci/nodeport-render-values.yaml" >"$TMP/guard.yaml"

@@ -97,6 +97,64 @@ check "R6 refuses a release with Contexts outside the SeaweedFS namespace" \
   bash -c '! helm template ob "$1" --namespace acme --set-json "buckets=[$2]" >/dev/null 2>"$3" && grep -q -F "a release with Contexts runs in namespace seaweedfs (seaweedfs.namespace), not acme" "$3"' \
   _ "$CHART" "$(ctx acme probe objects)" "$TMP/err"
 
+echo "R8 the Organizations' sections (organizationContexts) beside slot 63's inline buckets"
+SLOT=$(cd "$CHART/../../.." && pwd)/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
+yq '.spec.values' "$SLOT" >"$TMP/slot-values.yaml"
+printf '{"organizationContexts":{"acme":{"acme-prod":[%s]}}}' "$(ctx acme-prod probe objects)" >"$TMP/section.json"
+# Flux applies valuesFrom (the ConfigMap's values.yaml) first and the slot's values over it.
+helm template ob "$CHART" --namespace seaweedfs -f "$TMP/section.json" -f "$TMP/slot-values.yaml" >"$TMP/merged.yaml"
+check "R8 the slot's two Contexts and the section's one render three Jobs" test "$(count "$TMP/merged.yaml" Job)" = 3
+check "R8 the section's Context writes its own binding path" \
+  bash -c 'grep -qx "mounted/data/acme-prod/shared/binding-objects/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
+check "R8 the slot's Contexts stay" \
+  bash -c 'grep -qx "mounted/data/machine-ops/shared/binding-evidence/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
+check "R8 refuses a section entry of another namespace" refused "consumer.namespace \"acme\" is not the section's namespace other" '[]' \
+  --set-json "organizationContexts={\"o\":{\"other\":[$(ctx acme probe objects)]}}"
+check "R8 refuses a Context in buckets and in a section" refused 'the Context acme/probe/objects is listed twice' "[$(ctx acme probe objects)]" \
+  --set-json "organizationContexts={\"o\":{\"acme\":[$(ctx acme probe objects)]}}"
+check "R8 refuses a section that is not a list" refused 'organizationContexts.o.acme is not a list' '[]' \
+  --set-json 'organizationContexts={"o":{"acme":{"name":"x"}}}'
+check "R8 refuses a section entry whose path lies outside its namespace key" \
+  refused 'binding.path "mounted/data/other/shared/binding-objects/e1" is not mounted/data/acme/shared/binding-objects/e<N>' '[]' \
+  --set-json "organizationContexts={\"o\":{\"acme\":[$(ctx acme probe objects | sed 's#mounted/data/acme#mounted/data/other#')]}}"
+check "R8 slot 63 reads the sections from the optional ConfigMap's values.yaml" test \
+  "$(yq -o=json -I=0 '.spec.valuesFrom[0] | [.kind, .name, .valuesKey, .optional]' "$SLOT")" = '["ConfigMap","bp-object-bucket-organization-contexts","values.yaml",true]'
+
+# R9 The cases the install route's Go check reads too (tests/contexts.json): the same verdict, the same message.
+CASES=$(dirname "$0")/contexts.json
+for i in $(seq 0 $(($(jq '.cases | length' "$CASES") - 1))); do
+  name=$(jq -r ".cases[$i].case" "$CASES")
+  want=$(jq -r ".cases[$i][\"bp-object-bucket\"]" "$CASES")
+  entry=$(jq -c ".base * .cases[$i].set" "$CASES")
+  if [ -z "$want" ]; then check "R9 renders $name" render "$TMP/case.yaml" "[$entry]"
+  else check "R9 refuses $name" refused ": $want" "[$entry]"; fi
+done
+
+# R10 The whole documents of tests/contexts.json (documents), which the API's CheckDocument reads too: the
+#     shape, the section's namespace, a Context listed twice, the release.
+DOCUMENT='.base as $b | .documents[$i] as $d
+  | ($d.document | if type == "object" then with_entries(.value |= (if type == "object" then with_entries(.value |=
+      (if type == "array" then map(if type == "object" then $b * . else . end) else . end)) else . end)) else . end) as $doc
+  | reduce (($d.fill // {}) | to_entries[]) as $f ($doc; .[$f.key][$f.key] += [range(1; $f.value + 1) | $b * {name: "c\(.)",
+      alias: "a\(.)", consumer: {namespace: $f.key}, binding: {path: "mounted/data/\($f.key)/shared/binding-a\(.)/e1"}}])'
+for i in $(seq 0 $(($(jq '.documents | length' "$CASES") - 1))); do
+  name=$(jq -r ".documents[$i].case" "$CASES")
+  want=$(jq -r ".documents[$i][\"bp-object-bucket\"]" "$CASES")
+  doc=$(jq -c --argjson i "$i" "$DOCUMENT" "$CASES")
+  release=(--namespace "$(jq -r ".documents[$i].release // \"seaweedfs\"" "$CASES")")
+  if [ -z "$want" ]; then check "R10 renders $name" render "$TMP/doc.yaml" '[]' --set-json "organizationContexts=$doc" "${release[@]}"
+  else check "R10 refuses $name" refused "bp-object-bucket: $want" '[]' --set-json "organizationContexts=$doc" "${release[@]}"; fi
+done
+
+# R11 Every document the API projects for a case of the shared file, tests/projected.json (written and checked by
+#     the API's Go test TestProjectedDocumentsAreCommitted), renders: a document the API writes, the chart accepts.
+PROJECTED=$(dirname "$0")/projected.json
+for i in $(seq 0 $(($(jq '.documents | length' "$PROJECTED") - 1))); do
+  doc=$(jq -c ".documents[$i].organizationContexts" "$PROJECTED")
+  check "R11 renders the projection of $(jq -r ".documents[$i].case" "$PROJECTED")" render "$TMP/doc.yaml" '[]' \
+    --set-json "organizationContexts=$doc" --namespace seaweedfs
+done
+
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub
 mkdir -p "$STUB/bin"

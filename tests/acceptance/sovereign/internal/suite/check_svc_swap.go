@@ -7,78 +7,70 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"reflect"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Check SVC-G02, the capability swap (SVC-290): one consumer of object-storage
-// v1 is installed on the in-cluster implementation bp-object-bucket, moved to
-// the managed implementation bp-object-bucket-managed, and moved back.
+// Check SVC-G02, a consumer of a shared implementation (SVC-300): one
+// consumer of object-storage v1, an Application of bp-capability-probe in the
+// Organization's namespace, is installed through the install route with its
+// alias reusing the shared bp-object-bucket, the instance kit slot 63 runs for
+// every Organization of the Sovereign.
 //
-// A move is a change of the Context's provider in Git: the check commits it to
-// the Organization's intent repository (<org>/catalyst-tenant), in two commits,
-// so that the consumer is never left without a binding:
+// The install route records the decision in one commit of the Organization's
+// repository: the consumer's binding names the shared implementation, its
+// path and the Context the implementation serves. No Application of the
+// implementation is made and the consumer has no dependsOn. The route then
+// writes the Organization's section of the implementation's document,
+// <instance>-organization-contexts in flux-system, into every region's
+// folder; the instance reads it through an optional valuesFrom. The check
+// wants, in order:
 //
-//  1. the Context, at the next epoch of the binding path, goes to a new
-//     Application of the new implementation, and the consumer's binding names
-//     that path; the old Application still holds the Context at the old path;
-//  2. once the new provider has written the binding at the new path and the
-//     consumer's function test passes on it, the Context leaves the old
-//     Application.
+//   - the consumer's binding in intent/applications/<app>.yaml of the
+//     Organization's repository: the capability, contract v1, the mount path
+//     /bindings/<alias>, the shared implementation, a path
+//     mounted/data/<org>/shared/binding-<alias>/e<N>, and a Context naming
+//     the consumer, its alias, the Organization's namespace, the shared mode
+//     and that path;
+//   - in every region, the document's section of the Organization holding that
+//     Context, as recorded, once;
+//   - the binding at the path written by the shared implementation (the key
+//     provider read through OpenBao with the workload role of the
+//     Organization), a second write there, as the producer role of the
+//     bindings with check-and-set at version 0, refused, the consumer's
+//     function test passing on the keys mounted at /bindings/<alias>, no
+//     HelmRelease of the consumer with a dependsOn and no Application of the
+//     implementation in the Organization's namespace;
+//   - the catalogue's read route of the capability for the Organization
+//     showing the binding, by the shared implementation at that path, with
+//     sectionInPlace true;
+//   - the consumer deleted through the Application delete route, which
+//     removes its Context from the Organization's section before its record:
+//     no region's document then holds the Context.
 //
-// One binding path has one writer: the install route gives each provider
-// Application of a Context a path at an epoch of its own, never reused, and a
-// writer creates its binding only where none is, with OpenBao's check-and-set
-// at version 0, a key provider naming its implementation, and deletes every
-// version of it when its Context leaves. The check reads the provider key of
-// each path through OpenBao with the workload role of the Organization, and
-// writes once, as the producer role of the bindings and with check-and-set at
-// version 0, on a path that holds a binding. It wants:
-//
-//   - the binding at the first path written by the in-cluster implementation
-//     and, after each move, the binding at the new path written by the new
-//     implementation, the consumer bound to a Context of it at that path, and
-//     the consumer's function test, which runs the object-storage-v1 probe on
-//     the keys mounted at /bindings/objects, passing in a revision newer than
-//     the one before the move: the consumer reads the new provider's binding
-//     at the new path;
-//   - on each of these paths, the second write refused by OpenBao and the
-//     binding still the one its provider wrote;
-//   - after the second commit, the old holder Ready at its generation (the
-//     in-cluster chart removes a Context in an upgrade), no ObjectBucket of the
-//     Context left for the managed implementation, no version left at the old
-//     path, and the binding at the new path still the new implementation's;
-//   - at every sample from the first commit to the end of the move, the old
-//     path holding the old implementation's binding or the new path the new
-//     implementation's, never neither, and no path holding a binding another
-//     writer wrote.
-//
-// The check writes two commits per move to the Organization's intent
-// repository; the Organization is removed at the end when it was created.
-//
-// The journey is the same for every capability with an in-cluster and a
-// managed implementation; an svcSwapCase holds what differs. SVC-G02 is
-// svcSwapG02; SVC-G05, the PostgreSQL swap, is in check_svc_postgres.go.
+// The Organization is removed at the end when it was created, through the
+// Organization delete route, which removes its sections first: no region's
+// document then holds a section of the Organization. The journey is
+// the same for every capability with a shared implementation; an svcSwapCase
+// holds what differs. SVC-G02 is svcSwapG02; SVC-G05, PostgreSQL, is in
+// check_svc_postgres.go.
 const svcSwapID = "SVC-G02"
 
 const (
-	svcSwapOrg       = "gate-svc-g02"
-	svcSwapApp       = "svc-g02"
-	svcSwapConsumer  = "bp-capability-probe"
-	svcSwapAlias     = "objects"
-	svcSwapInCluster = "bp-object-bucket"
-	svcSwapManaged   = "bp-object-bucket-managed"
-	svcSwapApps      = "applications.apps.openova.io"
-	svcSwapReleases  = "helmreleases.helm.toolkit.fluxcd.io"
-	svcSwapBuckets   = "objectbuckets.compose.openova.io"
-	svcSwapBlueprint = "blueprints.catalyst.openova.io"
-	// svcSwapContext selects the ObjectBuckets bp-object-bucket-managed
-	// renders for the Contexts of alias objects of the Organization.
-	svcSwapContext = "catalyst.openova.io/context-namespace=" + svcSwapOrg + ",catalyst.openova.io/context-alias=" + svcSwapAlias
+	svcSwapOrg      = "gate-svc-g02"
+	svcSwapApp      = "svc-g02"
+	svcSwapConsumer = "bp-capability-probe"
+	svcSwapAlias    = "objects"
+	svcSwapShared   = "bp-object-bucket"
+	svcSwapApps     = "applications.apps.openova.io"
+	svcSwapReleases = "helmreleases.helm.toolkit.fluxcd.io"
+	// svcSwapSectionNS holds the documents of the shared implementations.
+	svcSwapSectionNS = "flux-system"
 
 	// svcSwapBaoLogin, in the OpenBao server, logs in through the role $role
 	// with the service account token $jwt; a login that fails prints one line
@@ -112,58 +104,39 @@ done
 	svcSwapNoProvider = "(no key provider)"
 )
 
-// svcSwapCase is what one swap check is about: its identifier, the
-// Organization, the consumer Application and its alias, the capability, its
-// in-cluster and managed implementations, the key under spec.parameters of
-// the Contexts of both (their contextSchema.valuesKey) and the composites the
-// managed implementation creates for a Context.
+// svcSwapCase is what one check is about: its identifier, the Organization,
+// the consumer Application, its Blueprint and alias, the capability, the
+// shared implementation and the instance the alias reuses.
 type svcSwapCase struct {
 	id, org, app, consumer, alias, capability string
-	inCluster, managed                        string
-	contexts                                  string
-	left                                      svcSwapLeft
+	shared, instance                          string
 }
 
-// svcSwapLeft finds the composites of the managed implementation for the
-// consumer's Context: the resource listed in every namespace with the label
-// selector, of which the items of says count (every item when of is nil);
-// kind names them in a message and evidence is the key of the one left.
-type svcSwapLeft struct {
-	resource, selector, kind, evidence string
-	of                                 func(cs svcSwapCase, item kube.Object) bool
-}
-
-// svcSwapG02 is the object storage swap.
+// svcSwapG02 is object storage on the shared bp-object-bucket.
 var svcSwapG02 = svcSwapCase{id: svcSwapID, org: svcSwapOrg, app: svcSwapApp, consumer: svcSwapConsumer, alias: svcSwapAlias,
-	capability: "object-storage", inCluster: svcSwapInCluster, managed: svcSwapManaged, contexts: "buckets",
-	left: svcSwapLeft{resource: svcSwapBuckets, selector: svcSwapContext, kind: "ObjectBucket", evidence: "left_bucket"}}
+	capability: "object-storage", shared: svcSwapShared, instance: svcSwapShared}
 
-// backing is the backing element that binds the alias to a new instance of
-// the implementation impl.
-func (s svcSwapCase) backing(impl string) []map[string]any {
-	return []map[string]any{{"capability": s.capability, "alias": s.alias, "implementation": impl, "mode": "create"}}
+// backing is the backing element that binds the alias to the shared instance.
+func (s svcSwapCase) backing() []map[string]any {
+	return []map[string]any{{"capability": s.capability, "alias": s.alias, "implementation": s.shared, "mode": "reuse", "instance": s.instance}}
 }
 
-// isContext says whether e is the consumer's Context.
-func (s svcSwapCase) isContext(e kube.Object) bool {
-	return e.Str("name") == s.app && e.Str("alias") == s.alias && e.Str("consumer", "namespace") == s.org
-}
+// section is the name of the shared implementation's document.
+func (s svcSwapCase) section() string { return s.instance + "-organization-contexts" }
+
+// record is the consumer's file in the Organization's repository.
+func (s svcSwapCase) record() string { return "intent/applications/" + s.app + ".yaml" }
 
 // path matches the consumer's binding path, at any epoch.
 func (s svcSwapCase) path() *regexp.Regexp {
 	return regexp.MustCompile(`^mounted/data/` + regexp.QuoteMeta(s.org) + `/shared/binding-` + regexp.QuoteMeta(s.alias) + `/e[1-9][0-9]*$`)
 }
 
-// svcSwapReadIn and svcSwapWriteIn run in catalyst-api, with its Git host and
-// token: the first reads the file $1 of the intent repository of org on main,
-// the second commits the change on stdin to it; each prints the answer, then
-// a line with the HTTP status.
+// svcSwapReadIn runs in catalyst-api, with its Git host and token: it reads
+// the file $1 of the repository of org on main and prints the answer, then a
+// line with the HTTP status.
 func svcSwapReadIn(org string) string {
 	return `curl -sS -w '\n%{http_code}' -H "Authorization: token $CATALYST_GITEA_TOKEN" "$CATALYST_GITEA_URL/api/v1/repos/` + org + "/" + intentRepoName + `/contents/$1?ref=main"`
-}
-
-func svcSwapWriteIn(org string) string {
-	return `curl -sS -w '\n%{http_code}' -X POST -H "Authorization: token $CATALYST_GITEA_TOKEN" -H 'Content-Type: application/json' --data-binary @- "$CATALYST_GITEA_URL/api/v1/repos/` + org + "/" + intentRepoName + `/contents"`
 }
 
 // svcSwapBaoWriteAs writes a binding at $1 with check-and-set at version 0,
@@ -180,22 +153,15 @@ esac; fi
 ` + svcSwapBaoRevoke
 }
 
-type svcSwapWaits struct{ moved, proof, every time.Duration }
+// svcSwapWaits: served bounds each wait for a state the route made, proof
+// the wait for the function test.
+type svcSwapWaits struct{ served, proof, every time.Duration }
 
-var svcSwapDefaultWaits = svcSwapWaits{moved: 15 * time.Minute, proof: 15 * time.Minute, every: 10 * time.Second}
+var svcSwapDefaultWaits = svcSwapWaits{served: 15 * time.Minute, proof: 15 * time.Minute, every: 10 * time.Second}
 
-// svcSwapFile is one change of a commit: op create, update or delete; sha is
-// the blob read, for an update or a delete.
-type svcSwapFile struct {
-	op, path, sha string
-	content       map[string]any
-}
-
-// svcSwapGit reads and commits the files of the Organization's intent
-// repository on main.
+// svcSwapGit reads the files of the Organization's repository on main.
 type svcSwapGit interface {
 	read(ctx context.Context, region kube.Region, path string) (doc map[string]any, sha string, err error)
-	commit(ctx context.Context, region kube.Region, message string, files ...svcSwapFile) (sha string, err error)
 }
 
 // svcSwapOpenBao reads and writes the bindings of the case in OpenBao.
@@ -209,21 +175,33 @@ type svcSwapOpenBao interface {
 	overwrite(ctx context.Context, region kube.Region, path string) (string, error)
 }
 
-type svcSwapCheck struct {
-	kubectl kubectlFunc
-	ensure  func(ctx context.Context, cc *CheckContext, slug string) error
-	install func(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error
-	remove  func(ctx context.Context, cc *CheckContext, slug string) error
-	git     svcSwapGit
-	bao     svcSwapOpenBao
-	waits   svcSwapWaits
-	cs      svcSwapCase
+// svcSwapBinding is one binding of the catalogue's read route.
+type svcSwapBinding struct {
+	Application    string `json:"application"`
+	Alias          string `json:"alias"`
+	Implementation string `json:"implementation"`
+	Path           string `json:"path"`
+	SectionInPlace bool   `json:"sectionInPlace"`
 }
 
-// svcSwapFor is the swap check of cs on the cluster, with the waits.
+type svcSwapCheck struct {
+	kubectl   kubectlFunc
+	ensure    func(ctx context.Context, cc *CheckContext, slug string) error
+	install   func(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error
+	remove    func(ctx context.Context, cc *CheckContext, slug string) error
+	uninstall func(ctx context.Context, cc *CheckContext, org, name string) error
+	git       svcSwapGit
+	bao       svcSwapOpenBao
+	catalogue func(ctx context.Context, cc *CheckContext, capability, org string) ([]svcSwapBinding, error)
+	waits     svcSwapWaits
+	cs        svcSwapCase
+}
+
+// svcSwapFor is the check of cs on the cluster, with the waits.
 func svcSwapFor(cs svcSwapCase, waits svcSwapWaits) svcSwapCheck {
-	return svcSwapCheck{kubectl: kube.Region.Run, ensure: EnsureOrganization, install: InstallBlueprintBacked, remove: RemoveOrganization,
-		git: svcSwapGitHost{kubectl: kube.Region.Run, cs: cs}, bao: svcSwapBao{kubectl: kube.Region.Run, cs: cs}, waits: waits, cs: cs}
+	return svcSwapCheck{kubectl: kube.Region.Run, ensure: EnsureOrganization, install: InstallBlueprintBacked, remove: RemoveOrganization, uninstall: svcSwapUninstall,
+		git: svcSwapGitHost{kubectl: kube.Region.Run, cs: cs}, bao: svcSwapBao{kubectl: kube.Region.Run, cs: cs},
+		catalogue: svcSwapCatalogue, waits: waits, cs: cs}
 }
 
 func init() {
@@ -232,17 +210,27 @@ func init() {
 
 func (c svcSwapCheck) ID() string { return c.cs.id }
 
-// svcSwapState is what one step leaves the next: the provider Application
-// that holds the consumer's Context and its binding path, during a move the
-// new holder and path, and the newest revision of each HelmRelease of the
-// consumer.
-type svcSwapState struct {
-	holder, path, newHolder, next string
-	revisions                     map[string]int
+// svcSwapCatalogue reads the bindings of capability for the Organization
+// through the catalogue's read route.
+func svcSwapCatalogue(ctx context.Context, cc *CheckContext, capability, org string) ([]svcSwapBinding, error) {
+	if cc.API == nil {
+		return nil, errors.New("the run has no console session for the catalogue's read route")
+	}
+	var item struct {
+		Bindings []svcSwapBinding `json:"bindings"`
+	}
+	if _, err := cc.API.Get(ctx, "/api/v1/catalog/capabilities/"+url.PathEscape(capability)+"?organization="+url.QueryEscape(org), &item); err != nil {
+		return nil, err
+	}
+	return item.Bindings, nil
 }
 
-// svcSwapIntent is the file of an Application in the intent repository.
-func svcSwapIntent(app string) string { return "intent/applications/" + app + ".yaml" }
+// svcSwapState is what one step leaves the next: the consumer's binding path
+// and the Context recorded with it.
+type svcSwapState struct {
+	path    string
+	context map[string]any
+}
 
 func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
 	if len(cc.Regions) == 0 {
@@ -257,65 +245,274 @@ func (c svcSwapCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	}
 	tried := false
 	at := &svcSwapState{}
-	ok := step("an Application "+cs.app+" of "+cs.consumer+" whose alias "+cs.alias+" is backed by a new "+cs.inCluster+" is Ready in Organization "+cs.org, func(ev Evidence) error {
+	ok := step("an Application "+cs.app+" of "+cs.consumer+" in the Organization's namespace "+cs.org+" whose alias "+cs.alias+" reuses the shared "+cs.instance+" is Ready", func(ev Evidence) error {
 		tried = true
 		if err := c.ensure(ctx, cc, cs.org); err != nil {
 			return err
 		}
-		ev["organization"], ev["application"], ev["blueprint"], ev["backing"] = cs.org, cs.app, cs.consumer, cs.backing(cs.inCluster)
-		return c.install(ctx, cc, cs.org, cs.consumer, cs.app, nil, cs.backing(cs.inCluster))
+		ev["organization"], ev["application"], ev["blueprint"], ev["backing"] = cs.org, cs.app, cs.consumer, cs.backing()
+		return c.install(ctx, cc, cs.org, cs.consumer, cs.app, nil, cs.backing())
 	})
-	ok = ok && step("the function test of "+cs.app+" passes on its binding, a Context of "+cs.inCluster+" whose binding "+cs.inCluster+" wrote; a second write there is refused", func(ev Evidence) error {
+	ok = ok && step("the Organization's repository records the binding of "+cs.app+" to "+cs.shared+" with the Context it serves", func(ev Evidence) error {
+		return c.recorded(ctx, region, ev, at)
+	})
+	ok = ok && step("the section of "+cs.org+" in "+cs.section()+" of every region holds that Context, once", func(ev Evidence) error {
+		return c.sections(ctx, cc.Regions, ev, at)
+	})
+	ok = ok && step(cs.shared+" wrote the binding, a second write there is refused, the function test of "+cs.app+" passes, with no dependsOn and no Application of "+cs.shared, func(ev Evidence) error {
 		return c.served(ctx, region, ev, at)
 	})
-	for _, m := range []struct{ from, to string }{{cs.inCluster, cs.managed}, {cs.managed, cs.inCluster}} {
-		ok = ok && step("a commit gives the Context of "+cs.app+" to a new Application of "+m.to+" at the next epoch and binds "+cs.app+" to it", func(ev Evidence) error {
-			return c.move(ctx, region, ev, at, m.from, m.to)
-		})
-		ok = ok && step(m.to+" wrote the binding at the new path, a second write there is refused, and the function test of "+cs.app+" passes on it, with a binding at every sample", func(ev Evidence) error {
-			return c.switched(ctx, region, ev, at, m.from, m.to)
-		})
-		ok = ok && step("a commit takes the Context from "+m.from+": the old path is gone, the binding of "+m.to+" at the new path is kept, with a binding at every sample", func(ev Evidence) error {
-			return c.release(ctx, region, ev, at, m.from, m.to)
+	ok = ok && step("the catalogue's read route shows the binding of "+cs.app+" with sectionInPlace true", func(ev Evidence) error {
+		return c.listed(ctx, cc, ev, at)
+	})
+	if ok {
+		step("the consumer "+cs.app+" is deleted and no region's section of "+cs.org+" in "+cs.section()+" holds its Context", func(ev Evidence) error {
+			ev["application"] = cs.app
+			if err := c.uninstall(ctx, cc, cs.org, cs.app); err != nil {
+				return err
+			}
+			return c.cleared(ctx, cc.Regions, ev, cs.app)
 		})
 	}
 	if tried {
-		step("the Organization "+cs.org+" is removed", func(ev Evidence) error {
+		step("the Organization "+cs.org+" is removed and no region's "+cs.section()+" holds a section of it", func(ev Evidence) error {
 			ev["organization"] = cs.org
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Minute)
 			defer cancel()
-			return c.remove(cleanup, cc, cs.org)
+			if err := c.remove(cleanup, cc, cs.org); err != nil {
+				return err
+			}
+			return c.cleared(cleanup, cc.Regions, ev, "")
 		})
 	}
 	return nil
 }
 
-// served waits until the consumer's binding is a Context of the in-cluster
-// implementation whose binding it wrote, wants a second write there refused,
-// then wants the function test to pass.
-func (c svcSwapCheck) served(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState) error {
-	if _, err := poll(ctx, c.waits.moved, c.waits.every, func() (bool, string, error) {
-		holder, path, pending, err := c.bound(ctx, region, ev, c.cs.inCluster, c.cs.managed, false)
-		if err != nil || pending != "" {
-			return false, pending, err
+// recorded reads the consumer's file of the Organization's repository and
+// wants its binding of the alias on the shared implementation, with the
+// Context the implementation serves.
+func (c svcSwapCheck) recorded(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState) error {
+	cs := c.cs
+	_, err := poll(ctx, c.waits.served, c.waits.every, func() (bool, string, error) {
+		doc, _, err := c.git.read(ctx, region, cs.record())
+		if err != nil {
+			return false, err.Error(), nil
 		}
-		providers, err := c.bao.providers(ctx, region, path)
+		b, _ := kube.Object(doc).Get("spec", "parameters", "bindings", cs.alias).(map[string]any)
+		ev["binding"] = b
+		if b == nil {
+			return false, "", fmt.Errorf("%s of %s/%s binds no alias %s", cs.record(), cs.org, intentRepoName, cs.alias)
+		}
+		bo := kube.Object(b)
+		path := bo.Str("path")
+		if bo.Str("capability") != cs.capability || bo.Str("contract") != "v1" || bo.Str("mountPath") != "/bindings/"+cs.alias ||
+			bo.Str("implementation") != cs.shared || !cs.path().MatchString(path) {
+			return false, "", fmt.Errorf("the binding %s of %s is capability %q, contract %q, mountPath %q, implementation %q, path %q; want %s, v1, /bindings/%s, %s and a path matching %s",
+				cs.alias, cs.app, bo.Str("capability"), bo.Str("contract"), bo.Str("mountPath"), bo.Str("implementation"), path, cs.capability, cs.alias, cs.shared, cs.path())
+		}
+		served, _ := bo.Get("context").(map[string]any)
+		co := kube.Object(served)
+		if served == nil || co.Str("name") != cs.app || co.Str("alias") != cs.alias || co.Str("capability") != cs.capability ||
+			co.Str("consumer", "blueprint") != cs.consumer || co.Str("consumer", "application") != cs.app ||
+			co.Str("consumer", "namespace") != cs.org || co.Str("consumer", "mode") != "shared" || co.Str("binding", "path") != path {
+			return false, "", fmt.Errorf("the Context recorded for %s is %v; want name %s, alias %s, %s, a shared consumer %s of %s in namespace %s and the binding path %s",
+				cs.app, served, cs.app, cs.alias, cs.capability, cs.app, cs.consumer, cs.org, path)
+		}
+		at.path, at.context = path, served
+		return true, "", nil
+	})
+	return err
+}
+
+// sections wants, in every region, the Organization's section of the shared
+// implementation's document to hold the recorded Context once.
+func (c svcSwapCheck) sections(ctx context.Context, regions []kube.Region, ev Evidence, at *svcSwapState) error {
+	found := map[string]string{}
+	ev["sections"] = found
+	for _, region := range regions {
+		_, err := poll(ctx, c.waits.served, c.waits.every, func() (bool, string, error) {
+			out, err := c.kubectl(region, ctx, nil, "-n", svcSwapSectionNS, "get", "configmap", c.cs.section(), "-o", "json")
+			if err != nil {
+				return false, fmt.Sprintf("region %s: the ConfigMap %s/%s: %v", region.ID, svcSwapSectionNS, c.cs.section(), err), nil
+			}
+			pending, err := svcSwapSection(c.cs, out, at.context)
+			if err != nil || pending != "" {
+				return false, "region " + region.ID + ": " + pending, err
+			}
+			found[region.ID] = "in place"
+			return true, "", nil
+		})
+		if err != nil {
+			return fmt.Errorf("region %s: %w", region.ID, err)
+		}
+	}
+	return nil
+}
+
+// svcSwapSection says why the ConfigMap out does not hold the Context want in
+// the section of the Organization's namespace yet, or fails when it holds it
+// twice.
+func svcSwapSection(cs svcSwapCase, out []byte, want map[string]any) (string, error) {
+	contexts, pending, err := svcSwapContexts(cs, out)
+	if err != nil || pending != "" {
+		return pending, err
+	}
+	var mine []map[string]any
+	for _, e := range contexts[cs.org][cs.org] {
+		if e["name"] == cs.app && e["alias"] == cs.alias {
+			mine = append(mine, e)
+		}
+	}
+	switch {
+	case len(mine) == 0:
+		return fmt.Sprintf("the section %s/%s of %s holds no Context of %s", cs.org, cs.org, cs.section(), cs.app), nil
+	case len(mine) > 1:
+		return "", fmt.Errorf("the section %s/%s of %s holds %d Contexts of %s; want one", cs.org, cs.org, cs.section(), len(mine), cs.app)
+	case !svcSwapSame(mine[0], want):
+		return fmt.Sprintf("the section %s/%s of %s holds the Context %v; the Organization's repository records %v", cs.org, cs.org, cs.section(), mine[0], want), nil
+	}
+	return "", nil
+}
+
+// svcSwapContexts reads the organizationContexts of the ConfigMap out, the
+// document of the shared implementation, or says why it cannot yet.
+func svcSwapContexts(cs svcSwapCase, out []byte) (map[string]map[string][]map[string]any, string, error) {
+	var cm struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(out, &cm); err != nil {
+		return nil, "", fmt.Errorf("the ConfigMap %s is not JSON: %v", cs.section(), err)
+	}
+	raw, ok := cm.Data["values.yaml"]
+	if !ok {
+		return nil, fmt.Sprintf("the ConfigMap %s has no values.yaml", cs.section()), nil
+	}
+	var doc struct {
+		Contexts map[string]map[string][]map[string]any `json:"organizationContexts"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return nil, "", fmt.Errorf("the values of %s are not JSON: %v", cs.section(), err)
+	}
+	return doc.Contexts, "", nil
+}
+
+// svcSwapLeft says what the ConfigMap out still holds of the Organization
+// after a removal: with app, a Context of app in the Organization's section;
+// without, the section itself. "" is nothing.
+func svcSwapLeft(cs svcSwapCase, out []byte, app string) (string, error) {
+	contexts, pending, err := svcSwapContexts(cs, out)
+	if err != nil || pending != "" {
+		return pending, err
+	}
+	section, held := contexts[cs.org]
+	if app == "" {
+		if held {
+			return fmt.Sprintf("%s still holds a section of the Organization %s: %v", cs.section(), cs.org, section), nil
+		}
+		return "", nil
+	}
+	for ns, list := range section {
+		for _, e := range list {
+			if e["name"] == app {
+				return fmt.Sprintf("the section %s/%s of %s still holds the Context of %s", cs.org, ns, cs.section(), app), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// cleared waits until no region's document of the shared implementation
+// holds, after a removal, a Context of app (app "": a section of the
+// Organization): a removal takes them out of every region. A region the API
+// server answers NotFound for has no document, so nothing of the
+// Organization; any other error of the read is still pending.
+func (c svcSwapCheck) cleared(ctx context.Context, regions []kube.Region, ev Evidence, app string) error {
+	gone := map[string]string{}
+	ev["sections"] = gone
+	for _, region := range regions {
+		_, err := poll(ctx, c.waits.served, c.waits.every, func() (bool, string, error) {
+			out, err := c.kubectl(region, ctx, nil, "-n", svcSwapSectionNS, "get", "configmap", c.cs.section(), "-o", "json")
+			if err != nil && strings.Contains(err.Error(), "(NotFound)") {
+				gone[region.ID] = "no document"
+				return true, "", nil
+			}
+			if err != nil {
+				return false, fmt.Sprintf("region %s: the ConfigMap %s/%s: %v", region.ID, svcSwapSectionNS, c.cs.section(), err), nil
+			}
+			left, err := svcSwapLeft(c.cs, out, app)
+			if err != nil || left != "" {
+				return false, "region " + region.ID + ": " + left, err
+			}
+			gone[region.ID] = "gone"
+			return true, "", nil
+		})
+		if err != nil {
+			return fmt.Errorf("region %s: %w", region.ID, err)
+		}
+	}
+	return nil
+}
+
+// svcSwapUninstall deletes the Application name of the Organization org
+// through the delete route, which removes its Context from the Organization's
+// section of every shared document before its record.
+func svcSwapUninstall(ctx context.Context, cc *CheckContext, org, name string) error {
+	if err := fixtureRefuse(cc, org); err != nil {
+		return err
+	}
+	if cc.Deploy == nil || cc.Deploy.ID == "" {
+		return errors.New("the run names no deployment, so the Application cannot be deleted")
+	}
+	path := "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/applications/" + url.PathEscape(name) + "?namespace=" + url.QueryEscape(org)
+	res, err := cc.API.Do(ctx, "DELETE", path, nil)
+	if err != nil {
+		return err
+	}
+	if res.Status < 200 || res.Status > 299 {
+		return fmt.Errorf("DELETE %s: HTTP %d: %s", path, res.Status, trunc(string(res.Body), 300))
+	}
+	return nil
+}
+
+// svcSwapSame compares two JSON objects by their JSON values.
+func svcSwapSame(a, b map[string]any) bool {
+	norm := func(v map[string]any) any {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil
+		}
+		var out any
+		if json.Unmarshal(raw, &out) != nil {
+			return nil
+		}
+		return out
+	}
+	x, y := norm(a), norm(b)
+	return x != nil && reflect.DeepEqual(x, y)
+}
+
+// served waits until the binding at the path is the one the shared
+// implementation wrote, wants a second write there refused, the function test
+// to pass with no dependsOn, and no Application of the implementation.
+func (c svcSwapCheck) served(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState) error {
+	if _, err := poll(ctx, c.waits.served, c.waits.every, func() (bool, string, error) {
+		providers, err := c.bao.providers(ctx, region, at.path)
 		if err != nil {
 			return false, err.Error(), nil
 		}
 		ev["providers"] = providers
-		if pending, err := svcSwapProvidedBy(providers[path], path, c.cs.inCluster); err != nil || pending != "" {
-			return false, pending, err
-		}
-		at.holder, at.path = holder, path
-		return true, "", nil
+		pending, err := svcSwapProvidedBy(providers[at.path], at.path, c.cs.shared)
+		return pending == "" && err == nil, pending, err
 	}); err != nil {
 		return err
 	}
-	if err := c.held(ctx, region, ev, at.path, c.cs.inCluster); err != nil {
+	if err := c.held(ctx, region, ev, at.path, c.cs.shared); err != nil {
 		return err
 	}
-	return c.proof(ctx, region, ev, at, nil)
+	if err := c.proof(ctx, region, ev); err != nil {
+		return err
+	}
+	return c.alone(ctx, region, ev)
 }
 
 // svcSwapProvidedBy says why the binding at path is not the one impl wrote
@@ -336,7 +533,7 @@ func svcSwapProvidedBy(provider, path, impl string) (string, error) {
 // wants the binding still the one impl wrote; a write whose answer is not
 // measured is retried.
 func (c svcSwapCheck) held(ctx context.Context, region kube.Region, ev Evidence, path, impl string) error {
-	_, err := poll(ctx, c.waits.moved, c.waits.every, func() (bool, string, error) {
+	_, err := poll(ctx, c.waits.served, c.waits.every, func() (bool, string, error) {
 		answer, err := c.bao.overwrite(ctx, region, path)
 		if err != nil {
 			return false, "the second write on " + path + " is not measured: " + err.Error(), nil
@@ -357,331 +554,13 @@ func (c svcSwapCheck) held(ctx context.Context, region kube.Region, ev Evidence,
 	return err
 }
 
-// move is the first commit of a move: the Context at the next epoch on a new
-// Application of to, and the consumer's binding at that path.
-func (c svcSwapCheck) move(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState, from, to string) error {
-	i := strings.LastIndex(at.path, "/e")
-	if i < 0 {
-		return fmt.Errorf("the binding path %q has no epoch", at.path)
-	}
-	epoch, err := strconv.Atoi(at.path[i+2:])
-	if err != nil {
-		return fmt.Errorf("the binding path %q has no epoch", at.path)
-	}
-	at.next = at.path[:i] + "/e" + strconv.Itoa(epoch+1)
-	cs := c.cs
-	at.newHolder = cs.app + "-" + cs.alias + "-e" + strconv.Itoa(epoch+1)
-	ev["from"], ev["to"], ev["holder"], ev["path"], ev["new_holder"], ev["new_path"] = from, to, at.holder, at.path, at.newHolder, at.next
-	consumer, consumerSHA, err := c.git.read(ctx, region, svcSwapIntent(cs.app))
-	if err != nil {
-		return err
-	}
-	old, _, err := c.git.read(ctx, region, svcSwapIntent(at.holder))
-	if err != nil {
-		return err
-	}
-	out, err := c.kubectl(region, ctx, nil, "get", svcSwapBlueprint, to, "-o", "jsonpath={.spec.version}")
-	version := strings.TrimSpace(string(out))
-	if err != nil || version == "" {
-		return fmt.Errorf("the Blueprint %s has no spec.version: %v", to, err)
-	}
-	var moved map[string]any
-	held, _ := kube.Object(old).Get("spec", "parameters", cs.contexts).([]any)
-	for _, b := range held {
-		if e, ok := b.(map[string]any); ok && cs.isContext(e) {
-			moved = svcSwapCopy(e)
-		}
-	}
-	if moved == nil {
-		return fmt.Errorf("the file %s holds no Context of %s", svcSwapIntent(at.holder), cs.app)
-	}
-	binding, _ := moved["binding"].(map[string]any)
-	if binding == nil {
-		binding = map[string]any{}
-	}
-	binding["path"] = at.next
-	moved["binding"] = binding
-	spec, _ := old["spec"].(map[string]any)
-	spec = svcSwapCopy(spec)
-	spec["blueprintRef"] = map[string]any{"name": to, "version": version}
-	spec["parameters"] = map[string]any{cs.contexts: []any{moved}}
-	labels := map[string]any{}
-	if l, ok := kube.Object(old).Get("metadata", "labels").(map[string]any); ok {
-		for k, v := range l {
-			switch v {
-			case from:
-				v = to
-			case at.holder:
-				v = at.newHolder
-			}
-			labels[k] = v
-		}
-	}
-	holder := map[string]any{"apiVersion": old["apiVersion"], "kind": old["kind"],
-		"metadata": map[string]any{"name": at.newHolder, "namespace": cs.org, "labels": labels}, "spec": spec}
-	bind, ok := kube.Object(consumer).Get("spec", "parameters", "bindings", cs.alias).(map[string]any)
-	if !ok {
-		return fmt.Errorf("the file %s has no binding %s", svcSwapIntent(cs.app), cs.alias)
-	}
-	bind["path"] = at.next
-	sha, err := c.git.commit(ctx, region, fmt.Sprintf("%s: the Context of %s at %s on %s, an Application of %s", cs.id, cs.app, at.next, at.newHolder, to),
-		svcSwapFile{op: "create", path: svcSwapIntent(at.newHolder), content: holder},
-		svcSwapFile{op: "update", path: svcSwapIntent(cs.app), sha: consumerSHA, content: consumer})
-	ev["commit"] = sha
-	return err
-}
-
-// switched waits until to has written the binding at the new path and the
-// consumer is bound to the new holder there, wants a second write there
-// refused, then wants a newer function test to pass; every sample wants the
-// binding of from at the old path or the one of to at the new path.
-func (c svcSwapCheck) switched(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState, from, to string) error {
-	if _, err := poll(ctx, c.waits.moved, c.waits.every, func() (bool, string, error) {
-		providers, pending, err := c.sample(ctx, region, ev, at, from, to)
-		if err != nil || pending != "" {
-			return false, pending, err
-		}
-		if pending, err := svcSwapProvidedBy(providers[at.next], at.next, to); err != nil || pending != "" {
-			return false, pending, err
-		}
-		holder, path, pending, err := c.bound(ctx, region, ev, to, from, true)
-		if err != nil || pending != "" {
-			return false, pending, err
-		}
-		if holder != at.newHolder || path != at.next {
-			return false, "", fmt.Errorf("%s is bound through %s at %s; want %s at %s", c.cs.app, holder, path, at.newHolder, at.next)
-		}
-		return true, "", nil
-	}); err != nil {
-		return err
-	}
-	if err := c.held(ctx, region, ev, at.next, to); err != nil {
-		return err
-	}
-	return c.proof(ctx, region, ev, at, func() error {
-		_, _, err := c.sample(ctx, region, ev, at, from, to)
-		return err
-	})
-}
-
-// release is the second commit of a move: the Context leaves the old holder.
-// It waits until the old holder has applied the removal and the old path holds
-// no version, and fails when the binding of to at the new path is gone or
-// replaced.
-func (c svcSwapCheck) release(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState, from, to string) error {
-	old, sha, err := c.git.read(ctx, region, svcSwapIntent(at.holder))
-	if err != nil {
-		return err
-	}
-	cs := c.cs
-	params, _ := kube.Object(old).Get("spec", "parameters").(map[string]any)
-	held, _ := params[cs.contexts].([]any)
-	kept := []any{}
-	for _, b := range held {
-		if e, ok := b.(map[string]any); ok && cs.isContext(e) {
-			continue
-		}
-		kept = append(kept, b)
-	}
-	if params == nil || len(kept) == len(held) {
-		return fmt.Errorf("the file %s holds no Context of %s", svcSwapIntent(at.holder), cs.app)
-	}
-	params[cs.contexts] = kept
-	commit, err := c.git.commit(ctx, region, fmt.Sprintf("%s: the Context of %s leaves %s, an Application of %s", cs.id, cs.app, at.holder, from),
-		svcSwapFile{op: "update", path: svcSwapIntent(at.holder), sha: sha, content: old})
-	ev["commit"] = commit
-	if err != nil {
-		return err
-	}
-	if _, err := poll(ctx, c.waits.moved, c.waits.every, func() (bool, string, error) {
-		providers, pending, err := c.sample(ctx, region, ev, at, from, to)
-		if err != nil || pending != "" {
-			return false, pending, err
-		}
-		if got := providers[at.next]; got != to {
-			return false, "", fmt.Errorf("the removal from %s erased or replaced the binding of %s at %s: its key provider is now %q", from, to, at.next, got)
-		}
-		holder, path, pending, err := c.bound(ctx, region, ev, to, from, false)
-		if err != nil || pending != "" {
-			return false, pending, err
-		}
-		if holder != at.newHolder || path != at.next {
-			return false, "", fmt.Errorf("%s is bound through %s at %s; want %s at %s", cs.app, holder, path, at.newHolder, at.next)
-		}
-		if pending, err := c.removed(ctx, region, ev, at.holder, from); err != nil || pending != "" {
-			return false, pending, err
-		}
-		if got := providers[at.path]; got != "" {
-			return false, fmt.Sprintf("the old path %s is not gone: it still holds a version, key provider %s", at.path, got), nil
-		}
-		return true, "", nil
-	}); err != nil {
-		return err
-	}
-	at.holder, at.path, at.newHolder, at.next = at.newHolder, at.next, "", ""
-	return nil
-}
-
-// sample reads the key provider of the old and the new path. It fails when a
-// path holds a binding another writer wrote, or when neither the old path
-// holds the binding of from nor the new path the one of to; a read that fails
-// is a pending sample.
-func (c svcSwapCheck) sample(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState, from, to string) (map[string]string, string, error) {
-	providers, err := c.bao.providers(ctx, region, at.path, at.next)
-	if err != nil {
-		return nil, err.Error(), nil
-	}
-	ev["providers"] = providers
-	samples, _ := ev["samples"].(int)
-	ev["samples"] = samples + 1
-	for _, p := range []struct{ path, writer string }{{at.path, from}, {at.next, to}} {
-		if got := providers[p.path]; got != "" && got != svcSwapNoProvider && got != p.writer {
-			return nil, "", fmt.Errorf("the binding at %s was written by %q; want none or %s", p.path, got, p.writer)
-		}
-	}
-	if providers[at.path] != from && providers[at.next] != to {
-		return nil, "", fmt.Errorf("neither the binding of %s at %s nor the one of %s at %s is there: %s has no binding", from, at.path, to, at.next, c.cs.app)
-	}
-	return providers, "", nil
-}
-
-func svcSwapCopy(v map[string]any) map[string]any {
-	b, _ := json.Marshal(v)
-	out := map[string]any{}
-	_ = json.Unmarshal(b, &out)
-	return out
-}
-
-// bound reads the Applications of the Organization: the consumer binds the
-// capability at contract v1 under its alias at its binding path, exactly one
-// Application of to holds a Context of the consumer at that path, and, unless
-// moving, none of from does. It returns the holder and the path, or why the
-// move is not visible yet.
-func (c svcSwapCheck) bound(ctx context.Context, region kube.Region, ev Evidence, to, from string, moving bool) (holder, path, pending string, err error) {
-	cs := c.cs
-	out, err := c.kubectl(region, ctx, nil, "-n", cs.org, "get", svcSwapApps, "-o", "json")
-	if err != nil {
-		return "", "", err.Error(), nil
-	}
-	var list struct {
-		Items []kube.Object `json:"items"`
-	}
-	if err := json.Unmarshal(out, &list); err != nil {
-		return "", "", "", fmt.Errorf("the Applications of %s are not JSON: %v", cs.org, err)
-	}
-	var consumer kube.Object
-	holders := map[string][]string{}
-	contexts := map[string]kube.Object{}
-	for _, a := range list.Items {
-		if a.Name() == cs.app {
-			consumer = a
-		}
-		blueprint := a.Str("spec", "blueprintRef", "name")
-		if blueprint != to && blueprint != from {
-			continue
-		}
-		for _, e := range a.Objects("spec", "parameters", cs.contexts) {
-			if cs.isContext(e) {
-				holders[blueprint] = append(holders[blueprint], a.Name())
-				contexts[a.Name()] = e
-			}
-		}
-	}
-	ev["holders"] = holders
-	if consumer == nil {
-		return "", "", "", fmt.Errorf("no Application %s in namespace %s", cs.app, cs.org)
-	}
-	b, _ := consumer.Get("spec", "parameters", "bindings", cs.alias).(map[string]any)
-	bind := kube.Object(b)
-	path = bind.Str("path")
-	ev["binding"] = b
-	if bind.Str("capability") != cs.capability || bind.Str("contract") != "v1" || bind.Str("mountPath") != "/bindings/"+cs.alias || !cs.path().MatchString(path) {
-		return "", "", "", fmt.Errorf("the binding %s of %s is %v; want capability %s, contract v1, mountPath /bindings/%s and a path %s", cs.alias, cs.app, b, cs.capability, cs.alias, cs.path())
-	}
-	switch got := holders[to]; {
-	case len(got) > 1:
-		return "", "", "", fmt.Errorf("%d Applications of %s hold a Context of %s: %v; want one", len(got), to, cs.app, got)
-	case len(got) == 0:
-		return "", "", fmt.Sprintf("no Application of %s holds a Context of %s", to, cs.app), nil
-	case len(holders[from]) > 0 && !moving:
-		return "", "", fmt.Sprintf("%v of %s still hold a Context of %s", holders[from], from, cs.app), nil
-	}
-	holder = holders[to][0]
-	e := contexts[holder]
-	ev["holder"], ev["context"] = holder, map[string]any(e)
-	if e.Str("capability") != cs.capability || e.Str("contract") != "v1" || e.Str("binding", "path") != path {
-		return "", "", "", fmt.Errorf("the Context %s of %s names capability %q contract %q path %q; want %s, v1 and %s", cs.app, holder, e.Str("capability"), e.Str("contract"), e.Str("binding", "path"), cs.capability, path)
-	}
-	return holder, path, "", nil
-}
-
-// removed says why the previous holder, an Application of from, has not
-// applied the removal of the consumer's Context yet, or "" when it has: each
-// of its HelmReleases is Ready at its generation and, for the managed
-// implementation, no composite of the Context is left.
-func (c svcSwapCheck) removed(ctx context.Context, region kube.Region, ev Evidence, holder, from string) (string, error) {
-	cs := c.cs
-	out, err := c.kubectl(region, ctx, nil, "-n", cs.org, "get", svcSwapReleases, "-l", secAppAppLabel+"="+holder, "-o", "json")
-	if err != nil {
-		return err.Error(), nil
-	}
-	var releases struct {
-		Items []kube.Object `json:"items"`
-	}
-	if err := json.Unmarshal(out, &releases); err != nil {
-		return "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", holder, err)
-	}
-	if len(releases.Items) == 0 {
-		return fmt.Sprintf("no HelmRelease labelled %s=%s: the removal of the Context is not measured", secAppAppLabel, holder), nil
-	}
-	for _, hr := range releases.Items {
-		gen, seen := hr.Int("metadata", "generation"), hr.Int("status", "observedGeneration")
-		status, _, message, _ := hr.Condition("Ready")
-		switch {
-		case hr.Str("metadata", "deletionTimestamp") != "":
-			return hr.Name() + " is being deleted", nil
-		case gen != seen:
-			return fmt.Sprintf("%s has applied generation %d of %d", hr.Name(), seen, gen), nil
-		case status != "True":
-			return fmt.Sprintf("%s is not Ready: %s", hr.Name(), nonEmpty(message, "no Ready condition")), nil
-		}
-	}
-	if from != cs.managed {
-		return "", nil
-	}
-	out, err = c.kubectl(region, ctx, nil, "get", cs.left.resource, "-A", "-l", cs.left.selector, "-o", "json")
-	if err != nil {
-		return err.Error(), nil
-	}
-	var composites struct {
-		Items []kube.Object `json:"items"`
-	}
-	if err := json.Unmarshal(out, &composites); err != nil {
-		return "", fmt.Errorf("the %ss of %s are not JSON: %v", cs.left.kind, cs.org, err)
-	}
-	for _, left := range composites.Items {
-		if cs.left.of != nil && !cs.left.of(cs, left) {
-			continue
-		}
-		ev[cs.left.evidence] = left.Namespace() + "/" + left.Name()
-		return fmt.Sprintf("the %s %s/%s of the Context is still there", cs.left.kind, left.Namespace(), left.Name()), nil
-	}
-	return "", nil
-}
-
 // proof waits until every HelmRelease of the consumer has a function test
-// result in a revision newer than the one in at, and wants each to pass;
-// sample, when set, runs at each poll and fails the proof. It leaves the
-// revisions in at.
-func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence, at *svcSwapState, sample func() error) error {
-	results, revisions := map[string]string{}, map[string]int{}
-	ev["function_tests"], ev["revisions"] = results, revisions
+// result and wants each to pass; a HelmRelease of the consumer with a
+// dependsOn fails it: a consumer of a shared instance waits on its mount.
+func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence) error {
+	results := map[string]string{}
+	ev["function_tests"] = results
 	_, err := poll(ctx, c.waits.proof, c.waits.every, func() (bool, string, error) {
-		if sample != nil {
-			if err := sample(); err != nil {
-				return false, "", err
-			}
-		}
 		out, err := c.kubectl(region, ctx, nil, "-n", c.cs.org, "get", svcSwapReleases, "-l", secAppAppLabel+"="+c.cs.app, "-o", "json")
 		if err != nil {
 			return false, err.Error(), nil
@@ -697,14 +576,8 @@ func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence
 		}
 		pending := ""
 		for _, hr := range list.Items {
-			revision := 0
-			if history := hr.Objects("status", "history"); len(history) > 0 {
-				revision = history[0].Int("version")
-			}
-			revisions[hr.Name()] = revision
-			if before, seen := at.revisions[hr.Name()]; seen && revision <= before {
-				pending = fmt.Sprintf("%s is at revision %d, not newer than %d before the move", hr.Name(), revision, before)
-				continue
+			if deps := hr.Objects("spec", "dependsOn"); len(deps) > 0 {
+				return false, "", fmt.Errorf("the HelmRelease %s of %s depends on %v; a consumer of a shared instance has no dependsOn", hr.Name(), c.cs.app, deps)
 			}
 			result, why := proofOf(hr)
 			results[hr.Name()] = nonEmpty(why, result)
@@ -718,14 +591,70 @@ func (c svcSwapCheck) proof(ctx context.Context, region kube.Region, ev Evidence
 		}
 		return pending == "", pending, nil
 	})
-	if err == nil {
-		at.revisions = revisions
-	}
 	return err
 }
 
-// svcSwapGitHost reads and commits through catalyst-api, with its Git host
-// and token; a file read is decoded from YAML by kubectl on the client side.
+// alone wants the consumer the one Application of the case in the
+// Organization's namespace and no Application of the shared implementation:
+// the instance is the one of the kit or of the module.
+func (c svcSwapCheck) alone(ctx context.Context, region kube.Region, ev Evidence) error {
+	out, err := c.kubectl(region, ctx, nil, "-n", c.cs.org, "get", svcSwapApps, "-o", "json")
+	if err != nil {
+		return fmt.Errorf("the Applications of %s: %v", c.cs.org, err)
+	}
+	var list struct {
+		Items []kube.Object `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return fmt.Errorf("the Applications of %s are not JSON: %v", c.cs.org, err)
+	}
+	consumer := false
+	var names []string
+	for _, app := range list.Items {
+		names = append(names, app.Name())
+		switch bp := app.Str("spec", "blueprintRef", "name"); {
+		case bp == c.cs.shared:
+			return fmt.Errorf("the Application %s of %s is in namespace %s; a shared implementation has no Application of its own", app.Name(), c.cs.shared, c.cs.org)
+		case app.Name() == c.cs.app && bp == c.cs.consumer:
+			consumer = true
+		}
+	}
+	ev["applications"] = names
+	if !consumer {
+		return fmt.Errorf("no Application %s of %s in namespace %s", c.cs.app, c.cs.consumer, c.cs.org)
+	}
+	return nil
+}
+
+// listed waits until the catalogue's read route shows the consumer's binding
+// with its section in place, by the shared implementation at the path.
+func (c svcSwapCheck) listed(ctx context.Context, cc *CheckContext, ev Evidence, at *svcSwapState) error {
+	cs := c.cs
+	_, err := poll(ctx, c.waits.served, c.waits.every, func() (bool, string, error) {
+		bindings, err := c.catalogue(ctx, cc, cs.capability, cs.org)
+		if err != nil {
+			return false, "the catalogue's read route: " + err.Error(), nil
+		}
+		ev["catalogue"] = bindings
+		for _, b := range bindings {
+			if b.Application != cs.app || b.Alias != cs.alias {
+				continue
+			}
+			if b.Implementation != cs.shared || b.Path != at.path {
+				return false, "", fmt.Errorf("the catalogue shows the binding %s of %s by %q at %q; want %s at %s", cs.alias, cs.app, b.Implementation, b.Path, cs.shared, at.path)
+			}
+			if !b.SectionInPlace {
+				return false, fmt.Sprintf("the catalogue shows the binding %s of %s with sectionInPlace false", cs.alias, cs.app), nil
+			}
+			return true, "", nil
+		}
+		return false, fmt.Sprintf("the catalogue of %s shows no binding %s of %s for %s", cs.capability, cs.alias, cs.app, cs.org), nil
+	})
+	return err
+}
+
+// svcSwapGitHost reads through catalyst-api, with its Git host and token; a
+// file read is decoded from YAML by kubectl on the client side.
 type svcSwapGitHost struct {
 	kubectl kubectlFunc
 	cs      svcSwapCase
@@ -760,49 +689,6 @@ func (g svcSwapGitHost) read(ctx context.Context, region kube.Region, path strin
 		return nil, "", fmt.Errorf("read %s: %v", path, err)
 	}
 	return doc, file.SHA, nil
-}
-
-func (g svcSwapGitHost) commit(ctx context.Context, region kube.Region, message string, files ...svcSwapFile) (string, error) {
-	type change struct {
-		Operation string `json:"operation"`
-		Path      string `json:"path"`
-		Content   string `json:"content,omitempty"`
-		SHA       string `json:"sha,omitempty"`
-	}
-	req := struct {
-		Branch  string   `json:"branch"`
-		Message string   `json:"message"`
-		Files   []change `json:"files"`
-	}{Branch: "main", Message: message}
-	for _, f := range files {
-		ch := change{Operation: f.op, Path: f.path, SHA: f.sha}
-		if f.content != nil {
-			doc, err := json.MarshalIndent(f.content, "", "  ")
-			if err != nil {
-				return "", err
-			}
-			ch.Content = base64.StdEncoding.EncodeToString(append(doc, '\n'))
-		}
-		req.Files = append(req.Files, ch)
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return "", err
-	}
-	out, err := g.kubectl(region, ctx, bytes.NewReader(body), "-n", "catalyst-system", "exec", "-i", "deploy/catalyst-api", "--", "sh", "-c", svcSwapWriteIn(g.cs.org))
-	if err != nil {
-		return "", fmt.Errorf("commit to %s/%s: %v", g.cs.org, intentRepoName, err)
-	}
-	answer, status := cldG04Status(out)
-	var done struct {
-		Commit struct {
-			SHA string `json:"sha"`
-		} `json:"commit"`
-	}
-	if status != "201" || json.Unmarshal(answer, &done) != nil || done.Commit.SHA == "" {
-		return "", fmt.Errorf("commit to %s/%s: HTTP %s %s", g.cs.org, intentRepoName, status, cldG04Short(answer))
-	}
-	return done.Commit.SHA, nil
 }
 
 // svcSwapBao calls OpenBao in a running server pod: it reads the key provider

@@ -63,6 +63,9 @@ type Resolved struct {
 	Implementation capability.Implementation
 	// Context holds the contract's contextFields, defaults filled in.
 	Context map[string]interface{}
+	// Placement is where the implementation's instance lives; Shared() means one shared instance per region,
+	// which the consumer reaches through its Organization's section of the module's ConfigMap (shared.go).
+	Placement capability.Placement
 }
 
 // embeddedIndex is the capability index of this binary, internal/catalog/capabilities.json.
@@ -127,7 +130,13 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 			// A cloud-native implementation is offered only where the cloud profile of this Sovereign
 			// says the cloud offers its service (spec.services).
 			avail := capability.FromCloudProfile(ctx, idx, ProvidersDir, cloudprofile.InstallationFromCluster(client))
-			reg = capability.NewRegistry(idx, bps, nil, avail)
+			// The sovereign-admin's catalogue choices (spec.catalog.capabilities of the Sovereign object)
+			// narrow what is offered and name the default.
+			sov, err := SelfSovereign(ctx, client)
+			if err != nil {
+				return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: "sovereign-unavailable", Message: err.Error()}
+			}
+			reg = capability.NewRegistry(idx, bps, sov, avail)
 		}
 		impl, err := reg.Resolve(sel.Capability, sel.Implementation)
 		if errors.Is(err, capability.ErrWrongCapability) {
@@ -147,7 +156,8 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 		if err != nil {
 			return nil, refuse("context-field-invalid", "backing[%d]: %v", i, err)
 		}
-		out[i] = &Resolved{Requirement: req, Implementation: impl, Context: values}
+		pl, _ := idx.Placement(sel.Capability, impl.Blueprint)
+		out[i] = &Resolved{Requirement: req, Implementation: impl, Context: values, Placement: pl}
 	}
 	return out, nil
 }
@@ -300,7 +310,25 @@ func Write(app map[string]interface{}, bindings map[string]interface{}) error {
 var (
 	blueprintsV1       = schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1", Resource: "blueprints"}
 	blueprintsV1alpha1 = schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "blueprints"}
+	sovereigns         = schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "sovereigns"}
 )
+
+// SelfSovereign reads the Sovereign object of this cluster (sovereign-self), the source of the catalogue
+// choices. A cluster without one (or without the kind) answers nil: every installed implementation stays
+// offered.
+func SelfSovereign(ctx context.Context, client dynamic.Interface) (*unstructured.Unstructured, error) {
+	if client == nil {
+		return nil, errors.New("read the Sovereign object: no cluster client")
+	}
+	obj, err := client.Resource(sovereigns).Get(ctx, "sovereign-self", metav1.GetOptions{})
+	if err != nil && (apierrors.IsNotFound(err) || strings.Contains(err.Error(), "could not find the requested resource")) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Sovereign object: %w", err)
+	}
+	return obj, nil
+}
 
 // ListBlueprints lists every Blueprint object of the cluster, v1, or v1alpha1 where v1 is not served: the
 // input of the capability registry.

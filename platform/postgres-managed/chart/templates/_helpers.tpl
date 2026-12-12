@@ -1,5 +1,5 @@
 {{- /*
-postgresManaged.contexts: the checked Contexts of .Values.databases as a JSON list. Each element:
+postgresManaged.contexts: the checked Contexts of postgresManaged.entries as a JSON list. Each element:
 key (<consumer namespace>/<name>/<alias>), name, alias, namespace, path and role. The render fails
 on an entry that is not a Context of postgres v1, on a binding path that is not the consumer's own,
 on a Context listed twice, on two Contexts of one consumer namespace and alias (their consumers
@@ -12,15 +12,44 @@ database. A role that would start with a digit or with pg gets the prefix c_: th
 a database or owner that starts with pg. The digest keeps every role apart from the names the cloud
 keeps (root, rdsadmin, postgres, template0, ...), none of which ends in _ and 8 hex.
 */ -}}
+{{- /*
+postgresManaged.entries: .Values.databases, then the Organizations' sections of
+.Values.organizationContexts (<Organization> -> <consumer namespace> -> list of Contexts), as a JSON
+list of [place, entry, section namespace]; the section namespace is empty for databases.
+*/ -}}
+{{- define "postgresManaged.entries" -}}
+{{- $out := list }}
+{{- range $i, $e := (.Values.databases | default list) }}
+{{- $out = append $out (list (printf "databases[%d]" $i) $e "") }}
+{{- end }}
+{{- $oc := .Values.organizationContexts | default dict }}
+{{- if not (kindIs "map" $oc) }}{{ fail "bp-postgres-managed: organizationContexts is not a map" }}{{ end }}
+{{- range $org := (keys $oc | sortAlpha) }}
+{{- $byNs := get $oc $org }}
+{{- if not (kindIs "map" $byNs) }}{{ fail (printf "bp-postgres-managed: organizationContexts.%s is not a map" $org) }}{{ end }}
+{{- range $ns := (keys $byNs | sortAlpha) }}
+{{- $l := get $byNs $ns }}
+{{- if not (kindIs "slice" $l) }}{{ fail (printf "bp-postgres-managed: organizationContexts.%s.%s is not a list" $org $ns) }}{{ end }}
+{{- range $j, $e := $l }}
+{{- $out = append $out (list (printf "organizationContexts.%s.%s[%d]" $org $ns $j) $e $ns) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
+{{- /* postgresManaged.contexts reads postgresManaged.entries: .Values.databases, then the Organizations'
+sections of .Values.organizationContexts, concatenated; the limit of 64 counts both. */ -}}
 {{- define "postgresManaged.contexts" -}}
 {{- $out := list }}
 {{- $seen := dict }}
 {{- $bound := dict }}
 {{- $dns := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }}
-{{- $all := .Values.databases | default list }}
-{{- if gt (len $all) 64 }}{{ fail (printf "bp-postgres-managed: databases has %d Contexts, more than 64, the most one PostgresInstance holds" (len $all)) }}{{ end }}
-{{- range $i, $e := $all }}
-{{- $at := printf "bp-postgres-managed: databases[%d]" $i }}
+{{- $all := include "postgresManaged.entries" . | fromJsonArray }}
+{{- if gt (len $all) 64 }}{{ fail (printf "bp-postgres-managed: databases and organizationContexts have %d Contexts, more than 64, the most one PostgresInstance holds" (len $all)) }}{{ end }}
+{{- range $p := $all }}
+{{- $at := printf "bp-postgres-managed: %s" (index $p 0) }}
+{{- $e := index $p 1 }}
 {{- if not (kindIs "map" $e) }}{{ fail (printf "%s is not a map" $at) }}{{ end }}
 {{- $name := toString ($e.name | default "") }}
 {{- if not (regexMatch $dns $name) }}{{ fail (printf "%s: name %q is not an Application name" $at $name) }}{{ end }}
@@ -32,6 +61,7 @@ keeps (root, rdsadmin, postgres, template0, ...), none of which ends in _ and 8 
 {{- if not (kindIs "map" $consumer) }}{{ fail (printf "%s: consumer is not a map" $at) }}{{ end }}
 {{- $ns := toString ($consumer.namespace | default "") }}
 {{- if not (regexMatch $dns $ns) }}{{ fail (printf "%s: consumer.namespace %q is not a namespace" $at $ns) }}{{ end }}
+{{- if and (index $p 2) (ne (index $p 2) $ns) }}{{ fail (printf "%s: consumer.namespace %q is not the section's namespace %s" $at $ns (index $p 2)) }}{{ end }}
 {{- $binding := $e.binding | default dict }}
 {{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end }}
 {{- $path := toString ($binding.path | default "") }}

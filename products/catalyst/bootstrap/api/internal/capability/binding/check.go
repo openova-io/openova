@@ -1,0 +1,272 @@
+package binding
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
+)
+
+// The rules a Context meets in the chart of its shared implementation (templates/_helpers.tpl of
+// platform/object-bucket/chart, platform/object-bucket-managed/chart and platform/postgres-managed/chart). One
+// render serves every Context of a shared section, so a Context the chart refuses would stop all of them; the
+// install route applies these rules before its commit instead. The contract file of the capability holds each
+// chart's variable part (spec.implementations[].contexts). The cases of tests/contexts.json of
+// platform/object-bucket/chart (object-storage) and platform/postgres-managed/chart (postgres) are the one
+// source of both sides: the charts' render tests and this package's test read them, so a rule changed on one
+// side only fails a test.
+
+var (
+	dnsLabel  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+	aliasRule = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+)
+
+// contextRule finds the placement of implementation whose chart has rules in the capability index
+// (spec.implementations[].contexts of the contract files) and the capability it serves; false when none has.
+func contextRule(implementation string) (capability.Placement, string, bool, error) {
+	idx, err := embeddedIndex()
+	if err != nil {
+		return capability.Placement{}, "", false, fmt.Errorf("the capability index: %w", err)
+	}
+	for _, c := range idx.Capabilities() {
+		if p, ok := idx.Placement(c, implementation); ok && p.Contexts != nil {
+			return p, c, true, nil
+		}
+	}
+	return capability.Placement{}, "", false, nil
+}
+
+// CheckContext answers the message of the chart of implementation for the first of its rules entry breaks, in
+// the chart's order, and nil when the chart renders entry. An implementation with no such chart has no rule.
+func CheckContext(implementation string, entry map[string]interface{}) error {
+	return checkContext(implementation, entry, "")
+}
+
+// CheckDocument answers the message of the chart of implementation, without its prefix, for the first rule a
+// release in namespace release breaks with own (the chart's own list of Contexts) and sections (its
+// organizationContexts: <Organization> -> <consumer namespace> -> list of Contexts), in the chart's order: the
+// shape of the document, the most Contexts one release holds, every Context in its place (CheckContext, its
+// section's namespace, a Context listed twice, two Contexts of one binding path) and the release's namespace.
+// nil: the chart renders the document. The projection checks every document before it writes it, so one
+// Organization's section never fails the release that serves every Organization.
+func CheckDocument(implementation, release string, own []interface{}, sections interface{}) error {
+	p, _, ok, err := contextRule(implementation)
+	if err != nil || !ok {
+		return err
+	}
+	rule := *p.Contexts
+	type place struct {
+		at, section string
+		entry       interface{}
+	}
+	var all []place
+	for i, e := range own {
+		all = append(all, place{fmt.Sprintf("%s[%d]", rule.List, i), "", e})
+	}
+	oc, isMap := orDict(sections).(map[string]interface{})
+	if !isMap {
+		return fmt.Errorf("organizationContexts is not a map")
+	}
+	for _, org := range sortedKeys(oc) {
+		byNs, isMap := oc[org].(map[string]interface{})
+		if !isMap {
+			return fmt.Errorf("organizationContexts.%s is not a map", org)
+		}
+		for _, ns := range sortedKeys(byNs) {
+			l, isList := byNs[ns].([]interface{})
+			if !isList {
+				return fmt.Errorf("organizationContexts.%s.%s is not a list", org, ns)
+			}
+			for j, e := range l {
+				all = append(all, place{fmt.Sprintf("organizationContexts.%s.%s[%d]", org, ns, j), ns, e})
+			}
+		}
+	}
+	if rule.MaxContexts > 0 && len(all) > rule.MaxContexts {
+		return fmt.Errorf("%s and organizationContexts have %d Contexts, more than %d, %s", rule.List, len(all), rule.MaxContexts, rule.MaxReason)
+	}
+	seen := map[string]bool{}
+	bound := map[string]string{}
+	for _, c := range all {
+		e, isMap := c.entry.(map[string]interface{})
+		if !isMap {
+			return fmt.Errorf("%s is not a map", c.at)
+		}
+		if err := checkContext(implementation, e, c.section); err != nil {
+			return fmt.Errorf("%s: %w", c.at, err)
+		}
+		key, stem := contextKey(e)
+		if seen[key] {
+			return fmt.Errorf("%s: the Context %s is listed twice", c.at, key)
+		}
+		seen[key] = true
+		if holder, taken := bound[stem]; taken && rule.OneBindingPerStem {
+			return fmt.Errorf("%s: the Context %s is bound to %s, the binding of the Context %s: two consumers of one binding path read each other's credentials", c.at, key, stem, holder)
+		}
+		bound[stem] = key
+	}
+	if len(all) > 0 && release != p.Namespace {
+		return fmt.Errorf("a release with Contexts runs in namespace %s (%s), not %s", p.Namespace, rule.NamespaceValue, release)
+	}
+	return nil
+}
+
+// contextKey answers the key of a Context in its chart (<consumer namespace>/<name>/<alias>) and the stem of its
+// binding path (mounted/data/<consumer namespace>/shared/binding-<alias>).
+func contextKey(entry map[string]interface{}) (string, string) {
+	ns := text(orDict(entry["consumer"]).(map[string]interface{})["namespace"])
+	alias := text(entry["alias"])
+	return ns + "/" + text(entry["name"]) + "/" + alias, "mounted/data/" + ns + "/shared/binding-" + alias
+}
+
+func sortedKeys(m map[string]interface{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// checkContext is CheckContext of an entry of the section of consumer namespace section; empty: the chart's
+// own list, which has no section.
+func checkContext(implementation string, entry map[string]interface{}, section string) error {
+	p, served, ok, err := contextRule(implementation)
+	if err != nil || !ok {
+		return err
+	}
+	rule := *p.Contexts
+	name := text(entry["name"])
+	if !dnsLabel.MatchString(name) {
+		return fmt.Errorf("name %q is not an Application name", name)
+	}
+	if c := text(entry["capability"]); c != served {
+		return fmt.Errorf("capability %q, want %s", c, served)
+	}
+	if c := text(entry["contract"]); c != "v1" {
+		return fmt.Errorf("contract %q, want v1", c)
+	}
+	alias := text(entry["alias"])
+	if !aliasRule.MatchString(alias) {
+		return fmt.Errorf("alias %q is not an alias", alias)
+	}
+	consumer, ok := orDict(entry["consumer"]).(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("consumer is not a map")
+	}
+	ns := text(consumer["namespace"])
+	if !dnsLabel.MatchString(ns) {
+		return fmt.Errorf("consumer.namespace %q is not a namespace", ns)
+	}
+	if section != "" && section != ns {
+		return fmt.Errorf("consumer.namespace %q is not the section's namespace %s", ns, section)
+	}
+	b, ok := orDict(entry["binding"]).(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("binding is not a map")
+	}
+	// ns and alias passed the two rules above, so neither holds a character a pattern reads.
+	path := text(b["path"])
+	if !regexp.MustCompile(fmt.Sprintf("^mounted/data/%s/shared/binding-%s/%s$", ns, alias, rule.Epoch)).MatchString(path) {
+		return fmt.Errorf("binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>", path, ns, alias)
+	}
+	if rule.RetentionLimit == "" {
+		return nil
+	}
+	versioning := false
+	if v, has := entry["versioning"]; has {
+		bv, isBool := v.(bool)
+		if !isBool {
+			return fmt.Errorf("versioning %v is not true or false", v)
+		}
+		versioning = bv
+	}
+	var days int64
+	if v, has := entry["retentionDays"]; has {
+		var r float64
+		switch n := v.(type) {
+		case float64:
+			r = n
+		case int:
+			r = float64(n)
+		case int64:
+			r = float64(n)
+		default:
+			return fmt.Errorf("retentionDays %v is not a number", v)
+		}
+		if r < 0 || r != float64(int64(r)) {
+			return fmt.Errorf("retentionDays %v is not a whole number of days, 0 or more", v)
+		}
+		if r > 255 {
+			return fmt.Errorf("retentionDays %v is more than 255, %s", v, rule.RetentionLimit)
+		}
+		days = int64(r)
+	}
+	if rule.Exclusive && versioning && days > 0 {
+		return fmt.Errorf("versioning true with retentionDays %d is not offered: a bucket that keeps every version does not expire objects; choose one", days)
+	}
+	return nil
+}
+
+// CheckBeforeCommit is CheckContext of entry as the commit writes it: the commit replaces the pending epoch of
+// the binding path ContextEntry writes by an epoch of the Organization, of the shape e<N> the chart requires.
+func CheckBeforeCommit(r *Resolved, implementation, consumerNS string, entry map[string]interface{}) error {
+	if r == nil {
+		return CheckContext(implementation, entry)
+	}
+	committed := make(map[string]interface{}, len(entry))
+	for k, v := range entry {
+		committed[k] = v
+	}
+	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == PendingPath(consumerNS, r.Alias, r.Capability) {
+		nb := make(map[string]interface{}, len(b))
+		for k, v := range b {
+			nb[k] = v
+		}
+		nb["path"] = Path(consumerNS, r.Alias, 1)
+		committed["binding"] = nb
+	}
+	return CheckContext(implementation, committed)
+}
+
+// empty is the template function default's test: a value it replaces.
+func empty(v interface{}) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return x == ""
+	case bool:
+		return !x
+	case float64:
+		return x == 0
+	case int:
+		return x == 0
+	case int64:
+		return x == 0
+	case map[string]interface{}:
+		return len(x) == 0
+	case []interface{}:
+		return len(x) == 0
+	}
+	return false
+}
+
+// text is the chart's toString (v | default ""); orDict is its (v | default dict).
+func text(v interface{}) string {
+	if empty(v) {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func orDict(v interface{}) interface{} {
+	if empty(v) {
+		return map[string]interface{}{}
+	}
+	return v
+}

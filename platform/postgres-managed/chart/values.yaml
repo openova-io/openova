@@ -5,7 +5,7 @@
 # databases and the roles and writes each binding.
 
 # The Contexts of this Application, in the canonical shape the install API writes into
-# spec.parameters.databases. Nothing else writes this list. At most 64.
+# spec.parameters.databases. Nothing else writes this list. At most 64, counted with organizationContexts.
 #   - name: <consumer Application>              the database and its owner are <name>_<8 hex>
 #     capability: postgres                      must be postgres
 #     contract: v1                              must be v1
@@ -14,6 +14,12 @@
 #     binding:
 #       path: mounted/data/<consumer.namespace>/shared/binding-<alias>/e<N>
 databases: []
+
+# The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
+# list of entries of the shape above. The catalogue route writes each Organization's section to the
+# flux-system ConfigMap the release reads under this key (valuesFrom, optional); an entry's
+# consumer.namespace is its section's namespace. The chart concatenates it after databases.
+organizationContexts: {}
 
 # The server, the fields of the definition PostgresInstance. The render refuses what the definition
 # refuses. version and region never change once the server is made; storageGiB only grows;

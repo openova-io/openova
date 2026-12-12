@@ -156,7 +156,8 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 		if shapeErr := body.ValidateShape(); shapeErr != nil {
 			return out, fmt.Errorf("initial application %s: %s", app.Name, shapeErr.Message)
 		}
-		_, _, err := h.createApplicationInstance(ctx, client, &body, "", new(intent.Outcome))
+		var done intent.Outcome
+		_, _, err := h.createApplicationInstance(ctx, client, &body, "", &done)
 		var cerr *refError
 		if err != nil && !errors.As(err, &cerr) {
 			// CTL-162 — the commit failed, or the routes are not adopted
@@ -165,6 +166,8 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 			cerr = &refError{Status: status, Code: fmt.Sprint(refusal["error"]), Message: err.Error()}
 		}
 		switch {
+		case err == nil && done.Noop: // the same request found its record of an earlier pass
+			out.Present = append(out.Present, name)
 		case err == nil:
 			out.Committed = append(out.Committed, name)
 		case cerr.Status == http.StatusConflict && (cerr.Code == string(admission.CodeNameCollision) ||

@@ -34,6 +34,9 @@ spec:
   title: Object storage
   defaultImplementation: bp-object-bucket
   compositeKind: ObjectBucket
+  implementations:
+    - {blueprint: bp-object-bucket-managed, namespace: catalyst-infra, sharedInstance: bp-object-bucket-managed, module: object-bucket-managed}
+    - {blueprint: bp-object-bucket, namespace: seaweedfs, sharedInstance: bp-object-bucket, module: object-bucket}
   contracts:
     - version: v1
       status: current

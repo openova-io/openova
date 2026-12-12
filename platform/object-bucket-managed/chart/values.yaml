@@ -17,6 +17,12 @@
 #     retentionDays: 0                          context field; 0 = objects never expire, at most 255
 buckets: []
 
+# The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
+# list of entries of the shape above. The catalogue route writes each Organization's section to the
+# flux-system ConfigMap the release reads under this key (valuesFrom, optional); an entry's
+# consumer.namespace is its section's namespace. The chart concatenates it after buckets.
+organizationContexts: {}
+
 # The release must run in this namespace when it has a Context: an ObjectBucket lives in the
 # namespace of the pack's variable files, where its Composition puts the Workspace.
 namespace: catalyst-infra

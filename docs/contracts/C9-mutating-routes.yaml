@@ -48,6 +48,7 @@ routes:
   - {component: catalyst-api, method: POST, path: "/api/v1/auth/session", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/auth/test-session", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/billing/purchase", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: catalyst-api, method: PUT, path: "/api/v1/catalog/policy", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: PUT, path: "/api/v1/catalog/{name}/iac", today: G, writeClass: git, operation: "", disposition: migrate, batch: G, package: CTL-240, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/credentials/object-storage/validate", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/credentials/validate", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}

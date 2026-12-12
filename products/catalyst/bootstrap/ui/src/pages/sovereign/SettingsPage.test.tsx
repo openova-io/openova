@@ -165,6 +165,8 @@ const ALL_SECTIONS = [
   // #6723: the console left-menu mapping is an anchored section next to
   // Marketplace (never a sub-route or a Settings sub-nav child).
   'menu',
+  // SVC-300: the catalogue choices are an anchored section next to Menu.
+  'capabilities',
   'notifications',
   'members',
   'danger-zone',

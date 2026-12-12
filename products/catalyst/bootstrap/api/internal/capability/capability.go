@@ -59,14 +59,55 @@ type Requirement struct {
 	Optional   bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
 
+// ConsumerNamespace is the Placement namespace of an implementation whose instance lives in the consumer's
+// own namespace (bp-postgres).
+const ConsumerNamespace = "consumer"
+
+// Placement is where the instance of one implementation lives (spec.implementations of the contract file).
+// A fixed Namespace is the namespace the chart requires of a release with Contexts: the implementation has ONE
+// shared instance per region, the flux-system HelmRelease SharedInstance, and the Organizations' Contexts reach
+// it through the region-platform module Module. ConsumerNamespace: one instance per consumer namespace.
+// InstanceInModule: no bootstrap-kit slot installs the shared instance; the install route writes its HelmRelease
+// once into Module, installing the chart from the flux-system HelmRepository ChartRepository. Contexts: the
+// rules the chart applies to every Context of the shared section; nil when the chart has none.
+type Placement struct {
+	Blueprint        string       `json:"blueprint"`
+	Namespace        string       `json:"namespace"`
+	SharedInstance   string       `json:"sharedInstance,omitempty"`
+	Module           string       `json:"module,omitempty"`
+	InstanceInModule bool         `json:"instanceInModule,omitempty"`
+	ChartRepository  string       `json:"chartRepository,omitempty"`
+	Contexts         *ContextRule `json:"contexts,omitempty"`
+}
+
+// ContextRule is one chart's rules for a Context: the pattern of the epoch its binding path rule accepts, the
+// end of its message for a retention above 255 days (empty: the chart reads no versioning and no retention)
+// and whether versioning excludes a retention; and its rules over the whole document: the values key of its own
+// list of Contexts and of its namespace, the most Contexts one release holds (0: no maximum) with the end of
+// its message, and whether two Contexts of one consumer namespace and alias (one binding path) are refused.
+type ContextRule struct {
+	Epoch             string `json:"epoch"`
+	RetentionLimit    string `json:"retentionLimit,omitempty"`
+	Exclusive         bool   `json:"exclusive,omitempty"`
+	List              string `json:"list"`
+	NamespaceValue    string `json:"namespaceValue"`
+	MaxContexts       int    `json:"maxContexts,omitempty"`
+	MaxReason         string `json:"maxReason,omitempty"`
+	OneBindingPerStem bool   `json:"oneBindingPerStem,omitempty"`
+}
+
+// Shared reports whether the implementation has one shared instance in a fixed namespace.
+func (p Placement) Shared() bool { return p.Namespace != "" && p.Namespace != ConsumerNamespace }
+
 // entry is one capability of capabilities.json.
 type entry struct {
-	Name                  string     `json:"name"`
-	Title                 string     `json:"title"`
-	DefaultImplementation string     `json:"defaultImplementation"`
-	CompositeKind         string     `json:"compositeKind,omitempty"`
-	Contracts             []Contract `json:"contracts"`
-	Providers             []Provider `json:"providers"`
+	Name                  string      `json:"name"`
+	Title                 string      `json:"title"`
+	DefaultImplementation string      `json:"defaultImplementation"`
+	CompositeKind         string      `json:"compositeKind,omitempty"`
+	Contracts             []Contract  `json:"contracts"`
+	Providers             []Provider  `json:"providers"`
+	Implementations       []Placement `json:"implementations"`
 }
 
 // file is the whole of capabilities.json.
@@ -90,6 +131,11 @@ type Index interface {
 	// CompositeKind returns the kind of the capability's composite resource (ObjectBucket); empty for an
 	// unknown capability or one without a composite.
 	CompositeKind(capability string) string
+	// Placement returns where the instance of one implementation of a capability lives; false when the
+	// contract file declares none for that Blueprint.
+	Placement(capability, blueprint string) (Placement, bool)
+	// Placements returns the placement of every implementation of a capability, in the contract file's order.
+	Placements(capability string) []Placement
 }
 
 type index struct {
@@ -162,6 +208,19 @@ func (x *index) DefaultImplementation(capability string) string {
 func (x *index) Title(capability string) string { return x.byName[capability].Title }
 
 func (x *index) CompositeKind(capability string) string { return x.byName[capability].CompositeKind }
+
+func (x *index) Placement(capability, blueprint string) (Placement, bool) {
+	for _, p := range x.byName[capability].Implementations {
+		if p.Blueprint == blueprint {
+			return p, true
+		}
+	}
+	return Placement{}, false
+}
+
+func (x *index) Placements(capability string) []Placement {
+	return append([]Placement(nil), x.byName[capability].Implementations...)
+}
 
 // versionNumber is N of a contract version vN; 0 when it is not of that form.
 func versionNumber(v string) int {
