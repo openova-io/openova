@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-object-bucket
-version: 0.1.1
+version: 0.1.2
 appVersion: "4.22"
 description: |
   The in-cluster implementation of capability object-storage, contract v1
