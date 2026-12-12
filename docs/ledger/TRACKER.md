@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-12T05:15:03Z` |
+| Last refreshed | `2026-12-12T05:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9783](https://github.com/openova-io/openova/issues/9783) | ACC-107 Broker, tunnel and client page: a pod session from the browser | Other |
 | [#9789](https://github.com/openova-io/openova/issues/9789) | CTL-415 Identity values reach every Application of a customer Organization | Other |
 | [#9793](https://github.com/openova-io/openova/issues/9793) | CLD-173 Facts for unit modules: day2_facts, the facts ConfigMap, the join token | Other |
 | [#9794](https://github.com/openova-io/openova/issues/9794) | CLD-181 Hetzner pack: inventory by name prefix | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10263](https://github.com/openova-io/openova/issues/10263) | PRD-308 Route that stores a user-supplied credential for an Application | Other |
 | [#10267](https://github.com/openova-io/openova/issues/10267) | AIP-204 The agent platform's cluster mode in the kit, and the writer of an Organ | Other |
 | [#10273](https://github.com/openova-io/openova/issues/10273) | PRD-301 MCP tools for agents | Other |
+| [#10297](https://github.com/openova-io/openova/issues/10297) | CMP-156 Machine reports in the read model | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-12T05:23 | [#10296](https://github.com/openova-io/openova/pull/10296) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:28 | [#10295](https://github.com/openova-io/openova/pull/10295) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:26 | [#10294](https://github.com/openova-io/openova/pull/10294) | #7087 | docs(ledger): plan update |
 | 2026-12-12T04:11 | [#10293](https://github.com/openova-io/openova/pull/10293) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-11T23:08 | [#10264](https://github.com/openova-io/openova/pull/10264) | #10263 | feat(api): route that stores a user-supplied credential for  |
 | 2026-12-11T20:07 | [#10262](https://github.com/openova-io/openova/pull/10262) | #7087 | docs(ledger): plan update |
 | 2026-12-11T19:48 | [#10261](https://github.com/openova-io/openova/pull/10261) | #7087 | docs(ledger): plan update |
-| 2026-12-11T19:14 | [#10260](https://github.com/openova-io/openova/pull/10260) | #7087 | docs(ledger): plan update |
 
 ---
 
