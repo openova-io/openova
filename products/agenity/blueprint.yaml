@@ -56,6 +56,9 @@ spec:
   visibility: listed
   class: ai-service
   lifecycle: experimental
+  # Never sold on the storefront: every Organization receives Agenity as an initial Application.
+  storefront:
+    sold: false
   owner:
     team: ai-platform
     contact: ai-platform@openova.io

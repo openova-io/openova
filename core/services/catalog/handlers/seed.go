@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -46,7 +49,7 @@ func (h *Handler) SeedIfEmpty(ctx context.Context) {
 	// The migrations that flip these to the expected defaults were ONLY
 	// being called on the "already populated" path. Call them after
 	// seedAllData so a fresh Sovereign + marketplace.enabled=true renders
-	// 27 published+deployable apps out of the box.
+	// every row of storefront.generated.json published+deployable out of the box.
 	h.seedSystemApps(ctx)
 	h.migrateAppDeployable(ctx)
 	h.migrateAppPublished(ctx)
@@ -57,7 +60,7 @@ func (h *Handler) seedAllData(ctx context.Context) {
 	now := time.Now().UTC()
 
 	// -----------------------------------------------------------------------
-	// Apps — exact 27 from marketplace-apps.ts
+	// Apps — the rows of storefront.generated.json, one per sold Blueprint
 	// -----------------------------------------------------------------------
 	seedApps := seedAppRows(now)
 
@@ -345,7 +348,8 @@ func expectedAddOns() []store.AddOn {
 }
 
 // migrateAppsTo27 checks if the catalog has the old set of apps (with slugs like
-// "stalwart" instead of "stalwart-mail") and replaces them with the correct 27.
+// "stalwart" instead of "stalwart-mail") and replaces them with the rows of
+// storefront.generated.json (the name dates from the 27 hand rows BSS-170 removed).
 func (h *Handler) migrateAppsTo27(ctx context.Context) {
 	// Check if we already have the correct slugs.
 	app, err := h.Store.GetApp(ctx, "stalwart-mail")
@@ -358,7 +362,7 @@ func (h *Handler) migrateAppsTo27(ctx context.Context) {
 		return
 	}
 
-	slog.Info("seed: migrating apps to v2 (27 apps with correct slugs)")
+	slog.Info("seed: migrating apps to v2 (the generated storefront rows)")
 
 	// Delete all existing apps.
 	existing, err := h.Store.ListApps(ctx)
@@ -760,22 +764,16 @@ func (h *Handler) seedSystemApps(ctx context.Context) {
 }
 
 // migrateAppDependencies fills in the Dependencies field on existing catalog
-// apps where we know the required backing service. Idempotent — re-applies on
-// every startup and only updates when the current Dependencies differ.
+// apps from the rows of storefront.generated.json (the dependencies each
+// Blueprint's storefront block declares). Idempotent — re-applies on every
+// startup and only updates when the current Dependencies differ. A row that
+// declares none is not touched, as before.
 func (h *Handler) migrateAppDependencies(ctx context.Context) {
-	knownDeps := map[string][]string{
-		"wordpress":    {"mysql"},
-		"ghost":        {"mysql"},
-		"invoiceshelf": {"mysql"},
-		"bookstack":    {"mysql"},
-		"umami":        {"postgres"},
-		"cal-com":      {"postgres"},
-		"nextcloud":    {"postgres"},
-		"gitea":        {"postgres"},
-		"nocodb":       {"postgres"},
-		"listmonk":     {"postgres"},
-		"formbricks":   {"postgres"},
-		"chatwoot":     {"postgres", "redis"},
+	knownDeps := map[string][]string{}
+	for _, r := range mustStorefrontRows() {
+		if len(r.App.Dependencies) > 0 {
+			knownDeps[r.App.Slug] = r.App.Dependencies
+		}
 	}
 
 	updated := 0
@@ -806,12 +804,9 @@ func (h *Handler) migrateAppDependencies(ctx context.Context) {
 // outright failure because it fabricated working installs. InstallApp in the
 // tenant service now refuses to queue day-2 work for non-deployable apps.
 //
-// The list below must agree with KnownApps in
-// services/provisioning/gitops/apps.go and with what the dod harness has
-// actually driven green. Apps listed in KnownApps but known to crashloop
-// (chatwoot → needs Redis, issue #100; listmonk → config.toml bug,
-// issue #101; rocket-chat → needs MongoDB backing service) are marked
-// NOT deployable until their fixes ship.
+// The products in DeployableAppSlugs are the rows of storefront.generated.json:
+// a product is deployable exactly when a sold Blueprint installs it (BSS-170).
+// The hand list that stood here offered twelve products no Blueprint installs.
 //
 // Issue #941 (2026-05-05): openclaw + stalwart-mail were missing here even
 // though both blueprints (bp-openclaw, bp-stalwart-sovereign) ship with
@@ -823,7 +818,7 @@ func (h *Handler) migrateAppDependencies(ctx context.Context) {
 // overlay templates emitted by org_tenant_gitops.go (bp-openclaw +
 // bp-stalwart-tenant HelmRelease emit), so they MUST appear as Available
 // to install. The marketplace shows the customer-app slug (`stalwart-mail`,
-// matching seedApps line 48) — bp-stalwart-sovereign is the Sovereign-side
+// the product of bp-stalwart-tenant's storefront block) — bp-stalwart-sovereign is the Sovereign-side
 // realisation; bp-stalwart-tenant is the per-tenant one driven by the
 // Organization-tenant orchestrator.
 // DeployableAppSlugs returns the canonical map of catalog app slugs the
@@ -840,39 +835,23 @@ func (h *Handler) migrateAppDependencies(ctx context.Context) {
 // overlay templates in org_tenant_gitops.go, but the catalog handler
 // silently filtered them out because they were missing here.
 func DeployableAppSlugs() map[string]bool {
-	return map[string]bool{
-		"wordpress":    true,
-		"ghost":        true,
-		"nextcloud":    true,
-		"bookstack":    true,
-		"uptime-kuma":  true,
-		"gitea":        true,
-		"vaultwarden":  true,
-		"umami":        true,
-		"nocodb":       true,
-		"cal-com":      true,
-		"invoiceshelf": true,
-		"formbricks":   true,
-		"listmonk":     true, // fixed in #101 — DBEnvStyle:"listmonk" + InitCommand
-		// stalwart-mail (#4307) is deployable: the generic provisioning
-		// generator (core/services/provisioning/gitops/helmrelease_apps.go)
-		// emits its bp-stalwart-tenant HelmRelease, so a funnel cart Org (#4364,
-		// which only dispatches DEPLOYABLE apps) renders it. openclaw was here
-		// (#4272) and is REMOVED — see RetiredAppSlugs (#10245).
-		"stalwart-mail": true, // #4307 — bp-stalwart-tenant HelmRelease overlay
-		// Backing services are always deployable — they come bundled with
-		// whichever business app needs them. Marking them true so the
-		// catalog UI doesn't draw a 'Coming soon' overlay on them. #112.
+	// Backing services are always deployable — they come bundled with
+	// whichever business app needs them. Marking them true so the
+	// catalog UI doesn't draw a 'Coming soon' overlay on them. #112.
+	out := map[string]bool{
 		"postgres": true,
 		"mysql":    true,
 		"redis":    true,
-		// `sandbox` was here (#1615 + Wave 4) and is REMOVED — see
-		// RetiredAppSlugs. Deployable=true is what stopped the storefront
-		// drawing a "Coming soon" overlay on the card; leaving it set kept a
-		// retired product fully purchasable. migrateAppDeployable converges
-		// existing rows onto this map, so dropping the key actively flips
-		// Deployable=false on Sovereigns that already carry the row.
 	}
+	// Every product a sold Blueprint installs (storefront.generated.json,
+	// BSS-170). `sandbox` (#1615) and openclaw (#4272) were here and are
+	// REMOVED — see RetiredAppSlugs. migrateAppDeployable converges existing
+	// rows onto this map, so a product that leaves the generated list flips
+	// Deployable=false on Sovereigns that already carry its row.
+	for _, r := range mustStorefrontRows() {
+		out[r.App.Slug] = true
+	}
+	return out
 }
 
 // retiredByTheModelPlane is why openclaw and newapi are withdrawn: the
@@ -1063,50 +1042,78 @@ func (h *Handler) dedupBySlug(ctx context.Context) {
 
 func intPtr(i int) *int { return &i }
 
-// seedAppRows returns the catalog rows a fresh Sovereign is seeded with.
-// Extracted from seedAllData so retired_products_test.go can assert the
-// retirement invariants against the ACTUAL seeded rows rather than against a
-// copy that could drift away from them (#5920).
-func seedAppRows(now time.Time) []store.App {
-	return []store.App{
-		// D31: `ha` + `cnpg-pair` tags surface this app in the marketplace
-		// HA filter — bp-wordpress-tenant chart 0.3.0 supports
-		// `pg.activeHotStandby.enabled=true` to render a primary+replica
-		// CNPG Cluster pair across two regions with WAL streaming over
-		// Cilium ClusterMesh (mirrors the bp-cnpg-pair pattern).
-		{Slug: "wordpress", Name: "WordPress", Tagline: "The world's most popular content management system", Description: "Build anything from a simple blog to a full e-commerce site with WooCommerce. Thousands of plugins and themes, WYSIWYG editor, and a massive ecosystem.", Category: "cms", Tags: []string{"blog", "ecommerce", "website", "woocommerce", "ha", "cnpg-pair"}, Icon: "W", IconBg: "#21759B", MinimumSize: "s", RecommendedSize: "m", Website: "https://wordpress.org", License: "GPLv2", Featured: true, Popular: true, Free: true, Features: []string{"Full content management with WYSIWYG editor", "Thousands of plugins and themes", "WooCommerce for e-commerce", "Multi-user with role-based access", "REST API for headless usage", "SEO tools and analytics integration"}, RelatedApps: []string{"stalwart-mail", "nextcloud", "umami"}, RamMB: 256, CpuMilli: 250, DiskGB: 5, HelmChart: "wordpress", HelmRepo: "https://charts.bitnami.com/bitnami", CreatedAt: now, UpdatedAt: now},
-		{Slug: "ghost", Name: "Ghost", Tagline: "Modern publishing with built-in memberships and newsletters", Description: "Independent technology for modern publishing. Built-in membership and subscription management, native email newsletters, and a clean writing experience.", Category: "cms", Tags: []string{"blog", "publishing", "newsletter", "membership"}, Icon: "G", IconBg: "#15171A", MinimumSize: "xs", RecommendedSize: "s", Website: "https://ghost.org", License: "MIT", Featured: true, Popular: true, Free: true, Features: []string{"Clean, distraction-free writing editor", "Built-in membership and subscription system", "Native email newsletters", "Theme marketplace", "SEO and social sharing built in", "Content API for headless usage"}, RelatedApps: []string{"stalwart-mail", "umami", "listmonk"}, RamMB: 256, CpuMilli: 250, DiskGB: 5, HelmChart: "ghost", HelmRepo: "https://charts.bitnami.com/bitnami", CreatedAt: now, UpdatedAt: now},
-		{Slug: "stalwart-mail", Name: "Stalwart Mail", Tagline: "All-in-one mail server with IMAP, JMAP, SMTP, CalDAV, and CardDAV", Description: "Modern, high-performance mail server written in Rust. Supports every protocol you need: IMAP, JMAP, SMTP, CalDAV, CardDAV, and WebDAV. Built-in spam filter and web admin.", Category: "email", Tags: []string{"email", "smtp", "imap", "calendar", "contacts"}, Icon: "\u2709", IconBg: "#4F46E5", MinimumSize: "m", RecommendedSize: "m", Website: "https://stalw.art", License: "AGPL-3.0", Featured: true, Popular: true, Free: true, Features: []string{"All protocols: IMAP, JMAP, SMTP, CalDAV, CardDAV, WebDAV", "Built-in spam filter (sieve scripting)", "Web-based admin panel", "Single Rust binary, low resource usage", "Full-text search", "DKIM, SPF, DMARC support"}, RelatedApps: []string{"wordpress", "rocket-chat", "listmonk"}, RamMB: 400, CpuMilli: 250, DiskGB: 10, HelmChart: "stalwart", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "rocket-chat", Name: "Rocket.Chat", Tagline: "Open-source team chat with omnichannel customer support", Description: "The most feature-rich open-source chat platform. Team messaging, video/audio calls, omnichannel customer support (LiveChat), and a marketplace of integrations.", Category: "communication", Tags: []string{"chat", "messaging", "video", "livechat", "support"}, Icon: "\U0001F680", IconBg: "#F5455C", MinimumSize: "s", RecommendedSize: "m", Website: "https://rocket.chat", License: "MIT", Featured: false, Popular: true, Free: true, Features: []string{"Team channels, DMs, and threads", "Video and audio conferencing", "Omnichannel LiveChat widget for customer support", "Integration marketplace", "Mobile apps for iOS and Android", "End-to-end encryption"}, RelatedApps: []string{"stalwart-mail", "jitsi-meet", "cal-com"}, RamMB: 512, CpuMilli: 500, DiskGB: 5, HelmChart: "rocketchat", HelmRepo: "https://rocketchat.github.io/helm-charts", CreatedAt: now, UpdatedAt: now},
-		{Slug: "nextcloud", Name: "Nextcloud", Tagline: "Self-hosted file sync, collaboration, and office suite", Description: "A complete productivity platform: file sync, real-time document editing, calendar, contacts, video calls, and hundreds of apps. Replace Google Workspace and Dropbox.", Category: "productivity", Tags: []string{"files", "office", "calendar", "collaboration"}, Icon: "\u2601", IconBg: "#0082C9", MinimumSize: "s", RecommendedSize: "m", Website: "https://nextcloud.com", License: "AGPL-3.0", Featured: true, Popular: true, Free: true, Features: []string{"File sync across all devices", "Collaborative document editing (OnlyOffice/Collabora)", "Calendar and contacts (CalDAV/CardDAV)", "Video calls and chat (Talk)", "Hundreds of apps in the app store", "Desktop and mobile sync clients"}, RelatedApps: []string{"stalwart-mail", "wordpress", "vaultwarden"}, RamMB: 512, CpuMilli: 500, DiskGB: 20, HelmChart: "nextcloud", HelmRepo: "https://nextcloud.github.io/helm/", CreatedAt: now, UpdatedAt: now},
-		{Slug: "twenty", Name: "Twenty", Tagline: "Modern open-source CRM built for the way you work", Description: "A beautiful, modern alternative to Salesforce. Custom objects, Kanban views, email integration, and a clean TypeScript/React codebase. Built by the community.", Category: "crm", Tags: []string{"crm", "sales", "contacts", "pipeline"}, Icon: "XX", IconBg: "#141414", MinimumSize: "s", RecommendedSize: "m", Website: "https://twenty.com", License: "AGPL-3.0", Featured: true, Popular: true, Free: true, Features: []string{"Custom objects and fields", "Kanban and table views", "Email integration", "Activity timeline", "API-first architecture", "Import/export from other CRMs"}, RelatedApps: []string{"stalwart-mail", "cal-com", "invoiceshelf"}, RamMB: 512, CpuMilli: 500, DiskGB: 5, HelmChart: "twenty", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "umami", Name: "Umami", Tagline: "Privacy-first web analytics without cookies", Description: "A simple, fast, privacy-focused alternative to Google Analytics. No cookies, fully GDPR compliant. Track website visitors, page views, and events.", Category: "analytics", Tags: []string{"analytics", "privacy", "gdpr", "tracking"}, Icon: "U", IconBg: "#000000", MinimumSize: "xs", RecommendedSize: "s", Website: "https://umami.is", License: "MIT", Featured: false, Popular: true, Free: true, Features: []string{"No cookies required, GDPR compliant", "Real-time visitor dashboard", "Custom event tracking", "Multiple website support", "API for data export", "Lightweight tracking script (<1KB)"}, RelatedApps: []string{"wordpress", "ghost", "medusa"}, RamMB: 256, CpuMilli: 250, DiskGB: 5, HelmChart: "umami", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "medusa", Name: "Medusa", Tagline: "Open-source headless commerce platform", Description: "The most flexible open-source e-commerce platform. Headless architecture, multi-region, multi-currency, and a rich plugin ecosystem.", Category: "ecommerce", Tags: []string{"ecommerce", "shop", "payments", "headless"}, Icon: "M", IconBg: "#7C3AED", MinimumSize: "s", RecommendedSize: "m", Website: "https://medusajs.com", License: "MIT", Featured: false, Popular: false, Free: true, Features: []string{"Headless API-first architecture", "Multi-region and multi-currency", "Payment provider plugins (Stripe, PayPal)", "Inventory and order management", "Admin dashboard", "Custom storefront support"}, RelatedApps: []string{"wordpress", "umami", "stalwart-mail"}, RamMB: 512, CpuMilli: 500, DiskGB: 5, HelmChart: "medusa", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "plane", Name: "Plane", Tagline: "Open-source project management for modern teams", Description: "A beautiful alternative to Jira, Linear, and Monday. Issues, sprints, cycles, modules, and docs. Modern UI with powerful project tracking.", Category: "project-management", Tags: []string{"project", "issues", "kanban", "sprints", "agile"}, Icon: "P", IconBg: "#3F76FF", MinimumSize: "s", RecommendedSize: "m", Website: "https://plane.so", License: "AGPL-3.0", Featured: true, Popular: true, Free: true, Features: []string{"Issues with multiple views (Board, List, Gantt)", "Sprints and cycles", "Modules for project grouping", "Built-in docs/pages", "GitHub and Slack integration", "Custom workflows and labels"}, RelatedApps: []string{"gitea", "rocket-chat", "cal-com"}, RamMB: 512, CpuMilli: 500, DiskGB: 5, HelmChart: "plane", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "erpnext", Name: "ERPNext", Tagline: "Full-featured open-source ERP for any business", Description: "100% open-source enterprise resource planning. Accounting, HR, manufacturing, CRM, inventory, and project management. No per-user licensing fees.", Category: "erp", Tags: []string{"erp", "accounting", "hr", "inventory", "manufacturing"}, Icon: "E", IconBg: "#0089FF", MinimumSize: "m", RecommendedSize: "l", Website: "https://erpnext.com", License: "GPL-3.0", Featured: true, Popular: false, Free: true, Features: []string{"Full double-entry accounting", "HR and payroll management", "Inventory and warehouse management", "Manufacturing and BOM", "CRM and sales pipeline", "Project management and timesheets"}, RelatedApps: []string{"twenty", "invoiceshelf", "nocodb"}, RamMB: 1024, CpuMilli: 500, DiskGB: 10, HelmChart: "erpnext", HelmRepo: "https://helm.erpnext.com", CreatedAt: now, UpdatedAt: now},
-		{Slug: "invoiceshelf", Name: "InvoiceShelf", Tagline: "Simple, beautiful invoicing for freelancers and small businesses", Description: "Create professional invoices, track expenses, and manage payments. True open-source invoicing solution with a clean, modern interface.", Category: "invoicing", Tags: []string{"invoicing", "billing", "expenses", "payments"}, Icon: "$", IconBg: "#5851DB", MinimumSize: "xs", RecommendedSize: "s", Website: "https://invoiceshelf.com", License: "AGPL-3.0", Featured: false, Popular: false, Free: true, Features: []string{"Professional invoice generation", "Recurring invoices", "Expense tracking", "Payment tracking", "Tax management", "Multi-currency support"}, RelatedApps: []string{"erpnext", "twenty", "nocodb"}, RamMB: 256, CpuMilli: 250, DiskGB: 2, HelmChart: "invoiceshelf", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "listmonk", Name: "Listmonk", Tagline: "High-performance newsletter and mailing list manager", Description: "Self-hosted newsletter and mailing list manager. Single Go binary, modern dashboard, powerful templating. Replace Mailchimp at a fraction of the cost.", Category: "marketing", Tags: []string{"newsletter", "email", "marketing", "mailing-list"}, Icon: "L", IconBg: "#7C3AED", MinimumSize: "xs", RecommendedSize: "s", Website: "https://listmonk.app", License: "AGPL-3.0", Featured: false, Popular: false, Free: true, Features: []string{"High-performance bulk email sending", "Advanced email templating", "Subscriber management and segmentation", "Campaign analytics and tracking", "Media management", "REST API for automation"}, RelatedApps: []string{"stalwart-mail", "wordpress", "ghost"}, RamMB: 256, CpuMilli: 200, DiskGB: 2, HelmChart: "listmonk", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "cal-com", Name: "Cal.com", Tagline: "Scheduling infrastructure for everyone", Description: "The open-source Calendly alternative. Booking pages, round-robin scheduling, team availability, and calendar integrations.", Category: "scheduling", Tags: []string{"scheduling", "booking", "calendar", "appointments"}, Icon: "\U0001F4C5", IconBg: "#292929", MinimumSize: "s", RecommendedSize: "s", Website: "https://cal.com", License: "AGPLv3", Featured: false, Popular: true, Free: true, Features: []string{"Individual and team booking pages", "Round-robin and collective scheduling", "Google Calendar and Outlook integration", "Custom availability rules", "Webhook and Zapier integration", "Embeddable booking widget"}, RelatedApps: []string{"stalwart-mail", "rocket-chat", "jitsi-meet"}, RamMB: 256, CpuMilli: 250, DiskGB: 2, HelmChart: "calcom", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "gitea", Name: "Gitea", Tagline: "Lightweight self-hosted Git with CI/CD and packages", Description: "A painless, self-hosted Git service. Code hosting, pull requests, issues, CI/CD (Actions), and package registry. Written in Go, extremely lightweight.", Category: "devtools", Tags: []string{"git", "ci-cd", "code", "devops"}, Icon: "\U0001F375", IconBg: "#609926", MinimumSize: "xs", RecommendedSize: "s", Website: "https://gitea.com", License: "MIT", Featured: false, Popular: false, Free: true, Features: []string{"Git repository hosting", "Pull requests with code review", "Issue tracking", "CI/CD via Gitea Actions (GitHub Actions compatible)", "Package registry (npm, Docker, Maven, etc.)", "Organization and team management"}, RelatedApps: []string{"plane", "rocket-chat", "uptime-kuma"}, RamMB: 256, CpuMilli: 250, DiskGB: 10, HelmChart: "gitea", HelmRepo: "https://dl.gitea.io/charts/", CreatedAt: now, UpdatedAt: now},
-		{Slug: "uptime-kuma", Name: "Uptime Kuma", Tagline: "Beautiful self-hosted monitoring with status pages", Description: "A fancy self-hosted monitoring tool. HTTP, TCP, DNS, and ping monitors with 90+ notification integrations and beautiful public status pages.", Category: "monitoring", Tags: []string{"monitoring", "uptime", "status-page", "alerts"}, Icon: "\U0001F4CA", IconBg: "#5CDD8B", MinimumSize: "xs", RecommendedSize: "xs", Website: "https://uptime.kuma.pet", License: "MIT", Featured: false, Popular: true, Free: true, Features: []string{"HTTP, TCP, DNS, ping, and gRPC monitors", "Beautiful public status pages", "90+ notification integrations (Slack, Discord, Telegram)", "Multi-language dashboard", "Certificate expiry monitoring", "Maintenance windows"}, RelatedApps: []string{"gitea", "rocket-chat", "wordpress"}, RamMB: 128, CpuMilli: 100, DiskGB: 1, HelmChart: "uptime-kuma", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "librechat", Name: "LibreChat", Tagline: "Multi-provider AI chat with agents and code interpreter", Description: "Enhanced ChatGPT clone supporting multiple AI providers (OpenAI, Anthropic, Google, local models). Multi-user auth, agents, MCP, code interpreter, and DALL-E.", Category: "ai", Tags: []string{"ai", "chat", "llm", "agents", "mcp"}, Icon: "\U0001F916", IconBg: "#6366F1", MinimumSize: "s", RecommendedSize: "m", Website: "https://librechat.ai", License: "MIT", Featured: true, Popular: true, Free: true, Features: []string{"Multiple AI provider support (OpenAI, Anthropic, Google)", "Multi-user authentication", "AI agents with tool use", "Model Context Protocol (MCP) support", "Code interpreter", "File upload and DALL-E image generation"}, RelatedApps: []string{"dify"}, RamMB: 512, CpuMilli: 500, DiskGB: 5, HelmChart: "librechat", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "documenso", Name: "Documenso", Tagline: "Open-source document signing, the DocuSign alternative", Description: "Create, send, and sign documents digitally. Beautiful interface, API-first design, and full audit trail. Replace DocuSign with your own infrastructure.", Category: "documents", Tags: []string{"signing", "documents", "contracts", "legal"}, Icon: "\u270D", IconBg: "#A2E771", MinimumSize: "xs", RecommendedSize: "s", Website: "https://documenso.com", License: "AGPL-3.0", Featured: false, Popular: false, Free: true, Features: []string{"Digital document signing", "Document templates", "Multi-signer workflows", "Complete audit trail", "REST API for integration", "Email notifications"}, RelatedApps: []string{"stalwart-mail", "twenty", "bookstack"}, RamMB: 256, CpuMilli: 250, DiskGB: 2, HelmChart: "documenso", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "vaultwarden", Name: "Vaultwarden", Tagline: "Lightweight Bitwarden-compatible password manager", Description: "An unofficial Bitwarden server written in Rust. Full compatibility with all Bitwarden clients (browser, desktop, mobile). Team password sharing, 2FA, and secure notes.", Category: "security", Tags: []string{"passwords", "security", "2fa", "secrets"}, Icon: "\U0001F512", IconBg: "#175DDC", MinimumSize: "xs", RecommendedSize: "xs", Website: "https://github.com/dani-garcia/vaultwarden", License: "AGPL-3.0", Featured: false, Popular: true, Free: true, Features: []string{"Full Bitwarden client compatibility", "Team and organization password sharing", "Two-factor authentication (TOTP, WebAuthn)", "Secure notes and file attachments", "Password generator", "Emergency access"}, RelatedApps: []string{"nextcloud", "stalwart-mail", "rocket-chat"}, RamMB: 64, CpuMilli: 50, DiskGB: 1, HelmChart: "vaultwarden", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "bookstack", Name: "BookStack", Tagline: "Simple, self-hosted wiki with a book/chapter/page structure", Description: "A platform for organizing and storing information. Content is structured as Books, Chapters, and Pages for intuitive navigation. WYSIWYG and Markdown editors.", Category: "knowledge-base", Tags: []string{"wiki", "docs", "knowledge", "documentation"}, Icon: "\U0001F4DA", IconBg: "#0288D1", MinimumSize: "xs", RecommendedSize: "s", Website: "https://bookstackapp.com", License: "MIT", Featured: false, Popular: false, Free: true, Features: []string{"Book/Chapter/Page content structure", "WYSIWYG and Markdown editors", "Full-text search", "Role-based access control", "Diagram drawing (diagrams.net)", "API for content management"}, RelatedApps: []string{"nextcloud", "rocket-chat", "plane"}, RamMB: 256, CpuMilli: 250, DiskGB: 2, HelmChart: "bookstack", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "formbricks", Name: "Formbricks", Tagline: "Open-source survey and experience management platform", Description: "The open-source alternative to Qualtrics and Typeform. In-app surveys, website popups, link surveys, and advanced targeting.", Category: "forms", Tags: []string{"forms", "surveys", "feedback", "nps"}, Icon: "\U0001F4DD", IconBg: "#00C4B8", MinimumSize: "xs", RecommendedSize: "s", Website: "https://formbricks.com", License: "AGPL-3.0", Featured: false, Popular: false, Free: true, Features: []string{"In-app surveys and website popups", "Link surveys for external distribution", "Advanced targeting and segmentation", "Pre-built survey templates (NPS, CSAT, CES)", "Response analytics and dashboards", "Webhook and Zapier integration"}, RelatedApps: []string{"wordpress", "umami", "twenty"}, RamMB: 256, CpuMilli: 250, DiskGB: 2, HelmChart: "formbricks", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "dify", Name: "Dify", Tagline: "Build AI agents and workflows with a visual editor", Description: "Production-ready LLMOps platform. Visual workflow builder, RAG pipelines, prompt management, multi-model support, and observability.", Category: "ai", Tags: []string{"ai", "agents", "rag", "llm", "workflows"}, Icon: "\U0001F9E0", IconBg: "#1570EF", MinimumSize: "m", RecommendedSize: "l", Website: "https://dify.ai", License: "Custom (Apache-based)", Featured: true, Popular: true, Free: true, Features: []string{"Visual AI workflow builder", "RAG pipeline with document ingestion", "Multi-model support (OpenAI, Anthropic, Ollama)", "Prompt management and versioning", "API publishing for built workflows", "Observability and usage analytics"}, RelatedApps: []string{"librechat"}, RamMB: 1024, CpuMilli: 1000, DiskGB: 10, HelmChart: "dify", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		// bp-agenity — UAT rows 219/G9. The Blueprint exists and is
-		// `visibility: listed` in the platform catalog, but the STOREFRONT is a
-		// separate hand-seeded list, so a customer could never select it: there
-		// was no path, customer-chosen or platform-injected, by which a User
-		// obtained the Agenity workspace the row asserts. Sold here so the
-		// funnel can offer it; the per-Org emitter that renders it landed in
-		// #6353.
-		{Slug: "agenity", Name: "Agenity", Tagline: "Your own AI agent workspace, per Organization", Description: "A per-Organization agentic workspace: a solo agent with persistent memory that can read your Organization's state and create Applications for you through the OpenOva MCP tools.", Category: "ai", Tags: []string{"ai", "agent", "workspace", "mcp", "automation"}, Icon: "\U0001F916", IconBg: "#6E56CF", MinimumSize: "s", RecommendedSize: "m", Website: "https://openova.io", License: "Apache-2.0", Featured: true, Popular: false, Free: false, Features: []string{"Solo agent with persistent memory", "Reads your Organization's live state", "Creates Applications via the OpenOva MCP tools", "Per-Organization isolation", "Signed-in through your Organization console"}, RelatedApps: []string{"librechat"}, RamMB: 1024, CpuMilli: 500, DiskGB: 10, HelmChart: "agenity", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "chatwoot", Name: "Chatwoot", Tagline: "Omnichannel customer support platform", Description: "Open-source alternative to Intercom and Zendesk. Live chat widget, email, WhatsApp, Facebook, Telegram, and SMS in one inbox.", Category: "support", Tags: []string{"support", "helpdesk", "livechat", "ticketing"}, Icon: "\U0001F4AC", IconBg: "#1F93FF", MinimumSize: "s", RecommendedSize: "m", Website: "https://chatwoot.com", License: "MIT", Featured: true, Popular: true, Free: true, Features: []string{"Omnichannel inbox (chat, email, WhatsApp, FB, Telegram)", "Embeddable live chat widget", "Shared team inbox with assignments", "Canned responses and automation rules", "Customer satisfaction surveys (CSAT)", "Knowledge base / help center"}, RelatedApps: []string{"stalwart-mail", "rocket-chat", "twenty"}, RamMB: 512, CpuMilli: 500, DiskGB: 5, HelmChart: "chatwoot", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "postiz", Name: "Postiz", Tagline: "AI-powered social media scheduler and manager", Description: "Schedule and manage posts across 14+ social media platforms. AI-powered content suggestions, analytics, and team collaboration.", Category: "social-media", Tags: []string{"social", "marketing", "scheduling", "content"}, Icon: "\U0001F4F1", IconBg: "#000000", MinimumSize: "xs", RecommendedSize: "s", Website: "https://postiz.com", License: "AGPLv3", Featured: false, Popular: true, Free: true, Features: []string{"Schedule posts across 14+ platforms", "AI-powered content suggestions", "Visual content calendar", "Team collaboration and approval workflows", "Post performance analytics", "Bulk scheduling and CSV import"}, RelatedApps: []string{"umami", "wordpress", "ghost"}, RamMB: 256, CpuMilli: 250, DiskGB: 2, HelmChart: "postiz", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "nocodb", Name: "NocoDB", Tagline: "Open-source Airtable alternative on any database", Description: "Turn any SQL database into a smart spreadsheet. Grid, Kanban, Gallery, and Form views. API generation, automations, and collaboration.", Category: "database", Tags: []string{"database", "spreadsheet", "nocode", "airtable"}, Icon: "\U0001F5C3", IconBg: "#1348FC", MinimumSize: "xs", RecommendedSize: "s", Website: "https://nocodb.com", License: "AGPLv3", Featured: true, Popular: true, Free: true, Features: []string{"Spreadsheet UI on any SQL database", "Grid, Kanban, Gallery, and Form views", "Automatic REST API generation", "Automations and webhooks", "Role-based access control", "Import from Airtable, CSV, Excel"}, RelatedApps: []string{"erpnext", "twenty", "formbricks"}, RamMB: 256, CpuMilli: 250, DiskGB: 5, HelmChart: "nocodb", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
-		{Slug: "jitsi-meet", Name: "Jitsi Meet", Tagline: "Self-hosted video conferencing, no account required", Description: "Secure, fully-featured video conferencing that runs in your browser. No downloads, no accounts required for participants.", Category: "video-conferencing", Tags: []string{"video", "conferencing", "meetings", "webrtc"}, Icon: "\U0001F4F9", IconBg: "#17A0DB", MinimumSize: "s", RecommendedSize: "m", Website: "https://jitsi.org", License: "Apache-2.0", Featured: false, Popular: true, Free: true, Features: []string{"Browser-based, no download required", "No account needed for participants", "Screen sharing and recording", "Breakout rooms", "End-to-end encryption", "Calendar integration"}, RelatedApps: []string{"rocket-chat", "cal-com", "stalwart-mail"}, RamMB: 1024, CpuMilli: 1000, DiskGB: 5, HelmChart: "jitsi-meet", HelmRepo: "https://jitsi-contrib.github.io/jitsi-helm/", CreatedAt: now, UpdatedAt: now},
-		{Slug: "immich", Name: "Immich", Tagline: "Self-hosted Google Photos with ML-powered search", Description: "High-performance photo and video management. Automatic backup from mobile, ML-powered search and face recognition, shared albums, and a beautiful timeline view.", Category: "photo-management", Tags: []string{"photos", "videos", "backup", "gallery", "ml"}, Icon: "\U0001F4F7", IconBg: "#4250AF", MinimumSize: "s", RecommendedSize: "m", Website: "https://immich.app", License: "AGPL-3.0", Featured: false, Popular: true, Free: true, Features: []string{"Automatic backup from iOS and Android", "ML-powered search (CLIP)", "Face recognition and person grouping", "Shared albums and partner sharing", "Timeline and map views", "RAW photo support"}, RelatedApps: []string{"nextcloud", "vaultwarden"}, RamMB: 1024, CpuMilli: 1000, DiskGB: 50, HelmChart: "immich", HelmRepo: "", CreatedAt: now, UpdatedAt: now},
+// storefrontJSON is the storefront list: one row per Blueprint the storefront
+// sells, written by `go run ./cmd/storefront-list` in tools/guards from the
+// storefront block of each blueprint.yaml (BSS-170). It is the only source of
+// the catalog's product rows; no row is written by hand here.
+//
+//go:embed storefront.generated.json
+var storefrontJSON []byte
+
+// storefrontRow is one row of storefront.generated.json: the Blueprint that
+// installs the product and the catalog row the storefront shows for it.
+type storefrontRow struct {
+	Blueprint string    `json:"blueprint"`
+	App       store.App `json:"app"`
+}
+
+// storefrontRows decodes the storefront list strictly. A key the catalog row
+// does not have is an error, so a generator that writes a field this reader
+// would drop fails the unit tests instead of losing the field; an empty list,
+// a row without a Blueprint or product, and a product named twice are errors
+// too, because each would seed a storefront other than the one generated.
+func storefrontRows(raw []byte) ([]storefrontRow, error) {
+	var doc struct {
+		WrittenBy string          `json:"writtenBy"`
+		Rows      []storefrontRow `json:"rows"`
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("storefront.generated.json: %w", err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("storefront.generated.json: data after the list")
+	}
+	if len(doc.Rows) == 0 {
+		return nil, fmt.Errorf("storefront.generated.json holds no row")
+	}
+	seen := map[string]bool{}
+	for i, r := range doc.Rows {
+		switch {
+		case r.Blueprint == "" || r.App.Slug == "" || r.App.Name == "":
+			return nil, fmt.Errorf("storefront.generated.json row %d names no Blueprint, product or name", i)
+		case seen[r.App.Slug]:
+			return nil, fmt.Errorf("storefront.generated.json names the product %q twice", r.App.Slug)
+		}
+		seen[r.App.Slug] = true
+	}
+	return doc.Rows, nil
+}
+
+// mustStorefrontRows decodes the embedded list afresh on every call, so no
+// caller shares a slice with another. The list is fixed at build time and
+// TestStorefrontRows_EmbeddedListDecodes proves it decodes, so a failure here
+// is a binary built without its tests: the service stops rather than seed an
+// empty storefront (the blank app grid of D27).
+func mustStorefrontRows() []storefrontRow {
+	rows, err := storefrontRows(storefrontJSON)
+	if err != nil {
+		panic(err)
+	}
+	return rows
+}
+
+// seedAppRows returns the catalog rows a fresh Sovereign is seeded with: the
+// rows of storefront.generated.json. retired_products_test.go asserts the
+// retirement invariants against these ACTUAL seeded rows (#5920).
+func seedAppRows(now time.Time) []store.App {
+	rows := mustStorefrontRows()
+	apps := make([]store.App, 0, len(rows))
+	for _, r := range rows {
+		a := r.App
+		a.CreatedAt, a.UpdatedAt = now, now
+		apps = append(apps, a)
+	}
+	return apps
 }

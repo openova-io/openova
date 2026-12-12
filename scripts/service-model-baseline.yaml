@@ -7,7 +7,7 @@ counts:
   G2.api-version-not-v1: 1
   G3.wizard-groups-entries: 0
   G3.hand-seed-blueprints: 0
-  G3.storefront-seed-rows: 30
+  G3.storefront-seed-rows: 3
   G3.provisioning-map-keys: 0
   G4.bp-literal-lines-api: 38
   G4.bp-literal-lines-controllers: 13
@@ -22,7 +22,7 @@ counts:
   G8.ring-edges-outside: 0
   G9.wizard-ids-without-chart: 0
   G9.raw-image-apps: 0
-  G9.coming-soon-rows: 13
+  G9.coming-soon-rows: 0
   G9.system-rows-external-chart: 3
 lists:
   G6.foundation-without-function-test:

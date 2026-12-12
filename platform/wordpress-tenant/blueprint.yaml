@@ -33,6 +33,35 @@ spec:
   visibility: listed
   class: application
   lifecycle: experimental
+  # The row the storefront sells for this Blueprint (tools/guards/cmd/storefront-list writes
+  # core/services/catalog/handlers/storefront.generated.json from it). One key per line, its value in JSON.
+  storefront:
+    product: "wordpress"
+    name: "WordPress"
+    tagline: "The world's most popular content management system"
+    description: "Build anything from a simple blog to a full e-commerce site with WooCommerce. Thousands of plugins and themes, WYSIWYG editor, and a massive ecosystem."
+    category: "cms"
+    # D31: the `ha` and `cnpg-pair` tags surface this product in the marketplace HA filter: the chart supports
+    # pg.activeHotStandby.enabled=true, a primary and replica CNPG Cluster pair across two regions with WAL
+    # streaming over Cilium ClusterMesh (the bp-cnpg-pair pattern).
+    tags: ["blog", "ecommerce", "website", "woocommerce", "ha", "cnpg-pair"]
+    icon: "W"
+    iconBg: "#21759B"
+    minimumSize: "s"
+    recommendedSize: "m"
+    website: "https://wordpress.org"
+    license: "GPLv2"
+    featured: true
+    popular: true
+    free: true
+    features: ["Full content management with WYSIWYG editor", "Thousands of plugins and themes", "WooCommerce for e-commerce", "Multi-user with role-based access", "REST API for headless usage", "SEO tools and analytics integration"]
+    relatedApps: ["stalwart-mail", "nextcloud", "umami"]
+    dependencies: ["mysql"]
+    ramMB: 256
+    cpuMilli: 250
+    diskGB: 5
+    helmChart: "wordpress"
+    helmRepo: "https://charts.bitnami.com/bitnami"
   owner:
     team: platform
     contact: catalyst@openova.io

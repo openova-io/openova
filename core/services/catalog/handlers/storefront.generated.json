@@ -1,0 +1,97 @@
+{
+  "writtenBy": "go run ./cmd/storefront-list in tools/guards, from the storefront block of each blueprint.yaml; do not edit by hand",
+  "rows": [
+    {
+      "blueprint": "bp-stalwart-tenant",
+      "app": {
+        "slug": "stalwart-mail",
+        "name": "Stalwart Mail",
+        "tagline": "All-in-one mail server with IMAP, JMAP, SMTP, CalDAV, and CardDAV",
+        "description": "Modern, high-performance mail server written in Rust. Supports every protocol you need: IMAP, JMAP, SMTP, CalDAV, CardDAV, and WebDAV. Built-in spam filter and web admin.",
+        "category": "email",
+        "tags": [
+          "email",
+          "smtp",
+          "imap",
+          "calendar",
+          "contacts"
+        ],
+        "icon": "✉",
+        "icon_bg": "#4F46E5",
+        "minimum_size": "m",
+        "recommended_size": "m",
+        "website": "https://stalw.art",
+        "license": "AGPL-3.0",
+        "featured": true,
+        "popular": true,
+        "free": true,
+        "features": [
+          "All protocols: IMAP, JMAP, SMTP, CalDAV, CardDAV, WebDAV",
+          "Built-in spam filter (sieve scripting)",
+          "Web-based admin panel",
+          "Single Rust binary, low resource usage",
+          "Full-text search",
+          "DKIM, SPF, DMARC support"
+        ],
+        "related_apps": [
+          "wordpress",
+          "rocket-chat",
+          "listmonk"
+        ],
+        "ram_mb": 400,
+        "cpu_milli": 250,
+        "disk_gb": 10,
+        "helm_chart": "stalwart",
+        "helm_repo": ""
+      }
+    },
+    {
+      "blueprint": "bp-wordpress-tenant",
+      "app": {
+        "slug": "wordpress",
+        "name": "WordPress",
+        "tagline": "The world's most popular content management system",
+        "description": "Build anything from a simple blog to a full e-commerce site with WooCommerce. Thousands of plugins and themes, WYSIWYG editor, and a massive ecosystem.",
+        "category": "cms",
+        "tags": [
+          "blog",
+          "ecommerce",
+          "website",
+          "woocommerce",
+          "ha",
+          "cnpg-pair"
+        ],
+        "icon": "W",
+        "icon_bg": "#21759B",
+        "minimum_size": "s",
+        "recommended_size": "m",
+        "website": "https://wordpress.org",
+        "license": "GPLv2",
+        "featured": true,
+        "popular": true,
+        "free": true,
+        "features": [
+          "Full content management with WYSIWYG editor",
+          "Thousands of plugins and themes",
+          "WooCommerce for e-commerce",
+          "Multi-user with role-based access",
+          "REST API for headless usage",
+          "SEO tools and analytics integration"
+        ],
+        "related_apps": [
+          "stalwart-mail",
+          "nextcloud",
+          "umami"
+        ],
+        "dependencies": [
+          "mysql"
+        ],
+        "ram_mb": 256,
+        "cpu_milli": 250,
+        "disk_gb": 5,
+        "helm_chart": "wordpress",
+        "helm_repo": "https://charts.bitnami.com/bitnami"
+      }
+    }
+  ]
+}
