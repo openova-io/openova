@@ -44,13 +44,23 @@ jobs:
         with:
           go-version-file: products/vm-migration/go.mod
           cache: false
+      # The vmcopy tests serve disks with nbdkit (its file plugin and readahead
+      # filter); VMCOPY_TOOLS_REQUIRED makes a missing nbdkit fail them.
+      - name: Install nbdkit
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nbdkit
       - name: go vet
         working-directory: products/vm-migration
         run: go vet ./...
       - name: go test
         if: ${{ !cancelled() }}
         working-directory: products/vm-migration
-        run: go test ./... -count=1
+        env:
+          VMCOPY_TOOLS_REQUIRED: "1"
+        # -v prints each test's PASS or SKIP line, so the log shows the tests
+        # that need nbdkit ran.
+        run: go test -v ./... -count=1
       # controller-gen, the tool go.mod declares at the version it pins,
       # rewrites chart/crds and the deepcopy file; any change or new file means
       # a type changed without its definition being regenerated.
