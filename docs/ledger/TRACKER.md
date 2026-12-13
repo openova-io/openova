@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T18:15:05Z` |
+| Last refreshed | `2026-12-13T18:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -317,6 +317,7 @@ flowchart LR
 | 2026-12-13T16:19 | [#10460](https://github.com/openova-io/openova/pull/10460) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:12 | [#10459](https://github.com/openova-io/openova/pull/10459) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:09 | [#10458](https://github.com/openova-io/openova/pull/10458) | #7087 | docs(ledger): plan update |
+| 2026-12-13T18:17 | [#10456](https://github.com/openova-io/openova/pull/10456) | #10455 | fix(openbao): the root of the primary region signs the inter |
 | 2026-12-13T15:56 | [#10453](https://github.com/openova-io/openova/pull/10453) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:51 | [#10452](https://github.com/openova-io/openova/pull/10452) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:13 | [#10451](https://github.com/openova-io/openova/pull/10451) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T13:22 | [#10428](https://github.com/openova-io/openova/pull/10428) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:09 | [#10427](https://github.com/openova-io/openova/pull/10427) | #10426 | refactor(k8s-ws-proxy): the exec proxy accepts the access ce |
 | 2026-12-13T13:17 | [#10425](https://github.com/openova-io/openova/pull/10425) | #7087 | docs(ledger): plan update |
-| 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
 
 ---
 
