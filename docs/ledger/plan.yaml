@@ -24464,7 +24464,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "d=infra/providers/huawei/day2/waf && tofu -chdir=\"$d\" init -backend=false -input=false -no-color > /dev/null && tofu -chdir=\"$d\" fmt -check -recursive > /dev/null && tofu -chdir=\"$d\" validate -no-color > /dev/null && out=\"$(tofu -chdir=\"$d\" test -no-color)\" && grep -q -x -F 'Success! 33 passed, 0 failed.' <<<\"$out\" && grep -q -x -F '  run \"fronts_the_region_gateway\"... pass' <<<\"$out\" && grep -q -x -F '  run \"first_region_takes_the_bare_prefix_pool\"... pass' <<<\"$out\" && grep -q -x -F '  run \"the_plain_workspace_runs_this_module\"... pass' <<<\"$out\" && grep -q -x -F '  run \"refuses_no_edge_node\"... pass' <<<\"$out\" && grep -q -x -F '  run \"refuses_two_pools_of_the_name\"... pass' <<<\"$out\""
+    run: "d=infra/providers/huawei/day2/waf && tofu -chdir=\"$d\" init -backend=false -input=false -no-color > /dev/null && tofu -chdir=\"$d\" fmt -check -recursive > /dev/null && tofu -chdir=\"$d\" validate -no-color > /dev/null && out=\"$(tofu -chdir=\"$d\" test -no-color)\" && grep -q -x -F 'Success! 43 passed, 0 failed.' <<<\"$out\" && grep -q -x -F '  run \"fronts_the_region_gateway\"... pass' <<<\"$out\" && grep -q -x -F '  run \"first_region_takes_the_bare_prefix_pool\"... pass' <<<\"$out\" && grep -q -x -F '  run \"the_plain_workspace_runs_this_module\"... pass' <<<\"$out\" && grep -q -x -F '  run \"refuses_no_edge_node\"... pass' <<<\"$out\" && grep -q -x -F '  run \"refuses_two_pools_of_the_name\"... pass' <<<\"$out\""
   - id: A2
     run: "r=\"$(yq '.jobs[\"validate-and-test\"].steps[] | select(.[\"working-directory\"] == \"${{ github.workspace }}/infra/providers/huawei/day2/waf\") | .run' .github/workflows/infra-huawei-tofu.yaml)\" && grep -q -x -F 'tofu init -backend=false -input=false -no-color' <<<\"$r\" && grep -q -x -F 'tofu validate -no-color' <<<\"$r\" && grep -q -x -F 'tofu test -no-color' <<<\"$r\""
   rollback: revert
@@ -24472,9 +24472,9 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: 'The Huawei pack gains the unit module day2/waf, which puts the cloud''s dedicated web application firewall in front of one region''s gateway load balancer: the firewall sits in its own subnet of the region''s network with the cloud''s internal name servers, protects each host name it is given with a policy and a 403 block page, forwards each host to the region''s edge nodes on port 80, adds one rule that admits the firewall''s subnet on port 80 to the edge nodes'' security group, and joins the load balancer''s port 80 pool as one member, while it finds the pool, the edge group and the edge nodes by the names the bootstrap module gives them and changes none of them; the plain unit Workspace waf.yaml runs it, 33 mocked test runs prove it on every pull request, and no node port is used.'
+  delivers: 'The Huawei pack gains the unit module day2/waf, which puts the cloud''s dedicated web application firewall in front of one region''s gateway load balancer: the firewall sits in its own subnet of the region''s network with the cloud''s internal name servers, protects each host name it is given with a policy and a 403 block page, forwards each host to the region''s edge nodes on port 80, adds one rule that admits the firewall''s subnet on port 80 to the edge nodes'' security group, and joins the load balancer''s port 80 pool as one member, while it finds the pool, the edge group and the edge nodes by the names the bootstrap module gives them and changes none of them; the plain unit Workspace waf.yaml runs it, 43 mocked test runs prove it on every pull request, and no node port is used.'
 - id: NET-257
   title: The WebApplicationFirewall definition with waf-coraza and waf-native, and the Gateway's port move
   area: NET
@@ -43217,7 +43217,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/machines/**
   resources: []
   flips: [INF-G02]
-  implements: []
+  implements: [INF-G04]
   proven_by: null
   precondition: null
   acceptance: []
