@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T20:30:05Z` |
+| Last refreshed | `2026-12-13T20:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9982](https://github.com/openova-io/openova/issues/9982) | CMP-113 Continuity and the Resilience screen | Other |
 | [#9987](https://github.com/openova-io/openova/issues/9987) | CMP-074 Lock stage policy to deny | Other |
 | [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
 | [#9994](https://github.com/openova-io/openova/issues/9994) | BSS-202 Bill file collector (FOCUS) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10474](https://github.com/openova-io/openova/issues/10474) | MIG-111 vmcopy: copy loop, result format, file reader, fetch | Other |
 | [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
 | [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
+| [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T20:31 | [#10486](https://github.com/openova-io/openova/pull/10486) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:09 | [#10485](https://github.com/openova-io/openova/pull/10485) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:46 | [#10482](https://github.com/openova-io/openova/pull/10482) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:31 | [#10481](https://github.com/openova-io/openova/pull/10481) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T14:30 | [#10444](https://github.com/openova-io/openova/pull/10444) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:25 | [#10443](https://github.com/openova-io/openova/pull/10443) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:15 | [#10442](https://github.com/openova-io/openova/pull/10442) | #7087 | docs(ledger): plan update |
-| 2026-12-13T14:05 | [#10440](https://github.com/openova-io/openova/pull/10440) | #7087 | docs(ledger): plan update |
 
 ---
 
