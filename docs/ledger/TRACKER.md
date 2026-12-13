@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T16:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-13T16:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T16:19 | [#10460](https://github.com/openova-io/openova/pull/10460) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:12 | [#10459](https://github.com/openova-io/openova/pull/10459) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:09 | [#10458](https://github.com/openova-io/openova/pull/10458) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:56 | [#10453](https://github.com/openova-io/openova/pull/10453) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T13:08 | [#10411](https://github.com/openova-io/openova/pull/10411) | #10400 | docs(access): framework mapping as data and the privileged-a |
 | 2026-12-13T12:18 | [#10408](https://github.com/openova-io/openova/pull/10408) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:59 | [#10407](https://github.com/openova-io/openova/pull/10407) | #10403 | refactor(billing): drop the payment-provider key columns and |
-| 2026-12-13T12:59 | [#10406](https://github.com/openova-io/openova/pull/10406) | #10405 | test(release): the release train installs open banking and d |
 
 ---
 
