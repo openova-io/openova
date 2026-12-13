@@ -1,18 +1,16 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getSubscription, getInvoices, getPlans, planFor, getCreditBalance, type User, type Org, type Subscription, type Invoice, type Plan, type CreditBalance } from '../lib/api';
+  import { getPlans, planFor, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
   import { formatOMR } from '../lib/currency';
 
-  let subscription = $state<Subscription | null>(null);
-  let invoices = $state<Invoice[]>([]);
   let plans = $state<Plan[]>([]);
+  let plansError = $state(false);
   let balance = $state<CreditBalance | null>(null);
+  let balanceError = $state(false);
 
   $effect(() => {
-    getSubscription().then(s => subscription = s).catch(() => {});
-    getInvoices().then(i => invoices = i).catch(() => {});
-    getPlans().then(p => plans = p).catch(() => {});
-    getCreditBalance().then(b => balance = b).catch(() => { balance = { credit_baisa: 0, entries: [] }; });
+    getPlans().then(p => plans = p).catch(() => { plansError = true; });
+    getCreditBalance().then(b => balance = b).catch(() => { balanceError = true; });
   });
 
   // #85 — amounts in state are already baisa (1/1000 OMR), normalized by
@@ -29,7 +27,7 @@
 <PortalShell activePage="billing">
   {#snippet children(user: User, org: Org | null)}
     <h1 class="text-2xl font-bold text-[var(--color-text-strong)]">Billing</h1>
-    <p class="mt-1 text-sm text-[var(--color-text-dim)]">Manage your subscription, credits, and invoices</p>
+    <p class="mt-1 text-sm text-[var(--color-text-dim)]">Your plan and your credit balance</p>
 
     <!-- Credit balance -->
     <div class="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
@@ -37,12 +35,16 @@
         <div>
           <h2 class="text-base font-semibold text-[var(--color-text-strong)]">Credit balance</h2>
           <p class="mt-1 text-sm text-[var(--color-text-dim)]">
-            Credits from promos and refunds — applied automatically at checkout before card charges.
+            Credits from promos and refunds — checkout is paid from this balance; an order it does not cover is refused.
           </p>
         </div>
         <div class="text-right">
-          <p class="text-3xl font-bold text-[var(--color-accent)]">{formatOMR(balance?.credit_baisa ?? 0)}</p>
-          <p class="text-xs text-[var(--color-text-dim)]">available</p>
+          {#if balanceError}
+            <p class="text-sm text-[var(--color-warn)]">The credit balance could not be read.</p>
+          {:else if balance}
+            <p class="text-3xl font-bold text-[var(--color-accent)]">{formatOMR(balance.credit_baisa)}</p>
+            <p class="text-xs text-[var(--color-text-dim)]">available</p>
+          {/if}
         </div>
       </div>
 
@@ -66,45 +68,16 @@
       {/if}
     </div>
 
-    <!-- Subscription -->
+    <!-- Plan: the Organization's own record of what was bought -->
     <div class="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
       <h2 class="mb-4 text-base font-semibold text-[var(--color-text-strong)]">Current Plan</h2>
-      {#if subscription}
-        <div class="flex items-center justify-between">
-          <div>
-            <p class="text-lg font-bold text-[var(--color-accent)]">{planFor(plans, subscription.plan_id, org?.package_sku)?.name ?? subscription.plan_id.toUpperCase()}</p>
-            <p class="text-sm text-[var(--color-text-dim)]">
-              Status: <span class="text-[var(--color-success)]">{subscription.status}</span>
-            </p>
-          </div>
-          <button class="rounded-lg border border-[var(--color-border)] px-4 py-2 text-sm text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]">
-            Change Plan
-          </button>
-        </div>
+      {#if org?.package_sku || org?.plan_id}
+        <p class="text-lg font-bold text-[var(--color-accent)]">{planFor(plans, org.plan_id, org.package_sku)?.name ?? (org.package_sku || org.plan_id).toUpperCase()}</p>
+        {#if plansError}
+          <p class="mt-1 text-sm text-[var(--color-warn)]">The plan catalog could not be read, so the plan is shown by its code.</p>
+        {/if}
       {:else}
-        <p class="text-sm text-[var(--color-text-dim)]">No active subscription.</p>
-      {/if}
-    </div>
-
-    <!-- Invoices -->
-    <div class="mt-6">
-      <h2 class="mb-3 text-base font-semibold text-[var(--color-text-strong)]">Invoices</h2>
-      {#if invoices.length > 0}
-        <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
-          {#each invoices as inv}
-            <div class="flex items-center justify-between px-5 py-3">
-              <div>
-                <p class="text-sm text-[var(--color-text)]">{new Date(inv.created_at).toLocaleDateString()}</p>
-              </div>
-              <div class="flex items-center gap-4">
-                <span class="text-sm font-medium text-[var(--color-text-strong)]">{formatOMR(inv.amount_baisa)}</span>
-                <span class="rounded-full px-2.5 py-0.5 text-xs {inv.status === 'paid' ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]' : 'bg-[var(--color-warn)]/15 text-[var(--color-warn)]'}">{inv.status}</span>
-              </div>
-            </div>
-          {/each}
-        </div>
-      {:else}
-        <p class="text-sm text-[var(--color-text-dim)]">No invoices yet.</p>
+        <p class="text-sm text-[var(--color-text-dim)]">No plan on this Organization.</p>
       {/if}
     </div>
   {/snippet}

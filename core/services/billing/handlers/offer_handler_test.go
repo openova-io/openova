@@ -1,8 +1,8 @@
 package handlers
 
 // offer_handler_test.go — GET /billing/offer serves the committed offer billing
-// prices from, byte for byte, with its hash as ETag; and the Stripe line is
-// the order's own total written inline at the offer currency's decimals.
+// prices from, byte for byte, with its hash as ETag; and an amount is written
+// in minor units at the offer currency's decimals.
 
 import (
 	"bytes"
@@ -141,25 +141,5 @@ func TestStripeUnitAmount(t *testing.T) {
 		if got := stripeUnitAmount(tc.minor, tc.decimals); got != tc.want {
 			t.Errorf("stripeUnitAmount(%d, %d) = %d, want %d", tc.minor, tc.decimals, got, tc.want)
 		}
-	}
-}
-
-func TestStripeLineItem_IsTheOrderTotalInline(t *testing.T) {
-	p := &pricedOrder{Currency: "OMR", Decimals: 3, PackageSKU: "plan.m", PackageName: "M", TotalBaisa: 5990}
-	li := p.stripeLineItem()
-	if li.Price != nil {
-		t.Errorf("line carries a price id %q; the price must be inline", *li.Price)
-	}
-	if li.Quantity == nil || *li.Quantity != 1 || li.PriceData == nil {
-		t.Fatalf("line = %+v", li)
-	}
-	pd := li.PriceData
-	if *pd.Currency != "omr" || *pd.UnitAmount != 5990 || *pd.Recurring.Interval != "month" || *pd.ProductData.Name != "M" {
-		t.Errorf("price data = %s %d %s %s", *pd.Currency, *pd.UnitAmount, *pd.Recurring.Interval, *pd.ProductData.Name)
-	}
-
-	p.PackageName = ""
-	if got := *p.stripeLineItem().PriceData.ProductData.Name; got != "plan.m" {
-		t.Errorf("unnamed package: product name = %q, want plan.m", got)
 	}
 }

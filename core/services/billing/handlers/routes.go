@@ -6,18 +6,18 @@ import "net/http"
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
-	// Checkout — creates order, settles from credit or creates Stripe session.
+	// Checkout — creates an order the wallet's credit covers in full, or
+	// refuses with 402 insufficient-credit and the exact shortfall.
 	mux.HandleFunc("POST /billing/checkout", h.Checkout)
 
 	// Purchase — semantic alias for /billing/checkout. The DoD validator
 	// + customer-journey "Purchase" button (CheckoutStep.svelte:722) speak
 	// the verb "purchase"; the in-cluster service has always named the
-	// handler "checkout" (Stripe Session lineage). Registering an alias
-	// here closes TBD-C15 (#1750) without renaming the canonical handler
-	// or migrating every existing caller. The handler is identical — same
-	// promo-code application, same Stripe-session creation, same
-	// `paid_by_credit` shortcut. See `Checkout` in handlers.go for the
-	// full wire contract.
+	// handler "checkout". Registering an alias here closes TBD-C15 (#1750)
+	// without renaming the canonical handler or migrating every existing
+	// caller. The handler is identical — same promo-code application, same
+	// settlement from credit, same insufficient-credit refusal. See
+	// `Checkout` in handlers.go for the full wire contract.
 	mux.HandleFunc("POST /billing/purchase", h.Checkout)
 
 	// Quote — prices the same body as /billing/checkout without creating an
@@ -32,16 +32,8 @@ func (h *Handler) Routes() http.Handler {
 	// the storefront shows the same prices the quote and the order use.
 	mux.HandleFunc("GET /billing/offer", h.Offer)
 
-	// Webhook — Stripe callback (PUBLIC, no JWT; verified via signature).
-	mux.HandleFunc("POST /billing/webhook", h.Webhook)
-
 	// Balance — current user's credit balance.
 	mux.HandleFunc("GET /billing/balance", h.GetBalance)
-
-	// Subscription + invoices + portal.
-	mux.HandleFunc("GET /billing/subscription/{tenantId}", h.GetSubscription)
-	mux.HandleFunc("GET /billing/invoices/{tenantId}", h.ListInvoices)
-	mux.HandleFunc("POST /billing/portal/{tenantId}", h.CreatePortalSession)
 
 	// Admin — settings (Stripe keys).
 	mux.HandleFunc("GET /billing/admin/settings", h.GetAdminSettings)

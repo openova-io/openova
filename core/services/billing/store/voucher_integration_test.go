@@ -33,6 +33,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -407,8 +408,8 @@ func TestVoucherLifecycle_DifferentCustomersIndependent(t *testing.T) {
 // TestVoucherLifecycle_OrgPathPrerequisitesMet asserts the post-redemption
 // state that the rest of the Org-creation chain depends on:
 //   - Customer exists with TenantID set (the future Org's stable identifier)
-//   - Credit balance > 0 (Checkout will short-circuit Stripe and produce
-//     a 'paid' Order — which is what fires tenant.created downstream)
+//   - Credit balance > 0 (Checkout settles from the credit balance and
+//     produces a 'paid' Order — which is what fires tenant.created downstream)
 //
 // This is the precondition the integration claim "voucher → Org created" hangs
 // on. The Org row itself is in the tenant service's database (separate
@@ -436,8 +437,8 @@ func TestVoucherLifecycle_OrgPathPrerequisitesMet(t *testing.T) {
 		t.Errorf("customer TenantID empty — Org-creation chain has no target")
 	}
 
-	// Precondition 2: balance covers the cheapest plan (used by Checkout to
-	// short-circuit Stripe). 100 OMR is enough for any seed plan.
+	// Precondition 2: balance covers the cheapest plan (Checkout settles
+	// from it). 100 OMR is enough for any seed plan.
 	bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID)
 	if bal < MicroPerOMR {
 		t.Errorf("balance must be > 0 to fund the Org-creating Order, got %d", bal)
@@ -463,8 +464,7 @@ func TestCreditOnlyCheckout_ExactDebitLeavesFraction(t *testing.T) {
 
 	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m",
 		AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
-	sub := &Subscription{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m", Status: "active"}
-	if err := s.CreditOnlyCheckout(ctx, order, sub); err != nil {
+	if _, err := s.CreditOnlyCheckout(ctx, order); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 
@@ -497,6 +497,183 @@ func TestCreditOnlyCheckout_ExactDebitLeavesFraction(t *testing.T) {
 	}
 	if grant.AmountOMR != 11 || grant.AmountMicroOMR != 0 {
 		t.Errorf("grant row: got %+v, want amount_omr 11, amount_micro_omr 0", *grant)
+	}
+}
+
+// grantCredit writes a whole-unit credit row, as an admin top-up does.
+func grantCredit(t *testing.T, db *sql.DB, customerID string, omr int) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(),
+		`INSERT INTO credit_ledger (customer_id, amount_omr, reason) VALUES ($1, $2, 'test-top-up')`,
+		customerID, omr); err != nil {
+		t.Fatalf("grant credit: %v", err)
+	}
+}
+
+// countRows runs a COUNT(*) query with the given arguments.
+func countRows(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(context.Background(), query, args...).Scan(&n); err != nil {
+		t.Fatalf("count %q: %v", query, err)
+	}
+	return n
+}
+
+// assertWalletInvariant holds after every checkout, refused or paid: the
+// balance is never below zero, the customer has a voucher credit row exactly
+// when it has the voucher's redemption row, and the voucher's counter equals
+// its redemption rows.
+func assertWalletInvariant(t *testing.T, s *Store, db *sql.DB, customerID, code string) {
+	t.Helper()
+	bal, err := s.GetCreditBalanceMicroOMR(context.Background(), customerID)
+	if err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	if bal < 0 {
+		t.Errorf("balance below zero: %d micro-OMR", bal)
+	}
+	credits := countRows(t, db, `SELECT COUNT(*) FROM credit_ledger WHERE customer_id = $1 AND reason = $2`, customerID, "promo:"+code)
+	redeemed := countRows(t, db, `SELECT COUNT(*) FROM promo_redemptions WHERE customer_id = $1 AND code = $2`, customerID, code)
+	if credits != redeemed {
+		t.Errorf("voucher %s: %d credit rows but %d redemption rows", code, credits, redeemed)
+	}
+	p, err := s.GetPromoCode(context.Background(), code)
+	if err != nil {
+		t.Fatalf("get promo %s: %v", code, err)
+	}
+	if all := countRows(t, db, `SELECT COUNT(*) FROM promo_redemptions WHERE code = $1`, code); p.TimesRedeemed != all {
+		t.Errorf("voucher %s: times_redeemed %d but %d redemption rows", code, p.TimesRedeemed, all)
+	}
+}
+
+// TestCreditOnlyCheckout_ShortWithVoucher_RollsBackRedemption: a wallet of
+// 1.000 and a voucher of 10.000 do not pay an XL checkout of 13.990. The
+// checkout returns the exact shortfall, 2.990, and the one transaction rolls
+// back: no order, no debit, the voucher not redeemed, the balance still 1.000.
+// The voucher stays usable: after a top-up the same checkout with the same
+// voucher is paid.
+func TestCreditOnlyCheckout_ShortWithVoucher_RollsBackRedemption(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cust := mkCustomer(t, s, "theta")
+	mkPromo(t, s, "TENOFF", 10, 1)
+	grantCredit(t, db, cust.ID, 1)
+
+	xl := func() *Order {
+		return &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "xl",
+			AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
+	}
+	_, err := s.CreditOnlyCheckout(ctx, xl())
+	var short *InsufficientCreditError
+	if !errors.As(err, &short) || short.MissingMicro != 2990000 {
+		t.Fatalf("want *InsufficientCreditError missing 2990000 (2.990), got %v", err)
+	}
+	assertWalletInvariant(t, s, db, cust.ID, "TENOFF")
+	if bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID); bal != 1000000 {
+		t.Errorf("balance after the refused checkout: got %d, want 1000000 (1.000)", bal)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM promo_redemptions WHERE code = 'TENOFF'`); n != 0 {
+		t.Errorf("voucher redeemed by a refused checkout: %d redemption rows", n)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM orders WHERE customer_id = $1`, cust.ID); n != 0 {
+		t.Errorf("refused checkout wrote %d orders", n)
+	}
+
+	grantCredit(t, db, cust.ID, 3)
+	after, err := s.CreditOnlyCheckout(ctx, xl())
+	if err != nil {
+		t.Fatalf("checkout after top-up, same voucher: %v", err)
+	}
+	if after != 10000 {
+		t.Errorf("balance after: got %d, want 10000 (4.000 + 10.000 - 13.990)", after)
+	}
+	assertWalletInvariant(t, s, db, cust.ID, "TENOFF")
+}
+
+// TestCreditOnlyCheckout_EnoughWithVoucher_OneOrderOneDebit: with enough
+// credit the same checkout writes one order and one exact debit, and redeems
+// the voucher once; the balance returned is the balance in the database.
+func TestCreditOnlyCheckout_EnoughWithVoucher_OneOrderOneDebit(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cust := mkCustomer(t, s, "iota")
+	mkPromo(t, s, "TENOFF", 10, 1)
+	grantCredit(t, db, cust.ID, 5)
+
+	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "xl",
+		AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
+	after, err := s.CreditOnlyCheckout(ctx, order)
+	if err != nil {
+		t.Fatalf("CreditOnlyCheckout: %v", err)
+	}
+	assertWalletInvariant(t, s, db, cust.ID, "TENOFF")
+	if bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID); bal != 1010000 || after != bal {
+		t.Errorf("balance: database %d, returned %d, want 1010000 (5.000 + 10.000 - 13.990)", bal, after)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM orders WHERE customer_id = $1`, cust.ID); n != 1 {
+		t.Errorf("orders: got %d, want 1", n)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM credit_ledger WHERE customer_id = $1 AND reason = 'order-payment' AND order_id = $2 AND amount_micro_omr = -13990000`, cust.ID, order.ID); n != 1 {
+		t.Errorf("debit rows of 13.990 against the order: got %d, want 1", n)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM promo_redemptions WHERE customer_id = $1 AND code = 'TENOFF'`, cust.ID); n != 1 {
+		t.Errorf("redemptions: got %d, want 1", n)
+	}
+}
+
+// TestCreditOnlyCheckout_TwoCheckoutsOneBalance_SecondShortUnderTheLock: a
+// balance of 20.000 pays one checkout of 13.990, not two. Two checkouts of the
+// same customer at once are judged one after the other under the customer
+// lock: one is paid, the other is short by exactly 7.980, and the balance
+// ends at 6.010, never below zero.
+func TestCreditOnlyCheckout_TwoCheckoutsOneBalance_SecondShortUnderTheLock(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cust := mkCustomer(t, s, "kappa")
+	grantCredit(t, db, cust.ID, 20)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = s.CreditOnlyCheckout(ctx, &Order{CustomerID: cust.ID, TenantID: cust.TenantID,
+				PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0"})
+		}(i)
+	}
+	wg.Wait()
+
+	paid, short := 0, 0
+	for _, err := range errs {
+		var ic *InsufficientCreditError
+		switch {
+		case err == nil:
+			paid++
+		case errors.As(err, &ic) && ic.MissingMicro == 7980000:
+			short++
+		default:
+			t.Errorf("unexpected checkout result: %v", err)
+		}
+	}
+	if paid != 1 || short != 1 {
+		t.Fatalf("want one paid and one short by 7980000, got paid %d short %d (%v)", paid, short, errs)
+	}
+	if bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID); bal != 6010000 {
+		t.Errorf("balance: got %d, want 6010000 (20.000 - 13.990)", bal)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM orders WHERE customer_id = $1`, cust.ID); n != 1 {
+		t.Errorf("orders: got %d, want 1", n)
 	}
 }
 
