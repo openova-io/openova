@@ -309,6 +309,14 @@ func TestRoutes(t *testing.T) {
 		{name: "a developer manages a target", who: dev, call: "PUT /targets/shop/x", body: spec("x"), status: 403, code: "tier-too-low"},
 		{name: "a target in a namespace that does not exist", who: admin, call: "PUT /targets/nowhere/x", body: spec("x"), status: 404, code: "namespace-not-found"},
 		{name: "a target with a maxDuration over 12h", who: admin, call: "PUT /targets/shop/x", body: spec("x", "policy", map[string]any{"maxDuration": "13h"}), status: 422, code: "schema-invalid"},
+		{name: "a target in review mode enforce without the key strokes recorded", who: admin, call: "PUT /targets/shop/x", body: spec("x", "policy", map[string]any{"review": map[string]any{"mode": "enforce"}}), status: 422, code: "schema-invalid",
+			text: "spec.policy.review.mode enforce needs spec.policy.recording.keystrokes true",
+			check: func(t *testing.T, e *env, body map[string]any) {
+				if e.file(pluralTargets, "shop", "x") != nil {
+					t.Fatal("a refused target was written")
+				}
+			}},
+		{name: "a target in review mode enforce with the key strokes recorded", who: admin, call: "PUT /targets/shop/x", body: spec("x", "policy", map[string]any{"review": map[string]any{"mode": "enforce"}, "recording": map[string]any{"keystrokes": true}}), status: 202},
 		{name: "a target of kind pod without pods", who: admin, call: "PUT /targets/shop/x", body: map[string]any{"spec": map[string]any{"kind": "pod"}}, status: 422, code: "schema-invalid"},
 		{name: "a target with a tier the definition does not know", who: admin, call: "PUT /targets/shop/x", body: spec("x", "policy", map[string]any{"approval": map[string]any{"approvers": map[string]any{"minTier": "viewer"}}}), status: 422, code: "schema-invalid"},
 		{name: "a target body with a field the definition does not know", who: admin, call: "PUT /targets/shop/x", body: spec("x", "colour", "red"), status: 400, code: "invalid-body"},

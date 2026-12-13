@@ -86,8 +86,8 @@ type targetBody struct {
 	Spec accessv1.AccessTargetSpec `json:"spec"`
 }
 
-// checkTarget makes the CEL checks of the definition, which the schema check
-// of package intent does not: spec.pod for kind pod only, maxDuration 5m..12h.
+// checkTarget makes the CEL checks of the definition, which the schema check of
+// package intent does not: spec.pod for kind pod only, maxDuration 5m..12h, checkReview.
 func checkTarget(s accessv1.AccessTargetSpec) *refusal {
 	if (s.Kind == accessv1.KindPod) != (s.Pod != nil) {
 		return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec.pod is required when spec.kind is pod, and forbidden otherwise"}
@@ -98,7 +98,7 @@ func checkTarget(s accessv1.AccessTargetSpec) *refusal {
 			return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec.policy.maxDuration must be a duration from 5m to 12h"}
 		}
 	}
-	return nil
+	return checkReview(s.Policy)
 }
 
 // PUT /targets/{namespace}/{name}: create or change a target. Of two changes
@@ -234,4 +234,14 @@ func (rt *Routes) grantsOn(r *http.Request, c call, ns, name string) ([]string, 
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// checkReview makes the definition's rule on the review (ACC-202): review mode
+// enforce acts on what is typed, so it needs the key strokes recorded. The
+// refusal reads the definition's own sentence, and nothing is committed.
+func checkReview(p accessv1.TargetPolicy) *refusal {
+	if p.Review.Mode == accessv1.ReviewEnforce && !p.Recording.Keystrokes {
+		return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec.policy.review.mode enforce needs spec.policy.recording.keystrokes true"}
+	}
+	return nil
 }

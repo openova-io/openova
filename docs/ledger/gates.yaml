@@ -107,12 +107,13 @@ checks:
 - id: ACC-G10
   title: Review findings appear
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Review findings appear
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-202
 - id: ACC-G11
   title: Web session

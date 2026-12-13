@@ -3,6 +3,7 @@ package v1alpha1_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,7 +33,13 @@ type targetSchema struct {
 
 func readTargetSchema(t *testing.T) targetSchema {
 	t.Helper()
-	raw, err := os.ReadFile(targetCRD)
+	return readSchema(t, targetCRD)
+}
+
+// readSchema reads the v1alpha1 schema of the definition in file.
+func readSchema(t *testing.T, file string) targetSchema {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Clean(file))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +69,7 @@ func readTargetSchema(t *testing.T) targetSchema {
 		}
 		return targetSchema{structural: structural, openapi: openapi, rules: rules}
 	}
-	t.Fatalf("%s has no v1alpha1 schema", targetCRD)
+	t.Fatalf("%s has no v1alpha1 schema", file)
 	return targetSchema{}
 }
 

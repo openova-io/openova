@@ -116,6 +116,40 @@ spec:
                     manifestSHA256: {type: string, maxLength: 64}
                     sealedAt: {type: string, format: date-time}
                     retainUntil: {type: string, format: date-time}
+                # ACC-202: absent until the first finding; the verdict is the highest severity among the findings.
+                review:
+                  type: object
+                  required: [state]
+                  properties:
+                    state: {type: string, enum: ['off', pending, reviewed]}
+                    verdict: {type: string, enum: [none, low, medium, high, critical]}
+                    summary: {type: string, maxLength: 2000}
+                    findings:
+                      type: array
+                      maxItems: 50
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [id]
+                      description: What the review rules (or a model) found in the session, one item for each rule and second.
+                      items:
+                        type: object
+                        required: [id, ruleId, severity, offsetSeconds, evidence, source, action]
+                        properties:
+                          id: {type: string, maxLength: 84, pattern: '^[a-z0-9-]+-[0-9]+$', description: The rule's id and the offset, joined by a hyphen.}
+                          ruleId: {type: string, maxLength: 63, pattern: '^[a-z0-9-]+$'}
+                          severity: {type: string, enum: [low, medium, high, critical]}
+                          offsetSeconds: {type: integer, format: int64, minimum: 0, description: The seconds from the start of the session to the finding.}
+                          evidence: {type: string, enum: [keys, terminal], description: keys is what was typed; terminal is the text the session showed.}
+                          source: {type: string, enum: [rule, model]}
+                          excerpt: {type: string, maxLength: 200, description: The line that matched, redacted.}
+                          action: {type: string, enum: [none, end-session, hold], description: What was done on the finding.}
+                          disposition:
+                            type: object
+                            required: [by, at, decision]
+                            properties:
+                              by: {type: string, minLength: 1, maxLength: 253}
+                              at: {type: string, format: date-time}
+                              decision: {type: string, enum: [confirmed, dismissed]}
+                              comment: {type: string, maxLength: 300}
                 conditions:
                   type: array
                   maxItems: 8

@@ -9,7 +9,9 @@ each set once CI has written its digest.
 It mounts the exec proxy's own authority, a public certificate, for them;
 the recordings bucket's binding as files (templates/recording-credential.yaml,
 ACC-111); and a token of audience openbao, by which it logs in to OpenBao as
-access.recording.openbaoRole to sign and verify the manifests.
+access.recording.openbaoRole to sign and verify the manifests; and the
+review rules (templates/review-rules-configmap.yaml, ACC-202), read once at
+start, whose checksum on the pod rolls it when the rule file changes.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
 {{- $a := .Values.access }}
@@ -32,6 +34,8 @@ spec:
     metadata:
       labels:
         {{- include "bp-guacamole.controllerLabels" . | nindent 8 }}
+      annotations:
+        checksum/review-rules: {{ .Files.Get "files/review-rules.yaml" | sha256sum | quote }}
     spec:
       serviceAccountName: access-controller
       {{- with $a.controller.imagePullSecrets }}
@@ -76,6 +80,8 @@ spec:
             - {{ printf "--openbao-role=%s" $a.recording.openbaoRole | quote }}
             - --openbao-token-file=/var/run/secrets/openbao/token
             - {{ printf "--transit-key=%s" $a.recording.transitKey | quote }}
+            # The review rules (ACC-202): findings of a session, no action taken.
+            - --review-rules-file=/etc/access/review/rules.yaml
           {{- $vars := dict "guacd" "ACCESS_IMAGE_GUACD" "agent" "ACCESS_IMAGE_AGENT" "dbProxy" "ACCESS_IMAGE_DB_PROXY" "toolPsql" "ACCESS_IMAGE_TOOL_PSQL" }}
           {{- $set := list }}
           {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" }}
@@ -126,6 +132,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: review-rules
+              mountPath: /etc/access/review
+              readOnly: true
       volumes:
         # The exec proxy's own authority (ACC-104), which session pods verify
         # its server certificate with: the key ca.crt alone, a public
@@ -156,4 +165,8 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        # The review rules (ACC-202), a rule file and no credential.
+        - name: review-rules
+          configMap:
+            name: access-review-rules
 {{- end }}

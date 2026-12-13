@@ -113,7 +113,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		taken = r.take(ctx, &s, sig.TokenAccessor, now)
 	}
 	var wait time.Duration
-	var err error
+	var err, reviewed error
 	switch {
 	case ended:
 		wait, err = r.expire(ctx, &s, now)
@@ -125,6 +125,10 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		err = r.start(ctx, &s, now)
 	default:
 		wait, err = r.watch(ctx, &s, sig, now)
+		// A finding not acknowledged leaves the end the watch found, and the
+		// findings recorded before it, to be written; it is sent again on the
+		// next pass.
+		reviewed = r.review(ctx, &s)
 	}
 	if err == nil && !equality.Semantic.DeepEqual(before, s.Status) {
 		err = r.Status().Update(ctx, &s) // a new phase wakes the next pass
@@ -142,7 +146,37 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	// A clock event: notAfter, the end of the close wait, the end of the
 	// object's lifetime; no object announces them.
-	return ctrl.Result{RequeueAfter: wait}, err
+	return ctrl.Result{RequeueAfter: wait}, errors.Join(err, reviewed)
+}
+
+// review records in the session's status each finding the review of its
+// commands made that the status does not hold yet (ACC-202), once its
+// session_finding is acknowledged: a finding not acknowledged is not recorded,
+// and the next pass sends it again under the same id. The first finding opens
+// the review pending; the verdict is the highest severity found. Nothing is
+// done to the session on a finding.
+func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSession) error {
+	if r.Ingest == nil || r.Ingest.Review == nil {
+		return nil
+	}
+	for _, f := range r.Ingest.Review.Findings(s.UID) {
+		rv := s.Status.Review
+		if rv != nil && (len(rv.Findings) >= accessv1.MaxFindings || slices.ContainsFunc(rv.Findings, func(o accessv1.ReviewFinding) bool { return o.ID == f.ID })) {
+			continue
+		}
+		if err := r.send(ctx, s, events.SubjectSessionFinding, "finding/"+f.ID, events.SessionFinding{SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name,
+			Finding: events.Finding{ID: f.ID, RuleID: f.RuleID, Severity: f.Severity, OffsetSeconds: f.OffsetSeconds, Evidence: f.Evidence,
+				Source: f.Source, Action: f.Action, Excerpt: f.Excerpt}}); err != nil {
+			return err
+		}
+		if rv == nil {
+			rv = &accessv1.ReviewStatus{State: accessv1.ReviewStatePending}
+			s.Status.Review = rv
+		}
+		rv.Findings = append(rv.Findings, f)
+		rv.Verdict = accessv1.Verdict(rv.Findings)
+	}
+	return nil
 }
 
 func end(s *accessv1.AccessSession, reason string, now time.Time) {
@@ -363,6 +397,9 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 	case s.Spec.GrantRef == nil && !t.BreakGlassAllowed():
 		target = accessv1.EndBreakGlassWithdrawn
 	}
+	if target == "" && !t.Reviewed() { // ACC-202: a target switched to review mode off reviews its open sessions no more
+		r.Ingest.EndReview(s.UID)
+	}
 	p, wait := r.progress(s, now), s.Spec.NotAfter.Sub(now)
 	failing := s.Status.Recording != nil && !p.FailingSince.IsZero()
 	if failing {
@@ -438,8 +475,9 @@ func (r *SessionReconciler) getGrant(ctx context.Context, s *accessv1.AccessSess
 
 // close removes the pod first; once it is gone, the mount class, then the
 // policy; then it revokes the OpenBao token of a database session's pod;
-// then it seals the recording; then the session is Closed, or Failed when it
-// never started. Every close kind ends here. The objects are in the pod's namespace; a session
+// then it seals the recording; then it records the findings of the session's
+// review; then the session is Closed, or Failed when it never started. Every
+// close kind ends here. The objects are in the pod's namespace; a session
 // that ended before its pod was stored may have left some in the controller's
 // namespace (kind pod) or in its own (the kinds whose pod runs beside the
 // target), so both are cleared. An accessor the pod reported and the session
@@ -465,6 +503,9 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 	}
 	if done, retry, err := r.seal(ctx, s, now); !done || err != nil {
 		return retry, err // the session stays Closing until its recording is sealed
+	}
+	if err := r.review(ctx, s); err != nil {
+		return 0, err // the session stays Closing until each of its findings is recorded; the seal took the last chunk
 	}
 	if err := r.sendClosed(ctx, s); err != nil {
 		return 0, err // the session stays Closing until its closing record is acknowledged

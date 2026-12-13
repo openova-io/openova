@@ -49,6 +49,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 	"github.com/openova-io/openova/core/controllers/access/internal/openbao"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+	"github.com/openova-io/openova/core/controllers/access/internal/review"
 	"github.com/openova-io/openova/core/controllers/access/web"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 )
@@ -91,6 +92,7 @@ func main() {
 	var (
 		httpAddr, fqdn, region, natsURL, sessionNS, denied string
 		internalAddr, recordingLimit, proxyCAFile          string
+		reviewRules                                        string
 		ttlDays, maxPerGrant, idleMinutes                  int
 		breakGlassGroup                                    string
 		leaderElect                                        bool
@@ -104,6 +106,7 @@ func main() {
 	flag.StringVar(&internalAddr, "internal-address", ":8081", "Address of the internal port: the reports of the session agents.")
 	flag.StringVar(&recordingLimit, "recording-volume-size-limit", "2Gi", "Size limit of a session pod's recording volume.")
 	flag.StringVar(&proxyCAFile, "proxy-ca-file", "", "The exec proxy's own authority, a public certificate, read at each session start; without it no session of kind pod starts.")
+	flag.StringVar(&reviewRules, "review-rules-file", "", "The rule file the sessions are reviewed against, read once at start (the chart's files/review-rules.yaml).")
 	flag.IntVar(&ttlDays, "session-object-ttl-days", 30, "Days a Closed or Failed session object is kept, 7 to 365.")
 	flag.BoolVar(&leaderElect, "leader-elect", true, "Hold a lease, so one copy reconciles.")
 	flag.IntVar(&maxPerGrant, "max-concurrent-per-grant", 2, "Open sessions a grant may have, 1 to 5 (access.session.maxConcurrentPerGrant).")
@@ -139,7 +142,7 @@ func main() {
 	}
 	fatal((&controller.GrantReconciler{Client: mgr.GetClient(), Events: pub, Source: source, Now: time.Now}).SetupWithManager(mgr),
 		"set up the grant reconciler", 1)
-	sessions, err := setupSessions(mgr, sessionNS, internalAddr, recordingLimit, proxyCAFile, ttlDays, rec, os.Getenv)
+	sessions, err := setupSessions(mgr, sessionNS, internalAddr, recordingLimit, proxyCAFile, reviewRules, ttlDays, rec, os.Getenv)
 	fatal(err, "set up the session reconciler", 1)
 	// The SSH roles of the targets of kind ssh are written with the same login, checked by setupSessions.
 	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
@@ -179,8 +182,9 @@ func newManager(cfg *rest.Config, leaderElect bool, sessionNS string) (ctrl.Mana
 
 // setupSessions adds the internal port, with the ingest of the recordings,
 // and the session reconciler (ACC-104, ACC-111), which it returns. Without
-// the recording store and the signer it fails: no session runs unrecorded.
-func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, proxyCAFile string, ttlDays int, rec *recordingFlags, getenv func(string) string) (*controller.SessionReconciler, error) {
+// the recording store and the signer it fails: no session runs unrecorded;
+// nor without the review's rule file, which a target reviews by default.
+func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, proxyCAFile, reviewRules string, ttlDays int, rec *recordingFlags, getenv func(string) string) (*controller.SessionReconciler, error) {
 	limit, err := resource.ParseQuantity(recordingLimit)
 	if err != nil || ttlDays < 7 || ttlDays > 365 {
 		return nil, fmt.Errorf("--recording-volume-size-limit %q or --session-object-ttl-days %d is not valid: %v", recordingLimit, ttlDays, err)
@@ -189,8 +193,12 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 	if err != nil {
 		return nil, err
 	}
+	rules, err := review.Load(reviewRules)
+	if err != nil {
+		return nil, fmt.Errorf("--review-rules-file %q: %w", reviewRules, err)
+	}
 	signals := broker.NewSignals()
-	ingest := &broker.Ingest{Store: store, Wake: signals.Wake, Every: 5 * time.Second, Now: time.Now}
+	ingest := &broker.Ingest{Store: store, Wake: signals.Wake, Every: 5 * time.Second, Now: time.Now, Review: review.New(rules, time.Now)}
 	if err := mgr.Add(broker.Server{Addr: internalAddr, Handler: &broker.Internal{Reader: mgr.GetClient(), Signals: signals, Wait: 10 * time.Second, Ingest: ingest}}); err != nil {
 		return nil, err
 	}

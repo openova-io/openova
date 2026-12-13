@@ -20,6 +20,10 @@ name: Test — Bootstrap API (Go)
 #   products/catalyst/chart/crds/**                   the CRDs and their samples
 #   products/continuum/chart/crds/**                  the Continuum CRD (CTL-815)
 #   platform/crossplane-claims/chart/templates/crds/** the UserAccess CRD
+#   platform/guacamole/chart/crds/**                  the AccessTarget and AccessGrant
+#                                                     CRDs (ACC-121); the routes of
+#                                                     internal/accessintent check their
+#                                                     rules too (ACC-202)
 # The test TestDefaultsAreTheContracts of internal/sovself reads the published
 # schema of the variables document (SOV-180):
 #   docs/contracts/c5-upstream-variables.schema.json
@@ -65,6 +69,7 @@ on:
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'platform/crossplane-claims/chart/templates/crds/**'
+      - 'platform/guacamole/chart/crds/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
@@ -88,6 +93,7 @@ on:
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'platform/crossplane-claims/chart/templates/crds/**'
+      - 'platform/guacamole/chart/crds/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
