@@ -84,6 +84,26 @@ region order, so a resolver gets the first region whose port 443 answers.
 {{- if $r.edgeAddress }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
 {{- end }}
 {{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
+{{- /*
+SEC-252: each region's own name bao-<region>.<zone> points at that region's
+edge address, so a secondary's OpenBao reaches the primary's root and the
+primary reaches each peer's keys. The region list and the registry are both
+in region order; a region is named by its cloudRegion, the label its
+OpenBao's peerTrust.selfRegion carries. Written only when the two lists
+pair up one to one.
+*/}}
+{{- $baoHosts := list }}
+{{- $registryRegions := default list $registry.regions }}
+{{- if and $multi (not $secondary) (eq (len $regionList) (len $registryRegions)) }}
+{{- range $i, $r := $regionList }}
+{{- $id := "" }}
+{{- if kindIs "map" $r }}{{- $id = toString (default "" $r.cloudRegion) }}{{- else if kindIs "string" $r }}{{- $id = $r }}{{- end }}
+{{- $peer := index $registryRegions $i }}
+{{- $addr := "" }}
+{{- if kindIs "map" $peer }}{{- $addr = toString (default "" $peer.edgeAddress) }}{{- end }}
+{{- if and $id $addr }}{{- $baoHosts = append $baoHosts (printf "%s=%s" $id $addr) }}{{- end }}
+{{- end }}
+{{- end }}
 {{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
 ---
 {{- /*
@@ -371,6 +391,11 @@ spec:
               value: {{ toJson (default (list "10.0.0.0/8") $reg.updateFrom) | quote }}
             - name: ENTRY_SETS
               value: {{ join "," $edges | quote }}
+            {{- if $baoHosts }}
+            # SEC-252: "<region>=<edge address>" per region, for bao-<region>.
+            - name: BAO_HOSTS
+              value: {{ join "," $baoHosts | quote }}
+            {{- end }}
             {{- end }}
           command:
             - /bin/sh
@@ -659,6 +684,14 @@ spec:
               lua="$(rec "A \\\"ifportup(443, {${ENTRY_SETS}})\\\"")"
               patch_zone "$(del "${zone}."),$(del "*.${zone}."),$(rr "${zone}." LUA "${lua}"),$(rr "*.${zone}." LUA "${lua}")"
               echo "  [OK]  ${zone} and *.${zone} fail over by port 443 over ${ENTRY_SETS}"
+              {{- end }}
+              {{- if $baoHosts }}
+              # SEC-252: bao-<region>.<zone> answers that region's own edge
+              # address, never the failover set: the name is the region.
+              for pair in $(echo "${BAO_HOSTS}" | tr ',' ' '); do
+                patch_zone "$(rr "bao-${pair%%=*}.${zone}." A "$(rec "${pair#*=}")")"
+                echo "  [OK]  bao-${pair%%=*}.${zone} answers ${pair#*=}"
+              done
               {{- end }}
 
               # referral <address>: the reply of <address> to the query NS
