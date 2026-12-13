@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T07:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-13T07:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9854](https://github.com/openova-io/openova/issues/9854) | SOV-410 ownership-pivot, part 1: own key, encrypted state push, plan gate | Other |
 | [#9857](https://github.com/openova-io/openova/issues/9857) | BSS-131 The engine books model usage events | Other |
 | [#9859](https://github.com/openova-io/openova/issues/9859) | CMP-085 Remediation requests | Other |
 | [#9860](https://github.com/openova-io/openova/issues/9860) | SOV-430 Parent side of the release: release token, purge, custody scan and repor | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
 | [#10368](https://github.com/openova-io/openova/issues/10368) | BSS-203 Neutral meter class | Other |
 | [#10372](https://github.com/openova-io/openova/issues/10372) | CTL-222 Batch D2: console sidebar overrides from Git | Other |
+| [#10380](https://github.com/openova-io/openova/issues/10380) | MIG-101 Module skeleton and API types | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T07:12 | [#10379](https://github.com/openova-io/openova/pull/10379) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:03 | [#10378](https://github.com/openova-io/openova/pull/10378) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:54 | [#10377](https://github.com/openova-io/openova/pull/10377) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:49 | [#10376](https://github.com/openova-io/openova/pull/10376) | #7087 | docs(ledger): plan update |
@@ -327,6 +328,7 @@ flowchart LR
 | 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:18 | [#10341](https://github.com/openova-io/openova/pull/10341) | #10339 | refactor(console): the console pod shell opens an access ses |
+| 2026-12-13T07:09 | [#10340](https://github.com/openova-io/openova/pull/10340) | #10333 | feat(agents-service-management): the scribe, the Blueprint f |
 | 2026-12-12T14:04 | [#10338](https://github.com/openova-io/openova/pull/10338) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:07 | [#10337](https://github.com/openova-io/openova/pull/10337) | #10336 | test(access): gate check ACC-G09, Organization isolation jou |
 | 2026-12-12T13:57 | [#10335](https://github.com/openova-io/openova/pull/10335) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T12:56 | [#10330](https://github.com/openova-io/openova/pull/10330) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:37 | [#10329](https://github.com/openova-io/openova/pull/10329) | #10328 | refactor(marketplace): the storefront reads one offer and ev |
 | 2026-12-12T12:42 | [#10327](https://github.com/openova-io/openova/pull/10327) | #7087 | docs(ledger): plan update |
-| 2026-12-12T13:15 | [#10326](https://github.com/openova-io/openova/pull/10326) | #10325 | feat(access): live observation of a session still recording, |
-| 2026-12-12T11:20 | [#10324](https://github.com/openova-io/openova/pull/10324) | #7087 | docs(ledger): plan update |
 
 ---
 
