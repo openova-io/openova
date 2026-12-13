@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T17:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-13T18:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T17:49 | [#10470](https://github.com/openova-io/openova/pull/10470) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:27 | [#10467](https://github.com/openova-io/openova/pull/10467) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:46 | [#10464](https://github.com/openova-io/openova/pull/10464) | #7087 | docs(ledger): plan update |
@@ -319,6 +320,7 @@ flowchart LR
 | 2026-12-13T15:51 | [#10452](https://github.com/openova-io/openova/pull/10452) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:13 | [#10451](https://github.com/openova-io/openova/pull/10451) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:02 | [#10448](https://github.com/openova-io/openova/pull/10448) | #7087 | docs(ledger): plan update |
+| 2026-12-13T17:49 | [#10447](https://github.com/openova-io/openova/pull/10447) | #10446 | feat(console): a sources panel and the unmanaged, stale and  |
 | 2026-12-13T14:56 | [#10445](https://github.com/openova-io/openova/pull/10445) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:30 | [#10444](https://github.com/openova-io/openova/pull/10444) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:25 | [#10443](https://github.com/openova-io/openova/pull/10443) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T13:17 | [#10425](https://github.com/openova-io/openova/pull/10425) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:39 | [#10423](https://github.com/openova-io/openova/pull/10423) | #10421 | docs(ledger): result of the spike ACC-221, RDP with a checke |
-| 2026-12-13T12:53 | [#10420](https://github.com/openova-io/openova/pull/10420) | #7087 | docs(ledger): plan update |
-| 2026-12-13T12:50 | [#10419](https://github.com/openova-io/openova/pull/10419) | #7087 | docs(ledger): plan update |
 
 ---
 
