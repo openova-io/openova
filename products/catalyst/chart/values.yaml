@@ -2511,12 +2511,6 @@ security:
       # the entry the CNP dropped the traffic and the Console 503'd with
       # `context deadline exceeded`.
       - org-services
-      # TBD-A43 (issue #1920): catalyst-system → newapi east-west for
-      # the customer-journey D29 NewAPI v2 calls (`newapi-*.newapi.svc`).
-      # Companion fix to #1919 — PR #1912 was titled "fix catalyst-system
-      # → sme/newapi egress" but only touched the world-egress TCP/6443
-      # block; this PR closes the `newapi` half of that theater.
-      - newapi
       # SOV-322: catalyst-system → platform for the sign-in codes. The
       # Sovereign's own mail server (bootstrap-kit slot 95) listens on 587
       # behind a ClusterIP Service; the world egress rule below covers only
@@ -2599,7 +2593,7 @@ security:
     # the Sovereign's public EIP. Before that split Keycloak arrived as the
     # reserved `ingress` (cilium-gateway) identity rule 1 already admits;
     # after it, the leg had no allow at all and every brokered login —
-    # grafana, gitea, openbao, guacamole, newapi, hubble, and the Keycloak
+    # grafana, gitea, openbao, guacamole, hubble, and the Keycloak
     # admin console itself — died with
     # `ConnectTimeoutException: Connect to
     #  catalyst-api.catalyst-system.svc.cluster.local:8080 ... timed out`
