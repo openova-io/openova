@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000013", "title": "backup job failed", "severity": 4, "state": "resolved", "openedAt": "2026-11-13T10:00:00Z", "resolvedAt": "2026-11-13T10:00:00Z", "entities": ["cronjob/ops/backup"]},
+    "timeline": [
+      {"at": "2026-11-13T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000001301"},
+      {"at": "2026-11-13T10:00:00Z", "actorKind": "person", "actor": "omar", "kind": "resolved", "text": "the retry passed; nothing to do"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001301", "kind": "job-failed", "entity": "cronjob/ops/backup", "title": "backup failed once and passed on its retry", "firstSeen": "2026-11-13T10:00:00Z", "lastSeen": "2026-11-13T10:00:00Z", "state": "cleared", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000013: backup failed once and passed on its retry (01JFSA00000000000000001301); omar resolved it at once, at 10:00."}
+  ],
+  "reject": [
+    {"summary": "backup failed once and passed on its retry; resolved at once."},
+    {"summary": "INC-01JFRB00000000000000000013: omar resolved it at once; the retry passed."}
+  ],
+  "notes": "Resolved the second it was opened; the summary is short and still names the incident and its signal."
+}

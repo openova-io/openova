@@ -1,0 +1,25 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000001", "title": "web restarts in a loop", "severity": 3, "state": "resolved", "openedAt": "2026-11-01T10:02:00Z", "resolvedAt": "2026-11-01T10:15:00Z", "entities": ["deployment/shop/web"]},
+    "timeline": [
+      {"at": "2026-11-01T10:02:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000000101"},
+      {"at": "2026-11-01T10:09:00Z", "actorKind": "person", "actor": "maya", "kind": "acknowledged", "text": "acknowledged"},
+      {"at": "2026-11-01T10:15:00Z", "actorKind": "person", "actor": "maya", "kind": "resolved", "text": "the fix of the config map at 10:12 stopped the restarts"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000101", "kind": "pod-crash-loop", "entity": "deployment/shop/web", "title": "web restarts 6 times in 10 minutes", "firstSeen": "2026-11-01T10:02:00Z", "lastSeen": "2026-11-01T10:12:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000001: web restarted 6 times in 10 minutes (signal 01JFSA00000000000000000101) until the fix of its config map at 10:12; maya acknowledged it at 10:09 and resolved it at 10:15."}
+  ],
+  "reject": [
+    {"summary": "web restarted 6 times in 10 minutes until the fix of its config map at 10:12; maya resolved it at 10:15."},
+    {"summary": "INC-01JFRB00000000000000000001: maya resolved it at 10:15 after a fix of the config map of web."}
+  ],
+  "notes": "One signal, opened by the rules and resolved by a person: the summary names the incident and its one signal."
+}

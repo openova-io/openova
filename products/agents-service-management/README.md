@@ -27,6 +27,13 @@ tools are every tool of the `ops-records` MCP server but `add_incident_note`, th
 `get_incident`, `get_incident_timeline`, `get_problem`, `list_incidents`, `list_signals` and
 `search_problems`.
 
+The third agent is the **scribe**. It receives one resolved incident, its timeline and every signal
+of it, and answers a summary for the timeline in plain text of at most 2000 characters (the limit
+`ops-records` holds a note to). The summary names the incident and every signal of it, never a
+signal that was detached from it and never an identifier the request does not hold. Its read tools
+are the same six as the investigator's. `ops-records` does not ask the scribe yet, so no summary is
+written from its answer; the scribe is installed and evaluated, not called.
+
 | File | What it is |
 |---|---|
 | `chart/templates/correlator.yaml` | the `AgentTemplate` and the `Agent` of the correlator |
@@ -37,6 +44,11 @@ tools are every tool of the `ops-records` MCP server but `add_incident_note`, th
 | `chart/files/investigator.md` | its prompt, in the ConfigMap `agent-prompts` |
 | `chart/files/investigator.json` | its answer schema, in the ConfigMap `agent-schemas` |
 | `evals/investigator/NNN-<slug>.json` | its evaluation set: 22 cases |
+| `chart/templates/scribe.yaml` | the `AgentTemplate` and the `Agent` of the scribe |
+| `chart/files/scribe.md` | its prompt, in the ConfigMap `agent-prompts` |
+| `chart/files/scribe.json` | its answer schema, in the ConfigMap `agent-schemas` |
+| `evals/scribe/NNN-<slug>.json` | its evaluation set: 22 cases |
+| `blueprint.yaml` | the Blueprint: its version, dependencies and placement in the catalog |
 
 ## Configuration
 
@@ -65,13 +77,20 @@ under 0.5 counts as `new`, and every severity must be the one the prompt gives. 
 the investigator the form of an answer is its severity (`severity=2`): an answer that
 makes the incident less urgent, changes a severity a person set, has a summary over 600
 characters or more than eight facts of evidence is invalid, neither accepted nor a known
-wrong answer. The rules alone keep the severity of the incident.
+wrong answer. The rules alone keep the severity of the incident. For the scribe the form of
+an answer is the identifiers it names (`names=` and the sorted list): an answer that misses
+the incident or a signal of it, or names a signal that was detached, is a wrong answer; an
+answer that names an identifier the request does not hold, has an empty summary or one over
+2000 characters, or one the guard of the records would change (a link, a secret, `[[` or a
+line that starts with a role) is invalid. The scribe has no rule-only
+answer: the rules alone pass none of its cases.
 
 ```bash
 cd tools/guards
 # check a set, offline: every case valid, and how many the rules alone already pass
 go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator
 go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/investigator
+go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/scribe
 # ask a running agent each case three times; a case passes on a majority of runs,
 # the set passes when at least 90 % of the cases pass
 go run ./cmd/agent-eval --run ../../products/agents-service-management/evals/correlator \

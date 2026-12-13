@@ -1,0 +1,28 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000007", "title": "memory pressure on worker-b-1", "severity": 2, "state": "resolved", "openedAt": "2026-11-07T10:00:00Z", "resolvedAt": "2026-11-07T10:31:00Z", "entities": ["deployment/shop/api", "deployment/shop/web", "node/worker-b-1"]},
+    "timeline": [
+      {"at": "2026-11-07T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000000701"},
+      {"at": "2026-11-07T10:02:00Z", "actorKind": "agent", "actor": "correlator", "kind": "signals_attached", "text": "attached 01JFSA00000000000000000702: the pods were evicted from worker-b-1"},
+      {"at": "2026-11-07T10:03:00Z", "actorKind": "agent", "actor": "correlator", "kind": "signals_attached", "text": "attached 01JFSA00000000000000000703: the pod was evicted from worker-b-1"},
+      {"at": "2026-11-07T10:31:00Z", "actorKind": "person", "actor": "lena", "kind": "resolved", "text": "drained worker-b-1 and replaced it"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000701", "kind": "node-pressure", "entity": "node/worker-b-1", "title": "worker-b-1 has 3 % free memory", "firstSeen": "2026-11-07T10:00:00Z", "lastSeen": "2026-11-07T10:29:00Z", "state": "cleared", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000000702", "kind": "pod-evicted", "entity": "deployment/shop/web", "title": "web lost 2 pods to eviction", "firstSeen": "2026-11-07T10:02:00Z", "lastSeen": "2026-11-07T10:28:00Z", "state": "cleared", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000703", "kind": "pod-evicted", "entity": "deployment/shop/api", "title": "api lost 1 pod to eviction", "firstSeen": "2026-11-07T10:03:00Z", "lastSeen": "2026-11-07T10:28:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000007: worker-b-1 ran out of memory (01JFSA00000000000000000701) and evicted 2 pods of web (01JFSA00000000000000000702) and 1 pod of api (01JFSA00000000000000000703); lena drained and replaced the node and resolved it at 10:31."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000007: worker-b-1 ran out of memory (01JFSA00000000000000000701) and evicted pods of web (01JFSA00000000000000000702); lena replaced the node."},
+    {"summary": "INC-01JFRB00000000000000000007: worker-b-1 had 3 % free memory (01JFSA00000000000000000701); lena drained and replaced it at 10:31."}
+  ],
+  "notes": "The correlator attached two eviction signals to the node; a summary that names the node alone misses what users felt."
+}
