@@ -11,3 +11,4 @@ kind: Kustomization
 resources:
   - compositions/nodepool-native.yaml
   - compositions/virtualmachine-native.yaml
+  - compositions/waf-coraza.yaml

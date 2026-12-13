@@ -1,0 +1,34 @@
+# The cloud's own web application firewall of the Huawei pack, the template a
+# writer fills (contract C6, sections Compositions and selection and Single
+# writer; NET-257). The writer fills __NAME__ (the firewall's name), sets
+# spec.mode (detect or block) and spec.level (1 to 4), adds under metadata the
+# label app.kubernetes.io/managed-by: flux and the annotation
+# catalyst.openova.io/change-id, and commits it in the region's folder at
+# clusters/<fqdn>/regions/<region-id>/platform/infrastructure/__NAME__.yaml,
+# the region of the fact region_code. The Composition waf-native of the pack
+# (clusters/_template/providers/huawei/compositions/waf-native.yaml) makes it
+# the unit Workspace of the module day2/waf, named as this object in
+# catalyst-infra, whose variable files (the facts, the cloud credential and
+# the bootstrap inputs) live in that namespace.
+#
+# The cloud's firewall protects *.<fqdn> and <fqdn>; it has no per-host mode,
+# no rule exclusion, no failure mode and no body limit, so hostOverrides,
+# exclusions, failureMode and requestBodyLimitKb are not applied and the rule
+# set is the cloud's. The in-cluster firewall, the Composition waf-coraza,
+# reads the same definition in the Gateway's namespace instead.
+apiVersion: compose.openova.io/v1alpha1
+kind: WebApplicationFirewall
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  gatewayRef:
+    name: cilium-gateway
+  mode: block
+  level: 2
+  ruleSet:
+    version: 4.14.0
+  failureMode: closed
+  requestBodyLimitKb: 128
+  hostOverrides: []
+  exclusions: []

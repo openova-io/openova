@@ -1,0 +1,216 @@
+# Definition WebApplicationFirewall: the web application firewall in front of
+# one Gateway (ADR-0038, WF4 to WF6; contract C6,
+# docs/contracts/c6-crossplane-conventions.md, sections Definitions,
+# Compositions and selection, and Single writer; NET-257).
+#
+# A WebApplicationFirewall lives in the namespace of the Gateway it protects,
+# spec.gatewayRef.name, because the front listener must live there (WF4). It
+# is committed through the write path of ADR-0021, never written to the
+# cluster directly. Two Compositions make it, both shipped by the provider
+# overlays (clusters/_template/providers/<pack>/compositions/):
+#
+#   waf-coraza  every overlay: the front listener of WF1 and WF2, two
+#               CiliumEnvoyConfigs, <name>-https on port 443 and <name>-http
+#               on port 80, whose filters are the Coraza filter of WF3, then
+#               the router, on the Gateway's own route configurations. It is
+#               the only writer of the front listener. Choosing it is one
+#               commit that adds the object and moves the Gateway's listeners
+#               to their internal ports (sharedGateway of bp-sovereign-tls-vars).
+#   waf-native  the overlay of a pack whose cloud passed NET-253 (Huawei): one
+#               unit Workspace of the pack's module day2/waf, the cloud's own
+#               firewall in front of the region's gateway load balancer.
+#
+# defaults.waf names the Composition an object without compositionRef gets:
+# a pack sets it to waf-native where it ships one, else to waf-coraza (WF5).
+#
+# The API server enforces every rule below at admission, and the
+# ValidatingAdmissionPolicy of templates/policies/waf-admission.yaml adds the
+# three rules a schema cannot hold (WF4): the rule set version is one the
+# filter carries (waf.ruleSetVersions), no exclusion covers the path "/", and
+# no new or changed exclusion expires in the past or more than 180 days ahead.
+# status.lastProofAt and the reason ProofFailed are NET-258's (WF4).
+#
+# The second document lets Crossplane write the front listener: the composed
+# resource of waf-coraza is a CiliumEnvoyConfig of cilium.io, which no
+# provider package grants, so it is aggregated into Crossplane's own role.
+{{- $default := dig "waf" "" (.Values.defaults | default dict) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
+{{- fail (printf "defaults.waf is %q: it must name the default Composition of WebApplicationFirewall, waf-coraza or waf-native" ($default | toString)) }}
+{{- end }}
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: webapplicationfirewalls.compose.openova.io
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: waf
+spec:
+  group: compose.openova.io
+  names:
+    kind: WebApplicationFirewall
+    plural: webapplicationfirewalls
+  scope: Namespaced
+  defaultCompositionRef:
+    name: {{ $default }}
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: GATEWAY
+          type: string
+          jsonPath: .spec.gatewayRef.name
+        - name: MODE
+          type: string
+          jsonPath: .status.effectiveMode
+        - name: IMPLEMENTATION
+          type: string
+          jsonPath: .status.implementation
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: The web application firewall in front of one Gateway of the object's namespace.
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 20
+            spec:
+              type: object
+              required: [gatewayRef, mode, level, ruleSet]
+              properties:
+                gatewayRef:
+                  type: object
+                  required: [name]
+                  description: The Gateway the firewall protects, in the object's namespace.
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                mode:
+                  type: string
+                  enum: [detect, block]
+                  description: block = a request a rule matches is refused with 403; detect = it passes and is logged.
+                level:
+                  type: integer
+                  minimum: 1
+                  maximum: 4
+                  description: The paranoia level of the Core Rule Set, 1 to 4.
+                ruleSet:
+                  type: object
+                  required: [version]
+                  properties:
+                    version:
+                      type: string
+                      pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+                      description: The exact Core Rule Set version, one the filter carries (admission).
+                failureMode:
+                  type: string
+                  enum: [closed, open]
+                  default: closed
+                  description: closed = a request the filter cannot judge is refused; open = it passes.
+                requestBodyLimitKb:
+                  type: integer
+                  minimum: 1
+                  maximum: 10240
+                  default: 128
+                  description: The largest request body the filter reads, in KiB; a larger one is refused.
+                hostOverrides:
+                  type: array
+                  maxItems: 8
+                  description: Another mode or level for one public host name of the Gateway, at most 8 (the slots of the Composition waf-coraza).
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [host]
+                  items:
+                    type: object
+                    required: [host]
+                    properties:
+                      host:
+                        type: string
+                        maxLength: 253
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$'
+                      mode:
+                        type: string
+                        enum: [detect, block]
+                      level:
+                        type: integer
+                        minimum: 1
+                        maximum: 4
+                    x-kubernetes-validations:
+                      - rule: has(self.mode) || has(self.level)
+                        message: a host override sets mode, level or both.
+                exclusions:
+                  type: array
+                  maxItems: 8
+                  description: The waivers, each of some rules for one host and path prefix until a date, at most 8.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [id]
+                  items:
+                    type: object
+                    required: [id, ruleIds, host, pathPrefix, reason, approvedBy, expires]
+                    properties:
+                      id:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      ruleIds:
+                        type: array
+                        minItems: 1
+                        maxItems: 16
+                        x-kubernetes-list-type: set
+                        items:
+                          type: integer
+                          minimum: 1
+                          maximum: 999999
+                      host:
+                        type: string
+                        maxLength: 253
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$'
+                      pathPrefix:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                        pattern: '^/[A-Za-z0-9._~%!&()*+,;=:@/-]*$'
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      approvedBy:
+                        type: string
+                        minLength: 1
+                        maxLength: 63
+                      expires:
+                        type: string
+                        pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        description: The last day the waiver holds, YYYY-MM-DD, at most 180 days ahead (admission).
+            status:
+              type: object
+              properties:
+                ready:
+                  type: boolean
+                  description: true once the composed front listener or firewall exists.
+                implementation:
+                  type: string
+                  enum: [coraza, native]
+                  description: The Composition's implementation.
+                effectiveMode:
+                  type: string
+                  enum: [detect, block]
+                  description: spec.mode as the composed object carries it.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openova:crossplane-waf-front-listener
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: waf
+    rbac.crossplane.io/aggregate-to-crossplane: "true"
+rules:
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumenvoyconfigs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

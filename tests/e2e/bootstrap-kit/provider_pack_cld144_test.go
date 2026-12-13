@@ -191,9 +191,9 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
-		"hetzner": {"HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
-		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native"},
+		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
+		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
@@ -222,15 +222,15 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 // builds nothing unless it names an overlay. An empty key names the folder
 // of its default, which does not exist; a path that is not an overlay has no
 // component overlay-check, or is that component. The parent of the overlays
-// fails before the component is read: two packs hold the Composition
-// nodepool-native.
+// fails before the component is read: every pack holds the Composition
+// waf-coraza.
 func TestProviderPack_FailsClosed(t *testing.T) {
 	tree := ppRead(t)
 	spec, components := ppPackSpec(t)
 	cases := map[string]struct{ value, want string }{
 		"the key empty or unset":      {"", "PROVIDER_OVERLAY_PATH-is-empty"},
 		"the kit":                     {"./" + ppKit, "overlay-check"},
-		"the parent of the overlays":  {"./" + ppProviders, "already registered id: Composition.v1.apiextensions.crossplane.io/nodepool-native"},
+		"the parent of the overlays":  {"./" + ppProviders, "already registered id: Composition.v1.apiextensions.crossplane.io/waf-coraza"},
 		"a root folder of an overlay": {"./" + ppProviders + "/hetzner/root/primary", "overlay-check"},
 		"the kit of the local pack":   {"./" + ppProviders + "/local/kit", "overlay-check"},
 		"the mark of an overlay":      {"./" + ppProviders + "/hetzner/overlay-check", "overlay-check"},

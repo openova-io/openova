@@ -90,6 +90,12 @@ spec:
     consoleGateway:
       httpsPort: ${CONSOLE_GATEWAY_HTTPS_PORT:=443}
       httpPort: ${CONSOLE_GATEWAY_HTTP_PORT:=80}
+    # The shared Gateway's listener ports, the same substitutes as its first
+    # object in slot 01 (NET-257): the firewall front of waf-coraza takes
+    # the public :443/:80 and the listeners move behind it.
+    sharedGateway:
+      httpsPort: ${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}
+      httpPort: ${SOVEREIGN_GATEWAY_HTTP_PORT:=80}
   chart:
     spec:
       chart: bp-sovereign-tls-vars

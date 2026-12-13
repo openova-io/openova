@@ -13,13 +13,23 @@ catalystBlueprint:
 # and virtualmachine-native.yaml), objectbucket and postgresinstance the one of
 # each pack whose day2 contracts list objectbucket or postgresinstance
 # (clusters/_template/providers/<pack>/compositions/objectbucket-native.yaml
-# and postgresinstance-native.yaml).
+# and postgresinstance-native.yaml). waf names waf-coraza, the Composition every
+# overlay installs (clusters/_template/providers/<pack>/compositions/waf-coraza.yaml);
+# a pack that ships waf-native sets it to waf-native (ADR-0038, WF5).
 # A value that is empty or not a DNS label refuses the render with a sentence.
 defaults:
   nodepool: nodepool-native
   virtualmachine: virtualmachine-native
   objectbucket: objectbucket-native
   postgresinstance: postgresinstance-native
+  waf: waf-coraza
+
+# The web application firewall (ADR-0038, WF4; templates/policies/waf-admission.yaml):
+# ruleSetVersions is the list of Core Rule Set versions the filter carries, the
+# only values spec.ruleSet.version of a WebApplicationFirewall may take.
+# coraza-proxy-wasm 0.6.0, the filter of bp-cilium, carries 4.14.0.
+waf:
+  ruleSetVersions: ["4.14.0"]
 
 # The cloud API of the installation, read by the adoption Composition
 # (templates/compositions/cloudadoption.yaml): every endpoint of its huawei
