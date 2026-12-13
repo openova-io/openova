@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T13:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T13:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-13T12:50 | [#10419](https://github.com/openova-io/openova/pull/10419) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:38 | [#10417](https://github.com/openova-io/openova/pull/10417) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:30 | [#10414](https://github.com/openova-io/openova/pull/10414) | #7087 | docs(ledger): plan update |
+| 2026-12-13T13:08 | [#10411](https://github.com/openova-io/openova/pull/10411) | #10400 | docs(access): framework mapping as data and the privileged-a |
 | 2026-12-13T12:18 | [#10408](https://github.com/openova-io/openova/pull/10408) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:59 | [#10406](https://github.com/openova-io/openova/pull/10406) | #10405 | test(release): the release train installs open banking and d |
 | 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
 | 2026-12-13T08:15 | [#10370](https://github.com/openova-io/openova/pull/10370) | #10368 | refactor(chargeback): every usage line carries a neutral met |
 | 2026-12-13T10:38 | [#10369](https://github.com/openova-io/openova/pull/10369) | #10365 | feat(machines): the sources declared and cloud-account, the  |
-| 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
 
 ---
 
