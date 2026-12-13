@@ -269,7 +269,7 @@ export const getAdminOrders = async (): Promise<Order[]> => {
   }));
 };
 
-// Admin Billing Settings (Stripe keys)
+// Admin Billing Settings (the Stripe publishable key)
 export const getBillingSettings = () =>
   request<BillingSettings>('/billing/admin/settings');
 export const updateBillingSettings = (settings: Partial<BillingSettingsInput>) =>
@@ -333,16 +333,12 @@ export interface Order {
   promo_deleted?: boolean;
 }
 export interface BillingSettings {
-  stripe_secret_key_configured: boolean;
-  stripe_webhook_secret_configured: boolean;
-  stripe_secret_key_last4: string;
-  stripe_webhook_secret_last4: string;
   stripe_public_key: string;
   updated_at: string;
 }
+// The route refuses any other field with 422 unknown-field: no
+// payment-provider credential is kept in the billing database.
 export interface BillingSettingsInput {
-  stripe_secret_key: string;
-  stripe_webhook_secret: string;
   stripe_public_key: string;
 }
 export interface PromoCode {

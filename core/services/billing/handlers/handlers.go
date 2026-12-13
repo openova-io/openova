@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -470,8 +471,9 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 // Admin — Settings
 // ---------------------------------------------------------------------------
 
-// GetAdminSettings returns Stripe key config.  Secret values are masked except
-// for the last 4 characters so the admin can verify a key is present.
+// GetAdminSettings returns the billing settings: the publishable Stripe key
+// and the time of the last change. No payment-provider credential is held
+// in the database, so none is reported, masked or otherwise.
 func (h *Handler) GetAdminSettings(w http.ResponseWriter, r *http.Request) {
 	if err := requireAdmin(r); err != nil {
 		respond.Error(w, http.StatusForbidden, err.Error())
@@ -483,27 +485,57 @@ func (h *Handler) GetAdminSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.OK(w, map[string]any{
-		"stripe_secret_key_configured":     s.StripeSecretKey != "",
-		"stripe_webhook_secret_configured": s.StripeWebhookSecret != "",
-		"stripe_secret_key_last4":          last4(s.StripeSecretKey),
-		"stripe_webhook_secret_last4":      last4(s.StripeWebhookSecret),
-		"stripe_public_key":                s.StripePublicKey,
-		"updated_at":                       s.UpdatedAt,
+		"stripe_public_key": s.StripePublicKey,
+		"updated_at":        s.UpdatedAt,
 	})
 }
 
-// UpdateAdminSettings accepts new Stripe keys. Empty string = clear.
+// unknownFieldPrefix starts the error encoding/json returns when a decoder
+// that disallows unknown fields meets a field the target type lacks.
+const unknownFieldPrefix = "json: unknown field "
+
+// settingsInput is the whole body the settings PUT accepts: the publishable
+// key. The value is held raw so that a body naming any other field is
+// answered 422 whatever the type of the key; the key's type is checked after.
+type settingsInput struct {
+	StripePublicKey json.RawMessage `json:"stripe_public_key"`
+}
+
+// UpdateAdminSettings accepts the publishable Stripe key. Empty string =
+// clear. A body that carries any other field, a payment-provider credential
+// among them, is refused whole with 422 "unknown-field" and nothing is
+// written: the credentials no longer live in the database. The body is one
+// JSON object: a second value after it, or any text that is not white
+// space, refuses the body with 400 (422 when that value names another field).
 func (h *Handler) UpdateAdminSettings(w http.ResponseWriter, r *http.Request) {
 	if err := requireAdmin(r); err != nil {
 		respond.Error(w, http.StatusForbidden, err.Error())
 		return
 	}
-	var in store.Settings
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var in, next settingsInput
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&in)
+	if err == nil {
+		if err = dec.Decode(&next); err == nil {
+			err = errors.New("a second value follows the object")
+		} else if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	var key string
+	if err == nil && len(in.StripePublicKey) > 0 {
+		err = json.Unmarshal(in.StripePublicKey, &key)
+	}
+	if err != nil {
+		if strings.HasPrefix(err.Error(), unknownFieldPrefix) {
+			respond.Error(w, http.StatusUnprocessableEntity, "unknown-field")
+			return
+		}
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := h.Store.UpdateSettings(r.Context(), &in); err != nil {
+	if err := h.Store.UpdateSettings(r.Context(), &store.Settings{StripePublicKey: key}); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to save settings")
 		return
 	}
@@ -661,13 +693,6 @@ func requireVoucherIssuer(r *http.Request) error {
 		return nil
 	}
 	return fmt.Errorf("superadmin or sovereign-admin role required")
-}
-
-func last4(s string) string {
-	if len(s) <= 4 {
-		return ""
-	}
-	return s[len(s)-4:]
 }
 
 // Canonical BCP topology vocabulary (docs/GLOSSARY); its price is the
