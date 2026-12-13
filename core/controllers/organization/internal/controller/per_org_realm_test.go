@@ -344,7 +344,7 @@ func TestReconcile_RealmProfile_NotAsked(t *testing.T) {
 
 	got := getAcme(t, r)
 	wantTypes := []string{"Ready", "IdentityProviderConfigured", "IdentityProviderClaimMappersConfigured", "IacRepoBootstrapped",
-		"PerOrgRealmProvisioned", "DNSReady", "IdentityReady", "TLSReady"}
+		"PerOrgRealmProvisioned", "DNSReady", "IdentityReady", "TLSReady", "PlanKnown"}
 	if types := conditionTypes(got.Status.Conditions); !reflect.DeepEqual(types, wantTypes) {
 		t.Fatalf("conditions %v, want %v", types, wantTypes)
 	}
@@ -367,11 +367,11 @@ func TestReconcile_RealmProfile_Applied(t *testing.T) {
 	reconcileTwice(t, r, "acme")
 
 	got := getAcme(t, r)
-	if n := len(got.Status.Conditions); n != 9 {
-		t.Fatalf("expected 9 conditions (the 8 of every Organization + RealmProfileApplied), got %d: %v",
+	if n := len(got.Status.Conditions); n != 10 {
+		t.Fatalf("expected 10 conditions (the 9 of every Organization + RealmProfileApplied), got %d: %v",
 			n, conditionTypes(got.Status.Conditions))
 	}
-	c := got.Status.Conditions[8]
+	c := got.Status.Conditions[9]
 	if c.Type != "RealmProfileApplied" || c.Status != "True" || c.Reason != "ProfileApplied" ||
 		c.Message != "the realm acme holds the realm profile open-banking" {
 		t.Errorf("condition 8: got %+v, want RealmProfileApplied=True/ProfileApplied for the realm acme", c)
@@ -405,10 +405,10 @@ func TestReconcile_RealmProfile_RealmsDisabled(t *testing.T) {
 	reconcileOnce(t, r)
 
 	got := getAcme(t, r)
-	if n := len(got.Status.Conditions); n != 9 {
-		t.Fatalf("expected 9 conditions, got %d: %v", n, conditionTypes(got.Status.Conditions))
+	if n := len(got.Status.Conditions); n != 10 {
+		t.Fatalf("expected 10 conditions, got %d: %v", n, conditionTypes(got.Status.Conditions))
 	}
-	c := got.Status.Conditions[8]
+	c := got.Status.Conditions[9]
 	if c.Type != "RealmProfileApplied" || c.Status != "False" || c.Reason != "RealmDisabled" ||
 		c.Message != "the Organization asks for a realm profile, but per-Organization realms are disabled in this controller" {
 		t.Errorf("condition 8: got %+v, want RealmProfileApplied=False/RealmDisabled", c)

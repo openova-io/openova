@@ -1,0 +1,45 @@
+{{- /*
+Namespace-scoped Role + RoleBinding letting organization-controller WATCH the
+committed commerce offer, catalyst-system/commerce-offer (BSS-103).
+
+The controller sizes every Organization's plan quota from the package of the
+offer its planSlug names (gitops/manifests.go, planQuotaIn) and re-renders
+every Organization when the offer changes (controller/offer_source.go). It
+keeps the one ConfigMap in an informer filtered on metadata.name, so it lists
+and watches with the field selector metadata.name=commerce-offer: the API
+server authorizes such a list or watch against resourceNames, and `get`,
+`list` and `watch` on the one named ConfigMap is the complete grant.
+Cluster-wide configmaps stay out of organization-controller-clusterrole.yaml
+(#1095 CC3 audit).
+*/ -}}
+{{- if .Values.controllers.organization.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-commerce-offer
+  namespace: catalyst-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+rules:
+  # The committed offer, by name. Read only: the controller never writes it.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["commerce-offer"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-commerce-offer
+  namespace: catalyst-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "organization" }}-commerce-offer
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "organization" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
