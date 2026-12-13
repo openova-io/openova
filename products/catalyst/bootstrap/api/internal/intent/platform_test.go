@@ -22,7 +22,7 @@ import (
 // kitSlots are the HelmReleases of the bootstrap kit whose chart seeds an
 // Application, each of which reads its key of the platform placement.
 var kitSlots = []string{
-	"bp-cnpg-pair", "bp-gitea", "bp-grafana", "bp-guacamole", "bp-harbor", "bp-keycloak", "bp-newapi",
+	"bp-cnpg-pair", "bp-gitea", "bp-grafana", "bp-guacamole", "bp-harbor", "bp-keycloak",
 	"bp-openbao", "bp-postgres-shared", "bp-postgres-shared-b", "bp-postgres-shared-c", "bp-powerdns", "bp-valkey",
 }
 
@@ -154,7 +154,7 @@ func TestExportPlacementWritesTheKeyOfEveryHelmReleaseThatReadsOne(t *testing.T)
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	want := []string{"bp-cnpg-pair.yaml", "bp-gitea.yaml", "bp-grafana.yaml", "bp-guacamole.yaml", "bp-harbor.yaml", "bp-keycloak.yaml", "bp-newapi.yaml",
+	want := []string{"bp-cnpg-pair.yaml", "bp-gitea.yaml", "bp-grafana.yaml", "bp-guacamole.yaml", "bp-harbor.yaml", "bp-keycloak.yaml",
 		"bp-openbao.yaml", "bp-postgres-shared-b.yaml", "bp-postgres-shared-c.yaml", "bp-postgres-shared.yaml", "bp-powerdns.yaml", "bp-valkey.yaml"}
 	if !reflect.DeepEqual(keys, want) {
 		t.Fatalf("keys %v; want %v", keys, want)
@@ -362,7 +362,7 @@ func TestKitSlotsReadTheirKeyOfThePlatformPlacement(t *testing.T) {
 	if !reflect.DeepEqual(reading, kitSlots) {
 		t.Fatalf("the HelmReleases that read their key of %s are %v; want %v", PlacementName, reading, kitSlots)
 	}
-	want := []string{"bp-gitea", "bp-grafana", "bp-guacamole", "bp-harbor", "bp-keycloak", "bp-newapi", "bp-openbao",
+	want := []string{"bp-gitea", "bp-grafana", "bp-guacamole", "bp-harbor", "bp-keycloak", "bp-openbao",
 		"bp-postgres-shared", "bp-postgres-shared-b", "bp-postgres-shared-c", "bp-powerdns", "bp-valkey"}
 	if !reflect.DeepEqual(seeding, want) {
 		t.Fatalf("the HelmReleases that configure bootstrapOwned are %v; want %v, each of kitSlots", seeding, want)

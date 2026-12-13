@@ -86,7 +86,6 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 62 | 62-bp-continuum.yaml | bp-continuum | continuum | catalyst-system | bp-continuum | - | `values.continuum.enabled=${CONTINUUM_ENABLED:-false}` | same |
 | 63 | 63-bp-object-bucket.yaml | bp-object-bucket | object-bucket | seaweedfs | bp-object-bucket | bp-seaweedfs, bp-openbao | - | same |
 | 64 | 64-bp-machine-operations.yaml | bp-machine-operations | machine-operations | machine-ops | bp-machine-operations | bp-openbao, bp-object-bucket, bp-secrets-store-csi | `values.enabled=true` | same |
-| 80 | 80-newapi.yaml | bp-newapi | newapi | newapi | bp-newapi | bp-openbao, bp-keycloak, bp-cnpg | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:=false}` | same |
 | 81 | 81-bp-model-gateway.yaml | bp-model-gateway | model-gateway | model-gateway | bp-model-gateway | bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi | - | same |
 | 81a | 81a-bp-model-gateway-controller.yaml | bp-model-gateway-controller | model-gateway-controller | model-gateway | bp-model-gateway | bp-gateway-api, bp-cilium | - | same |
 | 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |

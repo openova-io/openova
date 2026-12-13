@@ -85,7 +85,6 @@ resources:
   - ../../../../bootstrap-kit/62-bp-continuum.yaml
   - ../../../../bootstrap-kit/63-bp-object-bucket.yaml
   - ../../../../bootstrap-kit/64-bp-machine-operations.yaml
-  - ../../../../bootstrap-kit/80-newapi.yaml
   - ../../../../bootstrap-kit/81-bp-model-gateway.yaml
   - ../../../../bootstrap-kit/81a-bp-model-gateway-controller.yaml
   - ../../../../bootstrap-kit/82-bp-axon.yaml

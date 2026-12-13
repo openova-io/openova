@@ -202,17 +202,12 @@ spec:
     remediation:
       retries: 3
   values:
-    # Default-ON via the bootstrap-kit Kustomization substitute. Flip
-    # to false on per-Sovereign overlays where (a) resources are too
-    # constrained for in-cluster inference OR (b) the operator is
-    # bringing a commercial Qwen contract and prefers to route 100%
-    # of traffic to the partner-hosted relay. Keep lockstep with slot
-    # 80's `defaultChannels.vllm.enabled` so the newapi channel is
-    # composed iff this Deployment is rendered.
+    # Default-OFF: vllm.enabled reads SOVEREIGN_VLLM_ENABLED from the
+    # bootstrap-kit Kustomization substitute and falls back to false.
+    # A per-Sovereign overlay opts in by setting it to true.
     vllm:
       # DEFAULT OFF (2026-05-20): canonical LLM backend is the operator-
-      # supplied customer-managed LLM partner endpoint via bp-newapi's
-      # qwenPartner channel. In-cluster vLLM is an opt-in fallback for
+      # supplied customer-managed LLM partner endpoint. In-cluster vLLM is an opt-in fallback for
       # Sovereigns that cannot/should-not depend on the partner
       # commercial relay. Operator overlays opt-IN with SOVEREIGN_VLLM_ENABLED=true.
       enabled: ${SOVEREIGN_VLLM_ENABLED:-false}
@@ -299,9 +294,7 @@ spec:
           periodSeconds: 15
           timeoutSeconds: 10
     # ClusterIP Service exposed at `vllm-bp-vllm.vllm.svc.cluster.local
-    # :8000`. Slot 80 (bp-newapi) wires its `defaultChannels.vllm.
-    # endpoint` to `http://vllm-bp-vllm.vllm.svc.cluster.local:8000/v1`
-    # which matches this exact host + port.
+    # :8000`.
     service:
       type: ClusterIP
       port: 8000
@@ -313,16 +306,12 @@ spec:
     # is an opt-in downstream chart).
     serviceMonitor:
       enabled: false
-    # NetworkPolicy default-OFF for now — bp-newapi's egress rule
-    # already allows traffic to the `vllm` namespace on port 8000
-    # (see platform/newapi/chart/values.yaml `networkPolicy.egress`),
-    # and Cilium's default-allow CiliumNetworkPolicy posture in
-    # the `vllm` namespace gives ingress from `newapi`. Operators
-    # tightening to default-deny overlay this on AND set
-    # `llmGatewayNamespace: newapi` so the chart's policy admits
-    # newapi → vllm traffic.
+    # NetworkPolicy default-OFF for now. The caller this server is meant
+    # for is the model gateway of slot 81 (its back end `selfhosted`), in
+    # namespace `model-gateway`: an operator who turns the policy on
+    # admits ingress from that namespace alone.
     networkPolicy:
       enabled: false
-      llmGatewayNamespace: "newapi"
+      llmGatewayNamespace: "model-gateway"
     hpa:
       enabled: false

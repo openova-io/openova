@@ -191,43 +191,6 @@ jobs:
           # path actually produces rather than whatever Helm shipped this hour.
           version: v3.18.4
 
-      - name: newapi session-secret carrier active in the SHIPPING slot (#5612)
-        # #5612 ("newapi session expires in under an hour") is not a TTL —
-        # upstream NewAPI v0.13.2 seals sessions in a gorilla cookie store with
-        # MaxAge 2592000 (30 days). It was two newapi instances behind one
-        # fanned `newapi.<fqdn>` VIP holding DIFFERENT SESSION_SECRETs, so a
-        # cookie sealed by one region was rejected by the other and the SPA
-        # bounced the user to /login?expired=true. #5466/#5480 closed it by
-        # moving SESSION_SECRET/CRYPTO_SECRET onto the bp-sso-bridge → OpenBao
-        # → ExternalSecret carrier.
-        #
-        # That fix is GATED (bp-newapi.credsBridgeSynced): drop any one leg —
-        # placement.role, adminUI keycloak mode, ssoBridgeSync, sovereignFQDN,
-        # the sovereign-realm issuer, or a credentials.existingSecret override —
-        # and the chart silently falls back to the per-region `randAlphaNum 64`
-        # generator, reintroducing the split. Every chart-level test hand-sets
-        # those legs itself, so slot drift could never turn them red.
-        #
-        # This guard renders bp-newapi from the REAL bootstrap-kit slot 80 and
-        # asserts the carrier is active in what a Sovereign actually installs.
-        # It lives in THIS workflow (not only the chart-release gate) because
-        # the drift it exists to catch can land in clusters/** with no chart
-        # change at all, and the chart-release job would never run.
-        run: |
-          pip install pyyaml --quiet 2>/dev/null || true
-          bash platform/newapi/chart/tests/5612-slot80-session-carrier-render.sh
-
-      - name: newapi waits for its Redis in the SHIPPING slot (FND-G04)
-        # NewAPI pings Redis once at start and stops with FATAL when it does not
-        # answer; the chart's wait-for-redis init container holds the start
-        # until it does. Whether that container renders, and which
-        # REDIS_CONN_STRING it asks, is decided by the slot's values
-        # (valkey.enabled, valkey.url / existingSecret, the placement that
-        # renders the Deployment at all), so the test renders from the REAL
-        # slot 80 and runs here too: chart/tests/*.sh run only for chart paths,
-        # and a slot-only edit would otherwise merge without it.
-        run: bash platform/newapi/chart/tests/redis-wait-render.sh
-
       - name: cilium Gateway-API controller survives a slow apiserver (#6255)
         # cilium-operator decides ONCE, at process start, whether to run its
         # Gateway-API controller, and gives up after a HARDCODED 30s (upstream
@@ -256,7 +219,7 @@ jobs:
         # (chart-tests-pr.yaml, blueprint-release.yaml), so an edit of the slot
         # alone (postRenderers dropped, a braced variable, another Secret) would
         # merge green. This workflow runs on clusters/**, so the test runs here
-        # too, as the slot-80 newapi test above does.
+        # too.
         run: bash platform/dragonfly/chart/tests/scheduler-waits-for-redis.sh
 
   pin-sync-audit:

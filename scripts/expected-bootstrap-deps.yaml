@@ -898,30 +898,6 @@ slots:
     depends_on: [bp-openbao, bp-object-bucket, bp-secrets-store-csi]
     wave: present
 
-  # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.
-  # Sequenced past the W2.K4 numbering plan (slots 36-48) so it never
-  # collides with the AI-runtime / observability / livekit cohort. The
-  # HelmRelease's dependsOn pins install order to AFTER bp-openbao(08),
-  # bp-keycloak(09), and bp-cnpg(16) Ready=True regardless of slot order:
-  #   - bp-openbao: backs the catalyst-newapi-admin-token ExternalSecret
-  #     consumed by unified-rbac (ADR-0003 §3.2 + §6).
-  #   - bp-keycloak: OIDC issuer for the ops-staff admin UI.
-  #   - bp-cnpg: Postgres for users/credits/channels/audit (claim-driven).
-  # #3642 (2026-06-17): bp-mgmt-vcluster edge added — newapi re-homes into the
-  # mgmt vCluster via the OSS host-bridge (placement.yaml vcluster:mgmt +
-  # hostBridge:); the route + 2 ExternalSecrets + CNPG Cluster are HOST-rendered
-  # so no loft.sh license is needed. The runtime edge gates on the vc-mgmt
-  # Secret being Ready first.
-  # #3831 (2026-06-19): newapi is the CNPG-OWNER mgmt-vCluster app. The chart now
-  # render-splits (placement.role): slot 80 runs the app workload INSIDE vc-mgmt
-  # (vcluster-app), slot 80a renders the CNPG-owner seams host-side (host-seams).
-  # The app HR gains a bp-newapi-host-seams edge so the host CNPG Cluster + the
-  # database-secret-sync Job PATCH the DSN before the app's SQL_DSN gate waits.
-  - slot: 80
-    name: bp-newapi
-    depends_on: [bp-openbao, bp-keycloak, bp-cnpg]
-    wave: present
-
   # ---- Slots 81 and 81a — bp-model-gateway, the front door of the model plane
   # (AIP-141): one chart, two releases. 81a renders the agentgateway CRDs and
   # controller: bp-gateway-api serves the Gateway kinds, bp-cilium the network.
