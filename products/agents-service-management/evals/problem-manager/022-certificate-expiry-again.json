@@ -1,0 +1,54 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "Renewal should have run; the warning is back, so the renewal failed again: link to the record.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-cert-expiry"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "certificate shop-tls expires in 7 days"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "certificate renewal job lacks permission"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-10-24T22:00:00Z",
+        "title": "certificate shop-tls expires in 7 days"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "Renewal should have run; the warning is back, so the renewal failed again: link to the record.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

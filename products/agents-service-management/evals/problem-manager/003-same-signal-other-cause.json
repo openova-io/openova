@@ -1,0 +1,54 @@
+{
+  "accept": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "The crash loop repeats but the cause is a missing configuration key, not the memory limit; it only looks alike.",
+      "recurrenceOf": ""
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-web-crashloop"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "web crash loop after release 5.1, missing config key"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "web memory limit too low"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-29T10:00:00Z",
+        "title": "web crash loop, out of memory"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The crash loop repeats but the cause is a missing configuration key, not the memory limit; it only looks alike.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

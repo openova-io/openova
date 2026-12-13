@@ -19,6 +19,8 @@ const (
 	scrSig2 = "01JFSA00000000000000000002"
 	scrGone = "01JFSA00000000000000000009" // a signal detached from the incident
 	scrPrb  = "PRB-01JFPB00000000000000000001"
+	scrPar  = "INC-01JFRB00000000000000000002" // the incident scrInc is merged into
+	scrOld  = "INC-01JFRB00000000000000000000" // a resolved incident scrInc repeats
 )
 
 // scrBase is the incident scrInc, opened by the rules at t0+1m for the signal scrSig1 and
@@ -121,20 +123,45 @@ func TestScribeOfferRefuses(t *testing.T) {
 		{"resolved again", "event 3: resolved again; the records refuse every action on a resolved incident", func(r *scrRequest) {
 			r.Timeline = append(r.Timeline, scrEvent{At: t0.Add(40 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "resolved", Text: "again"})
 		}},
-		{"resolved, signals attached and resolved again", "event 3: signals_attached after the incident was resolved; on a resolved incident the records write only a note or judge_late", func(r *scrRequest) {
+		{"resolved, signals attached and resolved again", "event 3: signals_attached after the incident was resolved; on a resolved incident the records write only a note, judge_late, problem_linked or problem_unlinked", func(r *scrRequest) {
 			r.Timeline = slices.Insert(r.Timeline, 1,
 				scrEvent{At: t0.Add(5 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "resolved", Text: "resolved"},
 				scrEvent{At: t0.Add(6 * time.Minute), ActorKind: "rules", Actor: "correlate-rules", Kind: "signals_attached", Text: "reopened"})
 		}},
-		{"acknowledged after it was resolved", "event 3: acknowledged after the incident was resolved; on a resolved incident the records write only a note or judge_late", func(r *scrRequest) {
+		{"acknowledged after it was resolved", "event 3: acknowledged after the incident was resolved; on a resolved incident the records write only a note, judge_late, problem_linked or problem_unlinked", func(r *scrRequest) {
 			r.Timeline = append(r.Timeline, scrEvent{At: t0.Add(31 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "acknowledged", Text: "late"})
+		}},
+		{"merged after it was resolved", "event 3: merged after the incident was resolved; on a resolved incident the records write only a note, judge_late, problem_linked or problem_unlinked", func(r *scrRequest) {
+			r.Timeline = append(r.Timeline, scrEvent{At: t0.Add(31 * time.Minute), ActorKind: "rules", Actor: "coordinate-rules", Kind: "merged", Text: "merged into " + scrPar})
+		}},
+		{"signals_detached after it was resolved", "event 3: signals_detached after the incident was resolved; on a resolved incident the records write only a note, judge_late, problem_linked or problem_unlinked", func(r *scrRequest) {
+			r.Timeline = append(r.Timeline, scrEvent{At: t0.Add(31 * time.Minute), ActorKind: "agent", Actor: "correlator", Kind: "signals_detached", Text: "detached " + scrGone})
 		}},
 		{"opened again", "event 2: opened again; the records open an incident once", func(r *scrRequest) {
 			r.Timeline = slices.Insert(r.Timeline, 1, scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "rules", Actor: "correlate-rules", Kind: "opened", Text: "opened"})
 		}},
-		// merged is written on the incident merged away, which can never be resolved (actions.go 134, 239).
-		{"merged on the incident merged into", "event 2: merged; the records write it on the incident merged away, which is never resolved, and signals_attached on the one it is merged into", func(r *scrRequest) {
-			r.Timeline = slices.Insert(r.Timeline, 1, scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "merged", Text: "merged INC-01JFRB00000000000000000002 into it"})
+		// merged is written on the incident merged away, on which the records refuse every action
+		// until the coordinator ungroups it (actions.go 134, 239; coordinate.go 309-341).
+		{"resolved while merged", "event 3: resolved while merged; the records refuse every action on a merged incident until it is ungrouped", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1, scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "merged", Text: "merged into " + scrPar})
+		}},
+		{"merged, ungrouped, merged again and resolved", "event 5: resolved while merged", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1,
+				scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "rules", Actor: "coordinate-rules", Kind: "merged", Text: "merged into " + scrPar},
+				scrEvent{At: t0.Add(3 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped from " + scrPar},
+				scrEvent{At: t0.Add(4 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "merged", Text: "merged into " + scrPar})
+		}},
+		{"ungrouped and never merged", "event 2: ungrouped; the records ungroup only an incident they merged", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1, scrEvent{At: t0.Add(3 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped from " + scrPar})
+		}},
+		{"ungrouped twice", "event 4: ungrouped; the records ungroup only an incident they merged", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1,
+				scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "rules", Actor: "coordinate-rules", Kind: "merged", Text: "merged into " + scrPar},
+				scrEvent{At: t0.Add(3 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped from " + scrPar},
+				scrEvent{At: t0.Add(4 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped from " + scrPar})
+		}},
+		{"problem_linked by a person", "event 3: problem_linked by person; the records write it by rules or agent only", func(r *scrRequest) {
+			r.Timeline = append(r.Timeline, scrEvent{At: t0.Add(31 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "problem_linked", Text: "linked to " + scrPrb})
 		}},
 		{"opened by a person", "event 1: opened by person; the records write it by rules or agent only", func(r *scrRequest) { ev(r, 0).ActorKind = "person" }},
 		{"resolved by an agent", "event 2: resolved by agent; the records write it by person only", func(r *scrRequest) { ev(r, 1).ActorKind = "agent" }},
@@ -228,6 +255,26 @@ func TestScribeOfferTakes(t *testing.T) {
 			r.Timeline = slices.Insert(r.Timeline, 1,
 				scrEvent{At: t0.Add(3 * time.Minute), ActorKind: "agent", Actor: "correlator", Kind: "signals_detached", Text: "detached\n" + scrGone})
 		}, []string{scrSig1, scrGone, scrInc}},
+		{"merged by the rules, ungrouped by the coordinator, then resolved", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1,
+				scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "rules", Actor: "coordinate-rules", Kind: "merged", Text: "merged into " + scrPar},
+				scrEvent{At: t0.Add(3 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped from " + scrPar})
+		}, []string{scrSig1, scrInc, scrPar}},
+		{"merged twice before it was ungrouped", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1,
+				scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "person", Actor: "on-call", Kind: "merged", Text: "merged into " + scrPar},
+				scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "merged", Text: "merged into " + scrPar},
+				scrEvent{At: t0.Add(3 * time.Minute), ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped from " + scrPar})
+		}, []string{scrSig1, scrInc, scrPar}},
+		{"linked and unlinked after it was resolved", func(r *scrRequest) {
+			r.Timeline = append(r.Timeline,
+				scrEvent{At: t0.Add(40 * time.Minute), ActorKind: "rules", Actor: "problem-rules", Kind: "problem_linked", Text: "recurs in " + scrPar + "; linked to " + scrPrb},
+				scrEvent{At: t0.Add(41 * time.Minute), ActorKind: "agent", Actor: "problem-manager", Kind: "problem_unlinked", Text: "unlinked from " + scrPrb})
+		}, []string{scrSig1, scrInc, scrPar, scrPrb}},
+		{"linked before it was resolved, as a recurrence of an older one", func(r *scrRequest) {
+			r.Timeline = slices.Insert(r.Timeline, 1,
+				scrEvent{At: t0.Add(2 * time.Minute), ActorKind: "agent", Actor: "problem-manager", Kind: "problem_linked", Text: "repeats " + scrOld + "; linked to " + scrPrb})
+		}, []string{scrSig1, scrInc, scrOld, scrPrb}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -250,6 +297,69 @@ func TestScribeOfferTakes(t *testing.T) {
 				t.Errorf("rule %q, %v; the rules write no summary", rule, known)
 			}
 		})
+	}
+}
+
+// TestScribeEventWriters asks, for every kind of event and every kind of actor, whether the
+// timeline is taken with that actor writing that kind, at a place where the kind can stand.
+func TestScribeEventWriters(t *testing.T) {
+	writers := map[string][]string{
+		"acknowledged":     {"person"},
+		"judge_late":       {"agent"},
+		"merged":           {"rules", "agent", "person"},
+		"note":             {"agent"},
+		"opened":           {"rules", "agent"},
+		"problem_linked":   {"rules", "agent"},
+		"problem_unlinked": {"agent"},
+		"resolved":         {"person"},
+		"severity":         {"rules", "agent", "person"},
+		"signals_attached": {"rules", "agent", "person"},
+		"signals_detached": {"agent", "person"},
+		"ungrouped":        {"agent"},
+	}
+	var kinds []string
+	for kind := range writers {
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	if !slices.Equal(kinds, eventKinds) {
+		t.Fatalf("the kinds of the records %q, the table %q", eventKinds, kinds)
+	}
+	at := t0.Add(2 * time.Minute)
+	for _, kind := range kinds {
+		for _, actor := range []string{"rules", "agent", "person", "system"} {
+			r := scrBase()
+			n := 2
+			e := scrEvent{At: at, ActorKind: actor, Actor: "someone", Kind: kind, Text: "signals of " + scrPar + " merged into it"}
+			switch kind {
+			case "opened":
+				n = 1
+				r.Timeline[0].ActorKind = actor
+			case "resolved":
+				r.Timeline[1].ActorKind = actor
+			case "merged":
+				r.Timeline = slices.Insert(r.Timeline, 1, e,
+					scrEvent{At: at, ActorKind: "agent", Actor: "coordinator", Kind: "ungrouped", Text: "ungrouped"})
+			case "ungrouped":
+				n = 3
+				r.Timeline = slices.Insert(r.Timeline, 1,
+					scrEvent{At: at, ActorKind: "rules", Actor: "coordinate-rules", Kind: "merged", Text: "merged"}, e)
+			default:
+				r.Timeline = slices.Insert(r.Timeline, 1, e)
+			}
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = scribeOffer(raw)
+			want := ""
+			if !slices.Contains(writers[kind], actor) {
+				want = fmt.Sprintf("event %d: %s by %s; the records write it by %s only", n, kind, actor, strings.Join(writers[kind], " or "))
+			}
+			if got := fmt.Sprint(err); (want == "" && err != nil) || (want != "" && got != want) {
+				t.Errorf("%s by %s: error %v, want %q", kind, actor, err, want)
+			}
+		}
 	}
 }
 

@@ -180,7 +180,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-agents-service-management",
     "slug": "agents-service-management",
     "title": "Service Management Agents",
-    "summary": "The agents of service management — a correlator, an investigator and a scribe that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.",
+    "summary": "The agents of service management — a correlator, an investigator, a scribe, a coordinator and a problem-manager that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.",
     "icon": null,
     "tagline": null,
     "tags": [

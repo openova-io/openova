@@ -1,0 +1,60 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "The record was closed but the overlap is back; the recurrence is linked to the same record, not a new one.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-batch-slow"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "batch job slow during the backup window"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "closed",
+        "title": "nightly backup overlaps the batch window"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-24T10:00:00Z",
+        "title": "batch job slow during the backup window"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The record was closed but the overlap is back; the recurrence is linked to the same record, not a new one.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    },
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

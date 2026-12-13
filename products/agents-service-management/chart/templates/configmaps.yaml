@@ -11,10 +11,14 @@ metadata:
   labels:
     {{- include "agents-service-management.labels" (dict "name" "agent-prompts" "ctx" .) | nindent 4 }}
 data:
+  coordinator.md: |
+    {{- tpl (.Files.Get "files/coordinator.md") . | trim | nindent 4 }}
   correlator.md: |
     {{- tpl (.Files.Get "files/correlator.md") . | trim | nindent 4 }}
   investigator.md: |
     {{- tpl (.Files.Get "files/investigator.md") . | trim | nindent 4 }}
+  problem-manager.md: |
+    {{- tpl (.Files.Get "files/problem-manager.md") . | trim | nindent 4 }}
   scribe.md: |
     {{- tpl (.Files.Get "files/scribe.md") . | trim | nindent 4 }}
 ---
@@ -26,9 +30,13 @@ metadata:
   labels:
     {{- include "agents-service-management.labels" (dict "name" "agent-schemas" "ctx" .) | nindent 4 }}
 data:
+  coordinator.json: |
+    {{- .Files.Get "files/coordinator.json" | trim | nindent 4 }}
   correlator.json: |
     {{- .Files.Get "files/correlator.json" | trim | nindent 4 }}
   investigator.json: |
     {{- .Files.Get "files/investigator.json" | trim | nindent 4 }}
+  problem-manager.json: |
+    {{- .Files.Get "files/problem-manager.json" | trim | nindent 4 }}
   scribe.json: |
     {{- .Files.Get "files/scribe.json" | trim | nindent 4 }}

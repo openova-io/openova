@@ -1,0 +1,69 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "The pods were evicted because worker-2 went not ready; both evictions are children of the node incident."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "node/worker-2"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "node/worker-2"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "node worker-2 not ready"
+      },
+      {
+        "entities": [
+          "deployment/shop/web",
+          "node/worker-2"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "web pods evicted"
+      },
+      {
+        "entities": [
+          "deployment/shop/api",
+          "node/worker-2"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000003",
+        "openedAt": "2026-12-01T10:03:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "api pods evicted"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "The pods were evicted because worker-2 went not ready; both evictions are children of the node incident.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

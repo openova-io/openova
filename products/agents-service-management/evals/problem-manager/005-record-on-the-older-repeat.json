@@ -1,0 +1,72 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "Both earlier incidents are the same failure and the older one has its record; link to it, from either.",
+      "recurrenceOf": "INC-01JFRA00000000000000000002"
+    },
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "Both earlier incidents are the same failure and the older one has its record; link to it, from either.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-search-empty"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "search returns empty results"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "index rebuild drops the alias"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-12-01T05:00:00Z",
+        "title": "search returns empty results"
+      },
+      {
+        "incidentId": "INC-01JFRA00000000000000000002",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-28T10:00:00Z",
+        "title": "search returns empty results"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "Both earlier incidents are the same failure and the older one has its record; link to it, from either.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    },
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

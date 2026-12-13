@@ -1,0 +1,71 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "envoy restarts out of memory, the cause of the older record, not the dns cache of the recent one.",
+      "recurrenceOf": "INC-01JFRA00000000000000000002"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-gateway-502"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "gateway 502 while envoy restarts out of memory"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000002",
+        "state": "open",
+        "title": "dns cache too small"
+      },
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "gateway envoy memory limit too low"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000002",
+        "resolvedAt": "2026-12-01T02:00:00Z",
+        "title": "gateway 502"
+      },
+      {
+        "incidentId": "INC-01JFRA00000000000000000002",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-18T22:00:00Z",
+        "title": "gateway 502"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "envoy restarts out of memory, the cause of the older record, not the dns cache of the recent one.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000002",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    },
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

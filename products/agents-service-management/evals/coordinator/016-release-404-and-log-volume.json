@@ -1,0 +1,57 @@
+{
+  "accept": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "A broken route and a log budget are two failures of one Deployment."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "deployment/shop/web"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "deployment/shop/web"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "web returns 404 for the cart after release 4.2"
+      },
+      {
+        "entities": [
+          "deployment/shop/web"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 4,
+        "state": "open",
+        "title": "web log volume exceeds the retention budget"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "A broken route and a log budget are two failures of one Deployment.",
+  "reject": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}
