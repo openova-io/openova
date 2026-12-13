@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T21:00:07Z` |
+| Last refreshed | `2026-12-13T21:15:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T21:11 | [#10492](https://github.com/openova-io/openova/pull/10492) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:59 | [#10491](https://github.com/openova-io/openova/pull/10491) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:55 | [#10490](https://github.com/openova-io/openova/pull/10490) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:50 | [#10489](https://github.com/openova-io/openova/pull/10489) | #7087 | docs(ledger): plan update |
@@ -318,6 +319,7 @@ flowchart LR
 | 2026-12-13T19:14 | [#10480](https://github.com/openova-io/openova/pull/10480) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:13 | [#10479](https://github.com/openova-io/openova/pull/10479) | #7087 | docs(ledger): plan update |
 | 2026-12-13T18:46 | [#10476](https://github.com/openova-io/openova/pull/10476) | #7087 | docs(ledger): plan update |
+| 2026-12-13T21:06 | [#10475](https://github.com/openova-io/openova/pull/10475) | #10474 | feat(vm-migration): vmcopy copy loop, result format and file |
 | 2026-12-13T18:37 | [#10473](https://github.com/openova-io/openova/pull/10473) | #7087 | docs(ledger): plan update |
 | 2026-12-13T18:31 | [#10472](https://github.com/openova-io/openova/pull/10472) | #7087 | docs(ledger): plan update |
 | 2026-12-13T18:14 | [#10471](https://github.com/openova-io/openova/pull/10471) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T15:51 | [#10452](https://github.com/openova-io/openova/pull/10452) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:13 | [#10451](https://github.com/openova-io/openova/pull/10451) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:00 | [#10450](https://github.com/openova-io/openova/pull/10450) | #10449 | feat(machine-operations): provider overlays state the invent |
-| 2026-12-13T15:02 | [#10448](https://github.com/openova-io/openova/pull/10448) | #7087 | docs(ledger): plan update |
-| 2026-12-13T17:49 | [#10447](https://github.com/openova-io/openova/pull/10447) | #10446 | feat(console): a sources panel and the unmanaged, stale and  |
 
 ---
 
