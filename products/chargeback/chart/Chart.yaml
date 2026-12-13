@@ -171,7 +171,14 @@ version: 0.1.91
 # resource is billed reads the class, not the shape of the SKU. Migration:
 # usage_records.meter_class and cost_usage_daily.meter_class, every built
 # rollup day marked stale. No chart template changed.
-appVersion: 0.1.84
+# 0.1.85 (BSS-301): a source of kind bss-instance names a child instance and
+# its link mode (none or push); creating it returns its link secret once. The
+# child pushes one signed statement per day, a total per SKU
+# (POST /api/v1/instances/{instanceId}/usage-statements); a higher revision
+# replaces the day, an issued day or a closed month is refused. Migration:
+# instance_identity, cost_sources.link_mode and instance_statements. No chart
+# template changed.
+appVersion: 0.1.85
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

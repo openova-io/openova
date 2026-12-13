@@ -665,6 +665,11 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// program runs at start (meterclass.go). Appended at the very END:
 	// migrations are positional. Located by content as MigrationMeterClass.
 	meterClassMigrationSQL,
+	// BSS-301 — this instance's identity, the link mode of a source and the
+	// statements a child instance has sent (federation.go). Appended at the
+	// very END: migrations are positional. Located by content as
+	// MigrationFederation.
+	federationMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

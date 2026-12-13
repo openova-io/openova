@@ -604,12 +604,13 @@ checks:
 - id: BSS-G12
   title: Usage statement accepted
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Usage statement accepted
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_statement_intake.go
   delivered_by: BSS-301
 - id: BSS-G13
   title: Instance reports upward

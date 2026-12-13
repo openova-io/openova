@@ -72,38 +72,50 @@ func sourceIDOf(r *http.Request) string {
 }
 
 // validCreateKind accepts the kinds an operator may create by hand: the
-// CLOUD kinds. Platform sources (openova-org) are created by the
-// Organization sync, the internal one by the platform collector.
+// CLOUD kinds and a child instance. Platform sources (openova-org) are
+// created by the Organization sync, the internal one by the platform
+// collector.
 func validCreateKind(k string) bool {
 	for _, c := range store.CloudSourceKinds {
 		if c == k {
 			return true
 		}
 	}
-	return false
+	return k == store.SourceKindBSSInstance
 }
 
-const createKindHelp = "kind must be huawei-project or file; platform sources are created by the Organization sync"
+const createKindHelp = "kind must be huawei-project, file or bss-instance; platform sources are created by the Organization sync"
+
+// errInstanceSourceNoCloudCredential refuses a cloud credential's routes on a
+// child instance's source: it holds a link secret and is verified by the
+// statements it sends.
+const errInstanceSourceNoCloudCredential = "a child instance's source has a link secret, not a cloud credential; it is verified by the statements it sends"
+
+// createSourceBody is the body of POST /api/v1/customers/{id}/sources.
+type createSourceBody struct {
+	Kind      string `json:"kind"`
+	Region    string `json:"region"`
+	ProjectID string `json:"project_id"`
+	// ScopeToken narrows a project-scoped source to ONE deployment's
+	// resources (#6855/#6859). Without it the source bills every resource
+	// in the project, including shared infrastructure and any other
+	// Sovereign sharing it. Empty = bill the whole project (the prior
+	// behaviour), so an existing integration is unaffected.
+	ScopeToken string `json:"scope_token"`
+	// PriceBookID assigns the cloud book that rates this source; may be
+	// set later with PATCH. Its scope must be cloud.
+	PriceBookID string `json:"price_book_id"`
+	// LinkMode is how a child instance's usage reaches this one: push
+	// (the default) or none. Only a source of kind bss-instance has one.
+	LinkMode string `json:"link_mode"`
+}
 
 func (h *Handler) createSource(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := h.requireCustomer(w, r, id, true); !ok {
 		return
 	}
-	var in struct {
-		Kind      string `json:"kind"`
-		Region    string `json:"region"`
-		ProjectID string `json:"project_id"`
-		// ScopeToken narrows a project-scoped source to ONE deployment's
-		// resources (#6855/#6859). Without it the source bills every resource
-		// in the project, including shared infrastructure and any other
-		// Sovereign sharing it. Empty = bill the whole project (the prior
-		// behaviour), so an existing integration is unaffected.
-		ScopeToken string `json:"scope_token"`
-		// PriceBookID assigns the cloud book that rates this source; may be
-		// set later with PATCH. Its scope must be cloud.
-		PriceBookID string `json:"price_book_id"`
-	}
+	var in createSourceBody
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
@@ -113,6 +125,14 @@ func (h *Handler) createSource(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validCreateKind(in.Kind) {
 		writeErr(w, http.StatusBadRequest, createKindHelp)
+		return
+	}
+	if in.Kind == store.SourceKindBSSInstance {
+		h.createInstanceSource(w, r, id, in)
+		return
+	}
+	if in.LinkMode != "" {
+		writeErr(w, http.StatusBadRequest, "link_mode is only for a source of kind bss-instance")
 		return
 	}
 	if in.Kind == store.SourceKindHuaweiProject && (strings.TrimSpace(in.Region) == "" || strings.TrimSpace(in.ProjectID) == "") {
@@ -163,6 +183,10 @@ func (h *Handler) rotateCredential(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if src.Kind == store.SourceKindBSSInstance {
+		writeErr(w, http.StatusConflict, errInstanceSourceNoCloudCredential)
+		return
+	}
 	var in struct {
 		AccessKey string `json:"access_key"`
 		SecretKey string `json:"secret_key"`
@@ -197,6 +221,10 @@ func (h *Handler) rotateCredential(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) verifySource(w http.ResponseWriter, r *http.Request) {
 	src, ok := h.sourceForWrite(w, r)
 	if !ok {
+		return
+	}
+	if src.Kind == store.SourceKindBSSInstance {
+		writeErr(w, http.StatusConflict, errInstanceSourceNoCloudCredential)
 		return
 	}
 	if src.Status == store.StatusDisabled {
@@ -340,6 +368,10 @@ func (h *Handler) patchSource(w http.ResponseWriter, r *http.Request) {
 	}
 	if !access.Has(access.Bindings(s), access.CustomersManage, src.CustomerID) && (in.Region != nil || in.ProjectID != nil || in.DomainID != nil || in.PriceBookID != nil || in.Disabled != nil) {
 		writeErr(w, http.StatusForbidden, "a customer owner may change scope_token only; region, project_id, domain_id, price_book_id and disabled need permission customers.manage")
+		return
+	}
+	if src.Kind == store.SourceKindBSSInstance && (in.Region != nil || in.ProjectID != nil || in.ScopeToken != nil || in.DomainID != nil) {
+		writeErr(w, http.StatusBadRequest, "a child instance's source changes only price_book_id and disabled; another instance is another source")
 		return
 	}
 	if in.Region != nil && src.Kind == store.SourceKindHuaweiProject && strings.TrimSpace(*in.Region) == "" {
