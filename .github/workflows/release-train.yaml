@@ -72,16 +72,17 @@ concurrency:
 # region, the size of every fresh installation the records on main hold (3 workers block pods on Insufficient cpu).
 # A kit key the train switches on is paired with the capability its gate run declares (kit key MODEL_PLANE_TRANSCRIPTION,
 # capability model-transcription; kit key MODEL_PLANE_EMBEDDINGS, the embedding and rerank models of the AI hub, capability
-# product-ai-hub); tools/guards/cmd/release-publish/train_request_test.go holds the pairs. Reverting a pair is the rollback
-# of every check that needs its capability.
+# product-ai-hub; kit key KEYCLOAK_OPEN_BANKING, the open-banking profile of Keycloak, capability product-open-banking);
+# tools/guards/cmd/release-publish/train_request_test.go holds the pairs. Reverting a pair is the rollback of every check
+# that needs its capability.
 env:
-  TRAIN_CAPABILITIES: multi-region,model-transcription,product-ai-hub
+  TRAIN_CAPABILITIES: multi-region,model-transcription,product-ai-hub,product-open-banking
   TRAIN_PROVISION_REQUEST: |
     {
       "enableSharedPostgres": true,
       "qaTestEnabled": false,
       "fireCutoverOnHandover": true,
-      "kitKeys": {"MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"},
+      "kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"},
       "regions": [{"workerCount": 5}, {"workerCount": 5}]
     }
 
