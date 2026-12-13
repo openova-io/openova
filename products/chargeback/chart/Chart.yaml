@@ -191,7 +191,13 @@ version: 0.1.92
 # entitlement_decisions.notified_at, superseded_at and superseded_by.
 # values.yaml: enforcement.transport replaces platformApi; deployment.yaml
 # renders ENFORCEMENT_TRANSPORT and no platform-api token volume.
-appVersion: 0.1.86
+# 0.1.87 (BSS-160): the platform collector meters every bp-virtual-machine
+# Application of an Organization from its VirtualMachine composite resource:
+# one compute hour of SKU vm.<flavor> per hour while status.powerState is
+# Running, and the root and data disks on the storage meter at all times.
+# A machine bills the Organization that owns its namespace at each moment.
+# rbac.yaml: the ClusterRole reads virtualmachines (get, list, watch).
+appVersion: 0.1.87
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

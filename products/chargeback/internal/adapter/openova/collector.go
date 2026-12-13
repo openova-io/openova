@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -188,12 +189,24 @@ func (c *PlatformCollector) overheadExcluded(org string, labels, annotations map
 // Windows are sliced by the same internal/window math the cloud collector
 // uses, so a re-run over the same hour updates the same rows.
 type PlatformCollector struct {
-	Client    kubernetes.Interface
+	Client kubernetes.Interface
+	// Dyn reads the VirtualMachine composite resources of bp-virtual-machine
+	// Applications (collector_vm.go); nil meters pods and PVCs only.
+	Dyn       dynamic.Interface
 	Repo      Repository
 	Metrics   *metrics.Registry
 	Reconcile time.Duration // reconciliation pass interval; 0 = 1h (D3a)
 	Debounce  time.Duration // event → emit delay; 0 = 30s
 	Now       func() time.Time
+	// syncWait bounds the first wait for the VirtualMachine cache; 0 =
+	// vmSyncWait. Tests shorten it.
+	syncWait time.Duration
+
+	// vmMu owns a virtual machine's record (collector_vm.go): the
+	// VirtualMachine handler holds it for each event, and the namespace
+	// handler for the owner change and the replay that follows it, so no two
+	// writers interleave. Taken before mu, never under it.
+	vmMu sync.Mutex
 
 	mu    sync.Mutex
 	nsOrg map[string]string           // namespace → Organization slug
@@ -217,6 +230,14 @@ type PlatformCollector struct {
 	// emitted record can be labelled `tier: platform-overhead` and the
 	// allocation view can separate overhead from tenant Org rows.
 	ovNs map[string]bool
+	// nsLabel is the Organization label each namespace carried when last
+	// observed ("" = none); a namespace absent from it was never observed.
+	// ownerSince is the instant the namespace's owner last changed while this
+	// collector watched it, zero when it has not changed since the namespace
+	// was first observed. A virtual machine opens for its namespace's owner
+	// no earlier than ownerSince (observeNamespace, observeVM).
+	nsLabel    map[string]string
+	ownerSince map[string]time.Time
 }
 
 // SetOverheadOrg names the Organization that carries the platform-overhead
@@ -255,14 +276,15 @@ func (c *PlatformCollector) SetOverheadOrg(slug string) {
 	}
 }
 
-// trackedResource is the collector's in-memory record of one pod or PVC.
+// trackedResource is the collector's in-memory record of one pod, PVC or
+// virtual machine.
 // Informer events set the boundaries; emission derives hour slices from
 // them. Requests are captured at observation time.
 type trackedResource struct {
 	Org       string
 	Namespace string
 	Name      string
-	Kind      string // "pod" | "pvc"
+	Kind      string // "pod" | "pvc" | "vm"
 	VCPU      float64
 	MemGiB    float64
 	// LimitVCPU / LimitMemGiB are the pod's CPU and memory LIMITS (a
@@ -272,8 +294,14 @@ type trackedResource struct {
 	LimitVCPU   float64
 	LimitMemGiB float64
 	PVCGB       float64
-	Created     time.Time
-	Deleted     time.Time // zero = alive
+	// Flavor / DiskGB / Running are a virtual machine's size: its flavor,
+	// its root and data disks in decimal GB, and whether the cloud reports
+	// it Running (collector_vm.go).
+	Flavor  string
+	DiskGB  float64
+	Running bool
+	Created time.Time
+	Deleted time.Time // zero = alive
 	// Transitions are the moments the resource's BILLABLE SIZE changed, in
 	// the same shape the cloud collector records an ECS resize
 	// (window.Transition, carrying the size in Flavor). Without them a pod
@@ -354,6 +382,12 @@ func (c *PlatformCollector) init() {
 	if c.dirty == nil {
 		c.dirty = map[string]bool{}
 	}
+	if c.nsLabel == nil {
+		c.nsLabel = map[string]string{}
+	}
+	if c.ownerSince == nil {
+		c.ownerSince = map[string]time.Time{}
+	}
 }
 
 func orgOfNamespace(ns *corev1.Namespace) string {
@@ -363,30 +397,94 @@ func orgOfNamespace(ns *corev1.Namespace) string {
 	return ns.Labels[orgLabelLegacy]
 }
 
-// ObserveNamespace records (or clears) a namespace's Organization mapping.
+// ObserveNamespace records (or clears) a namespace's Organization mapping and,
+// when the namespace's owner changes, moves its virtual machines with it
+// (observeNamespace).
 func (c *PlatformCollector) ObserveNamespace(ns *corev1.Namespace) {
+	c.vmMu.Lock()
+	defer c.vmMu.Unlock()
+	c.observeNamespace(ns)
+}
+
+// observeNamespace is ObserveNamespace for a caller that holds vmMu; it
+// reports whether the namespace now maps to an Organization it did not map to
+// before — learned or changed.
+//
+// Billing follows the namespace's owner at each moment (the architect's
+// decision of 13 December). When the owner changes — the label removed, set
+// to another Organization, or the namespace falling to or leaving the
+// overhead line — every tracked virtual machine of the namespace is closed
+// for the old owner at this instant, as a deletion closes it (closeOwner),
+// and bills no one while the namespace has no owner. The machine opens for
+// the new owner from this instant, never from its creation: ownerSince
+// records the instant and observeVM starts the new record there. A namespace
+// observed for the first time opens its machines from their creation (the
+// first round's rule, bounded by the backfill), and so does learning the
+// overhead identity for an unlabelled namespace whose label did not change.
+func (c *PlatformCollector) observeNamespace(ns *corev1.Namespace) (learned bool) {
 	c.init()
-	org := orgOfNamespace(ns)
+	label := orgOfNamespace(ns)
+	at := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if org == "" {
+	prev, had := c.nsOrg[ns.Name]
+	labelPrev, seen := c.nsLabel[ns.Name]
+	c.nsLabel[ns.Name] = label
+	next := label
+	switch {
+	case label != "":
+		c.nsOrg[ns.Name] = label
+		c.overheadNsClear(ns.Name)
+		c.dirty[label] = true
+	case c.overheadOrg != "":
 		// No Organization label: this is the Sovereign's own platform
 		// footprint. Attribute it to the overhead line (#6850) rather than
 		// dropping it — dropping is what made the ledger read empty on a
 		// namespace-isolated Sovereign, whose Applications all run in
 		// platform namespaces that carry no Organization label.
-		if c.overheadOrg == "" {
-			delete(c.nsOrg, ns.Name)
-			return
-		}
-		c.nsOrg[ns.Name] = c.overheadOrg
+		next = c.overheadOrg
+		c.nsOrg[ns.Name] = next
 		c.overheadNs(ns.Name)
-		c.dirty[c.overheadOrg] = true
-		return
+		c.dirty[next] = true
+	default:
+		delete(c.nsOrg, ns.Name)
 	}
-	c.nsOrg[ns.Name] = org
-	c.overheadNsClear(ns.Name)
-	c.dirty[org] = true
+	changed := prev != next // prev is "" when the namespace had no owner
+	if changed && (had || (seen && labelPrev != label)) {
+		c.ownerSince[ns.Name] = at
+	}
+	if changed && had {
+		c.closeOwner(ns.Name, at)
+	}
+	return changed && next != ""
+}
+
+// closeOwner closes every virtual machine record of namespace ns at the
+// instant at, as a deletion closes it, and keeps the closed record under an
+// archive key ("<key>@<n>", resourceIDOf) so its hours up to at are still
+// emitted for the owner it billed until pruned; the replay that follows the
+// owner change opens the machine for the new owner from at. Callers hold
+// vmMu and mu.
+func (c *PlatformCollector) closeOwner(ns string, at time.Time) {
+	var keys []string
+	for key, tr := range c.res {
+		if tr.Kind == "vm" && tr.Namespace == ns && !strings.Contains(key, "@") {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range keys {
+		tr := c.res[key]
+		if tr.Deleted.IsZero() || tr.Deleted.After(at) {
+			tr.Deleted = at
+		}
+		n := 0
+		for c.res[key+"@"+strconv.Itoa(n)] != nil {
+			n++
+		}
+		delete(c.res, key)
+		c.res[key+"@"+strconv.Itoa(n)] = tr
+		c.dirty[tr.Org] = true
+	}
 }
 
 func resourceKey(kind, namespace, name, uid string) string {
@@ -542,20 +640,11 @@ func (c *PlatformCollector) Run(ctx context.Context) {
 	nsInf := factory.Core().V1().Namespaces().Informer()
 	podInf := factory.Core().V1().Pods().Informer()
 	pvcInf := factory.Core().V1().PersistentVolumeClaims().Informer()
+	vmFactory, vmInf, vmSynced := c.vmInformer()
 
 	_, _ = nsInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			if ns, ok := obj.(*corev1.Namespace); ok {
-				c.ObserveNamespace(ns)
-				c.rescanNamespace(podInf, pvcInf, ns.Name)
-			}
-		},
-		UpdateFunc: func(_, obj any) {
-			if ns, ok := obj.(*corev1.Namespace); ok {
-				c.ObserveNamespace(ns)
-				c.rescanNamespace(podInf, pvcInf, ns.Name)
-			}
-		},
+		AddFunc:    func(obj any) { c.namespaceEvent(obj, podInf, pvcInf, vmInf) },
+		UpdateFunc: func(_, obj any) { c.namespaceEvent(obj, podInf, pvcInf, vmInf) },
 	})
 	_, _ = podInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(obj any) { c.podEvent(obj) },
@@ -583,7 +672,14 @@ func (c *PlatformCollector) Run(ctx context.Context) {
 	})
 
 	factory.Start(ctx.Done())
+	if vmFactory != nil {
+		vmFactory.Start(ctx.Done())
+	}
 	if !cache.WaitForCacheSync(ctx.Done(), nsInf.HasSynced, podInf.HasSynced, pvcInf.HasSynced) {
+		return
+	}
+	c.waitVMSync(ctx, vmSynced)
+	if ctx.Err() != nil {
 		return
 	}
 	slog.Info("openova adapter: platform collector started", "reconcile", c.reconcile(), "debounce", c.debounce())
@@ -603,6 +699,27 @@ func (c *PlatformCollector) Run(ctx context.Context) {
 			c.EmitDirty(ctx)
 		}
 	}
+}
+
+// namespaceEvent applies a namespace add or update: the Organization mapping
+// with the owner change of the namespace's virtual machines, the replay of
+// its virtual machines — only when the namespace has just been mapped to an
+// Organization or moved to another — and the replay of its pods and PVCs.
+// The mapping, the owner change and the machine replay run under one hold of
+// vmMu, so no VirtualMachine event lands between the close for the old owner
+// and the open for the new one. This is the one place a namespace's event
+// changes tracked machines.
+func (c *PlatformCollector) namespaceEvent(obj any, podInf, pvcInf, vmInf cache.SharedIndexInformer) {
+	ns, ok := obj.(*corev1.Namespace)
+	if !ok {
+		return
+	}
+	c.vmMu.Lock()
+	if c.observeNamespace(ns) {
+		c.replayVMs(vmInf, ns.Name)
+	}
+	c.vmMu.Unlock()
+	c.rescanNamespace(podInf, pvcInf, ns.Name)
 }
 
 func (c *PlatformCollector) podEvent(obj any) {
@@ -742,7 +859,10 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 			cp.Transitions = append([]window.Transition(nil), tr.Transitions...)
 			tracked = append(tracked, &cp)
 			keys = append(keys, k)
-			overhead[k] = c.isOverheadNs(tr.Namespace)
+			// A virtual machine record an owner change closed (closeOwner)
+			// keeps the namespace's former owner: it is not the overhead
+			// line's because the namespace fell to it afterwards.
+			overhead[k] = c.isOverheadNs(tr.Namespace) && (tr.Kind != "vm" || c.nsOrg[tr.Namespace] == tr.Org)
 		}
 	}
 	c.mu.Unlock()
@@ -801,7 +921,7 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 					WindowStart:  sl.Start,
 					WindowEnd:    sl.End,
 					Labels:       labels,
-					MeterClass:   store.PlatformMeterClass(line.sku),
+					MeterClass:   lineClass(line.sku),
 				})
 				if len(batch) >= usageBatch {
 					if err := flush(); err != nil {
@@ -898,6 +1018,9 @@ type skuLine struct {
 // to the last observed size when the slice carries no shape — which is what
 // a resource tracked before this collector recorded sizes looks like.
 func platformSKUs(tr *trackedResource, shape string, withLimits bool) []skuLine {
+	if tr.Kind == "vm" {
+		return vmSKUs(tr, shape)
+	}
 	sz := size{vcpu: tr.VCPU, mem: tr.MemGiB, pvc: tr.PVCGB, lvcpu: tr.LimitVCPU, lmem: tr.LimitMemGiB, hasLimits: tr.LimitVCPU != 0 || tr.LimitMemGiB != 0}
 	if f, ok := parseShape(shape); ok {
 		sz = f
@@ -942,8 +1065,11 @@ type size struct {
 // Two sizes that bill identically render identically, so an informer update
 // that changes nothing billable records no transition.
 func shapeOf(tr *trackedResource) string {
-	if tr.Kind == "pvc" {
+	switch tr.Kind {
+	case "pvc":
 		return "gb=" + fmtFactor(tr.PVCGB)
+	case "vm":
+		return vmShapeOf(tr)
 	}
 	tok := "cpu=" + fmtFactor(tr.VCPU) + ",mem=" + fmtFactor(tr.MemGiB)
 	// The limits ride the token only where they differ from the requests,
@@ -1018,7 +1144,13 @@ func (c *PlatformCollector) noteSize(tr *trackedResource, at time.Time) {
 	}
 }
 
-func resourceIDOf(key string) string { return key }
+// resourceIDOf is the ledger's resource id of a record key: the key itself,
+// without the "@<n>" suffix of a record an owner change archived
+// (closeOwner), so a machine keeps one id across its owners.
+func resourceIDOf(key string) string {
+	id, _, _ := strings.Cut(key, "@")
+	return id
+}
 
 // orgSource finds — or auto-creates — the customer's per-Organization
 // platform source (one cost_source per Organization).
