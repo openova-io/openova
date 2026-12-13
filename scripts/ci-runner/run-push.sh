@@ -120,7 +120,7 @@ plan_release() {
       old="$(git show "$before:$cy" 2> /dev/null | awk '/^version:/{print $2; exit}' | tr -d '"')"
       main_ver="$(git show "origin/main:$cy" | awk '/^version:/{print $2; exit}' | tr -d '"')"
       case "$path" in
-        products/catalyst | platform/guacamole | platform/newapi | platform/k8s-ws-proxy)
+        products/catalyst | platform/guacamole | platform/k8s-ws-proxy)
           if [ -n "$(git diff --name-only "$before" HEAD -- "$path/chart")" ]; then
             echo "  $name: versioned by its own build workflow, which dispatches blueprint-release: nothing published by this push"
             continue

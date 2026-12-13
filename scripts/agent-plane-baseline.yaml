@@ -25,16 +25,11 @@ rules:
     allow:
     - products/axon/src/credential.ts
   G4:
-    max: 2
-    allow:
-    - platform/newapi/chart/values.yaml
+    max: 0
+    allow: []
   G5:
-    max: 4
-    allow:
-    - platform/openclaw/chart/Chart.yaml
-    - platform/openclaw/chart/templates/controller-deployment.yaml
-    - platform/openclaw/chart/templates/per-user-pod-template.yaml
-    - platform/openclaw/chart/tests/render-toggles.sh
+    max: 0
+    allow: []
   G6:
     max: 5
     allow:

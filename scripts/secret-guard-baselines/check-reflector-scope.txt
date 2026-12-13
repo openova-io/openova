@@ -1,11 +1,6 @@
 clusters/_template/bootstrap-secrets/ghcr-pull.yaml:1
 platform/langfuse/chart/templates/sso-externalsecret.yaml:1
 platform/matrix/chart/templates/sso-externalsecret.yaml:1
-platform/newapi/chart/templates/admin-token-pushsecret.yaml:1
-platform/newapi/chart/templates/credentials-externalsecret.yaml:1
-platform/newapi/chart/templates/external-secret.yaml:1
-platform/newapi/chart/templates/sandbox-token-signing-key-secret.yaml:1
-platform/newapi/chart/templates/sso-externalsecret.yaml:1
 platform/oidc-gate/chart/templates/instances.yaml:1
 platform/openbao/chart/templates/sso-oauth-source-externalsecret.yaml:1
 platform/stalwart-tenant/chart/templates/oidc-externalsecret.yaml:1

@@ -396,6 +396,7 @@ var renderedHookPods = []platformScopeFixture{
 	{"bp-newapi-admin-seed (retiring hook)", map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "newapi-admin-seed"}, true},
 	{"bp-newapi-db-dsn-sync (retiring hook)", map[string]string{"app.kubernetes.io/name": "newapi-db-dsn-sync"}, true},
 	{"bp-newapi-admin-promote (retiring CronJob)", map[string]string{"app.kubernetes.io/instance": "bp-newapi", "app.kubernetes.io/name": "newapi-admin-promote"}, true},
+	{"newapi-channel-seed (retiring hook)", map[string]string{"app.kubernetes.io/name": "newapi-channel-seed"}, true},
 	{"newapi-eswebhook-gate (retiring pre hook)", map[string]string{"catalyst.openova.io/blueprint": "bp-newapi", "catalyst.openova.io/component": "external-secrets-webhook-gate"}, true},
 	{"newapi-hz-a deployment (retiring)", map[string]string{"app.kubernetes.io/instance": "newapi-hz-a", "app.kubernetes.io/name": "bp-newapi"}, true},
 	{"newapi-hz-a CNPG (retiring)", map[string]string{"cnpg.io/cluster": "newapi-hz-a-newapi-pg"}, true},
@@ -434,7 +435,10 @@ func TestPlatformScope_ClassifiesEveryPod(t *testing.T) {
 func TestPlatformScope_ChartLabelsAreInTheTable(t *testing.T) {
 	t.Parallel()
 	// The recognised scope: the written stack plus every retiring release,
-	// whose pods stay platform while an existing Organization runs them.
+	// whose pods stay platform while an existing Organization runs them. The
+	// retiring bp-newapi and bp-openclaw charts are deleted from the tree
+	// (AIP-184); the label sets they last rendered stay pinned as literals in
+	// hw307Pods and renderedHookPods.
 	names := map[string]bool{}
 	for _, n := range recognisedScope.ChartNames {
 		names[n] = true
@@ -442,9 +446,6 @@ func TestPlatformScope_ChartLabelsAreInTheTable(t *testing.T) {
 	lit := regexp.MustCompile(`(?m)^\s+app\.kubernetes\.io/name:\s*([a-z0-9-]+)\s*$`)
 	seen := 0
 	for _, f := range [][]string{
-		{"platform", "newapi", "chart", "templates", "admin-sso-seed-job.yaml"},
-		{"platform", "newapi", "chart", "templates", "database-secret-sync-job.yaml"},
-		{"platform", "newapi", "chart", "templates", "channel-seed-job.yaml"},
 		{"products", "agenity", "chart", "templates", "oidc-gate.yaml"},
 	} {
 		ms := lit.FindAllStringSubmatch(readRepo(t, f...), -1)
@@ -458,29 +459,17 @@ func TestPlatformScope_ChartLabelsAreInTheTable(t *testing.T) {
 			}
 		}
 	}
-	if seen < 8 {
+	if seen < 5 {
 		t.Fatalf("vacuity: found only %d name literals — the scanner missed", seen)
 	}
 	// The chart-derived names come from each chart's name helper = Chart.yaml name.
 	for _, c := range [][]string{
-		{"platform", "newapi", "chart", "Chart.yaml"},
-		{"platform", "openclaw", "chart", "Chart.yaml"},
 		{"products", "agenity", "chart", "Chart.yaml"},
 	} {
 		m := regexp.MustCompile(`(?m)^name:\s*(\S+)`).FindStringSubmatch(readRepo(t, c...))
 		if m == nil || !names[m[1]] {
 			t.Errorf("%s chart name %v is not in recognisedScope.ChartNames", strings.Join(c, "/"), m)
 		}
-	}
-	// The eswebhook gate hook carries only the blueprint label.
-	if !strings.Contains(readRepo(t, "platform", "newapi", "chart", "templates", "000-external-secrets-webhook-readiness-job.yaml"),
-		"catalyst.openova.io/blueprint: bp-newapi") {
-		t.Errorf("newapi eswebhook gate no longer carries catalyst.openova.io/blueprint: bp-newapi — re-point the retiring bp-newapi Blueprints")
-	}
-	// The per-user pod's component label is what keeps it in the customer scope.
-	if !strings.Contains(readRepo(t, "platform", "openclaw", "chart", "templates", "per-user-pod-template.yaml"),
-		"app.kubernetes.io/component: per-user-pod") {
-		t.Errorf("openclaw per-user pods no longer carry app.kubernetes.io/component: per-user-pod — they would be stamped platform and escape the customer's quota")
 	}
 }
 
@@ -495,23 +484,25 @@ func TestPlatformTransients_PinnedToSources(t *testing.T) {
 	kc := helmReleaseValues(t, controllerKeycloakDoc(t))
 	sameShape(t, "keycloak-config-cli", by["bp-keycloak-keycloak-config-cli"].Containers[0], shapeAt(t, kc, "keycloak", "keycloakConfigCli", "resources"))
 
-	// The retiring bp-newapi's hooks: still pinned to the chart while an
-	// existing Organization runs the release.
+	// The retiring bp-newapi's hooks: its chart is deleted from the tree
+	// (AIP-184), so each row stays pinned to the figures the chart last
+	// rendered while an existing Organization runs the release.
 	_, modelled := modelledPlatform(retiring)
 	ret := map[string]platformTransient{}
 	for _, tr := range modelled {
 		ret[tr.Name] = tr
 	}
-	seed := readRepo(t, "platform", "newapi", "chart", "templates", "admin-sso-seed-job.yaml")
-	def := regexp.MustCompile(`\$seed\.resources \| default \(dict "requests" \(dict "cpu" "(\S+)" "memory" "(\S+)"\) "limits" \(dict "cpu" "(\S+)" "memory" "(\S+)"\)\)`).FindStringSubmatch(seed)
-	if def == nil {
-		t.Fatal("admin-seed default resources literal not found — re-point the pin")
+	for n, want := range map[string]containerShape{
+		"bp-newapi-admin-seed":    {RequestsCPU: "10m", RequestsMemory: "64Mi", LimitsCPU: "200m", LimitsMemory: "128Mi"},
+		"bp-newapi-admin-promote": {RequestsCPU: "10m", RequestsMemory: "64Mi", LimitsCPU: "100m", LimitsMemory: "128Mi"},
+		"bp-newapi-db-dsn-sync":   {RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "100m", LimitsMemory: "64Mi"},
+	} {
+		if len(ret[n].Containers) != 1 {
+			t.Errorf("retiring transient %s has %d containers, the chart rendered 1", n, len(ret[n].Containers))
+			continue
+		}
+		sameShape(t, n, ret[n].Containers[0], want)
 	}
-	sameShape(t, "newapi admin-seed", ret["bp-newapi-admin-seed"].Containers[0], containerShape{RequestsCPU: def[1], RequestsMemory: def[2], LimitsCPU: def[3], LimitsMemory: def[4]})
-	promote := seed[strings.Index(seed, "- name: admin-promote"):]
-	sameShape(t, "newapi admin-promote", ret["bp-newapi-admin-promote"].Containers[0], firstInlineShape(t, "admin-promote", promote))
-	sync := readRepo(t, "platform", "newapi", "chart", "templates", "database-secret-sync-job.yaml")
-	sameShape(t, "newapi db-dsn-sync", ret["bp-newapi-db-dsn-sync"].Containers[0], firstInlineShape(t, "db-dsn-sync", sync[strings.Index(sync, "- name: sync"):]))
 
 	if len(platformTransients) != 1 {
 		t.Errorf("platformTransients has %d rows, this test pins 1 — add the new row's source pin here", len(platformTransients))
@@ -527,26 +518,16 @@ func TestPlatformTransients_PinnedToSources(t *testing.T) {
 	}
 }
 
-// firstInlineShape reads the first resources block written literally in a
-// template fragment; a missing block is fatal, never read as zero.
-func firstInlineShape(t *testing.T, what, block string) containerShape {
-	t.Helper()
-	m := inlineResourcesRe.FindStringSubmatch(block)
-	if m == nil {
-		t.Fatalf("%s: no literal requests/limits block", what)
-	}
-	return containerShape{RequestsCPU: m[1], RequestsMemory: m[2], LimitsCPU: m[3], LimitsMemory: m[4]}
-}
-
 // TestPlatformStack_SurgeMatchesController: a Deployment on RollingUpdate
 // surges one pod; a StatefulSet or the CNPG instance does not. The retiring
-// releases' rows are held to the same rule while they exist.
+// releases' rows are held to the same rule while they exist; their charts are
+// deleted from the tree (AIP-184), so their Deployments carry no source to read.
 func TestPlatformStack_SurgeMatchesController(t *testing.T) {
 	t.Parallel()
 	deployment := map[string][]string{
 		wlOIDCGate:           {"products", "agenity", "chart", "templates", "oidc-gate.yaml"},
-		"bp-newapi-<hash>":   {"platform", "newapi", "chart", "templates", "deployment.yaml"},
-		"bp-openclaw-<hash>": {"platform", "openclaw", "chart", "templates", "controller-deployment.yaml"},
+		"bp-newapi-<hash>":   nil,
+		"bp-openclaw-<hash>": nil,
 	}
 	stack, _ := modelledPlatform(retiring)
 	surging := 0
@@ -559,6 +540,9 @@ func TestPlatformStack_SurgeMatchesController(t *testing.T) {
 			continue
 		}
 		surging++
+		if f == nil {
+			continue
+		}
 		src := readRepo(t, f...)
 		if !strings.Contains(src, "kind: Deployment") {
 			t.Errorf("%s: %s no longer renders a Deployment", w.Name, strings.Join(f, "/"))

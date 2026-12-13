@@ -67,12 +67,6 @@
       "instances[0].upstream=http://openova-flow-server.catalyst-system.svc.cluster.local:80"
     ]
   },
-  "platform/newapi/chart": {
-    "set": [
-      "networkPolicy.enabled=true",
-      "catalystIntegration.externalSecret.remoteRef.key=catalyst/newapi/admin-token"
-    ]
-  },
   "platform/plane-isolation/chart": {
     "set": [
       "enabled=true",

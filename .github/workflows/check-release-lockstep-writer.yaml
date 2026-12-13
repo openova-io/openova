@@ -27,7 +27,6 @@ on:
   pull_request:
     paths:
       - '.github/workflows/blueprint-release.yaml'
-      - '.github/workflows/openclaw-controller.yaml'
       - '.github/workflows/check-release-lockstep-writer.yaml'
       - 'scripts/check-release-lockstep-writer.py'
       - 'scripts/chart-package-diff.py'
@@ -43,7 +42,6 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/blueprint-release.yaml'
-      - '.github/workflows/openclaw-controller.yaml'
       - '.github/workflows/check-release-lockstep-writer.yaml'
       - 'scripts/check-release-lockstep-writer.py'
       - 'scripts/chart-package-diff.py'

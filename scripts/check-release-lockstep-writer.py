@@ -93,15 +93,6 @@ Cases
             change that touches no pin is judged on main's own drift, and a
             pin moved by hand is not seen.
 
-  openclaw-build (FND-027)
-            Makes the commit of the openclaw build from the `paths` of the
-            deploy-bump step of openclaw-controller.yaml, then runs the
-            release: the openclaw build must commit no catalog-seed line, and
-            the release commit must move the seed. → RED before FND-027: the
-            openclaw build commits the seed. (The funnel pin cases of #7829 and
-            the provisioning build dispatch of FND-027 went with the
-            provisioning service's renderer in CTL-207.)
-
   dispatch-changed, dispatch-umbrella, dispatch-unchanged, republish-refused (FND-029)
             A dispatched run has no push range. Nine image builds commit a new
             image tag into chart values and dispatch the release without a
@@ -175,10 +166,6 @@ WRITER_STEP_IDS = ["bump_chart", "chart", "bump_pin", "bump_blueprint", "sync_se
 UMBRELLA_JOB = "umbrella-follow"
 UMBRELLA_PATH = "products/catalyst"
 KEPT_NOTE = "Newer version kept"
-
-# FND-027: the openclaw build whose commit openclaw-build makes.
-OPENCLAW_WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "openclaw-controller.yaml")
-DEPLOY_BUMP = "./.github/actions/deploy-bump"
 
 # A stand-in for `gh` in release-umbrella: it records every call, answers the
 # open-pull-request listing with an empty list and accepts a workflow dispatch.
@@ -372,29 +359,6 @@ def write_gh_stub(root):
     gh_log = os.path.join(root, "gh-calls.log")
     open(gh_log, "w").close()
     return stub_dir, gh_log
-
-
-def openclaw_bot_paths():
-    """The files the openclaw build commits before it dispatches the release:
-    the `paths` of its deploy-bump step, read from the workflow itself."""
-    with open(OPENCLAW_WORKFLOW) as fh:
-        wf = yaml.safe_load(fh)
-    env = wf.get("env") or {}
-    found = []
-    for job in (wf.get("jobs") or {}).values():
-        for st in job.get("steps") or []:
-            if st.get("uses") == DEPLOY_BUMP:
-                found.append((st.get("with") or {}).get("paths") or "")
-    if len(found) != 1:
-        raise Failure("expected ONE deploy-bump step in %s; found %d"
-                      % (os.path.relpath(OPENCLAW_WORKFLOW, REPO_ROOT), len(found)))
-
-    def env_value(m):
-        if m.group(1) not in env:
-            raise Failure("a deploy-bump path names env.%s, which %s does not set"
-                          % (m.group(1), os.path.relpath(OPENCLAW_WORKFLOW, REPO_ROOT)))
-        return env[m.group(1)]
-    return re.sub(r"\$\{\{\s*env\.([A-Za-z0-9_]+)\s*\}\}", env_value, found[0]).split()
 
 
 def run_step(step, work, ctx, wf_env, job_env, label):
@@ -807,13 +771,6 @@ CASES = {
         why="POSITIVE (FND-018) — a leaf chart is released and its seed pins move; the "
             "umbrella must be released after it, with its kit pin, and the umbrella "
             "republish gate must pass on the result",
-    ),
-    "openclaw-build": dict(
-        path="platform/openclaw", do_bump=True, openclaw_build=True,
-        expect=dict(blueprint="literal", seed="literal", kit="absent"),
-        why="POSITIVE (FND-027) — the openclaw build commits the files of its deploy-bump step "
-            "and dispatches the release; it must commit no catalog-seed line, and the release "
-            "commit must move the seed",
     ),
     "dispatch-changed": dict(
         path="products/continuum", do_bump=False, change=True, dispatched=True,
@@ -1310,7 +1267,6 @@ def run_case(name, case, keep, skip_slow, base):
     want = bump_patch(cur) if case["do_bump"] or (case.get("change") and not case.get("defer")) else cur
 
     root = tempfile.mkdtemp(prefix="lockstep-writer-%s-" % name, dir=base)
-    bot_problem = None
     try:
         work, remote = build_scratch(root)
         baseline = sh("git rev-parse HEAD", cwd=work).stdout.strip()
@@ -1324,30 +1280,11 @@ def run_case(name, case, keep, skip_slow, base):
             if new == txt:
                 raise Failure("could not rewrite Chart.yaml version in %s" % cy)
             open(cy, "w").write(new)
-            moved = "Chart.yaml ONLY"
-            committed = None
-            if case.get("openclaw_build"):
-                # FND-027: the commit of openclaw-controller.yaml is the files of its
-                # deploy-bump step. It bumps Chart.yaml and blueprint.yaml; it moves
-                # the seed only if the seed is among those files.
-                committed = openclaw_bot_paths()
-                bp = blueprint_path(work, case["path"])
-                txt = open(bp).read()
-                open(bp, "w").write(re.sub(r"^  version:\s*.*$", "  version: %s" % want, txt, count=1, flags=re.M))
-                if SEED_REL in committed:
-                    sh("python3 scripts/generate-catalog.py", cwd=work)
-                moved = "the deploy-bump paths of openclaw-controller.yaml: %s" % " ".join(committed)
-            if committed is None:
-                sh("git add -A", cwd=work)
-            else:
-                sh(["git", "add", "--"] + [f for f in committed if os.path.exists(os.path.join(work, f))], cwd=work)
+            sh("git add -A", cwd=work)
             sh('git commit -q -m "deploy: bump %s to %s (simulated bot)"' % (chart, want), cwd=work)
             sh("git reset -q --hard", cwd=work)
             sh("git push -q origin main", cwd=work)
-            print("    bot commit pushed: %s %s -> %s (%s)" % (chart, cur, want, moved))
-            if committed is not None and SEED_REL in committed:
-                bot_problem = ("openclaw-controller.yaml commits %s itself (the paths of its deploy-bump "
-                               "step): the seed moves outside the release commit" % SEED_REL)
+            print("    bot commit pushed: %s %s -> %s (Chart.yaml ONLY)" % (chart, cur, want))
         else:
             print("    no bot commit — writer runs against an already-lockstep main")
 
@@ -1396,8 +1333,6 @@ def run_case(name, case, keep, skip_slow, base):
 
         pushed = clone_pushed(root, remote)
         problems = []
-        if bot_problem:
-            problems.append(bot_problem)
         if case.get("unchanged"):
             # FND-029: nothing is pushed to the registry, and no file of the chart
             # and no site moves. (A commit may still land when the tested tree
@@ -1424,11 +1359,6 @@ def run_case(name, case, keep, skip_slow, base):
         else:
             assert_sites(pushed, case["path"], chart, want, case["expect"], problems)
             assert_generated_in_sync(pushed, problems)
-        if case.get("openclaw_build"):
-            # ONE commit: the release commit moves the seed.
-            last = sh("git show --name-only --format= HEAD", cwd=pushed).stdout.split()
-            if SEED_REL not in last:
-                problems.append("the writer's last commit does not carry %s" % SEED_REL)
         if case.get("change") and not case.get("defer"):
             # ONE commit: the writer's commit carries Chart.yaml AND every other site.
             last = sh("git show --name-only --format= HEAD", cwd=pushed).stdout.split()

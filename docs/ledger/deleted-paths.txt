@@ -451,3 +451,5 @@ products/catalyst/bootstrap/api/internal/handler/org_suspend_internal.go
 products/catalyst/bootstrap/api/internal/handler/org_suspend_internal_test.go
 products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal.go
 products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal_test.go
+platform/newapi
+platform/openclaw
