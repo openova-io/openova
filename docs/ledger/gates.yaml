@@ -1986,7 +1986,7 @@ checks:
 - id: NET-G15
   title: Firewall proof
   owner: NET
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []

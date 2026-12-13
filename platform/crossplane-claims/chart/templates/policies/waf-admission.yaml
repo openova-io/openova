@@ -1,0 +1,91 @@
+# waf-admission.yaml - the three rules of ADR-0038 WF4 that the definition
+# WebApplicationFirewall (templates/xrds/webapplicationfirewall.yaml) cannot
+# hold in its schema (NET-257). A native admission policy with one binding in
+# Deny and failurePolicy Fail, so it holds while no policy engine runs:
+#
+#   1. spec.ruleSet.version is one the filter carries, waf.ruleSetVersions of
+#      values.yaml (coraza-proxy-wasm 0.6.0 carries Core Rule Set 4.14.0).
+#      An UPDATE that keeps the version is not judged again, so an object
+#      whose version left the list can still be edited and its finalizer
+#      removed.
+#   2. No exclusion has the pathPrefix "/": a waiver covers a path, never a
+#      whole host.
+#   3. A new or changed exclusion expires no earlier than today and at most
+#      180 days ahead. An exclusion the update leaves as it was is not judged
+#      again, so an object whose waiver has lapsed can still be edited; the
+#      lapsed waiver is removed by its owner, the filter keeps applying it.
+#
+# An admission expression has no clock, so rule 3 reads the API server's time
+# from the object itself: on CREATE metadata.creationTimestamp, which the
+# server sets before validating admission runs; on UPDATE the latest
+# metadata.managedFields time, which the server's field manager sets to the
+# time of the write before validating admission runs. Both are UTC, so
+# "today" is the UTC date. A writer that sends a managedFields entry with a
+# time ahead of the server's moves that clock forward, which refuses more
+# dates in the past and admits dates up to 180 days after the forged time.
+{{- $versions := .Values.waf.ruleSetVersions | default list }}
+{{- if not $versions }}
+{{- fail "waf.ruleSetVersions is empty: it must list the Core Rule Set versions the filter carries, such as 4.14.0" }}
+{{- end }}
+{{- range $versions }}
+{{- if not (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" (toString .)) }}
+{{- fail (printf "waf.ruleSetVersions holds %q: each must be a version such as 4.14.0" (toString .)) }}
+{{- end }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openova-webapplicationfirewall
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: waf
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["compose.openova.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["webapplicationfirewalls"]
+  variables:
+    - name: clock
+      expression: >-
+        request.operation == 'CREATE' || !has(object.metadata.managedFields) ||
+        !object.metadata.managedFields.exists(m, has(m.time))
+        ? object.metadata.creationTimestamp
+        : object.metadata.managedFields.filter(m, has(m.time)).map(m, m.time).max()
+    - name: today
+      expression: "timestamp(variables.clock.substring(0, 10) + 'T00:00:00Z')"
+    - name: exclusions
+      expression: "has(object.spec.exclusions) ? object.spec.exclusions : []"
+    - name: oldExclusions
+      expression: "oldObject != null && has(oldObject.spec.exclusions) ? oldObject.spec.exclusions : []"
+    - name: judged
+      expression: "variables.exclusions.filter(e, !variables.oldExclusions.exists(o, o == e))"
+  validations:
+    - expression: >-
+        (oldObject != null && oldObject.spec.ruleSet.version == object.spec.ruleSet.version) ||
+        object.spec.ruleSet.version in {{ $versions | toJson }}
+      messageExpression: >-
+        'spec.ruleSet.version ' + object.spec.ruleSet.version + ' is not a rule set the filter carries: {{ $versions | join ", " }}'
+      reason: Invalid
+    - expression: "!variables.exclusions.exists(e, e.pathPrefix == '/')"
+      message: "an exclusion with pathPrefix / covers the whole host: name the path it waives"
+      reason: Invalid
+    - expression: "variables.judged.all(e, timestamp(e.expires + 'T00:00:00Z') >= variables.today)"
+      messageExpression: "'an exclusion expires in the past: ' + variables.judged.filter(e, timestamp(e.expires + 'T00:00:00Z') < variables.today).map(e, e.id + ' ' + e.expires).join(', ') + ' is before ' + string(variables.today).substring(0, 10)"
+      reason: Invalid
+    - expression: "variables.judged.all(e, timestamp(e.expires + 'T00:00:00Z') <= variables.today + duration('4320h'))"
+      messageExpression: "'an exclusion expires more than 180 days ahead: ' + variables.judged.filter(e, timestamp(e.expires + 'T00:00:00Z') > variables.today + duration('4320h')).map(e, e.id + ' ' + e.expires).join(', ')"
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openova-webapplicationfirewall
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: waf
+spec:
+  policyName: openova-webapplicationfirewall
+  validationActions: [Deny]

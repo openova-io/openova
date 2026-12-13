@@ -87,6 +87,31 @@ parses it as the materialised listener list.
 {{-   $zones = list (dict "name" $fqdn "role" "primary") }}
 {{- end }}
 {{- $single := eq (len $zones) 1 }}
+{{- /* Shared Gateway listener ports (NET-257): 443 / 80 unless the
+       Sovereign moves them, the same SOVEREIGN_GATEWAY_HTTPS_PORT /
+       _HTTP_PORT the first Gateway object of bootstrap-kit slot 01 takes.
+       The Composition waf-coraza binds the public :443 / :80 itself and
+       needs the Gateway listeners on internal ports behind it (ADR-0038).
+       Only an absent key takes 443 / 80: a value set to 0 or empty fails
+       the range check instead of rendering the default. A shared port moved
+       off 443 / 80 must not be a consoleGateway port: on a hostNetwork cloud
+       both Gateways bind the same edge nodes' host ports. */}}
+{{- $sharedCfg := default dict .Values.sharedGateway }}
+{{- $sharedHttpsPort := 443 }}
+{{- if hasKey $sharedCfg "httpsPort" }}
+{{-   $sharedHttpsPort = int $sharedCfg.httpsPort }}
+{{- end }}
+{{- $sharedHttpPort := 80 }}
+{{- if hasKey $sharedCfg "httpPort" }}
+{{-   $sharedHttpPort = int $sharedCfg.httpPort }}
+{{- end }}
+{{- if or (lt $sharedHttpsPort 1) (gt $sharedHttpsPort 65535) (lt $sharedHttpPort 1) (gt $sharedHttpPort 65535) (eq $sharedHttpsPort $sharedHttpPort) }}
+{{-   fail (printf "sharedGateway ports %d / %d: each must be 1-65535 and the two must differ" $sharedHttpsPort $sharedHttpPort) }}
+{{- end }}
+{{- $consolePorts := list (int (default 443 (default dict .Values.consoleGateway).httpsPort)) (int (default 80 (default dict .Values.consoleGateway).httpPort)) }}
+{{- if or (and (ne $sharedHttpsPort 443) (has $sharedHttpsPort $consolePorts)) (and (ne $sharedHttpPort 80) (has $sharedHttpPort $consolePorts)) }}
+{{-   fail (printf "sharedGateway ports %d / %d: a port moved off 443 / 80 must differ from the consoleGateway ports %d / %d" $sharedHttpsPort $sharedHttpPort (index $consolePorts 0) (index $consolePorts 1)) }}
+{{- end }}
 {{- /* Build the listener array. We assemble a list of dicts then
        toJson it; Go-template flow is verbose but unambiguous. */}}
 {{- $listeners := list }}
@@ -112,7 +137,7 @@ parses it as the materialised listener list.
 {{- end }}
 {{-   $httpsListener := dict
         "name" $httpsName
-        "port" 443
+        "port" $sharedHttpsPort
         "protocol" "HTTPS"
         "hostname" (printf "*.%s" $z.name)
         "tls" (dict
@@ -123,7 +148,7 @@ parses it as the materialised listener list.
       }}
 {{-   $httpListener := dict
         "name" $httpName
-        "port" 80
+        "port" $sharedHttpPort
         "protocol" "HTTP"
         "hostname" (printf "*.%s" $z.name)
         "allowedRoutes" $admit
@@ -144,7 +169,7 @@ parses it as the materialised listener list.
 {{- if not $fqdnInZones }}
 {{-   $listeners = append $listeners (dict
         "name" (printf "https-%s" $fqdnDashed)
-        "port" 443
+        "port" $sharedHttpsPort
         "protocol" "HTTPS"
         "hostname" (printf "*.%s" $fqdn)
         "tls" (dict
@@ -155,7 +180,7 @@ parses it as the materialised listener list.
       ) }}
 {{-   $listeners = append $listeners (dict
         "name" (printf "http-%s" $fqdnDashed)
-        "port" 80
+        "port" $sharedHttpPort
         "protocol" "HTTP"
         "hostname" (printf "*.%s" $fqdn)
         "allowedRoutes" $admit

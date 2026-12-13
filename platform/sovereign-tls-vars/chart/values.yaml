@@ -35,6 +35,14 @@ routeNamespaces:
   - powerdns
   - powerdns-admin
 
+# Shared Gateway listener ports (NET-257): the parent-zone and per-prov
+# wildcard listeners of cilium-gateway. Standard :443/:80; a Sovereign that
+# runs the Composition waf-coraza moves them to internal ports, because the
+# firewall front then binds the public :443/:80 (ADR-0038).
+sharedGateway:
+  httpsPort: 443
+  httpPort: 80
+
 # Console Gateway listener ports (#4706). Standard :443/:80 on Hetzner
 # (hostNetwork off); Huawei cloud-init overrides to 8443/8080 so the two
 # Gateways don't collide under hostNetwork.

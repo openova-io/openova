@@ -1,0 +1,153 @@
+# Composition waf-native of the Huawei pack (ADR-0038, WF5; contract C6,
+# sections Compositions and selection, Workspace object and Inputs; NET-257):
+# a WebApplicationFirewall (the definition of bp-crossplane-claims,
+# platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml)
+# becomes one unit Workspace of the module infra/providers/huawei/day2/waf,
+# the cloud's own firewall, named as the WebApplicationFirewall in its
+# namespace, external name <namespace>-<name>. The overlay of the pack lists
+# this file; the Flux Kustomization provider-pack substitutes GITOPS_REPO_URL,
+# GITOPS_REVISION and SOVEREIGN_FQDN.
+#
+# The firewall protects *.<fqdn> and <fqdn>. spec.mode becomes the module's
+# protection_mode (detect = log, block = block) and spec.level its level (the
+# cloud has three: level 4 is 3), each by a string Replace over the values the
+# definition admits (mode detect or block, level 1 to 4), the transform the
+# test of the workspace module renders (TestKit, which composes this file for
+# the sample infra/providers/huawei/workspaces/webapplicationfirewall.yaml).
+# The cloud's firewall has no per-host mode or
+# level, no rule exclusion, no failure mode and no body limit: hostOverrides,
+# exclusions, failureMode and requestBodyLimitKb are not applied, and the
+# ruleSet is the cloud's. The variable files are the module's, in its order:
+# the facts, the bootstrap module's secret inputs (the cloud credential) and
+# inputs. primary_dns keeps its base value: the definition carries no name
+# server, and the module refuses an empty one until a fact supplies it.
+#
+# status.implementation is the Workspace's label, status.effectiveMode its
+# protection_mode read back (log = detect), status.ready true once the module
+# reports the firewall's instance_id.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: waf-native
+  labels:
+    compose.openova.io/contract: waf
+    compose.openova.io/implementation: native
+spec:
+  compositeTypeRef:
+    apiVersion: compose.openova.io/v1alpha1
+    kind: WebApplicationFirewall
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: workspace
+            base:
+              apiVersion: opentofu.m.upbound.io/v1beta1
+              kind: Workspace
+              metadata:
+                labels:
+                  compose.openova.io/workspace-class: unit
+                  compose.openova.io/contract: waf
+                  compose.openova.io/implementation: native
+              spec:
+                providerConfigRef:
+                  kind: ClusterProviderConfig
+                  name: cloud
+                forProvider:
+                  source: Remote
+                  module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/waf?ref=${GITOPS_REVISION}
+                  vars:
+                    - key: waf_name
+                      value: ""
+                    - key: hosts_json
+                      value: '["*.${SOVEREIGN_FQDN}","${SOVEREIGN_FQDN}"]'
+                    - key: protection_mode
+                      value: ""
+                    - key: level
+                      value: ""
+                    - key: primary_dns
+                      value: ""
+                    - key: secondary_dns
+                      value: ""
+                  varFiles:
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: infrastructure-facts
+                        key: facts.auto.tfvars.json
+                    - source: SecretKey
+                      format: JSON
+                      secretKeyRef:
+                        name: sovereign-base-secret-inputs
+                        key: secret.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: sovereign-base-inputs
+                        key: inputs.auto.tfvars.json
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: metadata.namespace
+                    - fromFieldPath: metadata.name
+                  strategy: string
+                  string:
+                    fmt: "%s-%s"
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.vars[0].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.mode
+                toFieldPath: spec.forProvider.vars[2].value
+                transforms:
+                  - type: string
+                    string:
+                      type: Replace
+                      replace:
+                        search: detect
+                        replace: log
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.level
+                toFieldPath: spec.forProvider.vars[3].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+                  - type: string
+                    string:
+                      type: Replace
+                      replace:
+                        search: "4"
+                        replace: "3"
+              - type: ToCompositeFieldPath
+                fromFieldPath: metadata.labels[compose.openova.io/implementation]
+                toFieldPath: status.implementation
+              - type: ToCompositeFieldPath
+                fromFieldPath: spec.forProvider.vars[2].value
+                toFieldPath: status.effectiveMode
+                transforms:
+                  - type: map
+                    map:
+                      log: detect
+                      block: block
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.instance_id
+                toFieldPath: status.ready
+                transforms:
+                  - type: match
+                    match:
+                      patterns:
+                        - type: regexp
+                          regexp: ".+"
+                          result: true
+                      fallbackValue: false

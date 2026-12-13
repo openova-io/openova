@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# waf-composition.sh — the WebApplicationFirewall definition, its admission
+# policy and its two Compositions agree (NET-257, ADR-0038 WF1 to WF6).
+#
+# Verifies, in order:
+#   1. The Composition waf-coraza is one file, byte-identical in the huawei,
+#      local and hetzner packs (WF6: one writer of the front listener).
+#   2. waf-coraza and waf-native carry the labels contract waf and
+#      implementation coraza / native (WF5), and their compositeTypeRef is
+#      the group, version and kind of the rendered XRD.
+#   3. Every directive slot a patch of waf-coraza writes exists in the base
+#      directive list and no two patches write one slot; the two listeners
+#      hold one identical list and both apply the patch set; every '#'
+#      placeholder of the list is written by exactly one patch and no patch
+#      writes over a fixed directive; in both lists of every pack slots 1, 22
+#      and 47 read, word for word, the engine on, the detect switch and the
+#      Core Rule Set include; each of the 24 rules on SERVER_NAME carries
+#      t:none,t:lowercase and its patch lower-cases the host it writes.
+#   4. Both front listeners of waf-coraza carry the annotation
+#      cec.cilium.io/use-original-source-address "false" (WF2) and the
+#      spec.nodeSelector catalyst.openova.io/node-role=edge, the nodes where
+#      the filter file lies and the Gateway binds (WF2, WF3); in every pack
+#      both connection managers accept the websocket upgrade.
+#   5. The admission policy renders waf.ruleSetVersions into its version rule
+#      (judged only when the version changes), refuses pathPrefix "/" and an
+#      exclusion expiring in the past or more than 180 days ahead, and its
+#      binding denies (WF4).
+#   6. waf-native turns mode and level into vars[2] protection_mode and
+#      vars[3] level by string Replace (detect = log; the level as text, 4 =
+#      3), the transform the test of the workspace module renders over the
+#      values the definition admits, and reads protection_mode back into
+#      status.effectiveMode by a map (log = detect).
+#
+# Usage: bash waf-composition.sh   (needs helm and yq v4 on PATH)
+set -euo pipefail
+
+CHART_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$CHART_DIR/../../.." && pwd)"
+PACKS="$REPO/clusters/_template/providers"
+CORAZA="$PACKS/huawei/compositions/waf-coraza.yaml"
+NATIVE="$PACKS/huawei/compositions/waf-native.yaml"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+cd "$CHART_DIR"
+
+echo "[waf-composition] Case 1: waf-coraza is byte-identical in every pack"
+for pack in local hetzner; do
+  if ! cmp -s "$CORAZA" "$PACKS/$pack/compositions/waf-coraza.yaml"; then
+    echo "FAIL: $PACKS/$pack/compositions/waf-coraza.yaml differs from $CORAZA" >&2
+    exit 1
+  fi
+done
+echo "  PASS (huawei, local, hetzner)"
+
+echo "[waf-composition] Case 2: labels and compositeTypeRef match the rendered XRD"
+helm template smoke-cp . --skip-tests --show-only templates/xrds/webapplicationfirewall.yaml \
+  | yq 'select(.kind == "CompositeResourceDefinition")' > "$TMP/xrd.yaml"
+want="$(yq '.spec.group + "/" + .spec.versions[0].name + " " + .spec.names.kind' "$TMP/xrd.yaml")"
+if [ "$want" != "compose.openova.io/v1alpha1 WebApplicationFirewall" ]; then
+  echo "FAIL: the rendered XRD names '$want'" >&2
+  exit 1
+fi
+for pair in "$CORAZA:coraza" "$NATIVE:native"; do
+  file="${pair%:*}"
+  impl="${pair##*:}"
+  got="$(yq '.spec.compositeTypeRef.apiVersion + " " + .spec.compositeTypeRef.kind' "$file")"
+  if [ "$got" != "$want" ]; then
+    echo "FAIL: $file compositeTypeRef is '$got', the XRD is '$want'" >&2
+    exit 1
+  fi
+  labels="$(yq '.metadata.labels["compose.openova.io/contract"] + " " + .metadata.labels["compose.openova.io/implementation"]' "$file")"
+  if [ "$labels" != "waf $impl" ]; then
+    echo "FAIL: $file labels are '$labels', expected 'waf $impl'" >&2
+    exit 1
+  fi
+done
+echo "  PASS ($want; contract waf, implementation coraza and native)"
+
+echo "[waf-composition] Case 3: every directive slot a patch writes exists, once"
+SLOTS="$(yq '[.. | select(has("directives_map")) | .directives_map.default | length] | .[0]' "$CORAZA")"
+if [ -z "$SLOTS" ] || [ "$SLOTS" = "null" ] || [ "$SLOTS" -lt 1 ]; then
+  echo "FAIL: no base directive list found in $CORAZA" >&2
+  exit 1
+fi
+yq '.. | select(has("toFieldPath")) | .toFieldPath' "$CORAZA" \
+  | sed -n 's/.*directives_map\.default\[\([0-9][0-9]*\)\].*/\1/p' > "$TMP/slots.txt"
+if [ ! -s "$TMP/slots.txt" ]; then
+  echo "FAIL: no patch of $CORAZA writes a directive slot" >&2
+  exit 1
+fi
+dups="$(sort -n "$TMP/slots.txt" | uniq -d | paste -sd ' ')"
+if [ -n "$dups" ]; then
+  echo "FAIL: directive slots written by more than one patch: $dups" >&2
+  exit 1
+fi
+while read -r slot; do
+  if [ "$slot" -ge "$SLOTS" ]; then
+    echo "FAIL: a patch writes directive slot $slot; the base list has $SLOTS" >&2
+    exit 1
+  fi
+done < "$TMP/slots.txt"
+# The patch set writes the same slots into both listeners, so both lists must
+# be one list, and both resources must apply the patch set.
+lists="$(yq '[.. | select(has("directives_map"))] | length' "$CORAZA")"
+first="$(yq -o=json -I=0 '[.. | select(has("directives_map")) | .directives_map.default] | .[0]' "$CORAZA")"
+second="$(yq -o=json -I=0 '[.. | select(has("directives_map")) | .directives_map.default] | .[1]' "$CORAZA")"
+if [ "$lists" != 2 ] || [ "$first" != "$second" ]; then
+  echo "FAIL: $CORAZA holds $lists directive lists; it must hold two identical ones (front-https, front-http)" >&2
+  exit 1
+fi
+uses="$(yq '[.. | select(has("patchSetName")) | select(.patchSetName == "filter")] | length' "$CORAZA")"
+if [ "$uses" != 2 ]; then
+  echo "FAIL: $uses resources of $CORAZA apply the patch set filter; both listeners must" >&2
+  exit 1
+fi
+# A '#' entry is a placeholder slot: every one is written by exactly one patch,
+# and no patch writes over a fixed directive.
+yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | to_entries | .[] | select(.value | test("^#")) | .key' "$CORAZA" \
+  | sort -n > "$TMP/placeholders.txt"
+sort -n "$TMP/slots.txt" > "$TMP/slots-sorted.txt"
+if ! cmp -s "$TMP/placeholders.txt" "$TMP/slots-sorted.txt"; then
+  echo "FAIL: the placeholder slots of the base list and the slots the patches write differ:" >&2
+  diff "$TMP/placeholders.txt" "$TMP/slots-sorted.txt" >&2 || true
+  exit 1
+fi
+# The three fixed directives, by their exact text, in both lists of every
+# pack: the engine is on, the detect switch reads detect, the Core Rule Set is
+# included.
+fixed_want="$(printf '%s\n' \
+  'SecRuleEngine On' \
+  'SecRule TX:waf_mode "@streq detect" "id:10030,phase:1,pass,t:none,nolog,ctl:ruleEngine=DetectionOnly"' \
+  'Include @owasp_crs/*.conf')"
+for pack in huawei local hetzner; do
+  for i in 0 1; do
+    fixed_got="$(yq "[.. | select(has(\"directives_map\")) | .directives_map.default] | .[$i] | [.[1], .[22], .[47]] | .[]" "$PACKS/$pack/compositions/waf-coraza.yaml")"
+    if [ "$fixed_got" != "$fixed_want" ]; then
+      echo "FAIL: $pack waf-coraza list $i: slots 1, 22 and 47 read:" >&2
+      printf '%s\n' "$fixed_got" >&2
+      exit 1
+    fi
+  done
+done
+# Envoy matches a host without regard to case. Every rule on SERVER_NAME
+# lower-cases the request's host (t:none,t:lowercase); its patch lower-cases
+# the object's host (Convert ToLower) before the one Format that writes the
+# rule, and the text a combine adds holds no upper-case letter for ToLower to
+# change. One line per directive patch: combine format || its transforms.
+yq '.. | select(has("toFieldPath")) | select(.toFieldPath | test("directives_map")) | (.combine.string.fmt // "-") + " || " + ([(.transforms // [])[] | (.string.type // .type) + "=" + (.string.convert // .string.fmt // "")] | join(" >> "))' "$CORAZA" > "$TMP/directive-patches.txt"
+host_rules="$(grep -F 'SERVER_NAME' "$TMP/directive-patches.txt" || true)"
+host_count="$(grep -c . <<<"$host_rules" || true)"
+if [ "$host_count" != 24 ]; then
+  echo "FAIL: $host_count patches write a rule on SERVER_NAME; 8 host overrides x 2 and 8 exclusions are 24" >&2
+  exit 1
+fi
+while IFS= read -r rule; do
+  combine="${rule%% || *}"
+  transforms="${rule#* || }"
+  if [[ "$rule" != *',t:none,t:lowercase,'* ]] \
+     || [[ "$transforms" != 'Convert=ToLower >> Format=SecRule SERVER_NAME "@streq %s'* ]] \
+     || [[ "$transforms" == *' >> '*' >> '* ]] \
+     || [[ "$combine" == *[[:upper:]]* ]]; then
+    echo "FAIL: a rule on SERVER_NAME does not lower-case both hosts: $rule" >&2
+    exit 1
+  fi
+done <<<"$host_rules"
+fixed_host="$(yq '[.. | select(has("directives_map")) | .directives_map.default[] | select(test("SERVER_NAME")) | select(test(",t:none,t:lowercase,") | not)] | length' "$CORAZA")"
+if [ "$fixed_host" != 0 ]; then
+  echo "FAIL: $fixed_host fixed directives match SERVER_NAME without t:none,t:lowercase" >&2
+  exit 1
+fi
+echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, both lists equal; 3 fixed directives in 6 lists; $host_count host rules lower-cased)"
+
+echo "[waf-composition] Case 4: both front listeners keep the source address off"
+n="$(yq '[.. | select(has("cec.cilium.io/use-original-source-address")) | .["cec.cilium.io/use-original-source-address"] | select(. == "false")] | length' "$CORAZA")"
+kinds="$(yq '[.. | select(has("base")) | .base | select(.kind == "CiliumEnvoyConfig")] | length' "$CORAZA")"
+if [ "$kinds" -lt 2 ] || [ "$n" != "$kinds" ]; then
+  echo "FAIL: $kinds CiliumEnvoyConfig bases, $n carry use-original-source-address \"false\"" >&2
+  exit 1
+fi
+# The listeners go only to the edge nodes, where the Gateway binds and the
+# filter file lies (WF2, WF3); without a nodeSelector cilium-envoy on every
+# node would bind 443 and 80 and load a wasm file that is not there.
+edge="$(yq '[.. | select(has("base")) | .base | select(.kind == "CiliumEnvoyConfig") | select(.spec.nodeSelector.matchLabels["catalyst.openova.io/node-role"] == "edge")] | length' "$CORAZA")"
+if [ "$edge" != "$kinds" ]; then
+  echo "FAIL: $kinds CiliumEnvoyConfig bases, $edge carry spec.nodeSelector catalyst.openova.io/node-role=edge" >&2
+  exit 1
+fi
+filter_nodes="$(grep -A1 -E '^ *nodeSelector:' "$REPO/platform/cilium/chart/templates/coraza-filter.yaml" || true)"
+if ! grep -qE '^ *catalyst\.openova\.io/node-role: edge$' <<<"$filter_nodes"; then
+  echo "FAIL: platform/cilium coraza-filter.yaml no longer places the filter file on catalyst.openova.io/node-role=edge" >&2
+  exit 1
+fi
+# Both connection managers accept the websocket upgrade, as the Gateway's own
+# listeners do; without it Envoy answers 403 to every Upgrade request.
+ws_want="$(printf '%s\n' 'front-https 1 websocket' 'front-http 1 websocket')"
+for pack in huawei local hetzner; do
+  ws_got="$(yq '.. | select(has("statPrefix")) | .statPrefix + " " + ((.upgradeConfigs // []) | length | tostring) + " " + ([(.upgradeConfigs // [])[] | .upgradeType] | join(","))' "$PACKS/$pack/compositions/waf-coraza.yaml")"
+  if [ "$ws_got" != "$ws_want" ]; then
+    echo "FAIL: $pack waf-coraza connection managers (statPrefix, upgrades, types):" >&2
+    printf '%s\n' "$ws_got" >&2
+    exit 1
+  fi
+done
+echo "  PASS ($kinds listeners, edge nodes only, websocket upgrade on both in every pack)"
+
+echo "[waf-composition] Case 5: the admission policy renders the rules of WF4"
+helm template smoke-cp . --skip-tests --show-only templates/policies/waf-admission.yaml > "$TMP/vap.yaml"
+yq 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[].expression' "$TMP/vap.yaml" > "$TMP/rules.txt"
+for want_rule in 'object.spec.ruleSet.version in ["4.14.0"]' 'oldObject.spec.ruleSet.version == object.spec.ruleSet.version' "e.pathPrefix == '/'" '>= variables.today' "duration('4320h')"; do
+  if ! grep -qF "$want_rule" "$TMP/rules.txt"; then
+    echo "FAIL: no validation of the admission policy holds: $want_rule" >&2
+    exit 1
+  fi
+done
+got="$(yq 'select(.kind == "ValidatingAdmissionPolicy") | .spec.failurePolicy' "$TMP/vap.yaml") $(yq 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + " " + (.spec.validationActions | join(","))' "$TMP/vap.yaml")"
+if [ "$got" != "Fail openova-webapplicationfirewall Deny" ]; then
+  echo "FAIL: policy failurePolicy / binding is '$got'" >&2
+  exit 1
+fi
+helm template smoke-cp . --skip-tests --show-only templates/policies/waf-admission.yaml \
+  --set 'waf.ruleSetVersions={4.14.0,4.15.0}' > "$TMP/vap2.yaml"
+if ! grep -qF 'object.spec.ruleSet.version in ["4.14.0","4.15.0"]' "$TMP/vap2.yaml"; then
+  echo "FAIL: waf.ruleSetVersions does not reach the version rule" >&2
+  exit 1
+fi
+for bad in 'waf.ruleSetVersions=null' 'waf.ruleSetVersions={4.14}' 'waf.ruleSetVersions={4.14.0"]}'; do
+  if helm template smoke-cp . --skip-tests --show-only templates/policies/waf-admission.yaml \
+       --set "$bad" > "$TMP/vap-bad.out" 2> "$TMP/vap-bad.err"; then
+    echo "FAIL: $bad rendered; it must refuse the render" >&2
+    exit 1
+  fi
+  if ! grep -q "waf.ruleSetVersions" "$TMP/vap-bad.err"; then
+    echo "FAIL: $bad failed without the sentence:" >&2
+    cat "$TMP/vap-bad.err" >&2
+    exit 1
+  fi
+done
+echo "  PASS (version list from values, empty or malformed list refused, pathPrefix /, past and 180-day expiry, Fail and Deny)"
+
+echo "[waf-composition] Case 6: waf-native turns mode and level into the module's strings"
+# Each patch into vars or status.effectiveMode, as from > to: its transforms,
+# each as its type, then its map entries, convert type, string type and
+# replace pair, whichever it has.
+yq '.. | select(has("transforms")) | select(.toFieldPath | test("vars\[|effectiveMode")) | .fromFieldPath + " > " + .toFieldPath + ": " + ([.transforms[] | [.type, ([(.map // {}) | to_entries | .[] | .key + "=" + .value] | join(",")), (.convert.toType // ""), (.string.type // ""), ([(.string.replace // {}) | to_entries | .[] | .value] | join("="))] | map(select(. != "")) | join(" ")] | join("; "))' "$NATIVE" > "$TMP/native-maps.txt"
+printf '%s\n' \
+  'spec.mode > spec.forProvider.vars[2].value: string Replace detect=log' \
+  'spec.level > spec.forProvider.vars[3].value: convert string; string Replace 4=3' \
+  'spec.forProvider.vars[2].value > status.effectiveMode: map log=detect,block=block' > "$TMP/native-maps.want"
+if ! cmp -s "$TMP/native-maps.txt" "$TMP/native-maps.want"; then
+  echo "FAIL: the transforms of waf-native differ from the contract:" >&2
+  diff "$TMP/native-maps.want" "$TMP/native-maps.txt" >&2 || true
+  exit 1
+fi
+vars="$(yq '[.. | select(has("vars")) | .vars[] | .key] | join(" ")' "$NATIVE")"
+if [ "$vars" != "waf_name hosts_json protection_mode level primary_dns secondary_dns" ]; then
+  echo "FAIL: waf-native vars are '$vars'; vars[2] must be protection_mode and vars[3] level" >&2
+  exit 1
+fi
+echo "  PASS (mode by Replace detect=log, level by convert and Replace 4=3, status map)"
+
+echo "[waf-composition] all cases passed"

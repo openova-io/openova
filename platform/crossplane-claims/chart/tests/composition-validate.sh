@@ -26,9 +26,12 @@
 #
 # Verifies, in order:
 #   1. `helm template` renders without error (no Go-template breakage).
-#   2. The render contains exactly 5 XRDs (XCloudAdoption, NodePool,
-#      VirtualMachine, ObjectBucket, PostgresInstance) — UserAccess is NO
-#      LONGER an XRD.
+#   2. The render contains exactly 6 XRDs (XCloudAdoption, NodePool,
+#      VirtualMachine, ObjectBucket, PostgresInstance,
+#      WebApplicationFirewall) — UserAccess is NO LONGER an XRD.
+#   2e. WebApplicationFirewall's default Composition is defaults.waf
+#      (waf-coraza unless a Sovereign sets waf-native), and an empty or
+#      non-DNS value refuses the render with a sentence (NET-257).
 #   2b. NodePool's default Composition is defaults.nodepool, ObjectBucket's
 #      is defaults.objectbucket and PostgresInstance's is
 #      defaults.postgresinstance, and a value that is empty or not a DNS label
@@ -84,19 +87,19 @@ helm template smoke-cp . --skip-tests > "$TMP/render.yaml" 2> "$TMP/render.err" 
 }
 echo "  PASS"
 
-echo "[composition-validate] Case 2: render contains 5 XRDs"
+echo "[composition-validate] Case 2: render contains 6 XRDs"
 # The cloud-agnostic XCloudAdoption (the OpenTofu→Crossplane adoption seam,
 # ADR-0011 / #4002), NodePool (contract C6, CLD-175), VirtualMachine
 # (contract C6, INF-230), ObjectBucket (contract C6, CLD-221) and
 # PostgresInstance (contract C6, SVC-330). UserAccess is NO LONGER an XRD —
 # it is a plain CRD (Refs #4773) so it never spawns an XUserAccess composite.
 XRD_COUNT="$(grep -c '^kind: CompositeResourceDefinition$' "$TMP/render.yaml" || true)"
-if [ "$XRD_COUNT" -ne 5 ]; then
-  echo "FAIL: expected 5 XRDs, found $XRD_COUNT" >&2
+if [ "$XRD_COUNT" -ne 6 ]; then
+  echo "FAIL: expected 6 XRDs, found $XRD_COUNT" >&2
   grep -E '^(kind|  name): ' "$TMP/render.yaml" | head -40 >&2
   exit 1
 fi
-for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io; do
+for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io webapplicationfirewalls.compose.openova.io; do
   if ! grep -q "^  name: $name$" "$TMP/render.yaml"; then
     echo "FAIL: XRD $name not found in render" >&2
     exit 1
@@ -212,6 +215,38 @@ yq "$PG_SCHEMA.status.properties.databases.items.properties | keys | .[]" "$TMP/
 same "the keys of status.databases[]" "$TMP/pg-out-keys.txt" "$TMP/pg-status-keys.txt"
 echo "  PASS (compositeTypeRef, default, $(wc -l < "$TMP/pg-reads.txt") fields of spec read, $(wc -l < "$TMP/pg-writes.txt") of status written from module outputs, status.databases[] keys $(LC_ALL=C sort "$TMP/pg-status-keys.txt" | paste -sd ' '))"
 
+echo "[composition-validate] Case 2e: WebApplicationFirewall's default Composition is defaults.waf"
+# NET-257 (WF5): waf-coraza is the default; a Sovereign whose cloud has a
+# managed firewall sets waf-native. The template renders the XRD and the
+# front-listener ClusterRole, so the XRD document is selected by kind.
+waf_default() {
+  helm template smoke-cp . --skip-tests --show-only templates/xrds/webapplicationfirewall.yaml "$@" \
+    | yq 'select(.kind == "CompositeResourceDefinition") | .spec.defaultCompositionRef.name'
+}
+got="$(waf_default)"
+if [ "$got" != "waf-coraza" ]; then
+  echo "FAIL: WebApplicationFirewall's default Composition is '$got', expected waf-coraza" >&2
+  exit 1
+fi
+got="$(waf_default --set defaults.waf=waf-native)"
+if [ "$got" != "waf-native" ]; then
+  echo "FAIL: defaults.waf=waf-native renders the default Composition '$got'" >&2
+  exit 1
+fi
+for bad in '' 'Waf_Native'; do
+  if helm template smoke-cp . --skip-tests --show-only templates/xrds/webapplicationfirewall.yaml \
+       --set-string "defaults.waf=$bad" > "$TMP/waf-bad.out" 2> "$TMP/waf-bad.err"; then
+    echo "FAIL: defaults.waf='$bad' rendered; it must refuse the render" >&2
+    exit 1
+  fi
+  if ! grep -q "it must name the default Composition of WebApplicationFirewall" "$TMP/waf-bad.err"; then
+    echo "FAIL: defaults.waf='$bad' failed without the sentence:" >&2
+    cat "$TMP/waf-bad.err" >&2
+    exit 1
+  fi
+done
+echo "  PASS (default waf-coraza, waf-native selectable, empty and non-DNS refused)"
+
 echo "[composition-validate] Case 3: render contains the 1 expected default Composition"
 # Explicit-name check (qa-loop iter-16 Fix #89, post PR #1309).
 #
@@ -290,15 +325,21 @@ if grep -vE '^\s*#' "$TMP/render.yaml" | grep -Ec 'kind: X?(Region|Cluster|NodeP
 fi
 echo "  PASS (no deleted day-2 kind)"
 
-echo "[composition-validate] Case 3b: render contains 8 ClusterRoles (Sovereign IAM + 5 catalog tiers)"
+echo "[composition-validate] Case 3b: render contains 9 ClusterRoles (Sovereign IAM + 5 catalog tiers + the firewall front listener)"
+# The ninth is openova:crossplane-waf-front-listener (NET-257), aggregated
+# into Crossplane's role so waf-coraza can write its CiliumEnvoyConfig.
 # 3 legacy openova:application-{admin,editor,viewer} + 5 EPIC-3 tier-*
 # ClusterRoles (viewer/developer/operator/admin/owner). When the
 # tier-clusterroles toggle is off (.Values.tiers.enabled=false) only
 # the 3 legacy roles render; the count check below tracks the default
 # values.yaml shape (tiers.enabled=true).
 CLUSTERROLE_COUNT="$(grep -c '^kind: ClusterRole$' "$TMP/render.yaml" || true)"
-if [ "$CLUSTERROLE_COUNT" -ne 8 ]; then
-  echo "FAIL: expected 8 ClusterRoles (3 application-* + 5 tier-*), found $CLUSTERROLE_COUNT" >&2
+if [ "$CLUSTERROLE_COUNT" -ne 9 ]; then
+  echo "FAIL: expected 9 ClusterRoles (3 application-* + 5 tier-* + crossplane-waf-front-listener), found $CLUSTERROLE_COUNT" >&2
+  exit 1
+fi
+if ! grep -q '^  name: openova:crossplane-waf-front-listener$' "$TMP/render.yaml"; then
+  echo "FAIL: ClusterRole openova:crossplane-waf-front-listener not found in render" >&2
   exit 1
 fi
 echo "  PASS ($CLUSTERROLE_COUNT ClusterRoles)"
@@ -327,6 +368,7 @@ EXPECTED_KINDS=(
   VirtualMachine
   ObjectBucket
   PostgresInstance
+  WebApplicationFirewall
 )
 for kind in "${EXPECTED_KINDS[@]}"; do
   if ! grep -q "kind: $kind$" "$TMP/render.yaml"; then
