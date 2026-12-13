@@ -43656,7 +43656,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "f=platform/machine-operations/chart/tests/cloud-credential-render.sh && x=\"$(NO_COLOR=1 bash \"$f\" 2>&1)\" && grep -q -F \"cloud-credential render: C1 to C7 hold\" <<<\"$x\" && y=\"$(NO_COLOR=1 bash \"$f\" --self-test 2>&1)\" && grep -q -F \"self-test passed: 24 cases\" <<<\"$y\""
+    run: "f=platform/machine-operations/chart/tests/cloud-credential-render.sh && x=\"$(NO_COLOR=1 bash \"$f\" 2>&1)\" && grep -q -F \"cloud-credential render: C1 to C7 hold\" <<<\"$x\" && y=\"$(NO_COLOR=1 bash \"$f\" --self-test 2>&1)\" && grep -q -F \"self-test passed: 30 cases\" <<<\"$y\""
   - id: A2
     run: "x=\"$(NO_COLOR=1 bash platform/machine-operations/chart/tests/function-test-render.sh 2>&1)\" && grep -q -F \"function-test render: T1 to T5 hold\" <<<\"$x\""
   - id: A3
@@ -43666,7 +43666,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The Huawei and local provider packs each write the ConfigMap flux-system/provider-values-bp-machine-operations, which the release of kit slot 64 reads as optional values; it states provider.inventory and the cloud provider (Huawei also the region from CLOUD_REGION). The chart renders the source cloud-account, its SecretProviderClass and its mount only where sources.cloudAccount.enabled and provider.inventory are both true, and the function test holds coverage rule 14: where the ClusterProviderConfig cloud exists, the source cloud-account must say Complete=True. INF-G04 stays expected-fail.'
 - id: INF-340
