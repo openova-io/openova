@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T12:00:04Z` |
+| Last refreshed | `2026-12-13T12:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,12 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9870](https://github.com/openova-io/openova/issues/9870) | BSS-131 The engine books model usage events | Other |
-| [#9874](https://github.com/openova-io/openova/issues/9874) | CTL-195 Entitlement decisions arrive as events | Other |
-| [#9879](https://github.com/openova-io/openova/issues/9879) | SOV-724 Kubernetes 1.35 with the feature gates of the agent substrate | Other |
-| [#9881](https://github.com/openova-io/openova/issues/9881) | PRD-306 Transcription in the model plane: slot 85, kit key, alias | Other |
-| [#9885](https://github.com/openova-io/openova/issues/9885) | FND-152 Chart bp-conformance and its slot | Other |
-| [#9889](https://github.com/openova-io/openova/issues/9889) | CMP-053 Delete the old compliance pages and the old stream frames | Other |
 | [#9894](https://github.com/openova-io/openova/issues/9894) | CTL-710 Push for the Organization console and the storefront | Other |
 | [#9905](https://github.com/openova-io/openova/issues/9905) | CLD-176 Bootstrap unit provisioner-access: the provisioner's API-port rule leave | Other |
 | [#9909](https://github.com/openova-io/openova/issues/9909) | SEC-292 Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databa | Other |
@@ -300,6 +294,12 @@ flowchart LR
 | [#10391](https://github.com/openova-io/openova/issues/10391) | CTL-802 Promotion: a writer lease on the witness and a one-commit writer value | Other |
 | [#10394](https://github.com/openova-io/openova/issues/10394) | AIP-185 Remove the old gateway from the umbrella chart's policies | Other |
 | [#10397](https://github.com/openova-io/openova/issues/10397) | BSS-103 The organization-controller reads the committed offer | Other |
+| [#10400](https://github.com/openova-io/openova/issues/10400) | ACC-140 Framework mapping as data; runbook | Other |
+| [#10401](https://github.com/openova-io/openova/issues/10401) | ACC-202 Rule file, matcher, findings | Other |
+| [#10402](https://github.com/openova-io/openova/issues/10402) | BSS-108 Delete plans and add-ons from the catalog service | Other |
+| [#10403](https://github.com/openova-io/openova/issues/10403) | BSS-142 Payment-provider keys leave the database | Other |
+| [#10404](https://github.com/openova-io/openova/issues/10404) | NET-257 The WebApplicationFirewall definition with waf-coraza and waf-native, an | Other |
+| [#10405](https://github.com/openova-io/openova/issues/10405) | PRD-510 The release train installs open banking and declares product-open-bankin | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
 | 2026-12-13T11:19 | [#10395](https://github.com/openova-io/openova/pull/10395) | #10394 | refactor(catalyst-chart): remove the old gateway from the um |
 | 2026-12-13T10:15 | [#10393](https://github.com/openova-io/openova/pull/10393) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T07:39 | [#10360](https://github.com/openova-io/openova/pull/10360) | #10356 | feat(cortex): web connector and a CronJob per scheduled sour |
 | 2026-12-13T06:38 | [#10359](https://github.com/openova-io/openova/pull/10359) | #10358 | refactor(billing): checkout is paid from credit only; the ca |
 | 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
-| 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
 
 ---
 
