@@ -327,6 +327,8 @@ stateKey:
 #       the object-storage key pair of the backup tool
 #   cluster-autoscaler/cloud-credential
 #       the cloud token of the cluster autoscaler
+#   machine-ops/cloud-credential
+#       the cloud credential the machine inventory lists the cloud account with
 # An empty list renders policy sovereign-ops as without it, and no peer
 # object; an entry that is not <namespace>/<name>, or one listed twice,
 # fails the render.
@@ -334,6 +336,7 @@ handoverReaders:
   - velero/velero-objectstorage-credentials
   - velero/s3-secret-key
   - cluster-autoscaler/cloud-credential
+  - machine-ops/cloud-credential
 
 # ─── Signing keys of a product's process (PRD-512) ────────────────────────
 # Entries <namespace>/<service account>/<key name>. The reconciler writes key

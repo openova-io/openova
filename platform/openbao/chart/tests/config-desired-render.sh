@@ -82,7 +82,11 @@
 #       one path of two writers, each with its own message.
 #   C11 INF-160 (shell, yq and jq): policies machine-runner and
 #       machine-evidence-read read the evidence binding of machine-ops; roles
-#       machine-runner (mr-*) and machine-controller of machine-ops.
+#       machine-runner (mr-*) and machine-controller of machine-ops. INF-320:
+#       policy machine-cloud-credential-read is read of
+#       openova/apps/machine-ops/cloud-credential/* and nothing else; role
+#       machine-inventory binds machine-controller-inventory of machine-ops to
+#       it (audience openbao, 15m / 1h).
 #   C12 INF-410 (shell, yq and jq): role machine-ops of ssh/ (the caller's
 #       service account name the one principal, no default, 30m / 1h,
 #       permit-pty), written after the ssh/ mount; policy machine-runner, and
@@ -401,7 +405,8 @@ EOF
 # SEC-229: the blocks of the default handoverReaders, and the policy with them
 # after the hand-over inputs (C13); want-sovops.hcl is the policy without them.
 printf 'path "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\n' \
-  velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential > "$TMP/want-hr.hcl"
+  velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential \
+  machine-ops/cloud-credential > "$TMP/want-hr.hcl"
 { head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
 # reaches <render> <path>: a path pattern of policy sovereign-ops covers the
 # path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
@@ -422,7 +427,7 @@ sovops_inputs_only() {  # $1 render: the inputs' name of catalyst-infra, and no 
 }
 "${R[@]}" --set-json 'stateKey.jobIdentities=[{"serviceAccount":"handover","namespace":"hand-over"},{"serviceAccount":"provider","namespace":"crossplane-system"}]' > "$TMP/sovops-first.yaml"
 "${R[@]}" --set-json 'stateKey.jobIdentities=[]' > "$TMP/sovops-none.yaml"
-check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the three default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
+check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the four default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
   same_policy "$TMP/default.yaml" sovereign-ops "$TMP/want-sovops-hr.hcl"
 check "C9 policy sovereign-ops reaches openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 and no neighbouring name, metadata or namespace of it (SEC-197)" \
   sovops_inputs_only "$TMP/default.yaml"
@@ -503,8 +508,16 @@ check "C11 role machine-runner binds mr-* of machine-ops, audience openbao, poli
   same_role "$TMP/default.yaml" machine-runner '{"audience":"openbao","bound_service_account_names":["mr-*"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-runner"],"ttl":"15m"}'
 check "C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policy machine-evidence-read, 15m / 1h" \
   same_role "$TMP/default.yaml" machine-controller '{"audience":"openbao","bound_service_account_names":["machine-controller-operations"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-evidence-read"],"ttl":"15m"}'
-check "C11 the two policies, the SSH role machine-ops and the two auth roles, once each, in that order" \
-  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller')"
+# INF-320: the inventory controller reads the one path the hand-over writes for
+# reader machine-ops/cloud-credential (C13), read alone; a wider text (list,
+# metadata, a sibling or parent path) is not this file and fails the check.
+printf 'path "secret/data/openova/apps/machine-ops/cloud-credential/*" {\n  capabilities = ["read"]\n}\n' > "$TMP/want-cloud-credential.hcl"
+check "C11 policy machine-cloud-credential-read: read of openova/apps/machine-ops/cloud-credential/*, no list, no metadata, no other path (INF-320)" \
+  same_policy "$TMP/default.yaml" machine-cloud-credential-read "$TMP/want-cloud-credential.hcl"
+check "C11 role machine-inventory binds machine-controller-inventory of machine-ops, audience openbao, policy machine-cloud-credential-read, 15m / 1h (INF-320)" \
+  same_role "$TMP/default.yaml" machine-inventory '{"audience":"openbao","bound_service_account_names":["machine-controller-inventory"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-cloud-credential-read"],"ttl":"15m"}'
+check "C11 the three policies, the SSH role machine-ops and the three auth roles, once each, in that order" \
+  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite sys/policies/acl/machine-cloud-credential-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller\nwrite auth/kubernetes/role/machine-inventory')"
 
 # ── C12 the SSH role machine-ops and the sign line of machine-runner (INF-410) ──
 signers() {  # $1 render -> every policy whose text names ssh/sign/machine-ops, one per line
@@ -566,7 +579,7 @@ A=secret/data/openova/apps
 # peers) and in policy sovereign-ops-peer (two peers).
 for cell in "$TMP/default.yaml sovereign-ops" "$TMP/hr-peers.yaml sovereign-ops-peer"; do
   r="${cell% *}"; pol="${cell##* }"
-  for e in velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential; do
+  for e in velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential machine-ops/cloud-credential; do
     ns="${e%%/*}"; n="${e#*/}"
     check "C13 $pol reaches $e/e1" reaches_in "$r" "$pol" "$A/$e/e1"
     check "C13 $pol does not reach $ns/other/e1, another name of the namespace" misses_in "$r" "$pol" "$A/$ns/other/e1"
@@ -585,7 +598,7 @@ check "C13 no peers: no peer object of sovereign-ops (the default writes its pol
   test "$(ops_named "$TMP/default.yaml" sovereign-ops)$(paths_of "$TMP/default.yaml" sovereign-ops | grep -c -F identity/oidc)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite auth/kubernetes/role/sovereign-ops')0"
 check "C13 with peers: policy sovereign-ops also mints identity token openbao-peer-sovereign-ops" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops "$TMP/want-sovops-hr-peers.hcl"
-check "C13 with peers: policy sovereign-ops-peer is the three blocks of handoverReaders and nothing else" \
+check "C13 with peers: policy sovereign-ops-peer is the four blocks of handoverReaders and nothing else" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops-peer "$TMP/want-hr.hcl"
 check "C13 with peers: identity role openbao-peer-sovereign-ops on key openbao-peer-push names this region, 15m, and the key allows its client" \
   test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-sovereign-ops.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-sovereign-ops") != null')" \

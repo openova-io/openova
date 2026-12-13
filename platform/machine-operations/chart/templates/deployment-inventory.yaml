@@ -71,4 +71,21 @@ spec:
             capabilities:
               drop:
                 - ALL
+          {{- if .Values.sources.cloudAccount.enabled }}
+          # The cloud's key, one file the source cloud-account reads
+          # (templates/secretproviderclass-cloud.yaml). No Secret.
+          volumeMounts:
+            - name: cloud-credential
+              mountPath: /var/run/secrets/openova/cloud
+              readOnly: true
+          {{- end }}
+      {{- if .Values.sources.cloudAccount.enabled }}
+      volumes:
+        - name: cloud-credential
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: cloud-credential
+      {{- end }}
 {{- end }}
