@@ -221,10 +221,6 @@ POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImpo
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
-POST /api/v1/internal/organizations/{id}/overage-resume handler.(*Handler).HandleInternalOverageResumeOrganization-fm 1
-POST /api/v1/internal/organizations/{id}/overage-stop handler.(*Handler).HandleInternalOverageStopOrganization-fm 1
-POST /api/v1/internal/organizations/{id}/resume handler.(*Handler).HandleInternalResumeOrganization-fm 1
-POST /api/v1/internal/organizations/{id}/suspend handler.(*Handler).HandleInternalSuspendOrganization-fm 1
 POST /api/v1/ops/incidents/{id}/actions *opsproxy.Proxy 2
 POST /api/v1/org/applications handler.(*Handler).HandleOrgApplicationInstall-fm 2
 POST /api/v1/org/applications/{name}/topology/preview Confine.(closure) 2

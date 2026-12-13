@@ -484,6 +484,71 @@ func TestIntegrationExternalEnforcementIsExplicitOnly(t *testing.T) {
 	}
 }
 
+// The suspension trail carries the decisions sent about the customer's
+// Organization, newest first, each with applied_at: null until the adapter
+// saw the Organization carry it, then the time it did; superseded_at and
+// superseded_by when the Organization carried another decision that
+// overtook it; and never the time the operators were alerted.
+func TestIntegrationSuspensionsReportWhetherADecisionWasApplied(t *testing.T) {
+	env := setupAccountAPI(t)
+	ctx := context.Background()
+	op := operatorSession()
+	c, err := env.st.CreateCustomer(ctx, store.CustomerInput{Slug: "org-d", Name: "Org D", AdminEmail: "ap@d.example", Kind: "organization", OrgSlug: "org-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := mustDo(t, env.h, op, "GET", "/api/v1/customers/"+c.ID+"/suspensions", 200)
+	if list, ok := empty["decisions"].([]any); !ok || len(list) != 0 {
+		t.Fatalf("decisions of a customer without any = %#v; want an empty list", empty["decisions"])
+	}
+	id, seq, err := env.st.RecordDecision(ctx, "org-d", store.DecisionSuspend, "unpaid", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := func() map[string]any {
+		t.Helper()
+		trail := mustDo(t, env.h, op, "GET", "/api/v1/customers/"+c.ID+"/suspensions", 200)
+		list, _ := trail["decisions"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("decisions = %+v; want the one suspend", trail["decisions"])
+		}
+		d := list[0].(map[string]any)
+		if d["id"] != id || num(d["sequence"]) != float64(seq) || d["decision"] != store.DecisionSuspend || d["org_slug"] != "org-d" {
+			t.Fatalf("decision = %+v; want suspend %s, sequence %d", d, id, seq)
+		}
+		if _, ok := d["notified_at"]; ok {
+			t.Fatalf("decision = %+v; the time the operators were alerted is not the members' to read", d)
+		}
+		return d
+	}
+	if told, err := env.st.ClaimDecisionNotice(ctx, "org-d", seq, time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)); err != nil || !told {
+		t.Fatalf("claim the notice = %v, %v; want the alert time set before the answer is read", told, err)
+	}
+	if d := decision(); d["applied_at"] != nil || d["superseded_at"] != nil {
+		t.Fatalf("decision before the Organization carried anything = %+v; want applied_at and superseded_at null", d)
+	}
+
+	// The owner's resume overtakes the suspend: the Organization carries
+	// another decision, so the suspend is superseded, never applied.
+	owner := "resume-org-d-req1"
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	if _, _, err := env.st.MarkDecisionsCarried(ctx, "org-d", owner, seq+1, at); err != nil {
+		t.Fatal(err)
+	}
+	if d := decision(); d["applied_at"] != nil || d["superseded_at"] != at.Format(time.RFC3339) || d["superseded_by"] != owner {
+		t.Fatalf("decision = %+v; want superseded by %s at %s, applied_at null", d, owner, at.Format(time.RFC3339))
+	}
+
+	// Carried by its own id, it is applied.
+	at2 := at.Add(time.Hour)
+	if _, _, err := env.st.MarkDecisionsCarried(ctx, "org-d", id, seq, at2); err != nil {
+		t.Fatal(err)
+	}
+	if d := decision(); d["applied_at"] != at2.Format(time.RFC3339) || d["superseded_at"] != nil {
+		t.Fatalf("decision = %+v; want applied_at %s, superseded_at null", d, at2.Format(time.RFC3339))
+	}
+}
+
 // The operator's own suspend / resume, and a sent invoice cancelled through
 // a full credit note over the API.
 func TestIntegrationOperatorSuspendResumeAndCancelSentInvoice(t *testing.T) {

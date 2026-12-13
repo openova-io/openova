@@ -678,5 +678,18 @@ func (h *Handler) listSuspensions(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"suspensions": list})
+	// The decisions sent about the customer's Organizations, newest first,
+	// each with applied_at: when the Organization was seen carrying it by id
+	// (null while it does not), and superseded_at and superseded_by: when and
+	// by which decision of another id it was overtaken, so never applied. The
+	// operators' notice time stays out of the answer (store.Decision).
+	decisions, err := h.Store.DecisionsOfCustomer(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	if decisions == nil {
+		decisions = []store.Decision{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"suspensions": list, "decisions": decisions})
 }

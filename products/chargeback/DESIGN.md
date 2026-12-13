@@ -1835,29 +1835,31 @@ action with its consequence spelled out.
   escalation, a prepaid balance at zero, an operator's `Suspend`, or the
   external billing system's command (§9.1) — is recorded here first and then
   executed at the platform, in that order, by `collections.Enforcer`
-  (`internal/collections/enforce.go`). The platform half runs through
-  `internal/platform`: chargeback POSTs the Sovereign's sovereign-admin API
-  at `PLATFORM_API_URL` — in-cluster,
-  `http://catalyst-api.catalyst-system.svc.cluster.local:8080` — on
-  `/api/v1/internal/organizations/{slug}/suspend` (with the reason) or
-  `/resume`, presenting the projected ServiceAccount token the chart mounts
-  at `/var/run/secrets/platform-api/token` (`platformApi.url` /
-  `platformApi.tokenAudience`; the file is re-read on every call because the
-  kubelet rotates it hourly). Those routes live outside the operator session
-  gate and authenticate exactly as the cutover trigger does: a TokenReview on
-  the bearer, then an allow-list that admits
-  `system:serviceaccount:chargeback:chargeback`. The API merge-patches
-  `spec.suspended` and `spec.suspendReason` onto the Organization CR and
-  records the ServiceAccount username in the
-  `orgs.openova.io/suspend-actor` annotation; the org-controller honours the
-  flag by parking the per-Org Flux Kustomizations and surfacing a `Suspended`
-  condition, so nothing new reconciles for that Organization until the flag
-  is cleared. The chain is chargeback → internal route → CR → org-controller
-  and nothing on the platform infers a suspension from a payment state; only
-  that stamp sets it. Without `PLATFORM_API_URL` the Enforcer is a `Nop`: the
-  customer still flips here and the audit entry says the platform was not
-  called. The platform's refusal, when there is one, is kept verbatim on the
-  suspension record and shown on the customer's Account tab.
+  (`internal/collections/enforce.go`). The platform half runs on events
+  (`internal/platform`, BSS-112): chargeback records the decision in
+  `entitlement_decisions` with a per-Organization sequence and publishes
+  `entitlement.decision.v1` on the bus. catalyst-api consumes it, commits
+  `spec.suspended` (or the overage stop) onto the Organization in the fleet
+  repository with the trailer `Decision-Id`, and stamps the Organization with
+  the annotation `catalyst.openova.io/decision-id`; the org-controller honours
+  the flag by parking the per-Org Flux Kustomizations and surfacing a
+  `Suspended` condition, so nothing new reconciles for that Organization until
+  the flag is cleared. chargeback calls no API of the Sovereign: the four
+  internal HTTP routes it used to POST are deleted. The org sync reads the
+  annotation back and marks applied (`applied_at`) only the decision whose
+  id the Organization carries. An earlier decision of the same Organization
+  that a later one of another id overtook (an owner's suspend or resume, or a
+  plan change) is never applied: it is marked superseded (`superseded_at`,
+  and `superseded_by` = the carried id) and owes no notice. A decision
+  neither applied nor superseded 15 minutes after it was recorded is told to
+  the operator once (`notified_at`, kept from the members' answer), and
+  `GET /api/v1/customers/{id}/suspensions` lists the decisions, newest first,
+  with `applied_at`, `superseded_at` and `superseded_by`.
+  `ENFORCEMENT_TRANSPORT` accepts `events` (the default)
+  or `none`; with `none` the Enforcer is a `Nop`: the customer still flips
+  here and the audit entry says the platform was not called. The platform's
+  refusal, when there is one, is kept verbatim on the suspension record and
+  shown on the customer's Account tab.
 - **Configure → Billing** edits the invoice and credit-note prefixes, the
   Sovereign's tax rate (as a percentage), registration number, legal name and
   address, and the collections schedule — reminder days as a comma list read
@@ -6366,18 +6368,17 @@ above its package reaches the limit:
    no second replica or overlapping tick can repeat), with the instant, the
    accrued figure and the limit;
 2. it holds the Organization at its **package headline** (capped) until the
-   **next period start**: `POST /api/v1/internal/organizations/{slug}/
-   overage-stop {"until", "reason"}` on the sovereign-admin API — the same
-   ServiceAccount-authenticated door, allow-list and projected token as
-   suspension (§9.6, `platform.OverageClient`) — merge-patches
-   `spec.overageStoppedUntil` on the Organization CR, and the
+   **next period start**: an overage-stop decision with `until` and `reason`,
+   on the same event path as suspension (§9.6, `platform.OverageClient`) —
+   catalyst-api commits `spec.overageStoppedUntil` onto the Organization in
+   the fleet repository with the trailer `Decision-Id`, and the
    org-controller renders the ResourceQuota limits and the `app-storage`
    quota at the package headline while now is before it, annotated
    `openova.io/overage-stopped-until`, and requeues itself at that instant,
    so grow returns at the period start even if nothing else happens. This
    is how `spec.commerce` flows today turned around: the order reaches the
    CR through billing → the Organization-record service → provisioning; a BSS decision reaches it
-   through the one reverse door BSS already uses. A failed call is recorded
+   over the bus, as every other decision of BSS does. A failed call is recorded
    (`last_error`) and retried every tick;
 3. it tells the customer: `overage.spend_limit_reached` (§21, mandatory,
    e-mail to the customer's admin), an audit entry, and the Source document

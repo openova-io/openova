@@ -16,9 +16,10 @@ func (*nopDecisions) RecordDecision(context.Context, string, string, string, *ti
 	return "", 0, nil
 }
 
-// The wiring of main: ENFORCEMENT_TRANSPORT, the bus (the adapter AND
-// NATS_URL) and PLATFORM_API_URL choose the client, and the store it is
-// given records the decisions of both transports.
+// The wiring of main: ENFORCEMENT_TRANSPORT and the bus (the adapter AND
+// NATS_URL) choose the client, and the store it is given records the
+// decisions. The retired http transport reaches the Nop and no HTTP client:
+// the engine makes no call to the sovereign-admin API whatever it is given.
 func TestEnforcementWiring(t *testing.T) {
 	st := &nopDecisions{name: "the engine's store"}
 	cases := []struct {
@@ -28,20 +29,17 @@ func TestEnforcementWiring(t *testing.T) {
 		want      string
 		recorded  bool
 	}{
-		{"http with a URL (the default on a Sovereign)", config.Config{EnforcementTransport: "http", PlatformAPIURL: "http://catalyst-api:8080", NATSURL: "nats://bus:4222"}, true, "http", true},
-		{"http without a URL", config.Config{EnforcementTransport: "http", NATSURL: "nats://bus:4222"}, true, "nop", false},
-		{"events with the adapter and the bus", config.Config{EnforcementTransport: "events", PlatformAPIURL: "http://catalyst-api:8080", NATSURL: "nats://bus:4222"}, true, "events", true},
-		{"events with the adapter off", config.Config{EnforcementTransport: "events", PlatformAPIURL: "http://catalyst-api:8080", NATSURL: "nats://bus:4222"}, false, "nop", false},
-		{"events without NATS_URL", config.Config{EnforcementTransport: "events", PlatformAPIURL: "http://catalyst-api:8080"}, true, "nop", false},
-		{"none", config.Config{EnforcementTransport: "none", PlatformAPIURL: "http://catalyst-api:8080", NATSURL: "nats://bus:4222"}, true, "nop", false},
+		{"events with the adapter and the bus (the default on a Sovereign)", config.Config{EnforcementTransport: "events", NATSURL: "nats://bus:4222"}, true, "events", true},
+		{"events with the adapter off", config.Config{EnforcementTransport: "events", NATSURL: "nats://bus:4222"}, false, "nop", false},
+		{"events without NATS_URL", config.Config{EnforcementTransport: "events"}, true, "nop", false},
+		{"none", config.Config{EnforcementTransport: "none", NATSURL: "nats://bus:4222"}, true, "nop", false},
+		{"the retired http", config.Config{EnforcementTransport: "http", NATSURL: "nats://bus:4222"}, true, "nop", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := enforcement(c.cfg, c.adapterOn, st)
 			kind, recorded := "nop", false
 			switch v := got.(type) {
-			case *platform.HTTP:
-				kind, recorded = "http", v.Decisions == st && v.BaseURL == c.cfg.PlatformAPIURL
 			case *platform.Events:
 				kind, recorded = "events", v.Store == st
 			case platform.Nop:

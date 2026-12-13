@@ -54,20 +54,9 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// rejects every Job request with 401 `unauthenticated`, which is
 	// what was hanging cutover on otech113 2026-05-05 (issue #935).
 	r.Post("/api/v1/internal/cutover/trigger", h.HandleCutoverInternalTrigger)
-
-	// Billing enforcement from the chargeback application (products/
-	// chargeback DESIGN.md §9, EPIC #6867). The collections Enforcer is a
-	// Pod with a projected ServiceAccount token and no operator session, so
-	// the operator-only suspend/resume routes inside RequireSession below
-	// refused every call it made and the Organization was never suspended
-	// at the platform. These twins authenticate EXACTLY like the cutover
-	// trigger above — TokenReview on the bearer + the allow-list in
-	// internal/handler/internal_auth.go (system:serviceaccount:chargeback:
-	// chargeback) — and then commit the same decision to the Organization's
-	// file as the operator routes do (intent.ApplyEntitlementDecision).
 	// The storefront's order (CTL-205): the provisioning service creates the
-	// Organization of an order here, authenticated like the routes below
-	// (TokenReview + an allow-list naming its ServiceAccount). The route
+	// Organization of an order here, authenticated like the cutover trigger
+	// above (TokenReview + an allow-list naming its ServiceAccount). The route
 	// commits the Organization's file with the order's commerce block, once
 	// per order, and the files of the plan's initial Applications.
 	r.Post("/api/v1/internal/organizations", d.orgIntake.HandleCreate)
@@ -76,17 +65,15 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", d.orgIntake.HandleApplications)
 	// CTL-207: the deletion of an Organization when its tenant is deleted.
 	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
-	r.Post("/api/v1/internal/organizations/{id}/suspend", h.HandleInternalSuspendOrganization)
-	r.Post("/api/v1/internal/organizations/{id}/resume", h.HandleInternalResumeOrganization)
-	// #6971 — the BSS spend-limit stop on a grow Organization: the same
-	// ServiceAccount door and allow-list, committing spec.overageStoppedUntil
-	// (the org-controller then renders the Organization capped until that
-	// instant) and clearing it.
-	r.Post("/api/v1/internal/organizations/{id}/overage-stop", h.HandleInternalOverageStopOrganization)
-	r.Post("/api/v1/internal/organizations/{id}/overage-resume", h.HandleInternalOverageResumeOrganization)
-	// The same decisions arrive as events too (CTL-195): registering their
-	// routes starts the consumer for the life of the process, as
-	// registerPublicCommerce starts the offer consumer: main() may not grow.
+	// Billing enforcement from the chargeback application (products/
+	// chargeback DESIGN.md §9.6, EPIC #6867) arrives as events only
+	// (CTL-195, BSS-112): suspend, resume, overage-stop and overage-resume
+	// are entitlement.decision.v1 events on the bus, which this consumer
+	// commits to the Organization's file (intent.ApplyEntitlementDecision)
+	// with the trailer Decision-Id. No HTTP route of chargeback's remains.
+	// Registering the internal routes starts the consumer for the life of
+	// the process, as registerPublicCommerce starts the offer consumer:
+	// main() may not grow.
 	startEntitlementConsumer(context.Background(), d.log, os.Getenv, h.AuditBus())
 	// The state stream of one Organization (CTL-710): the Organization
 	// gateway, once it has checked that its User is a member, reads here the

@@ -250,22 +250,11 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
-            {{- if .Values.platformApi.url }}
-            # Platform enforcement (DESIGN.md §9.6): the sovereign-admin API
-            # and the projected ServiceAccount token the binary re-reads on
-            # every suspend/resume call (volume `platform-api-token` below).
-            - name: PLATFORM_API_URL
-              value: {{ .Values.platformApi.url | quote }}
-            # A PATH, not a credential — but named without TOKEN/KEY/SECRET:
-            # the Sovereign's Kyverno `secret-not-in-env` policy flags any env
-            # whose NAME matches `(?i)(PASSWORD|TOKEN|KEY|SECRET)` and carries
-            # a literal `value:` (hw307 2026-09-11, as PLATFORM_API_TOKEN_FILE).
-            # Same treatment as catalyst-api's CATALYST_HANDOVER_SIGNER_PATH.
-            # The binary reads the old name as a deprecated alias for one
-            # release (internal/config).
-            - name: PLATFORM_API_BEARER_FILE
-              value: /var/run/secrets/platform-api/token
-            {{- end }}
+            # Platform enforcement (DESIGN.md §9.6): events records each
+            # decision and publishes it on the bus; none records nothing at
+            # the platform. The engine calls no API of the Sovereign.
+            - name: ENFORCEMENT_TRANSPORT
+              value: {{ .Values.enforcement.transport | quote }}
             {{- with .Values.nats.url }}
             # BSS-090 — the platform's bus: the relay of the event outbox
             # (internal/bus). The binary connects only when the adapter is on
@@ -352,11 +341,6 @@ spec:
             - name: openova-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
-            {{- if .Values.platformApi.url }}
-            - name: platform-api-token
-              mountPath: /var/run/secrets/platform-api
-              readOnly: true
-            {{- end }}
             {{- if eq $wallet "commerce" }}
             - name: billing-wallet-token
               mountPath: /var/run/secrets/billing-wallet
@@ -418,22 +402,6 @@ spec:
             items:
               - key: nats.creds
                 path: nats.creds
-        {{- end }}
-        {{- if .Values.platformApi.url }}
-        # The bearer for the sovereign-admin API's internal suspend/resume
-        # routes: a projected ServiceAccount token, rotated by the kubelet
-        # (expirationSeconds), re-read by the binary on every call. Audience
-        # only when platformApi.tokenAudience names one — the API reviews the
-        # token against the apiserver's default audience otherwise.
-        - name: platform-api-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  expirationSeconds: 3600
-                  {{- with .Values.platformApi.tokenAudience }}
-                  audience: {{ . | quote }}
-                  {{- end }}
         {{- end }}
         {{- if eq $wallet "commerce" }}
         # The bearer of the wallet debit (DESIGN.md §9.2): a projected

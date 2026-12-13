@@ -178,7 +178,20 @@ version: 0.1.91
 # replaces the day, an issued day or a closed month is refused. Migration:
 # instance_identity, cost_sources.link_mode and instance_statements. No chart
 # template changed.
-appVersion: 0.1.85
+# 0.1.86 (BSS-112): enforcement runs on events only. ENFORCEMENT_TRANSPORT
+# accepts events (the default) or none; the HTTP client of the sovereign-admin
+# API is deleted, with its URL and bearer settings. The
+# engine marks a decision applied (applied_at) only when the Organization
+# carries its own catalyst.openova.io/decision-id; an older decision the
+# Organization carries a later one of another id over is marked superseded
+# (superseded_at, superseded_by), never applied. It tells the operators of a
+# decision neither applied nor superseded after 15 minutes, and lists the
+# decisions with applied_at and superseded_at on
+# GET /api/v1/customers/{id}/suspensions. Migration:
+# entitlement_decisions.notified_at, superseded_at and superseded_by.
+# values.yaml: enforcement.transport replaces platformApi; deployment.yaml
+# renders ENFORCEMENT_TRANSPORT and no platform-api token volume.
+appVersion: 0.1.86
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

@@ -126,29 +126,6 @@ type Config struct {
 	// in. Unset ⇒ no poller.
 	CommercialImportDir string
 
-	// PlatformAPIURL reaches the sovereign-admin API's ServiceAccount-
-	// authenticated Organization suspend / resume routes (DESIGN.md §9.6,
-	// /api/v1/internal/organizations/{slug}/suspend | /resume). Unset ⇒ a
-	// suspension flips the customer here and is recorded as not executed
-	// at the platform.
-	//
-	// The bearer is one of two: PlatformAPITokenFile names a file — the
-	// chart's projected ServiceAccount token at
-	// /var/run/secrets/platform-api/token — that is re-read on EVERY call,
-	// because projected tokens rotate; PlatformAPIToken is a literal for
-	// the cases where no file exists (a local run against a Sovereign).
-	// The file wins when both are set.
-	//
-	// The file's env is PLATFORM_API_BEARER_FILE. It was
-	// PLATFORM_API_TOKEN_FILE through chart 0.1.32; a path is not a secret,
-	// but the Sovereign's Kyverno `secret-not-in-env` policy flags any env
-	// whose NAME matches `(?i)(PASSWORD|TOKEN|KEY|SECRET)` and carries a
-	// literal value, so the chart renders the new name and the old one is
-	// read as a deprecated alias for one release (the new name wins).
-	PlatformAPIURL       string
-	PlatformAPIToken     string
-	PlatformAPITokenFile string
-
 	// DocRenderURL reaches the document renderer (EPIC #6867), the
 	// stateless in-cluster service that turns a statement into a PDF:
 	// http://<release>-docrender.<namespace>.svc.cluster.local:8080. Unset ⇒
@@ -177,8 +154,8 @@ type Config struct {
 	// `secret-not-in-env` policy flags any env whose NAME matches
 	// (?i)(PASSWORD|TOKEN|KEY|SECRET) carrying a LITERAL value. That match
 	// is on a SUBSTRING, so a _FILE suffix does not save a name containing
-	// KEY: EINVOICE_SIGNING_KEY_FILE is refused on a Sovereign exactly as
-	// PLATFORM_API_TOKEN_FILE was. The chart therefore renders
+	// KEY: EINVOICE_SIGNING_KEY_FILE is refused on a Sovereign for that
+	// reason. The chart therefore renders
 	// EINVOICE_SIGNER_PATH / EINVOICE_SIGNER_ID — the same treatment as
 	// catalyst-api's CATALYST_HANDOVER_SIGNER_PATH — and the binary reads
 	// the old names as deprecated aliases for one release. The literal PEM
@@ -254,11 +231,11 @@ type Config struct {
 
 	// EnforcementTransport is ENFORCEMENT_TRANSPORT, how a decision to
 	// suspend or resume an Organization, or to stop or resume its overage,
-	// reaches the platform (internal/platform, Choose): http (the default)
-	// calls the sovereign-admin API as before, now with the decision's id
-	// and sequence; events records the decision and publishes it on the bus
-	// (only while the bus is on); none does neither. Any other value is
-	// refused at start.
+	// reaches the platform (internal/platform, Choose): events (the default)
+	// records the decision and publishes it on the bus (only while the bus
+	// is on); none does neither. The engine makes no call to the
+	// sovereign-admin API: catalyst-api consumes the event. Any other value,
+	// the retired http among them, is refused at start.
 	EnforcementTransport string
 }
 
@@ -295,7 +272,6 @@ func FromEnv() (Config, error) {
 		CommercialExportDir:    strings.TrimSpace(os.Getenv("COMMERCIAL_EXPORT_DIR")),
 		CommercialImportSecret: strings.TrimSpace(os.Getenv("COMMERCIAL_IMPORT_SECRET")),
 		CommercialImportDir:    strings.TrimSpace(os.Getenv("COMMERCIAL_IMPORT_DIR")),
-		PlatformAPIURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("PLATFORM_API_URL")), "/"),
 		DocRenderURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("DOCRENDER_URL")), "/"),
 		DocRenderToken:         strings.TrimSpace(os.Getenv("DOCRENDER_TOKEN")),
 		EInvoiceProfile:        strings.ToLower(strings.TrimSpace(os.Getenv("EINVOICE_PROFILE"))),
@@ -304,10 +280,6 @@ func FromEnv() (Config, error) {
 		// the deprecated aliases (see the field comment).
 		EInvoiceSigningKeyFile: get("EINVOICE_SIGNER_PATH", strings.TrimSpace(os.Getenv("EINVOICE_SIGNING_KEY_FILE"))),
 		EInvoiceKeyID:          get("EINVOICE_SIGNER_ID", strings.TrimSpace(os.Getenv("EINVOICE_KEY_ID"))),
-		PlatformAPIToken:       strings.TrimSpace(os.Getenv("PLATFORM_API_TOKEN")),
-		// New name first; PLATFORM_API_TOKEN_FILE is the deprecated alias
-		// (see the field comment).
-		PlatformAPITokenFile: get("PLATFORM_API_BEARER_FILE", strings.TrimSpace(os.Getenv("PLATFORM_API_TOKEN_FILE"))),
 		TrustedForwardAuthHeader: http.CanonicalHeaderKey(
 			strings.TrimSpace(os.Getenv("TRUSTED_FORWARD_AUTH_HEADER"))),
 		TrustedForwardGroupsHeader:    http.CanonicalHeaderKey(get("TRUSTED_FORWARD_GROUPS_HEADER", "X-Forwarded-Groups")),
@@ -316,7 +288,7 @@ func FromEnv() (Config, error) {
 		NATSURL:                       strings.TrimSpace(os.Getenv("NATS_URL")),
 		NATSCredsFile:                 strings.TrimSpace(os.Getenv("NATS_CREDS_FILE")),
 		EventSource:                   get("EVENT_SOURCE", "chargeback"),
-		EnforcementTransport:          strings.ToLower(get("ENFORCEMENT_TRANSPORT", "http")),
+		EnforcementTransport:          strings.ToLower(get("ENFORCEMENT_TRANSPORT", "events")),
 	}
 	key, err := secretfile.Read(EncryptionKeyFile)
 	switch {
@@ -333,13 +305,10 @@ func FromEnv() (Config, error) {
 			return c, errors.New("DATABASE_URL must name only the server and the database when DATABASE_OPENBAO_ROLE is set: the user comes from OpenBao")
 		}
 	}
-	if c.PlatformAPITokenFile != "" && strings.TrimSpace(os.Getenv("PLATFORM_API_BEARER_FILE")) == "" {
-		slog.Warn("PLATFORM_API_TOKEN_FILE is a deprecated alias read for one release only; set PLATFORM_API_BEARER_FILE to the same path")
-	}
 	switch c.EnforcementTransport {
-	case "http", "events", "none":
+	case "events", "none":
 	default:
-		return c, fmt.Errorf("ENFORCEMENT_TRANSPORT must be http, events or none, got %q", c.EnforcementTransport)
+		return c, fmt.Errorf("ENFORCEMENT_TRANSPORT must be events or none, got %q", c.EnforcementTransport)
 	}
 	if err := checkWallet(c); err != nil {
 		return c, err

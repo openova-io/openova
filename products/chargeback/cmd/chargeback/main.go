@@ -203,15 +203,11 @@ func main() {
 	deps.Deliverer = deliverer
 	// DESIGN.md §9.6 — the platform seam enforcement runs through. Every
 	// suspension is recorded and audited whether or not a platform is wired.
-	// On a Sovereign the chart sets PLATFORM_API_URL to the in-cluster
-	// sovereign-admin API and PLATFORM_API_BEARER_FILE (deprecated alias:
-	// PLATFORM_API_TOKEN_FILE — a TOKEN-named env with a literal value trips
-	// the Sovereign's Kyverno secret-not-in-env policy) to the projected
-	// ServiceAccount token; the client re-reads that file on every call.
-	// BSS-111 — ENFORCEMENT_TRANSPORT (default http) chooses the client: http
-	// records each decision with its id and sequence and sends both; events
-	// records it and its event in one transaction while the bus is on; none
-	// enforces nothing at the platform.
+	// ENFORCEMENT_TRANSPORT (default events) chooses the client: events
+	// records each decision and its event in one transaction while the bus
+	// is on, and catalyst-api commits it to the Organization; none enforces
+	// nothing at the platform. The engine makes no call to the
+	// sovereign-admin API.
 	plat := enforcement(cfg, adapterOn, st)
 	enforcer := &collections.Enforcer{Store: st, Platform: plat}
 	deps.Enforcer = enforcer
@@ -310,7 +306,10 @@ func main() {
 			// #6850 — OrgSync tells the collector which Organization carries
 			// the platform-overhead line, so the Sovereign's own footprint is
 			// metered instead of dropped.
-			orgSync := &openova.OrgSync{Dyn: dyn, Repo: st, Metrics: reg, OverheadSink: platform}
+			// BSS-112 — it also keeps the outcome of each entitlement
+			// decision: applied when the Organization carries it, the
+			// operators told once when it does not 15 minutes on.
+			orgSync := newOrgSync(dyn, st, reg, platform, notifier, cfg.OperatorEmails)
 			go orgSync.Run(ctx)
 			go platform.Run(ctx)
 			// BSS-107 — the store learns which published version the
@@ -490,16 +489,72 @@ func walletGateway(cfg config.Config, adapterOn bool, reg *metrics.Registry, new
 func busOn(cfg config.Config, adapterOn bool) bool { return adapterOn && cfg.NATSURL != "" }
 
 // enforcement is the client every suspension, resumption and overage stop
-// runs through (platform.Choose): ENFORCEMENT_TRANSPORT, the bus, and the
-// HTTP client of PLATFORM_API_URL, each decision recorded in decisions.
+// runs through (platform.Choose): ENFORCEMENT_TRANSPORT and the bus, each
+// decision recorded in decisions.
 func enforcement(cfg config.Config, adapterOn bool, decisions platform.DecisionStore) platform.Client {
-	var httpClient *platform.HTTP
-	if cfg.PlatformAPIURL != "" {
-		httpClient = platform.NewHTTP(cfg.PlatformAPIURL, cfg.PlatformAPIToken, cfg.PlatformAPITokenFile)
-	}
-	plat, why := platform.Choose(platform.Wiring{Transport: cfg.EnforcementTransport, BusOn: busOn(cfg, adapterOn), HTTP: httpClient, Decisions: decisions})
-	slog.Info(why, "transport", cfg.EnforcementTransport, "client", plat.Name(), "token_file", cfg.PlatformAPITokenFile, "token_literal", cfg.PlatformAPIToken != "")
+	plat, why := platform.Choose(platform.Wiring{Transport: cfg.EnforcementTransport, BusOn: busOn(cfg, adapterOn), Decisions: decisions})
+	slog.Info(why, "transport", cfg.EnforcementTransport, "client", plat.Name())
 	return plat
+}
+
+// newOrgSync is the Organization sync of the openova adapter: it keeps the
+// customers, the overhead line (pc) and the outcome of each entitlement
+// decision in st, and tells the operators through n about a decision not
+// applied in time.
+func newOrgSync(dyn dynamic.Interface, st *store.Store, reg *metrics.Registry, pc *openova.PlatformCollector, n sender, operators []string) *openova.OrgSync {
+	o := &openova.OrgSync{Dyn: dyn, Repo: st, Metrics: reg,
+		Decisions: st, NotApplied: decisionNotice(n, operators)}
+	if pc != nil {
+		o.OverheadSink = pc
+	}
+	return o
+}
+
+// sender sends one notification (notify.Notifier implements it).
+type sender interface {
+	Send(ctx context.Context, req notify.Request) (notify.Result, error)
+}
+
+// decisionNotice is the OrgSync hook that tells the operators about a
+// decision the Organization does not carry in time: the event
+// entitlement.decision_not_applied, to every address of OPERATOR_EMAILS. It
+// fails when it reached none of them, so the claim is released and the next
+// sweep tries again — also when OPERATOR_EMAILS holds no address at all.
+func decisionNotice(n sender, operators []string) func(context.Context, store.Decision, time.Duration) error {
+	return func(ctx context.Context, d store.Decision, wait time.Duration) error {
+		if len(operators) == 0 {
+			return errors.New("decision not applied: OPERATOR_EMAILS is empty, so no operator was told")
+		}
+		payload := map[string]any{
+			"organization": d.OrgSlug,
+			"decision":     d.Decision,
+			"decision_id":  d.ID,
+			"sequence":     d.Sequence,
+			"created":      d.CreatedAt.UTC().Format(time.RFC3339),
+			"minutes":      int(wait / time.Minute),
+		}
+		var errs []error
+		reached := 0
+		for _, to := range operators {
+			// No CustomerID: a message to the operators belongs to no
+			// customer, so it stays out of the customer's delivery log.
+			res, err := n.Send(ctx, notify.Request{Event: notify.EventDecisionNotApplied, To: to, Payload: payload})
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", to, err))
+				continue
+			}
+			if res.Sent || res.Suppressed {
+				reached++
+			}
+		}
+		if reached > 0 {
+			return nil
+		}
+		if len(errs) == 0 {
+			return errors.New("decision not applied: no operator was told")
+		}
+		return fmt.Errorf("decision not applied: no operator was told: %w", errors.Join(errs...))
+	}
 }
 
 // startOffer starts the publication of the offer (offerpub) when the bus is

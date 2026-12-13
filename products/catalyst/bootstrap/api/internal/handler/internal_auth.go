@@ -1,16 +1,13 @@
 // internal_auth.go — ServiceAccount authentication for the /api/v1/internal/*
 // routes.
 //
-// Two in-cluster callers have no operator session and must still reach the
-// sovereign-admin API:
+// The bp-self-sovereign-cutover auto-trigger Job
+// (POST /api/v1/internal/cutover/trigger, #935) has no operator session and
+// must still reach the sovereign-admin API. (The chargeback application's
+// collections Enforcer no longer calls this API: it records each decision as
+// an event the platform applies, products/chargeback DESIGN.md §9.)
 //
-//   - the bp-self-sovereign-cutover auto-trigger Job
-//     (POST /api/v1/internal/cutover/trigger, #935);
-//   - the chargeback application's collections Enforcer
-//     (POST /api/v1/internal/organizations/{id}/suspend | /resume,
-//     products/chargeback DESIGN.md §9, EPIC #6867).
-//
-// Both present a projected ServiceAccount token as `Authorization: Bearer`
+// It presents a projected ServiceAccount token as `Authorization: Bearer`
 // and the apiserver's TokenReview is the ONLY judge of it — never a
 // hand-parsed JWT, which would skip rotation, audience checking and
 // revocation. Every internal route is authenticated the same way (extract
@@ -21,7 +18,7 @@
 // Why an allow-list and not "any authenticated ServiceAccount": per
 // docs/PRINCIPLES.md #10 a wide-open `/internal/*` surface that any Pod in
 // the cluster can reach is a foothold — a compromised side-car in any
-// namespace could suspend every Organization. TokenReview + the table narrow
+// namespace could trigger the cutover. TokenReview + the table narrow
 // each route to the identity that already carries the RBAC to do the work.
 package handler
 
@@ -45,21 +42,10 @@ const (
 	// bp-self-sovereign-cutover). Its namespace is the cutover namespace.
 	defaultCutoverRunnerSAName = "bp-self-sovereign-cutover-runner"
 
-	// chargebackNamespace / chargebackSAName — the bp-chargeback Sovereign
-	// placement (bootstrap-kit slot 13f: releaseName chargeback,
-	// targetNamespace chargeback; the chart's serviceAccountName helper
-	// yields the release name). The Deployment projects a ServiceAccount
-	// token at /var/run/secrets/platform-api/token and the binary presents
-	// it on every enforcement call.
-	chargebackNamespace = "chargeback"
-	chargebackSAName    = "chargeback"
-
 	// Runtime overrides (docs/PRINCIPLES.md #4). The singular form names one
 	// username, the plural a comma-separated list; either matching suffices.
-	envInternalCutoverSAUsername     = "CATALYST_INTERNAL_CUTOVER_SA_USERNAME"
-	envInternalCutoverSAUsernames    = "CATALYST_INTERNAL_CUTOVER_SA_USERNAMES"
-	envInternalOrgSuspendSAUsername  = "CATALYST_INTERNAL_ORG_SUSPEND_SA_USERNAME"
-	envInternalOrgSuspendSAUsernames = "CATALYST_INTERNAL_ORG_SUSPEND_SA_USERNAMES"
+	envInternalCutoverSAUsername  = "CATALYST_INTERNAL_CUTOVER_SA_USERNAME"
+	envInternalCutoverSAUsernames = "CATALYST_INTERNAL_CUTOVER_SA_USERNAMES"
 )
 
 // internalSAAllowList names the ServiceAccounts one internal route admits.
@@ -80,17 +66,6 @@ func cutoverTriggerCallers(cutoverNS string) internalSAAllowList {
 		envSingular: envInternalCutoverSAUsername,
 		envPlural:   envInternalCutoverSAUsernames,
 		defaults:    []string{serviceAccountUsername(cutoverNS, defaultCutoverRunnerSAName)},
-	}
-}
-
-// orgSuspendCallers — POST /api/v1/internal/organizations/{id}/suspend and
-// /resume admit the chargeback application's ServiceAccount.
-func orgSuspendCallers() internalSAAllowList {
-	return internalSAAllowList{
-		what:        "billing-enforcement",
-		envSingular: envInternalOrgSuspendSAUsername,
-		envPlural:   envInternalOrgSuspendSAUsernames,
-		defaults:    []string{serviceAccountUsername(chargebackNamespace, chargebackSAName)},
 	}
 }
 

@@ -371,7 +371,7 @@ CREATE TABLE IF NOT EXISTS entitlement_decisions (
 // docs/contracts/C3-entitlement-decision-v1.schema.json.
 const EntitlementDecisionSubject = "catalyst.entitlement.decision.v1"
 
-// The four decisions, as the routes of the sovereign-admin API name them.
+// The four decisions, as the event names them.
 const (
 	DecisionSuspend       = "suspend"
 	DecisionResume        = "resume"
@@ -395,15 +395,29 @@ var orgSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
 // Decision is one row of entitlement_decisions.
 type Decision struct {
-	ID         string     // ULID: the decisionId, and the id of its event
-	CustomerID string     // the customer of the Organization
-	OrgSlug    string     // the Organization
-	Sequence   int64      // above zero; rises with each decision about OrgSlug
-	Decision   string     // one of the Decision constants
-	Reason     string     // at most 512 characters
-	Until      *time.Time // when an overage stop lapses; overage-stop only
-	CreatedAt  time.Time  // the store's present when it was recorded
-	AppliedAt  *time.Time // when the Organization carried it; nil until then
+	ID         string     `json:"id"`              // ULID: the decisionId, and the id of its event
+	CustomerID string     `json:"customer_id"`     // the customer of the Organization
+	OrgSlug    string     `json:"org_slug"`        // the Organization
+	Sequence   int64      `json:"sequence"`        // above zero; rises with each decision about OrgSlug
+	Decision   string     `json:"decision"`        // one of the Decision constants
+	Reason     string     `json:"reason"`          // at most 512 characters
+	Until      *time.Time `json:"until,omitempty"` // when an overage stop lapses; overage-stop only
+	CreatedAt  time.Time  `json:"created_at"`      // the store's present when it was recorded
+	// AppliedAt is when the Organization was seen carrying THIS decision, by
+	// its id; null until then. A decision overtaken by a later one of another
+	// id is never applied: it is superseded.
+	AppliedAt *time.Time `json:"applied_at"`
+	// SupersededAt is when the Organization was seen carrying a later
+	// decision of another id (the receiver never applies an older sequence),
+	// so this one will never be applied; null while that was not seen.
+	SupersededAt *time.Time `json:"superseded_at"`
+	// SupersededBy is the id of the decision the Organization carried over
+	// this one; empty while it is not superseded.
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// NotifiedAt is when the operators were told the decision was not
+	// applied in time; null while nobody was. It is for the operators only
+	// and never leaves the engine in an answer to the Organization's members.
+	NotifiedAt *time.Time `json:"-"`
 }
 
 // DecisionEvent is the data of the event catalyst.entitlement.decision.v1.
@@ -449,8 +463,8 @@ func (s *Store) RecordDecision(ctx context.Context, orgSlug, decision, reason st
 		return "", 0, fmt.Errorf("%w: only overage-stop has until", ErrInvalid)
 	}
 	if until != nil {
-		// The event and the HTTP body carry until in whole seconds; the
-		// row keeps the same instant, so a retry compares equal.
+		// The event carries until in whole seconds; the row keeps the
+		// same instant, so a retry compares equal.
 		u := until.UTC().Truncate(time.Second)
 		until = &u
 	}
@@ -533,8 +547,23 @@ func sameInstant(a, b *time.Time) bool {
 // DecisionsOf returns the decisions about the Organization orgSlug, oldest
 // first (by sequence, which is unique per Organization).
 func (s *Store) DecisionsOf(ctx context.Context, orgSlug string) ([]Decision, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, customer_id, org_slug, sequence, decision, reason, until, created_at, applied_at
+	return s.decisions(ctx, `SELECT `+decisionColumns+`
 		FROM entitlement_decisions WHERE org_slug = $1 ORDER BY sequence`, strings.ToLower(strings.TrimSpace(orgSlug)))
+}
+
+// DecisionsOfCustomer returns the decisions about every Organization the
+// customer customerID bills, newest first.
+func (s *Store) DecisionsOfCustomer(ctx context.Context, customerID string) ([]Decision, error) {
+	return s.decisions(ctx, `SELECT `+decisionColumns+`
+		FROM entitlement_decisions WHERE customer_id = $1 ORDER BY created_at DESC, org_slug, sequence DESC`, customerID)
+}
+
+// decisionColumns are the columns decisions scans, in its order.
+const decisionColumns = `id, customer_id, org_slug, sequence, decision, reason, until, created_at, applied_at, superseded_at, superseded_by, notified_at`
+
+// decisions runs a query that selects decisionColumns and scans its rows.
+func (s *Store) decisions(ctx context.Context, query string, args ...any) ([]Decision, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -542,14 +571,115 @@ func (s *Store) DecisionsOf(ctx context.Context, orgSlug string) ([]Decision, er
 	var out []Decision
 	for rows.Next() {
 		var d Decision
-		var until, applied sql.NullTime
-		if err := rows.Scan(&d.ID, &d.CustomerID, &d.OrgSlug, &d.Sequence, &d.Decision, &d.Reason, &until, &d.CreatedAt, &applied); err != nil {
+		var until, applied, superseded, notified sql.NullTime
+		var supersededBy sql.NullString
+		if err := rows.Scan(&d.ID, &d.CustomerID, &d.OrgSlug, &d.Sequence, &d.Decision, &d.Reason, &until, &d.CreatedAt, &applied, &superseded, &supersededBy, &notified); err != nil {
 			return nil, mapErr(err)
 		}
-		d.Until, d.AppliedAt, d.CreatedAt = timePtr(until), timePtr(applied), d.CreatedAt.UTC()
+		d.Until, d.AppliedAt, d.NotifiedAt, d.CreatedAt = timePtr(until), timePtr(applied), timePtr(notified), d.CreatedAt.UTC()
+		d.SupersededAt, d.SupersededBy = timePtr(superseded), supersededBy.String
 		out = append(out, d)
 	}
 	return out, mapErr(rows.Err())
+}
+
+// THE OUTCOME OF A DECISION. The receiver writes the decision it applied into
+// the Organization: the annotations catalyst.openova.io/decision-id and
+// catalyst.openova.io/decision-seq, which Flux puts on the Organization the
+// adapter watches. When the adapter sees them it marks that decision applied,
+// and an earlier one it overtook superseded; a decision neither applied nor
+// superseded a while after it was recorded is told to the operators once.
+const decisionNoticeMigrationSQL = `
+ALTER TABLE entitlement_decisions ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ;
+ALTER TABLE entitlement_decisions ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMPTZ;
+ALTER TABLE entitlement_decisions ADD COLUMN IF NOT EXISTS superseded_by TEXT;
+UPDATE entitlement_decisions SET notified_at = created_at WHERE applied_at IS NULL AND notified_at IS NULL;
+`
+
+// MigrationDecisionNotice is the schema version that adds notified_at,
+// superseded_at and superseded_by; located by content, so its test can stand
+// a database at the version before it.
+var MigrationDecisionNotice = func() int {
+	for i, m := range migrations {
+		if m == decisionNoticeMigrationSQL {
+			return i + 1
+		}
+	}
+	return len(migrations)
+}()
+
+// MarkDecisionsCarried records that the Organization orgSlug carries the
+// decision decisionID of sequence seq, at at. Only the decision of that id is
+// applied from then on. Every earlier decision about the Organization neither
+// applied nor superseded yet, of another id and a sequence up to seq, is
+// superseded by decisionID: the receiver applies a decision only above the
+// sequence it carries, so it never applies those. An empty decisionID marks
+// nothing (no decision can be named applied without its id); a seq of zero or
+// less marks the decision decisionID only. It returns how many decisions it
+// marked applied and how many superseded; a decision marked before keeps its
+// time, and a superseded one is applied after all if the Organization is
+// later seen carrying its own id.
+func (s *Store) MarkDecisionsCarried(ctx context.Context, orgSlug, decisionID string, seq int64, at time.Time) (applied, superseded int64, err error) {
+	rows, err := s.db.QueryContext(ctx, `UPDATE entitlement_decisions
+		SET applied_at = CASE WHEN id = $2::text THEN $4::timestamptz END,
+			superseded_at = CASE WHEN id = $2::text THEN NULL ELSE $4::timestamptz END,
+			superseded_by = CASE WHEN id = $2::text THEN NULL ELSE $2::text END
+		WHERE org_slug = $1::text AND applied_at IS NULL AND $2::text <> ''
+			AND (id = $2::text OR (superseded_at IS NULL AND $3::bigint > 0 AND sequence <= $3::bigint))
+		RETURNING id = $2::text`,
+		strings.ToLower(strings.TrimSpace(orgSlug)), strings.TrimSpace(decisionID), seq, at.UTC())
+	if err != nil {
+		return 0, 0, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var own bool
+		if err := rows.Scan(&own); err != nil {
+			return 0, 0, mapErr(err)
+		}
+		if own {
+			applied++
+		} else {
+			superseded++
+		}
+	}
+	return applied, superseded, mapErr(rows.Err())
+}
+
+// DecisionsNotApplied returns, per Organization, its newest decision when that
+// one is neither applied nor superseded, was recorded at or before
+// createdBefore, and nobody was told about it yet; oldest first.
+func (s *Store) DecisionsNotApplied(ctx context.Context, createdBefore time.Time) ([]Decision, error) {
+	return s.decisions(ctx, `SELECT `+decisionColumns+` FROM (
+		SELECT DISTINCT ON (org_slug) `+decisionColumns+`
+		FROM entitlement_decisions ORDER BY org_slug, sequence DESC) newest
+		WHERE applied_at IS NULL AND superseded_at IS NULL AND notified_at IS NULL AND created_at <= $1
+		ORDER BY created_at, org_slug`, createdBefore.UTC())
+}
+
+// ClaimDecisionNotice claims the notice that the decisions about orgSlug up to
+// sequence seq are not applied: it sets the notified_at of those neither
+// applied nor superseded to at and reports whether it set any. Of two
+// replicas only one claims, so the operators are told once.
+func (s *Store) ClaimDecisionNotice(ctx context.Context, orgSlug string, seq int64, at time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE entitlement_decisions SET notified_at = $3
+		WHERE org_slug = $1 AND sequence <= $2 AND applied_at IS NULL AND superseded_at IS NULL AND notified_at IS NULL`,
+		strings.ToLower(strings.TrimSpace(orgSlug)), seq, at.UTC().Truncate(time.Microsecond))
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, mapErr(err)
+}
+
+// ReleaseDecisionNotice gives back a claim ClaimDecisionNotice made at at,
+// when the notice could not be sent, so the next sweep tries again. at is
+// kept to the microsecond, as the column keeps it.
+func (s *Store) ReleaseDecisionNotice(ctx context.Context, orgSlug string, seq int64, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE entitlement_decisions SET notified_at = NULL
+		WHERE org_slug = $1 AND sequence <= $2 AND notified_at = $3`,
+		strings.ToLower(strings.TrimSpace(orgSlug)), seq, at.UTC().Truncate(time.Microsecond))
+	return mapErr(err)
 }
 
 // THE LEDGER-WRITE HOOK. The spend limits and the budgets are evaluated when

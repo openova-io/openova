@@ -183,32 +183,25 @@ org="$(render --set "httpRoute.hostnames[0]=chargeback.demo.omani.homes" \
 has "$org" 'chargeback.demo.omani.homes' "org: explicit hostname missing"
 has "$org" 'cilium-gateway-console' "org: console gateway parentRef missing"
 
-# ── 4. platform enforcement (DESIGN.md §9.6, #6867) ──────────────────────
-# With platformApi.url EMPTY nothing of the seam renders: no env, no projected
-# token, no mount — the binary runs its Nop enforcer. With it SET the env pair
-# and the projected ServiceAccount token (1h, re-read per call) all render,
-# the audience only when named. Both halves must hold or the assertion is
-# vacuous.
-lacks "$sov" 'name: PLATFORM_API_URL' "platformApi: PLATFORM_API_URL rendered with platformApi.url empty"
-lacks "$sov" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE rendered with platformApi.url empty"
+# ── 4. platform enforcement (DESIGN.md §9.6) ─────────────────────────────
+# Enforcement runs on events (BSS-112): ENFORCEMENT_TRANSPORT renders from
+# enforcement.transport, events by default and none on request, and nothing
+# of the retired HTTP seam renders — no sovereign-admin URL, no bearer path,
+# no platform-api volume, no second projected token. The value is read from
+# the env entry itself, so a hard-coded or missing value fails both halves.
+enforcement_value() { grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' <<<"$(deployment "$1")" | sed -n 's/^ *value: //p'; }
+[ "$(enforcement_value "$sov")" = '"events"' ] || fail "enforcement: ENFORCEMENT_TRANSPORT is not \"events\" by default (got '$(enforcement_value "$sov")')"
+none="$(render --set "sovereignFqdn=$FQDN" --set enforcement.transport=none)"
+[ "$(enforcement_value "$none")" = '"none"' ] || fail "enforcement: enforcement.transport=none did not reach ENFORCEMENT_TRANSPORT (got '$(enforcement_value "$none")')"
+lacks "$sov" 'PLATFORM_API' "enforcement: an env of the retired HTTP seam (PLATFORM_API_*) rendered"
+lacks "$sov" 'platform-api' "enforcement: the retired platform-api token volume or mount rendered"
 # The one projected token left is the OpenBao token of SEC-300 (openova-token).
-[ "$(grep -c 'serviceAccountToken:' <<<"$(deployment "$sov")")" = 1 ] || fail "platformApi: a second projected token rendered with platformApi.url empty"
-lacks "$sov" 'name: platform-api-token' "platformApi: token volume rendered with platformApi.url empty"
-enf="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
-  --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080)"
-has "$enf" 'name: PLATFORM_API_URL' "platformApi: PLATFORM_API_URL not wired"
-has "$enf" 'value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"' "platformApi: url did not propagate to PLATFORM_API_URL"
-has "$enf" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE not wired"
-has "$enf" 'value: /var/run/secrets/platform-api/token' "platformApi: PLATFORM_API_BEARER_FILE does not point at the projected token"
-has "$enf" 'mountPath: /var/run/secrets/platform-api' "platformApi: token volume not mounted"
-# platform_token <render>: the volume platform-api-token, the Deployment's last.
-platform_token() { sed -n '/^        - name: platform-api-token$/,$p' <<<"$(deployment "$1")"; }
-has "$(platform_token "$enf")" 'serviceAccountToken:' "platformApi: bearer is not a projected ServiceAccount token"
-has "$enf" 'expirationSeconds: 3600' "platformApi: projected token is not rotated hourly"
-lacks "$(platform_token "$enf")" 'audience:' "platformApi: an audience rendered with tokenAudience empty — the API reviews against the apiserver default"
-lacks "$enf" 'name: PLATFORM_API_TOKEN$' "platformApi: a literal PLATFORM_API_TOKEN env rendered — the bearer is the projected file, never a literal"
-aud="$(render --set "sovereignFqdn=$FQDN" --set platformApi.url=http://x:8080 --set platformApi.tokenAudience=sovereign-admin-api)"
-has "$(platform_token "$aud")" 'audience: "sovereign-admin-api"' "platformApi: tokenAudience did not propagate to the projection"
+[ "$(grep -c 'serviceAccountToken:' <<<"$(deployment "$sov")")" = 1 ] || fail "enforcement: a second projected token rendered"
+# With the adapter on (the placement of the bootstrap-kit slot) the transport
+# is the same and the retired seam stays absent.
+enf="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true)"
+[ "$(enforcement_value "$enf")" = '"events"' ] || fail "enforcement: ENFORCEMENT_TRANSPORT is not \"events\" with the adapter on (got '$(enforcement_value "$enf")')"
+lacks "$enf" 'PLATFORM_API\|platform-api' "enforcement: the retired HTTP seam rendered with the adapter on"
 # The wallet (BSS-122): by default the engine owns it — WALLET_PROVIDER
 # internal, no billing URL, no wallet bearer, no third projected token.
 # With commerce the URL, the bearer PATH and a projected token of audience
@@ -400,7 +393,6 @@ grep -qE '^\s+random_page_cost: "1.1"' <<<"$cnpg_params" || fail "CNPG Cluster s
 # SEC-257, no env; the wallet bearer is a projected file since BSS-122, its
 # env a path the scan must pass).
 scan="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
-  --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080 \
   --set adapter.billingHook.walletProvider=commerce \
   --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085 \
   --set docrender.enabled=true --set docrender.auth.existingSecret=chargeback-docrender)"
