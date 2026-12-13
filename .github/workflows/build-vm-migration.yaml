@@ -1,0 +1,49 @@
+name: Build vm-migration
+
+# products/vm-migration is the Go module of the optional Blueprint
+# bp-vm-migration (ADR-0032). Today it holds the API types of the group
+# migration.openova.io only; there is no image and no chart yet. This workflow
+# vets the module and runs its tests, among them the test that every
+# enumerated value of the types names the package that acts on it.
+#
+# The path filter keeps it off a pull request that does not touch the module,
+# so the jobs a pull request starts stay within the limit of
+# scripts/check-pr-jobs.py. Merge groups run it always.
+#
+# It reads source only: it builds no image, deploys nothing and reads no
+# cluster.
+
+on:
+  pull_request:
+    paths:
+      - 'products/vm-migration/**'
+      - '.github/workflows/build-vm-migration.yaml'
+  merge_group:
+  push:
+    branches: [main]
+    paths:
+      - 'products/vm-migration/**'
+      - '.github/workflows/build-vm-migration.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: vet and test vm-migration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up the Go of products/vm-migration
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/vm-migration/go.mod
+          cache: false
+      - name: go vet
+        working-directory: products/vm-migration
+        run: go vet ./...
+      - name: go test
+        if: ${{ !cancelled() }}
+        working-directory: products/vm-migration
+        run: go test ./... -count=1
