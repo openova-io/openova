@@ -50764,7 +50764,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-602, PRD-603]
-  after: [FND-011, CLD-107]
+  after: [FND-011, CLD-107, PRD-701]
   touches:
   - products/fingate/blueprint.yaml
   - products/fingate/chart/**
@@ -50819,7 +50819,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-604, PRD-605]
-  after: [FND-011, CLD-107, CTL-207, PRD-201, PRD-203, PRD-303]
+  after: [FND-011, CLD-107, CTL-207, PRD-201, PRD-203, PRD-303, PRD-701]
   touches:
   - products/fingate/blueprint.yaml
   - products/fingate/chart/**
@@ -50882,6 +50882,7 @@ packages:
   touches:
   - docs/ledger/plan/done/PRD-701.yaml
   - docs/ledger/plan/found/PRD-701.md
+  - products/fingate/chart/Chart.yaml
   - products/fingate/cmd/fingate-portal/main.go
   - products/fingate/cmd/fingate-portal/main_test.go
   - products/fingate/internal/portal/catalogue.go
@@ -50907,6 +50908,7 @@ packages:
   - products/fingate/ui/src/form.test.ts
   - products/fingate/ui/src/form.ts
   - products/fingate/ui/src/http.ts
+  - products/fingate/ui/src/main.test.ts
   - products/fingate/ui/src/main.ts
   - products/fingate/ui/src/status.test.ts
   - products/fingate/ui/src/status.ts
@@ -50928,7 +50930,7 @@ packages:
   - id: A2
     run: "o=\"$(cd products/fingate && go test -count=1 -v -run '^(TestCatalogueShowsWhatTheDocumentsHold|TestSampleIsBuiltFromTheDocument|TestSkeletonFollowsTheSchema|TestCatalogueRefusesUnreadableDocuments|TestCheckPassesAWellFormedSubmission|TestCheckNamesEveryBrokenRule|TestSignInIsRequired|TestConfigIsPublic|TestCatalogueAndSampleRoutes|TestSubmitStoresOneRequest|TestMyRequests|TestScreens|TestStoreReportsAnUnreachableDatabase)$' ./internal/portal/)\" && for t in TestCatalogueShowsWhatTheDocumentsHold TestSampleIsBuiltFromTheDocument TestSkeletonFollowsTheSchema TestCatalogueRefusesUnreadableDocuments TestCheckPassesAWellFormedSubmission TestCheckNamesEveryBrokenRule TestSignInIsRequired TestConfigIsPublic TestCatalogueAndSampleRoutes TestSubmitStoresOneRequest TestMyRequests TestScreens TestStoreReportsAnUnreachableDatabase; do grep -q -E \"^--- PASS: $t \\(\" <<<\"$o\" || exit 1; done"
   - id: A3
-    run: "o=\"$(cd products/fingate/ui && npm ci --no-audit --no-fund --loglevel=error > /dev/null && npm run build > /dev/null && NO_COLOR=1 npx vitest run 2>&1)\" && grep -q -E \"Tests +31 passed \\(31\\)\" <<<\"$o\""
+    run: "o=\"$(cd products/fingate/ui && npm ci --no-audit --no-fund --loglevel=error > /dev/null && npm run build > /dev/null && NO_COLOR=1 npx vitest run 2>&1)\" && grep -q -E \"Tests +34 passed \\(34\\)\" <<<\"$o\""
   rollback: revert
   adr: null
   due: null
@@ -50936,7 +50938,7 @@ packages:
     files: 45
     lines: 6300
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A partner developer signs in to the portal of the open-banking product with the realm, reads the catalogue built from the installation's API documents, sends an application that is checked against the rules and stored as one onboarding request, follows the state of the own requests and tries an operation against the trial address.
 - id: PRD-702
