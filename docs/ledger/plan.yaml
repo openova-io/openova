@@ -50878,23 +50878,63 @@ packages:
   depends_on: [PRD-510]
   after: []
   touches:
-  - products/fingate/ui/**
-  - products/fingate/cmd/fingate-portal/**
-  - products/fingate/internal/portal/**
+  - docs/ledger/plan/done/PRD-701.yaml
+  - docs/ledger/plan/found/PRD-701.md
+  - products/fingate/cmd/fingate-portal/main.go
+  - products/fingate/cmd/fingate-portal/main_test.go
+  - products/fingate/internal/portal/catalogue.go
+  - products/fingate/internal/portal/migrations/0001_onboarding_request.sql
+  - products/fingate/internal/portal/portal_test.go
+  - products/fingate/internal/portal/request.go
+  - products/fingate/internal/portal/server.go
+  - products/fingate/internal/portal/store.go
+  - products/fingate/internal/portal/store_test.go
+  - products/fingate/ui/.gitignore
+  - products/fingate/ui/embed.go
+  - products/fingate/ui/package-lock.json
+  - products/fingate/ui/package.json
+  - products/fingate/ui/src/app.test.ts
+  - products/fingate/ui/src/app.ts
+  - products/fingate/ui/src/auth.test.ts
+  - products/fingate/ui/src/auth.ts
+  - products/fingate/ui/src/catalogue.test.ts
+  - products/fingate/ui/src/catalogue.ts
+  - products/fingate/ui/src/config.ts
+  - products/fingate/ui/src/dom.ts
+  - products/fingate/ui/src/fakes.ts
+  - products/fingate/ui/src/form.test.ts
+  - products/fingate/ui/src/form.ts
+  - products/fingate/ui/src/http.ts
+  - products/fingate/ui/src/main.ts
+  - products/fingate/ui/src/status.test.ts
+  - products/fingate/ui/src/status.ts
+  - products/fingate/ui/src/trial.test.ts
+  - products/fingate/ui/src/trial.ts
+  - products/fingate/ui/tsconfig.json
+  - products/fingate/ui/web/index.html
+  - products/fingate/ui/web/styles.css
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -e products/fingate/cmd/fingate-portal/main.go; echo \"exit code: $?\""
+    expect: "exit code: 1"
+  acceptance:
+  - id: A1
+    run: "o=\"$(cd products/fingate && go test -count=1 -v -run '^(TestRunServesThePortal|TestRunRefusesABadStart)$' ./cmd/fingate-portal/)\" && for t in TestRunServesThePortal TestRunRefusesABadStart; do grep -q -E \"^--- PASS: $t \\(\" <<<\"$o\" || exit 1; done"
+  - id: A2
+    run: "o=\"$(cd products/fingate && go test -count=1 -v -run '^(TestCatalogueShowsWhatTheDocumentsHold|TestSampleIsBuiltFromTheDocument|TestSkeletonFollowsTheSchema|TestCatalogueRefusesUnreadableDocuments|TestCheckPassesAWellFormedSubmission|TestCheckNamesEveryBrokenRule|TestSignInIsRequired|TestConfigIsPublic|TestCatalogueAndSampleRoutes|TestSubmitStoresOneRequest|TestMyRequests|TestScreens|TestStoreReportsAnUnreachableDatabase)$' ./internal/portal/)\" && for t in TestCatalogueShowsWhatTheDocumentsHold TestSampleIsBuiltFromTheDocument TestSkeletonFollowsTheSchema TestCatalogueRefusesUnreadableDocuments TestCheckPassesAWellFormedSubmission TestCheckNamesEveryBrokenRule TestSignInIsRequired TestConfigIsPublic TestCatalogueAndSampleRoutes TestSubmitStoresOneRequest TestMyRequests TestScreens TestStoreReportsAnUnreachableDatabase; do grep -q -E \"^--- PASS: $t \\(\" <<<\"$o\" || exit 1; done"
+  - id: A3
+    run: "o=\"$(cd products/fingate/ui && npm ci --no-audit --no-fund --loglevel=error > /dev/null && npm run build > /dev/null && NO_COLOR=1 npx vitest run 2>&1)\" && grep -q -E \"Tests +31 passed \\(31\\)\" <<<\"$o\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Developer screens; table onboarding_request (migration 0002); a registration is one request row.
+  delivers: A partner developer signs in to the portal of the open-banking product with the realm, reads the catalogue built from the installation's API documents, sends an application that is checked against the rules and stored as one onboarding request, follows the state of the own requests and tries an operation against the trial address.
 - id: PRD-702
   title: 'Bank-admin screens: approvals, pins, delivery replay'
   area: PRD
