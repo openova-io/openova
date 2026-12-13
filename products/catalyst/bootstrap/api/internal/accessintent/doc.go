@@ -20,9 +20,14 @@
 //
 //   - the session, by callerOf (caller.go:37): 401 unauthorized; 403
 //     agent-refused; 403 organization-unknown (an Organization session that
-//     names no Organization); the dependencies: 503 intent-not-configured,
-//     503 intent-not-ready; both access kinds served by the primary region:
-//     404 access-not-installed, and listed once: 503 cache-not-synced.
+//     names no Organization); the dependencies: only an installation whose
+//     dependencies name intent.ErrNotConfigured (the mothership, no
+//     SOVEREIGN_FQDN) has no access plane, 404 access-not-installed
+//     (notConfigured, routes.go:147); a wiring not ready yet is 503
+//     intent-not-ready, and every other error, one that may pass or that
+//     nothing names, is 503 access-state-unknown; both access kinds served by the
+//     primary region: 404 access-not-installed, and listed once: 503
+//     cache-not-synced.
 //
 // A Sovereign session is at the highest of its tier and its realm roles
 // catalyst-<tier>; an Organization session at its tier (org-admin as admin)
