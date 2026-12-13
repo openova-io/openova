@@ -16,13 +16,15 @@ import (
 // declares: a check that needs the capability holds only where the key ("true") installs what the
 // check reads, so the train declares the capability exactly when it sets the key to "true".
 var trainPairs = map[string]string{
+	"KEYCLOAK_OPEN_BANKING":     "product-open-banking",
 	"MODEL_PLANE_EMBEDDINGS":    "product-ai-hub",
 	"MODEL_PLANE_TRANSCRIPTION": "model-transcription",
 }
 
-// trainOn holds the kit keys the release train switches on: the embedding and rerank models the AI
-// hub reads (MODEL_PLANE_EMBEDDINGS) and the speech model (MODEL_PLANE_TRANSCRIPTION).
-var trainOn = []string{"MODEL_PLANE_EMBEDDINGS", "MODEL_PLANE_TRANSCRIPTION"}
+// trainOn holds the kit keys the release train switches on: the open-banking profile of Keycloak
+// (KEYCLOAK_OPEN_BANKING), the embedding and rerank models the AI hub reads (MODEL_PLANE_EMBEDDINGS)
+// and the speech model (MODEL_PLANE_TRANSCRIPTION).
+var trainOn = []string{"KEYCLOAK_OPEN_BANKING", "MODEL_PLANE_EMBEDDINGS", "MODEL_PLANE_TRANSCRIPTION"}
 
 // trainFaults judges TRAIN_CAPABILITIES (caps) and TRAIN_PROVISION_REQUEST (request) of
 // release-train.yaml: one line per broken rule, headed by its name. closed is the closed list of
@@ -75,29 +77,39 @@ func ruleNames(faults []string) []string {
 
 // TestTrainFaults: every rule of trainFaults can fail, alone or with others, and a good train passes.
 func TestTrainFaults(t *testing.T) {
-	closed := []string{"multi-region", "model-transcription", "product-ai-hub"}
-	settable := []string{"MODEL_PLANE_EMBEDDINGS", "MODEL_PLANE_TRANSCRIPTION"}
-	caps, on := "multi-region,model-transcription,product-ai-hub", `{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`
+	closed := []string{"multi-region", "model-transcription", "product-ai-hub", "product-open-banking"}
+	settable := []string{"KEYCLOAK_OPEN_BANKING", "MODEL_PLANE_EMBEDDINGS", "MODEL_PLANE_TRANSCRIPTION"}
+	caps := "multi-region,model-transcription,product-ai-hub,product-open-banking"
+	on := `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`
+	// models is the request of the train before open banking: the two model keys on, the open-banking key absent.
+	models := `{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`
 	for _, c := range []struct {
 		what, caps, request string
 		settable            []string
 		want                []string
 	}{
 		{"the keys on, their capabilities declared", caps, on, settable, []string{}},
-		{"model-transcription not declared", "multi-region,product-ai-hub", on, settable, []string{"pair"}},
-		{"product-ai-hub not declared", "multi-region,model-transcription", on, settable, []string{"pair"}},
-		{"a capability off the closed list", "multi-region,model-transcriptions,product-ai-hub", on, settable, []string{"closed", "pair"}},
-		{"no kit key", caps, `{"qaTestEnabled": false}`, settable, []string{"pair", "pair", "on", "on"}},
-		{"neither the keys nor the capabilities", "multi-region", `{}`, settable, []string{"on", "on"}},
-		{"the train of transcription alone", "multi-region,model-transcription", `{"kitKeys": {"MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"on"}},
-		{"the embeddings key missing", caps, `{"kitKeys": {"MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
-		{"the embeddings key false", caps, `{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": "false", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
-		{"the transcription key false", caps, `{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "false"}}`, settable, []string{"pair", "on"}},
-		{"the key True", caps, `{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": "True", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
-		{"a boolean, not a string", caps, `{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": true, "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"request"}},
-		{"the keys inside a region", caps, `{"regions": [{"kitKeys": {"MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}]}`, settable, []string{"pair", "pair", "on", "on"}},
-		{"a misspelt key", caps, `{"kitKeys": {"MODEL_PLANE_EMBEDDING": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"settable", "pair", "on"}},
-		{"a key the API does not let a request set", caps, on, []string{"MODEL_PLANE_TRANSCRIPTION"}, []string{"settable"}},
+		{"model-transcription not declared", "multi-region,product-ai-hub,product-open-banking", on, settable, []string{"pair"}},
+		{"product-ai-hub not declared", "multi-region,model-transcription,product-open-banking", on, settable, []string{"pair"}},
+		{"product-open-banking not declared", "multi-region,model-transcription,product-ai-hub", on, settable, []string{"pair"}},
+		{"a capability off the closed list", "multi-region,model-transcriptions,product-ai-hub,product-open-banking", on, settable, []string{"closed", "pair"}},
+		{"product-open-banking misspelt", "multi-region,model-transcription,product-ai-hub,product-openbanking", on, settable, []string{"closed", "pair"}},
+		{"no kit key", caps, `{"qaTestEnabled": false}`, settable, []string{"pair", "pair", "pair", "on", "on", "on"}},
+		{"neither the keys nor the capabilities", "multi-region", `{}`, settable, []string{"on", "on", "on"}},
+		{"the train of transcription alone", "multi-region,model-transcription", `{"kitKeys": {"MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"on", "on"}},
+		{"the train before open banking", "multi-region,model-transcription,product-ai-hub", models, settable, []string{"on"}},
+		{"the open-banking key missing", caps, models, settable, []string{"pair", "on"}},
+		{"the open-banking key false", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "false", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
+		{"the open-banking key false, its capability not declared", "multi-region,model-transcription,product-ai-hub", `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "false", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"on"}},
+		{"the open-banking key True", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "True", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
+		{"the embeddings key missing", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
+		{"the embeddings key false", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "false", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
+		{"the transcription key false", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "false"}}`, settable, []string{"pair", "on"}},
+		{"the key True", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "True", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"pair", "on"}},
+		{"a boolean, not a string", caps, `{"kitKeys": {"KEYCLOAK_OPEN_BANKING": true, "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"request"}},
+		{"the keys inside a region", caps, `{"regions": [{"kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}]}`, settable, []string{"pair", "pair", "pair", "on", "on", "on"}},
+		{"a misspelt key", caps, `{"kitKeys": {"KEYCLOAK_OPENBANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"}}`, settable, []string{"settable", "pair", "on"}},
+		{"a key the API does not let a request set", caps, on, []string{"MODEL_PLANE_EMBEDDINGS", "MODEL_PLANE_TRANSCRIPTION"}, []string{"settable"}},
 		{"no request", caps, ``, settable, []string{"request"}},
 		{"empty capabilities and no request", "", ``, settable, []string{"closed", "request"}},
 	} {
@@ -108,8 +120,8 @@ func TestTrainFaults(t *testing.T) {
 }
 
 // TestTheTrainSwitchesTranscriptionOn holds the env of release-train.yaml to trainFaults (the train
-// switches transcription and the AI hub's embeddings on), against the closed list of
-// scripts/acceptance-gate.py and docs/contracts/c5-kit-keys-settable.txt.
+// switches transcription, the AI hub's embeddings and the open-banking profile of Keycloak on),
+// against the closed list of scripts/acceptance-gate.py and docs/contracts/c5-kit-keys-settable.txt.
 func TestTheTrainSwitchesTranscriptionOn(t *testing.T) {
 	read := func(path string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", path)) // #nosec G304 -- a file of this repository
