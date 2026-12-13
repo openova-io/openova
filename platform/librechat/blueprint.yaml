@@ -48,6 +48,28 @@ spec:
                 items:
                   type: string
                 description: The cortex assistant ids the chat offers.
+      identity:
+        type: object
+        properties:
+          issuerURL:
+            type: string
+            description: Issuer of the Organization's realm; empty means openova.identity.issuerURL.
+      secrets:
+        type: object
+        properties:
+          credential:
+            type: string
+            minLength: 1
+            default: librechat-env
+            description: The Application credential holding the dotenv file mounted at /app/.env.
+          openbao:
+            type: object
+            properties:
+              role:
+                type: string
+                minLength: 1
+                default: workload
+                description: The OpenBao role the Secrets Store CSI driver reads the credential with.
       keycloak:
         type: object
         properties:

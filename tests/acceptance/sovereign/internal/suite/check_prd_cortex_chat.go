@@ -292,7 +292,7 @@ func (g *prdG10) users(ctx context.Context, mode string) error {
 		}
 		pairs = append(pairs, prdG10User(u)+":"+g.pass[u])
 	}
-	script := fmt.Sprintf("REALM=%s\nMODE=%s\nPAIRS='%s'\nCLIENT='%s'\n", g.realm, mode, strings.Join(pairs, " "), prdG10Client) + prdG10KCScript
+	script := fmt.Sprintf("REALM='%s'\nMODE=%s\nPAIRS='%s'\nCLIENT='%s'\n", g.realm, mode, strings.Join(pairs, " "), prdG10Client) + prdG10KCScript
 	if _, err := g.c.kubectl(g.region, ctx, strings.NewReader(script), "-n", prdKCNamespace, "exec", "-i", prdKCPod, "-c", "keycloak", "--", "sh", "-s"); err != nil {
 		return fmt.Errorf("kcadm.sh %s in %s/%s: %v", mode, prdKCNamespace, prdKCPod, err)
 	}
@@ -368,13 +368,19 @@ func (g *prdG10) noCredential(ctx context.Context, ev Evidence) error {
 		return fmt.Errorf("the chat holds a credential: %s", strings.Join(found, "; "))
 	}
 	var endpoint map[string]string
+	others := []string{}
 	for _, e := range prdChatEndpoints(config) {
-		if e["baseURL"] == g.base {
+		if e["baseURL"] == g.base && endpoint == nil {
 			endpoint = e
+		} else {
+			others = append(others, fmt.Sprintf("%s (%s)", e["name"], e["baseURL"]))
 		}
 	}
 	if endpoint == nil {
 		return fmt.Errorf("librechat.yaml has no custom endpoint with the baseURL %s", g.base)
+	}
+	if len(others) > 0 {
+		return fmt.Errorf("librechat.yaml has the custom endpoints %s besides %s: cortex is the only model endpoint", strings.Join(others, ", "), endpoint["name"])
 	}
 	g.endpoint, g.apiKey, ev["endpoint"] = endpoint["name"], endpoint["apiKey"], endpoint["name"]
 	if endpoint["Authorization"] != prdChatHeader {
@@ -388,7 +394,8 @@ func (g *prdG10) noCredential(ctx context.Context, ev Evidence) error {
 }
 
 // prdSecretReads names each read of a Secret by the containers and the volumes of a Deployment. A
-// CSI volume (the Application's credential from OpenBao) is not a Secret.
+// CSI volume (the Application's credential from OpenBao) is not a Secret, unless it hands the
+// driver a Secret by nodePublishSecretRef.
 func prdSecretReads(o kube.Object) []string {
 	var found []string
 	spec := kube.Object(nil)
@@ -408,7 +415,7 @@ func prdSecretReads(o kube.Object) []string {
 		}
 	}
 	for _, v := range spec.Objects("volumes") {
-		secret := v.Get("secret") != nil
+		secret := v.Get("secret") != nil || v.Get("csi", "nodePublishSecretRef") != nil
 		for _, s := range v.Objects("projected", "sources") {
 			secret = secret || s.Get("secret") != nil
 		}

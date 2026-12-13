@@ -82,13 +82,13 @@ cortex:
 # mounted/data/<namespace>/shared/user-<credential>/e1, key "value", a dotenv file catalyst-api
 # stores (PUT .../applications/<app>/credentials/<credential>) with MONGO_URI, CREDS_KEY,
 # CREDS_IV, JWT_SECRET, JWT_REFRESH_SECRET, OPENID_CLIENT_SECRET and OPENID_SESSION_SECRET.
-# LibreChat reads it as /app/.env.
+# LibreChat reads it as /app/.env, mounted by the Secrets Store CSI driver with the OpenBao role
+# secrets.openbao.role.
 secrets:
   credential: librechat-env
-
-openbao:
-  addr: http://openbao.openbao.svc.cluster.local:8200
-  role: workload
+  openbao:
+    addr: http://openbao.openbao.svc.cluster.local:8200
+    role: workload
 
 identity:
   # The issuer of the Organization's realm, an https address; empty: openova.identity.issuerURL.
@@ -111,9 +111,6 @@ keycloak:
   scope: "openid profile email"
   callbackPath: "/oauth/openid/callback"
   buttonLabel: "Sign in"
-  # Seconds; empty: the realm's lifespan. 300 or more (LibreChat signs the User out ahead of a
-  # shorter expiry).
-  accessTokenLifespan: ""
   allowSocialLogin: true
   allowSocialRegistration: true
 

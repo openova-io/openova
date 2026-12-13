@@ -43,9 +43,9 @@ LibreChat schema requires, which the header replaces.
 | `cortex.baseURL` | `http://cortex:8080/v1` | the cortex Service of the same namespace |
 | `cortex.models.default` | `[assistant]` | the assistant ids offered; the list is not fetched |
 | `secrets.credential` | `librechat-env` | the Application credential holding the configuration file |
+| `secrets.openbao.role` | `workload` | the OpenBao role the Secrets Store CSI driver reads the file with |
 | `identity.issuerURL` | empty | the realm's issuer; empty means `openova.identity.issuerURL` |
 | `route.host` | empty | the public host; empty means the launch endpoint of `openova.endpoints` |
-| `keycloak.accessTokenLifespan` | empty | per-client token lifespan in seconds, 300 or more |
 | `networkPolicy.issuerEgress` | `true` | egress to the issuer on 443 outside the private ranges |
 
 The configuration file is the OpenBao entry `mounted/data/<namespace>/shared/user-<credential>/e1`,

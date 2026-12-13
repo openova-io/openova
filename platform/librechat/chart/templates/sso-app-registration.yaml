@@ -5,20 +5,13 @@ sso.openova.io/app-registration=<client id> and creates the client in the realm 
 LibreChat signs the User in on its server, so the client is confidential; its secret is
 OPENID_CLIENT_SECRET of the configuration file (values secrets.credential). The audience mapper
 puts "cortex" in the access token, the audience cortex requires of the token LibreChat forwards.
-The redirect address is registered exactly. keycloak.accessTokenLifespan, when set, overrides
-the realm's access-token lifespan for this client; below 300 s LibreChat drops the User to its
-login page before each expiry, so a lower value is refused. Rendered only when the realm and the
-public host are both known.
+The groups scope puts the User's groups in that token, from which cortex grants an assistant
+given to a group. The redirect address is registered exactly. Rendered only when the realm and
+the public host are both known.
 */ -}}
 {{- $realm := include "bp-librechat.realm" . }}
 {{- $host := include "bp-librechat.publicHost" . }}
-{{- $life := toString (.Values.keycloak.accessTokenLifespan | default "") }}
-{{- if and $life (lt (atoi $life) 300) }}
-{{- fail (printf "keycloak.accessTokenLifespan %q: LibreChat needs 300 s or more" $life) }}
-{{- end }}
 {{- if and .Values.keycloak.enabled $realm $host }}
-{{- $attrs := dict }}
-{{- if $life }}{{- $_ := set $attrs "access.token.lifespan" $life }}{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -42,8 +35,7 @@ data:
       "serviceAccountsEnabled" false
       "redirectUris" (list (printf "https://%s%s" $host .Values.keycloak.callbackPath))
       "webOrigins" (list (printf "https://%s" $host))
-      "attributes" $attrs
-      "defaultClientScopes" (list "web-origins" "openid" "profile" "email")
+      "defaultClientScopes" (list "web-origins" "openid" "profile" "email" "groups")
       "protocolMappers" (list (dict
         "name" "cortex-audience"
         "protocol" "openid-connect"

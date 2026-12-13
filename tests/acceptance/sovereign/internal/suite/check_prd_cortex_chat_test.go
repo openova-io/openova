@@ -32,6 +32,7 @@ type prdChatFake struct {
 	broken, realm, hrs string
 	kcErr, ensureErr   error
 	ins                error
+	insBP              string // the one blueprint whose install fails with ins; "" is every one
 	modes, calls       []string
 	stopped            []string
 	users              map[string]string // user name -> password
@@ -98,9 +99,15 @@ func (f *prdChatFake) objects() []byte {
 		header = `"Bearer ${CORTEX_API_KEY}"`
 	}
 	base, _ := f.values[prdChatBP]["cortex"].(map[string]any)
-	config := "version: 1.2.1\nendpoints:\n  custom:\n    - name: \"Other\"\n      apiKey: \"x\"\n      baseURL: \"http://other:80/v1\"\n" +
-		"    - name: \"Cortex\"\n      apiKey: \"" + prdFakeAPIKey + "\"\n      baseURL: \"" + fmt.Sprint(base["baseURL"]) + "\"\n      headers:\n        Authorization: " + header +
+	config := "version: 1.2.1\nendpoints:\n  custom:\n"
+	if f.broken == "another endpoint" {
+		config += "    - name: \"Other\"\n      apiKey: \"x\"\n      baseURL: \"http://other:80/v1\"\n"
+	}
+	config += "    - name: \"Cortex\"\n      apiKey: \"" + prdFakeAPIKey + "\"\n      baseURL: \"" + fmt.Sprint(base["baseURL"]) + "\"\n      headers:\n        Authorization: " + header +
 		"\n      models:\n        default:\n          - \"assistant\"\n"
+	if f.broken == "no objects" {
+		return []byte(`{"items": []}`)
+	}
 	b, _ := json.Marshal(map[string]any{"items": []any{
 		map[string]any{"kind": "Deployment", "metadata": map[string]any{"name": "chat-bp-librechat"}, "spec": map[string]any{"template": map[string]any{"spec": map[string]any{
 			"containers": []any{map[string]any{"name": "librechat", "env": env}}, "volumes": volumes}}}},
@@ -158,6 +165,9 @@ func (f *prdChatFake) fixture() *prdFixture {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.values[bp] = v
+			if f.insBP != "" && f.insBP != bp {
+				return nil
+			}
 			return f.ins
 		},
 		forward: func(_ context.Context, _ kube.Region, ns, svc string, port int) (string, func(), error) {
@@ -262,8 +272,12 @@ func (f *prdChatFake) serveChat(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/oauth/openid":
 		state := f.id("state")
 		http.SetCookie(w, &http.Cookie{Name: "connect.sid", Value: state, Secure: true, HttpOnly: true})
+		realm := f.realm
+		if f.broken == "another realm" {
+			realm = "other"
+		}
 		f.mu.Unlock()
-		http.Redirect(w, r, "https://"+prdFakeAuthHost+"/realms/"+f.realm+"/protocol/openid-connect/auth?"+
+		http.Redirect(w, r, "https://"+prdFakeAuthHost+"/realms/"+realm+"/protocol/openid-connect/auth?"+
 			url.Values{"client_id": {"librechat"}, "response_type": {"code"}, "redirect_uri": {"https://" + prdFakeChatHost + "/oauth/openid/callback"}, "state": {state}}.Encode(), http.StatusFound)
 	case r.Method == http.MethodGet && r.URL.Path == "/oauth/openid/callback":
 		c, err := r.Cookie("connect.sid")
@@ -355,6 +369,12 @@ func (f *prdChatFake) message(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"type": "think", "text": "..."}, map[string]any{"type": "text", "text": v.Choices[0].Message.Content}}}})
 		events += "event: message\ndata: " + string(e) + "\n\n"
 	}
+	switch {
+	case f.broken == "a failure with the reply" && user == "chatter":
+		events += "event: error\ndata: {\"text\":\"the run stopped\"}\n\n"
+	case f.broken == "the outsider gets nothing" && user != "chatter":
+		events = "event: message\ndata: {\"created\":true}\n\n"
+	}
 	if user != "chatter" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprint(w, events)
@@ -366,17 +386,22 @@ func (f *prdChatFake) message(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"streamId": id, "conversationId": id})
 }
 
+// prdG10Case is one run of check PRD-G10: the rule the fake breaks, the realm of the test
+// Organization, a change to the fake, and the steps and the reason of the verdict ("" is PASS).
+type prdG10Case struct {
+	broken, realm string
+	set           func(f *prdChatFake)
+	steps         int
+	want          string
+}
+
+// prdG10All is the steps of a run that reaches its end: Organization, users, installs, no credential,
+// cortex direct, no sign-in, chatter, outsider, users deleted, Organization removed.
+const prdG10All = 10
+
 func TestPrdG10(t *testing.T) {
-	const (
-		hrs = `{"items": [{"metadata": {"name": "bp-bge", "namespace": "flux-system"}, "spec": {"targetNamespace": "model-serving", "chart": {"spec": {"chart": "bp-bge"}}, "values": {"embedding": {"dimensions": 384}}}}]}`
-		all = 10 // Organization, users, installs, no credential, cortex direct, no sign-in, chatter, outsider, users deleted, Organization removed
-	)
-	for name, c := range map[string]struct {
-		broken, realm string
-		set           func(f *prdChatFake)
-		steps         int
-		want          string
-	}{
+	const all = prdG10All
+	for name, c := range map[string]prdG10Case{
 		"the user's own token":            {"", "gate-prd-g10", nil, all, ""},
 		"a secretKeyRef":                  {"secretKeyRef", "gate-prd-g10", nil, all, "chat-bp-librechat/librechat reads the env CREDS_KEY by secretKeyRef"},
 		"a projected Secret":              {"secret volume", "gate-prd-g10", nil, all, "chat-bp-librechat mounts the Secret volume keys"},
@@ -393,52 +418,106 @@ func TestPrdG10(t *testing.T) {
 		"the Organization not done":       {"", "gate-prd-g10", func(f *prdChatFake) { f.ensureErr = errors.New("the Organization gate-prd-g10 is failed") }, 2, "the Organization gate-prd-g10 is failed"},
 		"the install fails":               {"", "gate-prd-g10", func(f *prdChatFake) { f.ins = errors.New("HTTP 409") }, 5, "HTTP 409"},
 	} {
+		t.Run(name, func(t *testing.T) { prdG10Run(t, c) })
+	}
+}
+
+// TestPrdG10Verdicts holds the verdicts of check PRD-G10 that TestPrdG10 does not reach: a second
+// model endpoint, a chat without its objects, a sign-in sent to another realm, a reply of chatter
+// that also fails, an outsider answered with nothing, and the chat's install failing after cortex's.
+func TestPrdG10Verdicts(t *testing.T) {
+	const all = prdG10All
+	for name, c := range map[string]prdG10Case{
+		"another endpoint":          {"another endpoint", "gate-prd-g10", nil, all, "librechat.yaml has the custom endpoints Other (http://other:80/v1) besides Cortex: cortex is the only model endpoint"},
+		"no objects":                {"no objects", "gate-prd-g10", nil, all, "namespace gate-prd-g10 holds 0 Deployments of bp-librechat and no librechat.yaml in its ConfigMaps"},
+		"another realm":             {"another realm", "gate-prd-g10", nil, all, "want 302 to the realm gate-prd-g10"},
+		"a failure with the reply":  {"a failure with the reply", "gate-prd-g10", nil, all, `the chat answered chatter 200 with the reply "The notes hold the gate check." and the failure "{\"text\":\"the run stopped\"}"`},
+		"the outsider gets nothing": {"the outsider gets nothing", "gate-prd-g10", nil, all, `the chat answered outsider 200 with the reply "", want a failure and no reply`},
+		"the chat install fails":    {"", "gate-prd-g10", func(f *prdChatFake) { f.ins, f.insBP = errors.New("HTTP 409"), prdChatBP }, 5, "HTTP 409"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			f := &prdChatFake{t: t, broken: c.broken, realm: c.realm, hrs: hrs, users: map[string]string{}, values: map[string]map[string]any{},
-				tokens: map[string]string{}, codes: map[string]string{}, refresh: map[string]string{}, jwts: map[string]string{}, streams: map[string]string{}}
-			if c.set != nil {
-				c.set(f)
-			}
-			f.kc, f.cortex, f.chat = httptest.NewServer(http.HandlerFunc(f.serveKC)), httptest.NewServer(http.HandlerFunc(f.serveCortex)), httptest.NewServer(http.HandlerFunc(f.serveChat))
-			defer f.kc.Close()
-			defer f.cortex.Close()
-			defer f.chat.Close()
-			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
-			cc := &CheckContext{Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}}}
-			r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(prdG10ID, StateExpectedFail)}}, []Check{prdChatCheck{kubectl: f.kubectl, fx: f.fixture()}}, cc, true)
-			res := r.run.Checks[0]
-			if (c.want == "") != (res.Status == Pass) || !strings.Contains(res.Reason, c.want) || len(r.run.Steps) != c.steps {
-				t.Errorf("status %s, reason %q, %d steps; want %d steps and a reason that holds %q (empty: PASS); failed steps %v", res.Status, res.Reason, len(r.run.Steps), c.steps, c.want, failedSteps(r))
-			}
-			// The Organization is ensured first and removed last, once; every forward is stopped; once
-			// the realm is known, the last kcadm.sh run deletes, and no user or client is left.
-			calls, forwards := strings.Join(f.calls, ", "), []string{}
-			for _, s := range f.calls {
-				if strings.HasPrefix(s, "forward ") {
-					forwards = append(forwards, s)
-				}
-			}
-			if !strings.HasPrefix(calls, "ensure gate-prd-g10") || !strings.HasSuffix(calls, "remove gate-prd-g10") || strings.Count(calls, "remove ") != 1 ||
-				strings.Join(forwards, " ") != strings.Join(f.stopped, " ") {
-				t.Errorf("calls %s; forwards stopped %v", calls, f.stopped)
-			}
-			if c.realm != "" && f.ensureErr == nil && (len(f.modes) != 2 || f.modes[0] != "up" || f.modes[1] != "down" || f.kcErr == nil && (len(f.users) != 0 || f.client)) {
-				t.Errorf("kcadm.sh ran %v and left users %v and the client %v; want up, then down, and nothing left", f.modes, f.users, f.client)
-			}
-			if c.want != "" {
-				return
-			}
-			// The parameters of the installs: the assistant of chatter alone over its source, and the
-			// chat pointed at the cortex Service, not at its results Service.
-			cortex, _ := json.Marshal(f.values[prdCortexBP]["assistants"])
-			chat, _ := json.Marshal(f.values[prdChatBP])
-			if string(cortex) != `[{"id":"assistant","instructions":"Answer from the notes of the gate check.","sources":[{"id":"notes","tier":"primary"}],"title":"Gate check assistant","users":["user:gate-prd-g10-chatter@acceptance.invalid"]}]` ||
-				string(chat) != `{"cortex":{"baseURL":"http://cortex-bp-cortex:8080/v1","models":{"default":["assistant"]}}}` ||
-				calls != "ensure gate-prd-g10, install gate-prd-g10 bp-cortex cortex, install gate-prd-g10 bp-librechat chat, forward gate-prd-g10/cortex-bp-cortex:8080, "+
-					"forward gate-prd-g10/chat-bp-librechat:3080, forward keycloak/keycloak:80, remove gate-prd-g10" {
-				t.Errorf("installed cortex %s and the chat %s, calls %s", cortex, chat, calls)
+			f := prdG10Run(t, c)
+			if calls := strings.Join(f.calls, ", "); f.insBP != "" && calls != "ensure gate-prd-g10, install gate-prd-g10 bp-cortex cortex, install gate-prd-g10 bp-librechat chat, remove gate-prd-g10" {
+				t.Errorf("calls %s; want cortex installed, then the chat, and no forward", calls)
 			}
 		})
+	}
+}
+
+// prdG10Run runs check PRD-G10 against the fake of c, checks the verdict and what the run leaves
+// behind, and returns the fake.
+func prdG10Run(t *testing.T, c prdG10Case) *prdChatFake {
+	t.Helper()
+	const hrs = `{"items": [{"metadata": {"name": "bp-bge", "namespace": "flux-system"}, "spec": {"targetNamespace": "model-serving", "chart": {"spec": {"chart": "bp-bge"}}, "values": {"embedding": {"dimensions": 384}}}}]}`
+	f := &prdChatFake{t: t, broken: c.broken, realm: c.realm, hrs: hrs, users: map[string]string{}, values: map[string]map[string]any{},
+		tokens: map[string]string{}, codes: map[string]string{}, refresh: map[string]string{}, jwts: map[string]string{}, streams: map[string]string{}}
+	if c.set != nil {
+		c.set(f)
+	}
+	f.kc, f.cortex, f.chat = httptest.NewServer(http.HandlerFunc(f.serveKC)), httptest.NewServer(http.HandlerFunc(f.serveCortex)), httptest.NewServer(http.HandlerFunc(f.serveChat))
+	defer f.kc.Close()
+	defer f.cortex.Close()
+	defer f.chat.Close()
+	r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
+	cc := &CheckContext{Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}}}
+	r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(prdG10ID, StateExpectedFail)}}, []Check{prdChatCheck{kubectl: f.kubectl, fx: f.fixture()}}, cc, true)
+	res := r.run.Checks[0]
+	if (c.want == "") != (res.Status == Pass) || !strings.Contains(res.Reason, c.want) || len(r.run.Steps) != c.steps {
+		t.Errorf("status %s, reason %q, %d steps; want %d steps and a reason that holds %q (empty: PASS); failed steps %v", res.Status, res.Reason, len(r.run.Steps), c.steps, c.want, failedSteps(r))
+	}
+	// The Organization is ensured first and removed last, once; every forward is stopped; once
+	// the realm is known, the last kcadm.sh run deletes, and no user or client is left.
+	calls, forwards := strings.Join(f.calls, ", "), []string{}
+	for _, s := range f.calls {
+		if strings.HasPrefix(s, "forward ") {
+			forwards = append(forwards, s)
+		}
+	}
+	if !strings.HasPrefix(calls, "ensure gate-prd-g10") || !strings.HasSuffix(calls, "remove gate-prd-g10") || strings.Count(calls, "remove ") != 1 ||
+		strings.Join(forwards, " ") != strings.Join(f.stopped, " ") {
+		t.Errorf("calls %s; forwards stopped %v", calls, f.stopped)
+	}
+	if c.realm != "" && f.ensureErr == nil && (len(f.modes) != 2 || f.modes[0] != "up" || f.modes[1] != "down" || f.kcErr == nil && (len(f.users) != 0 || f.client)) {
+		t.Errorf("kcadm.sh ran %v and left users %v and the client %v; want up, then down, and nothing left", f.modes, f.users, f.client)
+	}
+	if c.want != "" {
+		return f
+	}
+	// The parameters of the installs: the assistant of chatter alone over its source, and the
+	// chat pointed at the cortex Service, not at its results Service.
+	cortex, _ := json.Marshal(f.values[prdCortexBP]["assistants"])
+	chat, _ := json.Marshal(f.values[prdChatBP])
+	if string(cortex) != `[{"id":"assistant","instructions":"Answer from the notes of the gate check.","sources":[{"id":"notes","tier":"primary"}],"title":"Gate check assistant","users":["user:gate-prd-g10-chatter@acceptance.invalid"]}]` ||
+		string(chat) != `{"cortex":{"baseURL":"http://cortex-bp-cortex:8080/v1","models":{"default":["assistant"]}}}` ||
+		calls != "ensure gate-prd-g10, install gate-prd-g10 bp-cortex cortex, install gate-prd-g10 bp-librechat chat, forward gate-prd-g10/cortex-bp-cortex:8080, "+
+			"forward gate-prd-g10/chat-bp-librechat:3080, forward keycloak/keycloak:80, remove gate-prd-g10" {
+		t.Errorf("installed cortex %s and the chat %s, calls %s", cortex, chat, calls)
+	}
+	return f
+}
+
+// TestPrdSecretReads names each way a Deployment reads a Secret, and none in a Deployment whose
+// credential is a CSI volume of OpenBao.
+func TestPrdSecretReads(t *testing.T) {
+	for name, c := range map[string]struct{ spec, want string }{
+		"a CSI volume of OpenBao": {`{"containers": [{"name": "app", "env": [{"name": "A", "value": "1"}], "envFrom": [{"configMapRef": {"name": "c"}}]}],
+			"volumes": [{"name": "env", "csi": {"driver": "secrets-store.csi.k8s.io", "volumeAttributes": {"secretProviderClass": "p"}}}, {"name": "c", "configMap": {"name": "c"}}]}`, ""},
+		"env secretKeyRef":       {`{"containers": [{"name": "app", "env": [{"name": "K", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}]}]}`, "d/app reads the env K by secretKeyRef"},
+		"envFrom secretRef":      {`{"containers": [{"name": "app", "envFrom": [{"secretRef": {"name": "s"}}]}]}`, "d/app reads its env from a Secret"},
+		"init secretKeyRef":      {`{"initContainers": [{"name": "init", "env": [{"name": "K", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}]}], "containers": [{"name": "app"}]}`, "d/init reads the env K by secretKeyRef"},
+		"init envFrom secretRef": {`{"initContainers": [{"name": "init", "envFrom": [{"secretRef": {"name": "s"}}]}], "containers": [{"name": "app"}]}`, "d/init reads its env from a Secret"},
+		"a secret volume":        {`{"containers": [{"name": "app"}], "volumes": [{"name": "keys", "secret": {"secretName": "s"}}]}`, "d mounts the Secret volume keys"},
+		"a projected secret":     {`{"containers": [{"name": "app"}], "volumes": [{"name": "keys", "projected": {"sources": [{"configMap": {"name": "c"}}, {"secret": {"name": "s"}}]}}]}`, "d mounts the Secret volume keys"},
+		"a CSI nodePublishSecretRef": {`{"containers": [{"name": "app"}], "volumes": [{"name": "env", "csi": {"driver": "secrets-store.csi.k8s.io", "nodePublishSecretRef": {"name": "s"}}}]}`,
+			"d mounts the Secret volume env"},
+	} {
+		var o kube.Object
+		if err := json.Unmarshal([]byte(`{"kind": "Deployment", "metadata": {"name": "d"}, "spec": {"template": {"spec": `+c.spec+`}}}`), &o); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := strings.Join(prdSecretReads(o), "; "); got != c.want {
+			t.Errorf("%s: found %q, want %q", name, got, c.want)
+		}
 	}
 }
 
