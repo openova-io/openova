@@ -15382,7 +15382,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, CTL-110, FND-032, SOV-130, SOV-170, SVC-220]
-  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-107, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, CLD-144, CLD-162, CLD-171, CLD-173, CLD-176, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-152, SOV-175, SOV-180, SOV-181, SOV-225, SOV-230, SOV-240, SOV-260, SOV-310, SOV-323, SOV-330, SOV-331, SOV-335, SOV-338, SOV-342, SOV-405, SOV-410, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-292, NET-011, NET-020, NET-071, NET-110, NET-131, NET-132, NET-185, NET-212, NET-254, NET-310, SVC-280, SVC-300, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CTL-710, CTL-802, CMP-032, CMP-045, CMP-072, CMP-075, CMP-081, CMP-083, CMP-091, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-108, BSS-112, BSS-122, BSS-123, BSS-202, BSS-301, AIP-120, AIP-160, AIP-181, AIP-182, AIP-190, AIP-201, AIP-227, AIP-270, AIP-321, INF-054, INF-060, INF-250, ACC-109, ACC-121, ACC-123, PRD-208, PRD-306, PRD-308, PRD-511]
+  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-107, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, CLD-144, CLD-162, CLD-171, CLD-173, CLD-176, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-152, SOV-175, SOV-180, SOV-181, SOV-225, SOV-230, SOV-240, SOV-260, SOV-310, SOV-323, SOV-330, SOV-331, SOV-335, SOV-338, SOV-342, SOV-405, SOV-410, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-292, NET-011, NET-020, NET-071, NET-110, NET-131, NET-132, NET-185, NET-212, NET-254, NET-310, SVC-280, SVC-300, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CTL-710, CTL-802, CMP-032, CMP-045, CMP-072, CMP-075, CMP-081, CMP-083, CMP-091, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-102, BSS-106, BSS-108, BSS-112, BSS-122, BSS-123, BSS-202, BSS-301, AIP-120, AIP-160, AIP-181, AIP-182, AIP-190, AIP-201, AIP-227, AIP-270, AIP-321, INF-054, INF-060, INF-250, INF-330, ACC-109, ACC-121, ACC-123, PRD-208, PRD-306, PRD-308, PRD-511]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -43675,6 +43675,8 @@ packages:
   - platform/machine-operations/chart/tests/cloud-credential-render.sh
   - platform/machine-operations/chart/tests/function-test-render.sh
   - platform/machine-operations/chart/values.yaml
+  - tests/e2e/bootstrap-kit/provider_pack_cld144_test.go
+  - core/cmd/sovereign-ops/internal/releasebuild/**
   resources: []
   flips: [INF-G04]
   implements: []
@@ -43696,7 +43698,7 @@ packages:
     files: 24
     lines: 1100
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: 'The Huawei and local provider packs each write the ConfigMap flux-system/provider-values-bp-machine-operations, which the release of kit slot 64 reads as optional values; it states provider.inventory and the cloud provider (Huawei also the region from CLOUD_REGION). The chart renders the source cloud-account, its SecretProviderClass and its mount only where sources.cloudAccount.enabled and provider.inventory are both true, and the function test holds coverage rule 14: where the ClusterProviderConfig cloud exists, the source cloud-account must say Complete=True. INF-G04 stays expected-fail.'
 - id: INF-340
