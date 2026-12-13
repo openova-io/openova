@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T21:30:08Z` |
+| Last refreshed | `2026-12-13T21:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9987](https://github.com/openova-io/openova/issues/9987) | CMP-074 Lock stage policy to deny | Other |
 | [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
 | [#9994](https://github.com/openova-io/openova/issues/9994) | BSS-202 Bill file collector (FOCUS) | Other |
 | [#9997](https://github.com/openova-io/openova/issues/9997) | PRD-511 Keycloak chart option and its kit key | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
 | [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
 | [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
+| [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
 
 ---
 
