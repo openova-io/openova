@@ -2220,7 +2220,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "depends": [
       "bp-cortex",
       "bp-keycloak"
