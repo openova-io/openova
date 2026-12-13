@@ -1,7 +1,6 @@
 # bp-k8s-ws-proxy — Catalyst bootstrap-kit Blueprint slot 51 (exec
 # fan-out, post-W2.K4). Per-node WebSocket exec proxy that bridges
-# HMAC-signed
-# upstream callers (catalyst-api, Guacamole) onto the local
+# callers holding an access certificate onto the local
 # kube-apiserver /api/v1/.../pods/exec stream.
 #
 # DaemonSet → one pod per node. Service uses
@@ -55,18 +54,16 @@ spec:
   targetNamespace: catalyst-system
   dependsOn:
     - name: bp-cilium
-    # #5991 — the chart now renders cert-manager Certificates for its mTLS
-    # listener. The render is ALSO gated on the cert-manager.io/v1 CRD
-    # being registered, so a missing edge would not fail the apply — it
-    # would silently produce a proxy with no TLS listener, and every
-    # Guacamole click would then fail with nothing to point at. This edge
-    # makes the ordering explicit rather than probabilistic.
+    # #5991 — the chart renders the cert-manager Certificates of its TLS
+    # listener, the only listener. The render is ALSO gated on the
+    # cert-manager.io/v1 CRD being registered, so a missing edge would not
+    # fail the apply — the pods would wait on a server Secret nothing
+    # issues. This edge makes the ordering explicit rather than
+    # probabilistic.
     - name: bp-cert-manager
-    # reflector mirrors the issued client-certificate Secret into the
-    # `guacamole` namespace (tls.reflectClientCertTo). Without it the
-    # connection is seeded credential-free; the per-minute enroll CronJob
-    # converges it once the mirror lands, so this edge is about landing
-    # on the FIRST reconcile rather than the second.
+    # reflector mirrors the authority Secret into the `guacamole` namespace
+    # (tls.reflectAuthorityTo); a session pod mounts only its ca.crt to
+    # verify the proxy. This edge lands the mirror on the FIRST reconcile.
     - name: bp-reflector
   chart:
     spec:
@@ -76,22 +73,8 @@ spec:
       # in values.yaml. The imagePullSecrets default is required so
       # omantel pods can pull from private GHCR without per-Sovereign
       # overlay (the catalyst-system `ghcr-pull` secret is canonical).
-      # 0.1.6 (qa-loop bounded-cycle Wave 5 Fix #78, Gap E): adds
-      # pre-install hook-weight -10 Job that auto-generates the
-      # `k8s-ws-proxy-hmac` Secret from /dev/urandom when absent.
-      # Pre-this, every fresh Sovereign sat with three k8s-ws-proxy
-      # pods ContainerCreating forever — the chart referenced a
-      # Secret that nothing ever created. Idempotent on upgrade
-      # (preserves the existing key — rotating it would invalidate
-      # every in-flight catalyst-api signature).
-      # 0.1.9 (qa-loop bounded-cycle Fix #95, regression of Fix #78):
-      # explicit hook-weight ordering for the hmac-bootstrap quartet
-      # (SA=-20, Role+RoleBinding=-15, Job=-10) so the SA lands BEFORE
-      # the Job that references it. Pre-this, prov #8 failed with
-      # `serviceaccount "k8s-ws-proxy-hmac-bootstrap" not found`
-      # because the Job (weight -10, lower=earlier in Helm) was
-      # applied before its SA (weight 0). Bumps Chart.yaml 0.1.7 ->
-      # 0.1.8; CI promote auto-bumps to 0.1.9 with new image SHA.
+      # 0.1.6-0.1.9 (Fix #78, Fix #95) concerned a pre-install bootstrap
+      # Job for the shared secret, removed with that secret (ACC-260).
       # 0.1.15 (#4961 Refs #4885 #3379): image helper honours global.imageRegistry
       # so the cutover step-07 pivot reaches the DaemonSet image (see the
       # `values.global.imageRegistry: ''` seam below). CI promote auto-bumps this
@@ -132,11 +115,7 @@ spec:
       # Default-OFF gate flipped ON by the bootstrap-kit slot. Operator
       # opts out per-Sovereign by removing this slot from
       # clusters/<sovereign>/bootstrap-kit/kustomization.yaml.
+      # The access certificate is the only credential (ACC-260): a session
+      # pod's certificate opens only the namespace, pod and container its
+      # URI name states.
       enabled: true
-      # ACC-010: exec only into catalyst-system, where cluster-shell lands.
-      allowedNamespaces: [catalyst-system]
-      # ACC-104: the access authority. A session pod's certificate opens only
-      # the namespace, pod and container its URI name states; the allow-list
-      # above does not apply to it and is not widened by it.
-      accessClientCA:
-        enabled: true

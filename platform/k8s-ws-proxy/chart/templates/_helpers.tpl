@@ -94,21 +94,22 @@ bp-openova-flow-server.image helper.
 {{- end }}
 
 {{/*
-TLS gate (#5991 / UAT row 115).
+Certificate gate (#5991 / UAT row 115).
 
-TRUE only when the operator asked for TLS AND the cert-manager CRD is
-registered on the cluster. Both halves matter:
+TRUE only when the operator asked the chart to issue the certificates
+AND the cert-manager CRD is registered on the cluster. Both halves matter:
 
-  * without `.Values.k8sWsProxy.tls.enabled` the chart is byte-identical
-    to pre-#5991 — one plaintext listener, HMAC only;
+  * without `.Values.k8sWsProxy.tls.enabled` the chart renders no
+    cert-manager object, and the Secret <workloadName>-server-tls is the
+    operator's to provide: the proxy has one listener, TLS, and no
+    plaintext fallback;
   * without the CRD, rendering a Certificate produces a manifest the
     apiserver rejects, which on a Flux install fails the WHOLE release
     (Helm apply is atomic) and would take the exec proxy down with it.
 
-EVERY TLS-dependent block in this chart keys off this one helper, so
-the Certificates, the volume mounts that expect their Secrets, the
-container port and the env cannot drift into a state where the
-DaemonSet mounts a Secret nothing creates.
+The DaemonSet always mounts the server Secret, so a cluster without the
+certificates shows the pods waiting on that volume rather than a proxy
+that listens without a credential.
 */}}
 {{- define "bp-k8s-ws-proxy.tlsEnabled" -}}
 {{- $tls := .Values.k8sWsProxy.tls | default dict -}}
@@ -138,37 +139,15 @@ DaemonSet/Service/ClusterRole above.
 {{- printf "%s-server-tls" (include "bp-k8s-ws-proxy.workloadName" .) -}}
 {{- end }}
 
-{{- define "bp-k8s-ws-proxy.clientCertificate" -}}
-{{- printf "%s-client-tls" (include "bp-k8s-ws-proxy.workloadName" .) -}}
+{{/*
+The authority publication: a leaf of the proxy CA whose Secret carries
+the ca.crt a caller verifies the server with. The leaf itself opens
+nothing, because the listener trusts only the access authority.
+*/}}
+{{- define "bp-k8s-ws-proxy.authorityCertificate" -}}
+{{- printf "%s-authority" (include "bp-k8s-ws-proxy.workloadName" .) -}}
 {{- end }}
 
-{{/*
-The client identity, in ONE place.
-
-This string is written twice and the two writes MUST agree: it is the
-`commonName` of the client Certificate cert-manager issues for guacd,
-and it is the entry in the proxy's CLIENT_CERT_ALLOWED_SUBJECTS. If they
-drift, guacd presents a certificate that verifies against the CA and is
-then denied by the allowlist — a 401 whose cause is invisible from
-either side. tests/mtls-render.sh asserts the two rendered values are
-equal for exactly this reason.
-*/}}
-{{- define "bp-k8s-ws-proxy.clientSubject" -}}
-{{- $tls := .Values.k8sWsProxy.tls | default dict -}}
-{{- $s := $tls.clientSubject | default "" -}}
-{{- if not $s -}}
-{{- fail "bp-k8s-ws-proxy: .Values.k8sWsProxy.tls.clientSubject is empty — the mTLS caller needs an identity, and an empty allowlist silently disables client-certificate auth" -}}
-{{- end -}}
-{{- $s -}}
-{{- end }}
-
-{{/*
-HMAC secret name fail-fast — operator MUST pre-provision it.
-*/}}
-{{- define "bp-k8s-ws-proxy.hmacSecretName" -}}
-{{- $n := .Values.k8sWsProxy.hmacSecret.name -}}
-{{- if not $n -}}
-{{- fail "bp-k8s-ws-proxy: .Values.k8sWsProxy.hmacSecret.name is empty — provision a Secret with the HMAC shared key first" -}}
-{{- end -}}
-{{- $n -}}
+{{- define "bp-k8s-ws-proxy.accessTrust" -}}
+{{- printf "%s-access-trust" (include "bp-k8s-ws-proxy.workloadName" .) -}}
 {{- end }}

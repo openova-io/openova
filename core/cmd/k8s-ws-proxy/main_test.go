@@ -1,26 +1,25 @@
 // main_test.go — end-to-end assertions over the REAL route table
-// (newMux), the REAL TLS configuration (buildTLSConfig) and the REAL
-// exec handler, with real certificates and a real TLS handshake.
+// (newMux), the REAL TLS configuration (listenerTLS) and the REAL exec
+// handler, with real certificates and a real TLS handshake.
 //
-// WHY HERE AND NOT IN internal/ (#5991). The mTLS credential is only
+// WHY HERE AND NOT IN internal/ (#5991). The access certificate is only
 // worth anything if three separate things line up: the handler
 // understands the apiserver-shaped path guacd emits, the mux ROUTES
 // that path to the handler, and the TLS listener actually requests and
-// verifies client certificates. Testing any one of those in isolation
-// is the "helper tested, call site unpinned" defect this repo keeps
-// re-learning — a test of parseAPIServerExecPath passes happily while
-// nothing routes /api/v1/... anywhere. So these tests assemble the
-// binary's own wiring functions and drive them over TCP+TLS.
+// verifies client certificates against the access authority. Testing
+// any one of those in isolation is the "helper tested, call site
+// unpinned" defect this repo keeps re-learning — a test of
+// parseAPIServerExecPath passes happily while nothing routes /api/v1/...
+// anywhere. So these tests assemble the binary's own wiring functions
+// and drive them over TCP+TLS.
 //
 // How "authentication succeeded" is asserted without a kube-apiserver:
-// the namespace allowlist gate runs AFTER authorization and BEFORE any
-// apiserver dial. A request that authenticates and then hits a denied
-// namespace returns 403; a request that fails authentication returns
-// 401. So 403 is positive evidence that the credential was accepted,
-// and the two verdicts are distinguishable without a cluster. One test
-// additionally uses an ALLOWED namespace and asserts the WebSocket
-// upgrade completes, which proves the path runs all the way to the
-// bridge on the certificate credential alone.
+// the scope check runs AFTER authentication and BEFORE any apiserver
+// dial. A certificate of the access authority for another pod returns
+// 403; a request without one returns 401; a request in scope that is not
+// a WebSocket upgrade returns 400 from the upgrader. One test drives the
+// WebSocket upgrade itself, which proves the path runs all the way to
+// the bridge on the access certificate alone.
 package main
 
 import (
@@ -35,9 +34,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,12 +49,13 @@ import (
 	wsruntime "github.com/openova-io/openova/core/cmd/k8s-ws-proxy/internal/runtime"
 )
 
+// The scope the rig's access certificate opens, as pki/issue/access-exec
+// names it: urn:openova:access:exec:<namespace>:<pod>:<container>.
 const (
-	testAllowedSubject = "guacd.guacamole.svc.cluster.local"
-	testIntruderCN     = "intruder.guacamole.svc.cluster.local"
-	testHMACSecret     = "shared-secret-for-tests"
-	testAllowedNS      = "catalyst-system"
-	testDeniedNS       = "kube-system"
+	testNS        = "acme"
+	testPod       = "api-7d9f"
+	testContainer = "main"
+	testScopeURI  = "urn:openova:access:exec:" + testNS + ":" + testPod + ":" + testContainer
 )
 
 // ── certificate helpers ───────────────────────────────────────────────
@@ -92,8 +92,7 @@ func newTestCA(t *testing.T, cn string) *testCA {
 	return &testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
-// issue mints a leaf signed by ca. serverNames non-empty ⇒ a serving
-// certificate (with SANs); otherwise a client-auth certificate.
+// issue mints a serving leaf signed by ca for serverNames and loopback.
 func (ca *testCA) issue(t *testing.T, cn string, serverNames []string) (certPEM, keyPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -106,13 +105,9 @@ func (ca *testCA) issue(t *testing.T, cn string, serverNames []string) (certPEM,
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-	}
-	if len(serverNames) > 0 {
-		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		tmpl.DNSNames = serverNames
-		tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
-	} else {
-		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     serverNames,
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -124,6 +119,32 @@ func (ca *testCA) issue(t *testing.T, cn string, serverNames []string) (certPEM,
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
+}
+
+// scoped mints a client certificate of ca named session-1 whose URI name
+// is scopeURI, as pki/issue/access-exec issues it.
+func (ca *testCA) scoped(t *testing.T, scopeURI string) *tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(scopeURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "session-1"},
+		URIs:         []*url.URL{u},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(5 * time.Minute),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func writeFile(t *testing.T, dir, name string, b []byte) string {
@@ -138,58 +159,45 @@ func writeFile(t *testing.T, dir, name string, b []byte) string {
 // ── the rig ───────────────────────────────────────────────────────────
 
 type rig struct {
-	srv      *httptest.Server
-	ca       *testCA
-	rogueCA  *testCA
-	allowed  tls.Certificate
-	intruder tls.Certificate
-	rogue    tls.Certificate
+	srv *httptest.Server
+	// serverCA is the chart's own authority: it signs the serving
+	// certificate and must open nothing.
+	serverCA *testCA
+	// accessCA is the access authority; its file is accessFile.
+	accessCA   *testCA
+	accessFile string
+	// access opens testScopeURI; chartScoped names the same scope but is
+	// signed by serverCA; rogue names it and is signed by neither.
+	access, chartScoped, rogue *tls.Certificate
 }
 
-// newRig assembles the binary's own wiring: buildTLSConfig over
-// on-disk PEM files, proxy.New with both credential legs, newMux as the
-// route table.
-func newRig(t *testing.T, allowedNamespaces []string) *rig {
+// newRig assembles the binary's own wiring: the config of LoadFromEnv's
+// shape, the access trust and verifier main builds, listenerTLS over
+// on-disk PEM files, proxy.New and newMux. withAuthority false leaves the
+// authority's file absent, as before cert-manager writes it.
+func newRig(t *testing.T, withAuthority bool) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	ca := newTestCA(t, "k8s-ws-proxy-test-ca")
-	rogueCA := newTestCA(t, "rogue-ca")
+	serverCA := newTestCA(t, "k8s-ws-proxy-ca")
+	accessCA := newTestCA(t, "pki intermediate")
 
-	srvCert, srvKey := ca.issue(t, "k8s-ws-proxy.catalyst-system.svc", []string{"localhost", "k8s-ws-proxy.catalyst-system.svc"})
+	srvCert, srvKey := serverCA.issue(t, "k8s-ws-proxy.catalyst-system.svc", []string{"localhost", "k8s-ws-proxy.catalyst-system.svc"})
 	cfg := wsruntime.Config{
 		TLSCertFile:        writeFile(t, dir, "tls.crt", srvCert),
 		TLSKeyFile:         writeFile(t, dir, "tls.key", srvKey),
-		TLSClientCAFile:    writeFile(t, dir, "ca.crt", ca.pem),
-		ClientCertSubjects: []string{testAllowedSubject},
+		AccessClientCAFile: filepath.Join(dir, "access-ca.crt"),
 	}
-	tlsCfg, err := buildTLSConfig(cfg)
+	if withAuthority {
+		writeFile(t, dir, "access-ca.crt", accessCA.pem)
+	}
+	trust := auth.NewAccessTrust(cfg.AccessClientCAFile)
+	tlsCfg, err := listenerTLS(cfg, trust)
 	if err != nil {
-		t.Fatalf("buildTLSConfig: %v", err)
-	}
-	// Pin the mode itself, not merely the downstream behaviour: an
-	// accidental switch to tls.NoClientCert would leave every assertion
-	// below passing for the wrong reason (no cert ever verified, HMAC
-	// carrying the tests).
-	if tlsCfg.ClientAuth != tls.VerifyClientCertIfGiven {
-		t.Fatalf("ClientAuth = %v, want VerifyClientCertIfGiven", tlsCfg.ClientAuth)
-	}
-	if tlsCfg.ClientCAs == nil {
-		t.Fatal("ClientCAs is nil — no chain could ever be verified")
-	}
-
-	hmacVerifier, err := auth.NewVerifier([]byte(testHMACSecret), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certVerifier, err := auth.NewCertVerifier(cfg.ClientCertSubjects)
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("listenerTLS: %v", err)
 	}
 	h, err := proxy.New(proxy.HandlerOptions{
-		Verifier:          hmacVerifier,
-		CertVerifier:      certVerifier,
-		RESTConfig:        &rest.Config{Host: "https://127.0.0.1:1"}, // unroutable on purpose
-		AllowedNamespaces: allowedNamespaces,
+		AccessVerifier: auth.NewAccessVerifier(trust, time.Now),
+		RESTConfig:     &rest.Config{Host: "https://127.0.0.1:1"}, // unroutable on purpose
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -200,22 +208,11 @@ func newRig(t *testing.T, allowedNamespaces []string) *rig {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
-	load := func(c, k []byte) tls.Certificate {
-		pair, err := tls.X509KeyPair(c, k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pair
-	}
-	aC, aK := ca.issue(t, testAllowedSubject, nil)
-	iC, iK := ca.issue(t, testIntruderCN, nil)
-	rC, rK := rogueCA.issue(t, testAllowedSubject, nil) // right NAME, wrong CA
-
 	return &rig{
-		srv: srv, ca: ca, rogueCA: rogueCA,
-		allowed:  load(aC, aK),
-		intruder: load(iC, iK),
-		rogue:    load(rC, rK),
+		srv: srv, serverCA: serverCA, accessCA: accessCA, accessFile: cfg.AccessClientCAFile,
+		access:      accessCA.scoped(t, testScopeURI),
+		chartScoped: serverCA.scoped(t, testScopeURI),
+		rogue:       newTestCA(t, "rogue").scoped(t, testScopeURI),
 	}
 }
 
@@ -223,15 +220,15 @@ func newRig(t *testing.T, allowedNamespaces []string) *rig {
 // Certificates — is deliberate: Go's TLS client filters Certificates
 // against the certificate_authorities the server advertises in its
 // CertificateRequest, and silently sends NOTHING when nothing matches.
-// That filtering made the untrusted-CA control pass for the wrong
-// reason (the certificate was never transmitted, so the request was
-// denied as "no credential" rather than as "bad chain"). Returning the
-// certificate from the callback bypasses the filter, so the SERVER is
-// the thing being tested.
+// That filtering would make the untrusted-CA controls pass for the wrong
+// reason (the certificate never transmitted, so the request denied as
+// "no credential" rather than as "bad chain"). Returning the certificate
+// from the callback bypasses the filter, so the SERVER is the thing
+// being tested.
 func (r *rig) clientTLS(clientCert *tls.Certificate) *tls.Config {
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(r.ca.pem)
-	tc := &tls.Config{RootCAs: pool, ServerName: "localhost"}
+	pool.AppendCertsFromPEM(r.serverCA.pem)
+	tc := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: "localhost"}
 	if clientCert != nil {
 		tc.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return clientCert, nil
@@ -247,6 +244,21 @@ func (r *rig) client(clientCert *tls.Certificate) *http.Client {
 	}
 }
 
+// status is the HTTP status of a GET of path with clientCert, or 0 when
+// the TLS handshake failed.
+func (r *rig) status(t *testing.T, clientCert *tls.Certificate, path string) int {
+	t.Helper()
+	resp, err := r.client(clientCert).Get(r.srv.URL + path)
+	if err != nil {
+		if !strings.Contains(err.Error(), "certificate") && !strings.Contains(err.Error(), "tls:") {
+			t.Fatalf("connection failed, but not for a TLS certificate reason: %v", err)
+		}
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
+
 // guacdPath is the URL guacd builds and cannot be told not to build:
 // guacamole-server 1.5.5 src/protocols/kubernetes/url.c writes
 // "/api/v1/namespaces/%s/pods/%s/exec" and appends the query itself.
@@ -254,92 +266,75 @@ func guacdPath(ns, pod string) string {
 	return "/api/v1/namespaces/" + ns + "/pods/" + pod + "/exec"
 }
 
+// inScope is the guacd path of the rig's scope.
+var inScope = guacdPath(testNS, testPod) + "?container=" + testContainer
+
 // ── the assertions ────────────────────────────────────────────────────
 
-// TestMTLS_AllowedClientCert_Authenticates is the load-bearing positive:
-// a client certificate ALONE, with no X-Catalyst-HMAC header anywhere,
-// gets past authorization. 403 (namespace denied) is the proof — the
-// namespace gate is downstream of authorization, so reaching it means
-// the credential was accepted.
-func TestMTLS_AllowedClientCert_Authenticates(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
-	resp, err := r.client(&r.allowed).Get(r.srv.URL + guacdPath(testDeniedNS, "some-pod") + "?command=%2Fbin%2Fsh&stdin=true&stdout=true&tty=true")
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 (authenticated, then namespace-denied). 401 means the certificate was NOT accepted", resp.StatusCode)
+// TestAccess_InScope_Authenticates is the load-bearing positive: the
+// access certificate ALONE, with no header anywhere, gets past
+// authentication and the scope check; the plain GET is then refused by
+// the WebSocket upgrader (400), which runs after both.
+func TestAccess_InScope_Authenticates(t *testing.T) {
+	r := newRig(t, true)
+	if got := r.status(t, r.access, inScope); got != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (authenticated, in scope, not an upgrade)", got)
 	}
 }
 
-// TestMTLS_IntruderCert_Denied is THE control: a certificate issued by
-// the SAME CA the proxy trusts, presented over the same handshake, with
-// a subject that is not allowlisted. It shares every suspect property
-// with the accepted certificate except identity, so a proxy that
-// "accepts everything with a valid chain" fails here while passing the
-// positive test above.
-func TestMTLS_IntruderCert_Denied(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
-	resp, err := r.client(&r.intruder).Get(r.srv.URL + guacdPath(testDeniedNS, "some-pod"))
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401 — a chain-valid certificate with a non-allowlisted subject must NOT authenticate", resp.StatusCode)
+// TestAccess_OutOfScope_Forbidden — the same certificate for another pod
+// of the same namespace: authenticated, then refused by its scope.
+func TestAccess_OutOfScope_Forbidden(t *testing.T) {
+	r := newRig(t, true)
+	if got := r.status(t, r.access, guacdPath(testNS, "api-0000")+"?container="+testContainer); got != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 for a pod the certificate does not name", got)
 	}
 }
 
-// TestMTLS_RogueCA_FailsHandshake — a certificate carrying the exact
-// allowlisted CommonName but signed by a CA the proxy does not trust,
-// and FORCED onto the wire (see clientTLS). Rejected by the TLS stack
-// before any handler runs, so the subject allowlist is never the only
-// thing standing between a forged name and a session.
-func TestMTLS_RogueCA_FailsHandshake(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
-	resp, err := r.client(&r.rogue).Get(r.srv.URL + guacdPath(testDeniedNS, "some-pod"))
-	if err == nil {
-		defer resp.Body.Close()
-		t.Fatalf("handshake succeeded (status %d) with a certificate from an untrusted CA carrying the allowlisted CN",
-			resp.StatusCode)
-	}
-	if !strings.Contains(err.Error(), "certificate") && !strings.Contains(err.Error(), "tls:") {
-		t.Fatalf("connection failed, but not for a TLS certificate reason: %v", err)
+// TestAccess_ChartAuthority_FailsHandshake is THE control: a certificate
+// of the chart's own authority (the one that signs the serving
+// certificate) naming the very scope the access certificate names. The
+// listener trusts the access authority only, so it never reaches a
+// handler, whatever its subject or URI names say.
+func TestAccess_ChartAuthority_FailsHandshake(t *testing.T) {
+	r := newRig(t, true)
+	if got := r.status(t, r.chartScoped, inScope); got != 0 {
+		t.Fatalf("status = %d, want a failed handshake: the chart's authority opens nothing", got)
 	}
 }
 
-// TestMTLS_NoCredentialAtAll_Denied — TLS, no client certificate, no
-// HMAC headers. Enabling TLS must not make the endpoint open.
-func TestMTLS_NoCredentialAtAll_Denied(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
-	resp, err := r.client(nil).Get(r.srv.URL + guacdPath(testDeniedNS, "some-pod"))
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401 for a request carrying no credential at all", resp.StatusCode)
+// TestAccess_RogueCA_FailsHandshake — the scope named by a certificate of
+// an authority the proxy does not know, FORCED onto the wire (see
+// clientTLS): rejected by the TLS stack before any handler runs.
+func TestAccess_RogueCA_FailsHandshake(t *testing.T) {
+	r := newRig(t, true)
+	if got := r.status(t, r.rogue, inScope); got != 0 {
+		t.Fatalf("status = %d, want a failed handshake for an unknown authority", got)
 	}
 }
 
-// TestMTLS_HMACStillWorks_NoRegression — the original credential, over
-// the new TLS listener, with no client certificate. The mTLS leg is
-// additive; this is the regression guard that says so.
-func TestMTLS_HMACStillWorks_NoRegression(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
-	path := "/proxy/exec/" + testDeniedNS + "/web/web"
-	now := time.Now().Unix()
-	req, _ := http.NewRequest(http.MethodGet, r.srv.URL+path, nil)
-	req.Header.Set(auth.HeaderTimestamp, strconv.FormatInt(now, 10))
-	req.Header.Set(auth.HeaderHMAC, auth.ComputeHex([]byte(testHMACSecret), now, path))
-	resp, err := r.client(nil).Do(req)
-	if err != nil {
-		t.Fatalf("request: %v", err)
+// TestAccess_NoCredential_Denied — TLS, no client certificate: 401.
+func TestAccess_NoCredential_Denied(t *testing.T) {
+	r := newRig(t, true)
+	if got := r.status(t, nil, inScope); got != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 for a request carrying no credential", got)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 — the HMAC credential must still authenticate", resp.StatusCode)
+}
+
+// TestAccess_AuthorityWrittenAfterStart — cert-manager may write the
+// authority's file after the proxy started: while it is absent every
+// presented certificate fails the handshake; once written, the next
+// handshake trusts it, with no restart.
+func TestAccess_AuthorityWrittenAfterStart(t *testing.T) {
+	r := newRig(t, false)
+	if got := r.status(t, r.access, inScope); got != 0 {
+		t.Fatalf("status = %d, want a failed handshake while the authority's file is absent", got)
+	}
+	if err := os.WriteFile(r.accessFile, r.accessCA.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.status(t, r.access, inScope); got != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 once the authority's file is written", got)
 	}
 }
 
@@ -348,98 +343,96 @@ func TestMTLS_HMACStillWorks_NoRegression(t *testing.T) {
 // /api/v1/... to the handler; this asserts the route table itself, and
 // it is the assertion that fails if someone removes the mux.Handle line.
 func TestMux_RoutesAPIServerShapedPath(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
+	r := newRig(t, true)
 	// No credential ⇒ 401 from the exec handler. A path that reached no
 	// handler at all would 404 from the mux instead, so 401 proves the
 	// route exists AND lands on the exec handler.
-	resp, err := r.client(nil).Get(r.srv.URL + guacdPath(testDeniedNS, "some-pod"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	got := r.status(t, nil, guacdPath(testNS, testPod))
+	if got == http.StatusNotFound {
 		t.Fatal("mux returned 404 for the apiserver-shaped path — the route is not registered")
 	}
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401 from the exec handler", resp.StatusCode)
+	if got != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 from the exec handler", got)
 	}
 
-	// …and the health endpoints still answer, so the new route did not
-	// shadow them.
+	// …and the health endpoints answer over TLS with no certificate,
+	// which is what the kubelet's HTTPS probes present.
 	for _, p := range []string{"/healthz", "/readyz"} {
-		hr, err := r.client(nil).Get(r.srv.URL + p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hr.Body.Close()
-		if hr.StatusCode != http.StatusOK {
-			t.Fatalf("%s = %d, want 200", p, hr.StatusCode)
+		if got := r.status(t, nil, p); got != http.StatusOK {
+			t.Fatalf("%s = %d, want 200", p, got)
 		}
 	}
 }
 
-// TestMTLS_ReachesWebSocketUpgrade drives the whole path on the
-// certificate credential alone: guacd's URL shape, guacd's subprotocol
+// TestAccess_ReachesWebSocketUpgrade drives the whole path on the access
+// certificate alone: guacd's URL shape, guacd's subprotocol
 // (v4.channel.k8s.io, guacamole-server 1.5.5 kubernetes.h
-// GUAC_KUBERNETES_LWS_PROTOCOL), an allowed namespace, and no HMAC
-// header. A 101 upgrade means authorization, namespace policy and
-// subprotocol negotiation all succeeded — everything up to the
-// apiserver dial, which is deliberately unroutable here.
-func TestMTLS_ReachesWebSocketUpgrade(t *testing.T) {
-	r := newRig(t, []string{testAllowedNS})
+// GUAC_KUBERNETES_LWS_PROTOCOL) and no header. A 101 upgrade means
+// authentication, the scope check and subprotocol negotiation all
+// succeeded — everything up to the apiserver dial, which is deliberately
+// unroutable here.
+func TestAccess_ReachesWebSocketUpgrade(t *testing.T) {
+	r := newRig(t, true)
 	dialer := websocket.Dialer{
 		Subprotocols:     []string{"v4.channel.k8s.io"},
-		TLSClientConfig:  r.clientTLS(&r.allowed),
+		TLSClientConfig:  r.clientTLS(r.access),
 		HandshakeTimeout: 10 * time.Second,
 	}
-	wsURL := "wss" + strings.TrimPrefix(r.srv.URL, "https") +
-		guacdPath(testAllowedNS, "k8s-ws-proxy") + "?command=%2Fbin%2Fsh&stdin=true&stdout=true&tty=true"
+	wsURL := "wss" + strings.TrimPrefix(r.srv.URL, "https") + inScope + "&command=%2Fbin%2Fsh&stdin=true&stdout=true&tty=true"
 	conn, resp, err := dialer.Dial(wsURL, nil)
 	if err != nil {
 		code := 0
 		if resp != nil {
 			code = resp.StatusCode
 		}
-		t.Fatalf("ws dial over mTLS failed: %v (http status %d)", err, code)
+		t.Fatalf("ws dial with the access certificate failed: %v (http status %d)", err, code)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if got := conn.Subprotocol(); got != "v4.channel.k8s.io" {
 		t.Fatalf("subprotocol = %q, want v4.channel.k8s.io (what guacd requests)", got)
 	}
 }
 
-// TestBuildTLSConfig_NoClientCA_LeavesClientAuthOff — without a CA
-// bundle the proxy must not pretend to verify anything.
-func TestBuildTLSConfig_NoClientCA_LeavesClientAuthOff(t *testing.T) {
+// TestListenerTLS_ClientCAsNeverNil — the pool the listener verifies
+// against is never nil, at start or per handshake: a nil pool makes the
+// TLS stack verify presented certificates against the host's system
+// roots, which would let any public CA's client certificate through.
+func TestListenerTLS_ClientCAsNeverNil(t *testing.T) {
 	dir := t.TempDir()
 	ca := newTestCA(t, "ca")
 	c, k := ca.issue(t, "srv", []string{"localhost"})
 	cfg := wsruntime.Config{
-		TLSCertFile: writeFile(t, dir, "tls.crt", c),
-		TLSKeyFile:  writeFile(t, dir, "tls.key", k),
+		TLSCertFile:        writeFile(t, dir, "tls.crt", c),
+		TLSKeyFile:         writeFile(t, dir, "tls.key", k),
+		AccessClientCAFile: filepath.Join(dir, "absent.crt"),
 	}
-	tlsCfg, err := buildTLSConfig(cfg)
+	tlsCfg, err := listenerTLS(cfg, auth.NewAccessTrust(cfg.AccessClientCAFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tlsCfg.ClientAuth != tls.NoClientCert || tlsCfg.ClientCAs != nil {
-		t.Fatalf("ClientAuth=%v ClientCAs!=nil=%v — client-cert verification must stay off without a CA bundle",
-			tlsCfg.ClientAuth, tlsCfg.ClientCAs != nil)
+	perHandshake, err := tlsCfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*tls.Config{"listener": tlsCfg, "handshake": perHandshake} {
+		if c.ClientAuth != tls.VerifyClientCertIfGiven {
+			t.Errorf("%s: ClientAuth = %v, want VerifyClientCertIfGiven", name, c.ClientAuth)
+		}
+		if c.ClientCAs == nil {
+			t.Errorf("%s: ClientCAs is nil — the system roots would verify client certificates", name)
+		}
 	}
 }
 
-// TestBuildTLSConfig_UnusableCA_Fails — an empty or non-PEM CA file must
-// fail startup rather than produce an empty pool that verifies nothing.
-func TestBuildTLSConfig_UnusableCA_Fails(t *testing.T) {
+// TestBuildTLSConfig_UnusableKeypair_Fails — a missing or non-PEM server
+// keypair must fail startup.
+func TestBuildTLSConfig_UnusableKeypair_Fails(t *testing.T) {
 	dir := t.TempDir()
-	ca := newTestCA(t, "ca")
-	c, k := ca.issue(t, "srv", []string{"localhost"})
 	cfg := wsruntime.Config{
-		TLSCertFile:     writeFile(t, dir, "tls.crt", c),
-		TLSKeyFile:      writeFile(t, dir, "tls.key", k),
-		TLSClientCAFile: writeFile(t, dir, "ca.crt", []byte("not a certificate")),
+		TLSCertFile: writeFile(t, dir, "tls.crt", []byte("not a certificate")),
+		TLSKeyFile:  writeFile(t, dir, "tls.key", []byte("not a key")),
 	}
 	if _, err := buildTLSConfig(cfg); err == nil {
-		t.Fatal("buildTLSConfig accepted a CA file containing no certificate")
+		t.Fatal("buildTLSConfig accepted a keypair file containing no certificate")
 	}
 }

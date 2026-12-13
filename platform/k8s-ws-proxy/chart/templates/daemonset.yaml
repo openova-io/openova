@@ -1,5 +1,4 @@
 {{- if .Values.k8sWsProxy.enabled -}}
-{{- $access := and (include "bp-k8s-ws-proxy.tlsEnabled" .) (.Values.k8sWsProxy.accessClientCA | default dict).enabled -}}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -35,90 +34,47 @@ spec:
         - name: k8s-ws-proxy
           image: {{ include "bp-k8s-ws-proxy.image" . | quote }}
           imagePullPolicy: {{ .Values.k8sWsProxy.image.pullPolicy }}
+          # One listener, TLS. The access certificate is the only credential.
           ports:
-            - name: http
-              containerPort: {{ .Values.k8sWsProxy.port }}
-              protocol: TCP
-            {{- if include "bp-k8s-ws-proxy.tlsEnabled" . }}
             - name: https
               containerPort: {{ .Values.k8sWsProxy.tls.port }}
               protocol: TCP
-            {{- end }}
           env:
-            - name: WS_PROXY_LISTEN_ADDR
-              value: ":{{ .Values.k8sWsProxy.port }}"
-            - name: SHARED_SECRET_FILE
-              value: /etc/k8s-ws-proxy/secret/{{ .Values.k8sWsProxy.hmacSecret.key }}
-            - name: HMAC_SKEW_SECONDS
-              value: {{ .Values.k8sWsProxy.hmacSkewSeconds | quote }}
-            - name: TMUX_CASCADE
-              value: {{ .Values.k8sWsProxy.tmuxCascade | quote }}
-            {{- if .Values.k8sWsProxy.allowedNamespaces }}
-            - name: ALLOWED_NAMESPACES
-              value: {{ join "," .Values.k8sWsProxy.allowedNamespaces | quote }}
-            {{- end }}
-            - name: LOG_LEVEL
-              value: {{ .Values.k8sWsProxy.logLevel | quote }}
-            {{- if .Values.k8sWsProxy.podAliasLabel }}
-            # #5991 — lets a caller name a WORKLOAD in the pod position of
-            # the exec URL. A Guacamole connection is a stored row read on
-            # every click; a literal Deployment/DaemonSet pod name in that
-            # row goes stale at the next rollout, so the seeded connection
-            # would render and then 404 on click.
-            - name: POD_ALIAS_LABEL
-              value: {{ .Values.k8sWsProxy.podAliasLabel | quote }}
-            {{- end }}
-            # Downward API — used ONLY to prefer the node-local Pod when a
-            # workload name resolves to several. Never affects eligibility.
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            {{- if include "bp-k8s-ws-proxy.tlsEnabled" . }}
             - name: TLS_LISTEN_ADDR
               value: ":{{ .Values.k8sWsProxy.tls.port }}"
             - name: TLS_CERT_FILE
               value: /etc/k8s-ws-proxy/tls/tls.crt
             - name: TLS_KEY_FILE
               value: /etc/k8s-ws-proxy/tls/tls.key
-            - name: TLS_CLIENT_CA_FILE
-              value: /etc/k8s-ws-proxy/tls/ca.crt
-            # The mTLS credential leg is OFF unless this allowlist is
-            # non-empty — turning TLS on never by itself opens a second
-            # way to authenticate. Same source as the client
-            # Certificate's commonName (templates/certs.yaml).
-            - name: CLIENT_CERT_ALLOWED_SUBJECTS
-              value: {{ include "bp-k8s-ws-proxy.clientSubject" . | quote }}
-            {{- if $access }}
             # ACC-104: the access authority, read again when it changes.
             - name: TLS_ACCESS_CLIENT_CA_FILE
               value: /etc/k8s-ws-proxy/access/ca.crt
-            {{- end }}
-            {{- end }}
+            - name: TMUX_CASCADE
+              value: {{ .Values.k8sWsProxy.tmuxCascade | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.k8sWsProxy.logLevel | quote }}
           volumeMounts:
-            - name: hmac-secret
-              mountPath: /etc/k8s-ws-proxy/secret
-              readOnly: true
-            {{- if include "bp-k8s-ws-proxy.tlsEnabled" . }}
             - name: server-tls
               mountPath: /etc/k8s-ws-proxy/tls
               readOnly: true
-            {{- if $access }}
             - name: access-trust
               mountPath: /etc/k8s-ws-proxy/access
               readOnly: true
-            {{- end }}
-            {{- end }}
+          # The listener asks for a client certificate but does not require
+          # one, so the kubelet's probe reaches /healthz and /readyz without
+          # one; an exec path still needs the access certificate.
           livenessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: https
+              scheme: HTTPS
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /readyz
-              port: http
+              port: https
+              scheme: HTTPS
             initialDelaySeconds: 2
             periodSeconds: 5
           resources:
@@ -126,27 +82,19 @@ spec:
           securityContext:
             {{- toYaml .Values.k8sWsProxy.containerSecurityContext | nindent 12 }}
       volumes:
-        - name: hmac-secret
-          secret:
-            secretName: {{ include "bp-k8s-ws-proxy.hmacSecretName" . }}
-        {{- if include "bp-k8s-ws-proxy.tlsEnabled" . }}
         # NOT optional. The binary refuses to start when TLS_CERT_FILE is
-        # set and unreadable, so an optional mount would trade a visible
-        # ContainerCreating for a CrashLoop with a config error — and the
-        # Certificate is created by this same release.
+        # unreadable, so an optional mount would trade a visible
+        # ContainerCreating for a CrashLoop with a config error.
         - name: server-tls
           secret:
             secretName: {{ include "bp-k8s-ws-proxy.serverCertificate" . }}
-        {{- if $access }}
-        # Optional: where pki/ holds no intermediate it is never issued and the
-        # other legs still serve; the binary reads it at each handshake.
+        # Optional: where pki/ holds no intermediate it is never issued and
+        # the proxy accepts no client; the binary reads it at each handshake.
         - name: access-trust
           secret:
-            secretName: {{ printf "%s-access-trust" (include "bp-k8s-ws-proxy.workloadName" .) }}
+            secretName: {{ include "bp-k8s-ws-proxy.accessTrust" . }}
             optional: true
             items:
               - key: ca.crt
                 path: ca.crt
-        {{- end }}
-        {{- end }}
 {{- end }}

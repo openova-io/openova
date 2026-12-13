@@ -51,11 +51,11 @@ spec:
             A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
-  # internal-only — proxied by catalyst-api; not exposed via Gateway.
+  # internal-only — reached by session pods over TLS; not exposed via Gateway.
   endpoints: []
 
   # ── G117.4 + G117.5: SSO ───────────────────────────────────────────────
-  # No direct user-facing surface; HMAC-signed upstream auth (not OIDC).
+  # No direct user-facing surface; access-certificate auth over TLS (not OIDC).
   # Realm declared for admission-webhook completeness.
   sso:
     realm: sovereign
