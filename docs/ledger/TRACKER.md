@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T06:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T06:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -316,6 +316,7 @@ flowchart LR
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
+| 2026-12-13T06:38 | [#10359](https://github.com/openova-io/openova/pull/10359) | #10358 | refactor(billing): checkout is paid from credit only; the ca |
 | 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:24 | [#10354](https://github.com/openova-io/openova/pull/10354) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T12:42 | [#10327](https://github.com/openova-io/openova/pull/10327) | #7087 | docs(ledger): plan update |
 | 2026-12-12T13:15 | [#10326](https://github.com/openova-io/openova/pull/10326) | #10325 | feat(access): live observation of a session still recording, |
 | 2026-12-12T11:20 | [#10324](https://github.com/openova-io/openova/pull/10324) | #7087 | docs(ledger): plan update |
-| 2026-12-12T10:59 | [#10323](https://github.com/openova-io/openova/pull/10323) | #7087 | docs(ledger): plan update |
 
 ---
 
