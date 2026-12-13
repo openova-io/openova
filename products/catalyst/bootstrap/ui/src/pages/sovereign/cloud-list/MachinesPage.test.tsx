@@ -17,12 +17,16 @@
  * INF-340: ownership and inventory health.
  *
  *   - The sources panel shows each source's type and last enumeration; a held
- *     source shows its numbers and that a Git commit releases it, an
- *     incomplete enumeration its unreadable scopes, a source not yet
- *     enumerated says so. The page has no button.
+ *     source shows its numbers and that a Git commit releases it by the held
+ *     enumeration's id (older than the last one), an incomplete enumeration
+ *     its unreadable scopes, a source not yet enumerated says so. On more
+ *     regions the cards sort by region and name it; with no source the panel
+ *     says so. The page has no button.
  *   - A quarantined machine names its reason and that runs are blocked; a
  *     condition Quarantined that is False marks nothing. The health filter
- *     keeps exactly the unmanaged, the stale or the quarantined machines.
+ *     keeps exactly the unmanaged, the stale (not the Retired) or the
+ *     quarantined machines, combines with the facets, and counts every
+ *     machine whatever filter is set.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -111,7 +115,8 @@ beforeEach(() => {
   ]
   sources = [
     holdSource('nodes', 'True', 'nodes', {
-      lastEnumeration: { id: 'enum-7', startedAt: '2026-12-03T00:00:01Z', finishedAt: '2026-12-03T00:00:04Z', complete: true, sightings: 2, created: 0, markedStale: 0, scopes: [{ name: 'nodes', readable: true, count: 2 }] },
+      // The hold stays on enum-7 while a later enumeration (enum-8) ran: the release names the hold's id, not the last one.
+      lastEnumeration: { id: 'enum-8', startedAt: '2026-12-03T01:00:01Z', finishedAt: '2026-12-03T01:00:04Z', complete: true, sightings: 2, created: 0, markedStale: 0, scopes: [{ name: 'nodes', readable: true, count: 2 }] },
       held: { enumerationId: 'enum-7', wouldMarkStale: 10, live: 12, since: '2026-12-03T00:00:05Z' },
     }),
     holdSource('declared', 'False', 'declared', {
@@ -219,14 +224,14 @@ describe('INF-340 — ownership and inventory health', () => {
     return [part('machines-source-name'), part('machines-source-type'), part('machines-source-enumeration'), part('machines-source-unreadable'), part('machines-source-held')]
   }
 
-  it('the sources panel shows a held source with its numbers, the unreadable scopes and a source not yet enumerated, and no button', async () => {
+  it('the sources panel shows a held source with its numbers, the unreadable scopes and a source not yet enumerated, and no button; on more regions it sorts by and names the region; with no source it says so', async () => {
     renderPage()
     await screen.findByTestId('machines-table')
     expect(screen.getAllByTestId('machines-source').map((c) => c.getAttribute('data-source'))).toEqual([`${NS}/cloud`, `${NS}/declared`, `${NS}/nodes`])
     expect(card('nodes')).toEqual([
       `${NS}/nodes`,
       'type nodes',
-      'Last enumeration enum-7 finished 2026-12-03T00:00:04Z: complete, 2 sightings, 0 created, 0 marked stale.',
+      'Last enumeration enum-8 finished 2026-12-03T01:00:04Z: complete, 2 sightings, 0 created, 0 marked stale.',
       'Unreadable scopes: none.',
       'Sweep held since 2026-12-03T00:00:05Z: enumeration enum-7 would mark 10 of 12 live machines stale. It is released by a Git commit that sets spec.stale.releaseHoldFor to enum-7 on this source.',
     ])
@@ -241,35 +246,70 @@ describe('INF-340 — ownership and inventory health', () => {
     expect(screen.getAllByRole('status').map((s) => s.getAttribute('data-testid'))).toEqual(['machines-source-held'])
     expect(screen.queryByTestId('machines-source-region')).toBeNull()
     expect(screen.queryAllByRole('button')).toEqual([])
+
+    // Two regions, given out of order: the cards sort by region first, then by name, and each names its region.
+    const [nodes, , cloud] = sources as object[]
+    sources = [{ ...cloud, cluster: `${DEP}-me-east-215-b` }, { ...nodes, cluster: `${DEP}-me-east-215-b` }, { ...nodes, cluster: `${DEP}-me-east-215-a` }]
+    cleanup()
+    resetLiveStreams()
+    renderPage()
+    await screen.findByTestId('machines-table')
+    const regional = screen.getAllByTestId('machines-source').map((c) => [c.getAttribute('data-source'), within(c).queryByTestId('machines-source-region')?.textContent ?? null])
+    expect(regional).toEqual([
+      [`${NS}/nodes`, 'me-east-215-a'],
+      [`${NS}/cloud`, 'me-east-215-b'],
+      [`${NS}/nodes`, 'me-east-215-b'],
+    ])
+
+    // No MachineSource at all: the panel says so and shows no card.
+    sources = []
+    cleanup()
+    resetLiveStreams()
+    renderPage()
+    await screen.findByTestId('machines-table')
+    expect(screen.getByTestId('machines-sources-empty').textContent).toBe('No MachineSource objects on this Sovereign.')
+    expect(screen.queryAllByTestId('machines-source')).toEqual([])
   })
 
   it('a quarantined machine names its reason and that runs are blocked; the health filter keeps the unmanaged, stale or quarantined ones', async () => {
     const message = 'the primary address 10.0.0.9 is shared by the Machines catalyst-infra/vm-e, catalyst-infra/vm-f'
+    const serial = 'the serial SN-1 is shared by the Machines catalyst-infra/appl-f, catalyst-infra/appl-g'
+    // Each health kind counts a different number (unmanaged 3, stale 1, quarantined 2); the Retired appl-f is not
+    // stale, and host-c's condition Quarantined is False.
     machines = [
       ...machines.slice(0, 2),
       machine('host-c', 'host', 'unmanaged', 'Active', { conditions: [quarantined('DuplicateIdentity', 'cleared', 'False')] }),
-      machine('vm-e', 'virtual-machine', 'adopted', 'Active', { primaryAddress: '10.0.0.9', conditions: [{ type: 'Ready', status: 'True' }, quarantined('AddressConflict', message)] }),
+      machine('vm-e', 'virtual-machine', 'unmanaged', 'Active', { primaryAddress: '10.0.0.9', conditions: [{ type: 'Ready', status: 'True' }, quarantined('AddressConflict', message)] }),
+      machine('appl-f', 'appliance', 'unmanaged', 'Retired', { conditions: [quarantined('DuplicateIdentity', serial)] }),
     ]
     renderPage()
     await screen.findByTestId('machines-table')
     const rows = () => screen.getAllByTestId(/^machines-row-/).map((r) => r.getAttribute('data-testid'))
     const footer = () => screen.getByTestId('machines-table').parentElement?.lastElementChild?.textContent
+    const options = () => within(screen.getByTestId('machines-facet-health')).getAllByRole('option').map((o) => o.textContent)
+    const counts = ['All (5)', 'unmanaged (3)', 'stale (1)', 'quarantined (2)']
     expect(cells('vm-e')[9]).toBe(`Quarantined (AddressConflict): runs are blocked. ${message}`)
+    expect(cells('appl-f')[9]).toBe(`Quarantined (DuplicateIdentity): runs are blocked. ${serial}`)
     expect([cells('host-c')[9], cells('node-a')[9], cells('vm-b')[9]]).toEqual(['—', '—', '—'])
-    const options = within(screen.getByTestId('machines-facet-health')).getAllByRole('option').map((o) => o.textContent)
-    expect(options).toEqual(['All (4)', 'unmanaged (1)', 'stale (1)', 'quarantined (1)'])
+    expect(options()).toEqual(counts)
     fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: 'unmanaged' } })
-    expect(rows()).toEqual(['machines-row-host-c'])
+    expect(rows()).toEqual(['machines-row-appl-f', 'machines-row-host-c', 'machines-row-vm-e'])
     fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: 'stale' } })
     expect(rows()).toEqual(['machines-row-vm-b'])
     fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: 'quarantined' } })
+    expect(rows()).toEqual(['machines-row-appl-f', 'machines-row-vm-e'])
+    expect(footer()).toBe('2 of 5 machines')
+    fireEvent.change(screen.getByTestId('machines-facet-phase'), { target: { value: 'Active' } })
     expect(rows()).toEqual(['machines-row-vm-e'])
-    expect(footer()).toBe('1 of 4 machines')
-    fireEvent.change(screen.getByTestId('machines-facet-ownership'), { target: { value: 'unmanaged' } })
+    expect(footer()).toBe('1 of 5 machines')
+    // The counts are of every machine, whatever filter is set.
+    expect(options()).toEqual(counts)
+    fireEvent.change(screen.getByTestId('machines-facet-ownership'), { target: { value: 'declared' } })
     expect(screen.getByTestId('machines-empty').textContent).toBe('No machine matches the filters.')
     fireEvent.change(screen.getByTestId('machines-facet-ownership'), { target: { value: '' } })
+    fireEvent.change(screen.getByTestId('machines-facet-phase'), { target: { value: '' } })
     fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: '' } })
-    expect(rows()).toEqual(['machines-row-host-c', 'machines-row-node-a', 'machines-row-vm-b', 'machines-row-vm-e'])
+    expect(rows()).toEqual(['machines-row-appl-f', 'machines-row-host-c', 'machines-row-node-a', 'machines-row-vm-b', 'machines-row-vm-e'])
     expect(screen.queryAllByRole('button')).toEqual([])
   })
 })

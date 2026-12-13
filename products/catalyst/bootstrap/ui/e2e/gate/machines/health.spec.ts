@@ -37,15 +37,14 @@ function expectedCard(s: Obj): string[] {
   const e = s.status?.lastEnumeration
   const h = s.status?.held
   const enumeration = e
-    ? `Last enumeration ${e.id ?? NONE} finished ${e.finishedAt ?? NONE}: ${e.complete ? 'complete' : 'incomplete'}, ${e.sightings ?? 0} sightings, ${e.created ?? 0} created, ${e.markedStale ?? 0} marked stale.`
+    ? `Last enumeration ${e.id} finished ${e.finishedAt}: ${e.complete ? 'complete' : 'incomplete'}, ${e.sightings} sightings, ${e.created} created, ${e.markedStale} marked stale.`
     : 'No enumeration yet.'
-  const scopes = (e?.scopes ?? []).filter((x) => !x.readable).map((x) => (x.error ? `${x.name ?? ''} (${x.error})` : (x.name ?? '')))
+  const scopes = (e?.scopes ?? []).filter((x) => !x.readable).map((x) => (x.error ? `${x.name} (${x.error})` : x.name))
   const unreadable = e ? `Unreadable scopes: ${scopes.join('; ') || 'none'}.` : ''
-  const id = h?.enumerationId ?? ''
   const held = h
-    ? `Sweep held since ${h.since ?? NONE}: enumeration ${id} would mark ${h.wouldMarkStale ?? 0} of ${h.live ?? 0} live machines stale. It is released by a Git commit that sets spec.stale.releaseHoldFor to ${id} on this source.`
+    ? `Sweep held since ${h.since}: enumeration ${h.enumerationId} would mark ${h.wouldMarkStale} of ${h.live} live machines stale. It is released by a Git commit that sets spec.stale.releaseHoldFor to ${h.enumerationId} on this source.`
     : ''
-  return [`${s.metadata.namespace ?? ''}/${s.metadata.name}`, `type ${s.spec?.type || NONE}`, enumeration, unreadable, held].map(flat)
+  return [`${s.metadata.namespace ?? ''}/${s.metadata.name}`, `type ${s.spec?.type ?? ''}`, enumeration, unreadable, held].map(flat)
 }
 
 /** A text with its runs of white space made one space, as the card texts are read from the page. */

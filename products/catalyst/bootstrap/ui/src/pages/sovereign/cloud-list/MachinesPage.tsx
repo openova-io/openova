@@ -186,7 +186,7 @@ export function MachinesPage() {
       keyOf(a.cluster, a.metadata?.namespace, a.metadata?.name).localeCompare(keyOf(b.cluster, b.metadata?.namespace, b.metadata?.name)),
     )
     const holds = data.sources.filter((s) => (s.status?.conditions ?? []).some((c) => c.type === 'StaleHold' && c.status === 'True'))
-    return { machines, holds, report: (kind: string, m: Item) => reports.get(`${kind}#${keyOf(m.cluster, m.metadata?.namespace, m.metadata?.name)}`) }
+    return { machines, sources: data.sources, holds, report: (kind: string, m: Item) => reports.get(`${kind}#${keyOf(m.cluster, m.metadata?.namespace, m.metadata?.name)}`) }
   }, [q.data])
 
   const shown = (view?.machines ?? []).filter(
@@ -218,7 +218,7 @@ export function MachinesPage() {
         q.error ? null : <div className={box}>Loading machines…</div>
       ) : (
         <>
-          <MachineSourcesPanel sources={q.data?.sources ?? []} />
+          <MachineSourcesPanel sources={view.sources} />
           <div className="mb-3 flex flex-wrap gap-4">
             {FACETS.map((f) => (
               <label key={f.key} className="inline-flex items-center gap-2 text-sm text-[var(--color-text-dim)]">

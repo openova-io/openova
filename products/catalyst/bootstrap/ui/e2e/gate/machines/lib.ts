@@ -39,17 +39,17 @@ export interface Obj {
     os?: { family?: string; version?: string }
     sbom?: { collectedAt?: string }
     conditions?: Array<{ type?: string; status?: string; reason?: string; message?: string }>
-    /** Of a MachineSource (INF-340): its last enumeration and the sweep it holds. */
+    /** Of a MachineSource (INF-340): its last enumeration and the sweep it holds; the fields the inventory always writes are required. */
     lastEnumeration?: {
-      id?: string
-      finishedAt?: string
-      complete?: boolean
-      sightings?: number
-      created?: number
-      markedStale?: number
-      scopes?: Array<{ name?: string; readable?: boolean; error?: string }>
+      id: string
+      finishedAt: string
+      complete: boolean
+      sightings: number
+      created: number
+      markedStale: number
+      scopes?: Array<{ name: string; readable: boolean; error?: string }>
     }
-    held?: { enumerationId?: string; wouldMarkStale?: number; live?: number; since?: string }
+    held?: { enumerationId: string; wouldMarkStale: number; live: number; since: string }
   }
   summary?: { pass?: number; fail?: number }
   results?: Array<{ result?: string; severity?: string; timestamp?: { seconds?: number } }>

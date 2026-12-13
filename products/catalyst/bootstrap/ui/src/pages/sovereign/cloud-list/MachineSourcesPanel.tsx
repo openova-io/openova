@@ -20,21 +20,23 @@
 
 import { regionLabel } from './k8sColumns'
 
+// The fields the inventory always writes (no omitempty in machines/apis/v1alpha1/types.go) carry no fallback
+// here: a field that is missing shows as missing, never as a plausible 0.
 export interface LastEnumeration {
-  id?: string
-  finishedAt?: string
-  complete?: boolean
-  sightings?: number
-  created?: number
-  markedStale?: number
-  scopes?: Array<{ name?: string; readable?: boolean; error?: string; count?: number }>
+  id: string
+  finishedAt: string
+  complete: boolean
+  sightings: number
+  created: number
+  markedStale: number
+  scopes?: Array<{ name: string; readable: boolean; error?: string }>
 }
 
 export interface HeldSweep {
-  enumerationId?: string
-  wouldMarkStale?: number
-  live?: number
-  since?: string
+  enumerationId: string
+  wouldMarkStale: number
+  live: number
+  since: string
 }
 
 export interface MachineSource {
@@ -48,21 +50,20 @@ export interface MachineSource {
 function enumerationText(s: MachineSource): string {
   const e = s.status?.lastEnumeration
   if (!e) return 'No enumeration yet.'
-  return `Last enumeration ${e.id ?? '—'} finished ${e.finishedAt ?? '—'}: ${e.complete ? 'complete' : 'incomplete'}, ${e.sightings ?? 0} sightings, ${e.created ?? 0} created, ${e.markedStale ?? 0} marked stale.`
+  return `Last enumeration ${e.id} finished ${e.finishedAt}: ${e.complete ? 'complete' : 'incomplete'}, ${e.sightings} sightings, ${e.created} created, ${e.markedStale} marked stale.`
 }
 
 /** The scopes the last enumeration could not read, each with its error. */
 function unreadableText(e: LastEnumeration): string {
-  const scopes = (e.scopes ?? []).filter((x) => !x.readable).map((x) => (x.error ? `${x.name ?? ''} (${x.error})` : (x.name ?? '')))
+  const scopes = (e.scopes ?? []).filter((x) => !x.readable).map((x) => (x.error ? `${x.name} (${x.error})` : x.name))
   return `Unreadable scopes: ${scopes.join('; ') || 'none'}.`
 }
 
-/** The sentence of a held sweep with its numbers and how it is released. */
+/** The sentence of a held sweep with its numbers and how it is released: by the hold's own enumeration id, not the last one. */
 function heldText(h: HeldSweep): string {
-  const id = h.enumerationId ?? ''
   return (
-    `Sweep held since ${h.since ?? '—'}: enumeration ${id} would mark ${h.wouldMarkStale ?? 0} of ${h.live ?? 0} live machines stale. ` +
-    `It is released by a Git commit that sets spec.stale.releaseHoldFor to ${id} on this source.`
+    `Sweep held since ${h.since}: enumeration ${h.enumerationId} would mark ${h.wouldMarkStale} of ${h.live} live machines stale. ` +
+    `It is released by a Git commit that sets spec.stale.releaseHoldFor to ${h.enumerationId} on this source.`
   )
 }
 
@@ -96,7 +97,7 @@ export function MachineSourcesPanel({ sources }: { sources: MachineSource[] }) {
                     {name}
                   </span>
                   <span className="text-[var(--color-text-dim)]" data-testid="machines-source-type">
-                    type {s.spec?.type || '—'}
+                    type {s.spec?.type}
                   </span>
                   {regions ? (
                     <span className="text-[var(--color-text-dim)]" data-testid="machines-source-region">
