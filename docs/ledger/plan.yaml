@@ -32584,6 +32584,8 @@ packages:
   - products/continuum/chart/templates/networkpolicy.yaml
   - products/continuum/chart/values.yaml
   - scripts/baselines/polling.json
+  - scripts/check-continuum-no-workload-mutation.sh
+  - scripts/tests/test-kit-flux-substitution.py
   - tests/acceptance/sovereign/internal/suite/journeys.go
   - tests/acceptance/sovereign/internal/suite/journeys_dns_test.go
   resources: []
