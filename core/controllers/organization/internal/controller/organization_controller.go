@@ -477,6 +477,12 @@ type Reconciler struct {
 	// slot 86 and the grants of that space (agent_space.go, AIP-204). Nil
 	// when CATALYST_AGENT_SPACE_API_URL is unset: no space is written.
 	AgentSpaces *AgentSpaceWriter
+
+	// Offer is the committed offer an Organization's plan-quota is sized by
+	// (offer_source.go, BSS-103). SetupWithManager sets the informer of
+	// catalyst-system/commerce-offer when it is nil; nil in a test reads the
+	// default offer.
+	Offer OfferSource
 }
 
 // httpDoer is the narrow HTTP seam the pool-DNS writer needs — *http.Client
@@ -490,14 +496,19 @@ type httpDoer interface {
 // the Organization itself it watches the HelmReleases labelled with an
 // Organization and the console Gateway (organization_watches.go, CTL-420), the
 // Certificates labelled with an Organization (CTL-204) and the retired source
-// flux-system/org-tenants (CTL-208).
+// flux-system/org-tenants (CTL-208), and the committed offer
+// catalyst-system/commerce-offer, whose change enqueues every Organization
+// (offer_source.go, BSS-103).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.AgentSpaces == nil {
 		r.AgentSpaces = NewAgentSpaceWriterFromEnv(mgr.GetAPIReader(), mgr.GetClient())
 	}
-	return r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
-		For(&orgapi.Organization{})).
-		Complete(r)
+	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
+		For(&orgapi.Organization{})))
+	if err != nil {
+		return err
+	}
+	return b.Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -863,7 +874,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return fail("ManifestRenderFailed", err.Error())
 	}
+	// BSS-103 — the plan-quota is sized by the committed offer. An offer that
+	// cannot be known writes nothing: what Git holds stays until it is known,
+	// and so does what the status says — only Ready turns False.
+	committed, err := r.currentOffer()
+	if err != nil {
+		msg := "the committed offer is unknown, nothing written: " + err.Error()
+		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
+		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
@@ -875,7 +895,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		Slug:                      org.Spec.Slug,
 		DisplayName:               org.Spec.DisplayName,
 		Tier:                      org.Spec.Tier,
-		PlanSlug:                  gitops.PlanForOrganization(org.Spec.Kind, org.Spec.PlanSlug),
+		PlanSlug:                  gitops.PlanForOrganizationIn(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		OverageMode:               overageMode,
 		GrowCeilingCPU:            growCPU,
 		GrowCeilingMemory:         growMem,
@@ -890,6 +910,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
 	})
+	// A plan slug that is not a label value — the Organization's own, or a
+	// package of the offer the controller chose — fails closed: nothing is
+	// written and the status names the slug; the rest of it stays.
+	var badPlan *gitops.InvalidPlanLabelError
+	if errors.As(err, &badPlan) {
+		msg := err.Error() + "; nothing written"
+		return r.holdStatus(ctx, &org,
+			statusCondition("Ready", "InvalidPlanSlug", msg),
+			statusCondition("PlanKnown", "InvalidPlanSlug", msg))
+	}
 	if err != nil {
 		return fail("ManifestRenderFailed", err.Error())
 	}
@@ -1201,6 +1231,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		dnsCond,
 		idCond,
 		tlsCond,
+		planKnownCondition(committed, org.Spec.Kind, org.Spec.PlanSlug),
 	}
 	// CTL-208 — an own-domain funnel Organization says whether its domain
 	// points at this Sovereign (the check the signup ran, ValidateBYOCNAME).
@@ -1478,7 +1509,7 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
 		"slug", org.Spec.Slug)
-	st := orgapi.OrganizationStatus{
+	return r.failWith(ctx, org, reason, orgapi.OrganizationStatus{
 		Conditions: append([]orgapi.Condition{
 			{
 				Type:               "Ready",
@@ -1489,7 +1520,12 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 			},
 		}, ran...),
 		ObservedGeneration: org.Generation,
-	}
+	})
+}
+
+// failWith writes the status of a reconcile that fails closed and returns its
+// requeue: the one place both fail and holdStatus return through.
+func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, reason string, st orgapi.OrganizationStatus) (ctrl.Result, error) {
 	// Best-effort patch — if it fails we still want the requeue.
 	_ = r.patchStatus(ctx, org, st)
 	// Drift errors don't requeue (they need operator action), nor does the
@@ -1501,6 +1537,41 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+}
+
+// holdStatus is the status of a reconcile that fails closed before anything is
+// written to Git (BSS-103: the committed offer is unknown, or a plan slug is
+// not a label value). Unlike fail, which rebuilds the status from one Ready
+// condition and so wipes what earlier reconciles established, it keeps every
+// field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
+// iacBootstrap, observedGeneration and every other condition — and replaces
+// (or adds) only the conditions it is given. It returns through failWith, so
+// it requeues in 30 s like fail; the offer source also enqueues every
+// Organization when the offer arrives or changes.
+func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, held ...orgapi.Condition) (ctrl.Result, error) {
+	st := org.Status
+	st.Conditions = make([]orgapi.Condition, 0, len(org.Status.Conditions)+len(held))
+	st.Conditions = append(st.Conditions, org.Status.Conditions...)
+	reason := ""
+	for _, h := range held {
+		reason = h.Reason
+		r.Log.Error(errors.New(h.Reason), h.Message, "organization", org.Name, "slug", org.Spec.Slug, "condition", h.Type)
+		replaced := false
+		for i := range st.Conditions {
+			if st.Conditions[i].Type == h.Type {
+				st.Conditions[i], replaced = h, true
+			}
+		}
+		if !replaced {
+			st.Conditions = append(st.Conditions, h)
+		}
+	}
+	return r.failWith(ctx, org, reason, st)
+}
+
+// statusCondition is a False condition of the given type, reason and message.
+func statusCondition(typ, reason, message string) orgapi.Condition {
+	return orgapi.Condition{Type: typ, Status: "False", Reason: reason, Message: message, LastTransitionTime: metav1.NewTime(time.Now())}
 }
 
 // withSuspendedCondition appends the billing-enforcement condition

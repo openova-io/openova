@@ -126,19 +126,26 @@ spec:
                     federation.
                 planSlug:
                   type: string
-                  enum: [s, m, l, xl, flexi]
+                  pattern: '^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$'
                   description: |
-                    Purchased catalog plan slug (Workstream B, #4292). The
-                    SINGLE truth-source for the resource cap the
-                    organization-controller materializes on the boundary
-                    namespace: the ResourceQuota + LimitRange (planQuota table —
-                    S=2 vCPU/4 GiB purchased (the host-namespace quota adds the vCluster control-plane overhead on top), M=4/8, L=8/16, XL=16/32, Flexi=on-demand). The
-                    plan SIZES the boundary and never selects it: every
+                    Purchased catalog plan slug (Workstream B, #4292): the
+                    package plan.<slug> of the committed offer, the ConfigMap
+                    catalyst-system/commerce-offer. The organization-controller
+                    sizes the ResourceQuota + LimitRange of the boundary
+                    namespace by that package's shape (the host-namespace
+                    quota adds the vCluster control-plane overhead on top).
+                    The plan SIZES the boundary and never selects it: every
                     Organization on every plan is backed by a dedicated
-                    vCluster (founder 2026-09-10; the former free/S host-ns
-                    tier gate is removed). Both CR-minting emitters resolve the
-                    plan UUID to this slug before stamping the CR. Empty
-                    defaults to "s" in the renderer.
+                    vCluster (founder 2026-09-10). Both CR-minting emitters
+                    resolve the plan UUID to this slug before stamping the
+                    CR. "flexi" is retired and reads as s in grow mode. A
+                    slug that is not a package of the offer, or none, is
+                    sized as the offer's smallest package, and the condition
+                    PlanKnown says so. The slug is stamped as the label
+                    openova.io/plan, so it must be a label value: it ends in
+                    a letter or a digit. A package the controller would pick
+                    whose slug is not a label value writes nothing, and
+                    PlanKnown is False with reason InvalidPlanSlug.
                 billingMode:
                   type: string
                   enum: [real, chargeback, showback]

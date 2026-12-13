@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -80,16 +81,16 @@ type Inputs struct {
 	// post-handover.
 	VClusterImageRegistry string
 
-	// PlanSlug is the catalog plan slug (s|m|l|xl; a retired "flexi" renders
-	// as S in grow mode, EffectivePlan) the customer
+	// PlanSlug is the plan slug (a package sku of the offer without "plan.";
+	// a retired "flexi" renders as S in grow mode, EffectivePlan) the customer
 	// purchased — the SINGLE truth-source for the resource cap that
 	// materializes on the Org boundary namespace (Workstream B, #4292 /
 	// EPIC #4293). Resolved from the plan UUID via catalog `resolvePlanSlug`
 	// at the two CR-minting emitters (funnel + BSS) and carried on the
-	// Organization CR `spec.planSlug`. Drives planQuota(): the ResourceQuota
-	// + LimitRange the org-controller co-renders on the `<slug>` host
-	// namespace. Empty defaults to "s" (the smallest paid tier) so a legacy
-	// Org CR without the field still gets a quota rather than running
+	// Organization CR `spec.planSlug`. Drives planQuotaIn(Offer, ...): the
+	// ResourceQuota + LimitRange the org-controller co-renders on the `<slug>`
+	// host namespace. Empty or unknown is the offer's smallest package so a
+	// legacy Org CR without the field still gets a quota rather than running
 	// uncapped. 5-pillar Pillar 1: the cap the customer pays for IS the cap
 	// that materializes.
 	PlanSlug string
@@ -107,14 +108,14 @@ type Inputs struct {
 	// GrowCeilingCPU / GrowCeilingMemory are the grow ceiling as Kubernetes
 	// quantities ("8", "16Gi"), from spec.commerce.growCeiling.vcpu /
 	// .memoryGB. Read only when OverageMode is "grow". Empty (or
-	// unparseable) = the default ceiling, the XL headline. See
-	// quotaLimitsFor for the clamps.
+	// unparseable) = the package's grow ceiling (growTops: its grow block,
+	// else the largest package's headline). See quotaLimitsFor for the clamps.
 	GrowCeilingCPU    string
 	GrowCeilingMemory string
 	// GrowCeilingDisk is the grow ceiling for the customer's application
 	// storage as a Kubernetes quantity ("250Gi"), from
 	// spec.commerce.growCeiling.diskGB. Read only in grow mode; empty =
-	// the default ceiling (the XL disk, twice it on XL). See quotaDiskFor.
+	// the package's disk grow ceiling (growTops). See quotaDiskFor.
 	GrowCeilingDisk string
 
 	// OverageStoppedUntil is spec.overageStoppedUntil (RFC3339) while the
@@ -181,6 +182,13 @@ type Inputs struct {
 	// Certificate of a signup-funnel Organization (org_tenant.go); nil
 	// renders neither.
 	OrgTenant *OrgTenantInputs
+
+	// Offer is the committed offer, the document of the ConfigMap
+	// catalyst-system/commerce-offer the controller watches (offer_source.go).
+	// The plan's quota, its grow ceiling and its plan-cap figures are read
+	// from it (planQuotaIn, growTops). Nil is the default offer embedded in
+	// core/controllers/pkg/offer: the Sovereign has published none.
+	Offer *offer.Document
 }
 
 // RetiredPlanFlexi is the pay-per-use plan the commercial model retired
@@ -194,11 +202,14 @@ const RetiredPlanFlexi = "flexi"
 
 // EffectivePlan is the plan and overage mode a boundary is rendered with:
 // flexi → S in grow (its ceiling, if any, is honoured as for any grow
-// package); every other slug unchanged. Exported so the controller's
+// package); every other slug without the blanks around it, as flexi is read
+// (no slug of the offer has a blank, and a padded slug is not a label value
+// the openova.io/plan label could carry). Exported so the controller's
 // postcondition readback and any caller that reports the plan agree with
 // the render.
 func EffectivePlan(planSlug, overageMode string) (slug, mode string, retired bool) {
-	if strings.EqualFold(strings.TrimSpace(planSlug), RetiredPlanFlexi) {
+	planSlug = strings.TrimSpace(planSlug)
+	if strings.EqualFold(planSlug, RetiredPlanFlexi) {
 		return "s", OverageModeGrow, true
 	}
 	return planSlug, overageMode, false
@@ -265,59 +276,66 @@ const (
 	planOvercommitMemory = 3
 )
 
-// planQuotaTable is the plan-slug → host-ns cap map (issue #4292 target
-// table). It is the ONE source the org-controller drives the ResourceQuota +
-// LimitRange off; the marketplace-api SizeResources + provisioning planLimits
-// were retired in Workstream A precisely so this table is the only one.
-//
-// It is built from the default offer (core/controllers/pkg/offer,
-// default-offer.json: S 1 vCPU / 2 GB / 25 GB, M 2 / 4 / 50, L 4 / 8 / 100,
-// XL 8 / 16 / 250) by the quota rule of the offer contract (planQuotasFrom).
-// S/M/L/XL are fixed hard-capped tiers. Flexi is no longer a row: it retired
-// on 2026-10-10 and EffectivePlan renders it as S in grow mode, so an unknown
-// lookup of "flexi" would also land on "s".
-var planQuotaTable = planQuotasFrom(offer.Default())
+// offerOr is the offer a render reads: d, or the default offer embedded in
+// core/controllers/pkg/offer when d is nil (a Sovereign whose
+// catalyst-system/commerce-offer ConfigMap does not exist).
+func offerOr(d *offer.Document) *offer.Document {
+	if d == nil {
+		return offer.Default()
+	}
+	return d
+}
 
-// planQuotasFrom is the quota rule of the offer contract: per package, the
+// quotaOf is the quota rule of the offer contract for one package: the
 // limits are its shape (vcpu cores, memory_gb and disk_gb as Gi) and the
 // requests those limits over the planOvercommitCPU / planOvercommitMemory
 // ratios, rounded up to the millicore and the MiB
 // (TestPlanQuota_RequestIsHeadlineOverOvercommit). offer.Parse has checked
 // every shape is a positive decimal, so every quantity parses.
-func planQuotasFrom(d *offer.Document) map[string]PlanQuota {
-	table := make(map[string]PlanQuota, len(d.Packages))
-	for _, p := range d.Packages {
-		cpu, mem := resource.MustParse(p.VCPU), resource.MustParse(p.MemoryGB+"Gi")
-		cpuMilli, memBytes := cpu.MilliValue(), mem.Value()
-		table[p.Slug] = PlanQuota{
-			Slug:       p.Slug,
-			CPULimit:   p.VCPU,
-			MemLimit:   p.MemoryGB + "Gi",
-			CPURequest: fmt.Sprintf("%dm", (cpuMilli+planOvercommitCPU-1)/planOvercommitCPU),
-			MemRequest: fmt.Sprintf("%dMi", (memBytes+planOvercommitMemory<<20-1)/(planOvercommitMemory<<20)),
-			DiskLimit:  p.DiskGB + "Gi",
-		}
+func quotaOf(p offer.Package) PlanQuota {
+	cpu, mem := resource.MustParse(p.VCPU), resource.MustParse(p.MemoryGB+"Gi")
+	cpuMilli, memBytes := cpu.MilliValue(), mem.Value()
+	return PlanQuota{
+		Slug:       p.Slug,
+		CPULimit:   p.VCPU,
+		MemLimit:   p.MemoryGB + "Gi",
+		CPURequest: fmt.Sprintf("%dm", (cpuMilli+planOvercommitCPU-1)/planOvercommitCPU),
+		MemRequest: fmt.Sprintf("%dMi", (memBytes+planOvercommitMemory<<20-1)/(planOvercommitMemory<<20)),
+		DiskLimit:  p.DiskGB + "Gi",
 	}
-	return table
 }
 
-// planQuota resolves the cap for a plan slug, defaulting to "s" for an unknown
-// or empty slug (a legacy Org CR without spec.planSlug still gets the smallest
-// paid cap rather than running uncapped). The slug is lowercased so "S"/"s"
-// resolve identically.
-func planQuota(planSlug string) PlanQuota {
-	s := strings.ToLower(strings.TrimSpace(planSlug))
-	if q, ok := planQuotaTable[s]; ok {
-		return q
+// planQuotaIn is the cap of a plan slug in the offer d (nil: the default
+// offer): the package whose sku is "plan.<slug>" (case and surrounding space
+// ignored), or the offer's smallest package (offer.Document.Smallest) for an
+// empty or unknown slug, so an Organization without a known plan still gets
+// the smallest paid cap rather than running uncapped. PlanKnown tells the
+// two apart.
+func planQuotaIn(d *offer.Document, planSlug string) PlanQuota {
+	d = offerOr(d)
+	if p, ok := d.PackageBySlug(planSlug); ok {
+		return quotaOf(p)
 	}
-	return planQuotaTable["s"]
+	return quotaOf(d.Smallest())
+}
+
+// PlanKnown reports whether the offer d (nil: the default offer) sells the
+// plan an Organization's spec.planSlug names, after EffectivePlan (the retired
+// flexi reads as s). False means Render sized the boundary from the offer's
+// smallest package instead; the controller reports it as the condition
+// PlanKnown.
+func PlanKnown(d *offer.Document, planSlug string) bool {
+	slug, _, _ := EffectivePlan(planSlug, "")
+	_, ok := offerOr(d).PackageBySlug(slug)
+	return ok
 }
 
 // ONE boundary primitive (founder, 2026-09-10: "the 1 SME customer must have
-// 1 vcluster"). Every Organization — plan s, m, l, xl, flexi, an empty legacy
-// slug, "free", or a slug nobody has heard of — is backed by a dedicated Org
+// 1 vcluster"). Every Organization — any package slug of the committed offer,
+// the retired flexi, an empty legacy slug, "free", or a slug nobody has heard
+// of — is backed by a dedicated Org
 // vCluster rendered into its host `<slug>` namespace. The plan slug sizes the
-// boundary (planQuota → ResourceQuota + LimitRange, and the QoS shape) and
+// boundary (planQuotaIn → ResourceQuota + LimitRange, and the QoS shape) and
 // never selects it.
 //
 // Until 2026-09-10 a "tier gate" here (boundaryIsVcluster, Refs #4292 #4297)
@@ -358,7 +376,8 @@ const appStorageQuotaDoc = "storagequota.yaml"
 // This is the exported form of the `!quota.Burstable` gate inside Render, and
 // it exists so that "this Org has no ResourceQuota" becomes a DECIDED outcome
 // instead of an ambiguous one (#5395). Fixed tiers (S/M/L/XL — plus the
-// ""/free/unknown slugs planQuota defaults to "s") are hard-capped and MUST
+// ""/free/unknown slugs planQuotaIn sizes from the offer's smallest package)
+// are hard-capped and MUST
 // carry the quota. The retired flexi plan renders as S in grow mode
 // (EffectivePlan), so it carries the quota too (#6971); only a Burstable row —
 // none today — would carry none. Without this predicate an operator looking at
@@ -378,7 +397,7 @@ const appStorageQuotaDoc = "storagequota.yaml"
 // expected at all", never "how big it is".
 func PlanRendersResourceQuota(planSlug string) bool {
 	slug, _, _ := EffectivePlan(planSlug, "")
-	return !planQuota(slug).Burstable
+	return !planQuotaIn(nil, slug).Burstable
 }
 
 // ─── The vCluster control plane is overhead, not purchased capacity ─────────
@@ -544,24 +563,80 @@ type quotaHard struct {
 	LimitsMemory   string
 }
 
-// growCeilingPlan is the plan whose headline is the DEFAULT grow ceiling and
-// the HIGHEST ceiling of S, M and L: the XL shape. XL itself grows to TWICE
-// its headline (founder decision 2026-10-10 — otherwise the largest package
-// could not grow at all). Both are read from planQuotaTable, never restated
-// as a literal, so a change to the XL headline moves the ceilings with it.
-const growCeilingPlan = "xl"
-
-// growTop is a plan's grow ceiling — the default and the most a customer may
-// choose: the XL headline for S, M and L; twice it for XL.
-func growTop(q PlanQuota) (cpu, mem string) {
-	top := planQuotaTable[growCeilingPlan]
-	if q.Slug != growCeilingPlan {
-		return top.CPULimit, top.MemLimit
+// packageIn is the package of the offer d (nil: the default offer) a plan
+// slug is sized from: the package the slug names, else the smallest. It is
+// the package planQuotaIn read, so packageIn(d, planQuotaIn(d, s).Slug) is
+// the same package.
+func packageIn(d *offer.Document, planSlug string) offer.Package {
+	d = offerOr(d)
+	if p, ok := d.PackageBySlug(planSlug); ok {
+		return p
 	}
-	c, m := mustQuantity(top.CPULimit), mustQuantity(top.MemLimit)
-	c.Add(mustQuantity(top.CPULimit))
-	m.Add(mustQuantity(top.MemLimit))
-	return c.String(), m.String()
+	return d.Smallest()
+}
+
+// topPackage is the offer's largest package: the highest price, ties to the
+// later sku (plan.xl in the default offer). Its headline is the DEFAULT grow
+// ceiling of every other package, and it grows to TWICE its own headline
+// (decided 2026-10-10 — otherwise the largest package could not grow
+// at all). Read from the offer, never restated as a literal, so a published
+// change of the largest package moves the ceilings with it.
+func topPackage(d *offer.Document) offer.Package {
+	top := d.Packages[0]
+	for _, p := range d.Packages[1:] {
+		if p.PriceMinor > top.PriceMinor || (p.PriceMinor == top.PriceMinor && p.SKU > top.SKU) {
+			top = p
+		}
+	}
+	return top
+}
+
+// growAllowed reports whether the package q was sized from may grow. Only a
+// grow block with allowed false refuses it: a package without a grow block
+// grows to the derived ceiling (growTops), as every package of the default
+// offer does.
+func growAllowed(d *offer.Document, q PlanQuota) bool {
+	g := packageIn(d, q.Slug).Grow
+	return g == nil || g.Allowed
+}
+
+// growTops is the grow ceiling of the package q was sized from — the default
+// and the most a customer may choose — per dimension (cpu cores, memory and
+// disk as Gi): the ceiling the package's grow block sets, else the top
+// package's headline (twice it for the top package itself); never below the
+// package's own headline, so grow never caps tighter than what was bought.
+func growTops(d *offer.Document, q PlanQuota) (cpu, mem, disk string) {
+	d = offerOr(d)
+	p, top := packageIn(d, q.Slug), topPackage(d)
+	twice := p.SKU == top.SKU
+	var set offer.Grow
+	if p.Grow != nil && p.Grow.Allowed {
+		set = *p.Grow
+	}
+	return growDimension(p.VCPU, top.VCPU, set.VCPU, "", twice),
+		growDimension(p.MemoryGB, top.MemoryGB, set.MemoryGB, "Gi", twice),
+		growDimension(p.DiskGB, top.DiskGB, set.DiskGB, "Gi", twice)
+}
+
+// growDimension is one dimension of growTops: set (the grow block's ceiling)
+// when not empty, else the top headline (doubled when twice), raised to the
+// package's own headline when below it. offer.Parse has checked every value
+// is a decimal quantity, so each parses.
+func growDimension(own, topHeadline, set, unit string, twice bool) string {
+	var c resource.Quantity
+	switch {
+	case set != "":
+		c = mustQuantity(set + unit)
+	case twice:
+		c = mustQuantity(topHeadline + unit)
+		c.Add(mustQuantity(topHeadline + unit))
+	default:
+		c = mustQuantity(topHeadline + unit)
+	}
+	if f := mustQuantity(own + unit); c.Cmp(f) < 0 {
+		return f.String()
+	}
+	return c.String()
 }
 
 // quotaLimitsFor is the plan term on the ResourceQuota LIMITS side for a
@@ -571,25 +646,26 @@ func growTop(q PlanQuota) (cpu, mem string) {
 //     q.MemLimit, returned as the table's own strings so the render is
 //     byte-for-byte the pre-overage one.
 //   - grow: the grow ceiling. An empty, unparseable or non-positive value is
-//     the default ceiling, the XL headline. Two clamps, per resource:
+//     the package's grow ceiling (growTops). Two clamps, per resource:
 //     a ceiling BELOW the plan headline is raised to the headline (grow can
 //     never cap tighter than the package the customer paid for); a ceiling
-//     ABOVE the plan's grow ceiling (growTop: the XL headline for S, M and L,
-//     twice it for XL) is lowered to it. The order
-//     path validates the same bounds upstream; these clamps keep a CR that
-//     reached the controller another way inside them.
+//     ABOVE the package's grow ceiling (growTops: its grow block's ceiling,
+//     else the largest package's headline, twice it for the largest) is
+//     lowered to it. The order path validates the same bounds upstream;
+//     these clamps keep a CR that reached the controller another way inside
+//     them. A package whose grow block says allowed false renders as capped.
 //
 // The REQUESTS side is not this function's: it stays the guaranteed share
 // (headline ÷ overcommit) in both modes. grow reports whether the ceiling was
 // applied. Burstable plans have no limits term (they render no quota).
-func quotaLimitsFor(q PlanQuota, mode, ceilCPU, ceilMem string) (cpu, mem string, grow bool) {
+func quotaLimitsFor(d *offer.Document, q PlanQuota, mode, ceilCPU, ceilMem string) (cpu, mem string, grow bool) {
 	if q.Burstable {
 		return "", "", false
 	}
-	if mode != OverageModeGrow {
+	if mode != OverageModeGrow || !growAllowed(d, q) {
 		return q.CPULimit, q.MemLimit, false
 	}
-	topCPU, topMem := growTop(q)
+	topCPU, topMem, _ := growTops(d, q)
 	return clampCeiling(ceilCPU, q.CPULimit, topCPU),
 		clampCeiling(ceilMem, q.MemLimit, topMem), true
 }
@@ -612,47 +688,40 @@ func clampCeiling(v, floor, top string) string {
 	return c.String()
 }
 
-// growTopDisk is a plan's disk grow ceiling: the XL disk for S, M and L,
-// twice it for XL — the same rule as growTop, read from the same table.
-func growTopDisk(q PlanQuota) string {
-	top := mustQuantity(planQuotaTable[growCeilingPlan].DiskLimit)
-	if q.Slug == growCeilingPlan {
-		top.Add(mustQuantity(planQuotaTable[growCeilingPlan].DiskLimit))
-	}
-	return top.String()
-}
-
 // quotaDiskFor is the requests.storage cap of the in-vCluster app-storage
-// quota per overage mode: capped (also empty / unknown) → the package disk;
-// grow → the disk ceiling clamped into [package disk, growTopDisk] (empty or
-// unparseable = growTopDisk). Burstable plans carry no disk cap.
-func quotaDiskFor(q PlanQuota, mode, ceilDisk string) (disk string, grow bool) {
+// quota per overage mode: capped (also empty / unknown, and a package whose
+// grow block says allowed false) → the package disk; grow → the disk ceiling
+// clamped into [package disk, the disk of growTops] (empty or unparseable =
+// that ceiling). Burstable plans carry no disk cap.
+func quotaDiskFor(d *offer.Document, q PlanQuota, mode, ceilDisk string) (disk string, grow bool) {
 	if q.Burstable || q.DiskLimit == "" {
 		return "", false
 	}
-	if mode != OverageModeGrow {
-		d := mustQuantity(q.DiskLimit)
-		return d.String(), false
+	if mode != OverageModeGrow || !growAllowed(d, q) {
+		v := mustQuantity(q.DiskLimit)
+		return v.String(), false
 	}
-	return clampCeiling(ceilDisk, q.DiskLimit, growTopDisk(q)), true
+	_, _, top := growTops(d, q)
+	return clampCeiling(ceilDisk, q.DiskLimit, top), true
 }
 
 // QuotaDiskFor is the exported form of quotaDiskFor keyed by plan slug,
-// after EffectivePlan (flexi → S grow).
+// after EffectivePlan (flexi → S grow), against the default offer.
 func QuotaDiskFor(planSlug, overageMode, growCeilingDisk string) (disk string, grow bool) {
 	slug, mode, _ := EffectivePlan(planSlug, overageMode)
-	return quotaDiskFor(planQuota(slug), mode, growCeilingDisk)
+	return quotaDiskFor(nil, planQuotaIn(nil, slug), mode, growCeilingDisk)
 }
 
-// QuotaLimitsFor is the exported form of quotaLimitsFor keyed by plan slug:
-// the cpu / memory plan term the ResourceQuota renders on its limits side
-// (before the control-plane and platform-stack overheads are added), and
-// whether the grow ceiling replaced the headline. Burstable plans return
-// empty strings. PlanRendersResourceQuota still answers whether a quota
-// renders at all — the overage mode never changes that.
+// QuotaLimitsFor is the exported form of quotaLimitsFor keyed by plan slug,
+// against the default offer: the cpu / memory plan term the ResourceQuota
+// renders on its limits side (before the control-plane and platform-stack
+// overheads are added), and whether the grow ceiling replaced the headline.
+// Burstable plans return empty strings. PlanRendersResourceQuota still
+// answers whether a quota renders at all — the overage mode never changes
+// that.
 func QuotaLimitsFor(planSlug, overageMode, growCeilingCPU, growCeilingMemory string) (cpu, memory string, grow bool) {
 	slug, mode, _ := EffectivePlan(planSlug, overageMode)
-	return quotaLimitsFor(planQuota(slug), mode, growCeilingCPU, growCeilingMemory)
+	return quotaLimitsFor(nil, planQuotaIn(nil, slug), mode, growCeilingCPU, growCeilingMemory)
 }
 
 // String renders the overhead the way the ResourceQuota annotation carries it,
@@ -1242,7 +1311,7 @@ metadata:
   namespace: {{ .Slug }}
   labels:
     openova.io/organization: {{ .Slug }}
-    openova.io/plan: {{ .PlanSlug }}
+    openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
     openova.io/quota-scope: customer
   annotations:
@@ -1295,10 +1364,11 @@ spec:
 // customer's Applications exist, so the cap is exactly theirs; the host
 // plan-quota keeps NO storage term (pinned by TestRender_AppStorageQuota*).
 //
-// The figure: capped -> the package disk (planQuotaTable DiskLimit: S 25Gi,
-// M 50Gi, L 100Gi, XL 250Gi); grow -> the disk ceiling
-// (spec.commerce.growCeiling.diskGB, default and top the XL disk, twice it on
-// XL); a grow Organization whose BSS spend limit is reached renders capped
+// The figure: capped -> the package disk of the committed offer (default
+// offer: S 25Gi, M 50Gi, L 100Gi, XL 250Gi); grow -> the disk ceiling
+// (spec.commerce.growCeiling.diskGB, default and top the package's grow
+// block, else the top package's disk, twice it on the top package); a grow
+// Organization whose BSS spend limit is reached renders capped
 // until spec.overageStoppedUntil. Lowering the cap never deletes a volume: the
 // apiserver refuses NEW claims while usage is above it.
 //
@@ -1313,7 +1383,7 @@ metadata:
   namespace: {{ .AppNamespace }}
   labels:
     openova.io/organization: {{ .Slug }}
-    openova.io/plan: {{ .PlanSlug }}
+    openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
   annotations:
     openova.io/quota-formula: "the customer's application storage only; the platform stack's volumes live on the host namespace and are not counted"
@@ -1359,7 +1429,7 @@ metadata:
   namespace: {{ .Slug }}
   labels:
     openova.io/organization: {{ .Slug }}
-    openova.io/plan: {{ .PlanSlug }}
+    openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
   annotations:
     openova.io/plan-cap: {{ .PlanCapText | quote }}
@@ -2345,7 +2415,7 @@ metadata:
 // quota + the apps-tree namespace the NetworkPolicy targets.
 type renderView struct {
 	Inputs
-	// Quota is the resolved plan cap (planQuota(.PlanSlug)) — what the
+	// Quota is the resolved plan cap (planQuotaIn(.Offer, .PlanSlug)) — what the
 	// customer purchased.
 	Quota PlanQuota
 	// Hard is the customer-scope plan-quota hard cap: the plan term plus the
@@ -2469,8 +2539,8 @@ type renderView struct {
 //
 // The request:limit shape of a defaulted container therefore mirrors the
 // plan's own guaranteed:headline shape. For Flexi (no ceiling) both are a
-// small fixed floor; the same numbers are used for an unknown slug, which
-// planQuota already resolved to "s".
+// small fixed floor. An unknown slug gets the numbers of the offer's smallest
+// package, which planQuotaIn already resolved it to.
 func limitRangeDefaults(q PlanQuota) containerShape {
 	if q.Burstable {
 		return containerShape{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "100m", LimitsMemory: "128Mi"}
@@ -2505,7 +2575,7 @@ func ceilDiv(n, d int64, unit string) string {
 //
 // The rendered set is the SAME for every Organization; only the plan-sized
 // numbers differ (Workstream B #4292 sizing; one boundary primitive per the
-// founder's 2026-09-10 direction — see the note above planQuota):
+// founder's 2026-09-10 direction — see the note after planQuotaIn):
 //   - vcluster.yaml is the dedicated Org vCluster HelmRelease, emitted for
 //     EVERY plan slug. It deploys into the host `<slug>` ns, so the plan cap
 //     below applies to it exactly as it applies to the Org's own pods.
@@ -2564,13 +2634,25 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Organization under a BSS spend-limit stop renders capped.
 	slug, mode, retired := EffectivePlan(in.PlanSlug, in.OverageMode)
 	in.PlanSlug, in.OverageMode = slug, mode
+	quota := planQuotaIn(in.Offer, in.PlanSlug)
+	// The plan label is stamped on the ResourceQuota, the LimitRange, the
+	// platform quota and the app-storage quota: a slug that is not a label
+	// value would be refused by the apiserver after the commit, so nothing is
+	// rendered at all — also when the slug is a package the controller chose.
+	if err := checkPlanLabels(in.PlanSlug, quota.Slug); err != nil {
+		return nil, err
+	}
+	// A package whose grow block says allowed=false does not grow: it renders
+	// capped, and a spend-limit stop has nothing to hold.
+	if in.OverageMode == OverageModeGrow && !growAllowed(in.Offer, quota) {
+		in.OverageMode = OverageModeCapped
+	}
 	if in.OverageMode != OverageModeGrow {
 		in.OverageStoppedUntil = ""
 	}
 	if in.OverageStoppedUntil != "" {
 		in.OverageMode = OverageModeCapped
 	}
-	quota := planQuota(in.PlanSlug)
 	view := renderView{
 		AppStorageQuotaName: AppStorageQuotaName,
 		Inputs:              in,
@@ -2613,8 +2695,9 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// Overage mode. capped: the limits plan term is the headline — the
 		// table's own strings, so the hard cap is byte-identical to the
 		// render before the mode existed. grow: the limits plan term is the
-		// grow ceiling (default the XL headline; clamped to [plan headline,
-		// XL headline] — see quotaLimitsFor). Either way the requests plan
+		// grow ceiling (the package's grow block, else the offer's top
+		// headline; never below the package headline — see growTops and
+		// quotaLimitsFor). Either way the requests plan
 		// term stays the guaranteed share (headline ÷ overcommit), and both
 		// overheads are added exactly as before; the platform-stack term is
 		// still sized from the HEADLINE (its chart-unsized containers take
@@ -2631,7 +2714,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// capped INSIDE the vCluster instead (appStorageQuotaTemplate,
 		// quotaDiskFor: the package disk in capped, the disk ceiling in
 		// grow). Bandwidth renders no cap; growCeiling.bandwidthMbps is BSS's.
-		limCPU, limMem, grow := quotaLimitsFor(quota, in.OverageMode, in.GrowCeilingCPU, in.GrowCeilingMemory)
+		limCPU, limMem, grow := quotaLimitsFor(in.Offer, quota, in.OverageMode, in.GrowCeilingCPU, in.GrowCeilingMemory)
 		limitsQuota := quota
 		limitsQuota.CPULimit, limitsQuota.MemLimit = limCPU, limMem
 		// #7067 — two scopes: the customer's plan-quota carries the plan
@@ -2649,7 +2732,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		view.PlanCapText = fmt.Sprintf("cpu=%s memory=%s", quota.CPULimit, quota.MemLimit)
 		view.PlanGuaranteedText = fmt.Sprintf("cpu=%s memory=%s", quota.CPURequest, quota.MemRequest)
 		view.PlatformStackText = ps.String()
-		disk, growDisk := quotaDiskFor(quota, in.OverageMode, in.GrowCeilingDisk)
+		disk, growDisk := quotaDiskFor(in.Offer, quota, in.OverageMode, in.GrowCeilingDisk)
 		view.StorageHard = disk
 		if growDisk {
 			view.GrowDiskText = disk
@@ -2816,7 +2899,71 @@ func funcs() template.FuncMap {
 		"join": func(ss []string) string { return strings.Join(ss, ", ") },
 		// celList renders a string list as the body of a CEL list literal.
 		"celList": func(ss []string) string { return "'" + strings.Join(ss, "', '") + "'" },
+		// labelValue renders a label value that always decodes as a string.
+		"labelValue": labelValue,
 	}
+}
+
+// labelValue renders a label value as a YAML scalar that always decodes as a
+// string. The plan slug comes from the offer and the CRD admits any
+// `^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$`, so "100", "true" or "null" are legal
+// slugs that a bare YAML scalar would read as a number, a bool or nothing — and
+// the apiserver refuses a label that is not a string. A slug that starts with a
+// letter, holds only [A-Za-z0-9._-] and is not a YAML 1.1 bool or null word
+// stays bare, so every package slug of the default offer renders byte-identical.
+// labelValue only quotes: checkPlanLabels is what refuses a value that is not a
+// label value at all, before any template runs.
+func labelValue(s string) string {
+	if s == "" || isBareYAMLString(s) {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+func isBareYAMLString(s string) bool {
+	switch strings.ToLower(s) {
+	case "y", "n", "yes", "no", "on", "off", "true", "false", "null":
+		return false
+	}
+	if c := s[0]; (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// InvalidPlanLabelError is what Render returns, writing nothing, when a plan
+// slug it would stamp as the openova.io/plan label is not a Kubernetes label
+// value. The Organization's own slug is held to a label value by the CRD's
+// pattern, but the offer's plan-sku rule still admits a trailing dash, so a
+// package the controller chose itself — the offer's smallest for an
+// Organization with an unknown or no plan, its top package for an internal one
+// with none — can carry a slug such as "pro-". The controller turns this error
+// into PlanKnown False, reason InvalidPlanSlug, and writes nothing to Git.
+type InvalidPlanLabelError struct {
+	Slug    string   // the slug that is not a label value
+	Reasons []string // validation.IsValidLabelValue's own words
+}
+
+func (e *InvalidPlanLabelError) Error() string {
+	return fmt.Sprintf("plan %q is not a valid label value: %s", e.Slug, strings.Join(e.Reasons, "; "))
+}
+
+// checkPlanLabels refuses the first slug that validation.IsValidLabelValue
+// refuses. Render passes it every slug the boundary names: the label value
+// (the effective plan) and the package the quota is sized as.
+func checkPlanLabels(slugs ...string) error {
+	for _, s := range slugs {
+		if reasons := validation.IsValidLabelValue(s); len(reasons) > 0 {
+			return &InvalidPlanLabelError{Slug: s, Reasons: reasons}
+		}
+	}
+	return nil
 }
 
 // OwnersFromOrg extracts spec.owners[] for re-use by useraccess writers.
@@ -2829,18 +2976,24 @@ func OwnersFromOrg(o *orgapi.Organization) []orgapi.OrganizationOwner {
 	return out
 }
 
-// PlanForOrganization resolves the plan a boundary is sized at from the
-// Organization's kind and purchased plan. A customer Organization is sized at
-// what it bought (an empty legacy slug still falls back to "s" in
-// planQuota, so a customer is never uncapped). An INTERNAL Organization (the
-// Sovereign's own, a department) buys nothing — it is not a customer and is
-// not billed (chargeback two-layer model) — so with no plan it is sized at
-// the largest catalog plan instead of the smallest paid tier. Live on hw307
-// (2026-11-11): the Sovereign's own Organization fell to plan S (167m
-// guaranteed), so one WordPress Pod starved its own database's initdb Job.
+// PlanForOrganization is PlanForOrganizationIn under the default offer.
 func PlanForOrganization(kind, planSlug string) string {
+	return PlanForOrganizationIn(nil, kind, planSlug)
+}
+
+// PlanForOrganizationIn resolves the plan a boundary is sized at from the
+// Organization's kind and purchased plan, read from the committed offer d
+// (nil: the default offer). A customer Organization is sized at what it
+// bought (an empty or unknown slug is sized as the offer's smallest package
+// in planQuotaIn, so a customer is never uncapped). An INTERNAL Organization
+// (the Sovereign's own, a department) buys nothing — it is not a customer and
+// is not billed (chargeback two-layer model) — so with no plan it is sized at
+// the offer's top package (topPackage) instead of the smallest one. Live on
+// hw307 (2026-11-11): the Sovereign's own Organization fell to plan S (167m
+// guaranteed), so one WordPress Pod starved its own database's initdb Job.
+func PlanForOrganizationIn(d *offer.Document, kind, planSlug string) string {
 	if strings.TrimSpace(planSlug) == "" && strings.EqualFold(strings.TrimSpace(kind), "internal") {
-		return "xl"
+		return topPackage(offerOr(d)).Slug
 	}
 	return planSlug
 }

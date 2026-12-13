@@ -66,16 +66,18 @@ type OrganizationSpec struct {
 	// in EPIC-5 — out of scope here.
 	Tier string `json:"tier"`
 
-	// PlanSlug is the purchased catalog plan slug (s|m|l|xl; "flexi" is
-	// retired and rendered as S in grow mode, gitops.EffectivePlan). It is
-	// the SINGLE truth-source for the resource cap the org-controller
-	// materializes on the boundary namespace (Workstream B, #4292): the
-	// ResourceQuota + LimitRange (gitops.planQuota). It SIZES the boundary
-	// and never selects it — every Organization on every plan is backed by a
+	// PlanSlug is the purchased catalog plan slug: the package plan.<slug> of
+	// the committed offer, the ConfigMap catalyst-system/commerce-offer
+	// (pkg/offer); "flexi" is retired and rendered as s in grow mode
+	// (gitops.EffectivePlan). The org-controller sizes the boundary
+	// namespace's ResourceQuota + LimitRange by that package's shape
+	// (Workstream B, #4292, gitops.planQuotaIn). It SIZES the boundary and
+	// never selects it — every Organization on every plan is backed by a
 	// dedicated vCluster (founder 2026-09-10). Both CR-minting emitters
-	// resolve the plan UUID to this slug before stamping the CR; empty
-	// defaults to "s" in the renderer so a legacy CR still gets a cap rather
-	// than running uncapped.
+	// resolve the plan UUID to this slug before stamping the CR. A slug the
+	// offer does not sell, or none, is sized as the offer's smallest package
+	// so a legacy CR still gets a cap rather than running uncapped; the
+	// condition PlanKnown is False then.
 	PlanSlug string `json:"planSlug,omitempty"`
 
 	// BillingMode is "real" | "chargeback" | "showback".

@@ -518,12 +518,13 @@ checks:
 - id: BSS-G04
   title: Quota comes from the offer
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Quota comes from the offer
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_quota_from_offer.go
   delivered_by: BSS-103
 - id: BSS-G05
   title: Order is priced from the offer

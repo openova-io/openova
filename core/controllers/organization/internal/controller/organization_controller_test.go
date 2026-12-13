@@ -41,6 +41,7 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/offer"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -583,6 +584,7 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		VClusterHelmRepoNamespace: "vcluster-system",
 		Branch:                    "main",
 		UserAccessNamespace:       "catalyst-system",
+		Offer:                     staticOffer{doc: offer.Default()},
 	}
 	return r, gs, kc
 }
@@ -693,8 +695,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 8 {
-		t.Fatalf("expected 8 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady), got %d: %+v",
+	if len(got.Status.Conditions) != 9 {
+		t.Fatalf("expected 9 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
 	}
 	// CTL-203: the identity step ran; the Organization has no console host of

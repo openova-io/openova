@@ -35,6 +35,7 @@ import (
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
+	"github.com/openova-io/openova/core/controllers/pkg/offer"
 )
 
 // watched builds an unstructured object of kind gvk with the given labels and
@@ -253,7 +254,7 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 		WithStatusSubresource(&orgapi.Organization{}).
 		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes"), held).
 		Build()
-	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{})}
+	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{}), Offer: staticOffer{doc: offer.Default()}}
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)
 	}
