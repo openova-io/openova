@@ -2,8 +2,9 @@
 // six-step wizard (#6971).
 //
 // Renders the REAL pages against `npm run build && npm run preview` with the
-// BSS endpoint mocked via page.route(), in the same hermetic shape as
-// package-table.spec.ts (which keeps the v1-document and no-document paths
+// storefront's one price read, the same-origin GET /api/billing/offer, served
+// by page.route() (offer-stub.ts), in the same hermetic shape as
+// package-table.spec.ts (which keeps the v1-document and unavailable paths
 // covered — nothing here replaces those). The fixture IS the live document:
 // fixtures/public-packages-v2.json is what BSS 0.1.61 on hw307 answered at
 // GET /api/v1/public/packages on 2026-10-10, pretty-printed and otherwise
@@ -24,7 +25,7 @@
 //   step 3 /addons  — "In your package" / "Add-ons" / "Not on <pkg>", the
 //                     running total, the step-up card and what switching
 //                     clears, "Upgrade to L" keeping the apps, a stale
-//                     catalog id carried over to its BSS twin; the step bar
+//                     catalog id the offer does not sell dropped; the step bar
 //                     never covers the content
 //   step 4 /bcp     — hot-standby locked on L ("Included from XL", switch
 //                     keeps the apps), selectable and INCLUDED on XL
@@ -40,59 +41,21 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ICON_ORIGIN, MARKETPLACE_ORIGIN, atMarketplaceHost, readFixture, recordCatalogReads, stubOffer } from './offer-stub'
 
-const CHARGEBACK = 'https://chargeback.t99.omani.works'
-const PACKAGES_URL = `${CHARGEBACK}/api/v1/public/packages`
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-const FIXTURE_V2 = JSON.parse(readFileSync(join(HERE, '..', 'fixtures', 'public-packages-v2.json'), 'utf8'))
-const FIXTURE_V1 = JSON.parse(readFileSync(join(HERE, '..', 'fixtures', 'public-packages.json'), 'utf8'))
-
-const CATALOG_PLANS = [
-  { id: 's', slug: 's', name: 'S', cpu: '1 vCPU', memory: '2 GB', storage: '25 GB', price_omr: 2.49, popular: false, features: [], description: '' },
-  { id: 'm', slug: 'm', name: 'M', cpu: '2 vCPU', memory: '4 GB', storage: '50 GB', price_omr: 4.49, popular: true, features: [], description: '' },
-  { id: 'l', slug: 'l', name: 'L', cpu: '4 vCPU', memory: '8 GB', storage: '100 GB', price_omr: 7.99, popular: false, features: [], description: '' },
-  { id: 'xl', slug: 'xl', name: 'XL', cpu: '8 vCPU', memory: '16 GB', storage: '250 GB', price_omr: 13.99, popular: false, features: [], description: '' },
-]
-
-// /api/catalog/addons wire shape — free, as the catalog lane ships them. With
-// a document none of these is offered; Daily Backup twins the Backup feature
-// (a stale cart id is carried over to `addon.backup`), WAF twins a FLOOR item,
-// IPS has no twin.
-const CATALOG_ADDONS = [
-  { id: 'daily-backup', slug: 'daily-backup', name: 'Daily Backup', description: 'Scheduled backups of your sites and databases', price_omr: 0, included: false },
-  { id: 'waf', slug: 'waf', name: 'Web Application Firewall', description: 'Coraza WAF — OWASP CRS protection', price_omr: 0, included: false },
-  { id: 'ips', slug: 'ips', name: 'Intrusion Prevention', description: 'Community-powered threat intelligence — CrowdSec', price_omr: 0, included: false },
-  { id: 'custom-domain', slug: 'custom-domain', name: 'Custom Domain', description: 'Your brand, your domain — with automatic TLS', price_omr: 0, included: false },
-]
+const FIXTURE_V2 = readFixture('public-packages-v2.json')
+const FIXTURE_V1 = readFixture('public-packages.json')
 
 const APPS = [
   { id: '1', name: 'WordPress', slug: 'wordpress', tagline: 'Website & blog platform', description: 'Blogs and sites.', category: 'cms', icon: 'W', color: '#21759b', free: true, features: [], website: '', license: 'GPL-2.0', system: false, kind: 'business', deployable: true, dependencies: [] },
 ]
 
-async function pointAtChargeback(page: Page): Promise<void> {
-  await page.addInitScript((url) => {
-    ;(window as any).__ORG_CHARGEBACK_URL__ = url
-  }, CHARGEBACK)
-}
-
 async function mockPackages(page: Page, body: unknown = FIXTURE_V2): Promise<void> {
-  await page.route(PACKAGES_URL, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=60' },
-      body: JSON.stringify(body),
-    }),
-  )
+  await stubOffer(page, 200, body)
 }
 
 async function mockCatalog(page: Page): Promise<void> {
-  await page.route('**/api/catalog/plans**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG_PLANS) }),
-  )
-  await page.route('**/api/catalog/addons', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG_ADDONS) }),
-  )
   await page.route('**/api/catalog/apps**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(APPS) }),
   )
@@ -233,7 +196,6 @@ test.describe('step 1: the package ladder (/plans, v2 document, #6971)', () => {
   })
 
   test('four cards with price, shape, guarantee and disk; the grouped comparison in order; level, teaser, add-on and access cells; the floor once — no checkbox', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.goto('/plans')
 
@@ -351,7 +313,6 @@ test.describe('step 1: the package ladder (/plans, v2 document, #6971)', () => {
   // the production bundle (the 2026-10-10 /plans regression). This asserts
   // the COMPUTED layout against `astro build` + `astro preview`.
   test('the ladder is styled in the production build: a five-column grid, cards as flex columns side by side, the floor a group of rows — and no fixed bar over any cell', async ({ page }, testInfo) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.goto('/plans')
     await expect(page.getByTestId('package-ladder')).toBeVisible({ timeout: 10_000 })
@@ -418,8 +379,7 @@ test.describe('step 1: the package ladder (/plans, v2 document, #6971)', () => {
     await shootTall(page, testInfo.outputPath('ladder-plans.png'))
   })
 
-  test('choosing M (from the foot row) continues to Stack with the catalog plan id and the sku stamped', async ({ page }) => {
-    await pointAtChargeback(page)
+  test('choosing M (from the foot row) continues to Stack with the plan id and the sku of the package stamped', async ({ page }) => {
     await mockPackages(page)
     await seedCart(page, { plan: 's', planName: 'S', packageSku: 'plan.s', addons: ['addon.domain'] })
     await page.goto('/plans')
@@ -439,7 +399,6 @@ test.describe('step 1: the package ladder (/plans, v2 document, #6971)', () => {
   })
 
   test('?recommended=plan.l moves the hat off the flagged package', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await page.goto('/plans?recommended=plan.l')
     await expect(page.getByTestId('package-ladder')).toBeVisible({ timeout: 10_000 })
@@ -448,7 +407,6 @@ test.describe('step 1: the package ladder (/plans, v2 document, #6971)', () => {
   })
 
   test('a v1 document (no groups) still renders the flat table, never the ladder', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page, FIXTURE_V1)
     await page.goto('/plans')
     await expect(page.getByTestId('package-table')).toBeVisible({ timeout: 10_000 })
@@ -467,7 +425,6 @@ test.describe('step 3: the three blocks and the step-up hint (/addons, v2 docume
   })
 
   test('for L: "In your package", the five BSS add-ons with prices and hints and nothing from the catalog, "Not on L" with the XL rung, the running total; the step bar covers nothing', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'l', planName: 'L', packageSku: 'plan.l' })
     await page.goto('/addons')
@@ -542,17 +499,18 @@ test.describe('step 3: the three blocks and the step-up hint (/addons, v2 docume
   })
 
   test('on L, ticking Backup + AI SEO + AI builder + Domain (6.000 ≥ the 6.000 gap) shows the step-up card for XL; switching clears those four and keeps the rest', async ({ page }, testInfo) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
-    // A stale catalog id from before the document existed: Daily Backup is
-    // the twin of the Backup feature, so it is carried over to the BSS
-    // add-on on load — the customer's intent kept, the catalog price gone.
+    // A stale catalog id from before the storefront read the offer: the offer
+    // does not sell 'daily-backup', so it is dropped on load and never priced.
     await seedCart(page, { plan: 'l', planName: 'L', packageSku: 'plan.l', addons: ['daily-backup'] })
     await page.goto('/addons')
     await expect(page.getByTestId('addons-included')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('addon-tile-addon.backup')).toHaveClass(/checked/)
-    expect((await readCart(page)).addons).toEqual(['addon.backup'])
     const total = page.getByTestId('addons-running-total')
+    await expect(total).toHaveAttribute('data-baisa', '7990') // L alone
+    expect((await readCart(page)).addons).toEqual([])
+    await expect(page.getByTestId('addon-tile-addon.backup')).not.toHaveClass(/checked/)
+    await page.getByTestId('addon-tile-addon.backup').click()
+    await expect(page.getByTestId('addon-tile-addon.backup')).toHaveClass(/checked/)
     await expect(total).toHaveAttribute('data-baisa', '9490') // 7.990 + Backup 1.500
 
     // Two more, one short of the gap: 1.500 + 2.000 + 2.000 = 5.500 — no card.
@@ -598,7 +556,6 @@ test.describe('step 3: the three blocks and the step-up hint (/addons, v2 docume
   })
 
   test('for M: "Not on M" names each rung; "Upgrade to L" switches the package, keeps the apps, and the feature moves into the package', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m', addons: ['addon.backup'] })
     await page.goto('/addons')
@@ -626,7 +583,6 @@ test.describe('step 3: the three blocks and the step-up hint (/addons, v2 docume
   })
 
   test('on M the step-up never fires — its next rung bundles nothing', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
     await page.goto('/addons')
@@ -650,7 +606,6 @@ test.describe('step 4: the topology the package allows (/bcp, v2 document, #6971
   })
 
   test('on L hot-standby is locked — "Included from XL" with a switch that keeps the apps; a stale hot-standby pick is reset; single-region is free', async ({ page }, testInfo) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, {
       plan: 'l', planName: 'L', packageSku: 'plan.l', addons: ['addon.backup'],
@@ -696,7 +651,6 @@ test.describe('step 4: the topology the package allows (/bcp, v2 document, #6971
   })
 
   test('on XL hot-standby is selectable from the start and reads INCLUDED', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'xl', planName: 'XL', packageSku: 'plan.xl' })
     await page.goto('/bcp')
@@ -705,6 +659,37 @@ test.describe('step 4: the topology the package allows (/bcp, v2 document, #6971
     await expect(hot).toHaveAttribute('data-locked', 'false')
     await hot.getByRole('radio').check()
     expect((await readCart(page)).appConfigs.postgres.active_hot_standby).toBe(true)
+  })
+
+  test('on M with a next-level add-on in its dr_topology cell, hot-standby is selectable at that add-on\'s price', async ({ page }) => {
+    const doc = clone(FIXTURE_V2)
+    const dr = doc.features.find((f: any) => f.key === 'dr_topology')
+    dr.cells['plan.m'] = { state: 'included', level: 0, next_level_addon: { addon_sku: 'addon.dr_active_passive', price_month: '7.250' } }
+    await mockPackages(page, doc)
+    await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
+    await page.goto('/bcp')
+    const hot = page.getByTestId('topology-card-hot')
+    await expect(hot).toHaveAttribute('data-locked', 'false', { timeout: 10_000 })
+    await expect(hot.getByTestId('topology-price')).toHaveText('+ OMR 7.250 / mo')
+    await hot.getByRole('radio').check()
+    expect((await readCart(page)).appConfigs.postgres.active_hot_standby).toBe(true)
+  })
+
+  test('when the offer cannot be read, hot-standby is not offered, the card says prices are unavailable, and the stored hot-standby pick and its regions stay unchanged', async ({ page }) => {
+    await stubOffer(page, 503, { error: 'offer_unavailable' })
+    const pg = { active_hot_standby: true, primary_region: 'me-east-215-b', replica_region: 'me-east-215-a' }
+    await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m', appConfigs: { postgres: pg } })
+    await page.goto('/bcp')
+    const hot = page.getByTestId('topology-card-hot')
+    await expect(hot.getByTestId('topology-not-offered')).toHaveText('Prices are unavailable. Please try again shortly.', { timeout: 10_000 })
+    await expect(hot).toHaveAttribute('data-locked', 'true')
+    await expect(hot.getByRole('radio')).toHaveCount(0)
+    // A failed read is 'unknown', never 'not sold': the customer's choice is
+    // not erased (the regions are the non-default pair, so a reset shows).
+    const stored = (await readCart(page)).appConfigs.postgres
+    expect(stored.active_hot_standby).toBe(true)
+    expect(stored.primary_region).toBe('me-east-215-b')
+    expect(stored.replica_region).toBe('me-east-215-a')
   })
 })
 
@@ -735,7 +720,6 @@ test.describe('review carries the package, its add-ons and the floor (v2 documen
   test('/review lists the package line and the add-on lines from the quote, sizes the cards, the ring and the hint from the document shape, labels the buckets without user counts, and carries the floor footnote', async ({ page }, testInfo) => {
     const quotes: any[] = []
     await mockQuote(page, (b) => quotes.push(b))
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'l', planName: 'L', packageSku: 'plan.l', addons: ['addon.backup', 'addon.domain'] })
     await page.goto('/review')
@@ -804,7 +788,7 @@ test.describe('review carries the package, its add-ons and the floor (v2 documen
 // or package lives in the storefront: every assertion here changes with the
 // document.
 
-const FIXTURE_V3 = JSON.parse(readFileSync(join(HERE, '..', 'fixtures', 'public-packages-v3-icons.json'), 'utf8'))
+const FIXTURE_V3 = readFixture('public-packages-v3-icons.json')
 const ICON_DIR = join(HERE, 'fixtures', 'icons')
 const ICONS_BY_HASH = new Map<string, string>(
   readdirSync(ICON_DIR)
@@ -862,13 +846,16 @@ function hexToRgb(hex: string): string {
 }
 
 test.describe('branding from the BSS document: icons, accent, badge (#6971)', () => {
+  // Icon paths resolve against the chargeback host of the Sovereign the page
+  // is served on, so these pages load as its marketplace host.
+  test.use({ baseURL: MARKETPLACE_ORIGIN })
   test.beforeEach(async ({ page }) => {
+    await atMarketplaceHost(page)
     await mockCatalog(page)
   })
 
   test('/plans: every package, group, feature and floor icon is a decoded <img> from the document host; a feature without one has no <img> and the same row height', async ({ page }) => {
     const seen: string[] = []
-    await pointAtChargeback(page)
     await mockPackages(page, FIXTURE_V3)
     await mockIcons(page, seen)
     await page.goto('/plans')
@@ -887,7 +874,7 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
     await expect(page.getByTestId('package-group-capacity').locator('img')).toHaveCount(1)
     await expect(page.locator('[data-testid^="package-row-floor-"] .ld-feature img')).toHaveCount(9)
     expect(seen.length).toBeGreaterThan(0)
-    expect(seen.every((u) => u.startsWith(`${CHARGEBACK}/api/v1/public/icons/`))).toBe(true)
+    expect(seen.every((u) => u.startsWith(`${ICON_ORIGIN}/api/v1/public/icons/`))).toBe(true)
 
     // No icon in the document → no <img>, no empty box, no placeholder.
     const noIcon = page.getByTestId('package-row-ai_builder').locator('.ld-feature')
@@ -904,8 +891,32 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
     await expect(withIcon.locator('.ld-ico')).toHaveCSS('background-color', hexToRgb('#312E81'))
   })
 
+  test('an icon that fails to load is hidden with its tile on /plans (cards, groups, rows), /addons and /review — no broken image, no empty square', async ({ page }) => {
+    await page.route('**/api/auth/me', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } }) }),
+    )
+    await mockQuote(page)
+    await mockPackages(page, FIXTURE_V3)
+    await page.route('**/api/v1/public/icons/**', (route) => route.fulfill({ status: 404, body: '' }))
+    await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m', addons: ['addon.backup'] })
+    for (const [path, scope, min] of [['/plans', '[data-testid="package-ladder"]', 33], ['/addons', '.addons-page', 10], ['/review', '.review', 10]] as const) {
+      await page.goto(path)
+      const root = page.locator(scope).first()
+      await expect(root).toBeVisible({ timeout: 10_000 })
+      // The document's icons only (an app logo of the stack is not one).
+      const icons = root.locator('img[src*="/api/v1/public/icons/"]')
+      await expect.poll(() => icons.count(), path).toBeGreaterThanOrEqual(min)
+      // Open every fold and make every lazy icon load now, wherever it sits.
+      await root.locator('details').evaluateAll((els) => els.forEach((e) => ((e as HTMLDetailsElement).open = true)))
+      await icons.evaluateAll((els) => els.forEach((e) => e.setAttribute('loading', 'eager')))
+      await expect(icons.filter({ visible: true }), `${path}: a broken icon is shown`).toHaveCount(0)
+      const tiles = root.locator('.ld-card-icon, .ld-ico, .ico-tile, .sum-icon, .plan-opt-icon')
+      await expect(tiles.filter({ visible: true }), `${path}: an empty tile is shown`).toHaveCount(0)
+    }
+    await expect(page.getByTestId('review-package-summary')).toContainText('M package')
+  })
+
   test('/plans: the M card takes its accent (stripe, ring, hat, primary CTA with a readable foreground) and the badge text is the document\'s', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page, FIXTURE_V3)
     await mockIcons(page)
     await page.goto('/plans')
@@ -938,7 +949,6 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
     const doc = clone(FIXTURE_V3)
     for (const p of doc.packages) delete p.badge
     doc.packages.find((p: any) => p.sku === 'plan.l').badge = 'Best value for teams'
-    await pointAtChargeback(page)
     await mockPackages(page, doc)
     await mockIcons(page)
     await page.goto('/plans')
@@ -958,7 +968,6 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
     doc.features.find((f: any) => f.key === 'backup').icon = { src: '/api/v1/public/packages', alt: 'x' }
     const requested: string[] = []
     page.on('request', (r) => requested.push(r.url()))
-    await pointAtChargeback(page)
     await mockPackages(page, doc)
     await mockIcons(page)
     await page.goto('/plans')
@@ -970,7 +979,6 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
   })
 
   test('the v2 document (no branding) renders as before: no <img>, no badge, no accent, the warn-coloured recommended ring, no icon gutter', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     // Dark theme (the storefront's own default) for fixed token values; S
     // chosen, so the recommended M column shows its own ring, not the selection's.
@@ -991,7 +999,6 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
   })
 
   test('/addons: the add-on cards and "In your package" carry the document icons (none for a feature without one, no emoji); the description has the full card width; the floor is folded under "In your package"', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page, FIXTURE_V3)
     await mockIcons(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
@@ -1037,7 +1044,6 @@ test.describe('branding from the BSS document: icons, accent, badge (#6971)', ()
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } }) }),
     )
     await mockQuote(page)
-    await pointAtChargeback(page)
     await mockPackages(page, FIXTURE_V3)
     await mockIcons(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m', addons: ['addon.backup', 'addon.ai_builder'] })
@@ -1074,7 +1080,6 @@ test.describe('wizard walk fixes: review total, plans from BSS only, the step ba
     await page.route('**/api/billing/quote', (route) =>
       route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'prices unavailable — the price book could not be read; please retry' }) }),
     )
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'l', planName: 'L', packageSku: 'plan.l', addons: ['addon.backup', 'addon.domain'] })
     await page.goto('/review')
@@ -1088,30 +1093,20 @@ test.describe('wizard walk fixes: review total, plans from BSS only, the step ba
     await expect(page.locator('.review')).not.toContainText('Total unavailable')
   })
 
-  test('/review: every plan shown is a package of the document — a catalog-only plan (Flexi) is not shown', async ({ page }) => {
-    await page.route('**/api/catalog/plans**', (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([
-          ...CATALOG_PLANS,
-          { id: 'flexi', slug: 'flexi', name: 'Flexi', cpu: 'On demand', memory: 'On demand', storage: 'On demand', price_omr: 0, popular: false, features: [], description: '' },
-        ]),
-      }),
-    )
+  test('/review: every plan shown is a package of the offer, and no step reads a catalog price list', async ({ page }) => {
+    const catalogReads = recordCatalogReads(page)
     await mockQuote(page)
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
     await page.goto('/review')
     await expect(page.locator('.plan-option')).toHaveCount(4, { timeout: 10_000 })
     await expect(page.locator('.plan-opt-name')).toHaveText(['S', 'M', 'L', 'XL'])
-    await expect(page.locator('.review')).not.toContainText('Flexi')
+    await expect(page.locator('.plan-opt-price strong')).toHaveText(['2.490', '4.490', '7.990', '13.990'])
     await expect(page.locator('.review')).not.toContainText('OMR/CU/mo')
+    expect(catalogReads).toEqual([])
   })
 
   test('/addons: at the foot of the page the fixed step bar covers nothing — "Not on M" included, at 1280 and 400 px — and Continue goes to /bcp', async ({ page }) => {
-    await pointAtChargeback(page)
     await mockPackages(page)
     await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m' })
     for (const width of [1280, 400]) {
@@ -1135,7 +1130,6 @@ test.describe('wizard walk fixes: review total, plans from BSS only, the step ba
     const doc = clone(FIXTURE_V2)
     const dr = doc.features.find((f: any) => f.key === 'dr_topology')
     for (const sku of ['plan.s', 'plan.m', 'plan.l']) dr.cells[sku] = { state: 'not_offered', included_from: 'plan.xl' }
-    await pointAtChargeback(page)
     await mockPackages(page, doc)
     await seedCart(page, { plan: 'l', planName: 'L', packageSku: 'plan.l' })
     await page.goto('/plans')
@@ -1155,16 +1149,17 @@ test.describe('wizard walk fixes: review total, plans from BSS only, the step ba
 // ────────────────────────────────────────────────────────────────────────
 
 test.describe('branding screenshots (#6971)', () => {
+  test.use({ baseURL: MARKETPLACE_ORIGIN })
   for (const [width, scheme] of [[1400, 'light'], [400, 'light'], [1400, 'dark'], [400, 'dark']] as const) {
     test(`plans, addons and review at ${width}px, ${scheme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme })
       test.setTimeout(60_000)
+      await atMarketplaceHost(page)
       await mockCatalog(page)
       await page.route('**/api/auth/me', (route) =>
         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } }) }),
       )
       await mockQuote(page)
-      await pointAtChargeback(page)
       await mockPackages(page, FIXTURE_V3)
       await mockIcons(page)
       await seedCart(page, { plan: 'm', planName: 'M', packageSku: 'plan.m', addons: ['addon.backup', 'addon.domain'] })
@@ -1203,10 +1198,11 @@ const SKUS = ['plan.s', 'plan.m', 'plan.l', 'plan.xl']
 const firstCellOf = (page: Page, sku: string) => page.locator(`.ld-cell[data-testid$="-${sku}"]`).first()
 
 test.describe('one continuous table: unbroken columns, aligned cards, a sticky header (#6971)', () => {
+  test.use({ baseURL: MARKETPLACE_ORIGIN })
   test.beforeEach(async ({ page }) => {
+    await atMarketplaceHost(page)
     await mockCatalog(page)
     await mockIcons(page)
-    await pointAtChargeback(page)
     await mockPackages(page, FIXTURE_V3)
   })
 
@@ -1344,13 +1340,14 @@ test.describe('one continuous table: unbroken columns, aligned cards, a sticky h
 })
 
 test.describe('continuous table screenshots (#6971)', () => {
+  test.use({ baseURL: MARKETPLACE_ORIGIN })
   for (const [width, scheme] of [[1400, 'light'], [1400, 'dark'], [1630, 'light'], [1630, 'dark'], [400, 'light'], [400, 'dark']] as const) {
     test(`plans at ${width}px, ${scheme}: full page and mid-matrix`, async ({ page }) => {
       test.setTimeout(60_000)
       await page.emulateMedia({ colorScheme: scheme })
+      await atMarketplaceHost(page)
       await mockCatalog(page)
       await mockIcons(page)
-      await pointAtChargeback(page)
       await mockPackages(page, FIXTURE_V3)
       await page.setViewportSize({ width, height: 900 })
       await page.goto('/plans')

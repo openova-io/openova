@@ -4,7 +4,6 @@ import {
   retryAfterSeconds,
   type HeaderBag,
 } from './rateLimitNotice';
-import { omrToBaisa } from './currency';
 
 const API_BASE = '/api';
 
@@ -181,33 +180,6 @@ async function tryRefresh(): Promise<void> {
   }
 }
 
-// Catalog
-// Scope to generic compute tiers (S/M/L/XL/Flexi). Product-scoped plans
-// (a product's own tiers, ProductSlug set to that product) have their own
-// flow and must NOT duplicate into this Org-provisioning picker (#3156).
-export const getPlans = async (): Promise<Plan[]> => {
-  const raw = await request<any[]>('/catalog/plans?product=generic');
-  return raw
-    // Safety net: drop any product-scoped row client-side too, so the
-    // picker stays generic-only even against an older catalog-service
-    // that doesn't yet honour ?product= (#3156). product_slug is omitted
-    // (omitempty) for generic tiers, so falsy === keep.
-    .filter(p => !p.product_slug)
-    .map(p => ({
-    id: p.id,
-    slug: p.slug || p.name?.toLowerCase() || '',
-    name: p.name,
-    tagline: p.description || '',
-    resources: { cpu: p.cpu || '', memory: p.memory || '', storage: p.storage || '' },
-    // Money is price_baisa (#6971: the packages cost 2.490 / 4.490 / 7.990 /
-    // 13.990 OMR, and the catalog prices them in baisa). price_omr is the
-    // decimal mirror; it is only used when the catalog predates the baisa
-    // field, and then rounded — never multiplied in floating point.
-    monthly_price: typeof p.price_baisa === 'number' ? p.price_baisa : omrToBaisa(p.price_omr),
-    features: p.features?.length ? p.features : [p.cpu, p.memory, p.storage].filter(Boolean),
-    popular: p.popular || false,
-  }));
-};
 export const getApps = async (): Promise<App[]> => {
   // Marketplace storefront sees only Published=true (operator-curated)
   // AND System=false AND Deployable=true. The catalog service enforces
@@ -245,18 +217,6 @@ export const getIndustries = async (): Promise<Industry[]> => {
   return raw.map(i => ({
     id: i.id, name: i.name, icon: i.emoji || i.icon || '',
     app_ids: i.suggested_apps || i.app_ids || [],
-  }));
-};
-export const getAddons = async (): Promise<AddOn[]> => {
-  const raw = await request<any[]>('/catalog/addons');
-  return raw.map(a => ({
-    id: a.id, name: a.name, slug: a.slug || '', tagline: a.description || '',
-    icon: a.icon || '',
-    // Catalog add-ons are free since #6971 (the priced add-ons are the BSS
-    // package SKUs); the money still comes from price_baisa, by the plan rule.
-    monthly_price: typeof a.price_baisa === 'number' ? a.price_baisa : omrToBaisa(a.price_omr),
-    included: a.included ?? false,
-    app: a.app === true,
   }));
 };
 
@@ -324,12 +284,23 @@ export async function logout(): Promise<void> {
   notifyAuthChanged();
 }
 
+// Every order names the offer package it buys. Billing refuses an order whose
+// plan is not a package of the offer, so a body without `package_sku` is never
+// sent: the three order calls below reject it before any request leaves.
+export const NO_PACKAGE_MESSAGE = 'No package is chosen. Please choose a package before you order.';
+
+function packageSkuOf(data: { package_sku?: string }): string {
+  return typeof data.package_sku === 'string' ? data.package_sku.trim() : '';
+}
+
 // Tenant
-export const createTenant = (data: CreateTenantRequest) =>
-  request<Tenant>('/tenant/orgs', {
+export const createTenant = async (data: CreateTenantRequest): Promise<Tenant> => {
+  if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);
+  return request<Tenant>('/tenant/orgs', {
     method: 'POST',
     body: JSON.stringify(data),
   });
+};
 
 export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 
@@ -337,11 +308,13 @@ export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
 
 // Billing
-export const createCheckout = (data: CheckoutRequest) =>
-  request<CheckoutResponse>('/billing/checkout', {
+export const createCheckout = async (data: CheckoutRequest): Promise<CheckoutResponse> => {
+  if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);
+  return request<CheckoutResponse>('/billing/checkout', {
     method: 'POST',
     body: JSON.stringify(data),
   });
+};
 
 // #6971 — price a cart WITHOUT creating an order. Public (no session): the
 // /review and /checkout pages render every figure in their totals from this
@@ -350,11 +323,13 @@ export const createCheckout = (data: CheckoutRequest) =>
 // number and the storefront sums no money itself. A 422 (an add-on the
 // chosen package does not offer) and a 503 (price book unreadable) reject,
 // with the server's message.
-export const getQuote = (data: QuoteRequest) =>
-  request<QuoteResponse>('/billing/quote', {
+export const getQuote = async (data: QuoteRequest): Promise<QuoteResponse> => {
+  if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);
+  return request<QuoteResponse>('/billing/quote', {
     method: 'POST',
     body: JSON.stringify(data),
   });
+};
 
 // #85 — canonicalise on baisa at the API boundary. The billing service now
 // emits both legacy `credit_omr` (whole OMR) and `credit_baisa` (canonical
@@ -445,17 +420,6 @@ export const startProvisioning = (data: { tenant_id: string; order_id: string; p
   });
 
 // Types
-export interface Plan {
-  id: string;
-  slug: string;
-  name: string;
-  tagline: string;
-  resources: { cpu: string; memory: string; storage: string };
-  monthly_price: number;
-  features: string[];
-  popular?: boolean;
-}
-
 // ConfigField mirrors the Go `core/services/catalog/store/store.go`
 // `ConfigField` struct (line 91) one-for-one. The wire JSON tag for
 // each Go field is the lowercase form used here, e.g. Go's
@@ -621,12 +585,10 @@ export interface CreateTenantRequest {
   // this; omitting it preserves the immediate-launch behaviour for every other
   // caller.
   defer_launch?: boolean;
-  // #6971 — the BSS package sku chosen on the comparison table (`plan.m`).
-  // `plan_id` stays the catalog id this service and billing resolve today;
-  // the sku rides beside it so BSS can attach the Organization's platform
-  // Source to the right package. The handler decodes with encoding/json
-  // defaults (no DisallowUnknownFields), so an older server ignores it.
-  package_sku?: string;
+  // The offer package the Organization buys (`plan.m`), always sent: BSS
+  // attaches the Organization's platform Source to it. `plan_id` is its tail
+  // (`m`), the size provisioning reads.
+  package_sku: string;
 }
 
 export interface Tenant {
@@ -655,15 +617,11 @@ export interface CheckoutRequest {
   // ('single-region' | 'active-hot-standby'). Billing prices the
   // hot-standby surcharge server-side; omitting it bills single-region.
   topology?: string;
-  // #6971 — the BSS package sku (`plan.m`) beside the catalog `plan_id`.
-  // `addons` is the cart's one list: catalog add-on ids, or BSS add-on SKUs
-  // (`addon.backup`) when the Add-ons step offered the package's optional
-  // features. When package_sku is set, billing prices the plan from the BSS
-  // package and every `addon.*` SKU from that package's feature cell
-  // (optional → its price, included → 0 and redundant, not offered / unknown
-  // → 422); catalog ids keep catalog pricing. Without it the order is
-  // catalog-priced as before.
-  package_sku?: string;
+  // The offer package the order buys (`plan.m`), always sent; `plan_id` is
+  // its tail. Billing prices the plan from this package and every add-on SKU
+  // in `addons` (`addon.backup`) from the package's feature cell (optional →
+  // its price, included → 0 and redundant, not offered / unknown → 422).
+  package_sku: string;
   // #6971 — the grow choice (see OverageFields).
   overage_mode?: 'capped' | 'grow';
   grow_ceiling?: GrowCeilingBody;
@@ -695,7 +653,7 @@ export interface QuoteRequest extends OverageFields {
   plan_id: string;
   apps?: string[];
   addons: string[];
-  package_sku?: string;
+  package_sku: string;
   topology?: string;
 }
 

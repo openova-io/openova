@@ -1,12 +1,16 @@
-// packages.ts — the BSS package document, feeding the existing six-step wizard.
+// packages.ts — the offer, feeding the existing six-step wizard.
 //
 // #6971. The SME storefront sells hosting-style packages S / M / L / XL. Every
 // feature exists for every Organization technically; commercially each one is,
 // per package, Included, Optional (a paid add-on), a Teaser (not available
-// here — a larger package has it) or Not offered. That matrix is OWNED by BSS
-// and published, public and CORS-enabled, at
+// here — a larger package has it) or Not offered. That matrix is OWNED by BSS,
+// published as the offer, and served to the storefront on its own origin by
+// billing (the gateway's public route):
 //
-//     GET https://chargeback.<sovereign-fqdn>/api/v1/public/packages
+//     GET /api/billing/offer
+//
+// It is the same document billing prices every quote and order from, so the
+// figures on every step are the figures the order is billed at.
 //
 // The wizard already has the steps this needs, so the document FEEDS them
 // rather than adding a flow of its own:
@@ -17,9 +21,8 @@
 //                     (`groups`, `floor`, a package `shape` and `step_up`) it
 //                     is the LADDER (PackageLadder.svelte): four package
 //                     cards, one grouped comparison, the floor strip once.
-//                     Choosing a package sets the cart plan exactly as the
-//                     legacy deck did and continues to Stack. Nothing else is
-//                     picked here.
+//                     Choosing a package puts its sku in the cart and
+//                     continues to Stack. Nothing else is picked here.
 //   Step 3 Add-ons  — the chosen package's OPTIONAL features ARE the add-ons
 //                     (funnelAddonsFor / addonsLadderFor: BSS `addon.*` SKUs in
 //                     the AddOn shape the step already renders), its INCLUDED
@@ -28,27 +31,25 @@
 //                     the rung that has them, plus the STEP-UP hint when the
 //                     ticked add-ons the next package bundles cost at least
 //                     the price gap to it (stepUpHint).
-//   Step 4 Topology — the package's DR level decides whether the hot-standby
-//                     topology is selectable here or "Included from XL" with
-//                     a switch (drTopologyFor).
-//   Review/Checkout — unchanged in structure; the same add-on list resolves
-//                     whatever ids the cart holds to name + price, the plan
-//                     cards and the headroom estimate size from the package
-//                     shape (packageCapacity), and the floor is a footnote
-//                     under the Review total.
+//   Step 4 Topology — the package's `dr_topology` cell decides whether the
+//                     hot-standby topology is included, sold at the price of
+//                     the cell's next-level add-on, available in grow mode
+//                     only, or "Included from XL" with a switch
+//                     (drTopologyFor).
+//   Review/Checkout — the cart's package, add-ons and topology, priced by
+//                     billing's quote; the plan cards and the headroom
+//                     estimate size from the package shape (packageCapacity),
+//                     and the floor is a footnote under the Review total.
 //
-// There is deliberately NO feature list in this tree. `loadPublicPackages`
-// resolves to one of three results and logs once when it is not `ok`:
+// There is deliberately NO feature list, plan list or price in this tree.
+// `loadPublicPackages` resolves to one of two results and logs once when it
+// is not `ok`:
 //   ok          — the document, as above;
-//   none        — nothing is published (no chargeback host, HTTP 404, or a
-//                 document with no package): the plan step says no packages
-//                 are offered and offers no way on (#7909: there is no
-//                 built-in deck); the other steps behave as before the
-//                 document existed;
-//   unavailable — the price list could not be read (the request failed or
-//                 timed out, another status that is not 2xx, or a body that is
-//                 not the contract): the plan step says so, shows no plan and
-//                 offers no way on; the other steps behave as for `none`.
+//   unavailable — the offer could not be read (the request failed or timed
+//                 out, any status that is not 2xx, a body that is not the
+//                 contract, or an offer with no valid package): the plan step
+//                 says so, shows no plan and offers no way on, and no later
+//                 step prices or sends an order.
 // A failed read is never cached: every page load asks again.
 //
 // Every customer-visible string lives in PACKAGE_STRINGS. The storefront has
@@ -56,6 +57,7 @@
 // src/), so this is English, kept in one place for the day one arrives.
 
 import type { AddOn } from './api';
+import { composeChargebackURL } from './config';
 
 export type CellState = 'included' | 'optional' | 'teaser' | 'not_offered';
 export type FeatureKind = 'boolean' | 'quantity' | 'level' | 'access';
@@ -94,16 +96,18 @@ export interface PackageStepUp {
 }
 
 /**
- * An icon BSS publishes on a group, floor item, feature or package (DESIGN
- * §22.4). On the wire `src` is a PATH on the chargeback host
- * (`/api/v1/public/icons/<sha256>`); parsePublicPackages resolves it against
- * the URL the document was fetched from, so `src` here is always absolute and
- * always on that host. Nothing visual about a feature or package lives in this
- * tree — no icon, colour or badge is keyed by sku or feature key here; when the
- * document carries none, the storefront renders none.
+ * An icon BSS publishes on a group, floor item, feature or package. On the
+ * wire `src` is a PATH on the chargeback host (`/api/v1/public/icons/<sha256>`);
+ * parsePublicPackages resolves it against the icon origin
+ * `https://chargeback.<sovereign-fqdn>` (composeChargebackURL, from the page's
+ * host), so `src` here is always absolute and always on that host; on a host
+ * the origin cannot be derived from, every icon is dropped. An icon that fails
+ * to load is hidden (hideOnError). Nothing visual about a feature or package
+ * lives in this tree — no icon, colour or badge is keyed by sku or feature key
+ * here; when the document carries none, the storefront renders none.
  */
 export interface PackageIcon {
-  /** Absolute URL on the document's own host, path under /api/v1/public/icons/. */
+  /** Absolute URL on the icon origin, path under /api/v1/public/icons/. */
   src: string;
   /** The document's alt text (the entity's name when it sends none). */
   alt: string;
@@ -244,7 +248,8 @@ export interface PublicPackages {
   floor?: FloorItem[];
 }
 
-export const PUBLIC_PACKAGES_PATH = '/api/v1/public/packages';
+/** The offer, read on the storefront's own origin (billing, through the gateway's public route). */
+export const OFFER_PATH = '/api/billing/offer';
 
 /** A v2 document publishes `groups`; everything the ladder needs hangs off that. */
 export function isLadderDocument(doc: PublicPackages): boolean {
@@ -285,12 +290,12 @@ export const PACKAGE_STRINGS = {
   addonsNote: 'Optional features are picked on the Add-ons step and added to your monthly total.',
   continueCta: 'Continue to Stack →',
   loadFailed: 'Could not load packages',
-  /** The plan step when the price list could not be read (result `unavailable`). */
+  /** The plan step when the offer could not be read (result `unavailable`). */
   pricesUnavailable: 'Prices are unavailable. Please try again shortly.',
-  /** The plan step when the engine publishes no package (result `none`, #7909). */
-  noPackages: 'No packages are offered yet. Please check back soon.',
   /** The plan step's first paint, until the engine has answered. */
   loadingPackages: 'Loading the packages…',
+  /** The Review gauge's place when the chosen package states no shape. */
+  noCapacity: 'This package states no capacity to measure your stack against.',
   // Step 3 — the read-only group above the optional extras.
   includedInPackage: 'Included in your package',
   includedHint: 'Part of your package at no extra cost — nothing to pick.',
@@ -327,6 +332,10 @@ export const PACKAGE_STRINGS = {
     // Step 4 — the topology the package allows.
     topologyLocked: (name: string) => `Included from ${name}. Switching keeps your apps and add-ons.`,
     availableOn: (name: string, price: string) => `Available on ${name} as an add-on (+ ${price} / mo)`,
+    /** The hot-standby card's price, from the package's `dr_topology` cell. */
+    topologyPrice: (price: string, currency: string) => `+ ${currency} ${price} / mo`,
+    /** The hot-standby card when the offer does not price it for this package (or could not be read). */
+    topologyNotOffered: 'Hot standby is not offered on this package.',
     levelUp: (feature: string, level: string) => `${feature} · ${level}`,
     levelFrom: (level: string) => `Upgrade from ${level}`,
     stepUpTitle: (next: string, gap: string, currency: string) => `${next} includes all of this for ${gap} ${currency} more`,
@@ -441,7 +450,7 @@ function strList(v: unknown): string[] {
 
 // ── Branding: icons, accent, badge — validated, never trusted ─────────────
 
-/** The only path an icon may live under, on the document's own host. */
+/** The only path an icon may live under, on the icon origin. */
 export const PUBLIC_ICONS_PATH = '/api/v1/public/icons/';
 const ICON_PATH_RE = /^\/api\/v1\/public\/icons\/[A-Za-z0-9._-]+$/;
 const HEX_COLOUR_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -455,10 +464,10 @@ export function hexColour(v: unknown): string | null {
 /**
  * An icon object from the document, or null when it is not one we will load.
  * `src` must be a path under /api/v1/public/icons/ (resolved against the
- * document's URL) or an https URL on the document's own host with that path.
+ * icon origin) or an https URL on the icon origin's host with that path.
  * A protocol-relative URL, another host, another scheme, a data: or
  * javascript: URL, or a path that escapes the icons directory (`..`) is
- * dropped. Without the document's URL there is nothing to resolve against,
+ * dropped. Without an icon origin there is nothing to resolve against,
  * so every icon is dropped.
  */
 export function parseIcon(v: unknown, base: URL | null, fallbackAlt: string): PackageIcon | null {
@@ -485,6 +494,36 @@ export function parseIcon(v: unknown, base: URL | null, fallbackAlt: string): Pa
   const bg = hexColour(v.bg);
   if (bg) out.bg = bg;
   return out;
+}
+
+/**
+ * Svelte action for every offer icon `<img>`: an icon that fails to load is
+ * hidden, so the page never shows a broken-image glyph or its alt text. When
+ * the icon sits in a tile that holds nothing else (the coloured square
+ * behind it), the tile is hidden with it, so no empty square is left. An icon
+ * that failed before the action attached (the page's HTML fetched it before
+ * the component took over) fired its error with nobody listening: complete
+ * with no pixels, it is hidden once decoding it confirms the failure.
+ */
+export function hideOnError(img: HTMLImageElement): { destroy(): void } {
+  let live = true;
+  const hide = (): void => {
+    if (!live) return;
+    const tile = img.parentElement;
+    const alone = !!tile && tile.childElementCount === 1 && (tile.textContent ?? '').trim() === '';
+    (alone ? tile : img).style.display = 'none';
+  };
+  img.addEventListener('error', hide);
+  if (img.getAttribute('src') && img.complete && img.naturalWidth === 0) {
+    if (typeof img.decode === 'function') img.decode().catch(hide);
+    else hide();
+  }
+  return {
+    destroy: () => {
+      live = false;
+      img.removeEventListener('error', hide);
+    },
+  };
 }
 
 function badgeText(v: unknown): string | null {
@@ -712,10 +751,10 @@ function parseFloorItem(v: unknown, base: URL | null = null): FloorItem | null {
   return out;
 }
 
-function baseURL(documentURL: string | null | undefined): URL | null {
-  if (!documentURL) return null;
+function baseURL(origin: string | null | undefined): URL | null {
+  if (!origin) return null;
   try {
-    const u = new URL(documentURL);
+    const u = new URL(origin);
     return u.protocol === 'https:' || u.protocol === 'http:' ? u : null;
   } catch {
     return null;
@@ -723,19 +762,19 @@ function baseURL(documentURL: string | null | undefined): URL | null {
 }
 
 /**
- * Validate a `GET /api/v1/public/packages` body. Returns null when the body is
- * not the contract or publishes no packages — the wizard then behaves exactly
- * as it does without BSS. A v1 body (no `groups`) and a v2 body both parse;
- * `isLadderDocument` tells them apart.
+ * Validate a `GET /api/billing/offer` body. Returns null when the body is not
+ * the contract or holds no valid package. A v1 body (no `groups`) and a v2
+ * body both parse; `isLadderDocument` tells them apart.
  *
- * `documentURL` is the URL the body was fetched from: icon paths resolve
- * against it, and only icons on its host are kept. Without it every icon is
- * dropped (accent and badge, which load nothing, still parse).
+ * `iconBase` is the icon origin (`https://chargeback.<sovereign-fqdn>`, see
+ * composeChargebackURL): icon paths resolve against it, and only icons on its
+ * host are kept. Without it every icon is dropped (accent and badge, which
+ * load nothing, still parse).
  */
-export function parsePublicPackages(raw: unknown, documentURL?: string | null): PublicPackages | null {
+export function parsePublicPackages(raw: unknown, iconBase?: string | null): PublicPackages | null {
   if (!isRecord(raw)) return null;
   if (!Array.isArray(raw.packages)) return null;
-  const base = baseURL(documentURL);
+  const base = baseURL(iconBase);
   const packages = raw.packages.map(p => parsePackage(p, base)).filter((p): p is PublicPackage => p !== null);
   if (packages.length === 0) return null;
   const features = Array.isArray(raw.features)
@@ -778,86 +817,75 @@ function warnOnce(warn: (msg: string) => void, reason: string): void {
 }
 
 /**
- * What `loadPublicPackages` found.
+ * What `loadPublicPackages` found — two states, nothing in between.
  *
- * - `ok`: the document, validated.
- * - `none`: nothing is published — no chargeback base URL, HTTP 404, or a
- *   document whose `packages` list holds no valid package.
- * - `unavailable`: the price list could not be read — no fetch, the request
- *   failed or timed out, any other status that is not 2xx, or a body that is
- *   not the contract (not JSON, not an object, or no `packages` list).
+ * - `ok`: the offer, validated.
+ * - `unavailable`: the offer could not be read — no fetch, the request failed
+ *   or timed out, any status that is not 2xx, a body that is not the contract
+ *   (not JSON, not an object, or no `packages` list), or an offer that holds
+ *   no valid package. Nothing is priced and no order is sent from it.
  */
 export type PackagesResult =
   | { state: 'ok'; packages: PublicPackages }
-  | { state: 'none' }
   | { state: 'unavailable' };
 
-/**
- * The document of an `ok` result, else null. The steps after the plan step
- * read the result through this: for them `none` and `unavailable` both mean
- * "no document", exactly as the null result did before.
- */
+/** The document of an `ok` result, else null. */
 export function documentOf(result: PackagesResult): PublicPackages | null {
   return result.state === 'ok' ? result.packages : null;
+}
+
+/** The icon origin for the page the storefront runs on, or null off a `marketplace.` host. */
+export function iconBaseForPage(): string | null {
+  return typeof window !== 'undefined' && window.location ? composeChargebackURL(window.location.hostname) : null;
 }
 
 export interface LoadPackagesDeps {
   fetchImpl?: typeof fetch;
   warn?: (msg: string) => void;
   timeoutMs?: number;
+  /** Test seam: the icon origin; defaults to iconBaseForPage(). */
+  iconBase?: string | null;
 }
 
 /**
- * Fetch and validate the public packages document from the chargeback host.
+ * Fetch and validate the offer from the storefront's own origin
+ * (`GET /api/billing/offer`).
  *
- * Resolves to a `PackagesResult` (see there for which answer is which state)
- * and logs ONCE per page when the result is not `ok`. Never throws. Caches
- * nothing: a failed read is asked again on the next page load.
+ * Resolves to a `PackagesResult` and logs ONCE per page when the result is
+ * not `ok`. Never throws. Caches nothing: a failed read is asked again on the
+ * next page load.
  */
-export async function loadPublicPackages(
-  baseURL: string | null,
-  deps: LoadPackagesDeps = {},
-): Promise<PackagesResult> {
+export async function loadPublicPackages(deps: LoadPackagesDeps = {}): Promise<PackagesResult> {
   const warn = deps.warn ?? ((msg: string) => console.warn(msg));
-  if (!baseURL) {
-    warnOnce(warn, 'no chargeback host for this storefront');
-    return { state: 'none' };
-  }
   const fetchImpl = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
   if (!fetchImpl) {
     warnOnce(warn, 'fetch unavailable');
     return { state: 'unavailable' };
   }
-  const url = `${baseURL}${PUBLIC_PACKAGES_PATH}`;
+  const url = OFFER_PATH;
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), deps.timeoutMs ?? 6000) : null;
   try {
     const res = await fetchImpl(url, {
       method: 'GET',
-      mode: 'cors',
-      credentials: 'omit',
+      credentials: 'same-origin',
       headers: { Accept: 'application/json' },
       signal: controller?.signal,
     });
-    if (res.status === 404) {
-      // The engine answers 404 until its plans book exists: nothing published.
-      warnOnce(warn, `${url} answered 404`);
-      return { state: 'none' };
-    }
     if (!res.ok) {
       warnOnce(warn, `${url} answered ${res.status}`);
       return { state: 'unavailable' };
     }
     const body: unknown = await res.json();
     if (!isRecord(body) || !Array.isArray(body.packages)) {
-      warnOnce(warn, `${url} answered a body that is not the packages document`);
+      warnOnce(warn, `${url} answered a body that is not the offer`);
       return { state: 'unavailable' };
     }
-    // Icon paths resolve against where the document actually came from.
-    const parsed = parsePublicPackages(body, res.url || url);
+    const iconBase = deps.iconBase !== undefined ? deps.iconBase : iconBaseForPage();
+    const parsed = parsePublicPackages(body, iconBase);
     if (!parsed) {
-      warnOnce(warn, `${url} published no packages`);
-      return { state: 'none' };
+      warnOnce(warn, `${url} answered an offer with no valid package`);
+      return { state: 'unavailable' };
     }
     return { state: 'ok', packages: parsed };
   } catch (e) {
@@ -1364,7 +1392,7 @@ export function buildLadder(
 }
 
 // ---------------------------------------------------------------------------
-// The package ↔ catalog plan bridge.
+// Money, and the package ↔ plan id bridge.
 // ---------------------------------------------------------------------------
 
 /**
@@ -1392,100 +1420,35 @@ export function skuTail(sku: string): string {
 }
 
 /**
- * The catalog plan id the funnel's billing POSTs require for a package —
- * exactly what the legacy deck put in `cart.plan`.
- *
- * `/billing/checkout` resolves `plan_id` against `/catalog/plans` by id
- * (core/services/billing/handlers/handlers.go computeOrderTotal) and 400s on a
- * miss, so the cart's `plan` must stay a catalog id; the package sku travels
- * beside it as `package_sku`. Match by catalog slug ("m") or name ("M"); when
- * the catalog is unavailable, the sku tail is the same identifier the legacy
- * deck's own fallback uses.
+ * The `plan_id` an order carries beside its `package_sku`: the plan slug,
+ * which is the sku tail ("plan.m" → "m"). There is no catalog plan list in
+ * the storefront; the package sku is what every order is priced from.
  */
-export function catalogPlanIdForPackage(
-  pkg: PublicPackage,
-  plans: ReadonlyArray<{ id: string; slug?: string; name?: string }>,
-): string {
-  const tail = skuTail(pkg.sku);
-  const name = pkg.name.toLowerCase();
-  const hit = plans.find(p => (p.slug ?? '').toLowerCase() === tail)
-    ?? plans.find(p => (p.name ?? '').toLowerCase() === name)
-    ?? plans.find(p => p.id.toLowerCase() === tail);
-  return hit ? hit.id : tail;
-}
-
-/** The reverse bridge: the package a catalog plan stands for, or null. */
-export function packageForPlan(
-  doc: PublicPackages,
-  plan: { id: string; slug?: string; name?: string },
-): PublicPackage | null {
-  const slug = (plan.slug ?? '').toLowerCase();
-  const name = (plan.name ?? '').toLowerCase();
-  const id = plan.id.toLowerCase();
-  return (slug ? doc.packages.find(p => skuTail(p.sku) === slug) : undefined)
-    ?? (name ? doc.packages.find(p => p.name.toLowerCase() === name) : undefined)
-    ?? doc.packages.find(p => skuTail(p.sku) === id)
-    ?? null;
+export function planIdForPackage(pkg: { sku: string }): string {
+  return skuTail(pkg.sku);
 }
 
 /**
  * The package the cart stands on: the stamped `packageSku` when it is in this
- * document, else the package the cart's catalog plan maps to, else null (the
- * step then behaves as it does without BSS).
+ * offer, else the package billing itself maps the cart's plan id to
+ * (`plan.<plan id>`, lower-cased), else null.
  */
 export function packageForCart(
   doc: PublicPackages,
-  cart: { packageSku: string | null; plan: string | null; planName?: string },
+  cart: { packageSku: string | null; plan: string | null },
 ): PublicPackage | null {
   if (cart.packageSku) {
     const stamped = doc.packages.find(p => p.sku === cart.packageSku);
     if (stamped) return stamped;
   }
-  if (cart.plan) return packageForPlan(doc, { id: cart.plan, name: cart.planName });
-  return null;
+  const plan = (cart.plan ?? '').trim().toLowerCase();
+  if (!plan) return null;
+  return doc.packages.find(p => p.sku === `plan.${plan}`) ?? null;
 }
 
 // ---------------------------------------------------------------------------
 // Step 3 — the chosen package's features become the add-ons list.
 // ---------------------------------------------------------------------------
-
-/**
- * Catalog add-ons that duplicate a BSS feature. With a document in hand the
- * catalog list is not offered at all; the twin table is how a catalog id
- * already in a cart is carried over to the BSS add-on it stands for
- * (pruneAddonsForPackage). Keyed by the catalog add-on SLUG (what
- * /catalog/addons calls it), valued by the BSS feature KEY. Kept small and
- * explicit; an exact (normalised) NAME match covers any other twin.
- */
-export const CATALOG_ADDON_TWINS: Readonly<Record<string, string>> = {
-  'daily-backup': 'backup',
-  'custom-domain': 'domain',
-  'dedicated-ip': 'dedicated-ip',
-  'waf': 'waf',
-};
-
-function normalizeName(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-/**
- * The BSS feature key a catalog add-on twins in this document, or null. A v2
- * document's FLOOR counts too: a catalog add-on for something every package
- * includes (the WAF, say) must not be offered for money beside the strip that
- * says it is included.
- */
-export function twinFeatureKey(
-  addon: { slug: string; name: string },
-  features: ReadonlyArray<PublicFeature>,
-  floor: ReadonlyArray<FloorItem> = [],
-): string | null {
-  const explicit = CATALOG_ADDON_TWINS[addon.slug];
-  if (explicit && (features.some(f => f.key === explicit) || floor.some(f => f.key === explicit))) return explicit;
-  const n = normalizeName(addon.name);
-  if (!n) return null;
-  const byName = features.find(f => normalizeName(f.name) === n) ?? floor.find(f => normalizeName(f.name) === n);
-  return byName ? byName.key : null;
-}
 
 /** A feature the package includes as standard — rendered read-only on step 3. */
 export interface IncludedFeature {
@@ -1496,7 +1459,7 @@ export interface IncludedFeature {
 }
 
 export interface FunnelAddons {
-  /** What the Add-ons step offers: BSS optional features first, then catalog add-ons with no BSS twin. */
+  /** What the Add-ons step offers: the package's optional features and next-level add-ons, from the offer. */
   addons: AddOn[];
   /** The package's included boolean features (quantities belong to the table). */
   included: IncludedFeature[];
@@ -1508,17 +1471,10 @@ export interface FunnelAddons {
  * AddOn shape the step, Review and Checkout already render — `id` is the BSS
  * add-on SKU, so `cart.addons` stays one list and the POSTs are unchanged.
  * With a v2 document the list is the ladder's (addonsLadderFor): the optional
- * cells plus the next-level add-ons.
- *
- * With a document in hand the list is BSS add-ons ONLY. A `/catalog/addons`
- * entry carries a price that is not in the price book, so it is not offered
- * beside the document's (founder: every number in the journey is real); the
- * catalog list is the step's offer only when there is no document at all. The
- * `catalog` parameter is kept so a stale catalog id already in the cart can be
- * carried over to its BSS twin (pruneAddonsForPackage).
+ * cells plus the next-level add-ons. Every add-on and every price on the
+ * step comes from the offer; there is no other list.
  */
-export function funnelAddonsFor(doc: PublicPackages, sku: string, catalog: ReadonlyArray<AddOn> = []): FunnelAddons {
-  void catalog;
+export function funnelAddonsFor(doc: PublicPackages, sku: string): FunnelAddons {
   if (isLadderDocument(doc)) {
     const ladder = addonsLadderFor(doc, sku);
     if (ladder) {
@@ -1555,7 +1511,7 @@ export function funnelAddonsFor(doc: PublicPackages, sku: string, catalog: Reado
   return { addons: bss, included, packageName: pkg?.name ?? '' };
 }
 
-/** Every add-on SKU this document can bill — the cart ids that are BSS, not catalog. */
+/** Every add-on SKU this offer can bill, on any package. */
 export function bssAddonSkus(doc: PublicPackages): Set<string> {
   const out = new Set<string>();
   for (const f of doc.features) {
@@ -1580,42 +1536,21 @@ export function purchasableAddonSkus(doc: PublicPackages, sku: string): Set<stri
   return out;
 }
 
-/** The BSS add-on SKU a package sells for a feature key, or null. */
-function optionalSkuFor(doc: PublicPackages, sku: string, featureKey: string): string | null {
-  const f = doc.features.find(x => x.key === featureKey);
-  const cell = f?.cells[sku];
-  return cell?.state === 'optional' && cell.addon_sku ? cell.addon_sku : null;
-}
-
 /**
- * The cart's add-on ids for a package, with the document in hand: a BSS SKU
- * survives only where the package offers it (Backup is included on XL — the
- * add-on would be refused as redundant there); a catalog id is not part of
- * the journey once there is a document — it is carried over to the BSS add-on
- * it twins when the package sells that (a stale "daily-backup" becomes
- * `addon.backup`, the customer's intent kept), otherwise dropped. Pass the
- * catalog list when it is in hand so the twin can be resolved; without it
- * every non-BSS id is dropped.
+ * The cart's add-on ids for a package: an add-on SKU survives only where the
+ * package offers it (Backup is included on XL — the add-on would be refused
+ * as redundant there); an id the offer does not sell at all (a cart stored
+ * before the offer drove the journey) is dropped.
  */
 export function pruneAddonsForPackage(
   doc: PublicPackages,
   sku: string,
   addons: ReadonlyArray<string>,
-  catalog: ReadonlyArray<AddOn> = [],
 ): string[] {
-  const all = bssAddonSkus(doc);
   const here = purchasableAddonSkus(doc, sku);
   const out: string[] = [];
   for (const id of addons) {
-    let keep: string | null = null;
-    if (all.has(id)) {
-      if (here.has(id)) keep = id;
-    } else {
-      const entry = catalog.find(a => a.id === id);
-      const twin = entry ? twinFeatureKey(entry, doc.features, doc.floor ?? []) : null;
-      if (twin) keep = optionalSkuFor(doc, sku, twin);
-    }
-    if (keep && !out.includes(keep)) out.push(keep);
+    if (here.has(id) && !out.includes(id)) out.push(id);
   }
   return out;
 }
@@ -1638,16 +1573,41 @@ export interface DrTopology {
    * then false: whether the card is selectable depends on the cart's mode.
    */
   growOnly: boolean;
+  /**
+   * The next-level add-on that lifts this package to active-passive, with its
+   * monthly price from the cell — what the hot-standby card costs here. Null
+   * when the cell names none, or when the level above is not active-passive.
+   */
+  addon: { sku: string; priceMonth: string; baisa: number } | null;
 }
 
 const ACTIVE_PASSIVE = /active[\s_-]?(passive|hot[\s_-]?standby)/i;
+
+/** The level label billing prices the hot-standby topology against. */
+const DR_ACTIVE_PASSIVE = 'active-passive';
+
+/**
+ * The cell's next-level add-on when it lifts the package to active-passive,
+ * read the way billing reads it: the `dr_topology` feature, the cell's own
+ * level, the level above it, and the add-on's price — whatever the cell's
+ * state.
+ */
+function drAddonFor(f: PublicFeature, cell: PublicCell | undefined): DrTopology['addon'] {
+  if (f.key !== 'dr_topology' || !cell || !cell.next_level_addon || !f.levels) return null;
+  const level = cell.level;
+  if (level === undefined || level < 0 || level + 1 >= f.levels.length) return null;
+  if (f.levels[level + 1] !== DR_ACTIVE_PASSIVE) return null;
+  const nla = cell.next_level_addon;
+  return { sku: nla.addon_sku, priceMonth: nla.price_month, baisa: minorUnits(nla.price_month) };
+}
 
 /**
  * What the Topology step may offer for a package: the document's DR level
  * feature (`dr_topology`, or any level feature with an "active-passive"
  * level) decides whether the hot-standby topology is included here or only
- * from a larger package. Null when the document has no such feature — the
- * step then offers both topologies as it does without a document.
+ * from a larger package, and at what price the next-level add-on lifts it
+ * (`addon`). Null when the offer has no such feature: billing then refuses
+ * the hot-standby topology, so the step does not offer it.
  */
 export function drTopologyFor(doc: PublicPackages, sku: string): DrTopology | null {
   const f = doc.features.find(x => x.key === 'dr_topology' && x.kind === 'level')
@@ -1667,7 +1627,7 @@ export function drTopologyFor(doc: PublicPackages, sku: string): DrTopology | nu
   if (cell?.state === 'optional' && cell.grow_only) {
     // Active-passive here only with Grow, the standby billed as usage; the
     // rung that includes it is still named for the "or switch" path.
-    return { level: -1, label: PACKAGE_STRINGS.notOfferedGlyph, activePassive: false, activePassiveFrom: firstIncluding(), growOnly: true };
+    return { level: -1, label: PACKAGE_STRINGS.notOfferedGlyph, activePassive: false, activePassiveFrom: firstIncluding(), growOnly: true, addon: drAddonFor(f, cell) };
   }
   if (!cell || cell.state !== 'included') {
     // The package has no DR topology at all (the live document since the
@@ -1675,7 +1635,7 @@ export function drTopologyFor(doc: PublicPackages, sku: string): DrTopology | nu
     // The hot-standby card is then locked, pointing at the first rung that
     // includes the active-passive level; it is never offered "as without a
     // document".
-    return { level: -1, label: PACKAGE_STRINGS.notOfferedGlyph, activePassive: false, activePassiveFrom: firstIncluding(), growOnly: false };
+    return { level: -1, label: PACKAGE_STRINGS.notOfferedGlyph, activePassive: false, activePassiveFrom: firstIncluding(), growOnly: false, addon: drAddonFor(f, cell) };
   }
   const level = cell.level ?? 0;
   const activePassive = level >= apLevel;
@@ -1691,7 +1651,7 @@ export function drTopologyFor(doc: PublicPackages, sku: string): DrTopology | nu
       from = firstIncluding();
     }
   }
-  return { level, label: levelLabel(f, level), activePassive, activePassiveFrom: from, growOnly: false };
+  return { level, label: levelLabel(f, level), activePassive, activePassiveFrom: from, growOnly: false, addon: activePassive ? null : drAddonFor(f, cell) };
 }
 
 // ---------------------------------------------------------------------------

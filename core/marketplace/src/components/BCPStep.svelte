@@ -36,24 +36,24 @@
   // customer's choice into the gitops InvalidRegionPair single-cluster
   // fallback silently).
   //
-  // #6971 — with the BSS package document in hand, the package's DR level
-  // decides what this step offers (packages.ts::drTopologyFor): on a package
-  // whose level is "single region" the hot-standby card is locked — "Included
-  // from XL" with a switch that keeps the apps and add-ons — and on a package
-  // that includes it the card is selectable and reads INCLUDED. Single-region
-  // is free everywhere. Without a document (or a document with no DR level
-  // feature) the step is exactly as before.
+  // #6971 — the offer decides what this step offers and at what price
+  // (packages.ts::drTopologyFor reads the package's `dr_topology` cell): a
+  // package that includes active-passive reads INCLUDED; a cell with a
+  // next-level add-on to active-passive is selectable at that add-on's price;
+  // a grow-only cell is selectable in grow mode, the standby billed as usage;
+  // otherwise the card is locked — "Included from XL" with a switch that keeps
+  // the apps and add-ons — or, when the offer prices no hot standby for the
+  // package at all, says it is not offered. Single-region is free everywhere.
+  // These are billing's own rules for the topology surcharge.
   import { onMount } from 'svelte';
-  import { getPlans, type Plan } from '../lib/api';
   import { readCart, setAppConfig, setOverage, setPackage } from '../lib/cart';
-  import { chargebackBaseURL } from '../lib/config';
   import {
-    catalogPlanIdForPackage,
     drTopologyFor,
     growSelectionFor,
     documentOf,
     loadPublicPackages,
     packageForCart,
+    planIdForPackage,
     pruneAddonsForPackage,
     PACKAGE_STRINGS as PS,
     type DrTopology,
@@ -61,20 +61,25 @@
   } from '../lib/packages';
 
   let doc = $state<PublicPackages | null>(null);
-  let plans = $state<Plan[]>([]);
+  // True once the offer has answered, read or not.
+  let loaded = $state(false);
   let dr = $state<DrTopology | null>(null);
   let packageName = $state('');
+
+  /** Whether the hot-standby card may be picked on this package in this mode. */
+  function hotOffered(t: DrTopology | null, mode: 'capped' | 'grow'): boolean {
+    return !!t && (t.activePassive || (t.growOnly && mode === 'grow') || !!t.addon);
+  }
 
   function applyDocument(d: PublicPackages) {
     const c = readCart();
     const pkg = packageForCart(d, c);
-    if (!pkg) { dr = null; packageName = ''; return; }
-    packageName = pkg.name;
-    dr = drTopologyFor(d, pkg.sku);
+    packageName = pkg?.name ?? '';
+    dr = pkg ? drTopologyFor(d, pkg.sku) : null;
     // A topology this package does not offer cannot stay in the cart — it was
     // picked on a larger package (or in grow mode) the customer has since left.
-    const mode = growSelectionFor(d, pkg.sku, c).mode;
-    if (dr && !dr.activePassive && !(dr.growOnly && mode === 'grow') && enabled) enabled = false;
+    const mode = pkg ? growSelectionFor(d, pkg.sku, c).mode : 'capped';
+    if (enabled && !hotOffered(dr, mode)) enabled = false;
   }
 
   function switchToGrow() {
@@ -82,24 +87,26 @@
   }
 
   onMount(async () => {
-    const [d, pl] = await Promise.all([
-      loadPublicPackages(chargebackBaseURL()).then(documentOf),
-      getPlans().catch(() => [] as Plan[]),
-    ]);
-    plans = pl;
+    const d = await loadPublicPackages().then(documentOf);
     doc = d;
+    loaded = true;
+    // A failed read of the offer is 'unknown', never 'the package does not
+    // sell it': the stored pick and its regions stay as the customer chose
+    // them. The card is locked and says prices are unavailable, and no later
+    // step prices or sends an order without the offer. Only an offer in hand
+    // that does not sell the topology clears the pick (applyDocument).
     if (d) applyDocument(d);
   });
 
   // "Switch to XL" on the locked card — the same move as the Add-ons step's
-  // "Upgrade to": catalog plan id + sku, apps untouched, add-ons the new
-  // package still sells kept.
+  // "Upgrade to": the package sku and its tail as the plan id, apps
+  // untouched, add-ons the new package still sells kept.
   function switchPackage(sku: string) {
     if (!doc) return;
     const pkg = doc.packages.find(p => p.sku === sku);
     if (!pkg) return;
     cart = setPackage({
-      planId: catalogPlanIdForPackage(pkg, plans),
+      planId: planIdForPackage(pkg),
       planName: pkg.name,
       packageSku: pkg.sku,
       addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons),
@@ -178,10 +185,10 @@
   // letting the customer pay for active-hot-standby + then discover
   // post-checkout that the provisioner fell back to single-cluster.
   // #6971 — the grow choice made on /addons. On a package whose DR cell is
-  // `grow_only` (S / M / L), active-passive is selectable only in grow mode,
-  // the standby billed as usage; "Switch to Grow" here sets the mode.
+  // `grow_only` (S / M / L), active-passive is selectable in grow mode, the
+  // standby billed as usage; "Switch to Grow" here sets the mode.
   const growMode = $derived(doc ? growSelectionFor(doc, packageForCart(doc, cart)?.sku ?? null, cart).mode : 'capped');
-  const hotSelectable = $derived(!dr || dr.activePassive || (dr.growOnly && growMode === 'grow'));
+  const hotSelectable = $derived(hotOffered(dr, growMode));
 
   const regionsValid = $derived(!enabled || (primaryRegion !== '' && replicaRegion !== '' && primaryRegion !== replicaRegion));
 
@@ -305,6 +312,21 @@
             {/if}
           </div>
         </div>
+      {:else if !dr || !doc}
+        <!-- No price for hot standby: the offer is not read yet, could not be
+             read, or prices no hot standby for this package. -->
+        <div class="topology-card locked" data-testid="topology-card-hot" data-locked="true" data-not-offered={loaded ? 'true' : 'false'}>
+          <span class="topology-lock" aria-hidden="true">—</span>
+          <div class="topology-body">
+            <div class="topology-title-row">
+              <strong>Active-hot-standby</strong>
+            </div>
+            <p>Primary + synchronous replica across two distinct regions over Cilium ClusterMesh. Zero-tx-loss failover when a region goes dark.</p>
+            <p class="topology-locked-note" role="status" data-testid="topology-not-offered">
+              {!loaded ? PS.loadingPackages : doc ? PS.ladder.topologyNotOffered : PS.pricesUnavailable}
+            </p>
+          </div>
+        </div>
       {:else}
         <label class="topology-card {enabled ? 'selected' : ''}" data-testid="topology-card-hot" data-locked="false">
           <input
@@ -316,12 +338,12 @@
           <div class="topology-body">
             <div class="topology-title-row">
               <strong>Active-hot-standby</strong>
-              {#if dr?.activePassive}
+              {#if dr.activePassive}
                 <span class="topology-price free">{packageName ? `${packageName} · ` : ''}{PS.ladder.includedBadge}</span>
-              {:else if dr?.growOnly}
+              {:else if dr.growOnly && growMode === 'grow'}
                 <span class="topology-price usage" data-testid="topology-billed-as-usage">{PS.grow.billedAsUsage}</span>
-              {:else}
-                <span class="topology-price">+OMR 5.000 / mo</span>
+              {:else if dr.addon}
+                <span class="topology-price" data-testid="topology-price">{PS.ladder.topologyPrice(dr.addon.priceMonth, doc.currency)}</span>
               {/if}
             </div>
             <p>Primary + synchronous replica across two distinct regions over Cilium ClusterMesh. RTO 30s, RPO 5s. Zero-tx-loss failover when a region goes dark.</p>

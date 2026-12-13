@@ -36,7 +36,7 @@ import {
   readableOn,
   type PublicPackages,
 } from './packages';
-import { documentQuote } from './quote';
+import { documentQuote, hotStandbyMinorUnits } from './quote';
 import type { CartState } from './cart';
 
 const ROOT = join(__dirname, '..', '..');
@@ -233,6 +233,47 @@ describe('documentQuote — the Review total when POST /billing/quote cannot ans
     expect(q.topology).toBe('active-hot-standby');
     expect(q.amount_baisa).toBe(13990);
   });
+
+  it("hot-standby below XL is the dr_topology cell's next-level add-on price, once", () => {
+    const r = raw('public-packages-v2.json');
+    const f = r.features.find((x: any) => x.key === 'dr_topology');
+    f.cells['plan.l'] = { state: 'included', level: 0, next_level_addon: { addon_sku: 'addon.dr_active_passive', price_month: '5.000' } };
+    const doc = parsePublicPackages(r, DOC_URL)!;
+    const standby = { postgres: { active_hot_standby: true } };
+    const q = documentQuote(doc, cart({ appConfigs: standby }))!;
+    expect(q.topology).toBe('active-hot-standby');
+    expect(q.topology_amount_baisa).toBe(5000);
+    expect(q.amount_baisa).toBe(7990 + 5000);
+    expect(hotStandbyMinorUnits(doc, 'plan.l', 'capped', [])).toBe(5000);
+    // The same add-on already a priced line of the cart is not charged twice.
+    const both = documentQuote(doc, cart({ appConfigs: standby, addons: ['addon.dr_active_passive'] }))!;
+    expect(both.lines).toEqual([{ sku: 'addon.dr_active_passive', name: 'DR topology · active-passive', amount_baisa: 5000 }]);
+    expect(both.topology_amount_baisa).toBe(0);
+    expect(both.amount_baisa).toBe(7990 + 5000);
+    // Single region carries no topology price; a cell without the add-on refuses.
+    expect(documentQuote(doc, cart({}))!.topology_amount_baisa).toBe(0);
+    expect(hotStandbyMinorUnits(doc, 'plan.m', 'capped', [])).toBeNull();
+    expect(hotStandbyMinorUnits(doc, 'plan.xl', 'capped', [])).toBe(0);
+  });
+
+  it('hot-standby is refused (null) wherever billing refuses it, and free only where billing frees it', () => {
+    const next = { addon_sku: 'addon.dr_active_passive', price_month: '5.000' };
+    const at = (cell: object, mode: 'capped' | 'grow', key = 'dr_topology', levels = ['single region', 'active-passive']) => {
+      const r = raw('public-packages-v2.json');
+      const f = r.features.find((x: any) => x.key === 'dr_topology');
+      Object.assign(f, { key, levels });
+      f.cells['plan.l'] = { state: 'included', ...cell };
+      return hotStandbyMinorUnits(parsePublicPackages(r, DOC_URL)!, 'plan.l', mode, []);
+    };
+    expect(at({ level: 0, next_level_addon: next }, 'capped', 'dr_other')).toBeNull();
+    const growOnly = { state: 'optional', grow_only: true };
+    expect(at({ ...growOnly, level: 0, next_level_addon: next }, 'capped')).toBe(5000);
+    expect(at({ ...growOnly, level: 0, next_level_addon: next }, 'grow')).toBe(0);
+    expect(at({ ...growOnly, level: 0 }, 'capped')).toBeNull();
+    expect(at(growOnly, 'capped')).toBeNull();
+    expect(at({ next_level_addon: next }, 'grow')).toBeNull();
+    expect(at({ level: 0, next_level_addon: next }, 'capped', 'dr_topology', ['single region', 'multi-region', 'active-passive'])).toBeNull();
+  });
 });
 
 describe('DR topology a package does not have at all (DR only on XL)', () => {
@@ -241,7 +282,7 @@ describe('DR topology a package does not have at all (DR only on XL)', () => {
     const f = r.features.find((x: any) => x.key === 'dr_topology');
     for (const sku of ['plan.s', 'plan.m', 'plan.l']) f.cells[sku] = { state: 'not_offered', included_from: 'plan.xl' };
     const doc = parsePublicPackages(r, DOC_URL)!;
-    expect(drTopologyFor(doc, 'plan.m')).toEqual({ level: -1, label: '—', activePassive: false, activePassiveFrom: { sku: 'plan.xl', name: 'XL' }, growOnly: false });
+    expect(drTopologyFor(doc, 'plan.m')).toEqual({ level: -1, label: '—', activePassive: false, activePassiveFrom: { sku: 'plan.xl', name: 'XL' }, growOnly: false, addon: null });
     expect(drTopologyFor(doc, 'plan.xl')!.activePassive).toBe(true);
     // The matrix renders the dash for those cells.
     const row = buildLadder(doc).groups.flatMap(g => g.rows).find(x => x.key === 'dr_topology')!;

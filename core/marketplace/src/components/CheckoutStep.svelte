@@ -1,16 +1,21 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getPlans, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, type User, type Plan, type QuoteResponse } from '../lib/api';
-  import { readCart, clearCart } from '../lib/cart';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, type User, type QuoteResponse } from '../lib/api';
+  import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
+  import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
   import { creditCoversOrder, chargesCustomer } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
 
   let cart = $state(readCart());
-  let plans = $state<Plan[]>([]);
-  const selectedPlan = $derived(plans.find(p => p.id === cart.plan));
+  // The offer is the one source of packages: the cart is settled against it
+  // on load (a stored cart that names no package of the offer is re-priced or
+  // emptied) and the plan name shown is the package's.
+  let doc = $state<PublicPackages | null>(null);
+  let planNotice = $state<string | null>(null);
+  const selectedPackage = $derived(doc ? packageForCart(doc, cart) : null);
   // #5104 facet B — the BCP step stores the choice at
   // cart.appConfigs.postgres.active_hot_standby; the same derivation feeds
   // the quote and the checkout POST (topologyFor), so what is shown is what
@@ -18,23 +23,31 @@
   const hotStandby = $derived(topologyFor(cart) === 'active-hot-standby');
 
   // #6971 — the order summary and the total come from POST /billing/quote,
-  // the pricing seam /billing/checkout bills through: the plan from the BSS
-  // package (or the catalog), one line per add-on in the cart's one list
-  // (the chosen package's optional features as BSS SKUs, catalog ids from
-  // /catalog/addons), the #5104 topology surcharge. Nothing here sums money
+  // the pricing seam /billing/checkout bills through: the plan from the
+  // offer package, one line per add-on in the cart's one list (the chosen
+  // package's optional features as offer SKUs), the #5104 topology
+  // surcharge. Nothing here sums money
   // and no add-on list is resolved client-side — the server names and prices
   // every line. Until the quote answers — or when it cannot — the total
   // reads as unavailable and the purchase button stays disabled: the amount
-  // is what the customer is agreeing to.
+  // is what the customer is agreeing to. Nothing is priced before the offer
+  // is in hand: the cart is settled against it first, and a cart that could
+  // not be checked against the offer is not one the customer may buy.
   let quote = $state<QuoteResponse | null>(null);
   let quoteError = $state<string | null>(null);
+  // The request the shown quote priced (not reactive: only compared). The
+  // order goes out only for this request; Purchase re-reads the cart and stops
+  // when it differs.
+  let quotedKey: string | null = null;
   $effect(() => {
     const req = quoteRequestFor(cart);
-    if (!quoteable(req)) { quote = null; quoteError = null; return; }
+    if (!doc || !quoteable(req)) { quote = null; quoteError = null; quotedKey = null; return; }
+    const key = JSON.stringify(req);
+    if (key !== quotedKey) { quote = null; quotedKey = null; }
     let stale = false;
     getQuote(req)
-      .then(q => { if (!stale) { quote = q; quoteError = null; } })
-      .catch(e => { if (!stale) { quote = null; quoteError = e instanceof Error ? e.message : String(e); } });
+      .then(q => { if (!stale) { quote = q; quoteError = null; quotedKey = key; } })
+      .catch(e => { if (!stale) { quote = null; quotedKey = null; quoteError = e instanceof Error ? e.message : String(e); } });
     return () => { stale = true; };
   });
   const totalCost = $derived(quote?.amount_baisa ?? 0);
@@ -42,7 +55,14 @@
   const overage = $derived(overageSummary(quote, cart, null, formatOMR));
 
   $effect(() => {
-    getPlans().then(p => { plans = p; }).catch(() => {});
+    loadPublicPackages().then(documentOf).then(d => {
+      doc = d;
+      if (!d) { planNotice = PACKAGE_STRINGS.pricesUnavailable; return; }
+      const settled = settleCart(d);
+      cart = settled.cart;
+      if (settled.reset) planNotice = settled.message;
+      else planNotice = packageForCart(d, cart) ? null : NO_PACKAGE_MESSAGE;
+    }).catch(() => { planNotice = PACKAGE_STRINGS.pricesUnavailable; });
   });
 
   // #85 — checkout renders all OMR values via the shared helper so they
@@ -334,7 +354,7 @@
     authLoading = false;
   }
 
-  async function createTenantWithRetry(baseSlug: string, name: string): Promise<{ id: string; slug: string; console_host?: string }> {
+  async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }): Promise<{ id: string; slug: string; console_host?: string }> {
     // Try the requested slug first, then -2, -3, ... up to -6 on 409.
     let lastErr: any;
     for (let i = 0; i < 6; i++) {
@@ -343,12 +363,12 @@
         const t = await createTenant({
           slug: s,
           name,
-          plan_id: cart.plan || '',
+          plan_id: order.planId,
           apps: cart.apps,
           addons: cart.addons,
-          // #6971 — the BSS package sku rides beside plan_id; `addons` above
-          // may already hold BSS add-on SKUs picked on the Add-ons step.
-          package_sku: cart.packageSku || undefined,
+          // #6971 — the offer package sku rides beside plan_id on every
+          // order; `addons` above holds the package's add-on SKUs.
+          package_sku: order.packageSku,
           // #4176/#4179 — forward the customer-chosen org-pool parent apex
           // (e.g. "omani.works") so the tenant-service composes + returns the
           // correct per-Org console host `console.<slug>.<parent_domain>`.
@@ -392,14 +412,31 @@
 
   async function handleCheckout() {
     if (!user) return;
-    checkoutLoading = true;
     provisionError = '';
+    // The cart is read again at the moment of ordering (another tab, the back
+    // button or a cart stored before the storefront read the offer may have
+    // changed it) and is never sent without an offer package.
+    const order = cartForOrder(doc);
+    cart = order.cart;
+    if (!order.ok) {
+      provisionError = order.message;
+      planNotice = order.message;
+      return;
+    }
+    // The total on the page priced one request; an order for any other cart
+    // (another tab changed it after the quote) is not sent. The cart assigned
+    // above prices again; the customer reads the new total and presses again.
+    if (JSON.stringify(quoteRequestFor(order.cart)) !== quotedKey) {
+      provisionError = CART_STRINGS.changed;
+      return;
+    }
+    checkoutLoading = true;
     try {
       // Step 1: Create the tenant (workspace). Re-use a previously created
       // tenant for this cart — but only after verifying it still exists on the
       // backend. Stale localStorage from a wiped DB otherwise silently ships a
       // phantom tenant_id to billing and produces an orphan provision.
-      const cartKey = `org-tenant:${user.id}:${cart.plan}:${derivedSlug()}`;
+      const cartKey = tenantCacheKey(user.id, order.planId, derivedSlug());
       const cachedTenantId = localStorage.getItem(cartKey);
       let tenant: { id: string; slug: string; console_host?: string } | null = null;
       if (cachedTenantId) {
@@ -421,6 +458,7 @@
         tenant = await createTenantWithRetry(
           baseSlug,
           orgName || user.email.split('@')[0] + "'s Organization",
+          order,
         );
         localStorage.setItem(cartKey, tenant.id);
       }
@@ -434,12 +472,12 @@
       // somebody else's voucher.
       const trimmedPromo = promoCode ? promoCode.trim() : '';
       const billing = await createCheckout({
-        plan_id: cart.plan || '',
+        plan_id: order.planId,
         apps: cart.apps,
         addons: cart.addons,
         // #6971 — same sku as the Organization create above, so the order row
         // records the package beside the plan.
-        package_sku: cart.packageSku || undefined,
+        package_sku: order.packageSku,
         // #5104 facet B — the topology must reach billing explicitly; it
         // used to travel only inside the tenant-create app_configs, so the
         // order billed the plan alone while the Org got hot-standby free.
@@ -474,7 +512,7 @@
       await startProvisioning({
         tenant_id: tenant.id,
         order_id: billing.order_id || ('direct-' + tenant.id),
-        plan_id: cart.plan || '',
+        plan_id: order.planId,
         apps: cart.apps,
         subdomain: tenant.slug,
       });
@@ -685,9 +723,12 @@
         <!-- Order summary -->
         <div class="mb-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4">
           <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-dim)]">Order summary</div>
+          {#if planNotice}
+            <p class="mb-2 text-xs text-[var(--color-danger)]" data-testid="checkout-plan-notice" role="status">{planNotice}</p>
+          {/if}
           <div class="flex flex-col gap-2 text-sm">
             <div class="flex justify-between">
-              <span class="text-[var(--color-text-dim)]">Plan · {selectedPlan?.name || cart.planName || '—'}</span>
+              <span class="text-[var(--color-text-dim)]">Plan · {selectedPackage?.name || cart.planName || '—'}</span>
               <span class="text-[var(--color-text)]" data-testid="checkout-plan-amount">{quote ? formatOMR(quote.plan_amount_baisa) : QUOTE_STRINGS.pending}</span>
             </div>
             <div class="flex justify-between">
@@ -830,12 +871,12 @@
         {/if}
 
         {#if provisionError}
-          <p class="mb-4 text-center text-sm text-[var(--color-danger)]">{provisionError}</p>
+          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" data-testid="checkout-error">{provisionError}</p>
         {/if}
 
         <button
           onclick={handleCheckout}
-          disabled={checkoutLoading || !cart.plan || cart.apps.length === 0 || !quote}
+          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {#if checkoutLoading}
