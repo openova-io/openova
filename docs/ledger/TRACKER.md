@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T10:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T10:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9863](https://github.com/openova-io/openova/issues/9863) | ACC-121 Intent routes for targets and grants | Other |
 | [#9868](https://github.com/openova-io/openova/issues/9868) | SOV-240 The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | Other |
 | [#9870](https://github.com/openova-io/openova/issues/9870) | BSS-131 The engine books model usage events | Other |
 | [#9874](https://github.com/openova-io/openova/issues/9874) | CTL-195 Entitlement decisions arrive as events | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10383](https://github.com/openova-io/openova/issues/10383) | AIP-183 Delete kit slot 80 and what points at it | Other |
 | [#10387](https://github.com/openova-io/openova/issues/10387) | AIP-190 Delete credential seeding and refresh outside Axon | Other |
 | [#10391](https://github.com/openova-io/openova/issues/10391) | CTL-802 Promotion: a writer lease on the witness and a one-commit writer value | Other |
+| [#10394](https://github.com/openova-io/openova/issues/10394) | AIP-185 Remove the old gateway from the umbrella chart's policies | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T10:15 | [#10393](https://github.com/openova-io/openova/pull/10393) | #7087 | docs(ledger): plan update |
+| 2026-12-13T10:17 | [#10392](https://github.com/openova-io/openova/pull/10392) | #10351 | fix(tests): a Workspace template with a placeholder name is  |
 | 2026-12-13T09:26 | [#10390](https://github.com/openova-io/openova/pull/10390) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:48 | [#10386](https://github.com/openova-io/openova/pull/10386) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T16:11 | [#10353](https://github.com/openova-io/openova/pull/10353) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:01 | [#10352](https://github.com/openova-io/openova/pull/10352) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:49 | [#10351](https://github.com/openova-io/openova/pull/10351) | #10350 | feat(huawei): the native firewall unit module for the refere |
-| 2026-12-12T15:43 | [#10349](https://github.com/openova-io/openova/pull/10349) | #7087 | docs(ledger): plan update |
-| 2026-12-13T09:03 | [#10348](https://github.com/openova-io/openova/pull/10348) | #10346 | feat(fingate): publish bp-fingate and bp-fingate-sandbox (PR |
 
 ---
 
