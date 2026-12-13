@@ -259,16 +259,10 @@ resources:
   - 32-sigstore.yaml
   - 34-velero.yaml
   # bp-vllm (slot 39) — in-cluster vLLM inference server (Qwen2.5-Coder-
-  # 1.5B-Instruct on CPU by default). Paired with bp-newapi (slot 80)
-  # `defaultChannels.vllm` to give every fresh Sovereign a zero-cost,
-  # no-third-party-contract Qwen channel out of the box.
-  #
-  # TBD-V45 (#2115, 2026-05-20): closes the canonical-DoD gap that the
-  # only seedable bp-newapi channel was triple-gated on a partner
-  # commercial contract. Default-ON via ${SOVEREIGN_VLLM_ENABLED:-true}
-  # on the bootstrap-kit Kustomization substitute; lockstep with slot
-  # 80's `defaultChannels.vllm.enabled` so the newapi channel is
-  # composed iff this Deployment is rendered.
+  # 1.5B-Instruct on CPU by default). Its workload is OFF by default:
+  # vllm.enabled reads ${SOVEREIGN_VLLM_ENABLED:-false} from the
+  # bootstrap-kit Kustomization substitute, and an overlay that sets
+  # SOVEREIGN_VLLM_ENABLED=true turns it on.
   - 39-bp-vllm.yaml
   # bp-bge (slot 42, PRD-208) — embeddings and reranking on CPU, the task back
   # ends embedding and rerank of slot 81, in namespace model-serving. Its
@@ -349,17 +343,6 @@ resources:
   # platform's own nodes: the inventory, the nightly scan of every node and
   # its evidence bucket (a Context of slot 63).
   - 64-bp-machine-operations.yaml
-  # bp-newapi (slot 80) — multi-tenant LLM marketplace gateway. Sequenced
-  # after the W2.K1 dependency wave (cnpg/keycloak/openbao Ready) so
-  # NewAPI's ExternalSecret + DSN dependencies resolve on first reconcile.
-  # See clusters/_template/bootstrap-kit/80-newapi.yaml for full
-  # dependsOn rationale and per-Sovereign override surface.
-  # #4291 Workstream C — newapi de-vclustered to its native host ns `newapi`
-  # (placement.role=all). The #3831 vcluster-app/host-seams render-split
-  # COLLAPSES: slot 80 now renders EVERYTHING natively (app + HTTPRoute +
-  # CNPG Cluster + DSN-sync + admin-sso-seed + AppRegistration + both
-  # ExternalSecrets). Slot 80a (bp-newapi-host-seams) is RETIRED.
-  - 80-newapi.yaml
   # bp-model-gateway (slots 81 and 81a, AIP-141) — the model gateway, the one
   # front door of the model plane. One chart, two releases in every region:
   # 81a the agentgateway CRDs, controller and Namespace model-gateway; 81 the

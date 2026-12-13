@@ -256,7 +256,7 @@ spec:
     # crossRegion rides SOVEREIGN_ENABLE_CNPG_PAIR (catalyst-api post-mesh
     # flip); OFF/single-region renders a byte-identical singleton. side from
     # SOVEREIGN_REGION_ROLE; regions from the canonical node labels. When ON:
-    # side=primary → named shared-pg-c Cluster (Organization mesh / newapi / openova-flow
+    # side=primary → named shared-pg-c Cluster (Organization mesh / openova-flow
     # host shared-pg-c-rw unchanged) + shared-pg-c-mesh; side=secondary →
     # shared-pg-c-replica follower streaming WAL over the mesh.
     topology:
@@ -391,21 +391,6 @@ spec:
         consumer:
           blueprint: bp-catalyst-platform
           mode: shared
-      # newapi (#3370 §5 target shared-pg-c set): the bp-newapi consumer
-      # today embeds its own `newapi-bp-newapi-newapi-pg` Cluster
-      # (§4 violation). Declaring its Context here (isolated `newapi`
-      # database + `newapi` role + reflected secret into ns newapi) lets
-      # bp-newapi adopt shared-pg-c by flipping to externalDatabase mode
-      # off `newapi-database-secret` — same one-flag pattern as
-      # gitea/harbor/keycloak. READY-TO-ADOPT.
-      - name: newapi            # bp-newapi primary DB
-        owner: newapi
-        consumer:
-          blueprint: bp-newapi
-          mode: shared
-        reflect:
-          secretName: newapi-database-secret
-          namespaces: [newapi]
       # openova-flow (#3370 §5 target shared-pg-c set): the
       # catalyst-system openova-flow consumer today embeds its own
       # `openova-flow-pg` Cluster (§4 violation). Its Context here

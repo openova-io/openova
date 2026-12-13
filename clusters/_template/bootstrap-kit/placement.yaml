@@ -420,19 +420,6 @@ spec:
     # host-side so the session DB is undisturbed.
     - {file: 52-bp-guacamole.yaml, hr: bp-guacamole, vcluster: host, target: host, namespace: guacamole,
        justification: "#4291 DE-VCLUSTER §C — remote-desktop gateway is a platform plane, not a tenant boundary; dedicated host ns `guacamole` (was catalyst-system in vc-mgmt) renders its own route/CNPG + per-component default-deny CNP (Refs #4293)"}
-    # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — newapi → native host ns ──
-    # Inverse of the #3831 CNPG-owner host-bridge render-split: newapi runs
-    # natively in host ns `newapi`, so the split COLLAPSES. The chart renders
-    # EVERYTHING in-namespace — Deployment + Service + its OWN HTTPRoute
-    # (newapi.${SOVEREIGN_FQDN}) + the CNPG `Cluster` (it OWNS its DB) + the
-    # DSN-sync Job + admin-sso-seed Job/CronJob + the AppRegistration ConfigMap
-    # + both ExternalSecrets — all reconciled by the host cnpg-operator / ESO /
-    # OpenBao / bp-sso-bridge directly (no `placement.role` override, no syncer
-    # mangling). The hostBridge block is REMOVED and the slot-80a host-seams
-    # companion is RETIRED (its seams now render in this single native HR; the
-    # CNPG Cluster already lived host-side so the DB is undisturbed).
-    - {file: 80-newapi.yaml, hr: bp-newapi, vcluster: host, target: host, namespace: newapi,
-       justification: "#4291 DE-VCLUSTER §C — LLM gateway is a platform plane, not a tenant boundary; native host ns renders its own route/CNPG/seams (split collapsed, 80a retired) + per-component default-deny CNP (Refs #4293)"}
     # ── bp-model-gateway (81 and 81a, AIP-141) — the front door of the model plane ──
     - {file: 81-bp-model-gateway.yaml, hr: bp-model-gateway, vcluster: host, target: host, namespace: model-gateway,
        justification: "AIP-141 — the model plane's one front door is a platform plane, not a tenant boundary: every Organization's agents reach it through one host Service; its own host namespace, fenced by the chart's CiliumNetworkPolicy"}

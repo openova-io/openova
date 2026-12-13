@@ -635,7 +635,6 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
-                  - newapi
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -660,7 +659,6 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
-                  - newapi
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -699,7 +697,6 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
-                  - newapi
                   - oidc-gate
                   - openbao
                   - powerdns

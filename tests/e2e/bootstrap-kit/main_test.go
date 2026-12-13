@@ -435,11 +435,10 @@ func TestBootstrapKit_TemplateClusterParses(t *testing.T) {
 //  2. NO HelmRelease carries the stale `catalyst.openova.io/vcluster` label.
 //  3. The plane-vCluster runtime slots (54 bp-dmz-vcluster, 58 bp-mgmt-vcluster,
 //     59 bp-rtz-vcluster) and slot 00 (vcluster-host-namespaces) are RETIRED.
-//  4. The newapi render-split companion slot 80a (bp-newapi-host-seams) is
-//     RETIRED and its #4321/#4305/#4278 fixes are preserved in slot 80, which
-//     now renders host-native `placement.role: all` with `cnpg.enabled: true`
-//     (the app HR itself renders the CNPG Cluster + DSN-sync + admin-promote
-//     + AppRegistration + ExternalSecrets natively in host ns `newapi`).
+//  4. Slot 80 (bp-newapi, the old LLM gateway) is RETIRED with its
+//     render-split companion slot 80a (bp-newapi-host-seams): the model
+//     gateway of slot 81 replaces it (AIP-183). No HelmRelease of any file is
+//     named bp-newapi, installs the chart bp-newapi or targets namespace newapi.
 //  5. bp-plane-isolation (slot 26b) — the per-component default-deny
 //     micro-segmentation that replaces the coarse whole-plane vCluster
 //     boundary — IS present.
@@ -462,7 +461,8 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 		"54-bp-dmz-vcluster.yaml":          "slot 54 (bp-dmz-vcluster) must be RETIRED post-#4291 — the dmz plane is no longer a vCluster",
 		"58-bp-mgmt-vcluster.yaml":         "slot 58 (bp-mgmt-vcluster) must be RETIRED post-#4291 — the mgmt plane is no longer a vCluster",
 		"59-bp-rtz-vcluster.yaml":          "slot 59 (bp-rtz-vcluster) must be RETIRED post-#4291 — the rtz plane is no longer a vCluster",
-		"80a-newapi-host-seams.yaml":       "slot 80a (bp-newapi-host-seams) must be RETIRED post-#4291 — the #3831 vcluster-app/host-seams render-split collapses into slot 80 placement.role=all",
+		"80-newapi.yaml":                   "slot 80 (bp-newapi) must be RETIRED — the old LLM gateway is no longer installed; the model gateway of slot 81 replaces it (AIP-183)",
+		"80a-newapi-host-seams.yaml":       "slot 80a (bp-newapi-host-seams) must be RETIRED — its seams went with slot 80 (AIP-183)",
 	}
 	present := map[string]bool{}
 	for _, e := range entries {
@@ -472,7 +472,7 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 		name := e.Name()
 		present[name] = true
 		if msg, dead := retired[name]; dead {
-			t.Errorf("RETIRED SLOT STILL ON DISK (#4291): %s — %s", name, msg)
+			t.Errorf("RETIRED SLOT STILL ON DISK: %s — %s", name, msg)
 		}
 	}
 	if !present["26b-bp-plane-isolation.yaml"] {
@@ -481,7 +481,6 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 
 	// (1) + (2): scan every remaining HelmRelease for a plane-vCluster pivot.
 	planeMirrors := []string{"vc-mgmt", "vc-rtz", "vc-dmz"}
-	sawNewapiAppHR := false
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
 			continue
@@ -505,6 +504,19 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 			spec, _ := doc["spec"].(map[string]any)
 			hrName, _ := meta["name"].(string)
 
+			// (4) slot 80 stays retired under any file name: no HelmRelease is
+			// bp-newapi, installs the chart bp-newapi or targets namespace newapi.
+			tns, _ := spec["targetNamespace"].(string)
+			chartName := ""
+			if ch, ok := spec["chart"].(map[string]any); ok {
+				if cs, ok := ch["spec"].(map[string]any); ok {
+					chartName, _ = cs["chart"].(string)
+				}
+			}
+			if hrName == "bp-newapi" || chartName == "bp-newapi" || tns == "newapi" {
+				t.Errorf("%s: HelmRelease %q (chart %q, targetNamespace %q) brings back the retired slot 80 (bp-newapi) — the model gateway of slot 81 replaces it (AIP-183)", e.Name(), hrName, chartName, tns)
+			}
+
 			// (2) stale vcluster label.
 			if labels, ok := meta["labels"].(map[string]any); ok {
 				if _, has := labels["catalyst.openova.io/vcluster"]; has {
@@ -524,30 +536,7 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 					}
 				}
 			}
-
-			// (4) newapi app HR must be host-native role: all with cnpg.enabled.
-			if hrName == "bp-newapi" {
-				sawNewapiAppHR = true
-				values, _ := spec["values"].(map[string]any)
-				if pl, ok := values["placement"].(map[string]any); ok {
-					if role, _ := pl["role"].(string); role != "all" {
-						t.Errorf("%s: bp-newapi placement.role=%q, want \"all\" — post-#4291 the app HR renders ALL seams (CNPG + DSN-sync + admin-promote + AppRegistration + ExternalSecrets) host-native, not split with the retired slot 80a", e.Name(), role)
-					}
-				} else {
-					t.Errorf("%s: bp-newapi values.placement.role missing — want \"all\" post-#4291", e.Name())
-				}
-				if cnpg, ok := values["cnpg"].(map[string]any); ok {
-					if en, _ := cnpg["enabled"].(bool); !en {
-						t.Errorf("%s: bp-newapi cnpg.enabled=false — post-#4291 newapi renders its OWN CNPG Cluster natively in host ns newapi (was suppressed by the #3831 host-bridge split)", e.Name())
-					}
-				} else {
-					t.Errorf("%s: bp-newapi values.cnpg.enabled missing — want true post-#4291", e.Name())
-				}
-			}
 		}
-	}
-	if !sawNewapiAppHR {
-		t.Error("bp-newapi HelmRelease not found in bootstrap-kit — slot 80 (the de-vclustered newapi app HR) must be present")
 	}
 }
 

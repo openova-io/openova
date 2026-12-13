@@ -5325,14 +5325,6 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "operations"
   },
   {
-    "id": "bp-newapi",
-    "slug": "newapi",
-    "label": "newapi",
-    "file": "80-newapi.yaml",
-    "order": 80,
-    "ring": "ai"
-  },
-  {
     "id": "bp-model-gateway",
     "slug": "model-gateway",
     "label": "model-gateway",
