@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T08:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T08:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -317,6 +317,7 @@ flowchart LR
 | 2026-12-13T05:49 | [#10376](https://github.com/openova-io/openova/pull/10376) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:37 | [#10374](https://github.com/openova-io/openova/pull/10374) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
+| 2026-12-13T08:15 | [#10370](https://github.com/openova-io/openova/pull/10370) | #10368 | refactor(chargeback): every usage line carries a neutral met |
 | 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:57 | [#10366](https://github.com/openova-io/openova/pull/10366) | #10363 | feat(librechat): chat forwards the user token to cortex (PRD |
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:18 | [#10341](https://github.com/openova-io/openova/pull/10341) | #10339 | refactor(console): the console pod shell opens an access ses |
 | 2026-12-13T07:09 | [#10340](https://github.com/openova-io/openova/pull/10340) | #10333 | feat(agents-service-management): the scribe, the Blueprint f |
-| 2026-12-12T14:04 | [#10338](https://github.com/openova-io/openova/pull/10338) | #7087 | docs(ledger): plan update |
 
 ---
 
