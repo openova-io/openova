@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -134,6 +135,17 @@ func main() {
 	// runs each registered kind. Kinds are registered here, once, at start.
 	collector.Register(&huawei.Plugin{Collector: hc})
 	collector.Register(&focusfile.Plugin{Store: st})
+	// BSS-203 — every usage line carries its neutral meter class. Lines
+	// written before the column existed get theirs here, before the API
+	// serves, from the kind that metered them; a database error stops the
+	// process like a failed migration. The hourly housekeeping repeats it for
+	// lines an older replica wrote during a rollout.
+	classified, err := st.BackfillMeterClass(ctx, meterClass)
+	if err != nil {
+		slog.Error("meter class backfill", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("meter class backfill", "lines", classified)
 
 	mailer := mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom})
 	// DESIGN.md §21 — notification management. ONE notifier for the whole
@@ -410,8 +422,21 @@ func housekeeping(ctx context.Context, st *store.Store, notificationRetention ti
 				slog.Warn("housekeeping: notification deliveries", "error", err)
 			}
 			modelUsageHousekeeping(ctx, st)
+			if _, err := st.BackfillMeterClass(ctx, meterClass); err != nil {
+				slog.Warn("housekeeping: meter class backfill", "error", err)
+			}
 		}
 	}
+}
+
+// meterClass is the neutral meter class of a usage line of a source of the
+// given kind: the registered kind's own table, or, for a kind not registered,
+// the engine's class of its own SKUs and otherwise "other".
+func meterClass(kind, sku string) string {
+	if c, ok := collector.Get(kind); ok {
+		return c.ClassOf(sku)
+	}
+	return cmp.Or(store.PlatformMeterClass(sku), store.MeterClassOther)
 }
 
 // modelUsageHousekeeping books the held model usage events whatever cleared

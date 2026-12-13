@@ -463,7 +463,7 @@ func (c *Collector) emitUsage(ctx context.Context, src store.CostSource, from, t
 		if len(batch) == 0 {
 			return nil
 		}
-		n, err := c.Store.UpsertUsage(ctx, batch)
+		n, err := c.Store.UpsertUsage(ctx, WithMeterClass(batch))
 		written += n
 		batch = batch[:0]
 		return err
@@ -774,7 +774,7 @@ func (c *Collector) SampleCES(ctx context.Context, src store.CostSource, now tim
 			}
 		}
 	}
-	n, err := c.Store.UpsertUsage(ctx, batch)
+	n, err := c.Store.UpsertUsage(ctx, WithMeterClass(batch))
 	if err != nil {
 		return err
 	}
