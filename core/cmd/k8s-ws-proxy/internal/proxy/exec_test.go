@@ -330,3 +330,50 @@ func TestServeHTTP_AccessCertificateScope(t *testing.T) {
 		}
 	}
 }
+
+// ── the apiserver-shaped path parser ──────────────────────────────────
+
+func TestParseAPIServerExecPath(t *testing.T) {
+	cases := []struct {
+		path        string
+		ns, pod     string
+		ok          bool
+		explanation string
+	}{
+		{"/api/v1/namespaces/guacamole/pods/guacd-1/exec", "guacamole", "guacd-1", true, "the shape guacd emits"},
+		{"/api/v1/namespaces/ns/pods/p/attach", "", "", false, "attach is a different subresource; answering it with exec would lie about the session"},
+		{"/api/v1/namespaces/ns/pods/p/exec/extra", "", "", false, "trailing segment"},
+		{"/api/v1/namespaces//pods/p/exec", "", "", false, "empty namespace"},
+		{"/api/v1/namespaces/ns/pods//exec", "", "", false, "empty pod"},
+		{"/api/v1/namespaces/ns/services/p/exec", "", "", false, "not the pods resource"},
+		{"/api/v1/nodes/n/proxy", "", "", false, "unrelated apiserver path"},
+		{"/proxy/exec/ns/pod/c", "", "", false, "the canonical route is handled elsewhere"},
+	}
+	for _, c := range cases {
+		ns, pod, ok := parseAPIServerExecPath(c.path)
+		if ok != c.ok || ns != c.ns || pod != c.pod {
+			t.Fatalf("parseAPIServerExecPath(%q) = (%q,%q,%v), want (%q,%q,%v) — %s",
+				c.path, ns, pod, ok, c.ns, c.pod, c.ok, c.explanation)
+		}
+	}
+}
+
+// TestBuildExecURL_OmitsEmptyContainer — forwarding container= (empty)
+// asks the apiserver for a container literally named "", which 404s;
+// buildExecURL omits the parameter instead.
+func TestBuildExecURL_OmitsEmptyContainer(t *testing.T) {
+	u, err := buildExecURL("https://api", "ns", "pod", "", []string{"/bin/sh"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := u.Query()["container"]; present {
+		t.Fatalf("query carries an empty container parameter: %s", u.RawQuery)
+	}
+	u2, err := buildExecURL("https://api", "ns", "pod", "app", []string{"/bin/sh"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u2.Query().Get("container") != "app" {
+		t.Fatalf("a declared container was dropped: %s", u2.RawQuery)
+	}
+}
