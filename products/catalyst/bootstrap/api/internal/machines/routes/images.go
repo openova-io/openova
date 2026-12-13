@@ -22,7 +22,8 @@
 //
 // A write validates the whole new catalogue against the schema, refuses to
 // change the refs or the operating system of an image a VirtualMachine names
-// (or to delete it), and commits the new file into every region folder in
+// (or to delete it) or when the synced region clusters are fewer than the
+// region folders (503 not-counted), and commits the new file into every region folder in
 // one commit, on the condition that every region's file is still the one
 // read, absent included (and the request's If-Match, when sent). It answers 202
 // {"commit","paths"}.
@@ -75,9 +76,21 @@ type Images struct {
 	Git  gitwrite.Writer
 	FQDN string // this Sovereign's FQDN, the folder clusters/<fqdn>/
 	// Machines counts the VirtualMachines of every region cluster by the
-	// image they name (spec.image). It returns an error when any cluster
-	// cannot be read: the routes then refuse rather than count zero.
-	Machines func() (map[string]int, error)
+	// image they name (spec.image), for the region folders a request reads
+	// or writes. It returns an error when any cluster cannot be read, and a
+	// notCounted error when the folders are not all counted: the routes then
+	// refuse rather than count zero.
+	Machines func(regions []string) (map[string]int, error)
+}
+
+// machinesRefusal is the answer to a failed count: 503 not-counted when a
+// region folder has no counted cluster, 503 machines-unavailable otherwise.
+func machinesRefusal(err error, what string) refusal {
+	var nc notCounted
+	if errors.As(err, &nc) {
+		return refusal{http.StatusServiceUnavailable, "not-counted", what + ": " + err.Error()}
+	}
+	return refusal{http.StatusServiceUnavailable, "machines-unavailable", what + ": " + err.Error()}
 }
 
 // entry is one image of the catalogue.
@@ -291,7 +304,7 @@ func (i *Images) Get(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "bad-document", err.Error())
 		return
 	}
-	counts, ok := i.counts(w)
+	counts, ok := i.counts(w, s.regions)
 	if !ok {
 		return
 	}
@@ -310,14 +323,15 @@ func (i *Images) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // counts returns the VirtualMachines by image, or answers 503.
-func (i *Images) counts(w http.ResponseWriter) (map[string]int, bool) {
+func (i *Images) counts(w http.ResponseWriter, regions []string) (map[string]int, bool) {
 	if i.Machines == nil {
 		refuse(w, http.StatusServiceUnavailable, "machines-unavailable", "the VirtualMachines of the region clusters cannot be read on this API")
 		return nil, false
 	}
-	counts, err := i.Machines()
+	counts, err := i.Machines(regions)
 	if err != nil {
-		refuse(w, http.StatusServiceUnavailable, "machines-unavailable", "the VirtualMachines that name an image cannot be counted: "+err.Error())
+		no := machinesRefusal(err, "the VirtualMachines that name an image cannot be counted")
+		refuse(w, no.code, no.errCode, no.text)
 		return nil, false
 	}
 	return counts, true
@@ -347,7 +361,7 @@ func (i *Images) Put(w http.ResponseWriter, r *http.Request) {
 		if s.before == nil || sameSystem(s.before, images[name]) {
 			return refusal{}
 		}
-		return i.inUse(name, "its refs or its operating system cannot change")
+		return i.inUse(s.regions, name, "its refs or its operating system cannot change")
 	})
 }
 
@@ -363,19 +377,20 @@ func (i *Images) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(images, name)
 		return refusal{}
-	}, func(_ *state, name string) refusal {
-		return i.inUse(name, "it cannot be deleted")
+	}, func(s *state, name string) refusal {
+		return i.inUse(s.regions, name, "it cannot be deleted")
 	})
 }
 
-// inUse refuses when a VirtualMachine names the image, and when that cannot be known.
-func (i *Images) inUse(name, what string) refusal {
+// inUse refuses when a VirtualMachine names the image, and when that cannot
+// be known for every region folder the write commits into.
+func (i *Images) inUse(regions []string, name, what string) refusal {
 	if i.Machines == nil {
 		return refusal{http.StatusServiceUnavailable, "machines-unavailable", "the VirtualMachines of the region clusters cannot be read on this API"}
 	}
-	counts, err := i.Machines()
+	counts, err := i.Machines(regions)
 	if err != nil {
-		return refusal{http.StatusServiceUnavailable, "machines-unavailable", "the VirtualMachines that name image " + name + " cannot be counted: " + err.Error()}
+		return machinesRefusal(err, "the VirtualMachines that name image "+name+" cannot be counted")
 	}
 	if n := counts[name]; n > 0 {
 		return refusal{http.StatusConflict, "image-in-use", fmt.Sprintf("%d VirtualMachine(s) name image %s: %s", n, name, what)}

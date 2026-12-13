@@ -5,16 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -82,8 +92,8 @@ func must(b []byte, err error) []byte {
 	return b
 }
 
-func counting(m map[string]int, err error) func() (map[string]int, error) {
-	return func() (map[string]int, error) { return m, err }
+func counting(m map[string]int, err error) func([]string) (map[string]int, error) {
+	return func([]string) (map[string]int, error) { return m, err }
 }
 
 func serve(t *testing.T, im *Images, method, path, body string, claims *auth.Claims, header map[string]string) *httptest.ResponseRecorder {
@@ -161,10 +171,11 @@ func TestGetRefusesWhatItCannotMeasure(t *testing.T) {
 	cases := []struct {
 		name     string
 		w        func(t *testing.T) gitwrite.Writer
-		machines func() (map[string]int, error)
+		machines func([]string) (map[string]int, error)
 		code     int
 		err      string
 	}{
+		{"region folders not all counted", func(t *testing.T) gitwrite.Writer { return fleet(t, `{"u":`+ubuntu+`}`) }, counting(nil, notCounted("2 region folder(s) and 1 synced region cluster(s)")), 503, "not-counted"},
 		{"catalogue file absent", func(t *testing.T) gitwrite.Writer { return fleet(t, "") }, counting(nil, nil), 503, "catalogue-missing"},
 		{"no region folder", func(t *testing.T) gitwrite.Writer { w := fake.New(); t.Cleanup(w.Close); return w }, counting(nil, nil), 503, "catalogue-missing"},
 		{"machines not countable", func(t *testing.T) gitwrite.Writer { return fleet(t, `{"u":`+ubuntu+`}`) }, counting(nil, errors.New("cluster alpha: not synced")), 503, "machines-unavailable"},
@@ -541,6 +552,7 @@ func TestDelete(t *testing.T) {
 		{"unused image", "u", 0, nil, 202, ""},
 		{"used image", "u", 1, nil, 409, "image-in-use"},
 		{"machines not countable", "u", 0, countErr, 503, "machines-unavailable"},
+		{"region folders not all counted", "u", 0, notCounted("2 region folder(s) and 1 synced region cluster(s)"), 503, "not-counted"},
 		{"no counter", "u", 0, noCounter, 503, "machines-unavailable"},
 		{"absent image", "nope", 0, countErr, 404, "image-not-found"},
 	}
@@ -697,23 +709,169 @@ func vm(image string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: o}
 }
 
-func TestCountImages(t *testing.T) {
-	lists := map[string][]*unstructured.Unstructured{"a": {vm("u"), vm("d"), vm("")}, "b": {vm("u")}}
-	list := func(id string) ([]*unstructured.Unstructured, error) {
-		if id == "broken" {
-			return nil, errors.New("kind not registered")
-		}
-		return lists[id], nil
+// cacheStub is a counter over fixed lists; cluster "broken" fails its list.
+type cacheStub struct {
+	lists  map[string][]*unstructured.Unstructured
+	synced map[string]bool
+}
+
+func (c cacheStub) Clusters() []string {
+	ids := make([]string, 0, len(c.lists))
+	for id := range c.lists {
+		ids = append(ids, id)
 	}
-	synced := func(id string) bool { return id != "late" }
-	got, err := countImages([]string{"a", "b"}, synced, list)
+	sort.Strings(ids)
+	return ids
+}
+
+func (c cacheStub) Synced() map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for id := range c.lists {
+		out[id] = map[string]bool{VirtualMachineKind: c.synced[id]}
+	}
+	return out
+}
+
+func (c cacheStub) List(id, _ string, _ labels.Selector) ([]*unstructured.Unstructured, time.Duration, error) {
+	if id == "broken" {
+		return nil, 0, errors.New("kind not registered")
+	}
+	return c.lists[id], 0, nil
+}
+
+func TestCountImages(t *testing.T) {
+	two := cacheStub{lists: map[string][]*unstructured.Unstructured{"a": {vm("u"), vm("d"), vm("")}, "b": {vm("u")}}, synced: map[string]bool{"a": true, "b": true}}
+	got, err := countImages([]string{"r1", "r2"}, two)
 	if err != nil || got["u"] != 2 || got["d"] != 1 || len(got) != 2 {
 		t.Errorf("counts = %v %v, want u=2 d=1", got, err)
 	}
-	for name, clusters := range map[string][]string{"no cluster": nil, "unsynced": {"a", "late"}, "list fails": {"a", "broken"}} {
-		if got, err := countImages(clusters, synced, list); err == nil {
-			t.Errorf("%s: counts = %v, want an error", name, got)
+	for name, c := range map[string]struct {
+		regions    []string
+		cache      cacheStub
+		notCounted bool
+	}{
+		"no cluster":                  {nil, cacheStub{}, false},
+		"unsynced":                    {[]string{"r1"}, cacheStub{lists: map[string][]*unstructured.Unstructured{"a": nil, "late": nil}, synced: map[string]bool{"a": true}}, true},
+		"fewer clusters than folders": {[]string{"r1", "r2", "r3"}, two, true},
+		"list fails":                  {[]string{"r1"}, cacheStub{lists: map[string][]*unstructured.Unstructured{"a": nil, "broken": nil}, synced: map[string]bool{"a": true, "broken": true}}, false},
+	} {
+		got, err := countImages(c.regions, c.cache)
+		var nc notCounted
+		if err == nil || errors.As(err, &nc) != c.notCounted {
+			t.Errorf("%s: counts = %v %v, want an error, not-counted %v", name, got, err, c.notCounted)
 		}
+	}
+}
+
+var vmGVR = schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}
+
+// realCache starts an informer cache (k8scache.NewFactory) with one fake
+// cluster per entry of clusters, holding a VirtualMachine per image named;
+// a cluster named in down fails every list, so its informer never syncs. It
+// waits until the others have synced. The kind is registered here because
+// the default kinds of the cache do not hold it (see the found file).
+func realCache(t *testing.T, clusters map[string][]string, down ...string) *k8scache.Factory {
+	t.Helper()
+	reg := k8scache.NewRegistry()
+	if err := reg.Add(k8scache.Kind{Name: VirtualMachineKind, GVR: vmGVR, Namespaced: true}); err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]k8scache.ClusterRef, 0, len(clusters))
+	for id, images := range clusters {
+		objs := make([]runtime.Object, 0, len(images))
+		for n, image := range images {
+			o := vm(image)
+			o.SetName(fmt.Sprintf("vm-%d", n))
+			o.SetNamespace("acme")
+			objs = append(objs, o)
+		}
+		dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList"}, objs...)
+		if slices.Contains(down, id) {
+			dc.PrependReactor("list", "virtualmachines", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("the apiserver of the region is unreachable")
+			})
+		}
+		refs = append(refs, k8scache.ClusterRef{ID: id, DynamicClient: dc, CoreClient: kfake.NewSimpleClientset()})
+	}
+	f, err := k8scache.NewFactory(k8scache.Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Registry: reg, Clusters: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Stop)
+	if err := f.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		synced := 0
+		for id, kinds := range f.Synced() {
+			if kinds[VirtualMachineKind] && !slices.Contains(down, id) {
+				synced++
+			}
+		}
+		if synced == len(clusters)-len(down) {
+			return f
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after 30s %d of %d clusters synced: %v", synced, len(clusters)-len(down), f.Synced())
+		}
+	}
+}
+
+// TestInUseCountsAgainstARealCache runs the counter Register builds on a real
+// informer cache with fake clients, for a fleet of three region folders.
+func TestInUseCountsAgainstARealCache(t *testing.T) {
+	env := func(k string) string { return map[string]string{"SOVEREIGN_FQDN": fqdn}[k] }
+	noGit := func(func(string) string) (gitwrite.Config, error) { return gitwrite.Config{}, errors.New("no token") }
+	for _, c := range []struct {
+		name     string
+		clusters map[string][]string
+		down     []string
+		code     int
+		errCode  string
+	}{
+		// The third folder's machine that names u is not in the cache.
+		{"two clusters for three folders", map[string][]string{"dep": {"other"}, "dep-b": nil}, nil, 503, "not-counted"},
+		{"three synced, the image unused", map[string][]string{"dep": {"other"}, "dep-b": nil, "dep-c": {""}}, nil, 202, ""},
+		{"three synced, a machine of the third names it", map[string][]string{"dep": {"other"}, "dep-b": nil, "dep-c": {"u"}}, nil, 409, "image-in-use"},
+		{"three clusters, the third not synced", map[string][]string{"dep": nil, "dep-b": nil, "dep-c": {"u"}}, []string{"dep-c"}, 503, "not-counted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := realCache(t, c.clusters, c.down...)
+			im := Register(chi.NewRouter(), nil, func() *k8scache.Factory { return f }, env, noGit)
+			w := fake.New()
+			t.Cleanup(w.Close)
+			for _, id := range []string{"alpha", "beta", "gamma"} {
+				w.Put(FleetRepo, regionPath(id), catalogueFile(t, `{"other":`+ubuntu+`,"u":`+ubuntu+`}`))
+			}
+			im.Git = w
+			before := len(w.Commits())
+			getCode, getErr := http.StatusOK, ""
+			if c.errCode == "not-counted" {
+				getCode, getErr = c.code, c.errCode
+			}
+			moved := strings.Replace(ubuntu, "img-ubuntu", "img-ubuntu-2", 1)
+			for _, r := range []struct {
+				method, path, body string
+				code               int
+				errCode            string
+			}{
+				{http.MethodGet, "", "", getCode, getErr},
+				{http.MethodPut, "/u", moved, c.code, c.errCode},
+				{http.MethodDelete, "/u", "", c.code, c.errCode},
+			} {
+				rec := serve(t, im, r.method, "/api/v1/sovereign/machine-images"+r.path, r.body, owner, nil)
+				if rec.Code != r.code || errCode(t, rec) != r.errCode {
+					t.Fatalf("%s = %d %s, want %d %q", r.method, rec.Code, rec.Body, r.code, r.errCode)
+				}
+			}
+			want := 0
+			if c.code == http.StatusAccepted {
+				want = 2
+			}
+			if got := len(w.Commits()) - before; got != want {
+				t.Errorf("commits = %d, want %d", got, want)
+			}
+		})
 	}
 }
 
@@ -730,7 +888,7 @@ func TestRegister(t *testing.T) {
 	if im.Git != nil || im.FQDN != fqdn {
 		t.Errorf("Git = %v FQDN = %q, want nil and %q", im.Git, im.FQDN, fqdn)
 	}
-	if _, err := im.Machines(); err == nil {
+	if _, err := im.Machines([]string{"alpha"}); err == nil {
 		t.Error("Machines without a cache counted")
 	}
 	var routes []string
