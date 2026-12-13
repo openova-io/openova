@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T19:45:03Z` |
+| Last refreshed | `2026-12-13T20:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9976](https://github.com/openova-io/openova/issues/9976) | PRD-512 OpenBao: partner client-certificate role and its policy line | Other |
 | [#9982](https://github.com/openova-io/openova/issues/9982) | CMP-113 Continuity and the Resilience screen | Other |
 | [#9987](https://github.com/openova-io/openova/issues/9987) | CMP-074 Lock stage policy to deny | Other |
 | [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10468](https://github.com/openova-io/openova/issues/10468) | PRD-701 Portal: catalogue from the documents, application form, status, sandbox  | Other |
 | [#10474](https://github.com/openova-io/openova/issues/10474) | MIG-111 vmcopy: copy loop, result format, file reader, fetch | Other |
 | [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
+| [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T19:46 | [#10482](https://github.com/openova-io/openova/pull/10482) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:31 | [#10481](https://github.com/openova-io/openova/pull/10481) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:14 | [#10480](https://github.com/openova-io/openova/pull/10480) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:13 | [#10479](https://github.com/openova-io/openova/pull/10479) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T14:15 | [#10442](https://github.com/openova-io/openova/pull/10442) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:05 | [#10440](https://github.com/openova-io/openova/pull/10440) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:56 | [#10439](https://github.com/openova-io/openova/pull/10439) | #7087 | docs(ledger): plan update |
-| 2026-12-13T13:51 | [#10438](https://github.com/openova-io/openova/pull/10438) | #7087 | docs(ledger): plan update |
 
 ---
 
