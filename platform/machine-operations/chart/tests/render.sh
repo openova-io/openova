@@ -29,8 +29,10 @@
 #       and ROLE_RULES below.
 #   R7  Each binding binds its role to the service account
 #       machine-controller-inventory of the release namespace.
-#   R8  The MachineSource catalyst-infra/nodes has the spec {type: nodes}, and
-#       with sources.nodes.enabled=false no MachineSource is rendered.
+#   R8  At the defaults the MachineSources catalyst-infra/nodes and
+#       catalyst-infra/declared are rendered, with the specs {type: nodes} and
+#       {type: declared}; with sources.nodes.enabled=false and
+#       sources.declared.enabled=false no MachineSource is rendered.
 #   R9  The Deployment machine-controller-operations: one replica, strategy
 #       Recreate, service account machine-controller-operations, one container
 #       with the given image and exactly the command OPS_COMMAND below, and the
@@ -53,8 +55,11 @@
 #       operations controller is OPS_COMMAND with that repository passed last
 #       as --vulnerability-db-repository; switched on without it, the flag is
 #       absent (R9).
+#   R16 Every file of crds/ parses as YAML. helm template leaves crds/ out, so
+#       a description holding an unquoted ': ' passed R1 to R15 and still made
+#       the chart impossible to install.
 #
-# Tools: bash, helm, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
+# Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,6 +75,18 @@ chart="$(cd "$chart" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# R16
+crds=0
+for f in "$chart"/crds/*.yaml; do
+  if ! yq eval-all '.' "$f" > /dev/null 2> "$tmp/crd.err"; then
+    echo "FAIL R16: crds/${f##*/} is not valid YAML: $(head -1 "$tmp/crd.err")"
+    exit 1
+  fi
+  crds=$((crds + 1))
+done
+[ "$crds" -gt 0 ] || { echo "FAIL R16: no file in crds/"; exit 1; }
+echo "R16: the $crds files of crds/ parse"
+
 ns=machine-ops
 image=registry.example/catalyst-api:test
 helm template mo "$chart" --namespace "$ns" > "$tmp/default.yaml"
@@ -81,7 +98,7 @@ on=(--skip-tests --set enabled=true --set image="$image" --set runner.image="$ru
     --set evidence.endpoint=https://objects.example --set evidence.region=example-1)
 helm template mo "$chart" --namespace "$ns" "${on[@]}" > "$tmp/on.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
-  --set sources.nodes.enabled=false > "$tmp/nosource.yaml"
+  --set sources.nodes.enabled=false --set sources.declared.enabled=false > "$tmp/nosource.yaml"
 for v in runner.image evidence.endpoint evidence.region; do
   rc=0
   helm template mo "$chart" --namespace "$ns" "${on[@]}" --set "$v=" \
@@ -111,7 +128,7 @@ EXPECTED = {
     ("ClusterRoleBinding", None, NAME),
     ("Role", NS, ROLE),
     ("RoleBinding", NS, ROLE),
-    ("MachineSource", "catalyst-infra", "nodes"),
+    ("MachineSource", "catalyst-infra", "nodes"), ("MachineSource", "catalyst-infra", "declared"),
     ("Deployment", NS, OPS),
     ("ServiceAccount", NS, OPS),
     ("ServiceAccount", NS, "mr-node"),
@@ -156,16 +173,13 @@ BASELINE = {"content": {"source": "complianceascode", "release": "0.1.82"},
             "profiles": [{"osFamily": "ubuntu", "osVersion": v, "profileId": PROFILE} for v in ("22.04", "24.04")]}
 CLUSTER_RULES = {
     ("", "nodes", "get", ""), ("", "nodes", "list", ""), ("", "nodes", "watch", ""),
-    ("machines.openova.io", "machinesources", "get", ""),
-    ("machines.openova.io", "machinesources", "list", ""),
-    ("machines.openova.io", "machinesources", "watch", ""),
-    ("machines.openova.io", "machinesources/status", "update", ""),
-    ("machines.openova.io", "machinesources/status", "patch", ""),
-    ("machines.openova.io", "machines/status", "get", ""),
-    ("machines.openova.io", "machines/status", "update", ""),
-    ("machines.openova.io", "machines/status", "patch", ""),
-} | {("machines.openova.io", "machines", v, "")
-     for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
+    ("", "configmaps", "get", "infrastructure-facts"),
+} | {(g, res, v, "") for g, res, verbs in (
+    ("machines.openova.io", "machinesources", ("get", "list", "watch")),
+    ("machines.openova.io", "machinesources/status", ("update", "patch")),
+    ("machines.openova.io", "machines/status", ("get", "update", "patch")),
+    ("compose.openova.io", "virtualmachines", ("get", "list", "watch")),
+    ("machines.openova.io", "machines", ("get", "list", "watch", "create", "update", "patch", "delete"))) for v in verbs}
 ROLE_RULES = {
     ("coordination.k8s.io", "leases", "create", ""),
     ("coordination.k8s.io", "leases", "get", NAME),
@@ -302,11 +316,11 @@ def check(r):
             if subjects != [("ServiceAccount", NS, NAME)]:
                 fails.append(f"R7: {k[0]} {k[2]} binds {subjects}")
     # R8
-    src = find(on, ("MachineSource", "catalyst-infra", "nodes"))
-    if src and src.get("spec") != {"type": "nodes"}:
-        fails.append(f"R8: the spec of MachineSource nodes is {src.get('spec')}")
+    for t, src in ((t, find(on, ("MachineSource", "catalyst-infra", t))) for t in ("nodes", "declared")):
+        if src is None or src.get("spec") != {"type": t}:
+            fails.append(f"R8: the spec of MachineSource {t} is {src and src.get('spec')}, want {{'type': {t!r}}}")
     if any(d.get("kind") == "MachineSource" for d in r["nosource"]):
-        fails.append("R8: sources.nodes.enabled=false still renders a MachineSource")
+        fails.append("R8: with sources.nodes and sources.declared switched off a MachineSource is still rendered")
     # R9
     dep = find(on, ("Deployment", NS, OPS))
     if dep:
@@ -396,7 +410,7 @@ def self_test(r):
     crole = ("ClusterRole", None, NAME)
     role = ("Role", NS, ROLE)
     crb = ("ClusterRoleBinding", None, NAME)
-    src = ("MachineSource", "catalyst-infra", "nodes")
+    src = ("MachineSource", "catalyst-infra", "declared")
 
     def container(d):
         return d["spec"]["template"]["spec"]["containers"][0]

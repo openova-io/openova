@@ -2,9 +2,12 @@
 // MachineSource, enumerates it and keeps one Machine object per machine it saw.
 //
 // This file holds the inventory rules as pure functions, so that every rule is a
-// table test in rules_test.go: rule 1 (identity), rule 3 (complete or nothing),
-// rule 4 (stale by the source's own listing), rule 5 (hold), rule 6 (revive),
-// rule 12 (no address, no run) and the retire and purge times of spec.stale.
+// table test in rules_test.go: rule 1 (identity), rule 2 (a declared machine is
+// not listed twice), rule 3 (complete or nothing), rule 4 (stale by the source's
+// own listing), rule 5 (hold), rule 6 (revive), rule 7 (the identity of a
+// machine), rules 8, 10 and 11 (quarantine of a shared identity or address),
+// rule 12 (no address, no run), rule 13 (ownership), rule 15 (labels), rule 16
+// (refresh on request) and the retire and purge times of spec.stale.
 package inventory
 
 import (
@@ -12,9 +15,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/source"
@@ -157,10 +164,254 @@ func Revive(st *v1alpha1.MachineStatus) bool {
 	return true
 }
 
-// Targetable is rule 12: a machine with no primary address is never the target of a
-// run. Class node is exempt, because node mode uses no address.
+// Targetable is rules 11 and 12: a quarantined machine is never the target of a
+// run, and neither is a machine with no primary address. Class node is exempt
+// from rule 12, because node mode uses no address.
 func Targetable(m *v1alpha1.Machine) bool {
+	if meta.IsStatusConditionTrue(m.Status.Conditions, v1alpha1.ConditionQuarantined) {
+		return false
+	}
 	return m.Spec.Class == v1alpha1.ClassNode || m.Status.PrimaryAddress != ""
+}
+
+// VirtualMachineOwner is the apiVersion and kind of the object that owns a
+// Machine of the source declared.
+var VirtualMachineOwner = v1alpha1.OwnerRef{APIVersion: "compose.openova.io/v1alpha1", Kind: "VirtualMachine"}
+
+// DeclaredProviderIDs collects, for rule 2, the provider ids of the Active
+// Machines that a VirtualMachine owns.
+func DeclaredProviderIDs(machines []*v1alpha1.Machine) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range machines {
+		if m.Status.Phase == v1alpha1.PhaseActive && m.Status.ProviderID != "" && declaredMachine(m) {
+			out[m.Status.ProviderID] = true
+		}
+	}
+	return out
+}
+
+// declaredMachine reports whether a VirtualMachine owns m.
+func declaredMachine(m *v1alpha1.Machine) bool {
+	o := m.Status.OwnerRef
+	return o != nil && o.APIVersion == VirtualMachineOwner.APIVersion && o.Kind == VirtualMachineOwner.Kind
+}
+
+// ShadowedByDeclared is rule 2: a sighting of a source other than declared whose
+// provider id is the provider id of a declared machine is that machine, and gets
+// no Machine of its own. The source nodes is exempt: a Node's provider id has
+// another form, and its Machine is the target of node mode.
+func ShadowedByDeclared(sourceType, providerID string, declared map[string]bool) bool {
+	if sourceType == v1alpha1.SourceTypeDeclared || sourceType == v1alpha1.SourceTypeNodes || providerID == "" {
+		return false
+	}
+	return declared[providerID]
+}
+
+// IdentityOf is rule 7: the identity of a machine is its provider id when it has
+// one, otherwise its source (namespace and name) and external id; with neither,
+// nothing (""). The fingerprint is no identity: machines made from one image can
+// share a firmware uuid.
+func IdentityOf(m *v1alpha1.Machine) string {
+	if p := strings.TrimSpace(m.Status.ProviderID); p != "" {
+		return "provider:" + p
+	}
+	if id := strings.TrimSpace(m.Spec.ExternalID); id != "" {
+		return "source:" + m.Namespace + "/" + m.Spec.SourceRef.Name + "/" + id
+	}
+	return ""
+}
+
+// Finding is why a machine is quarantined.
+type Finding struct {
+	Reason  string
+	Message string
+}
+
+// Quarantine is rules 8 and 10 over the Machines of every source and namespace.
+// Active Machines that share an identity (rule 7) are all quarantined with
+// DuplicateIdentity (rule 8). Active Machines, other than class node, that share
+// a primary address are all quarantined with AddressConflict (rule 10);
+// DuplicateIdentity wins when both hold. The result maps a Machine's namespace
+// and name to its finding; a Machine not in it is not quarantined. A message
+// names the sharing Machines of the Machine's own namespace and only counts
+// those of another namespace. A Machine that rule 2 shadows is no second
+// identity: its source deletes it.
+func Quarantine(machines []*v1alpha1.Machine) map[types.NamespacedName]Finding {
+	byIdentity, byAddress := map[string][]types.NamespacedName{}, map[string][]types.NamespacedName{}
+	declared := DeclaredProviderIDs(machines)
+	for _, m := range machines {
+		shadowed := m.Spec.Class != v1alpha1.ClassNode && !declaredMachine(m) && declared[m.Status.ProviderID]
+		if m.Status.Phase != v1alpha1.PhaseActive || shadowed {
+			continue
+		}
+		k := types.NamespacedName{Namespace: m.Namespace, Name: m.Name}
+		if id := IdentityOf(m); id != "" {
+			byIdentity[id] = append(byIdentity[id], k)
+		}
+		if m.Spec.Class != v1alpha1.ClassNode && m.Status.PrimaryAddress != "" {
+			byAddress[m.Status.PrimaryAddress] = append(byAddress[m.Status.PrimaryAddress], k)
+		}
+	}
+	out := map[types.NamespacedName]Finding{}
+	mark := func(groups map[string][]types.NamespacedName, reason, what string) {
+		for value, keys := range groups {
+			if len(keys) < 2 {
+				continue
+			}
+			for _, k := range keys {
+				if _, done := out[k]; !done {
+					out[k] = Finding{Reason: reason, Message: fmt.Sprintf("%s %s is shared by the Machines %s", what, value, sharers(k.Namespace, keys))}
+				}
+			}
+		}
+	}
+	mark(byIdentity, v1alpha1.ReasonDuplicateIdentity, "the identity")
+	mark(byAddress, v1alpha1.ReasonAddressConflict, "the primary address")
+	return out
+}
+
+// sharers names the Machines of keys in namespace, sorted, and counts the others.
+func sharers(namespace string, keys []types.NamespacedName) string {
+	var names []string
+	for _, k := range keys {
+		if k.Namespace == namespace {
+			names = append(names, k.Name)
+		}
+	}
+	sort.Strings(names)
+	s := strings.Join(names, ", ")
+	if n := len(keys) - len(names); n > 0 {
+		s += fmt.Sprintf(" and %d of another namespace", n)
+	}
+	return s
+}
+
+// SetQuarantine records a finding as the condition Quarantined of st, or removes
+// the condition when f is nil. No event is published. It reports whether st changed.
+func SetQuarantine(st *v1alpha1.MachineStatus, f *Finding, now time.Time) bool {
+	if f == nil {
+		return meta.RemoveStatusCondition(&st.Conditions, v1alpha1.ConditionQuarantined)
+	}
+	return meta.SetStatusCondition(&st.Conditions, metav1.Condition{
+		Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue,
+		Reason: f.Reason, Message: f.Message, LastTransitionTime: metav1.NewTime(now),
+	})
+}
+
+// OwnershipOf is rule 13. A machine of the source nodes is declared and owned by
+// its Node; a machine of the source declared is declared and owned by its
+// VirtualMachine; a machine of the source cloud-account is adopted when a person
+// set the annotation machines.openova.io/adopted "true" on its Machine, else
+// unmanaged. Only declared machines have an owner.
+func OwnershipOf(sourceType string, sight source.Sighting, annotations map[string]string, namespace string) (string, *v1alpha1.OwnerRef) {
+	switch sourceType {
+	case v1alpha1.SourceTypeNodes:
+		return v1alpha1.OwnershipDeclared, &v1alpha1.OwnerRef{APIVersion: "v1", Kind: "Node", Name: sight.ExternalID}
+	case v1alpha1.SourceTypeDeclared:
+		o := VirtualMachineOwner
+		o.Namespace, o.Name = namespace, sight.DisplayName
+		return v1alpha1.OwnershipDeclared, &o
+	}
+	if annotations[v1alpha1.AnnotationAdopted] == "true" {
+		return v1alpha1.OwnershipAdopted, nil
+	}
+	return v1alpha1.OwnershipUnmanaged, nil
+}
+
+// Matches reports whether a label rule selects a machine: each non-empty field
+// of the match equals the machine's. The family of a machine with none known
+// is "unknown", as on its label.
+func Matches(r v1alpha1.LabelRule, m *v1alpha1.Machine) bool {
+	return (r.Match.Class == "" || r.Match.Class == m.Spec.Class) &&
+		(r.Match.OSFamily == "" || r.Match.OSFamily == osFamilyOf(m)) &&
+		(r.Match.DisplayNamePrefix == "" || strings.HasPrefix(m.Status.DisplayName, r.Match.DisplayNamePrefix))
+}
+
+// LabelsOf is rule 15: the labels of a Machine. The tags the source discovered
+// come first, then the labels of every label rule that matches, in order, a
+// later rule winning; the five labels of the inventory come last and always
+// win. A tag of the group machines.openova.io/ is dropped, a label rule may set
+// only the ring and the exposure of that group, and a key or value Kubernetes
+// does not accept is dropped.
+func LabelsOf(m *v1alpha1.Machine, rules []v1alpha1.LabelRule, tags map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range tags {
+		if !strings.HasPrefix(k, v1alpha1.Group+"/") && validLabel(k, v) {
+			out[k] = v
+		}
+	}
+	for _, r := range rules {
+		if !Matches(r, m) {
+			continue
+		}
+		for k, v := range r.Labels {
+			if strings.HasPrefix(k, v1alpha1.Group+"/") && k != v1alpha1.LabelRing && k != v1alpha1.LabelExposure {
+				continue
+			}
+			if validLabel(k, v) {
+				out[k] = v
+			}
+		}
+	}
+	for k, v := range labelsOf(m) {
+		out[k] = v
+	}
+	return out
+}
+
+// labelsOf are the five labels of the inventory on a Machine.
+func labelsOf(m *v1alpha1.Machine) map[string]string {
+	return map[string]string{
+		v1alpha1.LabelClass:     m.Spec.Class,
+		v1alpha1.LabelOwnership: m.Status.Ownership,
+		v1alpha1.LabelOSFamily:  osFamilyOf(m),
+		v1alpha1.LabelPhase:     strings.ToLower(m.Status.Phase),
+		v1alpha1.LabelSource:    m.Spec.SourceRef.Name,
+	}
+}
+
+// osFamilyOf is the operating-system family of a Machine, "unknown" when none is known.
+func osFamilyOf(m *v1alpha1.Machine) string {
+	if m.Status.OS != nil && m.Status.OS.Family != "" {
+		return m.Status.OS.Family
+	}
+	return "unknown"
+}
+
+func validLabel(k, v string) bool {
+	return len(validation.IsQualifiedName(k)) == 0 && len(validation.IsValidLabelValue(v)) == 0
+}
+
+// RefreshRequested is rule 16: a person asks for an enumeration now by setting
+// the annotation machines.openova.io/refresh-requested-at of a MachineSource to
+// a new RFC 3339 time. A value that is unchanged or not such a time asks nothing.
+func RefreshRequested(previous, current string) bool {
+	if current == previous {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, current)
+	return err == nil
+}
+
+// DefaultCloudAccountInterval is how often a cloud-account source is read when
+// spec.interval is empty.
+const DefaultCloudAccountInterval = 6 * time.Hour
+
+// IntervalOf reads spec.interval: how often the source is enumerated when
+// nothing else asks. Zero means never. Empty is 6h for cloud-account and never
+// for the other types; a value that is not a positive duration is an error.
+func IntervalOf(spec v1alpha1.MachineSourceSpec) (time.Duration, error) {
+	if spec.Interval == "" {
+		if spec.Type == v1alpha1.SourceTypeCloudAccount {
+			return DefaultCloudAccountInterval, nil
+		}
+		return 0, nil
+	}
+	d, err := time.ParseDuration(spec.Interval)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("spec.interval %q is not a positive duration", spec.Interval)
+	}
+	return d, nil
 }
 
 // Step is what the stale times ask for one machine.

@@ -64,14 +64,41 @@ const (
 	OwnershipUnmanaged = "unmanaged"
 )
 
-// SourceTypeNodes is the one source type of this version: the Nodes of the cluster.
-const SourceTypeNodes = "nodes"
+// Source types: the Nodes of the cluster, the VirtualMachines of the source's
+// namespace, and the machines a cloud account lists in the Sovereign's networks.
+const (
+	SourceTypeNodes        = "nodes"
+	SourceTypeDeclared     = "declared"
+	SourceTypeCloudAccount = "cloud-account"
+)
 
 // Condition types of a MachineSource.
 const (
 	ConditionReady     = "Ready"
 	ConditionComplete  = "Complete"
 	ConditionStaleHold = "StaleHold"
+)
+
+// ConditionQuarantined is the condition of a Machine that the operations
+// controller does not target. Its reasons say which rule set it.
+const (
+	ConditionQuarantined    = "Quarantined"
+	ReasonDuplicateIdentity = "DuplicateIdentity"
+	ReasonAddressConflict   = "AddressConflict"
+)
+
+// Annotations a person sets. AnnotationAdopted "true" on a Machine of the
+// source cloud-account makes its ownership adopted. AnnotationRefreshRequested,
+// an RFC 3339 time on a MachineSource, asks for an enumeration now.
+const (
+	AnnotationAdopted          = "machines.openova.io/adopted"
+	AnnotationRefreshRequested = "machines.openova.io/refresh-requested-at"
+)
+
+// The two labels of the group machines.openova.io/ that a label rule may set.
+const (
+	LabelRing     = "machines.openova.io/ring"
+	LabelExposure = "machines.openova.io/exposure"
 )
 
 // Defaults of MachineSource.spec.stale.
@@ -119,6 +146,19 @@ type MachineStatus struct {
 	LastEnumerationID string       `json:"lastEnumerationId,omitempty"`
 	StaleSince        *metav1.Time `json:"staleSince,omitempty"`
 	Sbom              *SBOM        `json:"sbom,omitempty"`
+	// PowerState is Running, Stopped or Unknown, as the source reports it.
+	PowerState string `json:"powerState,omitempty"`
+	// Shape is the size the source reports; nil when it reports none.
+	Shape *Shape `json:"shape,omitempty"`
+	// Conditions holds Quarantined.
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// Shape is the size of a machine. Zero and empty mean unknown.
+type Shape struct {
+	Flavor    string `json:"flavor,omitempty"`
+	VCPU      int32  `json:"vcpu,omitempty"`
+	MemoryMiB int32  `json:"memoryMiB,omitempty"`
 }
 
 // OwnerRef names the object that owns a declared or adopted Machine.
@@ -167,6 +207,29 @@ type MachineSourceSpec struct {
 	Type      string     `json:"type"`
 	Suspended bool       `json:"suspended,omitempty"`
 	Stale     *StaleSpec `json:"stale,omitempty"`
+	// Interval is how often the source is enumerated when nothing else asks;
+	// empty is never for nodes and declared, 6h for cloud-account.
+	Interval string `json:"interval,omitempty"`
+	// Provider and CloudRegion name the cloud account of a cloud-account source.
+	Provider    string `json:"provider,omitempty"`
+	CloudRegion string `json:"cloudRegion,omitempty"`
+	// LabelRules set labels on the Machines that match them.
+	LabelRules []LabelRule `json:"labelRules,omitempty"`
+}
+
+// LabelRule sets Labels on every Machine of the source that matches: each
+// non-empty field of Match must equal the Machine's.
+type LabelRule struct {
+	Match  LabelMatch        `json:"match,omitempty"`
+	Labels map[string]string `json:"labels"`
+}
+
+// LabelMatch selects Machines by class, operating-system family and the
+// prefix of the display name.
+type LabelMatch struct {
+	Class             string `json:"class,omitempty"`
+	OSFamily          string `json:"osFamily,omitempty"`
+	DisplayNamePrefix string `json:"displayNamePrefix,omitempty"`
 }
 
 // StaleSpec holds the rules for machines that a source no longer lists. A nil

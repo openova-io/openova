@@ -28,6 +28,29 @@ sources:
     # The built-in source `nodes` (type nodes) in namespace catalyst-infra: one
     # Machine for every Kubernetes Node of this cluster.
     enabled: true
+  declared:
+    # The built-in source `declared` (type declared) in namespace
+    # catalyst-infra: one Machine for every VirtualMachine of that namespace.
+    enabled: true
+  cloudAccount:
+    # The built-in source `cloud-account` (type cloud-account) in namespace
+    # catalyst-infra: one Machine for every machine the cloud account lists in
+    # the networks of this Sovereign (the infrastructure facts). Set, the
+    # chart also renders the SecretProviderClass cloud-credential, which
+    # mounts the cloud's key, written by the ownership step of the hand-over
+    # at openova/apps/<release namespace>/cloud-credential/e1, as one file of
+    # the inventory controller (OpenBao role machine-inventory). No Secret.
+    enabled: false
+    # The provider pack (the name of its folder under infra/providers) and
+    # its cloud region. Required when `enabled` is true.
+    provider: ""
+    cloudRegion: ""
+    # The name of the file the key is mounted as: the name the provider
+    # adapter reads it by (the input name in the pack's cloud-values).
+    # Required when `enabled` is true.
+    credentialFile: ""
+    # How often the source lists the account when the adapter cannot watch.
+    interval: 6h
 
 runner:
   # The machine-runner image, by digest. The operations controller starts its

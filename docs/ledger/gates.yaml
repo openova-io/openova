@@ -1606,12 +1606,13 @@ checks:
 - id: INF-G04
   title: Inventory truth
   owner: INF
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Inventory truth
+  implementation: tests/acceptance/sovereign/internal/suite/check_inf_g04.go
   implemented_by: INF-320
   delivered_by: INF-330
 - id: INF-G05

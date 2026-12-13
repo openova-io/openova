@@ -15,4 +15,4 @@ values:
   - input: object_storage_secret_key
     readers: [velero/s3-secret-key]
   - input: hcloud_token
-    readers: [cluster-autoscaler/cloud-credential]
+    readers: [cluster-autoscaler/cloud-credential, machine-ops/cloud-credential]
