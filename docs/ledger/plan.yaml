@@ -15586,7 +15586,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-620]
-  after: [FND-011, FND-095, CLD-114, SOV-242, SOV-260, NET-080, NET-170, NET-213, SVC-040, SVC-190, SVC-205, SVC-300, CTL-126, CTL-130, CTL-132, CTL-204, CTL-207, CTL-208, CTL-410, CTL-801, CMP-042, CMP-074, CMP-081, CMP-091, CMP-111, BSS-103, AIP-190, AIP-204, INF-170, ACC-121, ACC-122, PRD-504, PRD-511]
+  after: [FND-011, FND-095, CLD-114, SOV-242, SOV-260, NET-080, NET-170, NET-213, SVC-040, SVC-190, SVC-205, SVC-300, CTL-126, CTL-130, CTL-132, CTL-204, CTL-207, CTL-208, CTL-410, CTL-801, CMP-042, CMP-074, CMP-081, CMP-091, CMP-111, BSS-103, AIP-190, AIP-204, INF-170, INF-260, ACC-121, ACC-122, PRD-504, PRD-511]
   touches:
   - core/controllers/sovereign/**
   - products/catalyst/chart/templates/controllers/
@@ -43714,6 +43714,8 @@ packages:
   - products/catalyst/bootstrap/ui/src/widgets/install/InstallForm.tsx
   - products/catalyst/bootstrap/ui/src/widgets/install/installFormSchema.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/chart/tests/cutover-driver-virtualmachine-read-rbac.sh
   - tests/acceptance/sovereign/internal/suite/check_inf_g03_test.go
   resources: []
   flips: []
@@ -43724,7 +43726,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/cloud-list/VirtualMachinesPage.test.tsx src/pages/sovereign/cloud-list/virtual-machine/pickers.test.tsx src/widgets/install --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/cloud-list/VirtualMachinesPage\\.test\\.tsx > ' \"$out\")\" = 8 && test \"$(grep -c -E '^ *✓ src/pages/sovereign/cloud-list/virtual-machine/pickers\\.test\\.tsx > ' \"$out\")\" = 4"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/cloud-list/VirtualMachinesPage.test.tsx src/pages/sovereign/cloud-list/virtual-machine/pickers.test.tsx src/widgets/install --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/cloud-list/VirtualMachinesPage\\.test\\.tsx > ' \"$out\")\" = 8 && test \"$(grep -c -E '^ *✓ src/pages/sovereign/cloud-list/virtual-machine/pickers\\.test\\.tsx > ' \"$out\")\" = 5"
   - id: A2
     run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v ./internal/intent/ ./internal/providersapi/ 2>&1)\" && for t in TestCreateOfAVirtualMachineCommitsTheImageResolvedFromTheCatalogue TestCreateOfAVirtualMachineRefusesWhatItCannotResolve TestCreateOfAVirtualMachineRefusesACatalogueItCannotUse TestEditOfAVirtualMachineKeepsTheImageItWasCreatedWith TestSameRecordOfAVirtualMachineIgnoresTheResolvedImage TestMachineFlavors TestSchemasMatchSources; do grep -q -- \"--- PASS: $t \" <<<\"$out\" || exit 1; done"
   - id: A3
@@ -43740,7 +43742,7 @@ packages:
     files: 50
     lines: 3100
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The console lists every virtual machine, creates one through the install dialog of bp-virtual-machine with the flavor and the image picked from the cloud profile and the image catalogue, shows the tabs Overview, Operations and YAML, and stops, starts, resizes and removes a machine through the Application routes, while the intent writer resolves the image name to its catalogue entry once, at write time.
 - id: INF-310
