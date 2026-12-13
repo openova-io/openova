@@ -11664,7 +11664,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: []
-  after: [SOV-154, FND-037, FND-152, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-143, CLD-144, CLD-146, CLD-151, CLD-162, CLD-163, CLD-165, CLD-171, CLD-172, CLD-173, CLD-175, CLD-177, CLD-185, CLD-221, CLD-222, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-152, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-240, SOV-310, SOV-322, SOV-330, SOV-331, SOV-335, SOV-336, SOV-337, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-164, SEC-181, SEC-197, SEC-211, SEC-218, SEC-221, SEC-229, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-247, SEC-250, SEC-255, SEC-257, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-163, NET-164, NET-165, NET-182, NET-184, NET-185, NET-187, NET-190, NET-200, NET-257, NET-310, NET-324, NET-325, NET-327, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, SVC-300, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-207, CTL-208, CTL-220, CTL-346, CTL-348, CTL-620, CTL-801, CTL-802, CMP-036, CMP-075, CMP-079, BSS-090, BSS-112, BSS-122, AIP-116, AIP-141, AIP-183, AIP-201, AIP-204, AIP-226, AIP-321, INF-050, INF-054, INF-060, INF-160, INF-230, INF-320, INF-330, ACC-010, ACC-102, ACC-103, ACC-104, ACC-107, ACC-108, ACC-111, ACC-260, PRD-208, PRD-212, PRD-306, PRD-511]
+  after: [SOV-154, FND-037, FND-152, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-143, CLD-144, CLD-146, CLD-151, CLD-162, CLD-163, CLD-165, CLD-171, CLD-172, CLD-173, CLD-175, CLD-177, CLD-185, CLD-221, CLD-222, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-152, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-240, SOV-310, SOV-322, SOV-330, SOV-331, SOV-335, SOV-336, SOV-337, SOV-342, SOV-510, SOV-721, SOV-723, SOV-724, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-164, SEC-181, SEC-197, SEC-211, SEC-218, SEC-221, SEC-229, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-247, SEC-250, SEC-252, SEC-255, SEC-257, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-163, NET-164, NET-165, NET-182, NET-184, NET-185, NET-187, NET-190, NET-200, NET-257, NET-310, NET-324, NET-325, NET-327, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, SVC-300, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-207, CTL-208, CTL-220, CTL-346, CTL-348, CTL-620, CTL-801, CTL-802, CMP-036, CMP-075, CMP-079, BSS-090, BSS-112, BSS-122, AIP-116, AIP-141, AIP-183, AIP-201, AIP-204, AIP-226, AIP-321, INF-050, INF-054, INF-060, INF-160, INF-230, INF-320, INF-330, ACC-010, ACC-102, ACC-103, ACC-104, ACC-107, ACC-108, ACC-111, ACC-260, PRD-208, PRD-212, PRD-306, PRD-511]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -13298,7 +13298,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-310, SOV-330, NET-200]
-  after: [FND-011, FND-014, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-106, CLD-114, CLD-115, CLD-124, CLD-133, CLD-146, CLD-171, CLD-173, CLD-174, CLD-175, CLD-176, CLD-183, SOV-030, SOV-035, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-180, SOV-181, SOV-240, SOV-260, SOV-322, SOV-323, SOV-331, SOV-335, SOV-338, SOV-340, SOV-342, SOV-405, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-164, SEC-181, SEC-197, SEC-205, SEC-211, SEC-212, SEC-213, SEC-216, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-247, SEC-249, SEC-253, SEC-290, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-171, NET-210, NET-226, NET-323, NET-325, NET-331, SVC-040, SVC-041, SVC-060, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-126, CTL-130, CTL-132, CTL-150, CTL-162, CTL-180, CTL-182, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-250, CTL-260, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-620, CTL-801, CTL-802, CMP-020, CMP-032, CMP-072, CMP-074, CMP-075, CMP-101, CMP-131, CMP-170, BSS-040, BSS-103, AIP-120, AIP-153, AIP-160, AIP-181, AIP-182, AIP-185, AIP-190, AIP-201, AIP-204, AIP-321, INF-054, INF-060, INF-135, INF-230, INF-250, ACC-104, ACC-109, PRD-208, PRD-306, PRD-504, PRD-511]
+  after: [FND-011, FND-014, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-106, CLD-114, CLD-115, CLD-124, CLD-133, CLD-146, CLD-171, CLD-173, CLD-174, CLD-175, CLD-176, CLD-183, SOV-030, SOV-035, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-152, SOV-154, SOV-180, SOV-181, SOV-240, SOV-260, SOV-322, SOV-323, SOV-331, SOV-335, SOV-338, SOV-340, SOV-342, SOV-405, SOV-430, SOV-510, SOV-721, SOV-723, SOV-724, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-164, SEC-181, SEC-197, SEC-205, SEC-211, SEC-212, SEC-213, SEC-216, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-247, SEC-249, SEC-252, SEC-253, SEC-290, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-171, NET-210, NET-226, NET-323, NET-325, NET-331, SVC-040, SVC-041, SVC-060, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-126, CTL-130, CTL-132, CTL-150, CTL-162, CTL-180, CTL-182, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-224, CTL-250, CTL-260, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-620, CTL-801, CTL-802, CMP-020, CMP-032, CMP-072, CMP-074, CMP-075, CMP-101, CMP-131, CMP-170, BSS-040, BSS-103, AIP-120, AIP-153, AIP-160, AIP-181, AIP-182, AIP-185, AIP-190, AIP-201, AIP-204, AIP-321, INF-054, INF-060, INF-135, INF-230, INF-250, ACC-104, ACC-109, PRD-208, PRD-306, PRD-504, PRD-511]
   touches:
   - clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
@@ -19464,27 +19464,43 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, NET-200, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, SVC-320, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-160, INF-320, INF-410, ACC-105, ACC-131, ACC-132, PRD-504, PRD-507, PRD-512]
+  after: [SEC-250, FND-011]
   touches:
-  - platform/openbao/chart/templates/_config.tpl
-  - platform/openbao/chart/values.yaml
-  - platform/openbao/chart/templates/pki-bootstrap-job.yaml
-  - platform/openbao/chart/tests/pki-render.sh
-  - platform/cert-manager-issuers/chart/templates/clusterissuer-openbao-internal.yaml
   - clusters/_template/bootstrap-kit/08-openbao.yaml
-  - docs/ledger/gates.yaml
+  - docs/ledger/plan/found/SEC-252.md
+  - platform/cert-manager-issuers/chart/templates/clusterissuer-openbao-internal.yaml
+  - platform/openbao/chart/templates/_config.tpl
+  - platform/openbao/chart/templates/httproute.yaml
+  - platform/openbao/chart/templates/pki-bootstrap-job.yaml
+  - platform/openbao/chart/tests/httproute-render.sh
+  - platform/openbao/chart/tests/pki-render.sh
+  - platform/openbao/chart/values.yaml
+  - platform/powerdns/chart/templates/zone-bootstrap-job.yaml
+  - platform/powerdns/chart/tests/delegated-zone.sh
+  - tools/guards/cmd/edge-hosts/main.go
+  - tools/guards/cmd/edge-hosts/main_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "printf '%s %s\\n' \"$(test -f docs/ledger/plan/done/SEC-251.yaml && test -f docs/ledger/plan/done/NET-184.yaml && echo merged)\" \"$(grep -c -x -F '  primaryRegion: \"\"' platform/openbao/chart/values.yaml)\""
+    expect: "merged 0"
+  acceptance:
+  - id: A1
+    run: "out=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/pki-render.sh platform/openbao/chart)\" && test \"$(awk '/P10:/{f=1;next} /^\\[bp-openbao\\] P/{f=0} f && /^  ok /{n++} END{print n+0}' <<<\"$out\")\" = 33 && test \"$(grep -c -x -F '  ok    secondary: the Job has PRIMARY_ADDR=https://bao-primary.render-test.example.test' <<<\"$out\")\" = 1"
+  - id: A2
+    run: "out=\"$(NO_COLOR=1 bash platform/openbao/chart/tests/httproute-render.sh)\" && test \"$(grep -c -x -F '[bp-openbao] Case 7: PASS' <<<\"$out\")\" = 1"
+  - id: A3
+    run: "out=\"$(NO_COLOR=1 bash platform/powerdns/chart/tests/delegated-zone.sh)\" && test \"$(grep -c -E '^PASS: D13 ' <<<\"$out\")\" = 1"
+  - id: A4
+    run: "cd tools/guards && out=\"$(go test -count=1 -v ./cmd/edge-hosts/)\" && test \"$(grep -c -E -- '^--- PASS: TestARouteOfItsOwnRegionsNameIsComparedByRouteNotHostname ' <<<\"$out\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: A secondary region's OpenBao has its intermediate signed by the primary over the path spike SEC-251 names, and the secondary's internal and mesh issuers are issued from it, so gate check SEC-G09 passes on a Sovereign of two regions. The signing routes are open to the peer regions only.
 - id: SEC-253
@@ -24223,7 +24239,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-227, SOV-240]
-  after: [FND-011, FND-152, FND-203, FND-204, CLD-030, CLD-090, CLD-113, CLD-131, CLD-132, CLD-133, CLD-141, CLD-143, CLD-144, CLD-146, CLD-151, CLD-162, CLD-163, CLD-165, CLD-171, CLD-176, SOV-020, SOV-132, SOV-137, SOV-151, SOV-155, SOV-161, SOV-163, SOV-175, SOV-231, SOV-241, SOV-260, SOV-310, SOV-322, SOV-330, SOV-331, SOV-336, SOV-337, SOV-342, SOV-343, SOV-721, SOV-723, SOV-724, SEC-040, SEC-060, SEC-100, SEC-104, SEC-150, SEC-152, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-247, SEC-250, SEC-255, SEC-257, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-020, NET-040, NET-080, NET-096, NET-100, NET-110, NET-131, NET-153, NET-162, NET-163, NET-164, NET-165, NET-181, NET-182, NET-183, NET-184, NET-185, NET-187, NET-190, NET-200, NET-257, NET-310, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, SVC-300, CTL-174, CTL-207, CTL-208, CTL-220, CTL-346, CTL-348, CTL-801, CTL-802, CMP-036, BSS-090, BSS-112, BSS-122, AIP-116, AIP-141, AIP-183, AIP-204, AIP-226, AIP-321, INF-050, INF-054, INF-160, INF-320, INF-330, ACC-010, ACC-102, ACC-103, ACC-104, ACC-107, ACC-108, ACC-111, ACC-260, PRD-208, PRD-212, PRD-306, PRD-511]
+  after: [FND-011, FND-152, FND-203, FND-204, CLD-030, CLD-090, CLD-113, CLD-131, CLD-132, CLD-133, CLD-141, CLD-143, CLD-144, CLD-146, CLD-151, CLD-162, CLD-163, CLD-165, CLD-171, CLD-176, SOV-020, SOV-132, SOV-137, SOV-151, SOV-155, SOV-161, SOV-163, SOV-175, SOV-231, SOV-241, SOV-260, SOV-310, SOV-322, SOV-330, SOV-331, SOV-336, SOV-337, SOV-342, SOV-343, SOV-721, SOV-723, SOV-724, SEC-040, SEC-060, SEC-100, SEC-104, SEC-150, SEC-152, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-247, SEC-250, SEC-252, SEC-255, SEC-257, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-020, NET-040, NET-080, NET-096, NET-100, NET-110, NET-131, NET-153, NET-162, NET-163, NET-164, NET-165, NET-181, NET-182, NET-183, NET-184, NET-185, NET-187, NET-190, NET-200, NET-257, NET-310, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, SVC-300, CTL-174, CTL-207, CTL-208, CTL-220, CTL-346, CTL-348, CTL-801, CTL-802, CMP-036, BSS-090, BSS-112, BSS-122, AIP-116, AIP-141, AIP-183, AIP-204, AIP-226, AIP-321, INF-050, INF-054, INF-160, INF-320, INF-330, ACC-010, ACC-102, ACC-103, ACC-104, ACC-107, ACC-108, ACC-111, ACC-260, PRD-208, PRD-212, PRD-306, PRD-511]
   touches:
   - platform/self-sovereign-cutover/chart/templates/00-mgmt-isolation-carveout.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
@@ -37666,7 +37682,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-122, CTL-331]
-  after: [FND-088, FND-204, CLD-107, SVC-040, CTL-195, CTL-710, CMP-101, BSS-104, BSS-111, BSS-112, BSS-113, BSS-123, BSS-131, BSS-132, BSS-141, BSS-142, BSS-201, BSS-202, BSS-203, AIP-111, ACC-103, ACC-107, ACC-111, ACC-112, ACC-202]
+  after: [FND-088, FND-204, CLD-107, SVC-040, CTL-195, CTL-710, CMP-101, BSS-104, BSS-111, BSS-112, BSS-113, BSS-123, BSS-131, BSS-132, BSS-141, BSS-142, BSS-160, BSS-201, BSS-202, BSS-203, AIP-111, ACC-103, ACC-107, ACC-111, ACC-112, ACC-202]
   touches:
   - core/services/billing/store/store.go
   - core/services/billing/handlers/outbox_relay.go
@@ -37996,27 +38012,39 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-203, INF-240]
-  after: [FND-011, BSS-107, BSS-122, BSS-301]
+  after: [FND-011]
   touches:
+  - docs/ledger/plan/done/BSS-160.yaml
+  - docs/ledger/plan/found/BSS-160.md
+  - products/chargeback/chart/Chart.yaml
+  - products/chargeback/chart/templates/rbac.yaml
+  - products/chargeback/cmd/chargeback/main.go
   - products/chargeback/internal/adapter/openova/collector.go
   - products/chargeback/internal/adapter/openova/collector_vm.go
   - products/chargeback/internal/adapter/openova/collector_vm_test.go
   - products/chargeback/internal/store/models.go
-  - products/chargeback/chart/templates/rbac.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c 'plural: virtualmachines' platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail\ncd products/chargeback\nout=\"$(NO_COLOR=1 go test -count=1 -v -run 'VM|ParseVMShape|LineClass|ReadVMSize' ./internal/adapter/openova/)\" || exit 1\nfor t in TestPlatformCollectorVMPowerAndDisks TestPlatformCollectorVMPowerAndResizeMidHour TestPlatformCollectorVMDeletionClosesTheWindow TestPlatformCollectorVMLaterObservationReopens TestPlatformCollectorVMNotTracked TestPlatformCollectorVMUnreadable TestReadVMSizeAccepts TestParseVMShape TestVMSKUs TestLineClass TestPlatformCollectorVMInformerWiring; do\n  grep -q -F -- \"--- PASS: $t \" <<<\"$out\" || exit 1\ndone"
+  - id: A2
+    run: "set -o pipefail\nbash scripts/helm-dep.sh build products/chargeback/chart > /dev/null\nout=\"$(helm template cb products/chargeback/chart --set adapter.enabled=true --show-only templates/rbac.yaml)\" || exit 1\npython3 -c 'import sys, yaml; r = [x for d in yaml.safe_load_all(sys.stdin) if d and d.get(\"kind\") == \"ClusterRole\" for x in d.get(\"rules\", []) if \"compose.openova.io\" in x.get(\"apiGroups\", [])]; sys.exit(0 if len(r) == 1 and r[0].get(\"apiGroups\") == [\"compose.openova.io\"] and r[0].get(\"resources\") == [\"virtualmachines\"] and sorted(r[0].get(\"verbs\", [])) == [\"get\", \"list\", \"watch\"] else 1)' <<<\"$out\""
+  - id: A3
+    run: "set -o pipefail\ntest -f products/chargeback/cmd/chargeback/main.go || exit 1\ngrep -q -F 'openova.PlatformCollector{Client: clientset, Dyn: dyn,' products/chargeback/cmd/chargeback/main.go || exit 1\ncd products/chargeback\ngo build -o /dev/null ./cmd/chargeback/"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'The existing platform source (kind openova-org) tracks every Application of bp-virtual-machine: size from the parameters flavor, rootDiskGiB and dataDisks; compute hours only while status.powerState of the composite resource is Running; disk hours always. No new source kind. Holds lock billing-engine. ticket_rev 0 until the SKU shape is settled.'
+  delivers: 'The platform source of the chargeback engine (kind openova-org) meters every bp-virtual-machine Application of an Organization: a compute hour on the SKU vm.<flavor> only while the composite resource reports the power state Running, and the root and data disks in GB on the SKU k8s.pvc_gb every hour, with no new source kind.'
 - id: BSS-170
   title: The storefront's application list is generated
   area: BSS
@@ -38331,7 +38359,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-301]
-  after: [CLD-107, SOV-760, SVC-300, CTL-205, CTL-207, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-107, BSS-108, BSS-112, BSS-122, BSS-123, BSS-141, BSS-150, AIP-160, AIP-227, AIP-270, INF-250, ACC-109, ACC-121, PRD-308]
+  after: [CLD-107, SOV-760, SVC-300, CTL-205, CTL-207, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-107, BSS-108, BSS-112, BSS-122, BSS-123, BSS-141, BSS-150, BSS-160, AIP-160, AIP-227, AIP-270, INF-250, ACC-109, ACC-121, PRD-308]
   touches:
   - products/chargeback/internal/federation/uplink.go
   - products/chargeback/internal/federation/statement.go
@@ -43960,7 +43988,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SVC-300, SVC-320, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-108, BSS-112, BSS-122, BSS-123, BSS-202, BSS-301, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, INF-250, ACC-105, ACC-109, ACC-121, ACC-131, ACC-132, PRD-308, PRD-504, PRD-507, PRD-512]
+  after: [FND-011, CLD-107, SOV-760, SEC-180, SEC-181, SEC-196, SEC-197, SEC-225, SEC-229, SEC-252, SEC-254, SEC-259, SEC-290, SEC-291, SVC-300, SVC-320, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, CMP-141, BSS-040, BSS-108, BSS-112, BSS-122, BSS-123, BSS-202, BSS-301, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, INF-250, ACC-105, ACC-109, ACC-121, ACC-131, ACC-132, PRD-308, PRD-504, PRD-507, PRD-512]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -47966,7 +47994,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-221]
-  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SVC-320, INF-160, INF-320, INF-410, ACC-121, ACC-202, PRD-504, PRD-507, PRD-512]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-252, SEC-291, SVC-320, INF-160, INF-320, INF-410, ACC-121, ACC-202, PRD-504, PRD-507, PRD-512]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -50772,7 +50800,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-510, SEC-190]
-  after: [FND-011, CLD-221, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-229, SEC-291, SEC-310, SEC-344, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, AIP-321, INF-160, INF-320, INF-410, ACC-105, ACC-131, ACC-132]
+  after: [FND-011, CLD-221, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-229, SEC-252, SEC-291, SEC-310, SEC-344, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, AIP-321, INF-160, INF-320, INF-410, ACC-105, ACC-131, ACC-132]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
