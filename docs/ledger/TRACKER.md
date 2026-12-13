@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T14:45:04Z` |
+| Last refreshed | `2026-12-13T15:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9937](https://github.com/openova-io/openova/issues/9937) | AIP-285 A usage record lands in the billing engine | Other |
 | [#9941](https://github.com/openova-io/openova/issues/9941) | INF-220 Unit module day2/virtualmachine for the reference and local packs | Other |
 | [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
 | [#9948](https://github.com/openova-io/openova/issues/9948) | CLD-175 NodePool definition with its two Compositions | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10429](https://github.com/openova-io/openova/issues/10429) | BSS-112 Enforcement runs on events; the HTTP doors are deleted | Other |
 | [#10430](https://github.com/openova-io/openova/issues/10430) | INF-250 Image catalogue routes | Other |
 | [#10433](https://github.com/openova-io/openova/issues/10433) | MIG-102 Definitions, chart skeleton, Blueprint file | Other |
+| [#10446](https://github.com/openova-io/openova/issues/10446) | INF-340 Console: ownership and inventory health | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T14:56 | [#10445](https://github.com/openova-io/openova/pull/10445) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:30 | [#10444](https://github.com/openova-io/openova/pull/10444) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:25 | [#10443](https://github.com/openova-io/openova/pull/10443) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:15 | [#10442](https://github.com/openova-io/openova/pull/10442) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T09:26 | [#10390](https://github.com/openova-io/openova/pull/10390) | #7087 | docs(ledger): plan update |
 | 2026-12-13T11:07 | [#10389](https://github.com/openova-io/openova/pull/10389) | #10387 | refactor(catalyst-api): delete credential seeding and refres |
 | 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
-| 2026-12-13T07:48 | [#10386](https://github.com/openova-io/openova/pull/10386) | #7087 | docs(ledger): plan update |
 
 ---
 
