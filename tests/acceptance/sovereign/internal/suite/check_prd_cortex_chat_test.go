@@ -14,35 +14,43 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
 // prdChatFake is the Sovereign of check PRD-G10: the Organization objects, kcadm.sh in the Keycloak
 // pod, the HelmRelease of bp-bge, the Services and the objects of bp-cortex and bp-librechat, the
-// helper of a test Organization, and three HTTP servers for the forwarded Keycloak, cortex and chat.
+// helper of a test Organization, the console API's credential route of an Application, and three
+// HTTP servers for the forwarded Keycloak, cortex and chat. The chat's install fails without its
+// credential, and the sign-in fails unless the realm's client holds the credential's client secret.
 // Keycloak serves the password grant of the check's client and a login page whose form carries the
 // chat's callback; the chat signs a User in through that page, keeps the User's token of the realm
-// and sends it to cortex with every message, as LibreChat with OPENID_REUSE_TOKENS does; cortex
+// and sends it to cortex with every message, as LibreChat with OPENID_REUSE_TOKENS does, and only to
+// a request that carries the sign-in's cookies token_provider=openid and openid_user_id; cortex
 // answers a token of a user of the assistant the check installed. broken names the one rule that
 // the chat or cortex does not keep in a case.
 type prdChatFake struct {
-	t                  *testing.T
-	mu                 sync.Mutex
-	broken, realm, hrs string
-	kcErr, ensureErr   error
-	ins                error
-	insBP              string // the one blueprint whose install fails with ins; "" is every one
-	modes, calls       []string
-	stopped            []string
-	users              map[string]string // user name -> password
-	client             bool
-	values             map[string]map[string]any // blueprint -> the parameters it was installed with
-	tokens             map[string]string         // a token of the realm -> its user
-	codes, refresh     map[string]string         // a code of the login, a chat session -> its user
-	jwts, streams      map[string]string         // a token of the chat -> its user; a stream -> its events
-	seq                int
-	kc, cortex, chat   *httptest.Server
+	t                         *testing.T
+	mu                        sync.Mutex
+	broken, realm, hrs        string
+	kcErr, ensureErr          error
+	ins                       error
+	insBP                     string // the one blueprint whose install fails with ins; "" is every one
+	noAPI                     bool   // the run has no console session
+	modes, calls              []string
+	stopped                   []string
+	users                     map[string]string // user name -> password
+	client                    bool
+	secret                    string                    // the secret of the realm's client librechat
+	cred                      map[string]string         // the chat's credential the console API stored
+	values                    map[string]map[string]any // blueprint -> the parameters it was installed with
+	tokens                    map[string]string         // a token of the realm -> its user
+	codes, refresh            map[string]string         // a code of the login, a chat session -> its user
+	jwts, streams             map[string]string         // a token of the chat -> its user; a stream -> its events
+	seq                       int
+	kc, cortex, chat, console *httptest.Server
 }
 
 const (
@@ -66,6 +74,9 @@ func (f *prdChatFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader,
 			{"metadata": {"name": "org-5c1d"}, "spec": {"slug": "gate-prd-g10"}` + status + `}]}`), nil
 	case "-n keycloak exec -i keycloak-0 -c keycloak -- sh -s":
 		b, _ := io.ReadAll(stdin)
+		if strings.Contains(string(b), "\nMODE=secret\n") {
+			return f.kcSecret(string(b))
+		}
 		return nil, f.kcadm(string(b))
 	case "get helmreleases.helm.toolkit.fluxcd.io -A -o json":
 		return []byte(f.hrs), nil
@@ -84,7 +95,8 @@ func (f *prdChatFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader,
 // objects are the Deployment and the ConfigMap of bp-librechat, rendered from the parameters the
 // check installed it with.
 func (f *prdChatFake) objects() []byte {
-	env := []any{map[string]any{"name": "DOMAIN_SERVER", "value": "https://" + prdFakeChatHost}, map[string]any{"name": "OPENID_REUSE_TOKENS", "value": "true"}}
+	env := []any{map[string]any{"name": "DOMAIN_SERVER", "value": "https://" + prdFakeChatHost}, map[string]any{"name": "OPENID_REUSE_TOKENS", "value": "true"},
+		map[string]any{"name": "ENDPOINTS", "value": "custom"}}
 	volumes := []any{map[string]any{"name": "env", "csi": map[string]any{"driver": "secrets-store.csi.k8s.io"}}}
 	switch f.broken {
 	case "secretKeyRef":
@@ -93,6 +105,8 @@ func (f *prdChatFake) objects() []byte {
 		volumes = append(volumes, map[string]any{"name": "keys", "projected": map[string]any{"sources": []any{map[string]any{"secret": map[string]any{"name": "librechat"}}}}})
 	case "no reuse":
 		env[1] = map[string]any{"name": "OPENID_REUSE_TOKENS", "value": "false"}
+	case "the built-in endpoints":
+		env = env[:2]
 	}
 	header := `"Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"`
 	if f.broken == "the apiKey header" {
@@ -152,6 +166,60 @@ func (f *prdChatFake) kcadm(script string) error {
 	return nil
 }
 
+// kcSecret does what the secret script of the check does in the Keycloak pod: its four lines REALM,
+// MODE, CLIENT and SECRET; it answers absent until the chat's install made the realm's client
+// librechat, then sets the secret.
+func (f *prdChatFake) kcSecret(script string) ([]byte, error) {
+	head, body := map[string]string{}, script
+	for _, k := range []string{"REALM", "MODE", "CLIENT", "SECRET"} {
+		line, rest, _ := strings.Cut(body, "\n")
+		v, ok := strings.CutPrefix(line, k+"=")
+		if !ok {
+			return nil, fmt.Errorf("the script starts with %q, not %s=", line, k)
+		}
+		head[k], body = strings.Trim(v, "'"), rest
+	}
+	switch {
+	case f.broken == "the secret refused":
+		return nil, errors.New("exit status 1")
+	case head["REALM"] != f.realm:
+		return nil, fmt.Errorf("Realm not found: %s", head["REALM"])
+	case f.values[prdChatBP] == nil || f.broken == "no client" || head["CLIENT"] != "librechat":
+		return []byte("absent\n"), nil
+	case !strings.Contains(body, `kc update "clients/$id" -s secret="$SECRET"`):
+		return nil, errors.New("the script sets no secret")
+	}
+	f.secret = head["SECRET"]
+	return []byte("set\n"), nil
+}
+
+// serveConsole is the console API's route for an Application's credentials: it stores the dotenv
+// file of the chat's credential, or refuses it as an OpenBao that is not reachable.
+func (f *prdChatFake) serveConsole(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var req struct {
+		Value string `json:"value"`
+	}
+	if r.Method != http.MethodPut || r.URL.Path != "/api/v1/organizations/gate-prd-g10/applications/chat/credentials/librechat-env" ||
+		json.NewDecoder(r.Body).Decode(&req) != nil || req.Value == "" {
+		http.Error(w, `{"error":"bad-request"}`, http.StatusBadRequest)
+		return
+	}
+	if f.broken == "the credential refused" {
+		http.Error(w, `{"error":"openbao-unavailable"}`, http.StatusServiceUnavailable)
+		return
+	}
+	if f.broken != "the credential lost" {
+		f.cred = map[string]string{}
+		for _, l := range strings.Split(strings.TrimSpace(req.Value), "\n") {
+			k, v, _ := strings.Cut(l, "=")
+			f.cred[k] = v
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"name": "librechat-env"})
+}
+
 func (f *prdChatFake) fixture() *prdFixture {
 	log := func(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
 	return &prdFixture{
@@ -165,6 +233,9 @@ func (f *prdChatFake) fixture() *prdFixture {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.values[bp] = v
+			if bp == prdChatBP && f.cred["OPENID_CLIENT_SECRET"] == "" {
+				return fmt.Errorf("the Application %s is not Ready: its Pod cannot mount the credential librechat-env", name)
+			}
 			if f.insBP != "" && f.insBP != bp {
 				return nil
 			}
@@ -179,6 +250,7 @@ func (f *prdChatFake) fixture() *prdFixture {
 			}
 			return strings.TrimPrefix(srv.URL, "http://"), func() { f.mu.Lock(); f.stopped = append(f.stopped, "forward "+to); f.mu.Unlock() }, nil
 		},
+		index: time.Second, every: 2 * time.Millisecond,
 	}
 }
 
@@ -287,10 +359,21 @@ func (f *prdChatFake) serveChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the sign-in failed", http.StatusUnauthorized)
 			return
 		}
+		// The chat redeems the code with the client secret of its credential: the realm refuses a
+		// secret its client does not hold.
+		if f.secret == "" || f.secret != f.cred["OPENID_CLIENT_SECRET"] {
+			f.mu.Unlock()
+			http.Error(w, "the sign-in failed: invalid_client", http.StatusUnauthorized)
+			return
+		}
 		delete(f.codes, r.URL.Query().Get("code"))
 		t, rt := f.id("kc"), f.id("refresh")
 		f.tokens[t], f.refresh[rt] = u, t
 		http.SetCookie(w, &http.Cookie{Name: "refreshToken", Value: rt, Secure: true, HttpOnly: true})
+		if f.broken != "no openid cookies" {
+			http.SetCookie(w, &http.Cookie{Name: "token_provider", Value: "openid", Secure: true, HttpOnly: true})
+			http.SetCookie(w, &http.Cookie{Name: "openid_user_id", Value: u, Secure: true, HttpOnly: true})
+		}
 		f.mu.Unlock()
 		http.Redirect(w, r, "/c/new", http.StatusFound)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/auth/refresh":
@@ -308,7 +391,7 @@ func (f *prdChatFake) serveChat(w http.ResponseWriter, r *http.Request) {
 		f.message(w, r) // unlocks
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/agents/chat/stream/"):
 		events, ok := f.streams[strings.TrimPrefix(r.URL.Path, "/api/agents/chat/stream/")]
-		_, signed := f.jwts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		_, signed := f.signed(r)
 		f.mu.Unlock()
 		if !ok || !signed && f.broken != "an open chat" {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -322,13 +405,27 @@ func (f *prdChatFake) serveChat(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// signed is the session of the chat's token r carries, and whether LibreChat's OpenID strategy takes
+// it: only with the cookies token_provider=openid and openid_user_id of that session's user
+// (getAuthStrategies in api/server/middleware/requireJwtAuth.js of v0.8.8); without them the token is
+// read as the chat's own JWT, which it is not. It is called with f.mu held.
+func (f *prdChatFake) signed(r *http.Request) (string, bool) {
+	session, ok := f.jwts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	p, err := r.Cookie("token_provider")
+	id, err2 := r.Cookie("openid_user_id")
+	if !ok || err != nil || err2 != nil || p.Value != "openid" || id.Value != f.tokens[session] {
+		return "", false
+	}
+	return session, true
+}
+
 // message is a message to the Cortex endpoint; it is called with f.mu held and unlocks it before it
 // calls cortex.
 func (f *prdChatFake) message(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Text, Endpoint, EndpointType, Model, ParentMessageID, MessageID string
 	}
-	session, signed := f.jwts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	session, signed := f.signed(r)
 	user, token := "", prdFakeAPIKey
 	if signed {
 		user, token = f.tokens[session], session
@@ -374,6 +471,8 @@ func (f *prdChatFake) message(w http.ResponseWriter, r *http.Request) {
 		events += "event: error\ndata: {\"text\":\"the run stopped\"}\n\n"
 	case f.broken == "the outsider gets nothing" && user != "chatter":
 		events = "event: message\ndata: {\"created\":true}\n\n"
+	case f.broken == "the chat refuses everybody" && user != "chatter":
+		events = "event: message\ndata: {\"created\":true}\n\nevent: error\ndata: {\"text\":\"Forbidden\"}\n\n"
 	}
 	if user != "chatter" {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -423,17 +522,27 @@ func TestPrdG10(t *testing.T) {
 }
 
 // TestPrdG10Verdicts holds the verdicts of check PRD-G10 that TestPrdG10 does not reach: a second
-// model endpoint, a chat without its objects, a sign-in sent to another realm, a reply of chatter
-// that also fails, an outsider answered with nothing, and the chat's install failing after cortex's.
+// model endpoint, LibreChat's built-in endpoints left on, a chat without its objects, a sign-in sent
+// to another realm, a reply of chatter that also fails, an outsider answered with nothing or refused
+// without cortex's refusal, a chat that does not set the OpenID cookies, the chat's credential not
+// written or not stored, the client secret not set, and the chat's install failing after cortex's.
 func TestPrdG10Verdicts(t *testing.T) {
 	const all = prdG10All
 	for name, c := range map[string]prdG10Case{
-		"another endpoint":          {"another endpoint", "gate-prd-g10", nil, all, "librechat.yaml has the custom endpoints Other (http://other:80/v1) besides Cortex: cortex is the only model endpoint"},
-		"no objects":                {"no objects", "gate-prd-g10", nil, all, "namespace gate-prd-g10 holds 0 Deployments of bp-librechat and no librechat.yaml in its ConfigMaps"},
-		"another realm":             {"another realm", "gate-prd-g10", nil, all, "want 302 to the realm gate-prd-g10"},
-		"a failure with the reply":  {"a failure with the reply", "gate-prd-g10", nil, all, `the chat answered chatter 200 with the reply "The notes hold the gate check." and the failure "{\"text\":\"the run stopped\"}"`},
-		"the outsider gets nothing": {"the outsider gets nothing", "gate-prd-g10", nil, all, `the chat answered outsider 200 with the reply "", want a failure and no reply`},
-		"the chat install fails":    {"", "gate-prd-g10", func(f *prdChatFake) { f.ins, f.insBP = errors.New("HTTP 409"), prdChatBP }, 5, "HTTP 409"},
+		"another endpoint":           {"another endpoint", "gate-prd-g10", nil, all, "librechat.yaml has the custom endpoints Other (http://other:80/v1) besides Cortex: cortex is the only model endpoint"},
+		"the built-in endpoints":     {"the built-in endpoints", "gate-prd-g10", nil, all, `chat-bp-librechat sets ENDPOINTS "", want "custom": LibreChat's built-in endpoints are offered`},
+		"no objects":                 {"no objects", "gate-prd-g10", nil, all, "namespace gate-prd-g10 holds 0 Deployments of bp-librechat and no librechat.yaml in its ConfigMaps"},
+		"another realm":              {"another realm", "gate-prd-g10", nil, all, "want 302 to the realm gate-prd-g10"},
+		"a failure with the reply":   {"a failure with the reply", "gate-prd-g10", nil, all, `the chat answered chatter 200 with the reply "The notes hold the gate check." and the failure "{\"text\":\"the run stopped\"}"`},
+		"the outsider gets nothing":  {"the outsider gets nothing", "gate-prd-g10", nil, all, `the chat refused outsider with 200 and the failure "", without cortex's refusal assistant-not-found`},
+		"the chat refuses everybody": {"the chat refuses everybody", "gate-prd-g10", nil, all, `the chat refused outsider with 200 and the failure "{\"text\":\"Forbidden\"}", without cortex's refusal assistant-not-found`},
+		"no openid cookies":          {"no openid cookies", "gate-prd-g10", nil, all, `the chat answered chatter 401 with the reply "" and the failure "", want 200 with a reply`},
+		"no console session":         {"", "gate-prd-g10", func(f *prdChatFake) { f.noAPI = true }, 5, "the run has no console session to write the chat's credential librechat-env"},
+		"the credential refused":     {"the credential refused", "gate-prd-g10", nil, 5, `the console API did not store the chat's credential librechat-env: HTTP 503 {"error":"openbao-unavailable"}`},
+		"the credential missing":     {"the credential lost", "gate-prd-g10", nil, 5, "the Application chat is not Ready: its Pod cannot mount the credential librechat-env"},
+		"the secret refused":         {"the secret refused", "gate-prd-g10", nil, 5, "kcadm.sh set no secret on the client librechat of the realm gate-prd-g10 (last: nothing): exit status 1"},
+		"no client":                  {"no client", "gate-prd-g10", nil, 5, "kcadm.sh set no secret on the client librechat of the realm gate-prd-g10 (last: absent): timed out after 1s"},
+		"the chat install fails":     {"", "gate-prd-g10", func(f *prdChatFake) { f.ins, f.insBP = errors.New("HTTP 409"), prdChatBP }, 5, "HTTP 409"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := prdG10Run(t, c)
@@ -455,11 +564,16 @@ func prdG10Run(t *testing.T, c prdG10Case) *prdChatFake {
 		c.set(f)
 	}
 	f.kc, f.cortex, f.chat = httptest.NewServer(http.HandlerFunc(f.serveKC)), httptest.NewServer(http.HandlerFunc(f.serveCortex)), httptest.NewServer(http.HandlerFunc(f.serveChat))
+	f.console = httptest.NewServer(http.HandlerFunc(f.serveConsole))
 	defer f.kc.Close()
 	defer f.cortex.Close()
 	defer f.chat.Close()
+	defer f.console.Close()
 	r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 	cc := &CheckContext{Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}}}
+	if !f.noAPI {
+		cc.API = api.New(f.console.URL, "session")
+	}
 	r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(prdG10ID, StateExpectedFail)}}, []Check{prdChatCheck{kubectl: f.kubectl, fx: f.fixture()}}, cc, true)
 	res := r.run.Checks[0]
 	if (c.want == "") != (res.Status == Pass) || !strings.Contains(res.Reason, c.want) || len(r.run.Steps) != c.steps {
@@ -492,6 +606,18 @@ func prdG10Run(t *testing.T, c prdG10Case) *prdChatFake {
 		calls != "ensure gate-prd-g10, install gate-prd-g10 bp-cortex cortex, install gate-prd-g10 bp-librechat chat, forward gate-prd-g10/cortex-bp-cortex:8080, "+
 			"forward gate-prd-g10/chat-bp-librechat:3080, forward keycloak/keycloak:80, remove gate-prd-g10" {
 		t.Errorf("installed cortex %s and the chat %s, calls %s", cortex, chat, calls)
+	}
+	// The chat's credential holds its store, its session and signing values and the client secret
+	// that the realm's client holds.
+	keys := []string{}
+	for k, v := range f.cred {
+		if v != "" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	if strings.Join(keys, " ") != "CREDS_IV CREDS_KEY JWT_REFRESH_SECRET JWT_SECRET MONGO_URI OPENID_CLIENT_SECRET OPENID_SESSION_SECRET" || f.secret != f.cred["OPENID_CLIENT_SECRET"] {
+		t.Errorf("the credential holds %v and its client secret is the client's: %v", keys, f.secret == f.cred["OPENID_CLIENT_SECRET"])
 	}
 	return f
 }

@@ -52,6 +52,12 @@ spec:
               value: {{ .Values.librechat.port | quote }}
             - name: CONFIG_PATH
               value: "/app/librechat.yaml"
+            # Offer only the custom endpoints of librechat.yaml (the one to cortex): ENDPOINTS
+            # replaces LibreChat's list of built-in endpoints (openAI, agents, assistants, google,
+            # anthropic, ...), and custom endpoints are always kept (getEnabledEndpoints and
+            # orderEndpointsConfig in packages/data-provider/src/parsers.ts of v0.8.8).
+            - name: ENDPOINTS
+              value: "custom"
             {{- if and .Values.keycloak.enabled $issuer }}
             - name: ALLOW_SOCIAL_LOGIN
               value: {{ .Values.keycloak.allowSocialLogin | quote }}

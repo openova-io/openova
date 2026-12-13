@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/modelcontract"
 )
@@ -27,19 +28,28 @@ import (
 // puts cortex into aud, with kcadm.sh inside the Keycloak pod as check PRD-G01
 // does. It installs bp-cortex with the assistant "assistant", which only
 // chatter may use, and bp-librechat with its Cortex endpoint pointed at that
-// cortex.
+// cortex. Before the chat can be Ready the check writes the chat's Application
+// credential librechat-env, the dotenv file the chart mounts from OpenBao,
+// through the console API's credential route of the Application, with
+// generated session and signing values and a client secret of its own, and
+// sets that secret on the realm's client librechat with the same kcadm.sh;
+// either refusal fails the step by name.
 //
 // The chat must hold no credential of its own: no Deployment of bp-librechat
 // reads a Secret (secretKeyRef, envFrom, a secret volume), OPENID_REUSE_TOKENS
-// is "true", the Cortex endpoint of its librechat.yaml sends the header
-// Authorization "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}", the signed-in
-// user's own access token, and cortex refuses the endpoint's apiKey with 401.
-// With their own tokens cortex answers chatter and refuses outsider (404). The
-// chat refuses a message without a sign-in (401). Each user then signs in to
-// the chat as a browser does, through the realm's login page, and sends one
-// message: chatter gets the assistant's reply, outsider gets a failure and no
-// reply. The users and the client are deleted, the forwards stopped and the
-// Organization removed at the end, also when a step failed.
+// is "true", ENDPOINTS is "custom" (LibreChat's built-in endpoints are off),
+// the Cortex endpoint of its librechat.yaml sends the header Authorization
+// "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}", the signed-in user's own access
+// token, and cortex refuses the endpoint's apiKey with 401. With their own
+// tokens cortex answers chatter and refuses outsider (404). The chat refuses a
+// message without a sign-in (401). Each user then signs in to the chat as a
+// browser does, through the realm's login page, and sends one message with
+// the cookies of that sign-in: LibreChat picks the OpenID strategy only by the
+// cookies token_provider=openid and openid_user_id (requireJwtAuth.js of
+// v0.8.8). chatter gets the assistant's reply; outsider passes only with
+// cortex's own refusal assistant-not-found and no reply. The users and the
+// client are deleted, the forwards stopped and the Organization removed at the
+// end, also when a step failed.
 const (
 	prdG10ID     = "PRD-G10"
 	prdG10Org    = "gate-prd-g10"
@@ -52,6 +62,15 @@ const (
 	// prdChatHeader is the header of the Cortex endpoint: LibreChat puts the signed-in user's own
 	// access token of the realm in its place.
 	prdChatHeader = "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
+	// prdChatEnvName is the chart's secrets.credential and prdChatClient its keycloak.clientId.
+	prdChatEnvName = "librechat-env"
+	prdChatClient  = "librechat"
+	// prdChatEnabled is the value of ENDPOINTS that offers only the custom endpoints.
+	prdChatEnabled = "custom"
+	// prdChatRefused is cortex's code for an assistant the person may not use.
+	prdChatRefused = "assistant-not-found"
+	// prdChatStore is the conversation store the credential names; no Blueprint installs one yet.
+	prdChatStore = "mongodb://chat-store:27017/LibreChat"
 )
 
 var prdG10Users = []string{"chatter", "outsider"}
@@ -91,6 +110,21 @@ for pair in $PAIRS; do
 done
 `
 
+// prdG10ClientSetScript runs in the Keycloak pod after the lines REALM, MODE (secret), CLIENT and SECRET.
+// It sets SECRET on the client and prints "set", or prints "absent" while the realm has no such client
+// yet; the check runs it again until it prints "set".
+const prdG10ClientSetScript = `set -eu
+k=/opt/bitnami/keycloak/bin/kcadm.sh
+c=/tmp/gate-prd-g10-secret.kcadm
+trap 'rm -f "$c"' EXIT
+"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+kc() { "$k" "$@" --config "$c" -r "$REALM"; }
+id=$(kc get clients -q clientId="$CLIENT" --fields id --format csv --noquotes)
+[ -n "$id" ] || { echo absent; exit 0; }
+kc update "clients/$id" -s secret="$SECRET"
+echo set
+`
+
 // prdG10 is the state of one run of the check.
 type prdG10 struct {
 	c                prdChatCheck
@@ -101,6 +135,7 @@ type prdG10 struct {
 	base             string            // the cortex API the chat was installed with
 	host             string            // the public host of the chat (DOMAIN_SERVER)
 	endpoint, apiKey string            // the Cortex endpoint of librechat.yaml
+	secret           string            // the client secret of librechat the credential holds
 }
 
 func (c prdChatCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
@@ -137,14 +172,14 @@ func (c prdChatCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 			s()
 		}
 	}()
-	if !step("bp-cortex with the assistant of chatter and bp-librechat pointed at it are installed in "+prdG10Org+", and cortex, the chat and Keycloak are forwarded", func(ev Evidence) error {
+	if !step("bp-cortex with the assistant of chatter and bp-librechat pointed at it are installed in "+prdG10Org+" with the chat's credential "+prdChatEnvName+" and the secret of the client "+prdChatClient+", and cortex, the chat and Keycloak are forwarded", func(ev Evidence) error {
 		stop, err := g.install(ctx, cc, fx, ev)
 		stops = append(stops, stop...)
 		return err
 	}) {
 		return nil
 	}
-	step("the chat holds no credential: no Deployment reads a Secret, tokens are reused and the Cortex endpoint sends the user's own token", func(ev Evidence) error { return g.noCredential(ctx, ev) })
+	step("the chat holds no credential: no Deployment reads a Secret, tokens are reused, the built-in endpoints are off and the Cortex endpoint sends the user's own token", func(ev Evidence) error { return g.noCredential(ctx, ev) })
 	step("with their own tokens cortex answers chatter and refuses outsider", func(ev Evidence) error {
 		for _, u := range prdG10Users {
 			t, err := g.token(ctx, u)
@@ -173,7 +208,7 @@ func (c prdChatCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		return nil
 	})
 	step("the chat refuses a message without a sign-in", func(ev Evidence) error {
-		status, reply, _, err := g.ask(ctx, "")
+		status, reply, _, err := g.ask(ctx, "", nil)
 		if ev["status"] = status; err == nil && status != http.StatusUnauthorized {
 			err = fmt.Errorf("POST /api/agents/chat/%s without a sign-in answered %d with %q, want 401", g.endpoint, status, trunc(reply, 120))
 		}
@@ -185,19 +220,23 @@ func (c prdChatCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 			name = "outsider signs in to the chat and the same message is refused"
 		}
 		step(name, func(ev Evidence) error {
-			token, err := g.signIn(ctx, u)
+			jar := prdJar{}
+			token, err := g.signIn(ctx, u, jar)
 			if err != nil {
 				return err
 			}
-			status, reply, failure, err := g.ask(ctx, token)
+			status, reply, failure, err := g.ask(ctx, token, jar)
 			ev["status"], ev["reply"], ev["failure"] = status, trunc(reply, 200), failure
 			switch {
 			case err != nil:
 				return err
 			case u == "chatter" && (status != http.StatusOK || reply == "" || failure != ""):
 				return fmt.Errorf("the chat answered chatter %d with the reply %q and the failure %q, want 200 with a reply", status, trunc(reply, 120), failure)
-			case u != "chatter" && (reply != "" || failure == "" && status < 400):
+			case u != "chatter" && reply != "":
 				return fmt.Errorf("the chat answered %s %d with the reply %q, want a failure and no reply", u, status, trunc(reply, 120))
+			case u != "chatter" && !strings.Contains(failure, prdChatRefused):
+				// A chat that refuses everybody must not pass: only cortex's own refusal counts.
+				return fmt.Errorf("the chat refused %s with %d and the failure %q, without cortex's refusal %s", u, status, trunc(failure, 160), prdChatRefused)
 			}
 			return nil
 		})
@@ -221,9 +260,25 @@ func (g *prdG10) install(ctx context.Context, cc *CheckContext, fx *prdFixture, 
 	}
 	g.base = fmt.Sprintf("http://%s:%d/v1", cortex, cortexPort)
 	values := map[string]any{"cortex": map[string]any{"baseURL": g.base, "models": map[string]any{"default": []string{prdChatAsk}}}}
-	if err := fx.install(ctx, cc, prdG10Org, prdChatBP, prdChatApp, values); err != nil {
+	if err := g.credential(ctx, cc); err != nil {
 		return nil, err
 	}
+	ev["credential"] = prdChatEnvName
+	// The realm's client librechat is created by the install; its secret is set while the install
+	// waits for the chat to be Ready.
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	set := make(chan error, 1)
+	go func() { set <- g.clientSecret(sctx, fx) }()
+	if err := fx.install(ctx, cc, prdG10Org, prdChatBP, prdChatApp, values); err != nil {
+		cancel()
+		<-set
+		return nil, err
+	}
+	if err := <-set; err != nil {
+		return nil, err
+	}
+	ev["client"] = prdChatClient
 	chat, chatPort, err := g.service(ctx, prdChatBP)
 	ev["cortex"], ev["chat"] = g.base, fmt.Sprintf("%s:%d", chat, chatPort)
 	if err != nil {
@@ -242,6 +297,58 @@ func (g *prdG10) install(ctx context.Context, cc *CheckContext, fx *prdFixture, 
 		*f.addr, stops = "http://"+addr, append(stops, stop)
 	}
 	return stops, nil
+}
+
+// credential writes the chat's Application credential prdChatEnvName, the dotenv file the chart mounts
+// at /app/.env, through the console API's credential route of the Application: generated session and
+// signing values and g.secret, the client secret clientSecret sets on the realm's client. No value is
+// logged.
+func (g *prdG10) credential(ctx context.Context, cc *CheckContext) error {
+	if cc.API == nil {
+		return fmt.Errorf("the run has no console session to write the chat's credential %s", prdChatEnvName)
+	}
+	lines := []string{"MONGO_URI=" + prdChatStore}
+	for _, k := range []struct {
+		name string
+		n    int
+	}{{"CREDS_KEY", 32}, {"CREDS_IV", 16}, {"JWT_SECRET", 32}, {"JWT_REFRESH_SECRET", 32}, {"OPENID_SESSION_SECRET", 32}, {"OPENID_CLIENT_SECRET", 32}} {
+		b := make([]byte, k.n)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		v := hex.EncodeToString(b)
+		if k.name == "OPENID_CLIENT_SECRET" {
+			g.secret = v
+		}
+		lines = append(lines, k.name+"="+v)
+	}
+	path := "/api/v1/organizations/" + prdG10Org + "/applications/" + prdChatApp + "/credentials/" + prdChatEnvName
+	res, err := cc.API.Do(ctx, http.MethodPut, path, map[string]string{"value": strings.Join(lines, "\n") + "\n"})
+	if err != nil {
+		return fmt.Errorf("the console API did not store the chat's credential %s: %v", prdChatEnvName, err)
+	}
+	if res.Status != http.StatusOK {
+		return fmt.Errorf("the console API did not store the chat's credential %s: HTTP %d %s", prdChatEnvName, res.Status, api.Snippet(res.Body))
+	}
+	return nil
+}
+
+// clientSecret sets g.secret on the realm's client prdChatClient with kcadm.sh in the Keycloak pod,
+// running prdG10ClientSetScript until the client exists and the secret is set.
+func (g *prdG10) clientSecret(ctx context.Context, fx *prdFixture) error {
+	script := fmt.Sprintf("REALM='%s'\nMODE=secret\nCLIENT='%s'\nSECRET='%s'\n", g.realm, prdChatClient, g.secret) + prdG10ClientSetScript
+	last, err := poll(ctx, fx.index, fx.every, func() (bool, string, error) {
+		out, err := g.c.kubectl(g.region, ctx, strings.NewReader(script), "-n", prdKCNamespace, "exec", "-i", prdKCPod, "-c", "keycloak", "--", "sh", "-s")
+		if err != nil {
+			return false, "", err
+		}
+		s := strings.TrimSpace(string(out))
+		return s == "set", s, nil
+	})
+	if err != nil {
+		return fmt.Errorf("kcadm.sh set no secret on the client %s of the realm %s (last: %s): %v", prdChatClient, g.realm, nonEmpty(last, "nothing"), err)
+	}
+	return nil
 }
 
 // prdChatCortexValues are the parameters of the cortex Application: one upload source and the
@@ -350,6 +457,9 @@ func (g *prdG10) noCredential(ctx context.Context, ev Evidence) error {
 			found = append(found, prdSecretReads(o)...)
 			if v := prdEnv(o, "OPENID_REUSE_TOKENS"); v != "true" {
 				found = append(found, fmt.Sprintf("%s sets OPENID_REUSE_TOKENS %q, want \"true\"", o.Name(), v))
+			}
+			if v := prdEnv(o, "ENDPOINTS"); v != prdChatEnabled {
+				found = append(found, fmt.Sprintf("%s sets ENDPOINTS %q, want %q: LibreChat's built-in endpoints are offered", o.Name(), v, prdChatEnabled))
 			}
 			if u, err := url.Parse(prdEnv(o, "DOMAIN_SERVER")); err == nil && u.Host != "" {
 				g.host = u.Host
@@ -522,10 +632,10 @@ func prdBrowse(ctx context.Context, r prdReq) (prdPage, error) {
 	return prdPage{status: res.StatusCode, location: res.Header.Get("Location"), ctype: res.Header.Get("Content-Type"), body: body}, nil
 }
 
-// signIn signs user in to the chat through the login page of the realm, as a browser does, and
-// returns the chat's own token of that session.
-func (g *prdG10) signIn(ctx context.Context, user string) (string, error) {
-	chat, kc := prdJar{}, prdJar{}
+// signIn signs user in to the chat through the login page of the realm, as a browser does, keeps the
+// chat's cookies of that sign-in in chat and returns the chat's own token of that session.
+func (g *prdG10) signIn(ctx context.Context, user string, chat prdJar) (string, error) {
+	kc := prdJar{}
 	p, err := prdBrowse(ctx, prdReq{method: http.MethodGet, target: g.chat + "/oauth/openid", host: g.host, jar: chat})
 	if err != nil {
 		return "", err
@@ -586,15 +696,18 @@ func prdLoginAction(body []byte) *url.URL {
 	return u
 }
 
-// ask sends prdChatText to the Cortex endpoint of the chat with the chat's token ("" sends none)
-// and reads the reply: the status, the reply's text and the failure the stream names.
-func (g *prdG10) ask(ctx context.Context, token string) (int, string, string, error) {
+// ask sends prdChatText to the Cortex endpoint of the chat with the chat's token ("" sends none) and
+// the cookies of the sign-in (nil sends none) and reads the reply: the status, the reply's text and
+// the failure the stream names. LibreChat v0.8.8 authenticates with the OpenID token only when the
+// cookies token_provider=openid and openid_user_id come with the request (getAuthStrategies,
+// api/server/middleware/requireJwtAuth.js lines 28 to 46), so both requests carry them.
+func (g *prdG10) ask(ctx context.Context, token string, jar prdJar) (int, string, string, error) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	body, _ := json.Marshal(map[string]any{"text": prdChatText, "endpoint": g.endpoint, "endpointType": "custom", "model": prdChatAsk, "conversationId": nil,
 		"parentMessageId": prdNoParent, "messageId": fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), "isContinued": false})
 	path := "/api/agents/chat/" + url.PathEscape(g.endpoint)
-	p, err := prdBrowse(ctx, prdReq{method: http.MethodPost, target: g.chat + path, token: token, host: g.host, ctype: "application/json", body: bytes.NewReader(body)})
+	p, err := prdBrowse(ctx, prdReq{method: http.MethodPost, target: g.chat + path, token: token, host: g.host, ctype: "application/json", jar: jar, body: bytes.NewReader(body)})
 	if err != nil || p.status >= 300 {
 		return p.status, "", "", err
 	}
@@ -606,7 +719,7 @@ func (g *prdG10) ask(ctx context.Context, token string) (int, string, string, er
 		if json.Unmarshal(p.body, &v) != nil || v.Stream == "" {
 			return p.status, "", "", fmt.Errorf("POST %s answered %d %s without a stream: %s", path, p.status, p.ctype, trunc(string(p.body), 200))
 		}
-		if p, err = prdBrowse(ctx, prdReq{method: http.MethodGet, target: g.chat + "/api/agents/chat/stream/" + url.PathEscape(v.Stream), token: token, host: g.host}); err != nil || p.status >= 300 {
+		if p, err = prdBrowse(ctx, prdReq{method: http.MethodGet, target: g.chat + "/api/agents/chat/stream/" + url.PathEscape(v.Stream), token: token, host: g.host, jar: jar}); err != nil || p.status >= 300 {
 			return p.status, "", "", err
 		}
 	}

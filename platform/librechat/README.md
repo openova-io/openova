@@ -46,7 +46,7 @@ LibreChat schema requires, which the header replaces.
 | `secrets.openbao.role` | `workload` | the OpenBao role the Secrets Store CSI driver reads the file with |
 | `identity.issuerURL` | empty | the realm's issuer; empty means `openova.identity.issuerURL` |
 | `route.host` | empty | the public host; empty means the launch endpoint of `openova.endpoints` |
-| `networkPolicy.issuerEgress` | `true` | egress to the issuer on 443 outside the private ranges |
+| `networkPolicy.issuerEgress` | `true` | egress on 443 to every address outside the private ranges (the issuer's host cannot be named) |
 
 The configuration file is the OpenBao entry `mounted/data/<namespace>/shared/user-<credential>/e1`,
 key `value`, written through catalyst-api's credential route of the Application. It is a dotenv
@@ -60,8 +60,13 @@ CSI driver.
   the chart does not install one.
 - **Token lifespan:** LibreChat signs the User out ahead of the access token's expiry, so the
   realm's (or the client's) lifespan must be 300 seconds or more.
-- **Network:** ingress only from the gateway namespace; egress only to cluster DNS, the same
-  namespace (cortex, the store) and the issuer. No egress to any model provider.
+- **Network:** ingress only from the gateway namespace; egress to cluster DNS, to the same
+  namespace (cortex, the store) and, with `networkPolicy.issuerEgress`, on 443 to every public
+  address, since the rule cannot name the issuer's host. The policy therefore does not keep the
+  Pods from a model provider on the internet.
+- **Model endpoints:** the only endpoint configured is the custom one to cortex, and the
+  Deployment sets `ENDPOINTS=custom`, which turns LibreChat's built-in endpoints (OpenAI,
+  assistants, agents, Google, Anthropic and the others) off.
 - **Scaling:** one replica by default; the HPA is off.
 - **Multi-region:** the chart holds no state of its own; conversation history lives in the
   store named by `MONGO_URI`.

@@ -2,9 +2,11 @@
 The one NetworkPolicy of the LibreChat Pods: ingress from the gateway namespace
 (networkPolicy.ingress.fromNamespaceLabels) on the HTTP port; egress to cluster DNS, to the Pods
 of the same namespace on networkPolicy.sameNamespacePorts (cortex 8080, the MongoDB wire store
-27017), and, with networkPolicy.issuerEgress, to the realm's issuer: the public auth host,
-reached on 443 outside the private ranges. No egress to any model provider: cortex is the only
-model endpoint.
+27017), and, with networkPolicy.issuerEgress, on 443 to every address outside the private
+ranges: the rule cannot name the issuer's host, so it opens 443 to every public address. The
+policy does not keep the Pods from a model provider on the internet; the chart offers no model
+endpoint but the custom one to cortex (librechat.yaml), and ENDPOINTS=custom turns LibreChat's
+built-in endpoints off (templates/deployment.yaml).
 */}}
 {{- if and .Values.librechat.enabled .Values.networkPolicy.enabled -}}
 apiVersion: networking.k8s.io/v1
