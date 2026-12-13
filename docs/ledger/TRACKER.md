@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T14:30:06Z` |
+| Last refreshed | `2026-12-13T14:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T14:30 | [#10444](https://github.com/openova-io/openova/pull/10444) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:25 | [#10443](https://github.com/openova-io/openova/pull/10443) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:15 | [#10442](https://github.com/openova-io/openova/pull/10442) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:05 | [#10440](https://github.com/openova-io/openova/pull/10440) | #7087 | docs(ledger): plan update |
@@ -317,6 +318,7 @@ flowchart LR
 | 2026-12-13T13:22 | [#10428](https://github.com/openova-io/openova/pull/10428) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:17 | [#10425](https://github.com/openova-io/openova/pull/10425) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
+| 2026-12-13T14:39 | [#10423](https://github.com/openova-io/openova/pull/10423) | #10421 | docs(ledger): result of the spike ACC-221, RDP with a checke |
 | 2026-12-13T12:53 | [#10420](https://github.com/openova-io/openova/pull/10420) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:50 | [#10419](https://github.com/openova-io/openova/pull/10419) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:38 | [#10417](https://github.com/openova-io/openova/pull/10417) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T11:07 | [#10389](https://github.com/openova-io/openova/pull/10389) | #10387 | refactor(catalyst-api): delete credential seeding and refres |
 | 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:48 | [#10386](https://github.com/openova-io/openova/pull/10386) | #7087 | docs(ledger): plan update |
-| 2026-12-13T07:36 | [#10385](https://github.com/openova-io/openova/pull/10385) | #7087 | docs(ledger): plan update |
-| 2026-12-13T09:58 | [#10384](https://github.com/openova-io/openova/pull/10384) | #10383 | refactor(bootstrap-kit): delete kit slot 80 and what points  |
 
 ---
 
