@@ -43706,6 +43706,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/providersapi/providersapi.go
   - products/catalyst/bootstrap/api/internal/providersapi/providersapi_test.go
   - products/catalyst/bootstrap/ui/e2e/gate/machines/virtual-machines.spec.ts
+  - products/catalyst/bootstrap/ui/src/lib/liveCloud.ts
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/VirtualMachinesPage.test.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/VirtualMachinesPage.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/kinds.ts
