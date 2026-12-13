@@ -41583,6 +41583,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - products/ops-records/chart/Chart.yaml
   - products/ops-records/cmd/ops-records/decide.go
   - products/ops-records/cmd/ops-records/decide_test.go
   - products/ops-records/internal/correlate/coordinate.go
@@ -41628,7 +41629,7 @@ packages:
     files: 95
     lines: 11200
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The operations records group root incidents that share an entity under the one opened first and link an incident that repeats a resolved one to a problem record, by their rules alone or through the coordinator and the problem-manager as bounded judges; the chart bp-agents-service-management renders both agents with strict answer schemas and only the read tools of ops-records, the evaluation set of each holds 22 cases that agent-eval validates offline, and gate check AIP-G15 is required and implemented.
 - id: AIP-245
