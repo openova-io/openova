@@ -20510,7 +20510,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 130
+    lines: 2200
   repeatable: false
   ticket_rev: 0
   dropped: false
