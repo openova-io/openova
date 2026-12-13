@@ -1,25 +1,137 @@
 // k8s_exec_ws_test.go — coverage for the EPIC-4 Slice E2 (#1099)
 // WebSocket exec handler, the console's pod shell. Verifies the upgrade
-// path, the bidirectional pump, and the auth gate (a request with no
-// claims is refused).
+// path, the bidirectional pump, the auth gate (a request with no claims
+// is refused) and the break-glass rule once the cluster serves the access
+// kinds (package execaccess).
 package handler
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kfake "k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
+
+// execAccessCache is the started informer cache of cluster alpha with the
+// registry of production for the access kinds and the resource definitions
+// (k8scache.DefaultKinds): discovery serves both access kinds when served is
+// true, neither otherwise, and the cluster defines none. It returns once the
+// definitions informer has synced, since until then the cache cannot say
+// whether the cluster serves the access kinds (execaccess.Installed).
+func execAccessCache(t *testing.T, served bool) *k8scache.Factory {
+	t.Helper()
+	r := k8scache.NewRegistry()
+	podGVR := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	if err := r.Add(k8scache.Kind{Name: "pod", GVR: podGVR, Namespaced: true}); err != nil {
+		t.Fatal(err)
+	}
+	listKinds := map[schema.GroupVersionResource]string{podGVR: "PodList"}
+	core := kfake.NewSimpleClientset()
+	list := &metav1.APIResourceList{GroupVersion: "access.openova.io/v1alpha1"}
+	definitions := false
+	for _, k := range k8scache.DefaultKinds {
+		switch k.Name {
+		case "customresourcedefinition":
+			definitions = true
+		case k8scache.KindAccessTarget, k8scache.KindAccessGrant:
+			list.APIResources = append(list.APIResources, metav1.APIResource{Name: k.GVR.Resource, Namespaced: true})
+		default:
+			continue
+		}
+		if err := r.Add(k); err != nil {
+			t.Fatal(err)
+		}
+		listKinds[k.GVR] = map[string]string{
+			"customresourcedefinitions": "CustomResourceDefinitionList", "accesstargets": "AccessTargetList", "accessgrants": "AccessGrantList",
+		}[k.GVR.Resource]
+	}
+	if !definitions || len(list.APIResources) != 2 {
+		t.Fatalf("DefaultKinds holds the resource definitions kind %v and %d of the two access kinds", definitions, len(list.APIResources))
+	}
+	if served {
+		core.Resources = []*metav1.APIResourceList{list}
+	}
+	f, err := k8scache.NewFactory(k8scache.Config{
+		Logger:   quietK8sExecLogger(),
+		Registry: r,
+		Clusters: []k8scache.ClusterRef{{ID: "alpha", DynamicClient: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds), CoreClient: core}},
+	})
+	if err != nil {
+		t.Fatalf("NewFactory: %v", err)
+	}
+	t.Cleanup(f.Stop)
+	if err := f.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !f.Synced()["alpha"]["customresourcedefinition"] {
+		if time.Now().After(deadline) {
+			t.Fatal("the resource definitions informer of alpha did not sync within 5s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return f
+}
+
+// execAuditRecorder is the audit stream of the exec tests; the handler
+// publishes on the server's goroutine, so it is guarded.
+type execAuditRecorder struct {
+	mu     sync.Mutex
+	err    error
+	events []audit.Event
+}
+
+func (p *execAuditRecorder) Publish(_ context.Context, ev audit.Event) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	p.events = append(p.events, ev)
+	return nil
+}
+
+// lines renders the acknowledged events, the random ID of the intent
+// written as ID where the result names it ("<none>" when the intent has none).
+func (p *execAuditRecorder) lines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	intent := "<none>"
+	for _, ev := range p.events {
+		detail := ev.Detail
+		if ev.Phase == audit.PhaseIntent && ev.ID != "" {
+			intent = ev.ID
+		}
+		if ev.Phase == audit.PhaseResult {
+			detail = strings.Replace(detail, " (intent "+intent+")", " (intent ID)", 1)
+		}
+		out = append(out, fmt.Sprintf("%s %s %s %s %s", ev.Phase, ev.AuditType, ev.Actor, ev.Result, detail))
+	}
+	return out
+}
 
 // quietK8sExecLogger discards everything below error so the exec tests
 // print nothing of their own.
@@ -104,9 +216,12 @@ func (p *pipeStream) Stdin() []byte {
 	return out
 }
 
+// newExecWSRig is a handler whose cluster does not serve the access kinds:
+// the shell opens as it did before them.
 func newExecWSRig(t *testing.T) (*Handler, *pipeStream) {
 	t.Helper()
 	h := NewWithPDM(quietK8sExecLogger(), &fakePDM{})
+	h.k8sCache = execAccessCache(t, false)
 	stream := newPipeStream()
 	var capturedCmd []string
 	h.SetExecStreamFactory(func(_ context.Context, _, _, _ string, cmd []string) (io.ReadWriteCloser, error) {
@@ -235,6 +350,7 @@ func TestHandleK8sExecWebSocket_400_MissingPathParams(t *testing.T) {
 
 func TestHandleK8sExecWebSocket_DefaultsCommand(t *testing.T) {
 	h := NewWithPDM(quietK8sExecLogger(), &fakePDM{})
+	h.k8sCache = execAccessCache(t, false)
 	gotCmd := make(chan []string, 1)
 	stream := newPipeStream()
 	h.SetExecStreamFactory(func(_ context.Context, _, _, _ string, cmd []string) (io.ReadWriteCloser, error) {
@@ -260,6 +376,115 @@ func TestHandleK8sExecWebSocket_DefaultsCommand(t *testing.T) {
 		t.Fatalf("factory never called")
 	}
 	stream.Close()
+}
+
+// TestHandleK8sExecWebSocket_AccessKinds: the route end to end with the
+// access kinds in play. A refusal dials nothing and records nothing; a
+// break-glass shell is recorded before the dial and its result after it.
+func TestHandleK8sExecWebSocket_AccessKinds(t *testing.T) {
+	owner := &auth.Claims{Tier: "owner", Email: "owner@example.test"}
+	developer := &auth.Claims{Tier: "developer", Email: "developer@example.test"}
+	write := "exec pods default/wp-1/web: " + testBreakGlassReason
+	intent := "intent break-glass owner@example.test ok " + write
+	cases := []struct {
+		name    string
+		cache   string // none, unserved, served
+		claims  *auth.Claims
+		reason  string
+		stream  error // the audit stream refuses every event with it
+		dialErr error
+		status  int    // 101: the WebSocket opens
+		answer  string // the error code of a JSON refusal, the text of a plain one
+		calls   int32  // dials of the exec stream
+		events  []string
+	}{
+		{name: "no cache", cache: "none", claims: owner, reason: testBreakGlassReason,
+			status: 503, answer: "access-state-unknown"},
+		{name: "not served, developer", cache: "unserved", claims: developer,
+			status: 101, calls: 1},
+		{name: "served, developer", cache: "served", claims: developer, reason: testBreakGlassReason,
+			status: 403, answer: "break-glass-owner-only"},
+		{name: "served, owner without reason", cache: "served", claims: owner,
+			status: 400, answer: "break-glass-reason-required"},
+		{name: "served, owner, stream down", cache: "served", claims: owner, reason: testBreakGlassReason, stream: errors.New("stream down"),
+			status: 503, answer: "audit-unavailable"},
+		{name: "served, owner", cache: "served", claims: owner, reason: testBreakGlassReason,
+			status: 101, calls: 1, events: []string{intent, "result break-glass owner@example.test ok " + write + " (intent ID)"}},
+		{name: "served, owner, dial fails", cache: "served", claims: owner, reason: testBreakGlassReason, dialErr: errors.New(`pods "wp-1" not found`),
+			status: 502, answer: `exec stream: pods "wp-1" not found`, calls: 1,
+			events: []string{intent, "result break-glass owner@example.test error " + write + ` (intent ID): pods "wp-1" not found`}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := NewWithPDM(quietK8sExecLogger(), &fakePDM{})
+			switch c.cache {
+			case "none":
+			case "unserved":
+				h.k8sCache = execAccessCache(t, false)
+			case "served":
+				h.k8sCache = execAccessCache(t, true)
+			default:
+				t.Fatalf("unknown cache %q", c.cache)
+			}
+			rec := &execAuditRecorder{err: c.stream}
+			h.SetAuditBus(audit.NewBus(audit.BusConfig{Publisher: rec}))
+			var calls atomic.Int32
+			stream := newPipeStream()
+			defer func() { _ = stream.Close() }()
+			h.SetExecStreamFactory(func(_ context.Context, _, _, _ string, _ []string) (io.ReadWriteCloser, error) {
+				calls.Add(1)
+				if c.dialErr != nil {
+					return nil, c.dialErr
+				}
+				return stream, nil
+			})
+			srv := httptest.NewServer(execRouter(h, c.claims))
+			defer srv.Close()
+
+			wsURL := strings.Replace(srv.URL, "http", "ws", 1) +
+				"/api/v1/sovereigns/alpha/k8s/exec/default/wp-1/web?command=/bin/sh"
+			if c.reason != "" {
+				wsURL += "&reason=" + url.QueryEscape(c.reason)
+			}
+			conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if c.status == http.StatusSwitchingProtocols {
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				_ = conn.Close()
+			} else {
+				if err == nil {
+					_ = conn.Close()
+					t.Fatalf("the WebSocket opened; want %d %s", c.status, c.answer)
+				}
+				if resp == nil {
+					t.Fatalf("dial: %v, and no answer", err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				raw, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatalf("read the refusal: %v", err)
+				}
+				answer := strings.TrimSpace(string(raw))
+				if resp.Header.Get("Content-Type") == "application/json" {
+					var body map[string]string
+					if err := json.Unmarshal(raw, &body); err != nil {
+						t.Fatalf("refusal: %v: %q", err, raw)
+					}
+					answer = body["error"]
+				}
+				if resp.StatusCode != c.status || answer != c.answer {
+					t.Fatalf("answer: got %d %q (%s), want %d %q", resp.StatusCode, answer, raw, c.status, c.answer)
+				}
+			}
+			if got := calls.Load(); got != c.calls {
+				t.Fatalf("the exec stream was dialed %d time(s), want %d", got, c.calls)
+			}
+			if got := rec.lines(); strings.Join(got, "\n") != strings.Join(c.events, "\n") {
+				t.Fatalf("events:\n got %q\nwant %q", got, c.events)
+			}
+		})
+	}
 }
 
 // TestClusterIDFromExecContext_RoundTrip — G95.1 (Refs #2642).

@@ -104,7 +104,7 @@ func (rt *Routes) begin(w http.ResponseWriter, r *http.Request) (call, bool) {
 		return call{}, false
 	}
 	if rt.Deps == nil || rt.List == nil {
-		intent.WriteAccessRefusal(w, fmt.Errorf("%w: the access routes are not wired", intent.ErrNotConfigured))
+		notConfigured(w, "the access routes are not wired")
 		return call{}, false
 	}
 	d, err := rt.Deps()
@@ -112,11 +112,14 @@ func (rt *Routes) begin(w http.ResponseWriter, r *http.Request) (call, bool) {
 	case errors.Is(err, intent.ErrNotReady):
 		intent.WriteAccessRefusal(w, err)
 		return call{}, false
+	case errors.Is(err, intent.ErrNotConfigured):
+		notConfigured(w, err.Error())
+		return call{}, false
 	case err != nil:
-		intent.WriteAccessRefusal(w, fmt.Errorf("%w: %v", intent.ErrNotConfigured, err))
+		(&refusal{http.StatusServiceUnavailable, "access-state-unknown", "the intent dependencies could not be read: " + err.Error()}).write(w)
 		return call{}, false
 	case d.Git == nil || d.Cache == nil:
-		intent.WriteAccessRefusal(w, fmt.Errorf("%w: no commit library or informer cache", intent.ErrNotConfigured))
+		notConfigured(w, "no commit library or informer cache")
 		return call{}, false
 	}
 	for _, k := range []string{k8scache.KindAccessTarget, k8scache.KindAccessGrant} {
@@ -130,6 +133,19 @@ func (rt *Routes) begin(w http.ResponseWriter, r *http.Request) (call, bool) {
 		}
 	}
 	return call{who: who, d: d, now: rt.now()}, true
+}
+
+// notConfigured answers 404 access-not-installed when the installation has
+// no intent configuration, the state in which the dependencies answer
+// intent.ErrNotConfigured (the mothership: no SOVEREIGN_FQDN, named so by
+// cmd/api accessintent_wire.go). That state lasts as long as the
+// configuration: no access plane can exist there, and the console behaves as
+// without the access kinds. Any other error of the dependencies is not
+// identified as permanent and answers 503 (intent-not-ready,
+// access-state-unknown), as cache-not-synced does: a failed read is not
+// "absent", since 404 lets the panel offer the direct shell.
+func notConfigured(w http.ResponseWriter, why string) {
+	(&refusal{http.StatusNotFound, "access-not-installed", "this installation has no intent configuration, so it has no access plane: " + why}).write(w)
 }
 
 // named is begin for a route on one object, then, in this order: with sov

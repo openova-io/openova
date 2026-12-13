@@ -3,15 +3,18 @@ package compliance
 import "time"
 
 // Break-glass uses on route R18 (CMP-152). A use is a write the console's
-// resource browser made with break-glass: the API records its intent on the
-// audit stream before the write, and refuses the write when the stream does
-// not hold the intent. The uses of a region are the intents whose cluster,
-// the cluster written to, is that region; the result of a write is the same
-// use and is not counted. An intent that names no cluster is counted under
-// "region not known", never under a region. Not counted: a direct write to a
-// cluster with the break-glass group (only the API server's audit log
-// records it) and a pod session opened with break-glass. The count is never
-// scored: no score, tone or order reads it.
+// resource browser made with break-glass, or a pod session (the emergency
+// shell) opened with break-glass: the API records its intent on the audit
+// stream before the write or the shell (execaccess.Open records the session
+// with verb exec through clusterwrite.BreakGlass), and refuses it when the
+// stream does not hold the intent. The reader (adapters/breakglass.go,
+// decodeBreakGlass) counts every break-glass intent, so both are counted.
+// The uses of a region are the intents whose cluster, the cluster written to
+// or the shell opened on, is that region; the result is the same use and is
+// not counted. An intent that names no cluster is counted under "region not
+// known", never under a region. Not counted: a direct write to a cluster
+// with the break-glass group (only the API server's audit log records it).
+// The count is never scored: no score, tone or order reads it.
 
 // KindBreakGlass is the kind of the change frame of a break-glass use.
 const KindBreakGlass = "break-glass"
