@@ -96,8 +96,8 @@ spec:
   version: 0.1.2
   card:
     title: Service Management Agents
-    summary: The agents of service management — a correlator, an investigator and a scribe that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
-    description: "Three kagent agents of the Organization that hosts the platform's own agents. The correlator decides per group of signals whether it belongs to an open incident, is a new one or is watched; the investigator answers the severity, a summary and the evidence of an open incident; the scribe answers a summary for the timeline of a resolved incident. Each reads the operations records through their MCP tools and changes nothing: the records ask, check the answer against the schema and their own rules, and keep the decision. The prompts take the Organization's name, time zone and language; the model is an alias of the model gateway."
+    summary: The agents of service management — a correlator, an investigator, a scribe, a coordinator and a problem-manager that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
+    description: "Five kagent agents of the Organization that hosts the platform's own agents. The correlator decides per group of signals whether it belongs to an open incident, is a new one or is watched; the investigator answers the severity, a summary and the evidence of an open incident; the scribe answers a summary for the timeline of a resolved incident; the coordinator groups incidents that share entities under one parent; the problem-manager links an incident that repeats a resolved one to a problem record. Each reads the operations records through their MCP tools and changes nothing: the records ask, check the answer against the schema and their own rules, and keep the decision. The prompts take the Organization's name, time zone and language; the model is an alias of the model gateway."
     license: Apache-2.0
     tags: [ai, agent-plane, agents, service-management, incidents]
   visibility: unlisted

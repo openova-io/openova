@@ -31,6 +31,9 @@ const (
 	kindNote     = "note"
 	kindLate     = "judge_late"
 	kindResolved = "resolved"
+	kindUngroup  = "ungrouped"
+	kindLinked   = "problem_linked"
+	kindUnlinked = "problem_unlinked"
 
 	maxScribeSummary = 2000 // runes of a note of the records (mcp/tools.go 20)
 )
@@ -44,23 +47,34 @@ var (
 
 	// The kinds of actor of an event of the timeline (0001_ops_records.up.sql 71).
 	actorKinds = []string{"rules", "agent", "person", "system"}
-	// The kinds of event the records write (correlate/apply.go 25-27, api/actions.go 35-40,
-	// judge/correlator.go 31-33, mcp/tools.go 23).
-	eventKinds = []string{"acknowledged", "judge_late", "merged", "note", "opened", "resolved", "severity", "signals_attached", "signals_detached"}
+	// The kinds of event the records write (correlate/apply.go 25-27, correlate/coordinate.go
+	// 26-30, correlate/problems.go 28-31, api/actions.go 35-40, judge/correlator.go 31-33,
+	// mcp/tools.go 23).
+	eventKinds = []string{"acknowledged", "judge_late", "merged", "note", "opened", "problem_linked", "problem_unlinked",
+		"resolved", "severity", "signals_attached", "signals_detached", "ungrouped"}
 	// The kinds of actor that write each kind of event. The rules or the correlator open an
 	// incident, attach signals and set its severity (correlate/apply.go); the correlator detaches
 	// signals, writes judge_late and merges the incident of the rules it emptied
-	// (judge/correlator.go 283-327); an agent writes a note (mcp/tools.go 23); a person
-	// acknowledges, sets the severity, detaches a signal, resolves, and merges, which writes merged
-	// on the incident merged away and signals_attached from it on the one it is merged into
-	// (api/actions.go 161-242). The records refuse every action on a resolved or merged incident
-	// (api/actions.go 134-136). No event is written by an actor of the kind system.
+	// (judge/correlator.go 283-327); the rules or the coordinator group a cluster, which writes
+	// merged on each child and signals_attached and severity on the parent, and the coordinator
+	// ungroups a child it answered late, which writes ungrouped on the child and signals_detached
+	// on the parent (correlate/coordinate.go 255-341); the rules or the problem-manager link an
+	// incident and the resolved incident it repeats to a problem record, and the problem-manager
+	// unlinks what it answered late (correlate/problems.go 247-355); an agent writes a note
+	// (mcp/tools.go 23); a person acknowledges, sets the severity, detaches a signal, resolves,
+	// and merges, which writes merged on the incident merged away and signals_attached from it on
+	// the one it is merged into (api/actions.go 161-242). The records refuse every action on a
+	// resolved or merged incident (api/actions.go 134-136). No event is written by an actor of the
+	// kind system.
 	eventWriters = map[string][]string{
 		kindOpened:         {"rules", "agent"},
 		kindAttached:       {"rules", "agent", "person"},
 		"severity":         {"rules", "agent", "person"},
 		"signals_detached": {"agent", "person"},
-		kindMerged:         {"agent", "person"},
+		kindMerged:         {"rules", "agent", "person"},
+		kindUngroup:        {"agent"},
+		kindLinked:         {"rules", "agent"},
+		kindUnlinked:       {"agent"},
 		kindLate:           {"agent"},
 		kindNote:           {"agent"},
 		"acknowledged":     {"person"},
@@ -179,15 +193,17 @@ func (r scrRequest) check() error {
 
 // checkTimeline checks the events of the incident as the records write and order them: the event
 // that opened it at openedAt first, each event by a kind of actor that writes it, one event that
-// resolved it at resolvedAt, and after that only a note or judge_late, the events the records
-// still write on a resolved incident. A merged event is never in it: the records write it on the
-// incident merged away, which is never resolved.
+// resolved it at resolvedAt, and after that only a note, judge_late, problem_linked or
+// problem_unlinked, the events the records still write on a resolved incident (a recurrence links
+// the resolved incident it repeats to a problem record). A merged event stands only when a later
+// ungrouped undoes it before the incident is resolved: the records write merged on the incident
+// merged away, which is never resolved unless it is a root again.
 func (r scrRequest) checkTimeline() error {
 	in := r.Incident
 	if len(r.Timeline) == 0 {
 		return fmt.Errorf("incident %s has no timeline; the records write an event when they open an incident", in.IncidentID)
 	}
-	resolved := -1
+	resolved, merged := -1, false
 	for i, e := range r.Timeline {
 		n := i + 1
 		switch {
@@ -211,19 +227,26 @@ func (r scrRequest) checkTimeline() error {
 			return fmt.Errorf("incident %s: the first event is %s at %s, not opened at openedAt", in.IncidentID, e.Kind, e.At.Format(time.RFC3339))
 		case i > 0 && e.Kind == kindOpened:
 			return fmt.Errorf("event %d: opened again; the records open an incident once", n)
-		case e.Kind == kindMerged:
-			return fmt.Errorf("event %d: merged; the records write it on the incident merged away, which is never resolved, and signals_attached on the one it is merged into", n)
+		case e.Kind == kindUngroup && !merged:
+			return fmt.Errorf("event %d: ungrouped; the records ungroup only an incident they merged", n)
+		case e.Kind == kindResolved && merged:
+			return fmt.Errorf("event %d: resolved while merged; the records refuse every action on a merged incident until it is ungrouped", n)
 		case index(writers, e.ActorKind) < 0:
 			return fmt.Errorf("event %d: %s by %s; the records write it by %s only", n, e.Kind, e.ActorKind, strings.Join(writers, " or "))
 		case resolved >= 0 && e.Kind == kindResolved:
 			return fmt.Errorf("event %d: resolved again; the records refuse every action on a resolved incident", n)
-		case resolved >= 0 && e.Kind != kindNote && e.Kind != kindLate:
-			return fmt.Errorf("event %d: %s after the incident was resolved; on a resolved incident the records write only a note or judge_late", n, e.Kind)
+		case resolved >= 0 && e.Kind != kindNote && e.Kind != kindLate && e.Kind != kindLinked && e.Kind != kindUnlinked:
+			return fmt.Errorf("event %d: %s after the incident was resolved; on a resolved incident the records write only a note, judge_late, problem_linked or problem_unlinked", n, e.Kind)
 		case e.Kind == kindAttached && e.ActorKind == "person" && !mergedFrom(e.Text, in.IncidentID):
 			return fmt.Errorf("event %d: a person attaches signals only by merging an incident into this one, and the text names no other incident", n)
 		}
-		if e.Kind == kindResolved {
+		switch e.Kind {
+		case kindResolved:
 			resolved = i
+		case kindMerged:
+			merged = true
+		case kindUngroup:
+			merged = false
 		}
 	}
 	switch {

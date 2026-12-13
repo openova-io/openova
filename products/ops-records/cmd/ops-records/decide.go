@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/openova-io/openova/products/ops-records/internal/api"
@@ -10,9 +11,17 @@ import (
 	"github.com/openova-io/openova/products/ops-records/internal/store"
 )
 
-// decider decides the batches of pending signals: through the correlator judge when the policy
-// has one (judge.CorrelationTicker; the dispatcher writes the rule result when the agent is
-// invalid, unavailable or late), else by the rules alone (correlate.Engine).
+// decider decides, in every round and in this order, the batches of pending signals, the
+// clusters of root incidents that share an entity and the incidents that repeat a resolved
+// one. Each step goes through its judge when the policy has one (the dispatcher writes the rule
+// result when the agent is invalid, unavailable or late), else by the rules alone:
+//
+//   - batches: judge.CorrelationTicker, else correlate.Engine;
+//   - clusters: judge.CoordinationTicker, else correlate.CoordinateEngine;
+//   - recurrences: judge.ProblemTicker, else correlate.ProblemEngine.
+//
+// An incident that a round's correlation opens is grouped and linked in the same round. A step
+// that fails does not stop the steps after it.
 //
 // It reads the store only when it is woken or when the next batch is due: after each decision
 // round it computes when the earliest pending batch that has no question in flight is due and
@@ -24,7 +33,7 @@ type decider struct {
 	store   store.Store
 	batches correlate.Policy
 	tick    func(ctx context.Context) error
-	busy    func(organization, subjectKind, subjectID string) bool // nil for the rules alone
+	busy    func(organization, subjectKind, subjectID string) bool // nil for the batches by the rules alone
 	close   func()
 	after   func(time.Duration) <-chan time.Time
 	now     func() time.Time
@@ -36,35 +45,83 @@ type decider struct {
 func newDecider(s store.Store, cfg serveConfig, hub *api.Hub, logf func(string, ...any)) (*decider, error) {
 	d := &decider{store: s, batches: cfg.policy.Batches(), close: func() {}, after: time.After, now: time.Now, logf: logf,
 		woken: make(chan struct{}, 1)}
-	if _, ok := cfg.policy.Judges[judge.Correlator]; !ok {
+	judged := func(name string) bool { _, ok := cfg.policy.Judges[name]; return ok }
+	var disp *judge.Dispatcher
+	if judged(judge.Correlator) || judged(judge.Coordinator) || judged(judge.ProblemManager) {
+		var err error
+		disp, err = judge.New(s, cfg.policy, &judge.Tokens{BaseURL: cfg.catalystAPI}, &judge.A2A{}, judge.Options{
+			Decided: func(j store.Judgement) {
+				hub.Publish(api.Change{Organization: j.Organization, JudgementID: j.ID, Kind: "judgement"})
+				d.wake()
+			}})
+		if err != nil {
+			return nil, err
+		}
+		d.close = disp.Close
+	}
+	ruled := func(org, incidentID string) {
+		if incidentID != "" {
+			hub.Publish(api.Change{Organization: org, IncidentID: incidentID, Kind: "rules"})
+		}
+	}
+	var steps []func(ctx context.Context) error
+	if judged(judge.Correlator) {
+		ticker := &judge.CorrelationTicker{Store: s, Dispatcher: disp, Batches: d.batches}
+		steps = append(steps, func(ctx context.Context) error { _, err := ticker.Tick(ctx); return err })
+		d.busy = disp.Busy
+	} else {
 		engine := &correlate.Engine{Store: s, Policy: d.batches}
-		d.tick = func(ctx context.Context) error {
+		steps = append(steps, func(ctx context.Context) error {
 			results, err := engine.Tick(ctx)
 			for _, b := range results {
 				for _, g := range b.Groups {
-					if g.IncidentID != "" {
-						hub.Publish(api.Change{Organization: b.Organization, IncidentID: g.IncidentID, Kind: "rules"})
-					}
+					ruled(b.Organization, g.IncidentID)
 				}
 			}
 			return err
-		}
-		return d, nil
+		})
 	}
-	disp, err := judge.New(s, cfg.policy, &judge.Tokens{BaseURL: cfg.catalystAPI}, &judge.A2A{}, judge.Options{
-		Decided: func(j store.Judgement) {
-			hub.Publish(api.Change{Organization: j.Organization, JudgementID: j.ID, Kind: "judgement"})
-			d.wake()
-		}})
-	if err != nil {
-		return nil, err
+	if judged(judge.Coordinator) {
+		ticker := &judge.CoordinationTicker{Store: s, Dispatcher: disp}
+		steps = append(steps, func(ctx context.Context) error { _, err := ticker.Tick(ctx); return err })
+	} else {
+		engine := &correlate.CoordinateEngine{Store: s}
+		steps = append(steps, func(ctx context.Context) error {
+			results, err := engine.Tick(ctx)
+			for _, g := range results {
+				ruled(g.Organization, g.ParentID)
+				for _, c := range g.Children {
+					ruled(g.Organization, c.IncidentID)
+				}
+			}
+			return err
+		})
 	}
-	ticker := &judge.CorrelationTicker{Store: s, Dispatcher: disp, Batches: d.batches}
+	if judged(judge.ProblemManager) {
+		ticker := &judge.ProblemTicker{Store: s, Dispatcher: disp}
+		steps = append(steps, func(ctx context.Context) error { _, err := ticker.Tick(ctx); return err })
+	} else {
+		engine := &correlate.ProblemEngine{Store: s}
+		steps = append(steps, func(ctx context.Context) error {
+			results, err := engine.Tick(ctx)
+			for _, l := range results {
+				if l.ProblemID != "" {
+					ruled(l.Organization, l.IncidentID)
+				}
+				if l.LinkedRecurrence {
+					ruled(l.Organization, l.RecurrenceOf)
+				}
+			}
+			return err
+		})
+	}
 	d.tick = func(ctx context.Context) error {
-		_, err := ticker.Tick(ctx)
-		return err
+		var errs []error
+		for _, step := range steps {
+			errs = append(errs, step(ctx))
+		}
+		return errors.Join(errs...)
 	}
-	d.busy, d.close = disp.Busy, disp.Close
 	return d, nil
 }
 

@@ -1,0 +1,58 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "Images cannot be pulled because the node cannot resolve the registry; grouped under the dns incident."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "node/worker-1"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "node/worker-1"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "dns resolution fails on worker-1"
+      },
+      {
+        "entities": [
+          "deployment/shop/web",
+          "node/worker-1"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "pods on worker-1 cannot pull images"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "Images cannot be pulled because the node cannot resolve the registry; grouped under the dns incident.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

@@ -1,0 +1,48 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "The same eviction as before and no record; a new problem record.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-cart-redis-evict"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "cart loses items when redis evicts keys"
+    },
+    "organization": "acme",
+    "problems": [],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-11-29T08:00:00Z",
+        "title": "cart loses items"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The same eviction as before and no record; a new problem record.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

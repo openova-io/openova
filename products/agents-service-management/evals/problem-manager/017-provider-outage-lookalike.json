@@ -1,0 +1,54 @@
+{
+  "accept": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "The errors come from the provider's outage, not the pool of the record; the same signal from another cause.",
+      "recurrenceOf": ""
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-checkout-5xx"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "checkout 5xx, the payments provider reports an outage"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "db connection pool too small"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-30T14:00:00Z",
+        "title": "checkout returns 5xx"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The errors come from the provider's outage, not the pool of the record; the same signal from another cause.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

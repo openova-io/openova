@@ -433,12 +433,13 @@ checks:
 - id: AIP-G15
   title: Major incident and problem record
   owner: AIP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Major incident and problem record
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g15.go
   delivered_by: AIP-244
 - id: AIP-G16
   title: A fix is a pull request

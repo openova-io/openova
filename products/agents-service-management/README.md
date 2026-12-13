@@ -34,6 +34,22 @@ signal that was detached from it and never an identifier the request does not ho
 are the same six as the investigator's. `ops-records` does not ask the scribe yet, so no summary is
 written from its answer; the scribe is installed and evaluated, not called.
 
+The fourth agent is the **coordinator**. It receives a cluster of two to twenty open incidents of
+one Organization that share entities, and answers `group` (under one parent, the incident whose
+failure caused the others) or `separate`. On `group` the other incidents become children: their
+signals move to the parent and the parent becomes as urgent as its most urgent child, unless a
+person set its severity. The rules alone group the cluster under the incident opened first.
+
+The fifth agent is the **problem-manager**. It receives an open incident whose signals repeat
+those of one to five resolved incidents, and answers `link` (to the problem record of a resolved
+incident, or `new` for one opened from it) or `none` when the incident only looks alike. A problem
+record is opened with no approval: it is a record, not an action. The rules alone link to the
+problem record of the most recently resolved incident that has one, or else open one for the most
+recently resolved incident. Both read with the same six tools as the investigator.
+
+`ops-records` asks both as bounded judges: it applies the rule's answer at the deadline, and a
+valid answer that arrives later revises the record (`late_applied`).
+
 | File | What it is |
 |---|---|
 | `chart/templates/correlator.yaml` | the `AgentTemplate` and the `Agent` of the correlator |
@@ -48,6 +64,14 @@ written from its answer; the scribe is installed and evaluated, not called.
 | `chart/files/scribe.md` | its prompt, in the ConfigMap `agent-prompts` |
 | `chart/files/scribe.json` | its answer schema, in the ConfigMap `agent-schemas` |
 | `evals/scribe/NNN-<slug>.json` | its evaluation set: 22 cases |
+| `chart/templates/coordinator.yaml` | the `AgentTemplate` and the `Agent` of the coordinator |
+| `chart/files/coordinator.md` | its prompt, in the ConfigMap `agent-prompts` |
+| `chart/files/coordinator.json` | its answer schema, in the ConfigMap `agent-schemas` |
+| `evals/coordinator/NNN-<slug>.json` | its evaluation set: 22 cases |
+| `chart/templates/problem-manager.yaml` | the `AgentTemplate` and the `Agent` of the problem-manager |
+| `chart/files/problem-manager.md` | its prompt, in the ConfigMap `agent-prompts` |
+| `chart/files/problem-manager.json` | its answer schema, in the ConfigMap `agent-schemas` |
+| `evals/problem-manager/NNN-<slug>.json` | its evaluation set: 22 cases |
 | `blueprint.yaml` | the Blueprint: its version, dependencies and placement in the catalog |
 
 ## Configuration
@@ -83,7 +107,12 @@ the incident or a signal of it, or names a signal that was detached, is a wrong 
 answer that names an identifier the request does not hold, has an empty summary or one over
 2000 characters, or one the guard of the records would change (a link, a secret, `[[` or a
 line that starts with a role) is invalid. The scribe has no rule-only
-answer: the rules alone pass none of its cases.
+answer: the rules alone pass none of its cases. For the coordinator the form is the decision
+and the parent (`decision=group parent=<id>`); for the problem-manager it is the decision, the
+problem record and the resolved incident (`decision=link problem=<id or new> of=<id>`). The
+reason is not compared. A request that the records would not send (an incident twice, entities
+out of order, a cluster that is not connected, resolved incidents out of order) is refused.
+The rules alone pass 10 of the coordinator's cases and 15 of the problem-manager's.
 
 ```bash
 cd tools/guards
@@ -91,6 +120,8 @@ cd tools/guards
 go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator
 go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/investigator
 go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/scribe
+go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/coordinator
+go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/problem-manager
 # ask a running agent each case three times; a case passes on a majority of runs,
 # the set passes when at least 90 % of the cases pass
 go run ./cmd/agent-eval --run ../../products/agents-service-management/evals/correlator \

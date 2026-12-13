@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The render test of bp-agents-service-management (AIP-241, AIP-242, AIP-243):
-# the Agent and AgentTemplate of the correlator, of the investigator and of the
-# scribe, the prompt and schema ConfigMaps, and the refusals of the values.
+# The render test of bp-agents-service-management (AIP-241 to AIP-244): the Agent
+# and AgentTemplate of the coordinator, the correlator, the investigator, the
+# problem-manager and the scribe, the prompt and schema ConfigMaps, and the
+# refusals of the values.
 # Run as: bash tests/render.sh <chart dir>
 set -euo pipefail
 
@@ -24,16 +25,16 @@ OUT="$(render)"
 doc() { printf '%s\n' "$OUT" | yq ea "select(.kind == \"$1\" and .metadata.name == \"$2\")" -; }
 
 expect "the kinds and names, and nothing else" \
-  "Agent/correlator Agent/investigator Agent/scribe AgentTemplate/correlator AgentTemplate/investigator AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas " \
+  "Agent/coordinator Agent/correlator Agent/investigator Agent/problem-manager Agent/scribe AgentTemplate/coordinator AgentTemplate/correlator AgentTemplate/investigator AgentTemplate/problem-manager AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas " \
   "$(printf '%s\n' "$OUT" | yq -N e 'select(. != null) | .kind + "/" + .metadata.name' - | LC_ALL=C sort | tr '\n' ' ')"
-for o in AgentTemplate/correlator Agent/correlator AgentTemplate/investigator Agent/investigator AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas; do
+for o in AgentTemplate/coordinator Agent/coordinator AgentTemplate/correlator Agent/correlator AgentTemplate/investigator Agent/investigator AgentTemplate/problem-manager Agent/problem-manager AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas; do
   k="${o%%/*}"; n="${o#*/}"
   expect "$o in the release namespace" "$NS" "$(doc "$k" "$n" | yq '.metadata.namespace' -)"
   expect "$o part of agents-service-management" "agents-service-management" \
     "$(doc "$k" "$n" | yq '.metadata.labels["app.kubernetes.io/part-of"]' -)"
 done
-expect "the prompts, one per agent" "correlator.md,investigator.md,scribe.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
-expect "the schemas, one per agent" "correlator.json,investigator.json,scribe.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
+expect "the prompts, one per agent" "coordinator.md,correlator.md,investigator.md,problem-manager.md,scribe.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
+expect "the schemas, one per agent" "coordinator.json,correlator.json,investigator.json,problem-manager.json,scribe.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
 
 # agent <name> <read tools> checks the AgentTemplate and the Agent of one agent.
 agent() {
@@ -65,6 +66,10 @@ agent correlator "get_incident,get_incident_timeline,list_signals,search_problem
 agent investigator "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
 # The scribe reads with the same six tools; the records write its summary.
 agent scribe "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
+# The coordinator and the problem-manager read with the same six tools; the records
+# apply their answers.
+agent coordinator "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
+agent problem-manager "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
 
 expect "the correlator schema requires all six keys" "groupId,decision,incidentId,causalChain,confidence,severity" \
   "$(yq -p json '.properties.decisions.items.required | join(",")' "$CHART/files/correlator.json")"
@@ -90,8 +95,25 @@ expect "the scribe summary is 1 to 2000 characters" "string 1 2000" \
 expect "the scribe schema has one property" "1" "$(yq -p json '.properties | length' "$S")"
 expect "the runner holds the scribe summary to 2000 characters" "2000" \
   "$(sed -n 's/^\tmaxScribeSummary *= *\([0-9]*\).*/\1/p' "$HERE/../../../../tools/guards/cmd/agent-eval/scribe.go")"
+# The coordinator and problem-manager schemas: the keys the runner reads (groupingKeys of
+# tools/guards/cmd/agent-eval/coordinator.go, problemKeys of problem_manager.go), and
+# the decisions each offers.
+S="$CHART/files/coordinator.json"
+expect "the coordinator schema requires the three keys" "decision,parentId,reason" "$(yq -p json '.required | join(",")' "$S")"
+expect "the coordinator schema takes no other key" "false" "$(yq -p json '.additionalProperties' "$S")"
+expect "the coordinator decisions" "group,separate" "$(yq -p json '.properties.decision.enum | join(",")' "$S")"
+expect "the coordinator reason is never empty" "1" "$(yq -p json '.properties.reason.minLength' "$S")"
+S="$CHART/files/problem-manager.json"
+expect "the problem-manager schema requires the four keys" "decision,problemId,recurrenceOf,reason" "$(yq -p json '.required | join(",")' "$S")"
+expect "the problem-manager schema takes no other key" "false" "$(yq -p json '.additionalProperties' "$S")"
+expect "the problem-manager decisions" "link,none" "$(yq -p json '.properties.decision.enum | join(",")' "$S")"
+expect "the problem-manager reason is never empty" "1" "$(yq -p json '.properties.reason.minLength' "$S")"
+expect "the runner reads the coordinator keys" "decision parentId reason" \
+  "$(sed -n 's/^var groupingKeys = \[\]string{"\(.*\)"}$/\1/p' "$HERE/../../../../tools/guards/cmd/agent-eval/coordinator.go" | sed 's/", "/ /g')"
+expect "the runner reads the problem-manager keys" "decision problemId reason recurrenceOf" \
+  "$(sed -n 's/^var problemKeys = \[\]string{"\(.*\)"}$/\1/p' "$HERE/../../../../tools/guards/cmd/agent-eval/problem_manager.go" | sed 's/", "/ /g')"
 
-for name in correlator investigator scribe; do
+for name in coordinator correlator investigator problem-manager scribe; do
   P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
   case "$P" in *"{{"*|*"}}"*) fail "$name: the prompt keeps template braces";; *) pass "$name: the prompt has no template braces";; esac
   case "$P" in *"the Organization named in the organization field"*) pass "$name: no name: the request names the Organization";; *) fail "$name: no name: the request names the Organization";; esac
@@ -104,9 +126,13 @@ case "$P" in *"one to eight facts"*) pass "the investigator prompt states the ev
 P="$(doc ConfigMap agent-prompts | yq '.data["scribe.md"]' -)"
 case "$P" in *"at most 2000"*) pass "the scribe prompt states the summary limit";; *) fail "the scribe prompt states the summary limit";; esac
 case "$P" in *"was detached from the"*) pass "the scribe prompt keeps detached signals out";; *) fail "the scribe prompt keeps detached signals out";; esac
+P="$(doc ConfigMap agent-prompts | yq '.data["coordinator.md"]' -)"
+case "$P" in *"always the one opened first"*) pass "the coordinator prompt asks for the cause as parent";; *) fail "the coordinator prompt asks for the cause as parent";; esac
+P="$(doc ConfigMap agent-prompts | yq '.data["problem-manager.md"]' -)"
+case "$P" in *"same signal from another cause"*) pass "the problem-manager prompt keeps look-alikes apart";; *) fail "the problem-manager prompt keeps look-alikes apart";; esac
 
 OUT="$(render --set organizationName='Acme Retail' --set timeZone=Europe/Berlin --set language=de-CH --set modelAlias=fast-small)"
-for name in correlator investigator scribe; do
+for name in coordinator correlator investigator problem-manager scribe; do
   P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
   case "$P" in *"service management of Acme Retail."*) pass "$name: organizationName reaches the prompt";; *) fail "$name: organizationName reaches the prompt";; esac
   case "$P" in *"organization field of each request"*) fail "$name: a named Organization still points at the request";; *) pass "$name: a named Organization does not point at the request";; esac

@@ -1,0 +1,69 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000003",
+      "reason": "Both time-outs come from kube-dns dropping queries, opened last; the parent is the kube-dns incident."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "service/kube-system/kube-dns"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "deployment/shop/checkout",
+          "service/kube-system/kube-dns"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "checkout calls to payments time out"
+      },
+      {
+        "entities": [
+          "deployment/shop/search",
+          "service/kube-system/kube-dns"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "search calls time out"
+      },
+      {
+        "entities": [
+          "service/kube-system/kube-dns"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000003",
+        "openedAt": "2026-12-01T10:03:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "kube-dns drops queries"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "Both time-outs come from kube-dns dropping queries, opened last; the parent is the kube-dns incident.",
+  "reject": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

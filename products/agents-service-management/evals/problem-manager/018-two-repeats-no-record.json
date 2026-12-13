@@ -1,0 +1,60 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "The third time with no record; a new problem record, opened from either earlier incident.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    },
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "The third time with no record; a new problem record, opened from either earlier incident.",
+      "recurrenceOf": "INC-01JFRA00000000000000000002"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-dns-timeout"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "dns time-outs on worker-1"
+    },
+    "organization": "acme",
+    "problems": [],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-12-01T04:00:00Z",
+        "title": "dns time-outs on worker-1"
+      },
+      {
+        "incidentId": "INC-01JFRA00000000000000000002",
+        "problemId": "",
+        "resolvedAt": "2026-11-29T04:00:00Z",
+        "title": "dns time-outs on worker-1"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The third time with no record; a new problem record, opened from either earlier incident.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}
