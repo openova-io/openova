@@ -667,18 +667,35 @@ const (
 // is one of them, or none.
 var Severities = []string{"low", "medium", "high", "critical"}
 
+// The clocks a finding's offset counts on. The two differ by the time from
+// status.startedAt to the recording's first stored chunk, which no field
+// records, so an offset is read only together with its clock.
+const (
+	// ClockSession counts from status.startedAt, on the broker ingest's clock;
+	// the findings of the review rules carry it.
+	ClockSession = "session"
+	// ClockRecording counts from the recording's first byte, the base of the
+	// offsets the text tool returns; the findings a model adds carry it.
+	ClockRecording = "recording"
+)
+
 // ReviewFinding is one thing a rule (or a model) found in a session: where in
 // the session, from which stream, the redacted text and what was done.
 type ReviewFinding struct {
-	ID            string              `json:"id"`
-	RuleID        string              `json:"ruleId"`
-	Severity      string              `json:"severity"`
-	OffsetSeconds int64               `json:"offsetSeconds"`
-	Evidence      string              `json:"evidence"`
-	Source        string              `json:"source"`
-	Excerpt       string              `json:"excerpt,omitempty"`
-	Action        string              `json:"action"`
-	Disposition   *FindingDisposition `json:"disposition,omitempty"`
+	ID       string `json:"id"`
+	RuleID   string `json:"ruleId"`
+	Severity string `json:"severity"`
+	// OffsetSeconds counts from the start Clock names: status.startedAt for
+	// ClockSession, the recording's first byte for ClockRecording.
+	OffsetSeconds int64 `json:"offsetSeconds"`
+	// Clock is ClockSession or ClockRecording; offsets on different clocks are
+	// never compared or ordered as they stand.
+	Clock       string              `json:"clock"`
+	Evidence    string              `json:"evidence"`
+	Source      string              `json:"source"`
+	Excerpt     string              `json:"excerpt,omitempty"`
+	Action      string              `json:"action"`
+	Disposition *FindingDisposition `json:"disposition,omitempty"`
 }
 
 // FindingDisposition is a reviewer's decision on a finding.

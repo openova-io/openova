@@ -35,6 +35,16 @@ type term struct {
 	oscEsc bool
 }
 
+// Screen rebuilds the lines of a terminal stream for a reader outside the
+// matcher, such as the review tools: the same rebuild the rules match against.
+type Screen struct{ t term }
+
+// Feed reads the bytes and calls commit with each line they end.
+func (s *Screen) Feed(b []byte, commit func(string)) { s.t.feed(b, commit) }
+
+// Pending is the line the bytes so far have not ended.
+func (s *Screen) Pending() string { return s.t.current() }
+
 // feed reads the bytes and calls commit with each line they end.
 func (t *term) feed(b []byte, commit func(string)) {
 	for _, c := range b {

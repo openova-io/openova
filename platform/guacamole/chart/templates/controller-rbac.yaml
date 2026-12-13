@@ -7,6 +7,10 @@ session, in the namespace its pod runs in (the controller's own for kind pod,
 the target's for kind ssh); get and create service accounts (the session's,
 read past the cache); get namespaces (the Organization a recording is kept
 under, ACC-111); in its own namespace alone, the lease of its leader election.
+The review tools on port 8082 (ACC-203) add two rights: create a token review,
+to learn who calls them, and get the one model alias they are set to use, in
+the namespace of the model gateway, to see that it is served in the Sovereign;
+that Role is rendered only when an alias is set.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
 apiVersion: v1
@@ -68,6 +72,11 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
+  # ACC-203: the review tools learn who calls them by a token review of the
+  # caller's bearer token, for the audience access-review.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -114,4 +123,38 @@ subjects:
   - kind: ServiceAccount
     name: access-controller
     namespace: {{ .Release.Namespace }}
+{{- if .Values.access.review.modelAlias }}
+---
+# ACC-203: the review tools read the one model alias they are set to use, by
+# name, to see from its backend label that the model is served in the
+# Sovereign; without an alias every review call is refused and no Role is made.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: access-controller-review-model
+  namespace: {{ .Values.access.review.modelNamespace }}
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [agentgateway.dev]
+    resources: [agentgatewaymodels]
+    resourceNames: [{{ .Values.access.review.modelAlias | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: access-controller-review-model
+  namespace: {{ .Values.access.review.modelNamespace }}
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: access-controller-review-model
+subjects:
+  - kind: ServiceAccount
+    name: access-controller
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

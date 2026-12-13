@@ -152,18 +152,30 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // review records in the session's status each finding the review of its
 // commands made that the status does not hold yet (ACC-202), once its
 // session_finding is acknowledged: a finding not acknowledged is not recorded,
-// and the next pass sends it again under the same id. The first finding opens
-// the review pending; the verdict is the highest severity found. Nothing is
-// done to the session on a finding.
+// and the next pass sends it again under the same id. A rule's finding counts
+// on the session clock (accessv1.ClockSession). At the cap a rule's finding
+// takes the place of the oldest finding a model added; with no model finding
+// held it is not recorded. The first finding opens the review pending; the
+// verdict is the highest severity found. Nothing is done to the session on a
+// finding.
 func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSession) error {
 	if r.Ingest == nil || r.Ingest.Review == nil {
 		return nil
 	}
 	for _, f := range r.Ingest.Review.Findings(s.UID) {
 		rv := s.Status.Review
-		if rv != nil && (len(rv.Findings) >= accessv1.MaxFindings || slices.ContainsFunc(rv.Findings, func(o accessv1.ReviewFinding) bool { return o.ID == f.ID })) {
-			continue
+		drop := -1
+		if rv != nil {
+			if slices.ContainsFunc(rv.Findings, func(o accessv1.ReviewFinding) bool { return o.ID == f.ID }) {
+				continue
+			}
+			if len(rv.Findings) >= accessv1.MaxFindings {
+				if drop = slices.IndexFunc(rv.Findings, func(o accessv1.ReviewFinding) bool { return o.RuleID == broker.ModelRuleID }); drop < 0 {
+					continue
+				}
+			}
 		}
+		f.Clock = accessv1.ClockSession
 		if err := r.send(ctx, s, events.SubjectSessionFinding, "finding/"+f.ID, events.SessionFinding{SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name,
 			Finding: events.Finding{ID: f.ID, RuleID: f.RuleID, Severity: f.Severity, OffsetSeconds: f.OffsetSeconds, Evidence: f.Evidence,
 				Source: f.Source, Action: f.Action, Excerpt: f.Excerpt}}); err != nil {
@@ -172,6 +184,9 @@ func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSessio
 		if rv == nil {
 			rv = &accessv1.ReviewStatus{State: accessv1.ReviewStatePending}
 			s.Status.Review = rv
+		}
+		if drop >= 0 {
+			rv.Findings = slices.Delete(rv.Findings, drop, drop+1)
 		}
 		rv.Findings = append(rv.Findings, f)
 		rv.Verdict = accessv1.Verdict(rv.Findings)

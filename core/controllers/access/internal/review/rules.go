@@ -110,6 +110,11 @@ type rule struct {
 	printed      *regexp.Regexp // against a printed line
 }
 
+// Has reports whether the file holds a rule of the id given.
+func (r *Rules) Has(id string) bool {
+	return slices.ContainsFunc(r.rules, func(u rule) bool { return u.id == id })
+}
+
 // Load reads and checks the rule file at path; an empty path names no file.
 func Load(path string) (*Rules, error) {
 	if path == "" {

@@ -132,12 +132,13 @@ spec:
                       description: What the review rules (or a model) found in the session, one item for each rule and second.
                       items:
                         type: object
-                        required: [id, ruleId, severity, offsetSeconds, evidence, source, action]
+                        required: [id, ruleId, severity, offsetSeconds, clock, evidence, source, action]
                         properties:
                           id: {type: string, maxLength: 84, pattern: '^[a-z0-9-]+-[0-9]+$', description: The rule's id and the offset, joined by a hyphen.}
                           ruleId: {type: string, maxLength: 63, pattern: '^[a-z0-9-]+$'}
                           severity: {type: string, enum: [low, medium, high, critical]}
-                          offsetSeconds: {type: integer, format: int64, minimum: 0, description: The seconds from the start of the session to the finding.}
+                          offsetSeconds: {type: integer, format: int64, minimum: 0, description: The seconds to the finding from the start its clock names.}
+                          clock: {type: string, enum: [session, recording], description: "What the offset counts from: session is status.startedAt (the review rules' findings); recording is the recording's first byte (a model's findings). Offsets on different clocks are never compared as they stand."}
                           evidence: {type: string, enum: [keys, terminal], description: keys is what was typed; terminal is the text the session showed.}
                           source: {type: string, enum: [rule, model]}
                           excerpt: {type: string, maxLength: 200, description: The line that matched, redacted.}

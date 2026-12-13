@@ -118,6 +118,8 @@ func main() {
 	flag.StringVar(&tok.KeysURL, "token-keys-url", "", "The realm's key document, which signs the gate's ID token.")
 	rec := &recordingFlags{}
 	rec.bind(flag.CommandLine)
+	rf := &reviewFlags{}
+	rf.bind(flag.CommandLine)
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -148,7 +150,7 @@ func main() {
 	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
 		DeniedNamespaces: deniedList, Roles: rec.client()}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	sessions.Events, sessions.Source, sessions.Sovereign, sessions.Region = pub, source, fqdn, region
-	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, breakGlassGroup, maxPerGrant, idleMinutes, tok)
+	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, breakGlassGroup, maxPerGrant, idleMinutes, tok, rf)
 	fatal(err, "set up the broker", 1)
 	fatal(mgr.Add(httpServer{srv: &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}}), "add the HTTP server", 1)
 	setupLog.Info("starting access-controller", "source", source, "sessionNamespace", sessionNS, "deniedTargetNamespaces", deniedList)
@@ -414,9 +416,47 @@ func (r *ready) Start(ctx context.Context) error {
 	return nil
 }
 
+// reviewFlags name the port of the review tools (ACC-203), the model alias of
+// the review agent, which must keep data inside the Sovereign, and the review
+// agent's account, the only one that calls the tools.
+type reviewFlags struct {
+	addr, alias, modelNamespace, agentNamespace, agentServiceAccount string
+}
+
+func (c *reviewFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&c.addr, "review-address", ":8082", "Address of the review tools, which the review agent calls (chart value access.review).")
+	fs.StringVar(&c.alias, "review-model-alias", "", "The review agent's model alias (access.review.modelAlias); unless the model gateway's model of that name keeps data inside the Sovereign, every tool is refused, and so while it is empty.")
+	fs.StringVar(&c.modelNamespace, "review-model-namespace", "model-gateway", "Namespace of the model gateway's models (access.review.modelNamespace).")
+	fs.StringVar(&c.agentNamespace, "review-agent-namespace", "", "Namespace of the review agent's service account (access.review.agent.namespace); empty: no account calls the tools.")
+	fs.StringVar(&c.agentServiceAccount, "review-agent-service-account", "", "The review agent's service account (access.review.agent.serviceAccount); empty: no account calls the tools.")
+}
+
+// setupReview adds the review tools' port, on the broker b, with the rule file
+// of the session reconciler's review: the leader alone serves it.
+func setupReview(mgr ctrl.Manager, b *broker.Broker, r *controller.SessionReconciler, rf *reviewFlags) error {
+	rv, err := newReview(b, r, rf)
+	if err != nil {
+		return err
+	}
+	return mgr.Add(broker.Server{Addr: rf.addr, Handler: rv})
+}
+
+// newReview builds the review tools of the flags rf on the broker b, with the
+// rule file of the session reconciler's review.
+func newReview(b *broker.Broker, r *controller.SessionReconciler, rf *reviewFlags) (*broker.Review, error) {
+	if rf == nil || rf.addr == "" {
+		return nil, errors.New("--review-address is needed: the review tools have a port of their own")
+	}
+	var rules *review.Rules
+	if r.Ingest != nil && r.Ingest.Review != nil {
+		rules = r.Ingest.Review.Rules()
+	}
+	return broker.NewReview(b, rules, rf.alias, rf.modelNamespace, rf.agentNamespace, rf.agentServiceAccount)
+}
+
 // setupBroker builds the broker on the session reconciler's reports and
-// events, and returns the handler of port 8080.
-func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, group string, maxPerGrant, idleMinutes int, tok *broker.Tokens) (http.Handler, error) {
+// events, adds the review tools on it, and returns the handler of port 8080.
+func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, group string, maxPerGrant, idleMinutes int, tok *broker.Tokens, rf *reviewFlags) (http.Handler, error) {
 	if tok.Issuer == "" || tok.Audience == "" || tok.KeysURL == "" {
 		return nil, fmt.Errorf("--token-issuer %q, --token-audience %q and --token-keys-url %q are each needed: the broker trusts no caller whose token it cannot verify", tok.Issuer, tok.Audience, tok.KeysURL)
 	}
@@ -429,6 +469,9 @@ func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, grou
 		BreakGlassGroup: group, MaxPerGrant: maxPerGrant, Idle: time.Duration(idleMinutes) * time.Minute, Now: time.Now,
 		After: func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }, DialAgent: broker.DialAgent, Page: broker.Page(web.Files),
 		Store: r.Store, Verifier: r.Signer, Live: r.Ingest}
+	if err := setupReview(mgr, b, r, rf); err != nil {
+		return nil, err
+	}
 	rd := &ready{cache: mgr.GetCache(), changed: b.Changed}
 	if err := mgr.Add(rd); err != nil {
 		return nil, err

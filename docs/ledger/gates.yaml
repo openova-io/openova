@@ -204,12 +204,13 @@ checks:
 - id: ACC-G19
   title: Review tools are fenced
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Review tools are fenced
+  implementation: tests/acceptance/sovereign/internal/suite/check_acc_g19.go
   delivered_by: ACC-203
 - id: ACC-G20
   title: Frame tool
