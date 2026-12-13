@@ -28,12 +28,24 @@ type layered struct {
 	values map[string]interface{}
 }
 
-// runtimeLayers are the layers of the kit whose document no file of the kit
-// holds: a writer of the Sovereign makes it at run time. The builder cannot
-// render with a document it does not have, so each entry names its writer and
-// what the document sets; readKit refuses a layer that is neither in the kit
-// nor here, so a new one is never missed.
+// runtimeLayers are the layers of the kit whose document no shared file of the
+// kit holds: a writer of the Sovereign makes it at run time, or only the
+// provider packs hold it, one per Sovereign of that pack, and the build makes
+// one release for every pack. The builder cannot render with a document it
+// does not have or cannot choose, so each entry names its writer, or the
+// folder clusters/_template/providers/<pack>/ of every pack that holds it (or
+// clusters/_template/providers/*/ when what the document sets holds for any
+// pack, since shared code names no provider), and what the document sets;
+// readKit refuses a layer that is neither in the kit nor here, so a new one is
+// never missed.
 var runtimeLayers = map[string]string{
+	"ConfigMap flux-system/provider-values-bp-machine-operations": "the provider packs, clusters/_template/providers/*/ " +
+		"(values/provider-values-bp-machine-operations.yaml, one per pack), applied by the Flux Kustomization " +
+		"provider-pack and read by slot 64 through an optional valuesFrom: provider.inventory, sources.cloudAccount.provider and " +
+		"cloudRegion, which turn no image on: the source cloud-account stays off until sources.cloudAccount.enabled, which no pack sets",
+	"ConfigMap flux-system/compliance-policy-values": "the provider pack clusters/_template/providers/local/ (kit/policy-values.yaml, " +
+		"the reduced kit of the local pack), and on every Sovereign products/catalyst/bootstrap/api/internal/compliance (EnsurePolicyFiles) " +
+		"at run time, read by slot 27a through an optional valuesFrom: the actions of the policies and their bootstrap window, which turn no image on",
 	"ConfigMap flux-system/platform-placement": "products/catalyst/bootstrap/api/internal/intent/platform.go (slotValues): " +
 		"bootstrapOwned.intent, the placement and regions of the Application the chart seeds",
 	"ConfigMap flux-system/catalyst-platform-settings": "products/catalyst/bootstrap/api/internal/intent/settings.go (UpdateSetting), " +
@@ -60,21 +72,42 @@ var runtimeLayers = map[string]string{
 func layerKey(namespace, name string) string { return namespace + "/" + name }
 
 // resolveLayers gives every slot one rendering per value set with the
-// documents of its layers that the kit holds, merged in the order of
+// documents of its layers that the shared kit holds, merged in the order of
 // spec.valuesFrom and under the slot's own values, as Flux merges them. A
-// layer whose document the kit does not hold is a problem unless
-// runtimeLayers names it; so is a layer the kit holds twice, or without the
-// key the slot reads.
+// layer whose document the shared kit does not hold is a problem unless
+// runtimeLayers names it, and names the folder of every provider pack that
+// holds it; so is a layer the kit holds twice, a pack holds twice, both the
+// shared kit and a pack hold, or that is held without the key the slot reads.
 func (k *kitSources) resolveLayers() {
 	for _, s := range k.slots {
 		var held []layer
 		for _, l := range s.layers {
 			n := len(k.configMaps[0][layerKey(l.namespace, l.name)])
+			var packs, unnamed []string
+			if l.kind == "ConfigMap" {
+				for pack, docs := range k.packDocs[layerKey(l.namespace, l.name)] {
+					packs = append(packs, pack)
+					if docs > 1 {
+						k.layerProblems = append(k.layerProblems, fmt.Sprintf("%s: the provider pack %s holds %d documents of %s, which it reads through valuesFrom: a Sovereign of that pack applies them all", s.where, pack, docs, l))
+					}
+					if entry := runtimeLayers[l.String()]; !strings.Contains(entry, kitDir+"/providers/"+pack+"/") && !strings.Contains(entry, kitDir+"/providers/*/") {
+						unnamed = append(unnamed, pack)
+					}
+				}
+				sort.Strings(packs)
+				sort.Strings(unnamed)
+			}
 			switch {
+			case n > 0 && len(packs) > 0:
+				k.layerProblems = append(k.layerProblems, fmt.Sprintf("%s: it reads %s through valuesFrom, which the shared kit holds and the provider packs %v hold too: a Sovereign of those packs applies both", s.where, l, packs))
 			case l.kind == "ConfigMap" && n == 1:
 				held = append(held, l)
 			case l.kind == "ConfigMap" && n > 1:
 				k.layerProblems = append(k.layerProblems, fmt.Sprintf("%s: the kit holds %d documents of %s, which it reads through valuesFrom: the build cannot tell which one it renders with", s.where, n, l))
+			case len(unnamed) > 0:
+				k.layerProblems = append(k.layerProblems, fmt.Sprintf("%s: it reads the values document %s (key %s) through valuesFrom, which only the provider packs %v hold, and runtimeLayers does not name the folder of %v: "+
+					"the build makes one release for every pack and renders with no pack's document, so release.yaml would miss every image it turns on (name it in runtimeLayers with the folder of each pack that holds it)", s.where, l, l.key, packs, unnamed))
+			case len(packs) > 0:
 			case runtimeLayers[l.String()] == "":
 				k.layerProblems = append(k.layerProblems, fmt.Sprintf("%s: it reads the values document %s (key %s) through valuesFrom, which no file of the kit holds and runtimeLayers does not name: "+
 					"release.yaml would miss every image that document turns on (put the document in the kit, or name its writer in runtimeLayers)", s.where, l, l.key))

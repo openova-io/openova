@@ -1,3 +1,13 @@
+{{- /*
+The one condition of the source cloud-account: the chart is switched on,
+sources.cloudAccount.enabled is set and the provider's adapter lists machines
+(provider.inventory, which the provider pack's document states). The source,
+its SecretProviderClass, the mount of its key and coverage rule 14 of the
+function test render on it and on nothing else. It gives "true" or nothing.
+*/ -}}
+{{- define "bp-machine-operations.cloudAccountSource" -}}
+{{- if and .Values.enabled .Values.sources.cloudAccount.enabled (.Values.provider).inventory }}true{{ end }}
+{{- end }}
 {{- if and .Values.enabled .Values.sources.nodes.enabled }}
 # The built-in source nodes: the Kubernetes Nodes of this cluster. Its Machines
 # live in the same namespace, catalyst-infra.
@@ -25,12 +35,13 @@ metadata:
 spec:
   type: declared
 {{- end }}
-{{- if and .Values.enabled .Values.sources.cloudAccount.enabled }}
+{{- if include "bp-machine-operations.cloudAccountSource" . }}
 {{- $cloud := .Values.sources.cloudAccount }}
 ---
 # The built-in source cloud-account: the machines the cloud account lists in
 # the networks of this Sovereign. Its key is the file of the SecretProviderClass
-# cloud-credential.
+# cloud-credential. Only where the provider's adapter lists machines
+# (provider.inventory, which the provider pack's overlay states).
 apiVersion: machines.openova.io/v1alpha1
 kind: MachineSource
 metadata:

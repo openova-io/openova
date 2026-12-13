@@ -37,6 +37,13 @@
 #
 # Namespace catalyst-infra, declared here, holds the MachineSource, the
 # ScanPolicy and the HardeningBaseline.
+#
+# valuesFrom: the optional ConfigMap provider-values-bp-machine-operations,
+# which the overlay of the Sovereign's provider pack applies
+# (clusters/_template/providers/<pack>/values/): what the pack's adapter can do
+# (provider.inventory) and the provider and region of the source cloud-account.
+# A pack without it leaves the chart's defaults, so no source cloud-account is
+# rendered there. The values below win over it.
 ---
 apiVersion: v1
 kind: Namespace
@@ -88,6 +95,11 @@ spec:
     enable: true
     ignoreFailures: true
     timeout: 10m
+  valuesFrom:
+    - kind: ConfigMap
+      name: provider-values-bp-machine-operations
+      valuesKey: values.yaml
+      optional: true
   values:
     enabled: true
     image: ghcr.io/openova-io/openova/catalyst-api:8ec7d5a

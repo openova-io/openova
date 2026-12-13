@@ -15,9 +15,10 @@
 // pins; every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
 // and once more per value set with the values documents its valuesFrom reads
-// that the kit holds merged under them (layers.go: the mesh layer turns on
-// Cilium's mesh API server; a layer the kit does not hold fails the build
-// unless runtimeLayers names its writer), of its Chart.yaml annotation
+// that the shared kit holds merged under them (layers.go: the mesh layer turns
+// on Cilium's mesh API server; a layer the shared kit does not hold fails the
+// build unless runtimeLayers names its writer, or the folder of each provider
+// pack that holds it), of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain
 // manifests and of its image overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each

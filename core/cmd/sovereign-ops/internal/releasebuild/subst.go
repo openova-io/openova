@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"sigs.k8s.io/yaml"
 )
 
 var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
@@ -79,6 +81,20 @@ func evaluate(expr string, vars map[string]string) (string, error) {
 		return substitute(rest[len(op):], vars)
 	}
 	return "", fmt.Errorf("unsupported substitution ${%s}", expr)
+}
+
+// substitutionDisabled: Flux leaves an object as it is written when its label
+// or annotation kustomize.toolkit.fluxcd.io/substitute is "disabled", as a
+// ConfigMap that carries a shell script does.
+func substitutionDisabled(doc []byte) bool {
+	var o struct {
+		Metadata struct {
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	const key = "kustomize.toolkit.fluxcd.io/substitute"
+	return yaml.Unmarshal(doc, &o) == nil && (o.Metadata.Labels[key] == "disabled" || o.Metadata.Annotations[key] == "disabled")
 }
 
 // stripCommentLines drops the lines that are only a YAML comment, which Flux
