@@ -20,11 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
-	kfake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -765,11 +761,60 @@ func TestCountImages(t *testing.T) {
 
 var vmGVR = schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}
 
-// realCache starts an informer cache (k8scache.NewFactory) with one fake
-// cluster per entry of clusters, holding a VirtualMachine per image named;
-// a cluster named in down fails every list, so its informer never syncs. It
-// waits until the others have synced. The kind is registered here because
-// the default kinds of the cache do not hold it (see the found file).
+// fakeAPIServer serves the VirtualMachine list of one cluster over HTTP, the
+// way an apiserver does: a list answers the items, a watch stays open until
+// the client leaves. A down cluster answers 503 to every request. The routes
+// package never imports the Kubernetes client (acceptance A3), so the cache
+// reaches the cluster through a kubeconfig, as it does in the Sovereign.
+func fakeAPIServer(t *testing.T, items []map[string]any, down bool) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case down:
+			http.Error(w, "the apiserver of the region is unreachable", http.StatusServiceUnavailable)
+		case r.URL.Query().Get("watch") == "true":
+			// The client asks for a watch list (sendInitialEvents): the items
+			// stream as ADDED events, closed by the initial-events bookmark.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			if r.URL.Query().Get("sendInitialEvents") == "true" {
+				enc := json.NewEncoder(w)
+				for _, it := range items {
+					_ = enc.Encode(map[string]any{"type": "ADDED", "object": it})
+				}
+				_ = enc.Encode(map[string]any{"type": "BOOKMARK", "object": map[string]any{
+					"apiVersion": vmGVR.GroupVersion().String(), "kind": "VirtualMachine",
+					"metadata": map[string]any{"resourceVersion": "1", "annotations": map[string]any{"k8s.io/initial-events-end": "true"}},
+				}})
+			}
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case strings.HasSuffix(r.URL.Path, "/"+vmGVR.Resource):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": vmGVR.GroupVersion().String(), "kind": "VirtualMachineList",
+				"metadata": map[string]any{"resourceVersion": "1"}, "items": items,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	kc := "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: " + srv.URL +
+		"\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user:\n    token: t\n"
+	if err := os.WriteFile(path, []byte(kc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// realCache starts an informer cache (k8scache.NewFactory) with one cluster
+// per entry of clusters, each behind its own fake apiserver holding a
+// VirtualMachine per image named; a cluster named in down answers 503, so its
+// informer never syncs. It waits until the others have synced. The kind is
+// registered here because the default kinds of the cache do not hold it (see
+// the found file).
 func realCache(t *testing.T, clusters map[string][]string, down ...string) *k8scache.Factory {
 	t.Helper()
 	reg := k8scache.NewRegistry()
@@ -778,20 +823,15 @@ func realCache(t *testing.T, clusters map[string][]string, down ...string) *k8sc
 	}
 	refs := make([]k8scache.ClusterRef, 0, len(clusters))
 	for id, images := range clusters {
-		objs := make([]runtime.Object, 0, len(images))
+		items := make([]map[string]any, 0, len(images))
 		for n, image := range images {
 			o := vm(image)
 			o.SetName(fmt.Sprintf("vm-%d", n))
 			o.SetNamespace("acme")
-			objs = append(objs, o)
+			o.SetResourceVersion("1")
+			items = append(items, o.Object)
 		}
-		dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList"}, objs...)
-		if slices.Contains(down, id) {
-			dc.PrependReactor("list", "virtualmachines", func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, nil, errors.New("the apiserver of the region is unreachable")
-			})
-		}
-		refs = append(refs, k8scache.ClusterRef{ID: id, DynamicClient: dc, CoreClient: kfake.NewSimpleClientset()})
+		refs = append(refs, k8scache.ClusterRef{ID: id, KubeconfigPath: fakeAPIServer(t, items, slices.Contains(down, id))})
 	}
 	f, err := k8scache.NewFactory(k8scache.Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Registry: reg, Clusters: refs})
 	if err != nil {
