@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T11:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T11:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-13T10:15 | [#10393](https://github.com/openova-io/openova/pull/10393) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:17 | [#10392](https://github.com/openova-io/openova/pull/10392) | #10351 | fix(tests): a Workspace template with a placeholder name is  |
 | 2026-12-13T09:26 | [#10390](https://github.com/openova-io/openova/pull/10390) | #7087 | docs(ledger): plan update |
+| 2026-12-13T11:07 | [#10389](https://github.com/openova-io/openova/pull/10389) | #10387 | refactor(catalyst-api): delete credential seeding and refres |
 | 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:48 | [#10386](https://github.com/openova-io/openova/pull/10386) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:36 | [#10385](https://github.com/openova-io/openova/pull/10385) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:24 | [#10354](https://github.com/openova-io/openova/pull/10354) | #7087 | docs(ledger): plan update |
-| 2026-12-12T16:11 | [#10353](https://github.com/openova-io/openova/pull/10353) | #7087 | docs(ledger): plan update |
 
 ---
 
