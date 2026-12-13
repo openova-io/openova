@@ -93,7 +93,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.1
+  version: 0.1.2
   card:
     title: Service Management Agents
     summary: The agents of service management — a correlator, an investigator and a scribe that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
@@ -113,7 +113,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-agents-service-management
-    version: 0.1.1
+    version: 0.1.2
   depends:
   - blueprint: bp-kagent
   - blueprint: bp-ops-records

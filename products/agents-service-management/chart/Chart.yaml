@@ -18,7 +18,7 @@ type: application
 # Harness, model alias, strict schema and six read tools + scribe.md and
 # scribe.json in the ConfigMaps. The chart version is release-owned (FND-011):
 # the release writer of blueprint-release.yaml bumps it after the merge.
-version: 0.1.1
+version: 0.1.2
 appVersion: 0.3.0
 keywords:
   - agents
