@@ -6206,7 +6206,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-260, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-208, CTL-331, CTL-332, CTL-710, BSS-090, BSS-123, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-184, AIP-221, AIP-229, AIP-275, INF-110, INF-420, MIG-101, MIG-102, ACC-107, ACC-111, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-302, PRD-305, PRD-501, PRD-504, PRD-513]
+  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-260, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-208, CTL-331, CTL-332, CTL-710, BSS-090, BSS-123, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-184, AIP-221, AIP-229, AIP-275, INF-110, INF-420, MIG-101, MIG-102, ACC-107, ACC-111, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-302, PRD-305, PRD-501, PRD-504, PRD-513, PRD-701]
   touches:
   - '**/go.mod'
   - '**/go.sum'
@@ -37162,6 +37162,8 @@ packages:
   depends_on: [BSS-104, BSS-105, BSS-109]
   after: []
   touches:
+  - core/console/src/components/DashboardPage.svelte
+  - core/console/src/lib/api.ts
   - core/controllers/organization/internal/gitops/manifests.go
   - core/services/catalog/handlers/handlers.go
   - core/services/catalog/handlers/plans_filter_test.go
@@ -37238,7 +37240,7 @@ packages:
     files: 85
     lines: 4200
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The catalog service no longer serves, stores or seeds plans and add-ons, and the gateway routes no path to them; prices and packages come only from the published offer.
 - id: BSS-109
