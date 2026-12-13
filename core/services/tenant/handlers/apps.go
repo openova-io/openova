@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,10 +25,10 @@ import (
 //   - 400 bad input — missing/invalid slug
 //   - 404           — app not in catalog
 //   - 409 capacity  — install would exceed plan limits; body includes
-//                     upgrade_suggestion with the next tier's slug
+//     upgrade_suggestion with the next tier's slug
 //   - 501           — catalog client unavailable at startup
 //   - 503 not queued — the event bus did not take the change; nothing
-//                     changed, Retry-After asks the caller to try again
+//     changed, Retry-After asks the caller to try again
 func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.PathValue("id")
 	if _, ok := h.requireOwnerOrAdmin(w, r, tenantID); !ok {
@@ -123,23 +124,11 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		toDeploy = append(toDeploy, dep.ID)
 	}
 
-	// Capacity check: sum existing footprint + new deployables vs plan.
-	plan, err := h.Catalog.GetPlan(r.Context(), tenant.PlanID)
-	if err != nil {
-		slog.Error("install: get plan", "error", err, "plan_id", tenant.PlanID)
-		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+	// Capacity check: sum existing footprint + new deployables vs the plan
+	// package of the committed offer. It answers before the only write below,
+	// so a refusal commits nothing.
+	if !h.planAllows(r.Context(), w, tenant.PlanID, tenant.PackageSKU, tenant.Apps, toDeploy, byID, apps) {
 		return
-	}
-	if plan != nil {
-		limits := plan.ParsedLimits()
-		if over, suggest := overCapacity(tenant.Apps, toDeploy, byID, limits, apps); over {
-			respond.JSON(w, http.StatusConflict, map[string]any{
-				"error":              "plan capacity exceeded",
-				"message":            "Installing this app and its dependencies would exceed your plan's resources.",
-				"upgrade_suggestion": suggest,
-			})
-			return
-		}
 	}
 
 	// Commit: append to tenant.Apps and mark each as installing so the
@@ -485,6 +474,84 @@ func (h *Handler) UninstallPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respond.OK(w, preview)
+}
+
+// planUnknownMessage is the one sentence of a 409 plan-unknown: it names the
+// way out for an Organization whose stored plan is not a plan of the offer.
+const planUnknownMessage = "The plan of this organization is not a plan of the offer; an owner or admin of the organization sets a plan of the offer with PUT /api/organizations/{id}."
+
+// rowPlanSlug is the plan of an Organization's row. The row's package_sku is
+// the authority, as billing treats it: a package_sku "plan.<slug>" gives the
+// slug. Otherwise plan_id gives it through planSlug, so a stored "m" and a
+// stored "plan.m" resolve alike. An empty result for a row that is not empty
+// is a plan the offer cannot have.
+func rowPlanSlug(planID, packageSKU string) string {
+	if sku := strings.ToLower(strings.TrimSpace(packageSKU)); strings.HasPrefix(sku, catalog.PlanPrefix) {
+		return strings.TrimPrefix(sku, catalog.PlanPrefix)
+	}
+	return planSlug(planID)
+}
+
+// planAllows is the plan capacity decision of an install, taken before any
+// write. It answers the request itself and returns false when the install
+// must not go on:
+//
+//   - a row whose plan_id AND package_sku are both EMPTY is the internal
+//     Organization: no cap, and the offer is not read;
+//   - otherwise the plan is rowPlanSlug: the package_sku "plan.<slug>" when
+//     the row has one, else the slug of plan_id;
+//   - an offer that cannot be read answers 502, never "no limit";
+//   - a plan that is not a plan package of the offer answers 409 with the
+//     reason plan-unknown and the way out (planUnknownMessage), never
+//     "no limit";
+//   - an install over the package's capacity answers 409 with the upgrade
+//     suggestion.
+func (h *Handler) planAllows(
+	ctx context.Context,
+	w http.ResponseWriter,
+	planID string,
+	packageSKU string,
+	existing []string,
+	toDeploy []string,
+	byID map[string]*catalog.App,
+	apps []catalog.App,
+) bool {
+	if strings.TrimSpace(planID) == "" && strings.TrimSpace(packageSKU) == "" {
+		return true
+	}
+	slug := rowPlanSlug(planID, packageSKU)
+	var pkg *catalog.Package
+	if slug != "" {
+		if h.Offer == nil {
+			slog.Error("install: no offer reader configured", "plan_id", planID, "package_sku", packageSKU)
+			respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+			return false
+		}
+		var err error
+		pkg, err = h.Offer.PlanBySlug(ctx, slug)
+		if err != nil {
+			slog.Error("install: read offer", "error", err, "plan_id", planID, "package_sku", packageSKU)
+			respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+			return false
+		}
+	}
+	if pkg == nil {
+		slog.Warn("install: the plan of the organization is not a plan of the offer", "plan_id", planID, "package_sku", packageSKU)
+		respond.JSON(w, http.StatusConflict, map[string]any{
+			"error":   "plan-unknown",
+			"message": planUnknownMessage,
+		})
+		return false
+	}
+	if over, suggest := overCapacity(existing, toDeploy, byID, pkg.Limits(), apps); over {
+		respond.JSON(w, http.StatusConflict, map[string]any{
+			"error":              "plan capacity exceeded",
+			"message":            "Installing this app and its dependencies would exceed your plan's resources.",
+			"upgrade_suggestion": suggest,
+		})
+		return false
+	}
+	return true
 }
 
 // overCapacity returns (true, suggestedNextPlan) when the union of

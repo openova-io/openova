@@ -376,7 +376,7 @@ export interface Org {
   id: string; name: string; slug: string; plan_id: string;
   apps: string[]; status: string; created_at: string;
   app_states?: Record<string, string>;
-  /** The offer package sku the Organization bought ("plan.m"); set for a storefront purchase, whose plan_id is the catalog's plan uuid. */
+  /** The offer package sku the Organization bought ("plan.m"): when set it is the authority for the plan, over plan_id (the slug of a plan of the offer; an Organization bought before 13 December may still hold an old catalog id there). */
   package_sku?: string;
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }

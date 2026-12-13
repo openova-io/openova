@@ -151,18 +151,32 @@ func snippet(b []byte) string {
 	return s
 }
 
-// Plan is one plan of the catalog's plan list.
-type Plan struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	ProductSlug string `json:"product_slug"`
-	PriceBaisa  int64  `json:"price_baisa"`
+// PlanPrefix starts the sku of every plan package of the offer; the rest of
+// the sku is the plan's slug, the plan id the storefront sends.
+const PlanPrefix = "plan."
+
+// Package is one package of the committed commerce offer.
+type Package struct {
+	SKU        string `json:"sku"`
+	Name       string `json:"name"`
+	PriceMonth string `json:"price_month"` // decimal OMR a month, e.g. "29.000"
 }
 
-// Plans is GET /catalog/plans?product=generic, the plan step of the storefront.
-func (c *Client) Plans(ctx context.Context) ([]Plan, error) {
-	var out []Plan
-	return out, c.do(ctx, http.MethodGet, "/catalog/plans?product=generic", nil, &out)
+// Slug is the sku without "plan.": the plan id the storefront sends for a
+// plan package (core/marketplace/src/lib/packages.ts skuTail).
+func (p Package) Slug() string { return strings.TrimPrefix(p.SKU, PlanPrefix) }
+
+// Offer is the committed commerce offer the storefront reads.
+type Offer struct {
+	Currency string    `json:"currency"`
+	Packages []Package `json:"packages"`
+}
+
+// Offer is GET /billing/offer, the document the plan step of the storefront
+// reads (core/marketplace/src/lib/packages.ts OFFER_PATH).
+func (c *Client) Offer(ctx context.Context) (Offer, error) {
+	var out Offer
+	return out, c.do(ctx, http.MethodGet, "/billing/offer", nil, &out)
 }
 
 // App is one application of the catalog that the storefront lists.

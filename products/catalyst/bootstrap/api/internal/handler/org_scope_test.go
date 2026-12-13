@@ -83,7 +83,7 @@ func TestPathIsOrgSafe(t *testing.T) {
 		"/api/v1/org/billing/revenue",
 		"/api/v1/organizations",
 		"/api/v1/parent-domains",
-		"/api/v1/org/commerce/plans",
+		"/api/v1/org/commerce/bundles",
 		// #5516 — the DEPLOYMENT-ADDRESSED Application seam is Sovereign-wide
 		// (HandleApplicationList/Get resolve across every namespace) and stays
 		// denied for an Org session. This is why an Org-scoped bearer cannot be

@@ -6,7 +6,7 @@
   let plans = $state<Plan[]>([]);
   $effect(() => { getPlans().then(p => { plans = p; }).catch(() => {}); });
 
-  // A storefront purchase names its plan by the package sku; its plan_id is the catalog's plan uuid.
+  // The package sku, when set, names the plan (it is the authority); otherwise plan_id is the slug of a plan of the offer.
   function planName(planId: string | undefined, packageSKU: string | undefined): string {
     if (!planId) return '—';
     return planFor(plans, planId, packageSKU)?.name ?? planId.substring(0, 8).toUpperCase();

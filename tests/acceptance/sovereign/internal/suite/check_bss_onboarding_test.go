@@ -28,7 +28,7 @@ type onboardWorld struct {
 	mu sync.Mutex
 
 	env                     map[string]string
-	plans, apps, checkout   string
+	offer, apps, checkout   string
 	issueStatus, appStatus  int
 	mailCode, token, role   string
 	previewCredit           int
@@ -101,8 +101,11 @@ func (w *onboardWorld) open(addr, serverName, user, password string) codeReader 
 }
 
 const (
-	onboardPlans = `[{"id":"sb","slug":"sandbox","product_slug":"sandbox","price_baisa":0},
-	  {"id":"id-m","slug":"m","price_baisa":4490},{"id":"id-s","slug":"s","price_baisa":2490}]`
+	// The committed offer the storefront sells from: a free plan and a
+	// package that is not a plan are never the plan of the journey.
+	onboardOffer = `{"currency":"OMR","packages":[{"sku":"plan.free","name":"Free","price_month":"0.000"},
+	  {"sku":"plan.m","name":"M","price_month":"4.490"},{"sku":"addon.backup","name":"Backup","price_month":"0.500"},
+	  {"sku":"plan.s","name":"S","price_month":"2.490"}]}`
 	onboardApps = `[{"id":"a-pg","slug":"postgres","system":true,"deployable":true},{"id":"a-wp","slug":"wordpress","deployable":true,"dependencies":["mysql"]},
 	  {"id":"a-gh","slug":"ghost","deployable":true},{"id":"a-cs","slug":"comingsoon","deployable":false},{"id":"a-rd","slug":"redis","kind":"service","deployable":true}]`
 	onboardCheckout = `{"order_id":"o-1","paid_by_credit":true,"amount_baisa":2490,"price_source":"bss:OpenOva plans@2026-11-19"}`
@@ -112,9 +115,9 @@ const (
 
 func newOnboardWorld(t *testing.T) *onboardWorld {
 	return &onboardWorld{t: t, env: map[string]string{envMailboxIMAP: "imap.test:993", envMailboxUser: "gate", envMailboxPhrase: "pw",
-		envMailboxAddress: "gate+{tag}@mail.test"}, plans: onboardPlans, apps: onboardApps, checkout: onboardCheckout,
+		envMailboxAddress: "gate+{tag}@mail.test"}, offer: onboardOffer, apps: onboardApps, checkout: onboardCheckout,
 		issueStatus: 200, appStatus: 200, mailCode: "123456", token: "customer-token", role: "member", previewCredit: 5,
-		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"error":"package-required"}`, quoteStatus: 409}
+		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"amount_baisa":2490}`, quoteStatus: 200}
 }
 
 func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -176,8 +179,8 @@ func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		out(w.appStatus, "<html>ok</html>")
 	case host != "marketplace.sov.test":
 		out(418, "")
-	case path == "/api/catalog/plans":
-		out(200, w.plans)
+	case path == "/api/billing/offer":
+		out(200, w.offer)
 	case path == "/api/catalog/apps":
 		out(200, w.apps)
 	case path == "/api/auth/magic-link":
@@ -338,7 +341,7 @@ func TestOnboardingJourneyPasses(t *testing.T) {
 	if w.issued["credit_omr"] != float64(5) || w.issued["max_redemptions"] != float64(1) || w.issued["plan_tier"] != "s" {
 		t.Errorf("voucher issued: %v", w.issued)
 	}
-	if fmt.Sprint(w.orgReq["apps"]) != "[a-gh]" || w.orgReq["package_sku"] != "plan.s" || w.orgReq["plan_id"] != "id-s" || w.orgReq["slug"] != "g01-tag1" || w.orgReq["defer_launch"] != true {
+	if fmt.Sprint(w.orgReq["apps"]) != "[a-gh]" || w.orgReq["package_sku"] != "plan.s" || w.orgReq["plan_id"] != "s" || w.orgReq["slug"] != "g01-tag1" || w.orgReq["defer_launch"] != true {
 		t.Errorf("organization request: %v", w.orgReq)
 	}
 	if w.provReq["order_id"] != "o-1" || w.provReq["subdomain"] != "g01-tag1" {
@@ -475,8 +478,11 @@ func TestOnboardingJourneyFails(t *testing.T) {
 			w.env, w.secrets, w.forwardErr = map[string]string{}, map[string]string{"a": sovSecret("")}, errors.New("[a] kubectl port-forward refused")
 		}},
 		{"an address without {tag}", "BSS-G01.1", "holds {tag} once", func(w *onboardWorld) { w.env[envMailboxAddress] = "gate@mail.test" }},
-		{"no priced plan", "BSS-G01.2", "lists no plan without a product and with a price", func(w *onboardWorld) {
-			w.plans = `[{"id":"id-free","slug":"free","price_baisa":0},{"id":"id-p","slug":"p","product_slug":"x","price_baisa":900}]`
+		{"no priced plan", "BSS-G01.2", "billing/offer lists no plan package with a price", func(w *onboardWorld) {
+			w.offer = `{"packages":[{"sku":"plan.free","price_month":"0.000"},{"sku":"addon.p","price_month":"0.900"}]}`
+		}},
+		{"a plan price that cannot be read", "BSS-G01.2", "package plan.s of GET https://marketplace.sov.test/api/billing/offer", func(w *onboardWorld) {
+			w.offer = `{"packages":[{"sku":"plan.s","price_month":"2,490"}]}`
 		}},
 		{"no application", "BSS-G01.2", "lists no deployable application", func(w *onboardWorld) {
 			w.apps = `[{"id":"a-cs","slug":"comingsoon","deployable":false}]`
@@ -494,7 +500,7 @@ func TestOnboardingJourneyFails(t *testing.T) {
 		{"no plan-quota", "BSS-G01.6", "no ResourceQuota plan-quota in g01-tag1", func(w *onboardWorld) { w.quota = false }},
 		{"the application does not serve", "BSS-G01.6", "https://ghost.g01-tag1.omani.homes/ answered 503", func(w *onboardWorld) { w.appStatus = 503 }},
 		{"the customer holds the console session", "BSS-G01.7", "is the console session of the sovereign-admin", func(w *onboardWorld) { w.token = onboardSession }},
-		{"the quote is priced from another list", "BSS-G01.8", "the quote of plan id-s is 3000 baisa and the price book shows 2.490 for plan.s", func(w *onboardWorld) {
+		{"the quote is priced from another list", "BSS-G01.8", "the storefront's quote of plan.s is 3000 baisa and the price book shows 2.490 for it", func(w *onboardWorld) {
 			w.quote, w.quoteStatus = `{"amount_baisa":3000}`, 200
 		}},
 		{"the Organization stays", "BSS-G01.9", "the Organization g01-tag1 is not gone after 60ms: left Organization g01-tag1 in a, Namespace g01-tag1 in a " +

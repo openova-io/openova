@@ -71,8 +71,9 @@ type Tenant struct {
 	// Organization's platform Source to its package + add-on lines.
 	//
 	// PackageSKU is the BSS package ("plan.m") the storefront sends beside
-	// `plan_id` on POST /tenant/orgs; PlanID stays the catalog plan id the
-	// provisioning consumer resolves to spec.planSlug. PriceSource ("catalog"
+	// `plan_id` on POST /tenant/orgs; PlanID is the slug of that package (the
+	// sku without "plan."), which the provisioning consumer sends as
+	// spec.planSlug. PriceSource ("catalog"
 	// | "bss:<price_book>@<prices_as_of>") and OrderID (billing `orders.id`)
 	// arrive from billing's settlement launch body (#4956 deferred path) and
 	// WIN over whatever the create request carried — the order is the source.
