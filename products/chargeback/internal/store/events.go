@@ -445,7 +445,9 @@ type DecisionEvent struct {
 // and until, recorded with the same publish) returns that decision and
 // writes nothing: a retry after a failed or timed-out delivery carries the
 // identifier and the sequence of the first attempt, so a receiver that got
-// the first applies it once. The reason of the repeat is not kept.
+// the first applies it once. The reason of the repeat is not kept. A newest
+// decision that is superseded is never repeated: the Organization carries a
+// later sequence and would not apply it, so the call records a new decision.
 //
 // Refused with ErrInvalid: an unknown decision, a slug that is no
 // Organization slug, overage-stop without until, until on another decision.
@@ -493,14 +495,14 @@ func (s *Store) RecordDecision(ctx context.Context, orgSlug, decision, reason st
 	}
 	var last Decision
 	var lastUntil sql.NullTime
-	var lastPublished bool
-	err = tx.QueryRowContext(ctx, `SELECT d.id, d.sequence, d.decision, d.until, EXISTS (SELECT 1 FROM event_outbox e WHERE e.id = d.id)
+	var lastPublished, lastSuperseded bool
+	err = tx.QueryRowContext(ctx, `SELECT d.id, d.sequence, d.decision, d.until, EXISTS (SELECT 1 FROM event_outbox e WHERE e.id = d.id), d.superseded_at IS NOT NULL
 		FROM entitlement_decisions d WHERE d.org_slug = $1 ORDER BY d.sequence DESC LIMIT 1`, slug).
-		Scan(&last.ID, &last.Sequence, &last.Decision, &lastUntil, &lastPublished)
+		Scan(&last.ID, &last.Sequence, &last.Decision, &lastUntil, &lastPublished, &lastSuperseded)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", 0, mapErr(err)
 	}
-	if last.ID != "" && last.Decision == decision && sameInstant(timePtr(lastUntil), until) && lastPublished == publish {
+	if last.ID != "" && !lastSuperseded && last.Decision == decision && sameInstant(timePtr(lastUntil), until) && lastPublished == publish {
 		return last.ID, last.Sequence, nil
 	}
 	now := s.now()

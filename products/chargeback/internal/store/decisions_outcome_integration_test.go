@@ -98,9 +98,9 @@ func TestIntegrationMarkDecisionsCarried(t *testing.T) {
 // The reviewer's case: an engine suspend waits, then the Organization's owner
 // resumes it by the owner route at a later time. The Organization carries the
 // owner's decision, which the store does not keep; the suspend ends
-// superseded, never applied, and nobody is told it was not applied. A later
-// engine decision carried by its own id is applied, and the suspend stays
-// superseded.
+// superseded, never applied, and nobody is told it was not applied. The
+// engine suspending again records a new decision, never the superseded one;
+// carried by its own id it is applied, and the first suspend stays superseded.
 func TestIntegrationOwnerResumeSupersedesTheWaitingSuspend(t *testing.T) {
 	ctx := context.Background()
 	st, _, now := outcomeOrg(t, "acme")
@@ -124,6 +124,9 @@ func TestIntegrationOwnerResumeSupersedesTheWaitingSuspend(t *testing.T) {
 
 	*now = seen.Add(time.Minute)
 	s2ID, s2 := record(t, st, "acme", store.DecisionSuspend, "unpaid again", nil, true)
+	if s2ID == s1ID || s2 <= ownerSeq {
+		t.Fatalf("suspending again = %s at %d; want a new decision above the owner's %d, not the superseded %s", s2ID, s2, ownerSeq, s1ID)
+	}
 	later := seen.Add(time.Hour)
 	if applied, superseded, err := st.MarkDecisionsCarried(ctx, "acme", s2ID, s2, later); err != nil || applied != 1 || superseded != 0 {
 		t.Fatalf("carrying the later engine suspend = %d, %d, %v; want 1 applied", applied, superseded, err)
