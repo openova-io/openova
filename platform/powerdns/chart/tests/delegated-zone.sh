@@ -337,4 +337,13 @@ printf '%s' '[{"cloudRegion":"a"},{"cloudRegion":"b"},{"cloudRegion":"c"}]' > "$
 "$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/three.json" \
   --set-file "regions.registry=$tmp/registry.json" --set regions.self=a > "$tmp/unpaired.yaml"
 [ -z "$(envof "$tmp/unpaired.yaml" BAO_HOSTS)" ] || fail "D13 three regions over a registry of two carry BAO_HOSTS: $(envof "$tmp/unpaired.yaml" BAO_HOSTS)"
-pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own edge address; a secondary, one region or an unpaired registry writes none"
+# The region list in its string form names each region as the map form does.
+printf '%s' '["a","b"]' > "$tmp/strings.json"
+"$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/strings.json" \
+  --set-file "regions.registry=$tmp/registry.json" --set regions.self=a > "$tmp/strings.yaml"
+[ "$(envof "$tmp/strings.yaml" BAO_HOSTS)" = "a=192.0.2.21,b=192.0.2.22" ] || fail "D13 a region list of strings: BAO_HOSTS '$(envof "$tmp/strings.yaml" BAO_HOSTS)'"
+# A registry region with no edge address gets no name; the others keep theirs.
+printf '%s' '{"regions":[{"meshEndpoint":{"ips":["10.1.0.5"]},"edgeAddress":"192.0.2.21"},{"meshEndpoint":{"ips":["10.2.0.5"]}}]}' > "$tmp/noedge.json"
+multi --set-file "regions.registry=$tmp/noedge.json" --set regions.self=a > "$tmp/noedge.yaml"
+[ "$(envof "$tmp/noedge.yaml" BAO_HOSTS)" = "a=192.0.2.21" ] || fail "D13 a registry region with no edge address: BAO_HOSTS '$(envof "$tmp/noedge.yaml" BAO_HOSTS)'"
+pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own edge address (a region list of maps or strings; a region with no edge address gets none); a secondary, one region or an unpaired registry writes none"

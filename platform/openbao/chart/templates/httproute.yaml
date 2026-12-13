@@ -184,7 +184,11 @@ is on and pki.domain names the Sovereign, and this region either signs (the
 primary) or has its intermediates signed (bootstrap remote). Each region
 routes its own name only: the label edge-scope=region tells guard edge-hosts
 that the other region does not serve it, by design. The DNS record of the
-name points at this region's own edge (bp-powerdns zone-bootstrap). */ -}}
+name points at this region's own edge and has ONE writer, bp-powerdns
+zone-bootstrap: external-dns (source gateway-httproute, every region) skips
+a route whose annotation external-dns.alpha.kubernetes.io/controller is set
+to anything but "dns-controller" (external-dns v0.15.1 source/gateway.go:220),
+so it never writes this name. */ -}}
 {{- if and .Values.gateway .Values.gateway.enabled }}
 {{- $pt := include "openbao.peerTrust" . | fromJson }}
 {{- $pki := include "openbao.pki" . | fromJson }}
@@ -202,6 +206,8 @@ metadata:
     catalyst.openova.io/blueprint: bp-openbao
     catalyst.openova.io/component: openbao
     catalyst.openova.io/edge-scope: region
+  annotations:
+    external-dns.alpha.kubernetes.io/controller: bp-powerdns-zone-bootstrap
 spec:
   parentRefs:
     - name: {{ .Values.gateway.parentRef.name | default "cilium-gateway" | quote }}

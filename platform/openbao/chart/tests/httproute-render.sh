@@ -181,7 +181,8 @@ echo "[bp-openbao] Case 6: PASS"
 # Two regions a (primary) and b, named by id as the provisioner writes them.
 # The primary's route openbao-region serves, on bao-a.<domain> only, exactly
 # its identity keys, peer b's login and the root's sign-intermediate, with no
-# catch-all, labelled edge-scope=region; the public route answers those two
+# catch-all, labelled edge-scope=region and annotated so external-dns skips
+# it (zone-bootstrap is the one writer of the name); the public route answers those two
 # signing paths with the 302 to /ui/. The secondary's route serves its keys
 # on bao-b.<domain> and nothing else. No route without peers, without
 # pki.domain, or for a secondary whose primary is not a peer.
@@ -196,12 +197,14 @@ two=(--namespace openbao --set gateway.enabled=true --set gateway.host=openbao.s
 "$helm" template openbao "$chart_dir" "${two[@]}" --set pki.regionRole=secondary --set peerTrust.selfRegion=b --set pki.primaryRegion=a > "$tmp7/s.yaml"
 region_route() {   # $1: render file; prints host, label, then "<type> <path>" per match, then the backend
   yq ea -N 'select(.kind == "HTTPRoute" and .metadata.name == "openbao-region") |
-    ((.spec.hostnames[0]), (.metadata.labels["catalyst.openova.io/edge-scope"]), (.spec.rules | length),
+    ((.spec.hostnames[0]), (.metadata.labels["catalyst.openova.io/edge-scope"]),
+    (.metadata.annotations["external-dns.alpha.kubernetes.io/controller"]), (.spec.rules | length),
     (.spec.rules[0].matches[] | .path.type + " " + .path.value),
     (.spec.rules[0].backendRefs[0].name + ":" + (.spec.rules[0].backendRefs[0].port | tostring)))' "$1"
 }
 want_p='bao-a.t1.sov.test
 region
+bp-powerdns-zone-bootstrap
 1
 Exact /v1/identity/oidc/.well-known/keys
 Exact /v1/auth/jwt-pki-b/login
@@ -213,6 +216,7 @@ if [ "$got" != "$want_p" ]; then
 fi
 want_s='bao-b.t1.sov.test
 region
+bp-powerdns-zone-bootstrap
 1
 Exact /v1/identity/oidc/.well-known/keys
 openbao:8200'
@@ -231,12 +235,16 @@ n="$(yq ea -N 'select(.kind == "HTTPRoute" and .metadata.name == "openbao") | .s
 if [ "$n" -ne 0 ]; then
   echo "FAIL: the secondary's public route names $n signing paths"; exit 1
 fi
-for v in "primary:pki.domain=" "primary:peerTrust.selfRegion=c" "secondary:pki.primaryRegion=elsewhere" "secondary:pki.enabled=false"; do
+for v in "primary:pki.domain=" "primary:peerTrust.selfRegion=c" "primary:pki.enabled=false" "secondary:pki.primaryRegion=elsewhere" "secondary:pki.enabled=false"; do
   role="${v%%:*}"; set_="${v#*:}"; self=a; [ "$role" = primary ] || self=b
   "$helm" template openbao "$chart_dir" "${two[@]}" --set pki.regionRole="$role" --set peerTrust.selfRegion="$self" --set pki.primaryRegion=a --set "$set_" > "$tmp7/x.yaml"
   out7="$(yq ea -N 'select(.kind == "HTTPRoute")' "$tmp7/x.yaml")"
   if [ -z "$out7" ] || [[ "$out7" == *'openbao-region'* || "$out7" == *jwt-pki-* || "$out7" == *pki-root* ]]; then
     echo "FAIL: $role with $set_ renders the per-region route or a signing path"; exit 1
+  fi
+  # Nor a peer's login mount anywhere (the auth-bootstrap ops included).
+  if grep -q 'jwt-pki-' "$tmp7/x.yaml"; then
+    echo "FAIL: $role with $set_ renders a peer's login mount jwt-pki-"; exit 1
   fi
 done
 echo "[bp-openbao] Case 7: PASS"

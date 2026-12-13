@@ -377,7 +377,7 @@ func run(args []string, out, errw io.Writer) int {
 		say(out, "edge-hosts: %d of the public entries the primary's edge serves are missing on the secondary's edge; a request for one that enters in the secondary region answers 404\n", len(findings))
 		return 1
 	}
-	say(out, "edge-hosts: every one of the %d hostnames the primary's edge routes, and every listener, is routed by the secondary's edge too\n", compared)
+	say(out, "edge-hosts: every one of the %d hostnames and per-region routes the primary's edge routes, and every listener, is routed by the secondary's edge too\n", compared)
 	return 0
 }
 

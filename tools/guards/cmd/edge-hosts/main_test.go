@@ -256,6 +256,27 @@ func TestARouteOfItsOwnRegionsNameIsComparedByRouteNotHostname(t *testing.T) {
 	if code, out = runOn(t, p, s); code != 1 || !strings.Contains(out, "FAIL region: ") {
 		t.Fatalf("the secondary's route on another Gateway: exit %d, want 1:\n%s", code, out)
 	}
+	// Nor is a labelled route of another name, kind or namespace on the same Gateway.
+	for name, body := range map[string]string{
+		"another name":      strings.Replace(regionRoute("b", true), `"name":"openbao-region"`, `"name":"other-region"`, 1),
+		"another kind":      strings.Replace(regionRoute("b", true), `"kind":"HTTPRoute"`, `"kind":"GRPCRoute"`, 1),
+		"another namespace": strings.Replace(regionRoute("b", true), `"namespace":"openbao","labels"`, `"namespace":"elsewhere","labels"`, 1),
+	} {
+		if body == regionRoute("b", true) {
+			t.Fatalf("the mutant %s changed nothing", name)
+		}
+		s["7.bp-openbao.openbao.jsonl"] = body + "\n"
+		if code, out = runOn(t, p, s); code != 1 || !strings.Contains(out, "FAIL region: HTTPRoute openbao/openbao-region on Gateway kube-system/cilium-gateway") {
+			t.Fatalf("the secondary's labelled route of %s: exit %d, want 1 with a region finding:\n%s", name, code, out)
+		}
+	}
+	// A labelled route without a hostname names no region: the secondary need not render it.
+	s["7.bp-openbao.openbao.jsonl"] = regionRoute("b", true) + "\n"
+	p["7.bp-openbao.openbao.jsonl"] = regionRoute("a", true) + "\n" +
+		strings.Replace(route("openbao", "openbao-nohost", "cilium-gateway"), `"namespace":"openbao"}`, `"namespace":"openbao","labels":{"catalyst.openova.io/edge-scope":"region"}}`, 1) + "\n"
+	if code, out = runOn(t, p, s); code != 0 || !strings.Contains(out, "every one of the 4 hostnames") {
+		t.Fatalf("a labelled route of the primary without a hostname: exit %d, want 0 comparing 4:\n%s", code, out)
+	}
 }
 
 // The model plane's gateway (class agentgateway) runs in the primary region

@@ -109,6 +109,8 @@
 #       both mounts; a second run writes nothing; a login refused throughout
 #       or a primary without its root ends it with no set-signed; a login
 #       refused twice is retried and succeeds.
+#   P11 a login at the primary that answers no token is a refusal: the Job
+#       never asks the root to sign without the token of one use (SEC-252).
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -374,6 +376,8 @@ if [ "$BAO_ADDR" = "${PRIMARY_ADDR:-}" ]; then
       n=$(($(cat "$ST/sign-logins" 2>/dev/null || echo 0) + 1)); echo "$n" > "$ST/sign-logins"
       [ -z "$BAO_TOKEN" ] && [ "$4" = role=pki-sign ] && [ "$(K=jwt arg "$@")" = "id-jwt-$REGION" ] || { echo "Error writing data: permission denied" >&2; exit 2; }
       if [ "$SIGN_FAILS" = all ] || [ "$n" -le "$SIGN_FAILS" ]; then echo "Error writing data to auth/jwt-pki-$REGION/login: Code: 400. Errors: * role \"pki-sign\" could not be found" >&2; exit 2; fi
+      # SIGN_EMPTY=1: the login exits 0 and prints no token (the primary would then take an empty token).
+      if [ "$SIGN_EMPTY" = 1 ]; then : > "$ST/sign-token"; exit 0; fi
       echo "s.sign-$n" > "$ST/sign-token"; cat "$ST/sign-token" ;;
     "write -field=certificate pki-root/root/sign-intermediate")
       [ -f "$ST/primary.root" ] && [ "$BAO_TOKEN" = "$(cat "$ST/sign-token" 2>/dev/null)" ] || { echo "Error writing data: permission denied" >&2; exit 2; }
@@ -423,7 +427,7 @@ run() {
   mkdir -p "$w/work"
   set +e
   env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" WORK_DIR="$w/work" HOME="$w/work" \
-    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
+    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 SIGN_EMPTY="" LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
   echo $? > "$w/rc"
   set -e
 }
@@ -766,6 +770,16 @@ n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
 fresh sr5; run r5 WAIT_SECONDS=20
 [ "$(cat "$tmp/run-r5/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds: Error writing data: permission denied" "$tmp/run-r5/out" && [ ! -e "$STATE/set-signed" ] \
   && pass "secondary: a primary without its root ends the Job, nothing set" || fail "secondary, primary without root: exit $(cat "$tmp/run-r5/rc"); $(cat "$tmp/run-r5/out")"
+
+echo "[bp-openbao] P11: a login at the primary that answers no token is a refusal (SEC-252)"
+fresh sr6; touch "$STATE/primary.root"; run r6 SIGN_EMPTY=1 WAIT_SECONDS=20
+n="$(grep -c 'sign-intermediate' "$STATE/calls" || true)"
+if [ "$(cat "$tmp/run-r6/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds" "$tmp/run-r6/out" \
+  && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 3 ]; then
+  pass "secondary: a login that exits 0 with no token is tried 3 times, the root never asked to sign, nothing set"
+else
+  fail "secondary, login with no token: exit $(cat "$tmp/run-r6/rc"), $n signs, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r6/out")"
+fi
 
 [ "$FAIL" = 0 ] || { echo "FAIL: bp-openbao internal PKI"; exit 1; }
 echo "PASS: bp-openbao internal PKI"
