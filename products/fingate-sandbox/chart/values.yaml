@@ -1,0 +1,24 @@
+# The test ledger Blueprint of fingate. It takes no parameters; the image tag is pinned on main by
+# .github/workflows/build-bp-fingate.yaml, and with it empty only the ServiceAccount renders.
+
+image:
+  repository: ghcr.io/openova-io/openova/fingate
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+openbao:
+  # The mount driver's address and the role whose policy issues the serving certificate
+  # (pki-partner/issue/fingate-server, names <release>.<namespace>.svc).
+  addr: http://openbao.openbao.svc.cluster.local:8200
+  serverRole: fingate-server
+
+resources:
+  ledger:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 64Mi}
+  functionTest:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 64Mi}

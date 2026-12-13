@@ -1,0 +1,13 @@
+apiVersion: v2
+name: bp-fingate-sandbox
+description: The sandbox core-banking ledger of the open-banking server, with a fixed test data set, served over TLS inside the Organization's namespace.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+annotations:
+  # The ledger is OpenOva's own program (products/fingate/cmd/fingate-sandbox-ledger); there is no
+  # upstream chart.
+  catalyst.openova.io/no-upstream: "true"
+  # The image tag is pinned by .github/workflows/build-bp-fingate.yaml on main; with the tag of the
+  # source tree empty only the ServiceAccount renders, so the smoke render of the defaults is off.
+  catalyst.openova.io/smoke-render-mode: default-off

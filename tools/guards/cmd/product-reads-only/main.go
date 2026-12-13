@@ -5,7 +5,7 @@
 //
 // It judges what the chart RENDERS, never its template text: a condition, a
 // value or a named template can only hide a grant from a reader of the text.
-// Each product chart it holds (products/cortex/chart) is rendered by
+// Each product chart it holds (charts below) is rendered by
 // `helm template` once with the chart's default values and once with each test
 // value set of its ci folder (ci/*.yaml), as release g-p6 in namespace default;
 // yq reads every document of the output. Every Role, ClusterRole, RoleBinding
@@ -29,6 +29,14 @@
 //	                 read-only unread
 //
 // There is no baseline: a finding fails until the chart is changed.
+//
+// One write is admitted, and only as written in admitted below: the partner
+// registrar of bp-fingate keeps the PartnerClient records of its own namespace,
+// so the Role fingate-registrar of products/fingate/chart may hold the one rule
+// of its Go RoleRules (products/fingate/internal/registrar) that writes them,
+// rendered exactly so; the chart's render test compares the whole Role with
+// RoleRules. Any other write, the same verbs in another role or chart, or a
+// rule that differs in one word, is a write-verb finding.
 //
 // A product whose chart this rule holds adds its folder to charts below in the
 // change that publishes the chart.
@@ -56,7 +64,15 @@ import (
 )
 
 // charts are the folders of the product charts rule G-P6 holds.
-var charts = []string{"products/cortex/chart"}
+var charts = []string{"products/cortex/chart", "products/fingate/chart", "products/fingate-sandbox/chart"}
+
+// admitted are the write rules G-P6 admits: by chart folder and Role name, each
+// rule as its rendered JSON with sorted keys, compared whole.
+var admitted = map[string]map[string][]string{
+	"products/fingate/chart": {"fingate-registrar": {
+		`{"apiGroups":["orgs.openova.io"],"resources":["partnerclients"],"verbs":["create","get","list","watch","update","delete"]}`,
+	}},
+}
 
 // The release and namespace of every render: the namespace is helm's default,
 // the one the chart's own tests render in and its test value sets name in
@@ -135,7 +151,7 @@ func run(args []string, out, errw io.Writer) int {
 			}
 			renders++
 			for _, o := range docs {
-				found, n := judge(o)
+				found, n := judge(o, admitted[c])
 				objects++
 				judged += n
 				for _, f := range found {
@@ -212,8 +228,9 @@ func render(dir, set string) ([]obj, error) {
 }
 
 // judge returns the findings of one rendered object and how many grant
-// objects it holds; the items of a List are judged each.
-func judge(o obj) ([]finding, int) {
+// objects it holds; the items of a List are judged each. admit holds the write
+// rules admitted in the chart, by Role name.
+func judge(o obj, admit map[string][]string) ([]finding, int) {
 	kind, _ := o["kind"].(string)
 	if kind == "List" {
 		var found []finding
@@ -221,7 +238,7 @@ func judge(o obj) ([]finding, int) {
 		items, _ := o["items"].([]any)
 		for _, it := range items {
 			if item, ok := it.(obj); ok {
-				f, n := judge(item)
+				f, n := judge(item, admit)
 				found, judged = append(found, f...), judged+n
 			}
 		}
@@ -254,10 +271,28 @@ func judge(o obj) ([]finding, int) {
 			found = append(found, finding{"unread-rule", where, "rules is not a list"})
 		}
 		for i, r := range rules {
+			if kind == "Role" && isAdmitted(r, admit[name]) {
+				continue
+			}
 			found = append(found, judgeRule(fmt.Sprintf("%s rule %d", where, i+1), r)...)
 		}
 	}
 	return found, 1
+}
+
+// isAdmitted reports whether a rendered rule is, whole, one of the admitted
+// rules of its Role.
+func isAdmitted(r any, rules []string) bool {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return false
+	}
+	for _, a := range rules {
+		if string(b) == a {
+			return true
+		}
+	}
+	return false
 }
 
 // judgeRule returns the findings of one rule of a role.

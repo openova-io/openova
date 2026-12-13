@@ -5,8 +5,8 @@
 //
 // Usage:
 //
-//	fingate-registrar --database-url-file <file> --namespace <namespace> --profiles-dir <folder>
-//	    --openbao-url <https address> --openbao-token-file <file>
+//	fingate-registrar (--database-url-file <file> | --database-dir <folder>) --namespace <namespace> --profiles-dir <folder>
+//	    --openbao-url <https address, or http to a .svc Service> --openbao-token-file <file>
 //	    [--openbao-ca-file <ca.crt>] [--openbao-role fingate-registrar]
 //	    [--definitions-configmap fingate-definitions] [--ttl 8760h] [--health-listen :8080]
 //
@@ -72,6 +72,7 @@ import (
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
 	"github.com/openova-io/openova/products/fingate/internal/profile"
 	"github.com/openova-io/openova/products/fingate/internal/registrar"
+	"github.com/openova-io/openova/products/fingate/internal/store"
 )
 
 // listenRetry is the wait before the registrar listens again for new requests after the
@@ -127,12 +128,26 @@ func httpsClient(caFile string) (*http.Client, error) {
 	return c, nil
 }
 
-func httpsAddress(flagName, value string) error {
+// openbaoAddress is the rule of --openbao-url: https to any host, plain http only to a Service of
+// the cluster (a host ending in .svc or .svc.cluster.local, the address every in-cluster client
+// of the platform's OpenBao uses), never a path, never an empty host.
+func openbaoAddress(flagName, value string) error {
 	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") != "" {
-		return fmt.Errorf("--%s %q is not an https address without a path", flagName, value)
+	switch {
+	case err != nil:
+		return fmt.Errorf("--%s %q is not an address: %v", flagName, value, err)
+	case u.Hostname() == "":
+		return fmt.Errorf("--%s %q has no host", flagName, value)
+	case strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "":
+		return fmt.Errorf("--%s %q has a path; give the address of OpenBao alone", flagName, value)
+	case u.Scheme == "https":
+		return nil
+	case u.Scheme == "http" && (strings.HasSuffix(u.Hostname(), ".svc") || strings.HasSuffix(u.Hostname(), ".svc.cluster.local")):
+		return nil
+	case u.Scheme == "http":
+		return fmt.Errorf("--%s %q is plain http to %s, which is not a Service of the cluster (.svc or .svc.cluster.local); use https", flagName, value, u.Hostname())
 	}
-	return nil
+	return fmt.Errorf("--%s %q is neither https nor http to a Service of the cluster", flagName, value)
 }
 
 // profiles loads the security rules of a profile from its folder once.
@@ -164,11 +179,12 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	fs := flag.NewFlagSet("fingate-registrar", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	healthListen := fs.String("health-listen", ":8080", "the address of /healthz and /readyz, plain HTTP")
-	dbFile := fs.String("database-url-file", "", "the file that holds the PostgreSQL connection address; required")
+	dbFile := fs.String("database-url-file", "", "the file that holds the PostgreSQL connection address; this or --database-dir is required")
+	dbDir := fs.String("database-dir", "", "the folder of a binding of contract postgres v1, one file per key; this or --database-url-file is required")
 	namespace := fs.String("namespace", "", "the namespace of the definitions ConfigMap, of the PartnerClient objects and of the registrar; required")
 	configMap := fs.String("definitions-configmap", definitions.ConfigMapName, "the name of the definitions ConfigMap")
 	profilesDir := fs.String("profiles-dir", "", "the folder that holds one folder per profile; required")
-	openbaoURL := fs.String("openbao-url", "", "the https address of OpenBao; required")
+	openbaoURL := fs.String("openbao-url", "", "the address of OpenBao: https, or plain http to a Service of the cluster (.svc, .svc.cluster.local); required")
 	openbaoCA := fs.String("openbao-ca-file", "", "the PEM file of the authorities trusted for --openbao-url; default the system's")
 	openbaoRole := fs.String("openbao-role", "fingate-registrar", "the Kubernetes sign-in role of OpenBao")
 	tokenFile := fs.String("openbao-token-file", "", "the projected service-account token OpenBao accepts; required")
@@ -182,7 +198,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		return usage(fmt.Errorf("unexpected argument %q", fs.Arg(0)))
 	}
 	var missing []string
-	for _, f := range []struct{ name, value string }{{"database-url-file", *dbFile}, {"namespace", *namespace},
+	for _, f := range []struct{ name, value string }{{"database-url-file or --database-dir", *dbFile + *dbDir}, {"namespace", *namespace},
 		{"profiles-dir", *profilesDir}, {"openbao-url", *openbaoURL}, {"openbao-token-file", *tokenFile}} {
 		if f.value == "" {
 			missing = append(missing, "--"+f.name)
@@ -202,7 +218,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if *ttl > registrar.MaxPartnerTTL {
 		return usage(fmt.Errorf("--ttl %s is above %s, the longest lifetime of a partner certificate", *ttl, registrar.MaxPartnerTTL))
 	}
-	if err := httpsAddress("openbao-url", *openbaoURL); err != nil {
+	if err := openbaoAddress("openbao-url", *openbaoURL); err != nil {
 		return usage(err)
 	}
 	if _, err := os.Stat(*tokenFile); err != nil {
@@ -212,13 +228,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if err != nil {
 		return usage(err)
 	}
-	raw, err := os.ReadFile(filepath.Clean(*dbFile))
+	dbURL, err := store.Address(*dbFile, *dbDir, "fingate-registrar")
 	if err != nil {
 		return usage(err)
-	}
-	dbURL := strings.TrimSpace(string(raw))
-	if dbURL == "" {
-		return usage(fmt.Errorf("--database-url-file %s is empty", *dbFile))
 	}
 
 	healthLis, err := net.Listen("tcp", *healthListen)

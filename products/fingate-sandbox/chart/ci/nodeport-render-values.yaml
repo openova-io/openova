@@ -1,0 +1,5 @@
+# Read by scripts/check-no-nodeports.sh only. At the defaults of the source tree (image tag empty)
+# this chart renders its ServiceAccount alone, so the guard renders it a second time with the pinned
+# tag and scans that render for a NodePort.
+image:
+  tag: "0000000"

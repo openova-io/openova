@@ -387,9 +387,23 @@ refused() {
 #     and fingate-registrar; the organization controller's producer role
 #     holds its producer policy alone.
 R_FINGATE="{\"allow_any_name\":false,\"allow_bare_domains\":false,\"allow_glob_domains\":false,\"allow_ip_sans\":false,\"allow_localhost\":false,\"allow_subdomains\":true,\"allow_wildcard_certificates\":false,\"allowed_domains\":[\"$NS\"],\"allowed_domains_template\":true,\"allowed_uri_sans\":[\"urn:openova:fingate-partner:$NS:*\"],\"allowed_uri_sans_template\":true,\"client_flag\":true,\"cn_validations\":[\"hostname\"],\"enforce_hostnames\":true,\"key_type\":\"any\",\"max_ttl\":\"8760h\",\"no_store\":false,\"require_cn\":true,\"server_flag\":false}"
+# T10 (PRD-507) the serving certificate of fingate's public host and of a
+#     ledger: role pki-partner/roles/fingate-server issues, server only, not
+#     stored, only fingate.<namespace of the caller>.<anything> and
+#     <name>.<namespace of the caller>.svc; policy fingate-server is its one
+#     issue path; auth role fingate-server binds service accounts fingate-api
+#     and fingate-ledger to that policy alone.
+R_FG_SERVER="{\"allow_any_name\":false,\"allow_bare_domains\":false,\"allow_glob_domains\":true,\"allow_ip_sans\":false,\"allow_localhost\":false,\"allow_subdomains\":true,\"allow_wildcard_certificates\":false,\"allowed_domains\":[\"fingate.$NS.*\",\"$NS.svc\"],\"allowed_domains_template\":true,\"client_flag\":false,\"cn_validations\":[\"hostname\"],\"enforce_hostnames\":true,\"key_bits\":256,\"key_type\":\"ec\",\"max_ttl\":\"720h\",\"no_store\":true,\"require_cn\":true,\"server_flag\":true,\"ttl\":\"72h\"}"
 fingate() {
   local r=$1 f
   [ "$(payload "$r" pki-partner.roles.fingate-partner.json)" = "$R_FINGATE" ] || echo "T10 role fingate-partner $(payload "$r" pki-partner.roles.fingate-partner.json)"
+  [ "$(payload "$r" pki-partner.roles.fingate-server.json)" = "$R_FG_SERVER" ] || echo "T10 role fingate-server $(payload "$r" pki-partner.roles.fingate-server.json)"
+  printf 'path "pki-partner/issue/fingate-server" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-fs.hcl"
+  policy "$r" fingate-server > "$TMP/got-fs.hcl"
+  cmp -s "$TMP/want-fs.hcl" "$TMP/got-fs.hcl" || echo "T10 policy fingate-server: $(tr '\n' ' ' < "$TMP/got-fs.hcl")"
+  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.fingate-server.json' | head -1)"
+  [ -n "$f" ] && jq -e '.bound_service_account_names == ["fingate-api","fingate-ledger"] and (.token_policies // .policies) == ["fingate-server"]' "$f" > /dev/null 2>&1 \
+    || echo "T10 auth role fingate-server: ${f:-missing} $(jq -c . "${f:-/dev/null}" 2>/dev/null)"
   [ -z "$(payload "$r" pki.roles.fingate-partner.json)" ] || echo "T10 the shared pki/ holds the role fingate-partner"
   printf 'path "pki-partner/sign/fingate-partner" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-fg.hcl"
   policy "$r" fingate-registrar > "$TMP/got-fg.hcl"
