@@ -78,8 +78,8 @@ func readGrant(w http.ResponseWriter, r *http.Request, c call, ns, name string) 
 	return f, g, ok
 }
 
-// GET /grants: the grants of the primary region; a Sovereign session of tier
-// viewer or higher sees every grant, any other session its own.
+// GET /grants: the grants of the primary region; a Sovereign session of tier viewer or higher sees every
+// grant, any other session its own, an Organization session only in its namespaces (call.sees, as targets).
 func (rt *Routes) listGrants(w http.ResponseWriter, r *http.Request) {
 	c, ok := rt.begin(w, r)
 	if !ok {
@@ -90,7 +90,7 @@ func (rt *Routes) listGrants(w http.ResponseWriter, r *http.Request) {
 	items := []grantRow{}
 	for _, o := range rt.listed(c.d, k8scache.KindAccessGrant) {
 		g, ok := grantOf(o)
-		if !ok || (ns != "" && g.Namespace != ns) || (tn != "" && g.Spec.TargetRef.Name != tn) {
+		if !ok || (ns != "" && g.Namespace != ns) || (tn != "" && g.Spec.TargetRef.Name != tn) || !c.sees(g.Namespace) {
 			continue
 		}
 		if !all && g.Spec.Subject.Email != c.who.email {
@@ -453,6 +453,12 @@ func (rt *Routes) resume(w http.ResponseWriter, r *http.Request) {
 func (rt *Routes) remove(w http.ResponseWriter, r *http.Request) {
 	c, ns, name, ok := rt.named(w, r, "grant", "", "")
 	if !ok {
+		return
+	}
+	if !c.sees(ns) {
+		// another Organization's namespace: its grants do not exist to this
+		// session, whoever they name (the rule of the targets list)
+		(&refusal{http.StatusNotFound, "grant-not-found", "no grant " + ns + "/" + name}).write(w)
 		return
 	}
 	f, g, ok := readGrant(w, r, c, ns, name)

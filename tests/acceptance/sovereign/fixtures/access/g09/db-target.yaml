@@ -1,0 +1,126 @@
+# Fixture of check ACC-G09 (products/catalyst/bootstrap/ui/e2e/gate/access/acc-g09.spec.ts), applied once in the
+# namespace of each of the check's two Organizations, A and B. The check fills in ${NAMESPACE} (the Organization's
+# tenant namespace), ${PG_VERSION} (the version of platform/postgres/chart/Chart.yaml), ${TARGET} (g09-a-db in A,
+# g09-b-db in B) and ${REVIEWERS} (the reviewer groups of the target's recordings: [sovereign-viewers] in A,
+# [sovereign-admins] in B, so that a reviewer of A is no reviewer of B), and applies the part database before the
+# part target. Every object carries the label acc-check: acc-g09, by which the check deletes them at its end.
+#
+# The database: one CloudNativePG instance of bp-postgres, acc-g09-pg, as in ACC-G08 (fixtures/access/db-target.yaml)
+# with the read-only entry of its binder alone, for the service account access-session of the session pods of a
+# target of kind database. The Organization's namespace carries openova.io/tier org from its controller, the tier
+# from which OpenBao may be reached on 8200 and to which it may send on 5432.
+#
+# The policy acc-g09-pg-from-sessions admits, on 5432, the session pods of EVERY namespace, not only of its own: the
+# database end does not fence the Organizations here, so the dial of the check from a session pod of the other
+# Organization meets only the session pod's own egress, the policy the access controller writes for its grant
+# (core/controllers/access/internal/kinds), which allows the instance of the target's namespace alone. A dial that
+# times out is that policy holding; a refused or connected one is not.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: acc-g09-pg
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g09-pg
+    acc-check: acc-g09
+    acc-g09/part: database
+spec:
+  interval: 1m
+  releaseName: acc-g09-pg
+  targetNamespace: ${NAMESPACE}
+  chart:
+    spec:
+      chart: bp-postgres
+      version: ${PG_VERSION}
+      sourceRef:
+        kind: HelmRepository
+        name: bp-postgres
+        namespace: flux-system
+      interval: 1m
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  values:
+    instance:
+      name: acc-g09-pg
+      storageSize: 1Gi
+      resources:
+        requests: {cpu: 50m, memory: 256Mi}
+        limits: {cpu: 500m, memory: 512Mi}
+    databaseCredentials:
+      dynamic:
+        - {serviceAccount: access-session, database: app, mode: ro, ttl: 1h}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g09-pg-from-sessions
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g09-pg
+    acc-check: acc-g09
+    acc-g09/part: database
+spec:
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: acc-g09-pg
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            access.openova.io/session: "true"
+          matchExpressions:
+            - {key: io.kubernetes.pod.namespace, operator: Exists}
+      toPorts:
+        - ports:
+            - {port: "5432", protocol: TCP}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g09-pg-from-openbao
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g09-pg
+    acc-check: acc-g09
+    acc-g09/part: database
+spec:
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: acc-g09-pg
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: openbao
+            app.kubernetes.io/name: openbao
+            component: server
+      toPorts:
+        - ports:
+            - {port: "5432", protocol: TCP}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: ${TARGET}
+  namespace: ${NAMESPACE}
+  labels:
+    acc-check: acc-g09
+    acc-g09/part: target
+spec:
+  kind: database
+  displayName: Gate check ACC-G09
+  database:
+    engine: postgresql
+    cluster: acc-g09-pg
+    database: app
+    modes: [ro]
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 55m
+    recording:
+      retentionDays: 1
+      reviewerGroups: ${REVIEWERS}
