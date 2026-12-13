@@ -453,3 +453,9 @@ products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal.go
 products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal_test.go
 platform/newapi
 platform/openclaw
+core/services/catalog/handlers/plans_filter_test.go
+core/services/catalog/handlers/seed_plans_upsert_test.go
+core/services/catalog/handlers/seed_addons_free_test.go
+core/services/catalog/store/plan_price_test.go
+core/services/provisioning/handlers/resolve_plan_slug_4293_test.go
+core/services/provisioning/handlers/resolve_plan_slug_4473_test.go

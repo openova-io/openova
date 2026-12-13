@@ -263,21 +263,33 @@ func (o onboarding) journey(ctx context.Context, cc *CheckContext, rec StepRecor
 
 	client := o.httpClient()
 	sf := storefront.New(fqdn, client)
-	var plan storefront.Plan
+	// The plan is a plan package of the committed offer the storefront sells
+	// from (GET /api/billing/offer): its id is the sku without "plan.", the
+	// form the storefront sends as plan_id.
+	var plan struct {
+		ID, SKU    string
+		PriceBaisa int64
+	}
 	var app storefront.App
 	if !checkStep(rec, onboardID, 2, "the storefront lists a priced plan and an application of class application", func(ev Evidence) error {
-		plans, err := sf.Plans(ctx)
+		offer, err := sf.Offer(ctx)
 		if err != nil {
 			return err
 		}
-		for _, p := range plans {
-			if p.ProductSlug == "" && p.ID != "" && p.PriceBaisa > 0 &&
-				(plan.ID == "" || p.PriceBaisa < plan.PriceBaisa || (p.PriceBaisa == plan.PriceBaisa && p.Slug < plan.Slug)) {
-				plan = p
+		for _, p := range offer.Packages {
+			if !strings.HasPrefix(p.SKU, storefront.PlanPrefix) || p.Slug() == "" {
+				continue
+			}
+			price, err := priceListBaisa(p.PriceMonth)
+			if err != nil {
+				return fmt.Errorf("package %s of GET %s/billing/offer: %w", p.SKU, sf.Base, err)
+			}
+			if price > 0 && (plan.ID == "" || price < plan.PriceBaisa || (price == plan.PriceBaisa && p.SKU < plan.SKU)) {
+				plan.ID, plan.SKU, plan.PriceBaisa = p.Slug(), p.SKU, price
 			}
 		}
 		if plan.ID == "" {
-			return fmt.Errorf("GET %s/catalog/plans?product=generic lists no plan without a product and with a price", sf.Base)
+			return fmt.Errorf("GET %s/billing/offer lists no plan package with a price", sf.Base)
 		}
 		apps, err := sf.Apps(ctx)
 		if err != nil {
@@ -300,7 +312,7 @@ func (o onboarding) journey(ctx context.Context, cc *CheckContext, rec StepRecor
 			return picks[i].Slug < picks[j].Slug
 		})
 		app = picks[0]
-		res.PlanID, res.PackageSKU, res.AppID, res.AppSlug = plan.ID, "plan."+strings.ToLower(plan.Slug), app.ID, app.Slug
+		res.PlanID, res.PackageSKU, res.AppID, res.AppSlug = plan.ID, plan.SKU, app.ID, app.Slug
 		ev["plan_id"], ev["package_sku"], ev["plan_price_baisa"] = plan.ID, res.PackageSKU, plan.PriceBaisa
 		ev["app_id"], ev["app_slug"], ev["apps_listed"], ev["apps_eligible"] = app.ID, app.Slug, len(apps), len(picks)
 		return nil
@@ -319,7 +331,7 @@ func (o onboarding) journey(ctx context.Context, cc *CheckContext, rec StepRecor
 	credit := int((2*plan.PriceBaisa + 999) / 1000)
 	if !checkStep(rec, onboardID, 3, "a sovereign-admin issues a voucher worth twice the price of the smallest package (POST /api/v1/org/billing/vouchers/issue)", func(ev Evidence) error {
 		body := map[string]any{"credit_omr": credit, "description": "acceptance check " + onboardID + " " + tag,
-			"active": true, "max_redemptions": 1, "plan_tier": strings.ToLower(plan.Slug)}
+			"active": true, "max_redemptions": 1, "plan_tier": plan.ID}
 		ev["credit_omr"] = credit
 		r, err := admin.Do(ctx, http.MethodPost, "/api/v1/org/billing/vouchers/issue", body)
 		if err != nil {

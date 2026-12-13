@@ -2,7 +2,7 @@
 // (issue #3378 DoD 7/8).
 //
 // The Sovereign console's Organizations menu surfaces editor UIs for the
-// commerce catalog (plans / add-ons / bundles / industries / apps). Those
+// commerce catalog (bundles / industries / apps). Those
 // editors ride the EXISTING superadmin-JWT /catalog/admin/* endpoints on
 // the Organization commerce catalog (core/services/catalog/handlers/routes.go:
 // 19-38) — §6 of #3378: "Any new endpoint beyond B1-B3 = FAIL". This file
@@ -20,7 +20,7 @@
 //   PUT    /api/v1/org/commerce/{kind}/{id}       → update
 //   DELETE /api/v1/org/commerce/{kind}/{id}       → delete
 //
-// where {kind} ∈ {plans, addons, bundles, industries, apps}. Reads use
+// where {kind} ∈ {bundles, industries, apps}. Reads use
 // the existing public catalog list endpoints via the Organization gateway — the
 // editors fetch those directly, so no read proxy is added here.
 
@@ -38,10 +38,10 @@ import (
 
 // commerceKinds is the closed set of /catalog/admin/* resource families
 // the editors manage. Anything outside this set is rejected with 404 so
-// the proxy can never be pointed at an arbitrary upstream sub-path.
+// the proxy can never be pointed at an arbitrary upstream sub-path. Plans
+// and add-ons are not in it: they are packages of the committed commerce
+// offer, edited in the BSS offer editor (BSS-108).
 var commerceKinds = map[string]bool{
-	"plans":      true,
-	"addons":     true,
 	"bundles":    true,
 	"industries": true,
 	"apps":       true,
@@ -54,15 +54,15 @@ var commerceKinds = map[string]bool{
 // that exist in the catalog store. On the console host (console.<sovereign>)
 // /api/* proxies to catalyst-api, which — unlike the Organization/marketplace
 // gateway — does not route /api/catalog/* to the catalog service, so the
-// console's old direct GET /api/catalog/plans 404'd even though the
-// storefront showed the plan. This read hop closes that gap (issue #3378
-// — the plans-table 404). No bearer: the catalog list endpoints are public.
+// console's old direct GET /api/catalog/* reads 404'd even though the
+// storefront showed the rows. This read hop closes that gap (issue #3378).
+// No bearer: the catalog list endpoints are public.
 func (h *Handler) HandleOrgCommerceList(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "kind")))
 	if !commerceKinds[kind] {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "unknown-commerce-kind",
-			"detail": "kind must be one of plans, addons, bundles, industries, apps",
+			"detail": "kind must be one of bundles, industries, apps",
 		})
 		return
 	}
@@ -121,7 +121,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 	if !commerceKinds[kind] {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "unknown-commerce-kind",
-			"detail": "kind must be one of plans, addons, bundles, industries, apps",
+			"detail": "kind must be one of bundles, industries, apps",
 		})
 		return
 	}

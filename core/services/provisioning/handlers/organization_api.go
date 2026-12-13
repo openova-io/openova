@@ -121,16 +121,11 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 	if strings.TrimSpace(data.OwnerEmail) == "" {
 		return h.failOrgCreate(ctx, data.ID, slug, "missing owner_email — cannot create an Organization without an owner")
 	}
-	// The plan is never guessed: a catalog that cannot be read now is a retry;
-	// a plan the catalog does not hold goes to catalyst-api as it is, which
-	// refuses it with a sentence.
-	plan, reachable := h.lookupPlanSlug(ctx, data.PlanID)
-	switch {
-	case !reachable && h.CatalogURL != "":
-		return fmt.Errorf("tenant.created %s: the catalog could not be read to resolve the plan %q; the order is sent again", slug, data.PlanID)
-	case !reachable || plan == "":
-		plan = strings.TrimSpace(data.PlanID)
-	}
+	// The plan is never guessed and never looked up: the tenant service stores
+	// the slug of a plan package of the committed offer (the sku without
+	// "plan."), and it goes to catalyst-api as it is, which refuses a plan the
+	// offer does not hold with a sentence.
+	plan := strings.ToLower(strings.TrimSpace(data.PlanID))
 	parentDomain := resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, data.ParentDomain)
 	if pd := strings.ToLower(strings.TrimSpace(data.ParentDomain)); pd != "" && pd != parentDomain {
 		slog.Warn("tenant.created consumer: payload parent_domain is not a served pool zone — fell back to the Sovereign apps pool (#4999)",

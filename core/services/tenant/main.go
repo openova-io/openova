@@ -34,6 +34,9 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	catalogURL := getEnv("CATALOG_URL", "http://catalog.org-services.svc.cluster.local:8082")
+	// BILLING_URL — billing serves the committed commerce offer
+	// (GET /billing/offer), whose plan packages cap a day-2 install.
+	billingURL := getEnv("BILLING_URL", "http://billing.org-services.svc.cluster.local:8085")
 	provisioningURL := getEnv("PROVISIONING_URL", "http://provisioning.org-services.svc.cluster.local:8084")
 	// TENANT_PARENT_DOMAIN — the Sovereign's EFFECTIVE org-pool apps zone
 	// (e.g. "omani.homes"), the SAME env the provisioning service reads. #4821
@@ -92,6 +95,7 @@ func main() {
 		Store:            tenantStore,
 		Producer:         producer,
 		Catalog:          catalogClient,
+		Offer:            catalog.NewOffer(billingURL),
 		ProvisioningURL:  provisioningURL,
 		AppsParentDomain: appsParentDomain,
 		// #4999: served org-pool TLD set (env TENANT_POOL_DOMAINS; nil → the

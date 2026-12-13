@@ -551,11 +551,12 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
   await at('one', 'R15', async () => {
     const cr = (await orgCRs()).find((o) => slugOf(o) === ONE.slug)
     if (!cr) throw new Error(`no Organization object ${ONE.slug}`)
-    const plans = await request.get(mkt('/api/catalog/plans?product=generic'))
-    if (plans.status() !== 200) throw new Error(`GET /api/catalog/plans answered ${plans.status()}`)
-    const all = (await plans.json()) as Array<{ id?: string; slug?: string; name?: string }>
-    const plan = all.find((p) => p.id === saw('79').planId)
-    return { planSlug: str(cr, 'spec.planSlug'), wanted: plan?.slug || plan?.name?.toLowerCase() || '' }
+    // The cart holds the plan as the storefront sends it: the sku of a plan
+    // package of the offer it read, without "plan.". It must be one of them.
+    const s79 = saw('79')
+    const pkg = s79.packages.find((p) => p.sku === `plan.${s79.planId}`)
+    if (!pkg) throw new Error(`the plan "${s79.planId}" of the cart is no plan package of the offer the storefront read (${s79.packages.map((p) => p.sku).join(', ')})`)
+    return { planSlug: str(cr, 'spec.planSlug'), wanted: pkg.sku.slice('plan.'.length) }
   }, false)
   await at('one', '216', async () => {
     await admPage.goto(consoleURL('/organizations'))
@@ -881,7 +882,7 @@ test.describe('the storefront funnel of a customer, twice', () => {
 
   test('R15 funnel plan-slug propagates end-to-end — the chosen plan reaches the provisioned Org.', async () => {
     const s = saw('R15')
-    expect(s.wanted, 'the catalogue plan of the cart').not.toBe('')
+    expect(s.wanted, 'the plan the customer chose').not.toBe('')
     expect(s.planSlug, `the plan of the Organization ${ONE.slug}`).toBe(s.wanted)
   })
 

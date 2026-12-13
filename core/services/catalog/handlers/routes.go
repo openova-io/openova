@@ -13,11 +13,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /catalog/industries", h.ListIndustries)
 	mux.HandleFunc("GET /catalog/bundles", h.ListBundles)
 	mux.HandleFunc("GET /catalog/bundles/{slug}", h.GetBundle)
-	mux.HandleFunc("GET /catalog/plans", h.ListPlans)
-	mux.HandleFunc("GET /catalog/addons", h.ListAddOns)
 	// #4525 — the Sovereign's REAL configured regions (CATALYST_CONFIGURED_REGIONS)
 	// so the marketplace BCP picker never offers a region the Sovereign
-	// cannot honor. Public, read-only — same tier as /catalog/plans.
+	// cannot honor. Public, read-only — same tier as /catalog/apps.
 	mux.HandleFunc("GET /catalog/regions", h.ListRegions)
 
 	// Admin — mutating operations (require superadmin JWT).
@@ -34,12 +32,6 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /catalog/admin/bundles", h.CreateBundle)
 	mux.HandleFunc("PUT /catalog/admin/bundles/{id}", h.UpdateBundle)
 	mux.HandleFunc("DELETE /catalog/admin/bundles/{id}", h.DeleteBundle)
-	mux.HandleFunc("POST /catalog/admin/plans", h.CreatePlan)
-	mux.HandleFunc("PUT /catalog/admin/plans/{id}", h.UpdatePlan)
-	mux.HandleFunc("DELETE /catalog/admin/plans/{id}", h.DeletePlan)
-	mux.HandleFunc("POST /catalog/admin/addons", h.CreateAddOn)
-	mux.HandleFunc("PUT /catalog/admin/addons/{id}", h.UpdateAddOn)
-	mux.HandleFunc("DELETE /catalog/admin/addons/{id}", h.DeleteAddOn)
 
 	return mux
 }

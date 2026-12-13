@@ -43,8 +43,6 @@ function renderDirectory(orgs: readonly OrgRow[]) {
   // Section-nav targets — register stubs so the directory's <Link>s
   // resolve at render.
   const sectionPaths = [
-    '/organizations/commerce/plans',
-    '/organizations/commerce/addons',
     '/organizations/commerce/bundles',
     '/organizations/commerce/industries',
     '/organizations/commerce/apps',

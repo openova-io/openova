@@ -24,9 +24,6 @@ routes:
   - {component: billing, method: POST, path: "/billing/vouchers/issue", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: POST, path: "/billing/vouchers/redeem-preview", today: N, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: billing, method: DELETE, path: "/billing/vouchers/revoke/{code}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalog, method: POST, path: "/catalog/admin/addons", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalog, method: DELETE, path: "/catalog/admin/addons/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalog, method: PUT, path: "/catalog/admin/addons/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: POST, path: "/catalog/admin/apps", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: DELETE, path: "/catalog/admin/apps/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: PUT, path: "/catalog/admin/apps/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -37,9 +34,6 @@ routes:
   - {component: catalog, method: POST, path: "/catalog/admin/industries", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: DELETE, path: "/catalog/admin/industries/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalog, method: PUT, path: "/catalog/admin/industries/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalog, method: POST, path: "/catalog/admin/plans", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalog, method: DELETE, path: "/catalog/admin/plans/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalog, method: PUT, path: "/catalog/admin/plans/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/auth/pin/issue", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/auth/pin/verify", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: DELETE, path: "/api/v1/auth/session", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}

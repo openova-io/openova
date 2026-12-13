@@ -164,7 +164,9 @@ import { VouchersPage as BillingVouchersPage } from '@/pages/sovereign/bss/Vouch
 import { OrganizationsDirectoryPage } from '@/pages/sovereign/organizations/OrganizationsDirectoryPage'
 // Organizations commerce editors (issue #3378 DoD 7/8) — one kind-aware
 // editor over the EXISTING /catalog/admin/* endpoints, mounted at
-// /organizations/commerce/{plans,addons,bundles,industries,apps}.
+// /organizations/commerce/{bundles,industries,apps}. Plans and add-ons are
+// packages of the committed commerce offer, edited in the BSS offer editor
+// (BSS-108).
 import { CommerceEditorPage } from '@/pages/sovereign/organizations/CommerceEditorPage'
 // Org detail (issue #3378 §4) — identity card + consumption panel +
 // Enter-org button (sub-orgs only). Wires the dead data-href-todo.
@@ -1887,7 +1889,7 @@ const consoleOrgDomainsRoute = createRoute({
 
 /* Commerce editors (issue #3378 DoD 7/8) — one CommerceEditorPage per
  * kind over the EXISTING /catalog/admin/* endpoints. */
-const COMMERCE_KINDS = ['plans', 'addons', 'bundles', 'industries', 'apps'] as const
+const COMMERCE_KINDS = ['bundles', 'industries', 'apps'] as const
 const consoleOrgCommerceRoutes = COMMERCE_KINDS.map((kind) =>
   createRoute({
     getParentRoute: () => consoleLayoutRoute,

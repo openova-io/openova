@@ -15,99 +15,6 @@ import (
 	"github.com/openova-io/openova/core/services/catalog/store"
 )
 
-// TestExpectedSandboxPlans_Shape locks the Sandbox plan triple shipped
-// alongside PR #1633's Sandbox seedApp. Marketplace checkout dies with
-// "plan_id not found" the moment any of these slugs drift from
-// sandbox-{free,pro,ent}, and the sandbox-orchestrator (#1639) can't
-// derive spec.quota when IncludedQuotas lacks concurrent_sessions,
-// agents, or storage_gb. Test guards the contract on both ends.
-func TestExpectedSandboxPlans_Shape(t *testing.T) {
-	plans := expectedSandboxPlans()
-	wantSlugs := []string{"sandbox-free", "sandbox-pro", "sandbox-ent"}
-	if len(plans) != len(wantSlugs) {
-		t.Fatalf("expectedSandboxPlans count = %d, want %d", len(plans), len(wantSlugs))
-	}
-	bySlug := make(map[string]int, len(plans))
-	for i, p := range plans {
-		bySlug[p.Slug] = i
-	}
-	for _, slug := range wantSlugs {
-		if _, ok := bySlug[slug]; !ok {
-			t.Errorf("expected plan slug %q missing from expectedSandboxPlans", slug)
-		}
-	}
-
-	// Every Sandbox plan MUST carry ProductSlug="sandbox" so the
-	// marketplace plan-picker can filter by app. An empty ProductSlug
-	// would surface the row as a generic compute tier next to S/M/L/XL.
-	for _, p := range plans {
-		if p.ProductSlug != "sandbox" {
-			t.Errorf("plan %q ProductSlug = %q, want %q", p.Slug, p.ProductSlug, "sandbox")
-		}
-	}
-
-	// Every Sandbox plan MUST carry the three quota keys the
-	// orchestrator consumes. Missing knobs would silently degrade to
-	// orchestrator defaults — paid tiers would inherit free-tier
-	// resources, the bug we shipped this PR to fix.
-	requiredQuota := []string{"concurrent_sessions", "agents", "storage_gb", "byos"}
-	for _, p := range plans {
-		if p.IncludedQuotas == nil {
-			t.Errorf("plan %q IncludedQuotas is nil", p.Slug)
-			continue
-		}
-		for _, key := range requiredQuota {
-			if _, ok := p.IncludedQuotas[key]; !ok {
-				t.Errorf("plan %q IncludedQuotas missing %q", p.Slug, key)
-			}
-		}
-		if p.IncludedQuotas["byos"] != "true" {
-			t.Errorf("plan %q byos = %q, want %q", p.Slug, p.IncludedQuotas["byos"], "true")
-		}
-	}
-
-	// Price ladder: Free=0, Pro=9, Ent=49 OMR/mo — in baisa, the field the
-	// money is computed from (#6971). Locked in so a future "Sandbox Lite"
-	// swap doesn't silently dump the founder's pricing intent.
-	priceBySlug := map[string]int{}
-	for _, p := range plans {
-		priceBySlug[p.Slug] = p.PriceBaisa
-	}
-	wantPrices := map[string]int{"sandbox-free": 0, "sandbox-pro": 9000, "sandbox-ent": 49000}
-	for slug, want := range wantPrices {
-		if got := priceBySlug[slug]; got != want {
-			t.Errorf("plan %q PriceBaisa = %d, want %d", slug, got, want)
-		}
-	}
-
-	// Quota ladder: Free → 1/1/5, Pro → 3/6/50, Ent → 0(unlimited)/6/500.
-	wantQuotas := map[string]map[string]string{
-		"sandbox-free": {"concurrent_sessions": "1", "agents": "1", "storage_gb": "5"},
-		"sandbox-pro":  {"concurrent_sessions": "3", "agents": "6", "storage_gb": "50"},
-		"sandbox-ent":  {"concurrent_sessions": "0", "agents": "6", "storage_gb": "500"},
-	}
-	for slug, want := range wantQuotas {
-		got := plans[bySlug[slug]].IncludedQuotas
-		for k, v := range want {
-			if got[k] != v {
-				t.Errorf("plan %q quota %q = %q, want %q", slug, k, got[k], v)
-			}
-		}
-	}
-
-	// Exactly one plan must carry Popular=true; that's the marketplace
-	// plan picker's default selection. Pro is the intended default.
-	popular := []string{}
-	for _, p := range plans {
-		if p.Popular {
-			popular = append(popular, p.Slug)
-		}
-	}
-	if len(popular) != 1 || popular[0] != "sandbox-pro" {
-		t.Errorf("popular Sandbox plan want [sandbox-pro], got %v", popular)
-	}
-}
-
 // TestDeployableAppSlugs_StalwartEnabledOpenclawRetired asserts that
 // stalwart-mail IS deployable (the generic provisioning generator emits its
 // HelmRelease overlay, #4307) and that openclaw and newapi are NOT (#10245):
@@ -286,7 +193,7 @@ func differingFields(t *testing.T, got, want store.App) []string {
 // rows equal the hand rows of main: wordpress (bp-wordpress-tenant) and stalwart-mail (bp-stalwart-tenant)
 // reach the storefront exactly as main sold them, in every field the
 // storefront and provisioning read — name, Blueprint, deployable, featured, the
-// chart, the sizes, the dependencies — and with the same plans and prices.
+// chart, the sizes, the dependencies.
 func TestGeneratedStorefrontEqualsMainForTheRowsThatStay(t *testing.T) {
 	sold := readStorefrontOnMain(t)
 	generated := generatedBySlug(t)
@@ -308,25 +215,6 @@ func TestGeneratedStorefrontEqualsMainForTheRowsThatStay(t *testing.T) {
 		if diff := differingFields(t, app, want.App); len(diff) > 0 {
 			t.Errorf("%s differs from the row main sold:\n  %s", want.App.Slug, strings.Join(diff, "\n  "))
 		}
-	}
-
-	// Plans and prices: main scoped no plan to either product, so both are
-	// priced by the generic plans. A plan scoped to one of them would change
-	// the price the storefront shows.
-	plans := append(seedPlanRows(), expectedSandboxPlans()...)
-	generic := 0
-	for _, p := range plans {
-		if p.ProductSlug == "" {
-			generic++
-		}
-		for _, r := range sold.RowsThatStay {
-			if p.ProductSlug == r.App.Slug {
-				t.Errorf("plan %q is scoped to %s; on main no plan was, so its price changed", p.Slug, r.App.Slug)
-			}
-		}
-	}
-	if generic == 0 {
-		t.Fatal("no generic plan is seeded — the staying products would have no price at all")
 	}
 }
 

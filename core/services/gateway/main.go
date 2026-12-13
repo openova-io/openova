@@ -102,11 +102,9 @@ func apiRoutes(u upstreams) []Route {
 		{PathPrefix: "/api/catalog/apps", Upstream: catalogURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/catalog/industries", Upstream: catalogURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/catalog/bundles", Upstream: catalogURL, StripPrefix: "/api", Public: true},
-		{PathPrefix: "/api/catalog/plans", Upstream: catalogURL, StripPrefix: "/api", Public: true},
-		{PathPrefix: "/api/catalog/addons", Upstream: catalogURL, StripPrefix: "/api", Public: true},
 		// #4525 — the Sovereign's REAL configured regions, so the marketplace
 		// funnel BCP picker fetches a live region set instead of hardcoded
-		// Hetzner names. Public (the picker renders pre-auth, like plans/addons).
+		// Hetzner names. Public (the picker renders before sign-in).
 		{PathPrefix: "/api/catalog/regions", Upstream: catalogURL, StripPrefix: "/api", Public: true},
 		// Catalog admin (requires auth).
 		{PathPrefix: "/api/catalog/admin/", Upstream: catalogURL, StripPrefix: "/api", Public: false},
@@ -130,19 +128,16 @@ func apiRoutes(u upstreams) []Route {
 		// any session, from the marketplace's own origin.
 		{PathPrefix: "/api/provisioning/console-ready", Upstream: provisioningURL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/provisioning/", Upstream: provisioningURL, StripPrefix: "/api", Public: false},
-		// Billing (mixed — public list of plans/addons/redeem-preview for
-		// the marketplace landing + /redeem flow; everything else requires
+		// Billing (mixed — public redeem-preview, quote and offer for the
+		// marketplace landing + /redeem flow; everything else requires
 		// auth). There is no card-processor callback: /api/billing/webhook
 		// falls to the authenticated catch-all and billing no longer serves it.
 		// D29 fix 2026-05-16: /redeem?code=XXX page calls
 		// /api/billing/vouchers/redeem-preview unauthenticated per
 		// docs/FRANCHISE-MODEL.md §3; the catch-all entry was returning
 		// 401 and breaking the entire voucher-redeem zero-touch flow.
-		// Plans + addons must also be public so the marketplace landing
-		// can render pricing without a session.
+		// Prices come from the offer below, not from plan or add-on lists.
 		{PathPrefix: "/api/billing/vouchers/redeem-preview", Upstream: billingURL, StripPrefix: "/api", Public: true},
-		{PathPrefix: "/api/billing/plans", Upstream: billingURL, StripPrefix: "/api", Public: true},
-		{PathPrefix: "/api/billing/addons", Upstream: billingURL, StripPrefix: "/api", Public: true},
 		// #6971 — POST /billing/quote prices a cart without creating an
 		// order; the marketplace /review page calls it before sign-in so its
 		// total is the server's, not client-side arithmetic.

@@ -56,6 +56,15 @@ var reservedSlugs = func() map[string]bool {
 	return m
 }()
 
+// planSlug is the form an Organization's plan field is stored in: the slug
+// of a plan package of the committed offer, trimmed and lower-cased. A
+// caller that sends the package sku ("plan.m") is stored as its slug ("m").
+// The install's capacity check refuses a stored value that is not the slug
+// of a plan of the offer (409 plan-unknown).
+func planSlug(planID string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(planID)), catalog.PlanPrefix)
+}
+
 // validTenantSlug returns true iff s is a safe tenant slug that is not
 // reserved.
 func validTenantSlug(s string) bool {
@@ -77,6 +86,10 @@ type Handler struct {
 	// endpoints return 501. Provisioning-time creation does not need it
 	// because the marketplace already validated capacity at checkout.
 	Catalog *catalog.Client
+	// Offer reads the committed commerce offer from billing: the plan
+	// packages whose shape caps a day-2 install. An Organization's plan
+	// field holds the slug of one of them (the sku without "plan.").
+	Offer *catalog.Offer
 	// ProvisioningURL is the internal base URL for provisioning-service
 	// (e.g. http://provisioning.org-services.svc.cluster.local:8084). Tenant calls
 	// it directly for day-2 install/uninstall so the pipeline works even
@@ -219,19 +232,22 @@ const statusPendingPayment = "pending_payment"
 // store. Decoded with encoding/json defaults (no DisallowUnknownFields), so
 // a newer storefront talking to an older server is ignored, never 400'd.
 type createOrgRequest struct {
-	Slug     string   `json:"slug"`
-	Name     string   `json:"name"`
-	OrgType  string   `json:"org_type"`
-	Industry string   `json:"industry"`
-	PlanID   string   `json:"plan_id"`
-	Apps     []string `json:"apps"`
-	// AddOns is the cart's ONE add-on list: catalog add-on ids, or BSS
-	// add-on SKUs ("addon.backup") when the Add-ons step offered the
-	// package's optional features (#6971). Kept verbatim on the store.Tenant record.
+	Slug     string `json:"slug"`
+	Name     string `json:"name"`
+	OrgType  string `json:"org_type"`
+	Industry string `json:"industry"`
+	// PlanID is the slug of the chosen plan package of the committed offer
+	// (the package sku without "plan.", e.g. "m"). It is stored trimmed and
+	// lower-cased; empty means no plan (no cap).
+	PlanID string   `json:"plan_id"`
+	Apps   []string `json:"apps"`
+	// AddOns is the cart's ONE add-on list: BSS add-on SKUs
+	// ("addon.backup") when the Add-ons step offered the package's optional
+	// features (#6971). Kept verbatim on the store.Tenant record.
 	AddOns []string `json:"addons"`
 	// PackageSKU — #6971 item 8. The BSS package sku ("plan.m") the
-	// storefront sends beside `plan_id` (which stays the catalog plan id
-	// billing resolves). Persisted so the Organization CR minted on launch
+	// storefront sends beside `plan_id` (the same plan's slug). Persisted
+	// so the Organization CR minted on launch
 	// carries spec.commerce.packageSKU. Tolerated empty (legacy deck, older
 	// clients) — then no commerce block is minted.
 	PackageSKU string `json:"package_sku"`
@@ -378,7 +394,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		Industry:     body.Industry,
 		OwnerID:      userID,
 		OwnerEmail:   ownerEmail,
-		PlanID:       body.PlanID,
+		PlanID:       planSlug(body.PlanID),
 		Apps:         body.Apps,
 		AddOns:       body.AddOns,
 		AppConfigs:   body.AppConfigs,
@@ -948,52 +964,96 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body struct {
-		Name          *string  `json:"name"`
-		OrgType       *string  `json:"org_type"`
-		Industry      *string  `json:"industry"`
-		PlanID        *string  `json:"plan_id"`
-		Apps          []string `json:"apps"`
-		AddOns        []string `json:"addons"`
-		Subdomain     *string  `json:"subdomain"`
-		CustomDomains []string `json:"custom_domains"`
-	}
+	var body orgUpdate
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 
-	// Apply partial updates.
-	if body.Name != nil {
-		existing.Name = *body.Name
+	// A refused update answers here and the store is never written.
+	if !h.applyOrgUpdate(r.Context(), w, existing, body) {
+		return
 	}
-	if body.OrgType != nil {
-		existing.OrgType = *body.OrgType
-	}
-	if body.Industry != nil {
-		existing.Industry = *body.Industry
-	}
-	if body.PlanID != nil {
-		existing.PlanID = *body.PlanID
-	}
-	if body.Apps != nil {
-		existing.Apps = body.Apps
-	}
-	if body.AddOns != nil {
-		existing.AddOns = body.AddOns
-	}
-	if body.Subdomain != nil {
-		existing.Subdomain = *body.Subdomain
-	}
-	if body.CustomDomains != nil {
-		existing.CustomDomains = body.CustomDomains
-	}
-
 	if err := h.Store.UpdateTenant(r.Context(), id, existing); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
 	}
 	respond.OK(w, existing)
+}
+
+// orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
+// field is left as stored.
+type orgUpdate struct {
+	Name          *string  `json:"name"`
+	OrgType       *string  `json:"org_type"`
+	Industry      *string  `json:"industry"`
+	PlanID        *string  `json:"plan_id"`
+	Apps          []string `json:"apps"`
+	AddOns        []string `json:"addons"`
+	Subdomain     *string  `json:"subdomain"`
+	CustomDomains []string `json:"custom_domains"`
+}
+
+// applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns
+// false, having answered the request, when the update must not be written.
+// A non-empty plan_id is checked against the committed offer BEFORE any field
+// is applied, so a refusal leaves t as stored:
+//
+//   - a value that is not a plan of the offer answers 422 plan-unknown;
+//   - an offer that cannot be read answers 502;
+//   - a plan of the offer is stored as its slug ("plan.m" and "m" store "m").
+//
+// This is the way to give a plan to a row that holds an old catalog id and no
+// package_sku (the 409 plan-unknown of an install names it).
+func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
+	planID := t.PlanID
+	if body.PlanID != nil {
+		planID = planSlug(*body.PlanID)
+		if planID != "" {
+			if h.Offer == nil {
+				slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
+				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+				return false
+			}
+			pkg, err := h.Offer.PlanBySlug(ctx, planID)
+			if err != nil {
+				slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
+				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+				return false
+			}
+			if pkg == nil {
+				respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
+					"error":   "plan-unknown",
+					"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
+				})
+				return false
+			}
+		}
+	}
+
+	if body.Name != nil {
+		t.Name = *body.Name
+	}
+	if body.OrgType != nil {
+		t.OrgType = *body.OrgType
+	}
+	if body.Industry != nil {
+		t.Industry = *body.Industry
+	}
+	t.PlanID = planID
+	if body.Apps != nil {
+		t.Apps = body.Apps
+	}
+	if body.AddOns != nil {
+		t.AddOns = body.AddOns
+	}
+	if body.Subdomain != nil {
+		t.Subdomain = *body.Subdomain
+	}
+	if body.CustomDomains != nil {
+		t.CustomDomains = body.CustomDomains
+	}
+	return true
 }
 
 // DeleteOrg soft-deletes an organization (owner only).

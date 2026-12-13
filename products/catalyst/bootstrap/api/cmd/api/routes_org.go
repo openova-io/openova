@@ -150,8 +150,9 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// the EXISTING public /catalog/{kind} list endpoints through
 	// catalyst-api too (HandleOrgCommerceList) — on the console host
 	// /api/catalog/* doesn't route to the catalog service the way the
-	// Organization gateway does, so a bare GET /api/catalog/plans 404'd even
-	// though the plan existed (issue #3378 plans-table 404).
+	// Organization gateway does, so a bare GET /api/catalog/bundles 404'd even
+	// though the bundle existed (issue #3378). Plans and add-ons are packages
+	// of the committed commerce offer, not catalog kinds (BSS-108).
 	// #3383: canonical `/api/v1/org/commerce/*`; legacy aliased.
 	rg.Get("/api/v1/org/commerce/{kind}", h.HandleOrgCommerceList)
 	rg.Post("/api/v1/org/commerce/{kind}", h.HandleOrgCommerceCreate)

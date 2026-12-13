@@ -223,26 +223,20 @@ func TestTenantCreated_TheRequestCarriesTheOrder(t *testing.T) {
 	}
 }
 
-// TestTenantCreated_ThePlanIsNeverGuessed — a catalog that cannot be read is
-// a retry with no call; a plan the catalog does not hold goes to catalyst-api
-// as it is (catalyst-api refuses it), never as "s".
+// TestTenantCreated_ThePlanIsNeverGuessed — the stored plan is the slug of a
+// plan package of the offer and goes to catalyst-api as it is (trimmed,
+// lower-cased), with no catalog consulted: an unreadable catalog changes
+// nothing, and a plan the offer does not hold goes as it is (catalyst-api
+// refuses it), never as "s".
 func TestTenantCreated_ThePlanIsNeverGuessed(t *testing.T) {
 	h, api, _ := apiHarness(t, http.StatusUnprocessableEntity, `{"error":"unknown-plan","detail":"plan refused"}`)
 	h.CatalogURL = "http://127.0.0.1:1"
 	p := orderPayload
 	p.PlanID = "8d1f-unknown-uuid"
-	if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err == nil || len(api.calls()) != 0 {
-		t.Fatalf("an unreadable catalog: err = %v, calls = %d; want a retry and no call", err, len(api.calls()))
-	}
-	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `[{"id":"uuid-of-l","slug":"l"}]`)
-	}))
-	defer catalog.Close()
-	h.CatalogURL = catalog.URL
 	if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err != nil {
 		t.Fatalf("a refused plan is acked: %v", err)
 	}
-	p.PlanID = "uuid-of-l"
+	p.PlanID = " L "
 	_ = h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p))
 	calls := api.calls()
 	if len(calls) != 2 || calls[0].body["planSlug"] != "8d1f-unknown-uuid" || calls[1].body["planSlug"] != "l" {

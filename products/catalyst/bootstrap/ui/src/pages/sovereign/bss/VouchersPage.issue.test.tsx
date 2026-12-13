@@ -53,22 +53,13 @@ vi.mock('@/lib/bss.api', () => ({
   voucherStatus: () => 'active',
 }))
 
-// Row 72 — the Plan-tier select is fed by the commerce plans list. Two
-// generic tiers + one product-scoped tier (which the #3156 guard must
-// exclude from the picker).
+// Row 72 — the Plan-tier select is fed by the plan packages of the
+// committed commerce offer (BSS-108), in the offer's own order.
 vi.mock('@/lib/commerce.api', () => ({
-  listPlans: () =>
+  listOfferPlans: () =>
     Promise.resolve([
-      { slug: 'm', name: 'M', price_omr: 9, sort_order: 2, features: [] },
-      { slug: 's', name: 'S', price_omr: 5, sort_order: 1, features: [] },
-      {
-        slug: 'agenity-s',
-        name: 'Agenity S',
-        price_omr: 3,
-        sort_order: 9,
-        product_slug: 'agenity',
-        features: [],
-      },
+      { sku: 'plan.s', slug: 's', name: 'S', price_month: '2.490' },
+      { sku: 'plan.m', slug: 'm', name: 'M', price_month: '4.490' },
     ]),
 }))
 
@@ -180,7 +171,7 @@ describe('IssueVoucherModal — rows 73/74', () => {
 })
 
 describe('IssueVoucherModal — row 72 plan tier', () => {
-  it('renders the Plan-tier select fed by the commerce plans list, sorted, generic-only', async () => {
+  it('renders the Plan-tier select fed by the plan packages of the offer, in its order, priced as published', async () => {
     renderPage()
     openIssueModal()
     const select = screen.getByTestId(
@@ -189,12 +180,9 @@ describe('IssueVoucherModal — row 72 plan tier', () => {
     // Fetched options land async — wait for S + M.
     await waitFor(() => expect(select.options.length).toBe(3))
     expect(select.options[0].value).toBe('') // Any plan (credit only)
-    expect(select.options[1].value).toBe('s') // sort_order wins over fetch order
+    expect(select.options[1].value).toBe('s') // the offer's order
     expect(select.options[2].value).toBe('m')
-    // #3156 guard — the product-scoped plan never enters the picker.
-    expect(
-      Array.from(select.options).some((o) => o.value === 'agenity-s'),
-    ).toBe(false)
+    expect(select.options[2].textContent).toBe('M — 4.490 OMR/mo')
   })
 
   it('submits the chosen plan slug as plan_tier', async () => {

@@ -10,7 +10,7 @@ import (
 )
 
 // priceListSovereign answers as the hosts of sov.test do: the price book on
-// chargeback, the plan deck and the quote on marketplace. It keeps every
+// chargeback and the quote on marketplace. It keeps every
 // request as "<host> <method> <path>". The price book answers docStatus, or,
 // when docStatuses is set, one status after the other in turn, as two regions
 // behind one address do; it sends the CORS header the storefront needs unless
@@ -27,12 +27,9 @@ type priceListSovereign struct {
 	quoteBody              map[string]any
 }
 
-const priceListPlans = `[
-  {"id":"sb-free","slug":"sandbox-free","product_slug":"sandbox","price_baisa":0},
-  {"id":"id-m","slug":"m","price_baisa":4490},
-  {"id":"id-s","slug":"s","price_baisa":2490}]`
-
-const priceListDoc = `{"currency":"OMR","packages":[{"sku":"plan.s","price_month":"2.490"},{"sku":"plan.m","price_month":"4.490"}]}`
+// The cheapest plan package is not the first one, and a package that is not a
+// plan costs less than every plan.
+const priceListDoc = `{"currency":"OMR","packages":[{"sku":"plan.m","price_month":"4.490"},{"sku":"addon.backup","price_month":"0.500"},{"sku":"plan.s","price_month":"2.490"}]}`
 
 func (f *priceListSovereign) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.seen = append(f.seen, r.Host+" "+r.Method+" "+r.URL.RequestURI())
@@ -54,8 +51,6 @@ func (f *priceListSovereign) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.StatusBadGateway:
 			_, _ = io.WriteString(w, "<html>502 Bad Gateway</html>")
 		}
-	case "marketplace.sov.test /api/catalog/plans":
-		_, _ = io.WriteString(w, priceListPlans)
 	case "marketplace.sov.test /api/billing/quote":
 		if err := json.NewDecoder(r.Body).Decode(&f.quoteBody); err != nil {
 			f.t.Errorf("quote body: %v", err)
@@ -94,15 +89,18 @@ func TestPriceListCheck(t *testing.T) {
 		name, doc, quote, fail string
 		docStatus, quoteStatus int
 	}{
-		{"published, refused", priceListDoc, `{"error":"package-required"}`, "", 200, 409},
 		{"published, priced from the document", priceListDoc, `{"amount_baisa":2490}`, "", 200, 200},
+		// The storefront always sends the package: a refusal of its own quote
+		// is a storefront that cannot sell the cheapest plan.
+		{"published, the storefront's quote refused", priceListDoc, `{"error":"package-required"}`, `the storefront's quote of plan.s answered HTTP 409 "package-required"`, 200, 409},
 		// #7909 — the engine ships a default offer: publishing nothing fails,
 		// whatever the catalog answers (a fresh installation passed here while
 		// its storefront showed an old built-in deck).
 		{"none: 404, the catalog answers", "", `{"amount_baisa":2490,"price_source":"catalog"}`, "publishes no package on any of 12 connections", 404, 200},
 		{"none: an empty list, the catalog answers", `{"packages":[]}`, `{"amount_baisa":2490}`, "publishes no package on any of 12 connections", 200, 200},
-		{"published, priced from another list", priceListDoc, `{"amount_baisa":3000}`, "the quote of plan id-s is 3000 baisa and the price book shows 2.490 for plan.s", 200, 200},
-		{"published, the plan is not listed", `{"packages":[{"sku":"plan.m","price_month":"4.490"}]}`, `{"amount_baisa":2490}`, "does not list plan.s", 200, 200},
+		{"published, priced from another list", priceListDoc, `{"amount_baisa":3000}`, "the storefront's quote of plan.s is 3000 baisa and the price book shows 2.490 for it", 200, 200},
+		{"published, no plan package", `{"packages":[{"sku":"addon.backup","price_month":"0.500"}]}`, `{"amount_baisa":500}`, "publishes no plan package", 200, 200},
+		{"published, a price that cannot be read", `{"packages":[{"sku":"plan.s","price_month":"2,490"}]}`, `{"amount_baisa":2490}`, "package plan.s in https://chargeback.sov.test/api/v1/public/packages", 200, 200},
 		{"published, an outage", priceListDoc, `{"error":"prices unavailable"}`, "answered HTTP 503", 200, 503},
 		{"published, refused with another reason", priceListDoc, `{"error":"plan not found"}`, "answered HTTP 409", 200, 409},
 		{"none, refused", "", `{"error":"package-required"}`, "publishes no package", 404, 409},
@@ -122,27 +120,25 @@ func TestPriceListCheck(t *testing.T) {
 }
 
 func TestPriceListRequests(t *testing.T) {
-	f := &priceListSovereign{docStatus: 200, doc: priceListDoc, quoteStatus: 409, quote: `{"error":"package-required"}`}
+	f := &priceListSovereign{docStatus: 200, doc: priceListDoc, quoteStatus: 200, quote: `{"amount_baisa":2490}`}
 	r := priceListRun(t, f, priceListD01())
 	var want []string
 	for i := 0; i < priceListSamples; i++ {
 		want = append(want, "chargeback.sov.test GET /api/v1/public/packages")
 	}
-	want = append(want,
-		"marketplace.sov.test GET /api/catalog/plans?product=generic",
-		"marketplace.sov.test POST /api/billing/quote",
-	)
+	want = append(want, "marketplace.sov.test POST /api/billing/quote")
 	if strings.Join(f.seen, "\n") != strings.Join(want, "\n") {
 		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(f.seen, "\n"), strings.Join(want, "\n"))
 	}
-	// The cheapest plan without a product, and the storefront's body for a cart
-	// that holds only that plan: no package_sku.
+	// The cheapest plan package of the price book, and the storefront's body
+	// for a cart that holds only that plan (core/marketplace quote.ts): the
+	// sku as package_sku, the sku without "plan." as plan_id.
 	b, _ := json.Marshal(f.quoteBody)
-	if string(b) != `{"addons":[],"apps":[],"overage_mode":"capped","plan_id":"id-s","topology":"single-region"}` {
+	if string(b) != `{"addons":[],"apps":[],"overage_mode":"capped","package_sku":"plan.s","plan_id":"s","topology":"single-region"}` {
 		t.Errorf("quote body = %s", b)
 	}
 	ev := r.run.Steps[len(r.run.Steps)-1].Evidence
-	if ev["state"] != "published" || ev["document_price_month"] != "2.490" || ev["quote_status"] != 409 || ev["package_sku"] != "plan.s" {
+	if ev["state"] != "published" || ev["document_price_month"] != "2.490" || ev["quote_status"] != 200 || ev["package_sku"] != "plan.s" || ev["plan_id"] != "s" {
 		t.Errorf("evidence = %v", ev)
 	}
 	// Without the name of the Sovereign the check asks nothing and fails.
@@ -171,7 +167,7 @@ func TestPriceListEveryRegion(t *testing.T) {
 		{"one region in twelve", []int{200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 503}, false, "11 answered the packages, 1 HTTP 503"},
 		{"the storefront may not read it", []int{200}, true, "12 no Access-Control-Allow-Origin for https://marketplace.sov.test"},
 	} {
-		f := &priceListSovereign{docStatuses: c.statuses, noCORS: c.noCORS, doc: priceListDoc, quoteStatus: 409, quote: `{"error":"package-required"}`}
+		f := &priceListSovereign{docStatuses: c.statuses, noCORS: c.noCORS, doc: priceListDoc, quoteStatus: 200, quote: `{"amount_baisa":2490}`}
 		r := priceListRun(t, f, priceListD01())
 		got := r.run.Checks[0]
 		switch {

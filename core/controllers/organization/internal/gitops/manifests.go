@@ -85,8 +85,8 @@ type Inputs struct {
 	// a retired "flexi" renders as S in grow mode, EffectivePlan) the customer
 	// purchased — the SINGLE truth-source for the resource cap that
 	// materializes on the Org boundary namespace (Workstream B, #4292 /
-	// EPIC #4293). Resolved from the plan UUID via catalog `resolvePlanSlug`
-	// at the two CR-minting emitters (funnel + BSS) and carried on the
+	// EPIC #4293). Stored as the slug by the tenant service, sent as it is by
+	// the two CR-minting emitters (funnel + BSS) and carried on the
 	// Organization CR `spec.planSlug`. Drives planQuotaIn(Offer, ...): the
 	// ResourceQuota + LimitRange the org-controller co-renders on the `<slug>`
 	// host namespace. Empty or unknown is the offer's smallest package so a
