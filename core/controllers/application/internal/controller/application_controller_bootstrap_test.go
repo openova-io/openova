@@ -16,11 +16,85 @@ import (
 	"context"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 )
+
+// continuumWrites lists every write the fake API received on continuums.
+func continuumWrites(t *testing.T, r *Reconciler) []string {
+	t.Helper()
+	dyn, ok := r.Dynamic.(*dynamicfake.FakeDynamicClient)
+	if !ok {
+		t.Fatalf("reconciler dynamic client is %T, want the fake", r.Dynamic)
+	}
+	var out []string
+	for _, a := range dyn.Actions() {
+		switch a.GetVerb() {
+		case "get", "list", "watch":
+			continue
+		}
+		if a.GetResource().Resource == ContinuumResource {
+			out = append(out, a.GetVerb()+" "+a.GetNamespace())
+		}
+	}
+	return out
+}
+
+// TestReconcile_OrgApp_LeavesTheAPICreatedContinuum — ADR-0027 R8: neither a
+// non-DR reconcile nor the deletion of an Org Application deletes or writes a
+// Continuum through the API; a `dr-<app>` of the time before ADR-0015 D8 is
+// left as it is.
+func TestReconcile_OrgApp_LeavesTheAPICreatedContinuum(t *testing.T) {
+	bp := makeBlueprintDRTopology("bp-sso-bridge", "1.0.0", "mgmt", []string{"mgmt-A", "mgmt-B"})
+	env := makeEnv("acme-prod", "acme", "prod")
+	org := makeOrg("acme")
+	app := makeApp("acme", "sso-bridge", "acme-prod", "bp-sso-bridge", "1.0.0",
+		"single-region", []string{"hetzner-fsn-rtz-prod"}, nil)
+	legacy := makeContinuumCR("acme", ContinuumNameFor("sso-bridge"), "sso-bridge", "hetzner-fsn-rtz-prod", 0)
+	fg := newFakeGitea()
+	fg.orgsExist["acme"] = true
+	r := newReconciler(t, fg, app, env, org, bp, legacy)
+
+	present := func(step string) {
+		t.Helper()
+		if _, err := r.Dynamic.Resource(ContinuumGVR).Namespace("acme").
+			Get(context.Background(), "dr-sso-bridge", metav1.GetOptions{}); err != nil {
+			t.Fatalf("%s: the API-created Continuum must be left as it is: %v", step, err)
+		}
+		if w := continuumWrites(t, r); len(w) != 0 {
+			t.Fatalf("%s: the controller must write no Continuum, got %v", step, w)
+		}
+	}
+
+	reconcileFromCluster(t, r, "acme", "sso-bridge")
+	present("non-DR reconcile")
+
+	got := readApp(t, r, "acme", "sso-bridge")
+	if !hasFinalizer(got, FinalizerName) {
+		t.Fatal("first pass should add the controller finalizer")
+	}
+	now := metav1.Now()
+	got.SetDeletionTimestamp(&now)
+	if _, err := r.Dynamic.Resource(ApplicationGVR).Namespace("acme").
+		Update(context.Background(), got, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("set deletion timestamp: %v", err)
+	}
+	reconcileFromCluster(t, r, "acme", "sso-bridge")
+	after, err := r.Dynamic.Resource(ApplicationGVR).Namespace("acme").
+		Get(context.Background(), "sso-bridge", metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		t.Fatalf("read app after delete: %v", err)
+	case hasFinalizer(after, FinalizerName):
+		t.Fatal("the deletion must complete (finalizer released)")
+	}
+	present("deletion")
+}
 
 // makeBootstrapOwnedApp mirrors what bp-postgres 0.1.6's
 // templates/application-cr.yaml renders for slot 16a: a CR named after
@@ -313,9 +387,10 @@ func makeBootstrapOwnedSpineApp(namespace, name, bpName, bpVer, hrName string, r
 // TestReconcile_BootstrapOwnedSpine_NoTopologyCarrier_NoContinuum — ADR-0015
 // D8: a DR-posture bootstrap-owned app whose slot chart does NOT consume the
 // topology contract (the spine bp-gitea slot declares no valuesFrom carrier)
-// gets NO Continuum — one could never move it. The pre-D8 API-created
-// `dr-<app>` is retired, and the adoption path still renders no duplicate
-// install and writes nothing to Git.
+// gets NO Continuum — one could never move it. The adoption path renders no
+// duplicate install and writes nothing to Git. ADR-0027 R8: the controller
+// writes and deletes no Continuum, so the pre-D8 API-created `dr-<app>` is
+// left as it is.
 func TestReconcile_BootstrapOwnedSpine_NoTopologyCarrier_NoContinuum(t *testing.T) {
 	bp := makeBlueprintDRTopology("bp-gitea", "1.2.24", "mgmt", []string{"mgmt-A", "mgmt-B"})
 	env := makeMultiRegionEnv("omantel-biz-cp", "omantel-biz", "prod")
@@ -342,8 +417,11 @@ func TestReconcile_BootstrapOwnedSpine_NoTopologyCarrier_NoContinuum(t *testing.
 		t.Errorf("a slot without a topology carrier must not be Git-delivered, got %d Gitea writes", fg.puts)
 	}
 	if _, err := r.Dynamic.Resource(ContinuumGVR).Namespace("catalyst").
-		Get(context.Background(), "dr-spine-gitea", metav1.GetOptions{}); err == nil {
-		t.Fatal("the API-created Continuum must be retired (and never re-created through the API)")
+		Get(context.Background(), "dr-spine-gitea", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the controller must leave the API-created Continuum as it is (ADR-0027 R8): %v", err)
+	}
+	if w := continuumWrites(t, r); len(w) != 0 {
+		t.Errorf("the controller must write no Continuum (ADR-0027 R8), got %v", w)
 	}
 	got := readApp(t, r, "catalyst", "spine-gitea")
 	if ref, _, _ := unstructured.NestedString(got.Object, "status", "continuumRef"); ref != "" {
@@ -590,6 +668,66 @@ func TestReconcile_PlatformPair_HostingGiteaDB_NeverDelivered(t *testing.T) {
 	}
 	if ref, _, _ := unstructured.NestedString(readApp(t, r, "shared-data", "shared-pg").Object, "status", "continuumRef"); ref != "" {
 		t.Fatalf("status.continuumRef = %q, want empty", ref)
+	}
+}
+
+// TestReconcile_SharedPG_WithoutGiteaBinding_DeliveredFromGit — ADR-0027 R5:
+// Gitea runs its own database (CTL-801), so slot 16a binds only harbor and
+// keycloak and declares the carrier. shared-pg is then delivered from Git like
+// shared-pg-b and shared-pg-c: one file per region holding the carrier the
+// slot reads and the Continuum that moves the pair, never an API Continuum.
+func TestReconcile_SharedPG_WithoutGiteaBinding_DeliveredFromGit(t *testing.T) {
+	bp := makeBlueprintDRTopology("bp-postgres", "0.2.33", "host", []string{"host-A", "host-B"})
+	_ = unstructured.SetNestedField(bp.Object, map[string]interface{}{"backend": "cnpg-pair"},
+		"spec", "topology", "perTopology", "active-hot-standby", "replication")
+	app := makeCNPGPairPlatformApp(testRegionA)
+	app.SetNamespace("shared-data")
+	app.SetName("shared-pg")
+	_ = unstructured.SetNestedField(app.Object, map[string]interface{}{"name": "bp-postgres", "version": "0.2.33"}, "spec", "blueprintRef")
+	_ = unstructured.SetNestedField(app.Object, map[string]interface{}{"name": "bp-postgres-shared", "namespace": "flux-system"}, "spec", "helmRelease")
+	_ = unstructured.SetNestedSlice(app.Object, []interface{}{
+		map[string]interface{}{"name": "registry", "owner": "harbor", "consumer": map[string]interface{}{"blueprint": "bp-harbor", "mode": "shared"}},
+		map[string]interface{}{"name": "keycloak", "owner": "keycloak", "consumer": map[string]interface{}{"blueprint": "bp-keycloak", "mode": "shared"}},
+	}, "spec", "parameters", "databases")
+	hr := makeSlotHR("flux-system", "bp-postgres-shared", "True", "ok")
+	_ = unstructured.SetNestedSlice(hr.Object, []interface{}{map[string]interface{}{
+		"kind": "ConfigMap", "name": "bp-postgres-shared-topology", "valuesKey": "values.yaml", "optional": true,
+	}}, "spec", "valuesFrom")
+	fg := newFakeGitea()
+	fg.orgsExist["openova"] = true
+	r := newReconciler(t, fg, app, bp, hr)
+	r.Cfg.SovereignFQDN = "hw307.omani.works"
+	reconcileFromCluster(t, r, "shared-data", "shared-pg")
+
+	for _, region := range []string{testRegionA, testRegionB} {
+		objs := platformFileObjs(t, fg, region, "shared-pg")
+		if len(objs) != 2 {
+			t.Fatalf("%s: want carrier ConfigMap + Continuum, got %d objects", region, len(objs))
+		}
+		cm, cr := objs[0], objs[1]
+		if cm.GetKind() != "ConfigMap" || cm.GetNamespace() != "flux-system" || cm.GetName() != "bp-postgres-shared-topology" {
+			t.Fatalf("%s: carrier = %s %s/%s", region, cm.GetKind(), cm.GetNamespace(), cm.GetName())
+		}
+		v, _, _ := regionfile.CarrierValues(cm)
+		self, _, _ := unstructured.NestedString(v, "openova", "topology", "self")
+		prim, _, _ := unstructured.NestedString(v, "openova", "topology", "primary")
+		if self != region || prim != testRegionA {
+			t.Fatalf("%s: contract self=%q primary=%q, want self=%s primary=%s", region, self, prim, region, testRegionA)
+		}
+		if cr.GetKind() != "Continuum" || cr.GetNamespace() != "shared-data" || cr.GetName() != "dr-shared-pg" {
+			t.Fatalf("%s: second document = %s %s/%s", region, cr.GetKind(), cr.GetNamespace(), cr.GetName())
+		}
+		hrRef, _, _ := unstructured.NestedMap(cr.Object, "spec", "transition", "helmRelease")
+		if hrRef["name"] != "bp-postgres-shared" || hrRef["namespace"] != "flux-system" {
+			t.Fatalf("%s: Continuum moves HelmRelease %v, want flux-system/bp-postgres-shared", region, hrRef)
+		}
+	}
+	if _, err := r.Dynamic.Resource(ContinuumGVR).Namespace("shared-data").
+		Get(context.Background(), "dr-shared-pg", metav1.GetOptions{}); err == nil {
+		t.Fatal("the shared-pg Continuum must be delivered from Git, never created through the API")
+	}
+	if ref, _, _ := unstructured.NestedString(readApp(t, r, "shared-data", "shared-pg").Object, "status", "continuumRef"); ref != "shared-data/dr-shared-pg" {
+		t.Fatalf("status.continuumRef = %q, want shared-data/dr-shared-pg", ref)
 	}
 }
 

@@ -1,65 +1,36 @@
 {{- /*
-G93.4 (Refs #2669) — geo-failover-spec ConfigMap.
+Per-Application DNS that follows the Primary (ADR-0027 R9).
 
-Records the operator's per-Application geo-failover intent (hostname +
-primary/replica IP + healthcheck URL) so:
+Records the items of geoFailover.records as rendered: for each name of an
+Application placed in more than one region, {hostname, regions (the Primary
+first), ttl, probePort}. The zone-bootstrap Job of the zone writer writes
+each item as a LUA record; this ConfigMap is the record of what the release
+was given (entries.json) and of the record each item becomes (records.txt,
+with the regions named; the Job puts the regions' edge addresses in place).
 
-  1. The admin console's Geo-Failover page can render the configured
-     entries WITHOUT calling the PowerDNS API.
-  2. The application-controller (follow-up workstream) can derive entries
-     from Application CR `status.regions[].externalIP` + `spec.hostname`
-     and merge into this ConfigMap declaratively.
-  3. A future zone-bootstrap-job extension consumes this ConfigMap as
-     the source of truth for the LUA-record write loop (current PR
-     ships the data shape only; the API-call loop lands in a follow-up
-     to keep this PR's blast radius minimal).
+Render-time validation: an item without a hostname, or with fewer than two
+regions, fails the render (one region is no failover).
 
-Render-time defaults: per-record `healthCheck.interval` / `.timeout` fall
-back to chart-level `geoFailover.defaultProbeIntervalSeconds` /
-`defaultProbeTimeoutSeconds` so a minimal operator payload
-(`hostname`, `primaryIP`, `replicaIP`, `healthCheck.url`) is sufficient.
-
-Render-time validation: empty hostname / missing IP / missing healthcheck
-URL fails the template render with a clear actionable error rather than
-landing a half-formed ConfigMap that downstream consumers would silently
-skip.
-
-Skipped entirely when `.Values.geoFailover.enabled=false` OR
-`.Values.geoFailover.records` is empty — zero side effects for the
-single-region case.
+Skipped entirely when geoFailover.enabled=false or geoFailover.records is
+empty: a single-region Sovereign renders nothing.
 */}}
 {{- if and .Values.geoFailover.enabled (gt (len (default (list) .Values.geoFailover.records)) 0) }}
-{{- $ttl := default 300 .Values.geoFailover.ttl }}
-{{- $defaultInterval := default 10 .Values.geoFailover.defaultProbeIntervalSeconds }}
-{{- $defaultTimeout := default 2 .Values.geoFailover.defaultProbeTimeoutSeconds }}
+{{- $ttl := int (default 60 .Values.geoFailover.ttl) }}
+{{- $port := int (default 443 .Values.geoFailover.probePort) }}
 {{- $entries := list }}
 {{- range $i, $rec := .Values.geoFailover.records }}
   {{- if not $rec.hostname }}
     {{- fail (printf "geoFailover.records[%d].hostname is required" $i) }}
   {{- end }}
-  {{- if not $rec.primaryIP }}
-    {{- fail (printf "geoFailover.records[%d].primaryIP is required (hostname=%q)" $i $rec.hostname) }}
+  {{- if lt (len (default (list) $rec.regions)) 2 }}
+    {{- fail (printf "geoFailover.records[%d].regions needs two or more regions (hostname=%q): one region is no failover" $i $rec.hostname) }}
   {{- end }}
-  {{- if not $rec.replicaIP }}
-    {{- fail (printf "geoFailover.records[%d].replicaIP is required (hostname=%q) — single-region failover is not a failover" $i $rec.hostname) }}
-  {{- end }}
-  {{- if not (and $rec.healthCheck $rec.healthCheck.url) }}
-    {{- fail (printf "geoFailover.records[%d].healthCheck.url is required (hostname=%q)" $i $rec.hostname) }}
-  {{- end }}
-  {{- $interval := default $defaultInterval $rec.healthCheck.interval }}
-  {{- $timeout := default $defaultTimeout $rec.healthCheck.timeout }}
-  {{- $entry := dict
-      "hostname" $rec.hostname
-      "primaryIP" $rec.primaryIP
-      "replicaIP" $rec.replicaIP
-      "ttl" (default $ttl $rec.ttl)
-      "healthCheck" (dict
-        "url" $rec.healthCheck.url
-        "interval" $interval
-        "timeout" $timeout
-      )
-  }}
-  {{- $entries = append $entries $entry }}
+  {{- $entries = append $entries (dict
+      "hostname" (trimSuffix "." (toString $rec.hostname))
+      "regions" $rec.regions
+      "ttl" (int (default $ttl $rec.ttl))
+      "probePort" (int (default $port $rec.probePort))
+  ) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -69,28 +40,13 @@ metadata:
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
     catalyst.openova.io/component: geo-failover
-  annotations:
-    catalyst.openova.io/comment: |
-      G93.4 (Refs #2669) — per-Application geo-failover intent.
-      Renders the canonical LUA-record body for each entry so a
-      follow-up zone-bootstrap-job loop can write them via the
-      PowerDNS API without re-rendering. Admin console reads the
-      `entries.json` key to populate the Geo-Failover page.
 data:
   entries.json: |
     {{ $entries | toJson }}
-  # Pre-rendered LUA-record bodies, one per entry. The canonical
-  # PowerDNS lua-record shape for active-hotstandby failover:
-  #
-  #   <hostname>.  <ttl>  IN  LUA  A  "ifurlup('<url>', {'<primary>', '<replica>'}, {timeout=<timeout>, interval=<interval>})"
-  #
-  # `ifurlup` probes the URL on the configured interval; returns
-  # primaryIP while the probe passes, falls through to replicaIP
-  # otherwise. Multiple entries in the {{`{...}`}} table act as a
-  # priority list — leftmost is preferred. See:
-  # https://doc.powerdns.com/authoritative/lua-records/functions.html#ifurlup
+  # One LUA record per item, the regions in the item's order:
+  #   <hostname>.  <ttl>  IN  LUA  A  "ifportup(<probePort>, {{`{{'<edge of region 1>'}, {'<edge of region 2>'}}`}})"
   records.txt: |
     {{- range $entry := $entries }}
-    {{ $entry.hostname }}.  {{ $entry.ttl }}  IN  LUA  A  "ifurlup('{{ $entry.healthCheck.url }}', {'{{ $entry.primaryIP }}', '{{ $entry.replicaIP }}'}, {timeout={{ $entry.healthCheck.timeout }}, interval={{ $entry.healthCheck.interval }}})"
+    {{ $entry.hostname }}.  {{ $entry.ttl }}  IN  LUA  A  "ifportup({{ $entry.probePort }}, {{ "{" }}{{ range $j, $r := $entry.regions }}{{ if $j }}, {{ end }}{'{{ $r }}'}{{ end }}{{ "}" }})"
     {{- end }}
 {{- end }}

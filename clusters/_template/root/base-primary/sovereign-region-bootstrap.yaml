@@ -22,6 +22,11 @@ spec:
     substituteFrom:
       - kind: ConfigMap
         name: sovereign-variables
+      # ADR-0027 R4: the writer value of this region overrides the first-boot
+      # values of sovereign-variables (see bootstrap-kit.yaml).
+      - kind: ConfigMap
+        name: sovereign-writer
+        optional: true
       # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
       # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
       - kind: ConfigMap

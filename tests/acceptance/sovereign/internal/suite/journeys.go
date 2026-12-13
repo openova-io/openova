@@ -593,24 +593,14 @@ func (r *runner) move(ctx context.Context, j string, to, from kube.Region) bool 
 		return false
 	}
 
-	if !r.step(j, j+".5", "the name still answers: DNS for the app FQDN resolves only to the shared ingress or only to the addresses of "+to.ID, func(ev Evidence) error {
+	if !r.step(j, j+".5", "the name follows the Primary: DNS for the app FQDN resolves only to the addresses of "+to.ID, func(ev Evidence) error {
 		_, err := poll(ctx, left(), 10*time.Second, func() (bool, string, error) {
 			ans, err := r.lookup(ctx, r.app.FQDN)
 			ev["answers"] = ans
 			if err != nil {
 				return false, err.Error(), nil
 			}
-			if allIn(ans, r.sharedIngressIPs) {
-				ev["via"] = "shared-ingress"
-				return true, "", nil
-			}
-			if err := DNSServesRegion(ans, r.regionIPs, to.ID); err != nil {
-				if strings.Contains(err.Error(), "share") || strings.Contains(err.Error(), "no public IPs") {
-					return false, "", err // undecidable — waiting cannot fix it
-				}
-				return false, err.Error(), nil
-			}
-			return true, "", nil
+			return appDNSVerdict(ans, r.regionIPs, to.ID)
 		})
 		return err
 	}) {
@@ -922,19 +912,18 @@ func listApplications(ctx context.Context, reg kube.Region) ([]kube.Object, erro
 	return apps, err
 }
 
-// allIn reports whether every DNS answer is one of set (non-empty).
-func allIn(answers, set []string) bool {
-	if len(answers) == 0 || len(set) == 0 {
-		return false
-	}
-	m := map[string]bool{}
-	for _, s := range set {
-		m[s] = true
-	}
-	for _, a := range answers {
-		if !m[a] {
-			return false
+// appDNSVerdict judges one lookup of the moved Application's name in step
+// J3.5, as a poll verdict (done, retry reason, undecidable error). An
+// Application that moves between regions is placed in more than one, so it
+// has a DNS item that follows its Primary (ADR-0027 R9): the name answers
+// with the edge addresses of the new Primary only, and an answer through the
+// shared ingress no longer passes.
+func appDNSVerdict(ans []string, regionIPs map[string][]string, primary string) (bool, string, error) {
+	if err := DNSServesRegion(ans, regionIPs, primary); err != nil {
+		if strings.Contains(err.Error(), "share") || strings.Contains(err.Error(), "no public IPs") {
+			return false, "", err // undecidable — waiting cannot fix it
 		}
+		return false, err.Error(), nil
 	}
-	return true
+	return true, "", nil
 }

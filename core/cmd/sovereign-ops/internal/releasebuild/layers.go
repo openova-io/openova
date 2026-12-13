@@ -53,6 +53,10 @@ var runtimeLayers = map[string]string{
 		"catalyst-platform-defaults, read before it, already renders the marketplace on, so it turns no image on the build misses",
 	"ConfigMap flux-system/bp-cnpg-pair-topology": "core/controllers/pkg/regionfile (TopologyValuesConfigMap), from the region files of the " +
 		"application controller: the openova.topology contract and database.topology.promotionToken",
+	"ConfigMap flux-system/powerdns-dns-items": "core/controllers/application/internal/controller/dns_items.go (dnsItemsConfigMap), " +
+		"the per-Application DNS items of ADR-0027 R9: geoFailover.records, hostnames and regions only, so it turns no image on the build misses",
+	"ConfigMap flux-system/bp-postgres-shared-topology": "core/controllers/pkg/regionfile (TopologyValuesConfigMap), from the region files of the " +
+		"application controller: the openova.topology contract and database.topology.promotionToken",
 	"ConfigMap flux-system/bp-postgres-shared-b-topology": "core/controllers/pkg/regionfile (TopologyValuesConfigMap), from the region files of the " +
 		"application controller: the openova.topology contract and database.topology.promotionToken",
 	"ConfigMap flux-system/bp-postgres-shared-c-topology": "core/controllers/pkg/regionfile (TopologyValuesConfigMap), from the region files of the " +

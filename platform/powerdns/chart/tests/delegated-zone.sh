@@ -53,6 +53,16 @@
 #      region's own edge address, one per region (SEC-252, the name OpenBao
 #      signs intermediates over); a secondary, one region and a region list
 #      that does not pair with the registry write none.
+#   D14 the writer value (ADR-0027 R4): a region whose regions.self is the
+#      region regions.writer names writes, whatever its first-boot role; its
+#      edge comes first and the transfers start from its address; a zone it
+#      held as a Slave becomes a Master without masters.
+#   D15 the writer value names another region: this region is a Slave of the
+#      writer's address, whatever its first-boot role.
+#   D16 per-Application items (ADR-0027 R9): the writer writes each item into
+#      the most specific zone that holds it, as ifportup over the edges of its
+#      regions in its order; an item with one known edge is not written; a
+#      name no zone here holds is skipped; a secondary writes none.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -146,6 +156,9 @@ case "$url" in
 esac
 echo "$method $url $data" >> "$FAKE_CALLS"
 [ -z "$out" ] || echo '{}' > "$out"
+for z in ${FAKE_NOZONE:-}; do
+  case "$url" in */zones/"$z".) printf 404; exit 0 ;; esac
+done
 case "$method" in GET) printf 200 ;; POST) printf '%s' "${FAKE_CREATE:-201}" ;; *) printf 204 ;; esac
 FAKE
 cat > "$tmp/bin/nslookup" <<'FAKE'
@@ -190,11 +203,11 @@ script() { # the Job's script of render $1, its /tmp files moved into the test f
 run() {
   : > "$tmp/calls"
   local env
-  env=$(yq "$job | .spec.template.spec.containers[0].env[] | select(.value != null) | .name + \"=\" + .value" "$1" | grep -v '^JOB_DEADLINE_SECONDS=' | tr '\n' ' ')
+  env=$(yq "$job | .spec.template.spec.containers[0].env[] | select(.value != null and .name != \"GEO_RECORDS\") | .name + \"=\" + .value" "$1" | grep -v '^JOB_DEADLINE_SECONDS=' | tr '\n' ' ')
   script "$1"
   # shellcheck disable=SC2086
   timeout 25 env -i PATH="$tmp/bin:$PATH" HOME="$tmp" FAKE_CALLS="$tmp/calls" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" FAKE_CREATE="${2:-201}" \
-    FAKE_JOB_START="${JOB_START:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+    FAKE_JOB_START="${JOB_START:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" FAKE_NOZONE="${NOZONE:-}" GEO_RECORDS="$(envof "$1" GEO_RECORDS)" \
     $env TSIG_KEY_FILE="$tmp/tsig-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k JOB_DEADLINE_SECONDS="${DEADLINE:-31}" sh "$tmp/job.sh" > "$tmp/out" 2>&1
 }
 
@@ -286,7 +299,7 @@ has "PUT $api/tsigkeys/zone-transfer. {\"name\":\"zone-transfer\",\"algorithm\":
 grep -qF '"name":"t1.sov.test.","kind":"Native","masters":[],"nameservers":["ns1.t1.sov.test.","ns2.t1.sov.test."],"dnssec":false,' "$tmp/calls" \
   || fail "D9 the own zone is not created unsigned with ns1 and ns2: $(grep -F '"kind":"Native"' "$tmp/calls")"
 for z in t1.sov.test. sov.test.; do
-  has "PUT $api/zones/$z {\"kind\":\"Master\",\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
+  has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
   replicated "$z" "D9 $z"
 done
 lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.21'"'"'},{'"'"'192.0.2.22'"'"'}})\"","disabled":false}'
@@ -347,3 +360,51 @@ printf '%s' '{"regions":[{"meshEndpoint":{"ips":["10.1.0.5"]},"edgeAddress":"192
 multi --set-file "regions.registry=$tmp/noedge.json" --set regions.self=a > "$tmp/noedge.yaml"
 [ "$(envof "$tmp/noedge.yaml" BAO_HOSTS)" = "a=192.0.2.21" ] || fail "D13 a registry region with no edge address: BAO_HOSTS '$(envof "$tmp/noedge.yaml" BAO_HOSTS)'"
 pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own edge address (a region list of maps or strings; a region with no edge address gets none); a secondary, one region or an unpaired registry writes none"
+
+# D14: region b holds the writer value; its first-boot role says secondary.
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=b --set regions.writer=b > "$tmp/promoted.yaml"
+[ "$(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)" = "writer 10.2.0.5 {'192.0.2.22'},{'192.0.2.21'}" ] \
+  || fail "D14 the promoted region's env: $(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)"
+run "$tmp/promoted.yaml" || fail "D14 the promoted region's script failed: $(tail -5 "$tmp/out")"
+for z in t1.sov.test. sov.test.; do
+  has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D14 $z"
+done
+lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.22'"'"'},{'"'"'192.0.2.21'"'"'}})\"","disabled":false}'
+grep -qF "\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]" "$tmp/calls" || fail "D14 the apex does not answer the writer's edge first: $(grep LUA "$tmp/calls")"
+grep -q 'axfr-retrieve' "$tmp/calls" && fail "D14 the promoted region retrieves a zone: $(grep axfr-retrieve "$tmp/calls")"
+# A writer value that names no listed region is ignored: the first-boot role decides.
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set regions.writer=gone > "$tmp/unknown.yaml"
+[ "$(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)" = "writer 10.1.0.5" ] \
+  || fail "D14 a writer value naming no region: $(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)"
+pass "D14 the region the writer value names writes, its edge first, its zones Masters without masters"
+
+# D15: region a, first-boot role primary, after the writer value moved to b.
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set regions.writer=b > "$tmp/demoted.yaml"
+[ "$(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)" = "secondary 10.2.0.5" ] \
+  || fail "D15 the former writer's env: $(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)"
+run "$tmp/demoted.yaml" || fail "D15 the former writer's script failed: $(tail -5 "$tmp/out")"
+has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"10.2.0.5:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"dnssec\":false}" D15
+grep -q -e PATCH -e LUA "$tmp/calls" && fail "D15 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
+pass "D15 the writer value names another region: this region is a Slave of the writer's address"
+
+# D16
+cat > "$tmp/items.yaml" <<'VALUES'
+geoFailover:
+  records:
+    - {hostname: wp.t1.sov.test, regions: [b, a]}
+    - {hostname: x.other.test., regions: [a, b], ttl: 30, probePort: 8443}
+    - {hostname: one.t1.sov.test, regions: [a, c]}
+VALUES
+multi --set-file "regions.registry=$tmp/registry.json" -f "$tmp/items.yaml" --set regions.self=a > "$tmp/items-writer.yaml"
+multi --set-file "regions.registry=$tmp/registry.json" -f "$tmp/items.yaml" --set regions.role=secondary --set regions.self=b > "$tmp/items-secondary.yaml"
+geo="$(envof "$tmp/items-writer.yaml" GEO_RECORDS)"
+[ "$(printf '%s\n' "$geo" | wc -l)" = 2 ] && ! grep -q one.t1 <<<"$geo" || fail "D16 the items rendered: $geo"
+grep -qF "\"content\":\"A \\\"ifportup(8443, {{'192.0.2.21'}, {'192.0.2.22'}})\\\"\"" <<<"$geo" && grep -qF '"ttl":30' <<<"$geo" \
+  || fail "D16 an item's own TTL and port are not kept: $geo"
+NOZONE="wp.t1.sov.test x.other.test other.test" run "$tmp/items-writer.yaml" || fail "D16 the writer's script failed: $(tail -5 "$tmp/out")"
+has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"changetype\":\"DELETE\",\"name\":\"wp.t1.sov.test.\",\"type\":\"A\"},{\"changetype\":\"REPLACE\",\"name\":\"wp.t1.sov.test.\",\"records\":[{\"content\":\"A \\\"ifportup(443, {{'192.0.2.22'}, {'192.0.2.21'}})\\\"\",\"disabled\":false}],\"ttl\":60,\"type\":\"LUA\"}]}" D16
+grep -q "zones/other.test. " "$tmp/calls" && ! grep -q -e "zones/test. " -e one.t1 "$tmp/calls" || fail "D16 the zones tried: $(grep -e other -e one.t1 "$tmp/calls")"
+grep -qF '[OK]  wp.t1.sov.test follows its Primary (zone t1.sov.test)' "$tmp/out" && grep -qF '[SKIP] no zone here holds x.other.test' "$tmp/out" \
+  && ! grep -qF 'x.other.test follows' "$tmp/out" || fail "D16 the output: $(grep -e follows -e 'no zone' "$tmp/out")"
+[ -z "$(envof "$tmp/items-secondary.yaml" GEO_RECORDS)" ] || fail "D16 a secondary renders items"
+pass "D16 the writer writes each item into the zone that holds it, its Primary first; one known edge or no zone: not written"

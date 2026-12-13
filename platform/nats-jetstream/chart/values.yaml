@@ -158,7 +158,7 @@ nats:
     podMonitor:
       enabled: false
 
-# ─── Catalyst-curated JetStream Stream + KV buckets ──────────────────────
+# ─── Catalyst-curated JetStream Stream ───────────────────────────────────
 #
 # Reconciled by the JetStream controller of the nack subchart (below).
 #
@@ -166,13 +166,13 @@ nats:
 # CATALYST_ORG (subjects `catalyst.>`), the stream of contract C3
 # (docs/contracts/C3-event-subjects.yaml). Its configuration is fixed in
 # that template and in the Go code that binds to it, so it has no values
-# here. templates/kv-buckets.yaml declares the KeyValue bucket
-# dr-leases.
+# here. The chart declares no KeyValue bucket: the writer lease of the
+# Continuum lives on the lease witness outside both regions (ADR-0027 R7),
+# because a bucket in the JetStream of one region cannot fence one region
+# against the other.
 catalystStreams:
-  # Renders the Stream and the KeyValue bucket. The services under
-  # core/services fail at start while CATALYST_ORG is absent, so a
-  # Sovereign keeps this true. The DR-lease witness (Continuum) uses the
-  # KeyValue bucket.
+  # Renders the Stream. The services under core/services fail at start
+  # while CATALYST_ORG is absent, so a Sovereign keeps this true.
   enabled: true
   # JetStream replication factor. R=3 is the bank-tier default for
   # in-region quorum; the DR Mirror to a second region is a separate
@@ -181,10 +181,6 @@ catalystStreams:
   # Override the upstream nats Service URL — defaults to
   # nats://<release>-nats.<release-namespace>.svc.cluster.local:4222
   servers: ""
-  drLeases:
-    # 60 seconds — matches Continuum.spec.leaseClient.config.ttlSeconds
-    # default. DR-quorum lease path; Cloudflare-KV path bypasses this.
-    ttl: "60s"
 
 # ─── nack subchart values (Wave 5.45 #2254) ──────────────────────────────
 # Installs the JetStream Controller + KeyValue/Stream/Consumer/ObjectStore

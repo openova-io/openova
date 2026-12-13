@@ -1,39 +1,38 @@
 # bp-postgres (shared instance A) — Catalyst bootstrap-kit Blueprint, slot 16a.
 #
 # ADR-0010 reuse proof: ONE shared CNPG Cluster (`shared-pg`) that
-# bp-gitea, bp-harbor AND bp-keycloak run off, via three ISOLATED
-# databases + three per-consumer roles. This is the reusable, shareable
-# backing-services model proven live (gitea+harbor, hw130) — keycloak
-# joins via the same #3283/#3285 hub-secret push pattern.
+# bp-harbor AND bp-keycloak run off, via two ISOLATED databases + two
+# per-consumer roles — the #3283/#3285 hub-secret push pattern. Gitea ran
+# off it too until CTL-801; it now runs its own cluster gitea-pg in every
+# region, so shared-pg holds no Git database and is delivered from Git like
+# shared-pg-b and shared-pg-c (ADR-0027 R5, the topology carrier below).
 #
 # THREE-INSTANCE MODEL (founder NS-2, Refs #3188): this slot is instance
 # A of three. Slots 16c (`shared-pg-b`: grafana + powerdns + powerdns-
 # admin) and 16d (`shared-pg-c`: the Organization mesh) are two more installs of
 # the SAME bp-postgres chart, all gated on SOVEREIGN_ENABLE_SHARED_PG.
-# Three engines, 7 consumer applications, 3+3+1.
 #
 # The binding is pure declarative YAML — this HR's values.databases[]
 # renders (in platform/postgres/chart):
 #   - one CNPG Cluster `shared-pg`
-#   - three Database CRs (registry → harbor, gitea → gitea,
-#     keycloak → keycloak) on it
-#   - three managed.roles (harbor, gitea, keycloak) on it
-#   - three hub connection Secrets (harbor-database-secret, gitea-
-#     database-secret, keycloak-database-secret) in THIS release's
-#     namespace (shared-data) carrying reflector auto-push annotations
-#     (#3283) so bp-reflector copies a same-named Secret into ns harbor /
-#     ns gitea / ns keycloak once those namespaces appear — each consumer
-#     chart then runs in externalDatabase mode off its own Secret.
+#   - two Database CRs (registry → harbor, keycloak → keycloak) on it
+#   - two managed.roles (harbor, keycloak) on it
+#   - two hub connection Secrets (harbor-database-secret,
+#     keycloak-database-secret) in THIS release's namespace (shared-data)
+#     carrying reflector auto-push annotations (#3283) so bp-reflector
+#     copies a same-named Secret into ns harbor / ns keycloak once those
+#     namespaces appear — each consumer chart then runs in externalDatabase
+#     mode off its own Secret.
 #     (The hub Secret lives in shared-data, NOT the consumer namespace,
 #     because those namespaces don't exist when this HR installs — creating
 #     the Secret there directly was the FATAL deadlock fixed in 0.1.2.)
 #
 # NO custom controller, NO Crossplane. The CNPG operator (bp-cnpg, slot
-# 16) + Flux reconcile everything. bp-harbor (19) and bp-gitea (10) set
-# postgres.cluster.enabled=false (their own embedded Cluster is skipped);
+# 16) + Flux reconcile everything. bp-harbor (19) sets
+# postgres.cluster.enabled=false (its own embedded Cluster is skipped);
 # bp-keycloak (09) sets keycloak.postgresql.enabled=false (bundled
-# bitnami postgresql skipped, externalDatabase mode on). All three
-# dependsOn bp-postgres-shared.
+# bitnami postgresql skipped, externalDatabase mode on). Both dependsOn
+# bp-postgres-shared; bp-gitea (10) keeps its edge for the kit order only.
 #
 # Slot ordering: after bp-cnpg (16, the operator + CRDs), before
 # bp-harbor (19). bp-gitea (10) gates on this via Flux dependsOn
@@ -87,7 +86,7 @@ spec:
     - name: bp-cnpg
       namespace: flux-system
     # bp-reflector mirrors the CNPG role Secrets into the consumer
-    # namespaces (harbor, gitea).
+    # namespaces (harbor, keycloak).
     - name: bp-reflector
       namespace: flux-system
     # SEC-231: the chart renders External Secrets objects of
@@ -319,20 +318,30 @@ spec:
       current: >-
         '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
-  # ADR-0015 D8 — NOT Git-delivered, deliberately: shared-pg hosts the GITEA
-  # database (and keycloak's / harbor's). A topology transition is a series of
-  # Gitea commits, and after its traffic-off phase demotes this pair no Gitea
-  # can write until the data-primary commit lands — which itself needs a
-  # writable Gitea. The application-controller refuses to deliver a pair that
-  # hosts the Gitea database (platform_region_files.go), so no topology
-  # `valuesFrom` carrier here; the chart renders its pre-contract shape.
-  #
-  # CTL-174: the placement of the Application this chart seeds, committed to
-  # Git: key bp-postgres-shared.yaml of ConfigMap flux-system/platform-placement,
-  # which catalyst-api writes in the fleet intent of the writer region. It
-  # holds the Application's placement and regions only, never the topology of
-  # the pair. optional: a follower region has no such ConfigMap.
+  # ADR-0015 D8 + ADR-0027 R5 — the ONE per-region delta, delivered from Git,
+  # as for shared-pg-b and shared-pg-c. shared-pg holds no Gitea database any
+  # more (Gitea runs its own cluster gitea-pg in every region, CTL-801), so a
+  # topology transition no longer needs a writable Gitea on this pair. The
+  # application-controller writes the openova.topology contract
+  # ({mode,self,primary,peers} + database.topology.promotionToken) for THIS
+  # region into clusters/<fqdn>/regions/<region-id>/platform/<app>.yaml of the
+  # Sovereign region repo, as ConfigMap flux-system/bp-postgres-shared-topology;
+  # this region's `sovereign-region` Kustomization applies it and
+  # helm-controller re-renders the moment it changes. After a promotion the
+  # continuum-controller moves `primary` + `promotionToken` file by file, like
+  # every other group (backing services first). It still refuses a pair that
+  # hosts the Gitea database (platform_region_files.go). optional: a fresh
+  # Sovereign installs from the values below before the file exists.
   valuesFrom:
+    - kind: ConfigMap
+      name: bp-postgres-shared-topology
+      valuesKey: values.yaml
+      optional: true
+    # CTL-174: the placement of the Application this chart seeds, committed to
+    # Git: key bp-postgres-shared.yaml of ConfigMap flux-system/platform-placement,
+    # which catalyst-api writes in the fleet intent of the writer region. It
+    # holds the Application's placement and regions only, never the topology of
+    # the pair. optional: a follower region has no such ConfigMap.
     - kind: ConfigMap
       name: platform-placement
       valuesKey: bp-postgres-shared.yaml
@@ -484,9 +493,11 @@ spec:
     secretRegions:
       selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       regions: '${SOVEREIGN_REGIONS_JSON:-}'
-    # The three bindings — the reuse proof. Three isolated databases +
-    # three roles on ONE Cluster; each reflected into its consumer's
-    # namespace.
+    # The two bindings — the reuse proof. Two isolated databases + two roles
+    # on ONE Cluster; each reflected into its consumer's namespace. Gitea runs
+    # its own database (CTL-801), so it has no binding here (ADR-0027 R5): the
+    # database `gitea` of a Sovereign installed before stays in the cluster
+    # (the chart's Database CRs retain it), unused.
     databases:
       - name: registry          # harbor's coreDatabase
         owner: harbor
@@ -504,18 +515,6 @@ spec:
           # deadlock) AND the credential is present on a fresh prov.
           mangledTarget:
             vclusterNamespace: harbor
-      - name: gitea             # gitea's database
-        owner: gitea
-        consumer:
-          blueprint: bp-gitea
-          mode: shared
-        reflect:
-          secretName: gitea-database-secret
-          namespaces: [gitea]
-          # #3878: gitea runs INSIDE vc-mgmt — native DB-secret delivery (see
-          # harbor binding above for the full rationale).
-          mangledTarget:
-            vclusterNamespace: gitea
       # keycloak (#3188 three-instance model): the bitnami keycloak
       # subchart flips to externalDatabase mode off this hub Secret —
       # slot 09 gates its bundled keycloak-postgresql StatefulSet on
@@ -545,8 +544,7 @@ spec:
     # password as a file, from the copy the binder writes into its own
     # region's store (platform/secrets-lib, openova.dbCopyKey: another
     # namespace reads the copy, in one region too); the consumer's service
-    # account is the one reader. Gitea runs its own database (CTL-801): its
-    # entry above keeps the owner only. The owner logins, their role Secrets
+    # account is the one reader. The owner logins, their role Secrets
     # and the hub copies retire once the consumers run on these roles: the
     # retire gate of slot 16c. functionTest: the function test (spec.test)
     # logs in as its own static role, function_test, before and after that
