@@ -24500,6 +24500,7 @@ packages:
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/NET-257.yaml
   - docs/ledger/plan/found/NET-257.md
+  - infra/providers/huawei/workspaces/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/templates/policies/waf-admission.yaml
   - platform/crossplane-claims/chart/templates/tests/function-test.yaml
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
@@ -24533,7 +24534,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: bp-crossplane-claims gains the definition WebApplicationFirewall of contract waf (ADR-0038), an object in the Gateway's namespace that names the Gateway, the mode, the paranoia level and the rule set's version, with optional host overrides and dated, approved exclusions, and an admission policy that refuses an unknown rule set version, an exclusion with path prefix / and an exclusion that expires in the past or more than 180 days ahead; the Composition waf-coraza, which makes two CiliumEnvoyConfigs that put the Coraza filter in front of the Gateway's routes on the host ports 443 and 80, is in the overlay of every provider pack and the chart's default, and the Composition waf-native, which runs the Huawei unit module day2/waf as a Workspace, is in the Huawei overlay; slot 12a hands the shared Gateway's listener ports to bp-sovereign-tls-vars, so the one commit that chooses the front moves the Gateway to internal ports; gate check NET-G15 becomes required, and no node port is used.
 - id: NET-258
@@ -45091,8 +45092,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 20
-    lines: 3000
+    files: 30
+    lines: 3200
   repeatable: false
   ticket_rev: 1
   dropped: false
