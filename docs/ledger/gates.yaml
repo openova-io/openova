@@ -1621,13 +1621,14 @@ checks:
 - id: INF-G05
   title: Per-run certificate
   owner: INF
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Per-run certificate
   implemented_by: INF-420
+  implementation: tests/acceptance/sovereign/internal/suite/check_inf_g05.go
   delivered_by: INF-430
 - id: INF-G06
   title: Patch with a human gate

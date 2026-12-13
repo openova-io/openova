@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,11 +10,14 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
 // The tasks and modes the arguments may name. This version runs the tasks inventory and
-// hardening in node mode, the task test in the Job shape of SSH mode, and the task match,
-// which has no target and no mode; any other valid task or mode gives outcome Refused.
+// hardening in node mode, the task facts in SSH mode, the task test in the Job shape of
+// SSH mode, and the task match, which has no target and no mode; any other valid task or
+// mode gives outcome Refused.
 var (
 	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskPatch, TaskTest, TaskMatch}
 	modes = []string{ModeNode, ModeSSH}
@@ -67,8 +71,17 @@ type Config struct {
 	TestProfiles   []string // test: the profiles of the scope, each once
 	Ports          []int    // test: the destination ports of the scope, each once
 	RequestsPerSec int      // test: the rate limit passed to the tool
-	Evidence       Evidence
+	// facts: the address of OpenBao, which signs the run's SSH certificate;
+	// the host keys pinned on the Machine, none at its first run; and the
+	// fingerprint the inventory knows, nil when it knows none.
+	OpenBaoAddress      string
+	PinnedHostKeys      []runresult.HostKey
+	ExpectedFingerprint *runresult.Fingerprint
+	Evidence            Evidence
 }
+
+// hostKeyRE is the SHA256 fingerprint of a host key, as ssh-keygen prints it.
+var hostKeyRE = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
 // The profiles of the task test, and the rate limit of --requests-per-second.
 const (
@@ -108,8 +121,11 @@ func ParseArgs(args []string) (Config, error) {
 	fs := flag.NewFlagSet("machine-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c Config
-	var machine, run, disabled, sboms, profiles, ports, rate string
+	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint string
 	fs.StringVar(&c.Task, "task", "", "the task: facts, inventory, hardening, patch or test")
+	fs.StringVar(&c.OpenBaoAddress, "openbao-address", "", "facts: the address of OpenBao, which signs the SSH certificate")
+	fs.StringVar(&pins, "pinned-host-keys", "", `facts: the pinned host keys, JSON [{"type":"ssh-ed25519","sha256":"SHA256:..."}]; empty: none pinned`)
+	fs.StringVar(&fingerprint, "expected-fingerprint", "", `facts: the fingerprint the inventory knows, JSON {"firmwareUUID":"..."}; empty: none`)
 	fs.StringVar(&c.Mode, "mode", "", "the mode: node or ssh")
 	fs.StringVar(&machine, "machine", "", "the Machine, as <namespace>/<name>")
 	fs.StringVar(&run, "run", "", "the MachineRun, as <namespace>/<name>")
@@ -171,10 +187,12 @@ func ParseArgs(args []string) (Config, error) {
 		if c.Address != "" && net.ParseIP(c.Address) == nil {
 			bad("--address must be an IP address")
 		}
-		if !familyRE.MatchString(c.OSFamily) {
+		// The task facts reads the operating system, so it may run without one.
+		unknownOS := c.Task == TaskFacts && c.OSFamily == "" && c.OSVersion == ""
+		if !unknownOS && !familyRE.MatchString(c.OSFamily) {
 			bad("--os-family must be a lower-case word")
 		}
-		if !versionRE.MatchString(c.OSVersion) {
+		if !unknownOS && !versionRE.MatchString(c.OSVersion) {
 			bad("--os-version must be a version such as 24.04")
 		}
 		if sboms != "" || c.DBRepository != "" {
@@ -215,6 +233,11 @@ func ParseArgs(args []string) (Config, error) {
 	} else if profiles != "" || ports != "" || rate != "" {
 		bad("--test-profile, --ports and --requests-per-second belong to the task test")
 	}
+	if c.Task == TaskFacts {
+		parseFacts(&c, pins, fingerprint, bad)
+	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {
+		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts")
+	}
 	if _, err := CheckEndpoint(c.Evidence.Endpoint); err != nil {
 		bad("--evidence-endpoint %s", err)
 	}
@@ -235,6 +258,43 @@ func ParseArgs(args []string) (Config, error) {
 		return Config{}, errors.New(strings.Join(problems, "; "))
 	}
 	return c, nil
+}
+
+// parseFacts reads the flags of the task facts. In SSH mode the run needs the
+// target's address and OpenBao's; a pin is a key type and a SHA256
+// fingerprint, and the expected fingerprint a JSON object of the fields of a
+// Machine's fingerprint.
+func parseFacts(c *Config, pins, fingerprint string, bad func(string, ...any)) {
+	if c.Mode == ModeSSH {
+		if c.Address == "" {
+			bad("--address is required for the task facts in SSH mode")
+		}
+		if _, err := CheckEndpoint(c.OpenBaoAddress); err != nil {
+			bad("--openbao-address %s", err)
+		}
+	}
+	if pins != "" {
+		dec := json.NewDecoder(strings.NewReader(pins))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&c.PinnedHostKeys); err != nil {
+			bad("--pinned-host-keys must be a JSON list of {type, sha256}")
+		}
+		for _, k := range c.PinnedHostKeys {
+			if k.Type == "" || !hostKeyRE.MatchString(k.SHA256) {
+				bad("--pinned-host-keys: %q is not a key type and a SHA256 fingerprint", k.Type+" "+k.SHA256)
+			}
+		}
+	}
+	if fingerprint != "" {
+		var fp runresult.Fingerprint
+		dec := json.NewDecoder(strings.NewReader(fingerprint))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&fp); err != nil {
+			bad("--expected-fingerprint must be a JSON object of firmwareUUID, instanceUUID, serial and machineID")
+		} else {
+			c.ExpectedFingerprint = &fp
+		}
+	}
 }
 
 // ValidRepository reports whether s has the form of the OCI repository of

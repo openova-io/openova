@@ -91,6 +91,61 @@ run "fixed_address_zone_and_user_data" {
   }
 }
 
+# The CA keys alone: the first-boot data is the cloud-config of the access,
+# the user catalyst-ops trusting the CA for the principal of the runner of
+# the machine's namespace.
+run "ca_keys_alone" {
+  command = plan
+  variables {
+    ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
+  }
+  assert {
+    condition     = startswith(huaweicloud_compute_instance.vm.user_data, "#cloud-config\n") && yamldecode(huaweicloud_compute_instance.vm.user_data).users[1].name == "catalyst-ops" && yamldecode(huaweicloud_compute_instance.vm.user_data).users[1].lock_passwd
+    error_message = "The first-boot data does not add the user catalyst-ops without a password."
+  }
+  assert {
+    condition     = [for f in yamldecode(huaweicloud_compute_instance.vm.user_data).write_files : f.content] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "mr-acme\n", "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nMatch User catalyst-ops\n  AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\n  AuthenticationMethods publickey\n"]
+    error_message = "The first-boot data does not trust the CA key for the principal mr-acme only."
+  }
+}
+
+# The CA keys and the machine's own first-boot data: a multipart document,
+# the user's part unchanged first, the access second.
+run "ca_keys_and_user_data" {
+  command = plan
+  variables {
+    user_data          = "#cloud-config\nhostname: ledger\n"
+    ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
+  }
+  assert {
+    condition     = startswith(huaweicloud_compute_instance.vm.user_data, "Content-Type: multipart/mixed; boundary=\"catalyst-first-boot\"\n") && endswith(huaweicloud_compute_instance.vm.user_data, "--catalyst-first-boot--\n")
+    error_message = "The first-boot data is not one multipart document."
+  }
+  assert {
+    condition     = strcontains(huaweicloud_compute_instance.vm.user_data, "\n\n#cloud-config\nhostname: ledger\n--catalyst-first-boot\nContent-Type: text/cloud-config; charset=\"utf-8\"\nMIME-Version: 1.0\nMerge-Type: list(append)+dict(no_replace,recurse_list)+str()\n\n#cloud-config\n") && strcontains(huaweicloud_compute_instance.vm.user_data, "mr-acme")
+    error_message = "The user's part does not come first, followed by the access merged by appending."
+  }
+}
+
+# User data holding the boundary would break the document: refused.
+run "user_data_with_the_boundary" {
+  command = plan
+  variables {
+    user_data          = "#cloud-config\n# --catalyst-first-boot\n"
+    ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
+  }
+  expect_failures = [huaweicloud_compute_instance.vm]
+}
+
+# A CA key that is not one public key on one line is refused.
+run "ca_key_not_a_key" {
+  command = plan
+  variables {
+    ssh_ca_public_keys = ["not a key"]
+  }
+  expect_failures = [var.ssh_ca_public_keys]
+}
+
 # The machine of region-b: that region's subnet, group and zone.
 run "second_region" {
   command = plan

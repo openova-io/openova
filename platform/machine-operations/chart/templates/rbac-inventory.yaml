@@ -2,7 +2,8 @@
 # Access of the inventory controller. It reads Nodes and MachineSources, the
 # VirtualMachines (source declared) and the ConfigMap infrastructure-facts
 # (source cloud-account: the networks of the Sovereign),
-# writes Machines and the status of MachineSources, and holds its
+# writes Machines, the status of MachineSources and, with an OpenBao address,
+# the ConfigMap machine-access in catalyst-infra, and holds its
 # leader-election Lease in the release namespace. It has no verb on Secrets:
 # the cloud's key of the source cloud-account is a file of a CSI volume.
 apiVersion: v1
@@ -97,6 +98,45 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: machine-controller-inventory-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: machine-controller-inventory
+    namespace: {{ .Release.Namespace }}
+---
+# First-boot SSH trust: the ConfigMap machine-access in catalyst-infra holds the
+# public key of the SSH CA of OpenBao, which the virtual-machine modules read.
+# It is written also without an OpenBao address (no key then), because the
+# Compositions always read it. A create cannot be limited by name, so it is a
+# rule of its own.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: machine-controller-inventory-access
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inventory
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [machine-access]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: machine-controller-inventory-access
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inventory
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: machine-controller-inventory-access
 subjects:
   - kind: ServiceAccount
     name: machine-controller-inventory

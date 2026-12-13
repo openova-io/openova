@@ -29,11 +29,25 @@
       "reason": "the cloud controller writes its own status ConfigMap and starts one Job of the route CronJob per member change; the status is an observation and the Job a run record, never intent, and never go to Git"
     },
     {
-      "count": 6,
+      "count": 9,
       "metric": "K",
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/operations/runs.go",
-      "reason": "the operations controller writes what a run did: the status of a MachineRun and its deletion after the retention time, the runner Job of a target, the hardening PolicyReport and Machine.status.sbom; all are operation records and observations, never intent, and never go to Git"
+      "reason": "the operations controller writes what a run did: the status of a MachineRun and its deletion after the retention time, the runner Job of a target with the service account and egress policy of an SSH run (the policy owned by its Job, so it goes with the Job, and deleted when the Job cannot be made or has ended), the hardening PolicyReport and Machine.status.sbom; all are operation records and observations, never intent, and never go to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/identity.go",
+      "reason": "the operations controller records on Machine.status what a facts run saw: the host keys, the condition Enrolled and the identity quarantine; all are observations, never intent, and never go to Git"
+    },
+    {
+      "count": 2,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/inventory/access_configmap.go",
+      "reason": "the inventory controller copies the public key of the SSH certificate authority, read from OpenBao, into the access ConfigMap the virtual machine module reads; the key exists only once OpenBao made it, so it is an observation, never intent, and never in Git"
     },
     {
       "count": 2,

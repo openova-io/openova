@@ -51,8 +51,8 @@ spec:
               properties:
                 kind:
                   type: string
-                  enum: [scan, rematch]
-                  description: scan starts one runner Job per machine. rematch starts none and matches the newest stored bill of materials of each machine again.
+                  enum: [scan, rematch, facts]
+                  description: scan starts one runner Job per machine. rematch starts none and matches the newest stored bill of materials of each machine again. facts starts one runner Job per virtual machine or host, over SSH, that reads its identity and pins its host keys.
                 policyRef:
                   type: object
                   description: The policy, in the namespace of this run, that allows the run.

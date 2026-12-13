@@ -84,7 +84,7 @@ resource "docker_container" "vm" {
 
   upload {
     file    = "/var/lib/cloud/seed/nocloud/user-data"
-    content = var.user_data != "" ? var.user_data : "#cloud-config\n"
+    content = local.user_data != "" ? local.user_data : "#cloud-config\n"
   }
 
   upload {
@@ -97,6 +97,10 @@ resource "docker_container" "vm" {
     # First-boot data never replaces a machine.
     ignore_changes = [upload]
 
+    precondition {
+      condition     = !strcontains(var.user_data, "--${local.access_boundary}")
+      error_message = "user_data holds the line --${local.access_boundary}, the boundary that joins it to the first-boot trust (access.tf)."
+    }
     precondition {
       condition     = local.network != ""
       error_message = "unknown region ${var.region_code}"

@@ -8,7 +8,9 @@
 // content with oscap-chroot. Task match fetches the vulnerability database once and
 // matches stored bills of materials against it with Trivy. Task test runs a passive
 // profile against the target address and ports only, in the Job shape of SSH mode with no
-// SSH session. Every task writes a
+// SSH session. Task facts, in SSH mode, signs a certificate of its own at OpenBao, opens
+// an SSH session to the target that trusts only the pinned host keys, and reads the
+// target's identity and operating system. Every task writes a
 // completion marker as its last step; the document says completed only when the marker
 // exists, and a run whose collector did not finish stores nothing.
 package runner
@@ -37,7 +39,17 @@ type Env struct {
 	OscapChroot string // the oscap-chroot program
 	Nuclei      string // the nuclei program
 	Templates   string // the signed Nuclei templates of the image
+	TokenFile   string // facts: the projected service-account token OpenBao logs in with
+	SSHPort     int    // facts: the SSH port of the target; 0 is 22
 }
+
+// The projected service-account token of an SSH-mode Job: the folder the Job mounts it
+// at and the file name of the projection. The operations controller builds the Job from
+// these two, so the Job puts the token where the runner reads it.
+const (
+	TokenDir  = "/var/run/secrets/openova-token" //nolint:gosec // G101: the folder the token is mounted at, not a credential
+	TokenName = "token"
+)
 
 // NodeEnv returns the places of a node-mode Job of the machine-runner image.
 func NodeEnv() Env {
@@ -51,6 +63,7 @@ func NodeEnv() Env {
 		OscapChroot: "oscap-chroot",
 		Nuclei:      "nuclei",
 		Templates:   "/content/nuclei-templates",
+		TokenFile:   TokenDir + "/" + TokenName,
 	}
 }
 
@@ -87,6 +100,7 @@ type taskResult struct {
 	files     []file
 	hardening *runresult.Hardening
 	test      *runresult.Test
+	facts     *runresult.Document // facts: the host keys, fingerprint and OS read
 }
 
 func failed(format string, a ...any) taskResult {
@@ -107,6 +121,8 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 		t = match(ctx, cfg, env)
 	case cfg.Task == TaskTest && cfg.Mode == ModeSSH:
 		t = test(ctx, cfg, env)
+	case cfg.Task == TaskFacts && cfg.Mode == ModeSSH:
+		t = facts(ctx, cfg, env)
 	case cfg.Mode != ModeNode, cfg.Task == TaskTest:
 		t = refused(messageNotSupported + "mode " + cfg.Mode)
 	case cfg.Task == TaskInventory:
@@ -146,6 +162,9 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 			}
 		}
 		doc.Test = t.test
+	}
+	if t.facts != nil {
+		doc.HostKeys, doc.Fingerprint, doc.OS = t.facts.HostKeys, t.facts.Fingerprint, t.facts.OS
 	}
 	return doc
 }

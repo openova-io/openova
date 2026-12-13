@@ -108,7 +108,7 @@ resource "huaweicloud_compute_instance" "vm" {
     fixed_ip_v4 = var.private_address != "" ? var.private_address : null
   }
 
-  user_data = var.user_data != "" ? var.user_data : null
+  user_data = local.user_data != "" ? local.user_data : null
 
   system_disk_type = "SSD"
   system_disk_size = var.root_disk_gib
@@ -135,6 +135,10 @@ resource "huaweicloud_compute_instance" "vm" {
     precondition {
       condition     = !local.image_known || local.image_ref != ""
       error_message = "image ${var.image} has no reference for ${var.implementation}"
+    }
+    precondition {
+      condition     = !strcontains(var.user_data, "--${local.access_boundary}")
+      error_message = "user_data holds the line --${local.access_boundary}, the boundary that joins it to the first-boot trust (access.tf)."
     }
     precondition {
       condition     = local.availability_zone != ""

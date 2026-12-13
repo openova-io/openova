@@ -288,7 +288,15 @@ func sharers(namespace string, keys []types.NamespacedName) string {
 
 // SetQuarantine records a finding as the condition Quarantined of st, or removes
 // the condition when f is nil. No event is published. It reports whether st changed.
+// A quarantine for a changed identity is the operations controller's: a host key or
+// fingerprint read over SSH differed from the recorded one. Enumeration neither
+// clears nor replaces it; only a facts run after a complete enumeration of the
+// machine's source does.
 func SetQuarantine(st *v1alpha1.MachineStatus, f *Finding, now time.Time) bool {
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionQuarantined); c != nil &&
+		c.Status == metav1.ConditionTrue && c.Reason == v1alpha1.ReasonIdentityMismatch {
+		return false
+	}
 	if f == nil {
 		return meta.RemoveStatusCondition(&st.Conditions, v1alpha1.ConditionQuarantined)
 	}

@@ -16,8 +16,10 @@
 # refs in the image catalogue. The variable files are the module's, in its
 # order: the image catalogue (ConfigMap machine-images of the machine's
 # namespace, schema infra/providers/_contract/machine-images.schema.json),
-# the facts, the bootstrap module's secret inputs (the cloud credential) and
-# inputs. When the machine names spec.userDataSecretRef, the value of that
+# the facts, the bootstrap module's secret inputs (the cloud credential),
+# inputs and the access (ConfigMap machine-access, the public keys of the SSH
+# CA of OpenBao the machine controller publishes, which the first boot
+# trusts for the machine runner). When the machine names spec.userDataSecretRef, the value of that
 # key of that Secret of the machine's own namespace, raw cloud-config, is the
 # one environment variable TF_VAR_user_data of the Workspace (env[0] by
 # secretKeyRef): never an inline variable, never a variable file, so the
@@ -107,6 +109,11 @@ spec:
                       configMapKeyRef:
                         name: sovereign-base-inputs
                         key: inputs.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: machine-access
+                        key: access.auto.tfvars.json
             patches:
               - type: FromCompositeFieldPath
                 fromFieldPath: metadata.name

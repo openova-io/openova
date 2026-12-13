@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,6 +43,8 @@ const (
 	MessageNoSBOM           = "no-sbom-in-result"
 	MessageNoResultsFile    = "no-results-file-in-result"
 	MessageResultsInvalid   = "results-file-invalid"
+	MessageSSHNotConfigured = "ssh-not-configured"
+	MessageNotAnAddress     = "primary-address-not-an-ip"
 	maxMessage              = 1024
 )
 
@@ -105,6 +109,32 @@ func Quarantined(u *unstructured.Unstructured) bool {
 // and not quarantined.
 func Eligible(u *unstructured.Unstructured, m *v1alpha1.Machine) bool {
 	return m.Spec.Class == v1alpha1.ClassNode && m.Status.Phase == v1alpha1.PhaseActive && !Quarantined(u)
+}
+
+// SSHEligible reports whether a facts run may reach a Machine over SSH: class
+// virtual-machine or host, phase Active, a primary address, and a namespace whose SSH
+// principal is not the service account of the node runs. A quarantined Machine is
+// eligible only when clearable: its identity quarantine may be cleared by the run.
+func SSHEligible(u *unstructured.Unstructured, m *v1alpha1.Machine, clearable bool) bool {
+	return (m.Spec.Class == v1alpha1.ClassVirtualMachine || m.Spec.Class == v1alpha1.ClassHost) &&
+		m.Status.Phase == v1alpha1.PhaseActive && m.Status.PrimaryAddress != "" &&
+		SSHServiceAccount(m.Namespace) != NodeServiceAccount && (!Quarantined(u) || clearable)
+}
+
+// eligible applies the eligibility of the run's kind: SSHEligible for a facts run,
+// Eligible for every other.
+func (r *RunReconciler) eligible(ctx context.Context, kind string, u *unstructured.Unstructured, m *v1alpha1.Machine) (bool, error) {
+	if kind != v1alpha1.RunKindFacts {
+		return Eligible(u, m), nil
+	}
+	clearable := false
+	if Quarantined(u) {
+		var err error
+		if clearable, err = r.clearable(ctx, m); err != nil {
+			return false, err
+		}
+	}
+	return SSHEligible(u, m, clearable), nil
 }
 
 func succeeded(o runresult.Outcome) bool { return o == runresult.Succeeded || o == runresult.NoChange }
@@ -221,7 +251,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		nodeWork = nodeWork || (t.Outcome == "" && run.Spec.Kind != v1alpha1.RunKindRematch)
 	}
 	matching := false
-	if !final(run.Status.Phase) && outside == "" && !nodeWork && NeedsMatch(policy) {
+	if !final(run.Status.Phase) && outside == "" && !nodeWork && run.Spec.Kind != v1alpha1.RunKindFacts && NeedsMatch(policy) {
 		done, err := r.match(ctx, run, stamp)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -274,7 +304,7 @@ func (r *RunReconciler) now() time.Time {
 // its policy: its kind does not fit, the policy is absent, invalid or suspended, or the
 // run is a rematch run and the policy has no profile vulnerability.
 func (r *RunReconciler) policyOf(ctx context.Context, run *v1alpha1.MachineRun) (p *v1alpha1.ScanPolicy, plan PolicyPlan, outside string, err error) {
-	if (run.Spec.Kind != v1alpha1.RunKindScan && run.Spec.Kind != v1alpha1.RunKindRematch) || run.Spec.PolicyRef.Kind != v1alpha1.ScanPolicyKind.Kind {
+	if !slices.Contains([]string{v1alpha1.RunKindScan, v1alpha1.RunKindRematch, v1alpha1.RunKindFacts}, run.Spec.Kind) || run.Spec.PolicyRef.Kind != v1alpha1.ScanPolicyKind.Kind {
 		return nil, plan, "the kind of the run does not fit the kind of its policy", nil
 	}
 	u := newObject(v1alpha1.ScanPolicyKind)
@@ -319,7 +349,15 @@ func (r *RunReconciler) freeze(ctx context.Context, run *v1alpha1.MachineRun, po
 				return fmt.Errorf("list Machines of %s: %w", ns, err)
 			}
 			for i := range list.Items {
-				if m, err := v1alpha1.MachineFromUnstructured(&list.Items[i]); err == nil && Eligible(&list.Items[i], m) {
+				m, err := v1alpha1.MachineFromUnstructured(&list.Items[i])
+				if err != nil {
+					continue
+				}
+				ok, err := r.eligible(ctx, run.Spec.Kind, &list.Items[i], m)
+				if err != nil {
+					return err
+				}
+				if ok {
 					selected[m.Namespace+"/"+m.Name] = true
 				}
 			}
@@ -376,8 +414,65 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 	if err != nil {
 		return false, err
 	}
-	if m == nil || !Eligible(u, m) {
+	if m == nil {
 		return refuse(MessageNotEligible)
+	}
+	if ok, err := r.eligible(ctx, run.Spec.Kind, u, m); err != nil || !ok {
+		if err != nil {
+			return false, err
+		}
+		return refuse(MessageNotEligible)
+	}
+	if run.Spec.Kind == v1alpha1.RunKindFacts {
+		if r.Settings.OpenBaoAddress == "" {
+			return refuse(MessageSSHNotConfigured)
+		}
+		// The run that may clear an identity quarantine carries no pinned key: the
+		// machine may offer new keys, and ApplyIdentity pins them only when a recorded
+		// identifier compares equal or the run's spec.targets names the machine.
+		clearing, err := r.clearing(ctx, m, at.Time)
+		if err != nil {
+			return false, err
+		}
+		args, err := r.Settings.FactsArgs(run, m, clearing)
+		if err != nil {
+			return false, err
+		}
+		job := r.Settings.SSHJob(run, m, args)
+		egress, err := r.Settings.Egress(job.Name, m.Status.PrimaryAddress)
+		if err != nil && net.ParseIP(m.Status.PrimaryAddress) == nil {
+			return refuse(MessageNotAnAddress)
+		}
+		if err != nil {
+			return false, err
+		}
+		// The service account takes the pull secrets of mr-node, the account of the
+		// other runner Jobs, so the runner image is pulled as theirs is.
+		sa := r.Settings.SSHServiceAccountObject(m.Namespace)
+		node := &corev1.ServiceAccount{}
+		if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: NodeServiceAccount}, node); err == nil {
+			sa.ImagePullSecrets = node.ImagePullSecrets
+		} else if !apierrors.IsNotFound(err) {
+			return false, err
+		}
+		// The service account first, the policy second: the Pod never runs without the
+		// policy that limits where it may connect. A Job that cannot be made takes its
+		// policy with it.
+		for _, o := range []client.Object{sa, egress, job} {
+			if err := r.Client.Create(ctx, o); err != nil && !apierrors.IsAlreadyExists(err) {
+				if o == job {
+					if derr := r.deleteEgress(ctx, job.Name); derr != nil {
+						return false, fmt.Errorf("create Job %s/%s: %w; %w", job.Namespace, job.Name, err, derr)
+					}
+				}
+				return false, fmt.Errorf("create %T %s/%s: %w", o, o.GetNamespace(), o.GetName(), err)
+			}
+		}
+		if err := r.ownEgress(ctx, job); err != nil {
+			return false, err
+		}
+		t.StartedAt, t.JobName = &at, job.Name
+		return true, nil
 	}
 	var tasks []Task
 	for _, profile := range []string{v1alpha1.ProfileInventory, v1alpha1.ProfileHardening} {
@@ -422,6 +517,47 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 	return true, nil
 }
 
+// deleteEgress removes the egress policy of an SSH-mode Job; a policy already gone is no
+// error.
+func (r *RunReconciler) deleteEgress(ctx context.Context, name string) error {
+	egress := newObject(CiliumNetworkPolicyKind)
+	egress.SetNamespace(r.Settings.JobNamespace)
+	egress.SetName(name)
+	if err := r.Client.Delete(ctx, egress); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete the egress policy %s/%s: %w", r.Settings.JobNamespace, name, err)
+	}
+	return nil
+}
+
+// ownEgress makes the Job the owner of its egress policy, so the policy goes with the Job
+// when its time to live ends, also when the run is deleted before it collected the Job.
+func (r *RunReconciler) ownEgress(ctx context.Context, job *batchv1.Job) error {
+	uid := job.UID
+	if uid == "" { // the Job existed already: read its uid
+		got := &batchv1.Job{}
+		if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: job.Name}, got); err != nil {
+			return err
+		}
+		uid = got.UID
+	}
+	if uid == "" {
+		return fmt.Errorf("own the egress policy %s/%s: the Job has no uid", job.Namespace, job.Name)
+	}
+	patch, err := json.Marshal(map[string]interface{}{"metadata": map[string]interface{}{"ownerReferences": []interface{}{
+		map[string]interface{}{"apiVersion": "batch/v1", "kind": "Job", "name": job.Name, "uid": string(uid)},
+	}}})
+	if err != nil {
+		return err
+	}
+	egress := newObject(CiliumNetworkPolicyKind)
+	egress.SetNamespace(job.Namespace)
+	egress.SetName(job.Name)
+	if err := r.Client.Patch(ctx, egress, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return fmt.Errorf("own the egress policy %s/%s: %w", job.Namespace, job.Name, err)
+	}
+	return nil
+}
+
 // ProfileFor returns the profile of a baseline for the operating-system release of a
 // Machine: the entry whose family and version equal the Machine's. No entry gives "".
 func ProfileFor(b *v1alpha1.HardeningBaseline, m *v1alpha1.Machine) string {
@@ -450,15 +586,24 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 		return true, nil
 	}
 	job := &batchv1.Job{}
+	gone := false
 	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: t.JobName}, job); err != nil {
-		if apierrors.IsNotFound(err) {
-			return finish(runresult.Failed, []string{runresult.MessageNoResult})
+		if !apierrors.IsNotFound(err) {
+			return false, err
 		}
-		return false, err
+		gone = true
 	}
 	ended, deadline := jobEnded(job)
-	if !ended {
+	if !gone && !ended {
 		return false, nil
+	}
+	if run.Spec.Kind == v1alpha1.RunKindFacts {
+		if err := r.deleteEgress(ctx, t.JobName); err != nil {
+			return false, err
+		}
+	}
+	if gone {
+		return finish(runresult.Failed, []string{runresult.MessageNoResult})
 	}
 	terminated, err := r.terminated(ctx, job)
 	if err != nil {
@@ -467,6 +612,11 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 	m, _, err := r.machine(ctx, t.Machine)
 	if err != nil {
 		return false, err
+	}
+	// A Machine deleted and made again under the same name is another machine: the
+	// result of a Job made for the old one is not applied to it.
+	if m != nil && job.Annotations[AnnotationMachineUID] != string(m.UID) {
+		return finish(runresult.Failed, []string{MessageMachineReplaced})
 	}
 	outcome, messages := runresult.Succeeded, []string{}
 	if t.Message != "" {
@@ -486,6 +636,15 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 			err = r.writeSBOM(ctx, m, &doc, collected)
 		case succeeded(doc.Outcome) && c.Name == runner.TaskHardening:
 			err = r.writeHardening(ctx, run, m, t, &doc, at)
+		case c.Name == runner.TaskFacts && (doc.Outcome == runresult.Succeeded || doc.Outcome == runresult.IdentityMismatch):
+			started := at.Time
+			if t.StartedAt != nil {
+				started = t.StartedAt.Time
+			}
+			var reason string
+			if reason, err = r.writeIdentity(ctx, run, m, &doc, started); reason != "" {
+				doc = runresult.Document{Outcome: runresult.Failed, Message: reason}
+			}
 		}
 		if err != nil {
 			return false, err

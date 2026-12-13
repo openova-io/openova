@@ -58,6 +58,18 @@
 #   R16 Every file of crds/ parses as YAML. helm template leaves crds/ out, so
 #       a description holding an unquoted ': ' passed R1 to R15 and still made
 #       the chart impossible to install.
+#   R17 Switched on, judged with yq before R1 to R15: the Role
+#       catalyst-infra/machine-controller-inventory-access grants exactly
+#       create on configmaps and get and update on the ConfigMap
+#       machine-access, and its RoleBinding binds it to the service account
+#       machine-controller-inventory of the release namespace only; each
+#       Deployment passes the OpenBao address of the defaults once; the rules
+#       of the operations roles that name serviceaccounts,
+#       ciliumnetworkpolicies or machinesources grant exactly create and get
+#       on serviceaccounts and create, get, patch and delete on
+#       ciliumnetworkpolicies (Role) and get on machinesources (ClusterRole).
+#       R17 then takes these objects, flags and rules out of the renders, and
+#       R3 to R15 judge the rest.
 #
 # Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
@@ -109,6 +121,60 @@ helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set defaults.nodeScan.enabled=false > "$tmp/nodefaults.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set vulnerabilityDb.repository=registry.example/trivy-db:2 > "$tmp/db.yaml"
+
+# R17
+export acc=machine-controller-inventory-access ops=machine-controller-operations
+export ob=--openbao-address=http://openbao.openbao.svc.cluster.local:8200
+added='((.resources // []) | any_c(. == "serviceaccounts" or . == "ciliumnetworkpolicies" or . == "machinesources"))'
+r17() { # $1: a render switched on; prints a line per difference and fails on one
+  local want got
+  want="$(printf '%s\n' "object Role catalyst-infra" "object RoleBinding catalyst-infra" \
+    "binding Role $acc: ServiceAccount $ns machine-controller-inventory" \
+    "openbao machine-controller-inventory 1" "openbao $ops 1" "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
+    "rule Role $acc |configmaps|create|" "rule Role $acc |configmaps|get|machine-access" \
+    "rule Role $acc |configmaps|update|machine-access" "rule Role $ops |serviceaccounts|create|" \
+    "rule Role $ops |serviceaccounts|get|" "rule Role $ops cilium.io|ciliumnetworkpolicies|"{create,get,patch,delete}"|" \
+    | LC_ALL=C sort)"
+  got="$(yq -N '(select(.metadata.name == env(acc)) | "object " + .kind + " " + .metadata.namespace),
+    (select(.kind == "RoleBinding" and .metadata.name == env(acc)) | "binding " + .roleRef.kind + " " + .roleRef.name
+      + ": " + ([.subjects[] | .kind + " " + .namespace + " " + .name] | join(", "))),
+    (select(.kind == "Deployment") | "openbao " + .metadata.name + " "
+      + ([.spec.template.spec.containers[].command[] | select(. == env(ob))] | length | tostring)),
+    (select(.kind == "Role" or .kind == "ClusterRole") | . as $d | .rules[]
+      | select($d.metadata.name == env(acc) or ($d.metadata.name == env(ops) and '"$added"'))
+      | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v | ($r.resourceNames // [""])[] as $n
+      | "rule " + $d.kind + " " + $d.metadata.name + " " + $g + "|" + $s + "|" + $v + "|" + $n)' "$1" | LC_ALL=C sort)"
+  [ "$got" != "$want" ] || return 0
+  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R17: lacks /p; s/^> /FAIL R17: has more: /p'
+  return 1
+}
+r17 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case17() { # $1: the case, $2: a yq edit of the render switched on
+    yq "$2" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r17 "$tmp/case.yaml" > /dev/null; then echo "FAIL R17: did not fail when $1"; bad=1
+    else echo "ok   R17: fails when $1"; fi
+  }
+  case17 "the access Role may update every ConfigMap" \
+    'del(select(.kind == "Role" and .metadata.name == env(acc)) | .rules[].resourceNames)'
+  case17 "the access RoleBinding binds mr-node" \
+    '(select(.kind == "RoleBinding" and .metadata.name == env(acc)) | .subjects[0].name) = "mr-node"'
+  case17 "the access RoleBinding is missing" 'select(.kind != "RoleBinding" or .metadata.name != env(acc))'
+  case17 "the inventory gets no OpenBao address" \
+    'del(select(.metadata.name == "machine-controller-inventory") | .spec.template.spec.containers[0].command[2])'
+  case17 "the operations Role may delete a service account" \
+    '(select(.kind == "Role" and .metadata.name == env(ops)) | .rules[] | select(.resources[0] == "serviceaccounts") | .verbs) += ["delete"]'
+  case17 "the operations ClusterRole may list MachineSources" \
+    '(select(.kind == "ClusterRole" and .metadata.name == env(ops)) | .rules[] | select(.resources[0] == "machinesources") | .verbs) += ["list"]'
+  [ "$bad" = 0 ] || exit 1
+fi
+for f in on nosource nodefaults db; do
+  yq -i 'select(.metadata.name != env(acc))
+    | del(select(.kind == "Deployment") | .spec.template.spec.containers[].command[] | select(. == env(ob)))
+    | del(select(.metadata.name == env(ops)) | .rules[] | select('"$added"'))' "$tmp/$f.yaml"
+done
+echo "R17: the access Role, the OpenBao address and the added operations rules hold"
 
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys
