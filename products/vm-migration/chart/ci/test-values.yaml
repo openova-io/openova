@@ -1,0 +1,11 @@
+# A value for every key chart/values.yaml marks required; every helm command of the chart's tests
+# renders with this file.
+registryHost: registry.example.test
+writerRegion: region-a
+sovereignFQDN: sov.example.test
+events:
+  natsURL: nats://nats.example.test:4222
+images:
+  controller: registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  worker: registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  relay: registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000

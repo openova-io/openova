@@ -4708,6 +4708,31 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-vm-migration",
+    "slug": "vm-migration",
+    "title": "Virtual machine migration",
+    "summary": "Moves virtual machines from VMware into the Sovereign's cloud with their addresses.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "infrastructure",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vpa",
     "slug": "vpa",
     "title": "Vertical Pod Autoscaler",
@@ -4961,6 +4986,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/velero/blueprint.yaml",
   "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",
+  "platform/vm-migration/blueprint.yaml",
   "platform/vpa/blueprint.yaml",
   "platform/wordpress-tenant/blueprint.yaml"
 ] as const

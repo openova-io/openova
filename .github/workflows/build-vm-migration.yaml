@@ -1,10 +1,14 @@
 name: Build vm-migration
 
 # products/vm-migration is the Go module of the optional Blueprint
-# bp-vm-migration (ADR-0032). Today it holds the API types of the group
-# migration.openova.io only; there is no image and no chart yet. This workflow
-# vets the module and runs its tests, among them the test that every
-# enumerated value of the types names the package that acts on it.
+# bp-vm-migration (ADR-0032). It holds the API types of the group
+# migration.openova.io and the chart skeleton whose crds/ folder controller-gen
+# writes from those types; there is no image yet. This workflow vets the
+# module and runs its tests (among them the test that every enumerated value
+# of the types names the package that acts on it, and the tests that run the
+# committed definitions through the API server's own validation), proves the
+# committed definitions are what controller-gen writes today, and lints the
+# chart. blueprint-release.yaml packages and publishes the chart.
 #
 # The path filter keeps it off a pull request that does not touch the module,
 # so the jobs a pull request starts stay within the limit of
@@ -47,3 +51,22 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: products/vm-migration
         run: go test ./... -count=1
+      # controller-gen, the tool go.mod declares at the version it pins,
+      # rewrites chart/crds and the deepcopy file; any change or new file means
+      # a type changed without its definition being regenerated.
+      - name: the committed definitions are what controller-gen writes
+        if: ${{ !cancelled() }}
+        working-directory: products/vm-migration
+        run: |
+          go tool controller-gen object crd paths=./api/... output:crd:dir=chart/crds
+          git diff --exit-code -- .
+          test -z "$(git status --porcelain -- .)"
+      - name: Install Helm
+        if: ${{ !cancelled() }}
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+      - name: helm lint
+        if: ${{ !cancelled() }}
+        working-directory: products/vm-migration
+        run: helm lint chart -f chart/ci/test-values.yaml
