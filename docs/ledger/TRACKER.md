@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T13:30:05Z` |
+| Last refreshed | `2026-12-13T13:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9934](https://github.com/openova-io/openova/issues/9934) | CLD-177 Admission rule on the module address of a Workspace | Other |
 | [#9937](https://github.com/openova-io/openova/issues/9937) | AIP-285 A usage record lands in the billing engine | Other |
 | [#9941](https://github.com/openova-io/openova/issues/9941) | INF-220 Unit module day2/virtualmachine for the reference and local packs | Other |
 | [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10426](https://github.com/openova-io/openova/issues/10426) | ACC-260 Remove the shared-secret leg of the exec proxy | Other |
 | [#10429](https://github.com/openova-io/openova/issues/10429) | BSS-112 Enforcement runs on events; the HTTP doors are deleted | Other |
 | [#10430](https://github.com/openova-io/openova/issues/10430) | INF-250 Image catalogue routes | Other |
+| [#10433](https://github.com/openova-io/openova/issues/10433) | MIG-102 Definitions, chart skeleton, Blueprint file | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T13:36 | [#10434](https://github.com/openova-io/openova/pull/10434) | #7087 | docs(ledger): plan update |
+| 2026-12-13T13:35 | [#10432](https://github.com/openova-io/openova/pull/10432) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:22 | [#10428](https://github.com/openova-io/openova/pull/10428) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:17 | [#10425](https://github.com/openova-io/openova/pull/10425) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T05:54 | [#10377](https://github.com/openova-io/openova/pull/10377) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:49 | [#10376](https://github.com/openova-io/openova/pull/10376) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:37 | [#10374](https://github.com/openova-io/openova/pull/10374) | #7087 | docs(ledger): plan update |
-| 2026-12-13T09:25 | [#10373](https://github.com/openova-io/openova/pull/10373) | #10372 | refactor(catalyst-api): the console sidebar overrides are a  |
-| 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
 
 ---
 
