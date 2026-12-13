@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T22:30:09Z` |
+| Last refreshed | `2026-12-13T22:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -320,6 +320,7 @@ flowchart LR
 | 2026-12-13T19:31 | [#10481](https://github.com/openova-io/openova/pull/10481) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:14 | [#10480](https://github.com/openova-io/openova/pull/10480) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:13 | [#10479](https://github.com/openova-io/openova/pull/10479) | #7087 | docs(ledger): plan update |
+| 2026-12-13T22:36 | [#10478](https://github.com/openova-io/openova/pull/10478) | #10477 | feat(ops-records): the coordinator and the problem-manager,  |
 | 2026-12-13T18:46 | [#10476](https://github.com/openova-io/openova/pull/10476) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:06 | [#10475](https://github.com/openova-io/openova/pull/10475) | #10474 | feat(vm-migration): vmcopy copy loop, result format and file |
 | 2026-12-13T18:37 | [#10473](https://github.com/openova-io/openova/pull/10473) | #7087 | docs(ledger): plan update |
@@ -329,14 +330,13 @@ flowchart LR
 | 2026-12-13T21:20 | [#10469](https://github.com/openova-io/openova/pull/10469) | #10468 | feat(fingate): partner portal with catalogue, application fo |
 | 2026-12-13T17:27 | [#10467](https://github.com/openova-io/openova/pull/10467) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
+| 2026-12-13T22:32 | [#10465](https://github.com/openova-io/openova/pull/10465) | #10462 | feat(machines): runner SSH mode with per-run certificates, t |
 | 2026-12-13T16:46 | [#10464](https://github.com/openova-io/openova/pull/10464) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:42 | [#10463](https://github.com/openova-io/openova/pull/10463) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:32 | [#10461](https://github.com/openova-io/openova/pull/10461) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:19 | [#10460](https://github.com/openova-io/openova/pull/10460) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:12 | [#10459](https://github.com/openova-io/openova/pull/10459) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:09 | [#10458](https://github.com/openova-io/openova/pull/10458) | #7087 | docs(ledger): plan update |
-| 2026-12-13T21:23 | [#10457](https://github.com/openova-io/openova/pull/10457) | #10454 | refactor(chargeback): the platform collector meters a virtua |
-| 2026-12-13T18:17 | [#10456](https://github.com/openova-io/openova/pull/10456) | #10455 | fix(openbao): the root of the primary region signs the inter |
 
 ---
 
