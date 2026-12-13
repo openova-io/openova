@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T09:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T09:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -332,11 +332,11 @@ flowchart LR
 | 2026-12-12T16:01 | [#10352](https://github.com/openova-io/openova/pull/10352) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:49 | [#10351](https://github.com/openova-io/openova/pull/10351) | #10350 | feat(huawei): the native firewall unit module for the refere |
 | 2026-12-12T15:43 | [#10349](https://github.com/openova-io/openova/pull/10349) | #7087 | docs(ledger): plan update |
+| 2026-12-13T09:03 | [#10348](https://github.com/openova-io/openova/pull/10348) | #10346 | feat(fingate): publish bp-fingate and bp-fingate-sandbox (PR |
 | 2026-12-12T15:28 | [#10345](https://github.com/openova-io/openova/pull/10345) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:18 | [#10341](https://github.com/openova-io/openova/pull/10341) | #10339 | refactor(console): the console pod shell opens an access ses |
-| 2026-12-13T07:09 | [#10340](https://github.com/openova-io/openova/pull/10340) | #10333 | feat(agents-service-management): the scribe, the Blueprint f |
 
 ---
 
