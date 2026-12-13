@@ -24562,10 +24562,14 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [NET-257]
-  after: [FND-011, CLD-175, CLD-221, SVC-040, SVC-041, SVC-100, SVC-330, CMP-086, CMP-095, INF-230]
+  after: [FND-011, FND-038, FND-077, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-107, CLD-125, CLD-143, CLD-146, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-310, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SOV-724, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-060, NET-097, NET-102, NET-103, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-185, NET-192, NET-200, NET-212, NET-322, NET-324, NET-325, NET-327, SVC-040, SVC-041, SVC-100, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-710, CTL-801, CTL-802, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-072, CMP-074, CMP-075, CMP-076, CMP-079, CMP-081, CMP-083, CMP-085, CMP-086, CMP-087, CMP-091, CMP-092, CMP-095, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-112, BSS-122, BSS-131, BSS-150, BSS-202, BSS-301, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-183, AIP-202, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-320, INF-330, INF-420, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, PRD-207, PRD-208, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/tests/**
+  - clusters/_template/providers/*/compositions/waf-*.yaml
+  - platform/conformance/**
+  - tests/acceptance/sovereign/**
+  - docs/ledger/gates.yaml
   resources: []
   flips: []
   implements: []
@@ -24575,7 +24579,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 40
+    lines: 2200
   repeatable: false
   ticket_rev: 0
   dropped: false
@@ -43834,6 +43840,7 @@ packages:
   - platform/machine-operations/chart/templates/deployment-operations.yaml
   - platform/machine-operations/chart/templates/rbac-inventory.yaml
   - platform/machine-operations/chart/templates/rbac-operations.yaml
+  - platform/machine-operations/chart/tests/render.sh
   - products/catalyst/bootstrap/api/cmd/machine-controller/main.go
   - products/catalyst/bootstrap/api/go.mod
   - products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1/scan_types.go
@@ -43880,7 +43887,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The machine runner reads a virtual machine or host over SSH with a 30-minute certificate of its own for the principal of its namespace, pins the host keys at the first facts run and quarantines a machine whose host key or identifiers change; each facts Job has its own service account and egress policy, the virtual-machine modules install the first-boot trust from the access ConfigMap the inventory writes, and the check INF-G05 is registered as expected-fail.
 - id: INF-430
