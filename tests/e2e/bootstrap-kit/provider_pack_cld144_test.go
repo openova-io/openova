@@ -6,7 +6,10 @@ package bootstrapkit
 // <slot>.yaml, listed only by the overlay of its pack as
 // ../../bootstrap-kit/<slot>.yaml. CLD-175: an overlay also lists the
 // Compositions of its pack (contract C6), each compositions/<name>.yaml with
-// one Composition named <contract>-<implementation> as its file. The overlays
+// one Composition named <contract>-<implementation> as its file, and the values
+// documents of its pack, each values/<name>.yaml with one ConfigMap named as its
+// file in flux-system that a HelmRelease of the kit reads through an optional
+// valuesFrom entry (the pack's document for slot 64). The overlays
 // are built as kustomize-controller v1.8.5 builds them (fluxcd/pkg/kustomize
 // v1.27.2, kustomize api v0.21.1: LoadRestrictionsNone, spec.components
 // appended to the folder's kustomization.yaml, one generated for a folder
@@ -43,6 +46,7 @@ const (
 var (
 	ppSlotFile        = regexp.MustCompile(`^([0-9]+[a-z]?)-[^/]+\.yaml$`)
 	ppCompositionFile = regexp.MustCompile(`^compositions/([a-z0-9]+(?:-[a-z0-9]+)*)\.yaml$`)
+	ppValuesFile      = regexp.MustCompile(`^values/([a-z0-9]+(?:-[a-z0-9]+)*)\.yaml$`)
 )
 
 // ppRead reads every file below clusters/_template of the repository.
@@ -184,16 +188,17 @@ func ppGet(d map[string]any, keys ...string) any {
 }
 
 // TestProviderPack_OverlaysBuildAsFlux: each overlay builds with the load
-// option and the component of provider-pack into exactly the HelmReleases
-// and Compositions of its pack; without the load option an overlay that
+// option and the component of provider-pack into exactly the HelmReleases,
+// Compositions and values documents of its pack; without the load option an
+// overlay that
 // names a kit file fails.
 func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
-		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza"},
+		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
@@ -309,25 +314,32 @@ func ppOverlayProblems(fsys fs.FS) []string {
 		if err != nil || len(mark) != 1 || mark[0]["kind"] != "Component" || len(mark[0]) != 3 || fmt.Sprint(mark[0]["resources"]) != "[]" {
 			bad("the overlay %s holds no overlay-check/kustomization.yaml that is a Component adding nothing (%v)", pack, err)
 		}
-		compositions := map[string]int{}
+		listed := map[string]int{}
 		for _, e := range list {
 			if m := ppCompositionFile.FindStringSubmatch(e); m != nil {
-				compositions[e]++
+				listed[e]++
 				problems = append(problems, ppComposition(fsys, pack, dir+"/"+e, m[1])...)
+				continue
+			}
+			if m := ppValuesFile.FindStringSubmatch(e); m != nil {
+				listed[e]++
+				problems = append(problems, ppValues(fsys, pack, dir+"/"+e, m[1])...)
 				continue
 			}
 			file := strings.TrimPrefix(e, "../../bootstrap-kit/")
 			if file == e || strings.Contains(file, "/") || !ppSlotFile.MatchString(file) || strings.HasSuffix(file, "-source.yaml") {
-				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml", pack, e)
+				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml", pack, e)
 				continue
 			}
 			listedBy[file] = append(listedBy[file], pack)
 			problems = append(problems, ppReleasePart(fsys, pack, file, inKit)...)
 		}
-		files, _ := fs.ReadDir(fsys, dir+"/compositions")
-		for _, f := range files {
-			if e := "compositions/" + f.Name(); compositions[e] != 1 {
-				bad("the overlay %s lists %s %d times: each file of compositions/ is listed once", pack, e, compositions[e])
+		for _, sub := range []string{"compositions", "values"} {
+			files, _ := fs.ReadDir(fsys, dir+"/"+sub)
+			for _, f := range files {
+				if e := sub + "/" + f.Name(); listed[e] != 1 {
+					bad("the overlay %s lists %s %d times: each file of %s/ is listed once", pack, e, listed[e], sub)
+				}
 			}
 		}
 	}
@@ -401,6 +413,44 @@ func ppComposition(fsys fs.FS, pack, file, stem string) []string {
 	return problems
 }
 
+// ppValues holds the rules of one values entry of the overlay pack: the file
+// is one v1 ConfigMap named as the file in flux-system, and a HelmRelease of
+// the kit in flux-system reads it through a valuesFrom entry that is optional,
+// so a pack that writes no such document leaves the release as it is.
+func ppValues(fsys fs.FS, pack, file, stem string) []string {
+	var problems []string
+	bad := func(format string, a ...any) {
+		problems = append(problems, fmt.Sprintf(pack+" "+file+": "+format, a...))
+	}
+	docs, err := ppReadDocs(fsys, file)
+	if err != nil || len(docs) != 1 || docs[0]["apiVersion"] != "v1" || docs[0]["kind"] != "ConfigMap" {
+		bad("a values file holds one v1 ConfigMap and nothing else (%d documents, %v)", len(docs), err)
+		return problems
+	}
+	ns, name := ppGet(docs[0], "metadata", "namespace"), ppGet(docs[0], "metadata", "name")
+	if ns != "flux-system" || name != stem {
+		bad("the ConfigMap is %v/%v: a values document is named as its file in flux-system, flux-system/%s", ns, name, stem)
+	}
+	files, _ := fs.Glob(fsys, ppKit+"/*.yaml")
+	for _, f := range files {
+		kitDocs, _ := ppReadDocs(fsys, f)
+		for _, d := range kitDocs {
+			if d["kind"] != "HelmRelease" || ppGet(d, "metadata", "namespace") != "flux-system" {
+				continue
+			}
+			from, _ := ppGet(d, "spec", "valuesFrom").([]any)
+			for _, e := range from {
+				v, _ := e.(map[string]any)
+				if v["kind"] == "ConfigMap" && v["name"] == stem && v["optional"] == true {
+					return problems
+				}
+			}
+		}
+	}
+	bad("no HelmRelease of the kit reads the ConfigMap %s through an optional valuesFrom entry: a values document of a pack is read by a release of the kit", stem)
+	return problems
+}
+
 // ppKitBefore is the release parts the shared kit listed before the provider
 // packs. A Sovereign born before PROVIDER_OVERLAY_PATH applies no overlay, so
 // each keeps the annotation kustomize.toolkit.fluxcd.io/prune: disabled and
@@ -470,8 +520,8 @@ func ppReleasePart(fsys fs.FS, pack, file string, inKit map[string]bool) []strin
 }
 
 // TestProviderPack_OverlayRules: the overlays of this repository keep every
-// rule; the moved drivers are on by value; and each rule fails on a tree
-// changed the wrong way.
+// rule, the values documents of the packs included; the moved drivers are on
+// by value; and each rule fails on a tree changed the wrong way.
 func TestProviderPack_OverlayRules(t *testing.T) {
 	tree := ppRead(t)
 	if p := ppOverlayProblems(tree); len(p) != 0 {
@@ -494,6 +544,8 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 	}
 	hz, hw := ppProviders+"/hetzner/kustomization.yaml", ppProviders+"/huawei/kustomization.yaml"
 	hwc, lc := ppProviders+"/huawei/compositions/nodepool-native.yaml", ppProviders+"/local/compositions/nodepool-native.yaml"
+	hwv, lv := ppProviders+"/huawei/values/provider-values-bp-machine-operations.yaml", ppProviders+"/local/values/provider-values-bp-machine-operations.yaml"
+	reader := ppKit + "/64-bp-machine-operations.yaml"
 	cases := map[string]struct {
 		change func(fstest.MapFS)
 		want   string
@@ -523,6 +575,14 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		"a Composition of a foreign type":         {edit(hwc, "    apiVersion: compose.openova.io/v1alpha1\n", "    apiVersion: example.org/v1alpha1\n"), `spec.compositeTypeRef.apiVersion is "example.org/v1alpha1"`},
 		"a Composition without a pipeline":        {edit(lc, "  mode: Pipeline\n", "  mode: Resources\n"), "spec.mode is Resources: a Composition of a pack runs in mode Pipeline"},
 		"a second document beside it":             {edit(hwc, "apiVersion: apiextensions.crossplane.io/v1\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n---\napiVersion: apiextensions.crossplane.io/v1\n"), "a Composition file holds one apiextensions.crossplane.io/v1 Composition and nothing else (2 documents"},
+		"a values document named otherwise":       {edit(hwv, "  name: provider-values-bp-machine-operations\n", "  name: provider-values-other\n"), "the ConfigMap is flux-system/provider-values-other: a values document is named as its file in flux-system, flux-system/provider-values-bp-machine-operations"},
+		"a values document in another namespace":  {edit(lv, "  namespace: flux-system\n", "  namespace: default\n"), "local " + lv + ": the ConfigMap is default/provider-values-bp-machine-operations"},
+		"a values document not listed":            {edit(hw, "  - values/provider-values-bp-machine-operations.yaml\n", ""), "the overlay huawei lists values/provider-values-bp-machine-operations.yaml 0 times: each file of values/ is listed once"},
+		"a values document listed twice":          {edit(ppProviders+"/local/kustomization.yaml", "resources:\n", "resources:\n  - values/provider-values-bp-machine-operations.yaml\n"), "the overlay local lists values/provider-values-bp-machine-operations.yaml 2 times"},
+		"a values document in a sub-folder":       {edit(hw, "  - values/provider-values-bp-machine-operations.yaml\n", "  - values/x/provider-values-bp-machine-operations.yaml\n"), `lists "values/x/provider-values-bp-machine-operations.yaml": an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml`},
+		"a values document read by no release":    {edit(reader, "    - kind: ConfigMap\n      name: provider-values-bp-machine-operations\n", "    - kind: ConfigMap\n      name: provider-values-other\n"), "huawei " + hwv + ": no HelmRelease of the kit reads the ConfigMap provider-values-bp-machine-operations through an optional valuesFrom entry"},
+		"a values document read without optional": {edit(reader, "      valuesKey: values.yaml\n      optional: true\n", "      valuesKey: values.yaml\n      optional: false\n"), "local " + lv + ": no HelmRelease of the kit reads the ConfigMap provider-values-bp-machine-operations through an optional valuesFrom entry"},
+		"a values document beside a second one":   {edit(hwv, "apiVersion: v1\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n---\napiVersion: v1\n"), "a values file holds one v1 ConfigMap and nothing else (2 documents"},
 	}
 	for name, c := range cases {
 		changed := fstest.MapFS{}

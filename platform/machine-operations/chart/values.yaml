@@ -40,17 +40,32 @@ sources:
     # mounts the cloud's key, written by the ownership step of the hand-over
     # at openova/apps/<release namespace>/cloud-credential/e1, as one file of
     # the inventory controller (OpenBao role machine-inventory). No Secret.
+    # The source, its SecretProviderClass, its mount and coverage rule 14 of
+    # the function test render only where `provider.inventory` is true as
+    # well: one condition, bp-machine-operations.cloudAccountSource
+    # (templates/sources.yaml). Rule 14: where opentofu.m.upbound.io/v1beta1
+    # does not serve clusterproviderconfigs the test fails, not judged; where
+    # the ClusterProviderConfig cloud exists, the source must exist and say
+    # Complete=True; where it is absent the rule does not apply.
     enabled: false
     # The provider pack (the name of its folder under infra/providers) and
-    # its cloud region. Required when `enabled` is true.
+    # its cloud region. Required where the source renders.
     provider: ""
     cloudRegion: ""
     # The name of the file the key is mounted as: the name the provider
     # adapter reads it by (the input name in the pack's cloud-values).
-    # Required when `enabled` is true.
+    # Required where the source renders.
     credentialFile: ""
     # How often the source lists the account when the adapter cannot watch.
     interval: 6h
+
+# What the cloud's provider adapter can do. The provider pack's overlay
+# (clusters/_template/providers/<pack>/values/) states it through the
+# optional ConfigMap provider-values-bp-machine-operations of kit slot 64.
+provider:
+  # True where the adapter lists the machines of a cloud account. The source
+  # cloud-account renders only where this is true.
+  inventory: false
 
 runner:
   # The machine-runner image, by digest. The operations controller starts its

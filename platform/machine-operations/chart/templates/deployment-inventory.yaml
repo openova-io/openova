@@ -71,7 +71,7 @@ spec:
             capabilities:
               drop:
                 - ALL
-          {{- if .Values.sources.cloudAccount.enabled }}
+          {{- if include "bp-machine-operations.cloudAccountSource" . }}
           # The cloud's key, one file the source cloud-account reads
           # (templates/secretproviderclass-cloud.yaml). No Secret.
           volumeMounts:
@@ -79,7 +79,7 @@ spec:
               mountPath: /var/run/secrets/openova/cloud
               readOnly: true
           {{- end }}
-      {{- if .Values.sources.cloudAccount.enabled }}
+      {{- if include "bp-machine-operations.cloudAccountSource" . }}
       volumes:
         - name: cloud-credential
           csi:

@@ -7,9 +7,11 @@
 # folder builds because Flux builds with the load option LoadRestrictionsNone
 # (so does every script of this repository that builds an overlay). A
 # compositions/ entry is one Composition of contract C6, named
-# <contract>-<implementation> as its file. cluster-classes/ beside this file
-# is not part of the overlay; overlay-check/ is the mark of an overlay (see
-# the component of provider-pack).
+# <contract>-<implementation> as its file. A values/ entry is the document
+# provider-values-<release> that one release of the shared kit reads through
+# an optional valuesFrom entry. cluster-classes/ beside this file is not part
+# of the overlay; overlay-check/ is the mark of an overlay (see the component
+# of provider-pack).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -21,3 +23,4 @@ resources:
   - compositions/postgresinstance-native.yaml
   - compositions/waf-coraza.yaml
   - compositions/waf-native.yaml
+  - values/provider-values-bp-machine-operations.yaml

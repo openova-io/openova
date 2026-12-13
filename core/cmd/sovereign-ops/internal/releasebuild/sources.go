@@ -45,6 +45,20 @@ type kitSources struct {
 	bySlot        map[string]*slot
 	valueSet      int
 	configMaps    []map[string][]map[string]string
+	// packDocs counts the ConfigMaps of each provider pack, by layerKey and
+	// pack: a file under clusters/_template/providers/<pack>/ belongs to that
+	// pack, which only a Sovereign of that pack applies.
+	packDocs map[string]map[string]int
+}
+
+// packOf is the provider pack whose folder holds the kit file name, or "".
+func packOf(name string) string {
+	rest, ok := strings.CutPrefix(name, kitDir+"/providers/")
+	pack, _, inFolder := strings.Cut(rest, "/")
+	if !ok || !inFolder {
+		return ""
+	}
+	return pack
 }
 
 type header struct {
@@ -96,7 +110,7 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	if err != nil || len(names) == 0 {
 		return nil, fmt.Errorf("%s holds no YAML file (%v)", kitDir, err)
 	}
-	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}}
+	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}, packDocs: map[string]map[string]int{}}
 	for si, vars := range sets {
 		k.valueSet = si
 		k.configMaps = append(k.configMaps, map[string][]map[string]string{})
@@ -105,11 +119,14 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 			if err != nil {
 				return nil, err
 			}
-			text, err := substitute(stripCommentLines(string(b)), vars)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
-			}
-			for di, doc := range splitDocs([]byte(text)) {
+			for di, doc := range splitDocs([]byte(stripCommentLines(string(b)))) {
+				if !substitutionDisabled(doc) {
+					text, err := substitute(string(doc), vars)
+					if err != nil {
+						return nil, fmt.Errorf("%s document %d: %w", name, di+1, err)
+					}
+					doc = []byte(text)
+				}
 				if err := k.read(name, doc); err != nil {
 					return nil, fmt.Errorf("%s document %d: %w", name, di+1, err)
 				}
@@ -239,7 +256,15 @@ func (k *kitSources) read(name string, doc []byte) error {
 				}
 			}
 			key := layerKey(h.Metadata.Namespace, h.Metadata.Name)
-			k.configMaps[k.valueSet][key] = append(k.configMaps[k.valueSet][key], data)
+			switch pack := packOf(name); {
+			case pack == "":
+				k.configMaps[k.valueSet][key] = append(k.configMaps[k.valueSet][key], data)
+			case k.valueSet == 0:
+				if k.packDocs[key] == nil {
+					k.packDocs[key] = map[string]int{}
+				}
+				k.packDocs[key][pack]++
+			}
 		}
 		ims, err := imagesIn(doc)
 		for _, im := range ims {

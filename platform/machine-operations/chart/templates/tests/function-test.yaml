@@ -6,13 +6,27 @@ curl and its own token; a Role per namespace grants get on those three objects
 only. T is functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds: the
 kit states the install timeout of its release there; without it T is 300. It
 renders only while enabled and sources.nodes.enabled are true.
+
+Coverage rule 14, exactly where the chart renders the source cloud-account (the
+condition bp-machine-operations.cloudAccountSource: sources.cloudAccount.enabled
+and provider.inventory). The test first reads the discovery path of
+opentofu.m.upbound.io/v1beta1, which every signed-in account may read: where it
+does not serve clusterproviderconfigs the rule is not judged and the test fails
+with that reason (the kit installs the type before this chart). Served, and the
+ClusterProviderConfig cloud absent: the rule does not apply. Present: the source
+catalyst-infra/cloud-account must exist and say Complete=True. A ClusterRole
+grants get on that one ClusterProviderConfig, the Role of catalyst-infra get on
+the source as well.
 */ -}}
 {{- if and .Values.enabled .Values.sources.nodes.enabled }}
 {{- $bound := int ((.Values.functionTest | default dict).timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
 {{- $name := printf "%s-function-test" .Release.Name }}
 {{- $hook := dict "helm.sh/hook" "test" "helm.sh/hook-weight" "-10" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
-{{- $grants := list (dict "ns" .Release.Namespace "group" "apps" "resource" "deployments" "names" (list "machine-controller-inventory" "machine-controller-operations")) (dict "ns" "catalyst-infra" "group" "machines.openova.io" "resource" "machinesources" "names" (list "nodes")) }}
+{{- $cover := include "bp-machine-operations.cloudAccountSource" . }}
+{{- $sources := list "nodes" }}
+{{- if $cover }}{{- $sources = append $sources "cloud-account" }}{{- end }}
+{{- $grants := list (dict "ns" .Release.Namespace "group" "apps" "resource" "deployments" "names" (list "machine-controller-inventory" "machine-controller-operations")) (dict "ns" "catalyst-infra" "group" "machines.openova.io" "resource" "machinesources" "names" $sources) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -54,6 +68,39 @@ subjects:
     namespace: {{ $.Release.Namespace }}
 roleRef:
   kind: Role
+  name: {{ $name }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if $cover }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+rules:
+  - apiGroups: ["opentofu.m.upbound.io"]
+    resources: ["clusterproviderconfigs"]
+    resourceNames: ["cloud"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
   name: {{ $name }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
@@ -99,18 +146,47 @@ spec:
               "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}$1" 2>/dev/null \
               | jq -r --arg t "$2" '[.status.conditions[]? | select(.type == $t)][0].status // "none"'
           }
+          {{- if $cover }}
+          code() {  # $1 API path: the HTTP status of a get, 000 when unreachable
+            curl -sS -o /dev/null -w '%{http_code}' --max-time 15 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+              "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}$1" 2>/dev/null
+          }
+          served() {  # $1 discovery path of an API group version, $2 resource: yes where it is served, else nothing
+            curl -sS --fail --max-time 15 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+              "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}$1" 2>/dev/null \
+              | jq -r --arg r "$2" 'if any(.resources[]?; .name == $r) then "yes" else "no" end'
+          }
+          {{- end }}
           deadline=$(( $(date +%s) + {{ $wait }} ))
           while :; do
             reason=""
+            cov=""
             for d in machine-controller-inventory machine-controller-operations; do
               s="$(status "/apis/apps/v1/namespaces/{{ .Release.Namespace }}/deployments/$d" Available)"
               [ "$s" = True ] || reason="$reason; Deployment $d Available is ${s:-unreadable}"
             done
             s="$(status /apis/machines.openova.io/v1alpha1/namespaces/catalyst-infra/machinesources/nodes Ready)"
             [ "$s" = True ] || reason="$reason; MachineSource catalyst-infra/nodes Ready is ${s:-unreadable}"
+            {{- if $cover }}
+            # Rule 14: a cloud account the Sovereign holds is listed completely.
+            # A type that is not served never lets it pass: not judged.
+            if [ "$(served /apis/opentofu.m.upbound.io/v1beta1 clusterproviderconfigs)" != yes ]; then
+              reason="$reason; rule 14 not judged: opentofu.m.upbound.io/v1beta1 does not serve clusterproviderconfigs"
+            else
+              c="$(code /apis/opentofu.m.upbound.io/v1beta1/clusterproviderconfigs/cloud)"
+              case "$c" in
+                404) cov="; no ClusterProviderConfig cloud, so rule 14 does not apply" ;;
+                200)
+                  s="$(status /apis/machines.openova.io/v1alpha1/namespaces/catalyst-infra/machinesources/cloud-account Complete)"
+                  [ "$s" = True ] || reason="$reason; rule 14: the ClusterProviderConfig cloud exists and MachineSource catalyst-infra/cloud-account Complete is ${s:-absent or unreadable}"
+                  cov="; rule 14: the source catalyst-infra/cloud-account is Complete" ;;
+                *) reason="$reason; rule 14: the ClusterProviderConfig cloud is unreadable (HTTP $c)" ;;
+              esac
+            fi
+            {{- end }}
             [ -z "$reason" ] && break
             [ "$(date +%s)" -lt "$deadline" ] || fail "not ready within {{ $wait }} seconds${reason}"
             sleep 10
           done
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} both controllers are Available and the source catalyst-infra/nodes is Ready"
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} both controllers are Available and the source catalyst-infra/nodes is Ready${cov}"
 {{- end }}

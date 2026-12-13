@@ -2,7 +2,6 @@ package releasebuild
 
 import (
 	"context"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,41 +14,12 @@ import (
 const realTree = "../../../../.."
 
 // realKit reads the kit of this checkout with the value sets of the build, as
-// the hand-over scenario's fixture source holds it: every file of
-// clusters/_template but the overlays of the provider packs other than the
-// local pack's (tests/hermetic/handover/handover.sh, prune_tree). An overlay
-// left out holds no HelmRelease that reads a values document: the test fails
-// on a line valuesFrom in one of its files.
+// the build reads it: every file of clusters/_template, the overlay of every
+// provider pack included.
 func realKit(t *testing.T) *kitSources {
 	t.Helper()
 	dir := t.TempDir()
-	providers := filepath.Join(realTree, kitDir, "providers")
-	err := filepath.WalkDir(filepath.Join(realTree, kitDir), func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(realTree, p)
-		if d.IsDir() && filepath.Dir(p) == providers && d.Name() != "local" {
-			err := filepath.WalkDir(p, func(q string, e fs.DirEntry, err error) error {
-				if err == nil && !e.IsDir() {
-					for _, line := range strings.Split(string(readFile(q)), "\n") {
-						if strings.HasPrefix(strings.TrimSpace(line), "valuesFrom:") {
-							t.Errorf("%s holds a valuesFrom, and the test of the layers leaves that overlay out", q)
-						}
-					}
-				}
-				return err
-			})
-			if err != nil {
-				return err
-			}
-			return filepath.SkipDir
-		}
-		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(dir, rel), 0o750)
-		}
-		return os.WriteFile(filepath.Join(dir, rel), readFile(p), 0o600)
-	})
+	err := copyTree(filepath.Join(realTree, kitDir), filepath.Join(dir, kitDir), "")
 	if err == nil {
 		err = copyTree(filepath.Join(realTree, "tests", "fixtures", "variables"), filepath.Join(dir, "tests", "fixtures", "variables"), "")
 	}
@@ -148,10 +118,22 @@ func TestLayersRenderWithTheDocumentsOfTheKit(t *testing.T) {
 	}
 }
 
+// packLayer is a layer that only provider packs hold, which runtimeLayers
+// names with the folder of every pack, clusters/_template/providers/*/;
+// onePackLayer is one it names with the folder of the local pack alone.
+const (
+	packLayer    = "provider-values-bp-machine-operations"
+	onePackLayer = "compliance-policy-values"
+)
+
 // TestLayersTheBuildCannotRenderWithAreRefused: a layer whose document the kit
 // does not hold fails the build, named, unless runtimeLayers names its
 // writer; so does a layer the kit holds twice, one that holds no document
-// under the key the slot reads, and a whole Secret.
+// under the key the slot reads, and a whole Secret. A document under
+// clusters/_template/providers/<pack>/ belongs to that pack: a layer only
+// packs hold passes when runtimeLayers names the folder of each of them, or
+// the folder of every pack, and fails when it misses one, when a pack holds it
+// twice or when the shared kit holds it too.
 func TestLayersTheBuildCannotRenderWithAreRefused(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -172,6 +154,25 @@ func TestLayersTheBuildCannotRenderWithAreRefused(t *testing.T) {
 			kitDir + "/one/layer.yaml": strings.Replace(layerDoc("layer-a"), "    a:\n      z: layer\n      enabled: ${ON:=false}\n", "    - a list, not a map\n", 1)},
 			"the key values.yaml of the kit's document of ConfigMap flux-system/layer-a is no values document with value set 1: error unmarshaling JSON"},
 		{"a layer runtimeLayers names", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap platform-placement")}, ""},
+		{"a layer only the packs runtimeLayers names hold", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap " + packLayer),
+			kitDir + "/providers/huawei/values/" + packLayer + ".yaml": layerDoc(packLayer), kitDir + "/providers/local/values/" + packLayer + ".yaml": layerDoc(packLayer)}, ""},
+		{"a layer every pack may hold, held by a third pack", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap " + packLayer),
+			kitDir + "/providers/huawei/values/" + packLayer + ".yaml": layerDoc(packLayer), kitDir + "/providers/hetzner/values/" + packLayer + ".yaml": layerDoc(packLayer)}, ""},
+		{"a layer one pack holds, held by another pack too", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap " + onePackLayer),
+			kitDir + "/providers/local/kit/policy-values.yaml": layerDoc(onePackLayer), kitDir + "/providers/hetzner/values/" + onePackLayer + ".yaml": layerDoc(onePackLayer)},
+			"which only the provider packs [hetzner local] hold, and runtimeLayers does not name the folder of [hetzner]"},
+		{"a layer only its own pack holds", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap " + onePackLayer),
+			kitDir + "/providers/local/kit/policy-values.yaml": layerDoc(onePackLayer)}, ""},
+		{"a layer only a pack holds that runtimeLayers does not name", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap pack-only"),
+			kitDir + "/providers/huawei/values/pack-only.yaml": layerDoc("pack-only")},
+			"which only the provider packs [huawei] hold, and runtimeLayers does not name the folder of [huawei]"},
+		{"a layer the shared kit and a pack hold", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap layer-a"),
+			kitDir + "/one/layer.yaml": layerDoc("layer-a"), kitDir + "/providers/huawei/values/layer-a.yaml": layerDoc("layer-a")},
+			"which the shared kit holds and the provider packs [huawei] hold too"},
+		{"two documents of one layer in a pack", map[string]string{kitDir + "/bootstrap-kit/01-a.yaml": layerSlot("ConfigMap " + packLayer),
+			kitDir + "/providers/huawei/values/one.yaml": layerDoc(packLayer), kitDir + "/providers/huawei/values/two.yaml": layerDoc(packLayer),
+			kitDir + "/providers/local/values/" + packLayer + ".yaml": layerDoc(packLayer)},
+			"the provider pack huawei holds 2 documents of ConfigMap flux-system/" + packLayer},
 	}
 	for _, c := range cases {
 		k, err := readKit(writeTree(t, c.files), []map[string]string{{}})
@@ -196,7 +197,8 @@ func TestAKitReadWithNoValueSetIsRefused(t *testing.T) {
 
 // TestEveryLayerOfTheKitIsRenderedOrNamed: on the real tree, every values
 // document a slot of the kit reads through valuesFrom is either held by the
-// kit, and so rendered with, or named in runtimeLayers with its writer; every
+// shared kit, and so rendered with, or named in runtimeLayers with its writer
+// or the folder of each provider pack that holds it; every
 // name of runtimeLayers is read by a slot (none is stale); and the slot of
 // bp-cilium renders with the mesh layer of sovereign-tls, the mesh turned on
 // in a value set of the build. A new layer of the kit fails this test.

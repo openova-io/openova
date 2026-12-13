@@ -87,4 +87,14 @@ func TestSubstitute(t *testing.T) {
 			t.Errorf("%s substitutes", bad)
 		}
 	}
+	for doc, want := range map[string]bool{
+		"metadata:\n  annotations:\n    kustomize.toolkit.fluxcd.io/substitute: disabled\n": true,
+		"metadata:\n  labels:\n    kustomize.toolkit.fluxcd.io/substitute: disabled\n":      true,
+		"metadata:\n  annotations:\n    kustomize.toolkit.fluxcd.io/substitute: enabled\n":  false,
+		"data:\n  kustomize.toolkit.fluxcd.io/substitute: disabled\n":                       false,
+	} {
+		if got := substitutionDisabled([]byte(doc)); got != want {
+			t.Errorf("%q: substitution disabled %v, want %v", doc, got, want)
+		}
+	}
 }
