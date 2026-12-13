@@ -32599,6 +32599,7 @@ packages:
   - platform/powerdns/chart/values.yaml
   - products/continuum/chart/templates/deployment.yaml
   - products/continuum/chart/templates/networkpolicy.yaml
+  - products/continuum/chart/tests/function-test-render.sh
   - products/continuum/chart/values.yaml
   - scripts/baselines/polling.json
   - scripts/check-continuum-no-workload-mutation.sh
@@ -32614,7 +32615,7 @@ packages:
     expect: "4"
   acceptance:
   - id: A1
-    run: "o=\"$(cd core/controllers && go test -count=1 -v -run '^(TestFenceCommitsOnlyWhileHeld|TestHolderStopsWhenItCannotRenew|TestHolderRefusedRenewEndsTheHold|TestPromoterFirstBoot|TestPromoterPartitionMakesNoSecondWriter|TestPromoterAutoPromotion|TestPromoterManualPromotion|TestPromoterPlannedMove|TestPromoterWitnessDown|TestRenderConfigMap)$' ./continuum/internal/writerlease/)\" && for t in TestFenceCommitsOnlyWhileHeld TestHolderStopsWhenItCannotRenew TestHolderRefusedRenewEndsTheHold TestPromoterFirstBoot TestPromoterPartitionMakesNoSecondWriter TestPromoterAutoPromotion TestPromoterManualPromotion TestPromoterPlannedMove TestPromoterWitnessDown TestRenderConfigMap; do grep -q -E \"^--- PASS: $t \\(\" <<<\"$o\" || exit 1; done"
+    run: "o=\"$(cd core/controllers && go test -count=1 -v -run '^(TestFenceCommitsOnlyWhileHeld|TestHolderStopsWhenItCannotRenew|TestHolderRefusedRenewEndsTheHold|TestPromoterFirstBoot|TestPromoterPartitionMakesNoSecondWriter|TestPromoterAutoPromotion|TestPromoterManualPromotion|TestPromoterPlannedMove|TestPromoterWitnessDown|TestRenderConfigMap|TestPromoterReturningRegionReadsTheLastHolder|TestPromoterReturningRegionFollowsASilentHolder|TestPromoterFinishesAHalfDonePromotion|TestPromoterReportsAHalfDonePromotionWithoutAuto)$' ./continuum/internal/writerlease/)\" && for t in TestFenceCommitsOnlyWhileHeld TestHolderStopsWhenItCannotRenew TestHolderRefusedRenewEndsTheHold TestPromoterFirstBoot TestPromoterPartitionMakesNoSecondWriter TestPromoterAutoPromotion TestPromoterManualPromotion TestPromoterPlannedMove TestPromoterWitnessDown TestRenderConfigMap TestPromoterReturningRegionReadsTheLastHolder TestPromoterReturningRegionFollowsASilentHolder TestPromoterFinishesAHalfDonePromotion TestPromoterReportsAHalfDonePromotionWithoutAuto; do grep -q -E \"^--- PASS: $t \\(\" <<<\"$o\" || exit 1; done"
   - id: A2
     run: "o=\"$(cd core/controllers && go test -count=1 -v -run '^TestRegionLoss_(WriterPromotedAway_MovesTheGroup|WriterPromotedFromOtherRegion_Blocks|DeclaredMove_FollowsThePromotion|MovesOnlyAfterTheWriterIsPromotedAway)$' ./continuum/internal/transition/ ./continuum/internal/controller/)\" && for t in WriterPromotedAway_MovesTheGroup WriterPromotedFromOtherRegion_Blocks DeclaredMove_FollowsThePromotion MovesOnlyAfterTheWriterIsPromotedAway; do grep -q -E \"^--- PASS: TestRegionLoss_$t \\(\" <<<\"$o\" || exit 1; done"
   - id: A3
@@ -32630,7 +32631,7 @@ packages:
   - id: A8
     run: "for r in multi-region-primary multi-region-secondary multi-region-follower-primary multi-region-follower-secondary; do yq -e '.resources[] | select(. == \"dns-items.yaml\")' \"clusters/_template/root/$r/kustomization.yaml\" > /dev/null || exit 1; yq -e 'select(.kind == \"Kustomization\" and .metadata.name == \"sovereign-dns-items\") | .spec.path | test(\"/continuum/dns-items$\")' \"clusters/_template/root/$r/dns-items.yaml\" > /dev/null || exit 1; done && yq -e 'select(.kind == \"HelmRelease\") | .spec.valuesFrom[] | select(.name == \"powerdns-dns-items\")' clusters/_template/bootstrap-kit/11-powerdns.yaml > /dev/null"
   - id: A9
-    run: "o=\"$(helm template c products/continuum/chart --set continuum.enabled=true --set continuum.region=r1 --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test)\" && yq -e 'select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"WITNESS_BEARER_PATH\" and .value == \"/var/run/continuum/witness/bearer\")' <<<\"$o\" > /dev/null && yq -e 'select(.kind == \"Deployment\") | .spec.template.spec.volumes[] | select(.name == \"witness\" and .secret.secretName == \"continuum-witness\")' <<<\"$o\" > /dev/null"
+    run: "o=\"$(helm template c products/continuum/chart --set continuum.enabled=true --set continuum.region=r1 --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test)\" && yq -e 'select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"WITNESS_BEARER_PATH\" and .value == \"/var/run/continuum/witness/bearer\")' <<<\"$o\" > /dev/null && yq -e 'select(.kind == \"Deployment\") | .spec.template.spec.volumes[] | select(.name == \"witness\" and .csi.driver == \"secrets-store.csi.k8s.io\" and .csi.volumeAttributes.secretProviderClass == \"continuum-witness\")' <<<\"$o\" > /dev/null && yq -e 'select(.kind == \"SecretProviderClass\" and .metadata.name == \"continuum-witness\") | .spec.provider == \"openbao\"' <<<\"$o\" > /dev/null && yq -e 'select(.kind == \"Deployment\") | [.spec.template.spec.volumes[] | select(has(\"secret\"))] | length == 0' <<<\"$o\" > /dev/null && yq ea -e '[select(.kind == \"Secret\")] | length == 0' <<<\"$o\" > /dev/null"
   - id: A10
     run: "yq -e '.checks[] | select(.id == \"CTL-G10\" and .state == \"required\" and .delivered_by == \"CTL-802\")' docs/ledger/gates.yaml > /dev/null"
   rollback: revert
@@ -32640,7 +32641,7 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Decision record 0027 R3 to R5 and R7 to R9. The writer region is fenced by a lease, one slot per Sovereign on the lease-witness Worker, which the Continuum of the writer region takes and renews; a region commits as writer only while it holds it. Promotion of a surviving region is one commit of the writer value in the fleet repository, made on the survivor's own Git server while it holds the lease, by the survivor's Continuum when automatic promotion is on and otherwise by the sovereign-admin; every region's kit reads the rendered value after its first-boot values. The Continuum moves the groups whose Primary was in the lost writer region, the shared database moves as desired state, the Application controller deletes no Continuum and writes the per-Application DNS items into one fleet file that every region applies, the bucket of the former leases is deleted, and the check of region loss is required.
 - id: CTL-810
