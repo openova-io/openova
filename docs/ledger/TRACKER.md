@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T07:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T08:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9859](https://github.com/openova-io/openova/issues/9859) | CMP-085 Remediation requests | Other |
 | [#9860](https://github.com/openova-io/openova/issues/9860) | SOV-430 Parent side of the release: release token, purge, custody scan and repor | Other |
 | [#9863](https://github.com/openova-io/openova/issues/9863) | ACC-121 Intent routes for targets and grants | Other |
 | [#9868](https://github.com/openova-io/openova/issues/9868) | SOV-240 The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10372](https://github.com/openova-io/openova/issues/10372) | CTL-222 Batch D2: console sidebar overrides from Git | Other |
 | [#10380](https://github.com/openova-io/openova/issues/10380) | MIG-101 Module skeleton and API types | Other |
 | [#10383](https://github.com/openova-io/openova/issues/10383) | AIP-183 Delete kit slot 80 and what points at it | Other |
+| [#10387](https://github.com/openova-io/openova/issues/10387) | AIP-190 Delete credential seeding and refresh outside Axon | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
+| 2026-12-13T07:48 | [#10386](https://github.com/openova-io/openova/pull/10386) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:36 | [#10385](https://github.com/openova-io/openova/pull/10385) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:27 | [#10382](https://github.com/openova-io/openova/pull/10382) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:12 | [#10379](https://github.com/openova-io/openova/pull/10379) | #7087 | docs(ledger): plan update |
@@ -316,6 +318,7 @@ flowchart LR
 | 2026-12-13T05:37 | [#10374](https://github.com/openova-io/openova/pull/10374) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
+| 2026-12-13T07:57 | [#10366](https://github.com/openova-io/openova/pull/10366) | #10363 | feat(librechat): chat forwards the user token to cortex (PRD |
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
@@ -326,6 +329,7 @@ flowchart LR
 | 2026-12-12T16:24 | [#10354](https://github.com/openova-io/openova/pull/10354) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:11 | [#10353](https://github.com/openova-io/openova/pull/10353) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:01 | [#10352](https://github.com/openova-io/openova/pull/10352) | #7087 | docs(ledger): plan update |
+| 2026-12-13T07:49 | [#10351](https://github.com/openova-io/openova/pull/10351) | #10350 | feat(huawei): the native firewall unit module for the refere |
 | 2026-12-12T15:43 | [#10349](https://github.com/openova-io/openova/pull/10349) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:28 | [#10345](https://github.com/openova-io/openova/pull/10345) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-13T06:18 | [#10341](https://github.com/openova-io/openova/pull/10341) | #10339 | refactor(console): the console pod shell opens an access ses |
 | 2026-12-13T07:09 | [#10340](https://github.com/openova-io/openova/pull/10340) | #10333 | feat(agents-service-management): the scribe, the Blueprint f |
 | 2026-12-12T14:04 | [#10338](https://github.com/openova-io/openova/pull/10338) | #7087 | docs(ledger): plan update |
-| 2026-12-13T05:07 | [#10337](https://github.com/openova-io/openova/pull/10337) | #10336 | test(access): gate check ACC-G09, Organization isolation jou |
-| 2026-12-12T13:57 | [#10335](https://github.com/openova-io/openova/pull/10335) | #7087 | docs(ledger): plan update |
-| 2026-12-12T16:41 | [#10334](https://github.com/openova-io/openova/pull/10334) | #10331 | fix(catalog): the storefront's application list is generated |
-| 2026-12-12T13:37 | [#10332](https://github.com/openova-io/openova/pull/10332) | #7087 | docs(ledger): plan update |
 
 ---
 
