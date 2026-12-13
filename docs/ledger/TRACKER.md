@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T04:45:05Z` |
+| Last refreshed | `2026-12-13T05:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9835](https://github.com/openova-io/openova/issues/9835) | SOV-152 The GitHub address pins leave first boot | Other |
-| [#9838](https://github.com/openova-io/openova/issues/9838) | CMP-123 Frameworks screen | Other |
 | [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
 | [#9847](https://github.com/openova-io/openova/issues/9847) | CMP-170 Efficiency measure | Other |
 | [#9854](https://github.com/openova-io/openova/issues/9854) | SOV-410 ownership-pivot, part 1: own key, encrypted state push, plan gate | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10350](https://github.com/openova-io/openova/issues/10350) | NET-256 The native firewall's unit module for the reference pack, proven as a pl | Other |
 | [#10356](https://github.com/openova-io/openova/issues/10356) | PRD-305 Web connector and scheduled sync | Other |
 | [#10358](https://github.com/openova-io/openova/issues/10358) | BSS-123 Delete the recurring card subscription and the second invoice system | Other |
+| [#10363](https://github.com/openova-io/openova/issues/10363) | PRD-303 Chat front end with the user's identity | Other |
+| [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
+| 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T09:28 | [#10315](https://github.com/openova-io/openova/pull/10315) | #7087 | docs(ledger): plan update |
 | 2026-12-12T09:22 | [#10314](https://github.com/openova-io/openova/pull/10314) | #7087 | docs(ledger): plan update |
 | 2026-12-12T09:13 | [#10313](https://github.com/openova-io/openova/pull/10313) | #7087 | docs(ledger): plan update |
-| 2026-12-12T12:32 | [#10312](https://github.com/openova-io/openova/pull/10312) | #10310 | refactor(catalyst-api): delete the gateway client, per-user  |
-| 2026-12-12T08:56 | [#10311](https://github.com/openova-io/openova/pull/10311) | #7087 | docs(ledger): plan update |
 
 ---
 
