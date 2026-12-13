@@ -34,6 +34,27 @@
 //	                        that stopped renewing it (default 300)
 //	REBOOT_WAIT_SECONDS     bound of a move's wait for a region's reboot agent,
 //	                        and of a Failed move's hold of it (default 1200)
+//
+// The writer lease (ADR-0027), on when WITNESS_URL and SOVEREIGN_FQDN are set:
+// one slot <fqdn>/writer on the witness, held by the writer region. The
+// Continuum then commits to its own region's Git server, and only while it
+// holds the lease (internal/writerlease).
+//
+//	WITNESS_URL                 the witness's base URL
+//	SOVEREIGN_FQDN              names the slot and the fleet repo's directory
+//	WITNESS_BEARER_PATH         file holding the witness credential, read per
+//	                            request (default /var/run/continuum/witness/bearer)
+//	SOVEREIGN_WRITER_REGION_ID  the writer region before the writer value exists
+//	AUTO_PROMOTE_ON_REGION_LOSS "true": the survivor commits its own promotion;
+//	                            default "false": it reports, and acts once the
+//	                            sovereign-admin's commit names it
+//	REGION_LOSS_SECONDS         how long the writer must stay unreachable (default 300)
+//	WRITER_LEASE_TTL_SECONDS    the lease's TTL (default 60)
+//	WRITER_RENEW_SECONDS        its renew interval (default 20)
+//	WRITER_REPO_OWNER/NAME/BRANCH  the fleet repo (default openova/sovereign-regions/main)
+//	GITEA_LOCAL_URL             this region's Git server (default gitea-http)
+//	GITEA_URL_TEMPLATE          another region's, "{region}" substituted
+//	                            (default http://gitea-{region}.gitea.svc.cluster.local:3000)
 package main
 
 import (
@@ -61,6 +82,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/continuum/internal/observe"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/reboot"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
+	"github.com/openova-io/openova/core/controllers/continuum/internal/writerlease"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -114,6 +136,84 @@ func (s observationServer) Start(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// writerLease builds the writer lease of ADR-0027 when the witness is
+// configured (WITNESS_URL and SOVEREIGN_FQDN): the Promoter that holds the
+// lease and makes the promotion commit, and the store through which the
+// Continuum commits to this region's own Git server only while this region
+// holds the lease. Without the witness it returns nil and the Continuum keeps
+// the writer Gitea of GITEA_API_URL.
+func writerLease(region string, regionIDs []string, peers observe.Peers, log *slog.Logger) (*writerlease.Promoter, controller.Store, error) {
+	witness, fqdn := env("WITNESS_URL", ""), env("SOVEREIGN_FQDN", "")
+	if witness == "" || fqdn == "" {
+		return nil, nil, nil
+	}
+	tokens := gitwrite.SharedTokenSource(os.Getenv("GITEA_TOKEN"))
+	gitAt := func(url string) (*gitwrite.Client, error) {
+		return gitwrite.New(gitwrite.Config{
+			BaseURL:     url,
+			Tokens:      tokens,
+			RobotDomain: "robots." + fqdn,
+			HTTPTimeout: 5 * time.Second,
+		})
+	}
+	local, err := gitAt(env("GITEA_LOCAL_URL", "http://gitea-http.gitea.svc.cluster.local:3000"))
+	if err != nil {
+		return nil, nil, err
+	}
+	servers := map[string]gitwrite.Writer{region: local}
+	tmpl := env("GITEA_URL_TEMPLATE", "http://gitea-{region}.gitea.svc.cluster.local:3000")
+	for _, r := range regionIDs {
+		if r == region {
+			continue
+		}
+		w, err := gitAt(strings.ReplaceAll(tmpl, "{region}", r))
+		if err != nil {
+			return nil, nil, err
+		}
+		servers[r] = w
+	}
+	bearerPath := env("WITNESS_BEARER_PATH", "/var/run/continuum/witness/bearer")
+	holder := &writerlease.Holder{
+		Client: writerlease.Client{
+			BaseURL: witness,
+			// Read per request: a rotated credential takes effect without a restart.
+			Auth: func() (string, error) {
+				b, err := os.ReadFile(bearerPath) // #nosec G304 -- the path is the mounted witness credential
+				if err != nil {
+					return "", fmt.Errorf("witness credential: %w", err)
+				}
+				return strings.TrimSpace(string(b)), nil
+			},
+			HTTP: &http.Client{Timeout: 5 * time.Second},
+		},
+		Slot:   fqdn + "/writer",
+		Region: region,
+		TTL:    envSeconds("WRITER_LEASE_TTL_SECONDS", 60*time.Second),
+	}
+	p := &writerlease.Promoter{
+		Self:    region,
+		Default: env("SOVEREIGN_WRITER_REGION_ID", ""),
+		Regions: regionIDs,
+		FQDN:    fqdn,
+		Repo: gitwrite.Repo{
+			Owner:  env("WRITER_REPO_OWNER", "openova"),
+			Name:   env("WRITER_REPO_NAME", "sovereign-regions"),
+			Branch: env("WRITER_REPO_BRANCH", "main"),
+		},
+		Git:    func(r string) gitwrite.Writer { return servers[r] },
+		Holder: holder,
+		Reachable: func(ctx context.Context, r string) bool {
+			_, _, err := peers.Fetch(ctx, r, nil)
+			return err == nil
+		},
+		Auto:       env("AUTO_PROMOTE_ON_REGION_LOSS", "false") == "true",
+		RegionLoss: envSeconds("REGION_LOSS_SECONDS", writerlease.DefaultRegionLoss),
+		Interval:   envSeconds("WRITER_RENEW_SECONDS", writerlease.DefaultInterval),
+		Log:        log,
+	}
+	return p, writerlease.Fence{Store: controller.GiteaStore{Writer: local}, Holds: holder.Holds}, nil
 }
 
 func main() {
@@ -192,9 +292,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "commit library: %v\n", err)
 		os.Exit(1)
 	}
+	var store controller.Store = controller.GiteaStore{Writer: writer}
+	promoter, fenced, err := writerLease(region, reg.IDs(), peers, log)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "writer lease: %v\n", err)
+		os.Exit(1)
+	}
+	if promoter != nil {
+		store = fenced
+	}
 	c := &controller.Controller{
 		Dyn:      dyn,
-		Store:    controller.GiteaStore{Writer: writer},
+		Store:    store,
 		Local:    obs,
 		Peers:    peers,
 		Region:   region,
@@ -207,6 +316,13 @@ func main() {
 	}
 	if agent != nil {
 		c.Reboot = agent
+	}
+	if promoter != nil {
+		c.PromotedFrom = promoter.PromotedFrom
+		if err := mgr.Add(manager.RunnableFunc(promoter.Run)); err != nil {
+			fmt.Fprintf(os.Stderr, "add writer lease: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	if err := mgr.Add(manager.RunnableFunc(c.Start)); err != nil {
 		fmt.Fprintf(os.Stderr, "add controller: %v\n", err)
@@ -223,7 +339,7 @@ func main() {
 	_ = mgr.AddHealthzCheck("healthz", healthz.Ping)
 	_ = mgr.AddReadyzCheck("readyz", healthz.Ping)
 
-	log.Info("continuum starting", "region", region, "regions", reg.IDs(), "peerURL", tmpl)
+	log.Info("continuum starting", "region", region, "regions", reg.IDs(), "peerURL", tmpl, "writerLease", promoter != nil)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		fmt.Fprintf(os.Stderr, "manager: %v\n", err)
 		os.Exit(1)

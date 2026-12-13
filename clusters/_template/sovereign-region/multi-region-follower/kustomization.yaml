@@ -1,7 +1,11 @@
 # ADR-0015 D1 — the follower region's layer.
 #
-# Extra substitute (cloud-init): SOVEREIGN_WRITER_REGION_ID — the region the
-# Catalyst controllers run in (the primary).
+# Extra substitutes (cloud-init): SOVEREIGN_PRIMARY_REGION, the region born as
+# the writer, and SECONDARY_HR_SUSPEND, "true" in every region but the writer.
+# The ConfigMap sovereign-writer (ADR-0027 R4), which the Continuum renders
+# from the writer value of the fleet repository, overrides SECONDARY_HR_SUSPEND
+# and SOVEREIGN_WRITER_REGION_ID: a region born as a follower and promoted to
+# writer runs the writer's part of this layer after that one commit.
 #
 # HOW THE WRITER REGION'S COMMITS REACH THIS REGION'S GITEA (CTL-801, decision
 # record 0027 R2). This region's Gitea has its own database (gitea-pg), so it
@@ -17,10 +21,13 @@
 #
 # REGION LOSS. If the writer is unreachable nothing is pushed, and this region's
 # Gitea keeps its last state — so this region's Flux keeps reconciling exactly
-# what it last received.
+# what it last received, until the promotion commit (ADR-0027 R4) names this
+# region the writer.
 #
-# gitea-writer-stub.yaml is this region's way to the writer's Gitea, which every
-# region's Continuum reads and commits through (ADR-0015 D8).
+# gitea-writer-stub.yaml is this region's way to the Gitea of the region born
+# as the writer (ADR-0015 D8). It is named by SOVEREIGN_PRIMARY_REGION, a
+# first-boot value, so a promotion never renames it onto this region's own
+# gitea-<region-id> Service.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -28,9 +35,17 @@ resources:
   - gitea-writer-stub.yaml
   - catalog-helmrepository.yaml
 patches:
-  # CTL-120 — the fleet intent path is applied in the writer region only: the
-  # base's Kustomization sovereign-intent is removed here.
-  - patch: '{$patch: delete, apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: sovereign-intent, namespace: flux-system}}'
+  # CTL-120, ADR-0027 R4 — the fleet intent path is applied in the writer region
+  # only: here the base's Kustomization sovereign-intent is suspended while this
+  # region is not the writer, and runs once the writer value names this region.
+  - patch: |-
+      apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata:
+        name: sovereign-intent
+        namespace: flux-system
+      spec:
+        suspend: ${SECONDARY_HR_SUSPEND:=true}
   # CTL-801 — the writer's stub of a follower's Gitea: not in a follower (here the
   # stub's name is this region's own gitea-region-service).
   - patch: '{$patch: delete, apiVersion: v1, kind: Service, metadata: {name: "gitea-${SOVEREIGN_REPLICA_REGION}", namespace: gitea}}'

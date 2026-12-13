@@ -145,7 +145,10 @@ spec:
   # SECONDARY_HR_SUSPEND substitute renders "true" on every secondary
   # CP's cloud-init (sovereign_region_role != "primary") and "false" on
   # the primary CP, suspending this HR cluster-side without touching
-  # the chart catalog.
+  # the chart catalog. ADR-0027 R4: that is the first-boot value; the
+  # ConfigMap sovereign-writer (the writer value the Continuum renders)
+  # overrides it, so this HR runs in whichever region the writer value
+  # names, and a promotion is one commit of that value.
   suspend: ${SECONDARY_HR_SUSPEND:=false}
   interval: 15m
   releaseName: catalyst-platform

@@ -67,6 +67,51 @@ continuum:
     # right to act; another region resumes the transition from the record.
     ttlSeconds: 60
 
+  # The writer lease (ADR-0027): one slot <sovereignFQDN>/writer on the
+  # witness, held by the writer region. A region acts as writer only while it
+  # holds it; promotion is the commit of the writer value
+  # (clusters/<fqdn>/continuum/writer.yaml in the fleet repo) naming the
+  # survivor, made on the survivor's own Gitea. Off while witnessURL or
+  # sovereignFQDN is empty: the Continuum then writes through
+  # git.writerRegionID as before.
+  writer:
+    # Base URL of the witness (the lease Worker of products/continuum/cloudflare-worker).
+    witnessURL: ""
+    # The Sovereign's FQDN: names the lease slot and the fleet repo's directory.
+    sovereignFQDN: ""
+    # The witness credential: the file /var/run/continuum/witness/bearer,
+    # mounted by the Secrets Store CSI driver from OpenBao through the
+    # SecretProviderClass continuum-witness (templates/deployment.yaml); no
+    # Kubernetes Secret holds it and it is never an env var. secretPath empty
+    # means mounted/data/<release namespace>/sa/continuum-controller/witness-bearer/e1,
+    # the path the Pod's own identity (role workload) reads; secretKey is the
+    # key of that entry. Until the entry is written the mount, and so the
+    # Pod, waits.
+    witnessBearer:
+      openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+      secretPath: ""
+      secretKey: bearer
+    # The fleet repo holding the writer value.
+    repo:
+      owner: openova
+      name: sovereign-regions
+      branch: main
+    # true: after the writer region is lost (unreachable for
+    # regionLossSeconds, its lease expired) the survivor commits the value
+    # naming itself. false (default): the survivor reports the loss, the
+    # sovereign-admin commits the value, and the survivor acts once it
+    # holds the lease.
+    autoPromoteOnRegionLoss: false
+    regionLossSeconds: 300
+    # Lease TTL and renew interval: a holder that cannot renew for ttlSeconds
+    # stops acting as writer.
+    ttlSeconds: 60
+    renewSeconds: 20
+    # This region's Gitea, and another region's ("{region}" substituted,
+    # over ClusterMesh).
+    localGitURL: "http://gitea-http.gitea.svc.cluster.local:3000"
+    giteaURLTemplate: "http://gitea-{region}.gitea.svc.cluster.local:3000"
+
   # A move and a drain take turns. The reboot agent (kured, bp-kured) drains
   # a node only after it takes its one lock, an annotation of its DaemonSet
   # kube-system/kured. While a transition of this region runs, Continuum

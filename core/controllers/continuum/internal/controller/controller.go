@@ -101,6 +101,10 @@ type Controller struct {
 	// RebootWait bounds a move's wait for a region's reboot agent, and how
 	// long a Failed move keeps holding it (0 = transition.DefaultRebootWait).
 	RebootWait time.Duration
+	// PromotedFrom names the region the writer was promoted away from ("" =
+	// none, or nil = no writer lease): every group whose Primary is there
+	// moves on its loss (transition.Policy.PromotedFrom).
+	PromotedFrom func() string
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
@@ -375,6 +379,9 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	policy.RebootWait = c.RebootWait
+	if c.PromotedFrom != nil {
+		policy.PromotedFrom = c.PromotedFrom()
+	}
 
 	// Region files (from the writer Gitea).
 	view := transition.View{Now: now, Files: map[string]map[string]transition.FileView{}, Regions: map[string]transition.RegionView{}}

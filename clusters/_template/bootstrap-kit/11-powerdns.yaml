@@ -212,10 +212,20 @@ spec:
   # Git: key bp-powerdns.yaml of ConfigMap flux-system/platform-placement,
   # which catalyst-api writes in the fleet intent of the writer region.
   # optional: a follower region has no such ConfigMap.
+  #
+  # ADR-0027 R9: the DNS items of the Applications placed in more than one
+  # region (geoFailover.records), which the Application controller commits in
+  # one fleet file (ConfigMap flux-system/powerdns-dns-items); the zone
+  # writer's hook writes each as a LUA record over the edges of its regions,
+  # the Primary first. optional: a Sovereign with no such Application has none.
   valuesFrom:
     - kind: ConfigMap
       name: platform-placement
       valuesKey: bp-powerdns.yaml
+      optional: true
+    - kind: ConfigMap
+      name: powerdns-dns-items
+      valuesKey: values.yaml
       optional: true
   values:
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
@@ -342,7 +352,11 @@ spec:
     # key, one random entry, into its own store and each other region's
     # (slot 08 peerTrust.birthNamespaces lists powerdns). One region renders
     # as before (platform/powerdns/chart/values.yaml regions).
+    # ADR-0027 R4: writer is the region the writer value names
+    # (flux-system/sovereign-writer, which overrides the first-boot
+    # constant), so a promotion moves the zone's writer with it.
     regions:
       role: ${SOVEREIGN_REGION_ROLE:=primary}
       json: '${SOVEREIGN_REGIONS_JSON:-}'
       self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+      writer: "${SOVEREIGN_WRITER_REGION_ID:=}"

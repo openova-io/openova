@@ -71,14 +71,13 @@ rules:
     resources: ["blueprints"]
     verbs: ["get", "list", "watch"]
 
-  # #3375 DoD-3 — the per-app Continuum DR contract the controller mints
-  # for every DR-capable Application (one dr-<app> CR per app, so
-  # `kubectl get continuums.dr.openova.io -A` shows a per-app roster). The
-  # producer upserts on reconcile + cascade-deletes on Application delete /
-  # topology-downgrade, so it needs the full write verb set on this CR.
+  # The per-app Continuum (dr-<app>) is delivered from Git with the region
+  # files (ADR-0015 D8). The controller only reads it (placement projection);
+  # region loss and promotion write no Continuum outside Git, so the
+  # controller has no write verb on continuums (ADR-0027 R8).
   - apiGroups: ["dr.openova.io"]
     resources: ["continuums"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch"]
 
   # #5955 — backing-resource readiness observation. A Flux HelmRelease
   # reporting Ready=True only means Helm applied the manifests and the

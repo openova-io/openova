@@ -145,6 +145,12 @@ type Policy struct {
 	// demotion token when the old primary's region is unreachable beyond
 	// RegionLoss. Default false: a lost region is reported, never acted on.
 	AutoPromoteOnRegionLoss bool
+	// PromotedFrom is the region the writer value was promoted away from: the
+	// writer region was lost and this region took the writer lease. A group
+	// whose Primary is in that region moves on its loss as with
+	// AutoPromoteOnRegionLoss, backing services first: the promotion IS the
+	// decision, whether the survivor or the sovereign-admin committed it.
+	PromotedFrom string
 	// RegionLoss is how long a region must stay unreachable to count as lost.
 	RegionLoss time.Duration
 	// PhaseTimeout is how long one wait may run before the phase reports
@@ -154,6 +160,13 @@ type Policy struct {
 	// region of the move (a node it drains, or the hold it does not yet
 	// keep). Past it the move goes on and says so. 0 = DefaultRebootWait.
 	RebootWait time.Duration
+}
+
+// mayMoveOnLoss reports whether the loss of region lost may move a group off
+// it without a demotion token: the group opted in, or the writer was promoted
+// away from that region.
+func (p Policy) mayMoveOnLoss(lost string) bool {
+	return p.AutoPromoteOnRegionLoss || (p.PromotedFrom != "" && p.PromotedFrom == lost)
 }
 
 // DefaultRebootWait covers one drain of the reboot agent as bp-kured

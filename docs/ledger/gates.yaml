@@ -1275,7 +1275,7 @@ checks:
 - id: CTL-G10
   title: 'Region loss: recovery within the numbers of decision record 0027'
   owner: CTL
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []

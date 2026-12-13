@@ -7,7 +7,9 @@ open to any peer; the source is a pod in another cluster of the mesh, which a
 namespace/pod selector does not reliably match across clusters).
 Egress: Kubernetes API, DNS, the writer Gitea (local gitea-http, or
 gitea-<writer-id> over ClusterMesh), peers' observations port. Nothing else:
-Continuum calls no PowerDNS, CNPG or NATS endpoint.
+Continuum calls no PowerDNS, CNPG or NATS endpoint. With the writer lease on,
+the witness is reached on HTTPS (443, already open for the API server) and each
+region's Gitea on 3000 (already open).
 */ -}}
 {{- if and .Values.continuum.enabled .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1

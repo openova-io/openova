@@ -43,7 +43,8 @@ passes as the kit key WILDCARD_CERT_ISSUER; the child does not decide again.
 
 Two or more regions (values.yaml regions, NET-200): every zone this Job
 serves, the own zone and each pool zone, is the same in every region. One
-region writes (role primary, the network registry's first region); every
+region writes (the region regions.writer names, ADR-0027 R4, else role
+primary, the network registry's first region); every
 other region holds each zone as a Slave of the writer's address on port 53,
 filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. Its
 secret is its own credential, never computed from the API key or anything
@@ -58,8 +59,8 @@ it, and both install it with the PowerDNS API. The zones are
 unsigned (a presigned secondary cannot answer LUA records). A dynamic update
 signed with that key, from a private range, reaches a secondary and is
 forwarded to the writer. When the registry holds two or more edge addresses
-the writer answers the apex and *.<name> with ifportup(443) over them in
-region order, so a resolver gets the first region whose port 443 answers.
+the writer answers the apex and *.<name> with ifportup(443) over them, the
+writer's first, so a resolver gets the first region whose port 443 answers.
 */}}
 {{- $dz := .Values.delegatedZone | default dict }}
 {{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
@@ -68,7 +69,26 @@ region order, so a resolver gets the first region whose port 443 answers.
 {{- if $reg.json }}{{- $regionList = fromJsonArray (toString $reg.json) }}{{- end }}
 {{- $regionCount := max 1 (len $regionList) }}
 {{- $multi := and $delegated (gt (int $regionCount) 1) }}
+{{- /* ADR-0027 R4: the zone writer is the region the writer value names
+(regions.writer), so a promotion moves the zone's writer with it; the
+first-boot role decides only where the writer value is not set. */}}
+{{- $self := toString (default "" $reg.self) }}
+{{- $writer := toString (default "" $reg.writer) }}
+{{- /* An item of regions.json is a region object (cloudRegion) or a bare
+region id, as generated-secrets.yaml reads it (NET-200). */}}
+{{- $regionIds := list }}
+{{- range $regionList }}
+{{- if kindIs "map" . }}{{- $regionIds = append $regionIds (.cloudRegion | default "" | toString | trim) }}{{- else }}{{- $regionIds = append $regionIds (. | toString | trim) }}{{- end }}
+{{- end }}
+{{- $writerIndex := -1 }}
+{{- range $i, $id := $regionIds }}
+{{- if and $writer (eq $id $writer) }}{{- $writerIndex = $i }}{{- end }}
+{{- end }}
 {{- $secondary := and $multi (ne (default "primary" $reg.role) "primary") }}
+{{- /* A writer value that names no listed region is ignored, so the zone
+never loses its writer to a wrong value. */}}
+{{- if and $self (ge $writerIndex 0) }}{{- $secondary = and $multi (ne $self $writer) }}{{- end }}
+{{- if lt $writerIndex 0 }}{{- $writerIndex = 0 }}{{- end }}
 {{- $registry := dict }}
 {{- if $reg.registry }}{{- $registry = fromJson (toString $reg.registry) }}
 {{- else if $multi }}
@@ -79,9 +99,13 @@ region order, so a resolver gets the first region whose port 443 answers.
 {{- end }}
 {{- $writerAddress := default "" $reg.writerAddress }}
 {{- $edges := list }}
+{{- $regionEdges := dict }}
 {{- range $i, $r := (default list $registry.regions) }}
-{{- if and (eq $i 0) (not $writerAddress) $r.meshEndpoint }}{{- $writerAddress = default "" (first (default (list "") $r.meshEndpoint.ips)) }}{{- end }}
-{{- if $r.edgeAddress }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
+{{- if and (eq $i $writerIndex) (not $writerAddress) $r.meshEndpoint }}{{- $writerAddress = default "" (first (default (list "") $r.meshEndpoint.ips)) }}{{- end }}
+{{- if $r.edgeAddress }}
+{{- if eq $i $writerIndex }}{{- $edges = prepend $edges (printf "{'%s'}" $r.edgeAddress) }}{{- else }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
+{{- if lt $i (len $regionIds) }}{{- $_ := set $regionEdges (index $regionIds $i) $r.edgeAddress }}{{- end }}
+{{- end }}
 {{- end }}
 {{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
 {{- /*
@@ -102,6 +126,25 @@ pair up one to one.
 {{- $addr := "" }}
 {{- if kindIs "map" $peer }}{{- $addr = toString (default "" $peer.edgeAddress) }}{{- end }}
 {{- if and $id $addr }}{{- $baoHosts = append $baoHosts (printf "%s=%s" $id $addr) }}{{- end }}
+{{- end }}
+{{- end }}
+{{- /* ADR-0027 R9: each item of geoFailover.records, as "<hostname> <PATCH
+body>": the A record replaced by ifportup over the edges of its regions in
+its order (the Primary first); an item with fewer than two known edges is
+not written. Only the zone writer writes them. */}}
+{{- $geo := .Values.geoFailover | default dict }}
+{{- $geoLines := list }}
+{{- if and $multi (not $secondary) $geo.enabled }}
+{{- range $rec := (default list $geo.records) }}
+{{- $host := trimSuffix "." (toString (default "" $rec.hostname)) }}
+{{- $sets := list }}
+{{- range $rec.regions }}{{- $e := get $regionEdges (toString .) }}{{- if $e }}{{- $sets = append $sets (printf "{'%s'}" $e) }}{{- end }}{{- end }}
+{{- if and $host (gt (len $sets) 1) }}
+{{- $lua := printf "A \"ifportup(%d, {%s})\"" (int (default (default 443 $geo.probePort) $rec.probePort)) (join ", " $sets) }}
+{{- $del := dict "name" (printf "%s." $host) "type" "A" "changetype" "DELETE" }}
+{{- $set := dict "name" (printf "%s." $host) "type" "LUA" "ttl" (int (default (default 60 $geo.ttl) $rec.ttl)) "changetype" "REPLACE" "records" (list (dict "content" $lua "disabled" false)) }}
+{{- $geoLines = append $geoLines (printf "%s %s" $host (toJson (dict "rrsets" (list $del $set)))) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
@@ -396,6 +439,10 @@ spec:
             - name: BAO_HOSTS
               value: {{ join "," $baoHosts | quote }}
             {{- end }}
+            {{- if $geoLines }}
+            - name: GEO_RECORDS
+              value: {{ join "\n" $geoLines | quote }}
+            {{- end }}
             {{- end }}
           command:
             - /bin/sh
@@ -583,7 +630,7 @@ spec:
               replicate() {
                 z="$1."
                 if [ "${ZONE_ROLE}" = writer ]; then
-                  call PUT "/zones/${z}" "{\"kind\":\"Master\",\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
+                  call PUT "/zones/${z}" "{\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
                 else
                   if [ -z "${WRITER_ADDRESS}" ]; then
                     echo "  [SKIP] ${z}: the writer's address is not known yet (regions.writerAddress or the network registry)"
@@ -847,6 +894,17 @@ spec:
               {{- if $multi }}
               replicate {{ $z.name | quote }}
               {{- end }}
+              {{- end }}
+              {{- if $geoLines }}
+
+              # ADR-0027 R9: each item into the most specific zone that holds it.
+              printf '%s\n' "${GEO_RECORDS}" | while read -r h body; do
+                z="${h}"
+                until call PATCH "/zones/${z}." "${body}" >/dev/null; do
+                  z="${z#*.}"; case "${z}" in *.*) ;; *) z=""; break ;; esac
+                done
+                if [ -n "${z}" ]; then echo "  [OK]  ${h} follows its Primary (zone ${z})"; else echo "  [SKIP] no zone here holds ${h}"; fi
+              done
               {{- end }}
 
               echo "Zone bootstrap complete."

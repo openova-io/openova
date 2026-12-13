@@ -1,13 +1,15 @@
-# Selector-less stub of the writer region's gitea-<writer-id> Service: no local
-# backends, so ClusterMesh routes it to the writer region's Gitea pods only.
+# Selector-less stub of the gitea-<region-id> Service of the region born as the
+# writer: no local backends, so ClusterMesh routes it to that region's Gitea
+# pods only. SOVEREIGN_PRIMARY_REGION is a first-boot value, which a promotion
+# (ADR-0027 R4) never changes: the stub keeps its name in every state.
 apiVersion: v1
 kind: Service
 metadata:
-  name: gitea-${SOVEREIGN_WRITER_REGION_ID}
+  name: gitea-${SOVEREIGN_PRIMARY_REGION}
   namespace: gitea
   labels:
     catalyst.openova.io/component: gitea-region-service-stub
-    openova.io/region: ${SOVEREIGN_WRITER_REGION_ID}
+    openova.io/region: ${SOVEREIGN_PRIMARY_REGION}
   annotations:
     service.cilium.io/global: "true"
     service.cilium.io/shared: "false"

@@ -154,9 +154,9 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 	case committed == desired:
 		// Steady state — unless the primary's region is lost.
 		if l, d := lost(v, desired, p); l {
-			if !p.AutoPromoteOnRegionLoss {
+			if !p.mayMoveOnLoss(desired) {
 				res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false — nothing committed (restore the region, or change Primary in placement)", desired, d.Round(time.Second))
+				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false and the writer is not promoted away from it — nothing committed (restore the region, promote the writer, or change Primary in placement)", desired, d.Round(time.Second))
 				return res
 			}
 			survivor := ""
@@ -424,7 +424,7 @@ func (e evaluator) eval(s step) evalResult {
 		ms, rv := e.obs(m, from)
 		if !rv.Reachable {
 			if l, dur := lost(e.v, from, e.p); l {
-				if e.p.AutoPromoteOnRegionLoss {
+				if e.p.mayMoveOnLoss(from) {
 					if d.Restoring {
 						// Never promote elsewhere while the lost region's
 						// file names itself primary: it would come back a
@@ -434,7 +434,7 @@ func (e evaluator) eval(s step) evalResult {
 						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost while its demotion was issued again; its file names the new primary again before the promotion")
 					}
 					e.rec.LossMode = true
-					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss)", from, dur.Round(time.Second))}
+					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss, or the writer promoted away from it)", from, dur.Round(time.Second))}
 				}
 				return evalResult{msg: fmt.Sprintf("region %s unreachable for %s; autoPromoteOnRegionLoss=false — waiting for the region", from, dur.Round(time.Second)), interruption: note}
 			}

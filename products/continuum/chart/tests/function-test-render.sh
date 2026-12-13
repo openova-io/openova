@@ -39,4 +39,20 @@ echo "[function-test] Case 4: another namespace, health port and bound are follo
 helm template continuum . --namespace dr "${ON[@]}" --set continuum.health.port=9443 --set functionTest.timeoutSeconds=600 > "$TMP/other.yaml"
 grep -q -F 'value: "http://continuum-controller.dr.svc.cluster.local:9443/healthz"' "$TMP/other.yaml" || fail "the test does not follow the namespace and continuum.health.port"
 grep -q -F 'activeDeadlineSeconds: 600' "$TMP/other.yaml" && grep -q -F '"${SECONDS}" -lt 540 ]' "$TMP/other.yaml" || fail "functionTest.timeoutSeconds=600 does not give T 600 with the wait ending at 540"
+
+echo "[function-test] Case 5: with the writer lease on, the witness bearer is a file the CSI driver mounts from the store, never a Secret"
+! grep -q -E '^kind: SecretProviderClass$' "$TMP/on.yaml" || fail "the writer lease is off, yet the chart renders a SecretProviderClass"
+helm template continuum . --namespace catalyst-system "${ON[@]}" --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test > "$TMP/lease.yaml"
+SPC='select(.kind == "SecretProviderClass" and .metadata.name == "continuum-witness")'
+yq -e "$SPC | select(.spec.provider == \"openbao\" and .spec.parameters.roleName == \"workload\" and .spec.parameters.audience == \"openbao\" and (.spec | has(\"secretObjects\") | not))" "$TMP/lease.yaml" > /dev/null || fail "no SecretProviderClass continuum-witness of provider openbao, role workload, audience openbao and without secretObjects"
+yq -e "$SPC | .spec.parameters.objects | from_yaml | .[] | select(.objectName == \"bearer\" and .secretPath == \"mounted/data/catalyst-system/sa/continuum-controller/witness-bearer/e1\" and .secretKey == \"bearer\")" "$TMP/lease.yaml" > /dev/null || fail "the SecretProviderClass does not mount the key bearer of mounted/data/catalyst-system/sa/continuum-controller/witness-bearer/e1 as the file bearer"
+DEP='select(.kind == "Deployment") | .spec.template.spec'
+yq -e "$DEP | .volumes[] | select(.name == \"witness\" and .csi.driver == \"secrets-store.csi.k8s.io\" and .csi.readOnly == true and .csi.volumeAttributes.secretProviderClass == \"continuum-witness\")" "$TMP/lease.yaml" > /dev/null || fail "the volume witness is not the read-only CSI volume of the SecretProviderClass continuum-witness"
+yq -e "$DEP | .containers[0].volumeMounts[] | select(.name == \"witness\" and .mountPath == \"/var/run/continuum/witness\" and .readOnly == true)" "$TMP/lease.yaml" > /dev/null || fail "the controller does not mount the volume witness read-only at /var/run/continuum/witness"
+yq -e "$DEP | .containers[0].env[] | select(.name == \"WITNESS_BEARER_PATH\" and .value == \"/var/run/continuum/witness/bearer\")" "$TMP/lease.yaml" > /dev/null || fail "WITNESS_BEARER_PATH is not the mounted file /var/run/continuum/witness/bearer"
+[ "$(yq ea '[select(.kind == "Secret")] | length' "$TMP/lease.yaml")" = 0 ] || fail "the chart renders a Secret"
+[ "$(yq ea "[$DEP | .volumes[] | select(has(\"secret\"))] | length" "$TMP/lease.yaml")" = 0 ] || fail "the controller has a volume of kind secret"
+[ "$(yq ea "[$DEP | .containers[].env[] | select(.valueFrom.secretKeyRef != null and ((.name | test(\"WITNESS|BEARER\")) or .valueFrom.secretKeyRef.name == \"continuum-witness\" or .valueFrom.secretKeyRef.key == \"bearer\"))] | length" "$TMP/lease.yaml")" = 0 ] || fail "a secretKeyRef holds the witness bearer"
+helm template continuum . --namespace dr "${ON[@]}" --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test --set continuum.writer.witnessBearer.secretPath=mounted/data/dr/sa/continuum-controller/witness-bearer/e2 > "$TMP/lease-dr.yaml"
+yq -e "$SPC | select(.metadata.namespace == \"dr\") | .spec.parameters.objects | from_yaml | .[] | select(.secretPath == \"mounted/data/dr/sa/continuum-controller/witness-bearer/e2\")" "$TMP/lease-dr.yaml" > /dev/null || fail "continuum.writer.witnessBearer.secretPath and the namespace are not followed"
 echo "function-test-render: all cases passed"

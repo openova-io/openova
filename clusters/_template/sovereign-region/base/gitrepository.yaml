@@ -25,8 +25,10 @@ spec:
     name: ${SOVEREIGN_REGION_GIT_SECRET:=openova-org-tenants-git-auth}
   # The second `!` line is the fleet intent path (CTL-120), applied by the
   # Kustomization sovereign-intent (intent-kustomization.yaml) in the writer
-  # region only.
+  # region only. The third is the per-Application DNS items (ADR-0027 R9),
+  # applied by the Kustomization sovereign-dns-items in every region.
   ignore: |
     /*
     !/clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_ID}
     !/clusters/${SOVEREIGN_FQDN}/intent
+    !/clusters/${SOVEREIGN_FQDN}/continuum/dns-items

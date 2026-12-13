@@ -5,6 +5,8 @@ Rendered in EVERY region (bootstrap-kit slot 62 is per region). Each region's
 Continuum observes its own region natively, serves those observations to the
 other regions on the observations port, and — when it holds the group's Git
 lease — commits the next phase of a topology transition to the writer Gitea.
+With the writer lease on (continuum.writer), only the region holding the
+witness slot commits, to its own Gitea.
 All configuration is env-driven (Inviolable Principle #4).
 */ -}}
 {{- if .Values.continuum.enabled }}
@@ -17,6 +19,42 @@ All configuration is env-driven (Inviolable Principle #4).
 {{- if eq $giteaURL "" -}}
 {{- $giteaURL = "http://gitea-http.gitea.svc.cluster.local:3000" -}}
 {{- end -}}
+{{- /* The writer lease (ADR-0027): on when the witness and the Sovereign FQDN
+are both set. The witness credential is a mounted file, never an env var and
+never a Kubernetes Secret: the SecretProviderClass continuum-witness lets the
+Secrets Store CSI driver mount the store entry's key (witnessBearer.secretKey)
+as the file bearer under /var/run/continuum/witness. spec.secretObjects is
+never set, so no Secret holds it. The Pod reads the entry with its own
+identity (role workload, audience openbao) at
+mounted/data/<namespace>/sa/continuum-controller/...; the mount, and so the
+Pod, waits until the entry is written. */ -}}
+{{- $wl := .Values.continuum.writer -}}
+{{- $lease := and ($wl.witnessURL | default "" | trim) ($wl.sovereignFQDN | default "" | trim) -}}
+{{- if $lease }}
+{{- $wb := $wl.witnessBearer | default dict -}}
+{{- $bearerPath := $wb.secretPath | default "" | trim -}}
+{{- if eq $bearerPath "" -}}
+{{- $bearerPath = printf "mounted/data/%s/sa/%s/witness-bearer/e1" .Release.Namespace (include "continuum.fullname" .) -}}
+{{- end }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: continuum-witness
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "continuum.labels" . | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $wb.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: bearer
+        secretPath: {{ $bearerPath }}
+        secretKey: {{ $wb.secretKey | default "bearer" }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -86,6 +124,34 @@ spec:
               value: {{ .Values.continuum.rebootAgent.holdTTLSeconds | quote }}
             - name: REBOOT_WAIT_SECONDS
               value: {{ .Values.continuum.rebootAgent.waitSeconds | quote }}
+            {{- if $lease }}
+            - name: WITNESS_URL
+              value: {{ $wl.witnessURL | trim | quote }}
+            - name: SOVEREIGN_FQDN
+              value: {{ $wl.sovereignFQDN | trim | quote }}
+            - name: WITNESS_BEARER_PATH
+              value: "/var/run/continuum/witness/bearer"
+            - name: SOVEREIGN_WRITER_REGION_ID
+              value: {{ $writer | quote }}
+            - name: AUTO_PROMOTE_ON_REGION_LOSS
+              value: {{ $wl.autoPromoteOnRegionLoss | quote }}
+            - name: REGION_LOSS_SECONDS
+              value: {{ $wl.regionLossSeconds | quote }}
+            - name: WRITER_LEASE_TTL_SECONDS
+              value: {{ $wl.ttlSeconds | quote }}
+            - name: WRITER_RENEW_SECONDS
+              value: {{ $wl.renewSeconds | quote }}
+            - name: WRITER_REPO_OWNER
+              value: {{ $wl.repo.owner | quote }}
+            - name: WRITER_REPO_NAME
+              value: {{ $wl.repo.name | quote }}
+            - name: WRITER_REPO_BRANCH
+              value: {{ $wl.repo.branch | quote }}
+            - name: GITEA_LOCAL_URL
+              value: {{ $wl.localGitURL | quote }}
+            - name: GITEA_URL_TEMPLATE
+              value: {{ $wl.giteaURLTemplate | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.continuum.env }}
             - name: {{ $k | quote }}
               value: {{ $v | quote }}
@@ -116,6 +182,21 @@ spec:
             capabilities:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
+          {{- if $lease }}
+          volumeMounts:
+            - name: witness
+              mountPath: /var/run/continuum/witness
+              readOnly: true
+          {{- end }}
+      {{- if $lease }}
+      volumes:
+        - name: witness
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: continuum-witness
+      {{- end }}
       {{- with .Values.continuum.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

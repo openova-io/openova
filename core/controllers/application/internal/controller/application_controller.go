@@ -1098,10 +1098,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// (slot 62) has a real DR contract for EVERY DR app — not just the
 	// cnpg-pair (which mints its own CR from its chart). A singleton /
 	// active-active / single-region app, or a Blueprint variant with no
-	// switchover mechanism, produces NO CR (the buildContinuumPlan gate);
-	// a topology downgrade removes any stale CR. A produce error is
-	// surfaced as Degraded so the reconcile retries — a missing DR
-	// contract must not silently pass.
+	// switchover mechanism, produces NO CR (the buildContinuumPlan gate).
 	if continuumOwnerLabels == nil {
 		continuumOwnerLabels = fanoutOwnerLabels(envSpec, app)
 	}
@@ -1111,16 +1108,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// app (no CR produced).
 	//
 	// ADR-0015 D8: the Continuum is delivered from Git with the region files
-	// (region_continuum.go), not created by API. A non-governed Application
-	// has any pre-D8 API-created Continuum removed.
+	// (region_continuum.go), not created by API; a topology downgrade drops
+	// it from those files. The controller writes and deletes no Continuum
+	// (ADR-0027 R8): a Continuum created through the API before D8 is left
+	// as it is.
 	continuumRef := ""
 	cPlan, governed := buildContinuumPlan(app.GetNamespace()+"/"+app.GetName(),
 		resolvedTopoChoice, resolvedTopoVariant, plan, continuumOwnerLabels)
 	if governed {
 		continuumRef = app.GetNamespace() + "/" + ContinuumNameFor(app.GetName())
-	} else if cerr := r.deleteContinuumCRIfExists(ctx, app.GetName(), app.GetNamespace()); cerr != nil {
-		return r.markDegraded(ctx, app, ReasonRenderError,
-			fmt.Sprintf("remove stale Continuum: %v", cerr))
 	}
 
 	// 8. Resolve the per-Org repo the per-region files are committed to
@@ -1278,6 +1274,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		}
 	} else if err := r.commitRegionFiles(ctx, app, orgSlug, tenantRepo, tenantBranch, files); err != nil {
 		return r.markDegraded(ctx, app, ReasonGiteaError, err.Error())
+	}
+
+	// 9b'. ADR-0027 R9 — the DNS items of the Application: one per name
+	//      when it is placed in two or more regions, the Primary the region
+	//      files name first, in the one file of the fleet repository that
+	//      bp-powerdns reads. A placement of one region removes them.
+	dnsPrimary := ""
+	if len(planRegionIDs) > 0 {
+		dnsPrimary = planRegionIDs[0]
+	}
+	if governed {
+		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), planRegionIDs)
+	}
+	if err := r.syncDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsPrimary, planRegionIDs), true); err != nil {
+		if errors.Is(err, errRegionFileMoved) {
+			return err // requeue (backoff) and read the file again
+		}
+		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("DNS items: %v", err))
 	}
 
 	// 9c. Retire this Application's pre-ADR-0015 imperative delivery in
@@ -1926,6 +1940,12 @@ func (r *Reconciler) handleDeletion(ctx context.Context, app *unstructured.Unstr
 // remove every manifest the controller wrote, then release the finalizer. An
 // error leaves the finalizer in place.
 func (r *Reconciler) uninstall(ctx context.Context, app *unstructured.Unstructured) error {
+	// ADR-0027 R9 — the Application's DNS items leave the fleet file first:
+	// they name only the Application, so every path below releases them.
+	if err := r.syncDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), nil, false); err != nil {
+		return fmt.Errorf("delete DNS items: %w", err)
+	}
+
 	spec, err := parseSpec(app)
 	if err != nil {
 		// Spec is unparseable — clean what this region still holds, then
@@ -2006,13 +2026,9 @@ func (r *Reconciler) uninstall(ctx context.Context, app *unstructured.Unstructur
 		return fmt.Errorf("delete the per-Application repository files: %w", err)
 	}
 
-	// #3375 DoD-3 — cascade-delete the per-app Continuum DR contract (the
-	// dr-<app> CR the fan-out minted). NotFound is a no-op, so a non-DR
-	// app (which never had one) deletes cleanly.
-	if err := r.deleteContinuumCRIfExists(ctx, app.GetName(), app.GetNamespace()); err != nil {
-		return fmt.Errorf("delete per-app Continuum CR: %w", err)
-	}
-
+	// The per-app Continuum is a document of the region files deleteRegionFiles
+	// removed above (ADR-0015 D8): each region's Flux prunes it with them. The controller deletes no
+	// Continuum itself (ADR-0027 R8).
 	return r.removeFinalizer(ctx, app)
 }
 
