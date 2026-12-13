@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T18:45:07Z` |
+| Last refreshed | `2026-12-13T19:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9971](https://github.com/openova-io/openova/issues/9971) | BSS-133 The engine books request counts and audio seconds | Other |
 | [#9976](https://github.com/openova-io/openova/issues/9976) | PRD-512 OpenBao: partner client-certificate role and its policy line | Other |
 | [#9982](https://github.com/openova-io/openova/issues/9982) | CMP-113 Continuity and the Resilience screen | Other |
 | [#9987](https://github.com/openova-io/openova/issues/9987) | CMP-074 Lock stage policy to deny | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10462](https://github.com/openova-io/openova/issues/10462) | INF-420 Runner SSH mode, trust on declared machines, identity rules; check INF-G | Other |
 | [#10468](https://github.com/openova-io/openova/issues/10468) | PRD-701 Portal: catalogue from the documents, application form, status, sandbox  | Other |
 | [#10474](https://github.com/openova-io/openova/issues/10474) | MIG-111 vmcopy: copy loop, result format, file reader, fetch | Other |
+| [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T18:46 | [#10476](https://github.com/openova-io/openova/pull/10476) | #7087 | docs(ledger): plan update |
 | 2026-12-13T18:37 | [#10473](https://github.com/openova-io/openova/pull/10473) | #7087 | docs(ledger): plan update |
 | 2026-12-13T18:31 | [#10472](https://github.com/openova-io/openova/pull/10472) | #7087 | docs(ledger): plan update |
 | 2026-12-13T18:14 | [#10471](https://github.com/openova-io/openova/pull/10471) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T13:36 | [#10434](https://github.com/openova-io/openova/pull/10434) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:35 | [#10432](https://github.com/openova-io/openova/pull/10432) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:14 | [#10431](https://github.com/openova-io/openova/pull/10431) | #10430 | feat(catalyst-api): image catalogue routes of the virtual ma |
-| 2026-12-13T13:22 | [#10428](https://github.com/openova-io/openova/pull/10428) | #7087 | docs(ledger): plan update |
 
 ---
 
