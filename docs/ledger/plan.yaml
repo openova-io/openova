@@ -19464,7 +19464,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, SVC-320, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-160, INF-320, INF-410, ACC-105, ACC-131, ACC-132, PRD-504, PRD-507, PRD-512]
+  after: [SEC-250, FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-211, SEC-225, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-291, SEC-310, SEC-341, SEC-344, NET-200, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, SVC-320, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-160, INF-320, INF-410, ACC-105, ACC-131, ACC-132, PRD-504, PRD-507, PRD-512]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -20478,7 +20478,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-290, SEC-291, SEC-292, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-070, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-320, INF-410, PRD-504, PRD-512]
+  after: [FND-011, CLD-221, SOV-151, SOV-240, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-229, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-290, SEC-291, SEC-292, SEC-310, SEC-341, SEC-344, NET-200, SVC-040, SVC-041, SVC-070, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, AIP-321, INF-320, INF-410, PRD-504, PRD-512]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
@@ -23582,11 +23582,14 @@ packages:
   depends_on: [NET-184, SOV-310]
   after: [FND-011]
   touches:
+  - clusters/_template/bootstrap-kit/08-openbao.yaml
   - clusters/_template/bootstrap-kit/11-powerdns.yaml
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/NET-200.yaml
   - docs/ledger/plan/found/NET-200.md
+  - platform/powerdns/chart/templates/generated-secrets.yaml
   - platform/powerdns/chart/templates/zone-bootstrap-job.yaml
+  - platform/powerdns/chart/tests/**
   - platform/powerdns/chart/tests/delegated-zone.sh
   - platform/powerdns/chart/values.yaml
   - products/catalyst/bootstrap/api/internal/handler/org_pool_delegation_test.go
@@ -23617,9 +23620,9 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: 'Every region''s PowerDNS serves every zone of a Sovereign of two or more regions: the primary region is the writer and holds each zone as an unsigned Master, and every other region holds it as a Slave of the writer''s address on port 53, filled by NOTIFY and a zone transfer signed with the transfer key the Job derives from the PowerDNS API key the regions share; updates to a zone are signed with the same key. The apex and the wildcard of each zone are LUA records that answer the edge address of the first region, in registry order, whose port 443 answers, so the entry follows edge health. A Sovereign of two or more regions now has its own zone delegated, one name server per region, and a decision taken before this change is kept. A Sovereign of one region renders the Job as before. Slot 11 passes the region''s role and region list, a secondary rendered before the network registry exists skips its zones and ends well, and the acceptance suite gains the check that every region''s name server answers the apex and the wildcard with the first open edge.'
+  delivers: 'Every region''s PowerDNS serves every zone of a Sovereign of two or more regions: the primary region is the writer and holds each zone as an unsigned Master, and every other region holds it as a Slave of the writer''s address on port 53, filled by NOTIFY and a zone transfer signed with the transfer key, a random value of its own that the platform store holds once for all regions and each region''s Job reads as a mounted file; updates to a zone are signed with the same key. The apex and the wildcard of each zone are LUA records that answer the edge address of the first region, in registry order, whose port 443 answers, so the entry follows edge health. A Sovereign of two or more regions now has its own zone delegated, one name server per region, and a decision taken before this change is kept. A Sovereign of one region renders the Job as before. Slot 11 passes the region''s role and region list, a secondary rendered before the network registry exists skips its zones and ends well, and the acceptance suite gains the check that every region''s name server answers the apex and the wildcard with the first open edge.'
 - id: NET-210
   title: Availability zone per region and a separation output
   area: NET
