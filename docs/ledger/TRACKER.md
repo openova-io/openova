@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T16:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T16:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T16:12 | [#10459](https://github.com/openova-io/openova/pull/10459) | #7087 | docs(ledger): plan update |
+| 2026-12-13T16:09 | [#10458](https://github.com/openova-io/openova/pull/10458) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:56 | [#10453](https://github.com/openova-io/openova/pull/10453) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:51 | [#10452](https://github.com/openova-io/openova/pull/10452) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:13 | [#10451](https://github.com/openova-io/openova/pull/10451) | #7087 | docs(ledger): plan update |
@@ -320,7 +322,9 @@ flowchart LR
 | 2026-12-13T13:51 | [#10438](https://github.com/openova-io/openova/pull/10438) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:36 | [#10434](https://github.com/openova-io/openova/pull/10434) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:35 | [#10432](https://github.com/openova-io/openova/pull/10432) | #7087 | docs(ledger): plan update |
+| 2026-12-13T16:14 | [#10431](https://github.com/openova-io/openova/pull/10431) | #10430 | feat(catalyst-api): image catalogue routes of the virtual ma |
 | 2026-12-13T13:22 | [#10428](https://github.com/openova-io/openova/pull/10428) | #7087 | docs(ledger): plan update |
+| 2026-12-13T16:09 | [#10427](https://github.com/openova-io/openova/pull/10427) | #10426 | refactor(k8s-ws-proxy): the exec proxy accepts the access ce |
 | 2026-12-13T13:17 | [#10425](https://github.com/openova-io/openova/pull/10425) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:39 | [#10423](https://github.com/openova-io/openova/pull/10423) | #10421 | docs(ledger): result of the spike ACC-221, RDP with a checke |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-13T12:18 | [#10408](https://github.com/openova-io/openova/pull/10408) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:59 | [#10407](https://github.com/openova-io/openova/pull/10407) | #10403 | refactor(billing): drop the payment-provider key columns and |
 | 2026-12-13T12:59 | [#10406](https://github.com/openova-io/openova/pull/10406) | #10405 | test(release): the release train installs open banking and d |
-| 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
-| 2026-12-13T15:13 | [#10398](https://github.com/openova-io/openova/pull/10398) | #10397 | refactor(organization-controller): read the committed offer  |
-| 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
-| 2026-12-13T11:19 | [#10395](https://github.com/openova-io/openova/pull/10395) | #10394 | refactor(catalyst-chart): remove the old gateway from the um |
 
 ---
 
