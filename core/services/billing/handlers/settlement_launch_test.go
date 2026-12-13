@@ -38,10 +38,9 @@ func (p *capturingProducer) types() []string {
 }
 
 // TestDispatchOrderPlaced_LaunchesDeferredOrgOnSettlement is the billing half
-// of the #4956 settlement gate. dispatchOrderPlaced is the SINGLE point both
-// settlement paths (credit-only checkout AND the Stripe checkout.session.
-// completed webhook) converge on, so it must POST the tenant-service internal
-// launch endpoint — the ONLY caller that can launch a deferred (pending_payment)
+// of the #4956 settlement gate. dispatchOrderPlaced is the SINGLE point the
+// settlement path (credit-only checkout) reaches, so it must POST the
+// tenant-service internal launch endpoint — the ONLY caller that can launch a deferred (pending_payment)
 // funnel Org. If this call were missing, a paid funnel Org would never
 // provision (on a Sovereign the order.placed event alone is a no-op observer).
 //

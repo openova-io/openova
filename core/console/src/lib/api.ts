@@ -159,21 +159,6 @@ export const deleteOrg = (orgId: string) =>
 export const getDomains = (orgId: string) => request<Domain[]>(`/domain/list?tenant_id=${orgId}`);
 
 // Billing
-export const getSubscription = () => request<Subscription>('/billing/subscription');
-// #85 — normalise money fields to baisa at the API boundary. The backend
-// emits both `amount_omr` (legacy int) and `amount_baisa` (canonical). The
-// UI should only ever see `amount_baisa`.
-export const getInvoices = async (): Promise<Invoice[]> => {
-  const raw = await request<any[]>('/billing/invoices');
-  return (raw ?? []).map(inv => ({
-    id: inv.id,
-    amount_baisa: typeof inv.amount_baisa === 'number'
-      ? inv.amount_baisa
-      : (typeof inv.amount_omr === 'number' ? inv.amount_omr * 1000 : 0),
-    status: inv.status || 'draft',
-    created_at: inv.created_at,
-  }));
-};
 // #85 — prefer `credit_baisa` from the new backend; fall back to the legacy
 // `credit_omr * 1000` for clients that still see the older payload shape.
 // Ledger entries get the same treatment per-row.
@@ -396,9 +381,6 @@ export interface Org {
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }
 export interface Domain { id: string; domain: string; tld: string; subdomain: string; dns_status: string; }
-export interface Subscription { id: string; plan_id: string; status: string; current_period_end: string; }
-/** #85 — canonical money unit is baisa (1/1000 OMR). */
-export interface Invoice { id: string; amount_baisa: number; status: string; created_at: string; }
 export interface CreditEntry {
   id: string;
   amount_baisa: number;
