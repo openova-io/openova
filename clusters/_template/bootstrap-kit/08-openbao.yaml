@@ -355,7 +355,7 @@ spec:
       # of slot 19 is declared shared and goes to the peers the same way
       # (pushToPeers). The kit's other mounted value
       # (org-services jwt-refresh-secret) is not shared.
-      birthNamespaces: [chargeback, gitea, harbor, keycloak]
+      birthNamespaces: [chargeback, gitea, harbor, keycloak, powerdns]
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its

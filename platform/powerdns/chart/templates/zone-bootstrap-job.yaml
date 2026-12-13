@@ -40,9 +40,50 @@ A fresh Sovereign install with no zones configured renders a no-op.
 The zone is created only for the issuer pair of the own zone (issuer
 ending in -own-zone): the parent's kept decision, which the provider module
 passes as the kit key WILDCARD_CERT_ISSUER; the child does not decide again.
+
+Two or more regions (values.yaml regions, NET-200): every zone this Job
+serves, the own zone and each pool zone, is the same in every region. One
+region writes (role primary, the network registry's first region); every
+other region holds each zone as a Slave of the writer's address on port 53,
+filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. Its
+secret is its own credential, never computed from the API key or anything
+else: the store entry zone-transfer-key (values.yaml generatedSecrets), one
+random value the primary region's seed Job writes into every region's store
+(generated-secrets.yaml). Each region's Job reads it as the file
+/var/run/secrets/zone-transfer/key, mounted by the CSI driver through the
+SecretProviderClass powerdns-zone-transfer below, as platform/machine-operations
+mounts its keys; unlike the API key, no Secret and no env variable carries
+it. The writer serves transfers with it, a secondary requests them with
+it, and both install it with the PowerDNS API. The zones are
+unsigned (a presigned secondary cannot answer LUA records). A dynamic update
+signed with that key, from a private range, reaches a secondary and is
+forwarded to the writer. When the registry holds two or more edge addresses
+the writer answers the apex and *.<name> with ifportup(443) over them in
+region order, so a resolver gets the first region whose port 443 answers.
 */}}
 {{- $dz := .Values.delegatedZone | default dict }}
 {{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
+{{- $reg := .Values.regions | default dict }}
+{{- $regionList := list }}
+{{- if $reg.json }}{{- $regionList = fromJsonArray (toString $reg.json) }}{{- end }}
+{{- $regionCount := max 1 (len $regionList) }}
+{{- $multi := and $delegated (gt (int $regionCount) 1) }}
+{{- $secondary := and $multi (ne (default "primary" $reg.role) "primary") }}
+{{- $registry := dict }}
+{{- if $reg.registry }}{{- $registry = fromJson (toString $reg.registry) }}
+{{- else if $multi }}
+{{- /* The network registry is read where the release renders (an empty lookup under helm template); a Flux valuesFrom targetPath cannot carry it, Flux parses that value as --set and splits a JSON document at its commas. */}}
+{{- $cm := lookup "v1" "ConfigMap" "flux-system" "sovereign-network-registry" | default dict }}
+{{- $doc := (get (default dict $cm.data) "NETWORK_REGISTRY_JSON") | default "" }}
+{{- if $doc }}{{- $registry = fromJson $doc }}{{- end }}
+{{- end }}
+{{- $writerAddress := default "" $reg.writerAddress }}
+{{- $edges := list }}
+{{- range $i, $r := (default list $registry.regions) }}
+{{- if and (eq $i 0) (not $writerAddress) $r.meshEndpoint }}{{- $writerAddress = default "" (first (default (list "") $r.meshEndpoint.ips)) }}{{- end }}
+{{- if $r.edgeAddress }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
+{{- end }}
+{{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
 {{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
 ---
 {{- /*
@@ -52,7 +93,9 @@ The Job needs read access to the powerdns-api-credentials Secret so
 it can pull the X-API-Key into the curl call. We give it a dedicated
 SA + Role pair (NOT the powerdns Deployment's SA) so the bootstrap
 posture is clearly bounded — the SA can read ONE Secret in ONE
-namespace and nothing else.
+namespace and nothing else. With two or more regions (NET-200) the
+CSI driver also reads, as this SA, the store entry zone-transfer-key
+(scope sa: mounted/<namespace>/sa/powerdns-zone-bootstrap/...).
 */}}
 apiVersion: v1
 kind: ServiceAccount
@@ -142,6 +185,32 @@ metadata:
 data:
   zones.json: |
     {{ .Values.zones | toJson }}
+{{- if $multi }}
+{{- $tk := index (.Values.generatedSecrets | default dict) "zone-transfer-key" | default dict }}
+{{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+---
+# NET-200: the zone-transfer key, its own store entry (values.yaml
+# generatedSecrets.zone-transfer-key), read as a file by the CSI driver;
+# no Secret object.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: powerdns-zone-transfer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+    catalyst.openova.io/component: zone-bootstrap
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $baoAddr | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: key
+        secretPath: {{ printf "mounted/data/%s/sa/%s/zone-transfer-key/e%d" .Release.Namespace (required "generatedSecrets.zone-transfer-key.serviceAccount is required" $tk.serviceAccount | toString) (int (required "generatedSecrets.zone-transfer-key.epoch is required" $tk.epoch)) }}
+        secretKey: password
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -206,6 +275,15 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 8Mi
+        {{- if $multi }}
+        # NET-200: the zone-transfer key as a file (SecretProviderClass above).
+        - name: zone-transfer
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: powerdns-zone-transfer
+        {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -233,6 +311,11 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if $multi }}
+            - name: zone-transfer
+              mountPath: /var/run/secrets/zone-transfer
+              readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.zoneBootstrap.resources | nindent 12 }}
           env:
@@ -260,7 +343,7 @@ spec:
             - name: SOVEREIGN_ZONE
               value: {{ $dz.name | quote }}
             - name: NAME_SERVER_COUNT
-              value: "1"
+              value: {{ $regionCount | quote }}
             - name: LB_IP
               value: {{ default "" $dz.lbIP | quote }}
             - name: CONSOLE_LB_IP
@@ -272,6 +355,22 @@ spec:
               value: {{ ternary "true" "false" .Release.IsInstall | quote }}
             - name: JOB_DEADLINE_SECONDS
               value: {{ .Values.zoneBootstrap.activeDeadlineSeconds | default 300 | quote }}
+            {{- end }}
+            {{- if $multi }}
+            # NET-200: two or more regions serve every zone, one writer.
+            - name: ZONE_ROLE
+              value: {{ ternary "secondary" "writer" $secondary | quote }}
+            - name: WRITER_ADDRESS
+              value: {{ $writerAddress | quote }}
+            - name: TSIG_KEY_NAME
+              value: {{ default "zone-transfer" $reg.tsigKeyName | quote }}
+            # The key's secret: a file of the CSI volume zone-transfer.
+            - name: TSIG_KEY_FILE
+              value: /var/run/secrets/zone-transfer/key
+            - name: UPDATE_FROM
+              value: {{ toJson (default (list "10.0.0.0/8") $reg.updateFrom) | quote }}
+            - name: ENTRY_SETS
+              value: {{ join "," $edges | quote }}
             {{- end }}
           command:
             - /bin/sh
@@ -431,7 +530,57 @@ spec:
                 esac
               }
 
-              {{- if $delegated }}
+              {{- if $multi }}
+
+              # ─── Two or more regions: one writer, the others Slaves (NET-200)
+              # call <method> <path> [<body>]: one API call; 2xx and 409 pass.
+              call() {
+                code=$(curl --silent --show-error --output /tmp/zone-resp --write-out '%{http_code}' --max-time 10 \
+                  -X "$1" -H "X-API-Key: ${key}" -H "Content-Type: application/json" --data "${3:-}" \
+                  "${api}/api/v1/servers/localhost$2")
+                case "${code}" in
+                  2??|409) return 0 ;;
+                  *) echo "  [FAIL] $1 $2 HTTP ${code}:"; cat /tmp/zone-resp; return 1 ;;
+                esac
+              }
+              # The TSIG key of transfers and updates: its own store entry,
+              # the same in every region, mounted as the file TSIG_KEY_FILE.
+              tsig="${TSIG_KEY_NAME}"
+              tsecret="$(cat "${TSIG_KEY_FILE}")"
+              [ -n "${tsecret}" ] || { echo "  [FAIL] ${TSIG_KEY_FILE} is empty"; exit 1; }
+              tk="{\"name\":\"${tsig}\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
+              call POST /tsigkeys "${tk}"
+              call PUT "/tsigkeys/${tsig}." "${tk}"
+              # replicate <zone>: the writer serves the zone as its Master,
+              # unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
+              # Both accept updates signed with the key from UPDATE_FROM; a
+              # secondary forwards them to the writer.
+              replicate() {
+                z="$1."
+                if [ "${ZONE_ROLE}" = writer ]; then
+                  call PUT "/zones/${z}" "{\"kind\":\"Master\",\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
+                else
+                  if [ -z "${WRITER_ADDRESS}" ]; then
+                    echo "  [SKIP] ${z}: the writer's address is not known yet (regions.writerAddress or the network registry)"
+                    return 0
+                  fi
+                  slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
+                  call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
+                  call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
+                fi
+                for m in "TSIG-ALLOW-DNSUPDATE:[\"${tsig}\"]" 'NOTIFY-DNSUPDATE:["1"]' "ALLOW-DNSUPDATE-FROM:${UPDATE_FROM}"; do
+                  call PUT "/zones/${z}/metadata/${m%%:*}" "{\"kind\":\"${m%%:*}\",\"metadata\":${m#*:}}"
+                done
+                [ "${ZONE_ROLE}" = writer ] || call PUT "/zones/${z}/axfr-retrieve"
+                echo "  [OK]  ${z} is replicated, this region is its ${ZONE_ROLE}"
+              }
+              {{- end }}
+
+              {{- if $secondary }}
+              replicate "${SOVEREIGN_ZONE%.}"
+              {{- end }}
+
+              {{- if and $delegated (not $secondary) }}
 
               # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────
               #
@@ -484,7 +633,7 @@ spec:
               code=$(curl --silent --show-error --output /tmp/zone-resp \
                 --write-out '%{http_code}' --max-time 10 \
                 -X POST -H "X-API-Key: ${key}" -H "Content-Type: application/json" \
-                --data "{\"name\":\"${zone}.\",\"kind\":\"Native\",\"masters\":[],\"nameservers\":[${ns_names}],\"dnssec\":true,\"api_rectify\":true,\"soa_edit_api\":\"DEFAULT\",\"rrsets\":[${front}]}" \
+                --data "{\"name\":\"${zone}.\",\"kind\":\"Native\",\"masters\":[],\"nameservers\":[${ns_names}],\"dnssec\":{{ ternary "false" "true" $multi }},\"api_rectify\":true,\"soa_edit_api\":\"DEFAULT\",\"rrsets\":[${front}]}" \
                 "${api}/api/v1/servers/localhost/zones")
               case "${code}" in
                 201)
@@ -500,6 +649,17 @@ spec:
                   exit 1
                   ;;
               esac
+              {{- if $multi }}
+              replicate "${zone}"
+              {{- end }}
+              {{- if $entry }}
+              # The apex and *.<zone> answer the first region, in the
+              # registry's order, whose edge address answers on port 443.
+              del() { printf '{"name":"%s","type":"A","changetype":"DELETE"}' "$1"; }
+              lua="$(rec "A \\\"ifportup(443, {${ENTRY_SETS}})\\\"")"
+              patch_zone "$(del "${zone}."),$(del "*.${zone}."),$(rr "${zone}." LUA "${lua}"),$(rr "*.${zone}." LUA "${lua}")"
+              echo "  [OK]  ${zone} and *.${zone} fail over by port 443 over ${ENTRY_SETS}"
+              {{- end }}
 
               # referral <address>: the reply of <address> to the query NS
               # <zone>, asked over TCP without recursion, as lines "NS <name>"
@@ -627,6 +787,7 @@ spec:
               echo "Bootstrapping {{ len .Values.zones }} zone(s) at ${api}"
               {{- range $i, $z := .Values.zones }}
               echo "[{{ add $i 1 }}/{{ len $.Values.zones }}] {{ $z.name }} (role={{ default "primary" $z.role }})"
+              {{- if not $secondary }}
               create_zone \
                 {{ $z.name | quote }} \
                 {{ default "Native" $z.kind | quote }} \
@@ -649,6 +810,10 @@ spec:
                 {{- else }}
                 "true"
                 {{- end }}
+              {{- end }}
+              {{- if $multi }}
+              replicate {{ $z.name | quote }}
+              {{- end }}
               {{- end }}
 
               echo "Zone bootstrap complete."

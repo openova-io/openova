@@ -128,8 +128,9 @@ func TestWipeGivesTheOrganizationPoolDomainBackToTheParent(t *testing.T) {
 	}
 }
 
-// A Sovereign whose Organization names are central — two regions, or created
-// before the decision existed — gets no registrar request at its wipe.
+// A Sovereign whose Organization names are central — its DNS_MODE not
+// delegated, or created before the decision existed — gets no registrar
+// request at its wipe.
 func TestWipeOfASovereignWithCentralOrganizationNamesSendsNoRegistrarRequest(t *testing.T) {
 	p := &nsPDM{}
 	h, _ := poolHandler(t, p)
@@ -427,10 +428,23 @@ func TestCreateDeploymentRefusesALocalPoolDomainWhileAnOlderDeploymentLives(t *t
 	createAccepted(t, h, createBodyOf("k7.acme.io", "acme.io", "primary", "omani.rest", "org-pool"))
 }
 
-// A central create of two regions beside a Sovereign that holds the seeded pool domain omani.trade locally is not refused: it keeps as its served set
-// the other seeded pool domains. One whose apps pool (its first org-pool entry) is omani.trade is refused: its names would go to a zone delegated away.
-func TestACentralTwoRegionCreateBesideALocalHolderServesTheOtherSeededPoolDomains(t *testing.T) {
+// centralDNS makes the creates that follow ones whose DNS_MODE is upstream-managed: the parent's DNS keeps the zone, so the Organization names are
+// central (contract C5); nil gives the document's own mode back.
+func centralDNS(t *testing.T, on bool) {
+	t.Helper()
+	provisioner.DNSModeOf = nil
+	if on {
+		provisioner.DNSModeOf = func(provisioner.Request) string { return "upstream-managed" }
+	}
+	t.Cleanup(func() { provisioner.DNSModeOf = nil })
+}
+
+// A central create (DNS_MODE upstream-managed) beside a Sovereign that holds the seeded pool domain omani.trade locally is not refused: it keeps as its
+// served set the other seeded pool domains. One whose apps pool (its first org-pool entry) is omani.trade is refused: its names would go to a zone
+// delegated away.
+func TestACentralCreateBesideALocalHolderServesTheOtherSeededPoolDomains(t *testing.T) {
 	setHuaweiOperatorConfig(t, "me-east-215")
+	centralDNS(t, true)
 	h := createHandler(t, &fakePDM{})
 	stored(h, "ready", poolDeployment("hold0330trad0000", "t330t.omani.works", local("omani.trade", false)))
 	var body map[string]any
@@ -586,8 +600,8 @@ func ruleOther(id, z string) *Deployment {
 	return dep
 }
 
-// ruleCreate is the body of a create of the rule's table: local (one region, its zone delegated) or central (two regions), naming z as its org-pool
-// entry or none ("-"), with the own domain own under the primary acme.io.
+// ruleCreate is the body of a create of the rule's table: local (one region), two (two regions) or central (two regions, made central by centralDNS),
+// naming z as its org-pool entry or none ("-"), with the own domain own under the primary acme.io. A local or two-region create's zone is delegated.
 func ruleCreate(kind, names, own string) []byte {
 	domains := []map[string]string{{"name": "acme.io", "role": "primary"}}
 	if names != "-" {
@@ -606,7 +620,7 @@ func ruleCreate(kind, names, own string) []byte {
 }
 
 // The rule of who holds a pool domain as one table, each cell run through CreateDeployment (holdersBeside, Decided, OrgPoolRefusal under the create
-// lock): every create, local or central, naming the pool domain z = omani.trade or none, its own domain z, under z or apart from it, beside each state
+// lock): every create, local, two-region or central, naming the pool domain z = omani.trade or none, its own domain z, under z or apart from it, beside each state
 // of another deployment (ruleOther). An accepted cell names the served set the deployment keeps, its first the Applications pool: Az (local, given z),
 // A0 (local, given none), Az4 (z, homes, rest, works), A4 (homes, rest, trade, works), A3 (homes, rest, works). A refused one names its sentence:
 // self (z is, or lies over, its own domain), held (held locally by the other), again (run the wipe of the other again), used (used centrally by the
@@ -626,6 +640,7 @@ func TestTheRuleOfWhoHoldsAPoolDomainAsOneTable(t *testing.T) {
 		{"local - omani.trade", "A0 u:held again u:used u:used u:used A0 A0"},
 		{"local - t3.omani.trade", "A0 u:held again A0 A0 A0 A0 A0"},
 		{"local - k8s.acme.io", "A0 A0 A0 A0 A0 A0 A0 A0"},
+		{"two omani.trade k8s.acme.io", "Az held again used used used used used"}, // NET-200: two regions are delegated and hold the pool domain locally
 		{"central omani.trade omani.trade", "Az4 held again Az4 Az4 Az4 Az4 Az4"},
 		{"central omani.trade t3.omani.trade", "Az4 held again Az4 Az4 Az4 Az4 Az4"},
 		{"central omani.trade k8s.acme.io", "Az4 held again Az4 Az4 Az4 Az4 Az4"},
@@ -640,6 +655,7 @@ func TestTheRuleOfWhoHoldsAPoolDomainAsOneTable(t *testing.T) {
 				h.deployments.Store(other.ID, other)
 			}
 			before := count(h)
+			centralDNS(t, f[0] == "central")
 			w := createOn(h, ruleCreate(f[0], f[1], f[2]))
 			var got struct{ ID, Error, Detail string }
 			_ = json.Unmarshal(w.Body.Bytes(), &got)
@@ -655,8 +671,8 @@ func TestTheRuleOfWhoHoldsAPoolDomainAsOneTable(t *testing.T) {
 					t.Fatalf("%s: the provisioning of the create does not end", name)
 				}
 				names, apps := keptOrgNames(dep.(*Deployment)), dep.(*Deployment).Request.TenantParentDomain()
-				if names.Local != (f[0] == "local") || strings.Join(names.PoolZones, ",") != want || apps != "" && apps != names.PoolZones[0] {
-					t.Errorf("%s: kept %+v with the apps pool %q, want local=%t serving %q, the apps pool first", name, names, apps, f[0] == "local", want)
+				if names.Local != (f[0] != "central") || strings.Join(names.PoolZones, ",") != want || apps != "" && apps != names.PoolZones[0] {
+					t.Errorf("%s: kept %+v with the apps pool %q, want local=%t serving %q, the apps pool first", name, names, apps, f[0] != "central", want)
 				}
 			} else if want := strings.ReplaceAll(sentence[cell], "<id>", states[i]) + suffix; w.Code != http.StatusConflict || got.Error != "org-pool-domain-taken" || got.Detail != want || count(h) != before {
 				t.Errorf("%s: status=%d body=%s (%d stored, %d before), want 409 %q", name, w.Code, w.Body.String(), count(h), before, want)
