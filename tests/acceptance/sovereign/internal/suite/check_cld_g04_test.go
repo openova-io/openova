@@ -106,7 +106,7 @@ type g04Commit struct {
 
 func newG04World(t *testing.T, provider string) *g04World {
 	return &g04World{t: t, provider: provider, lag: 2, files: map[string]g04File{}, answers: map[string][]string{},
-		vars:        map[string]string{"PROVIDER": provider, "SOVEREIGN_FQDN": "t42.omani.works"},
+		vars:     map[string]string{"PROVIDER": provider, "SOVEREIGN_FQDN": "t42.omani.works"},
 		contract: "nodepool", defaultComp: "nodepool-native", revision: "v0.1.7",
 		folder: "./clusters/t42.omani.works/regions/me-east-215-a",
 		facts:  map[string]any{"region_code": "mea", "sovereign_fqdn": "t42.omani.works", "deployment_id": "d1"},
@@ -364,6 +364,8 @@ func (w *g04World) read(r kube.Region, joined string) error {
 var (
 	g04NameLine     = regexp.MustCompile(`(?m)^  name: (\S+)$`)
 	g04ReplicasLine = regexp.MustCompile(`(?m)^  replicas: (\d+)$`)
+	// g04Placeholder is a placeholder a writer fills, such as __NAME__.
+	g04Placeholder = regexp.MustCompile(`__[A-Z_]+__`)
 )
 
 func (w *g04World) apply() {
@@ -947,7 +949,10 @@ func TestCLDG04Templates(t *testing.T) {
 
 // TestCLDG04Free holds the pool names the writer refuses: the names of the
 // Workspaces of catalyst-infra the tree's bootstrap writes, read from the
-// tree, and a Workspace that exists.
+// tree, and a Workspace that exists. A file whose Workspace name holds a
+// writer's placeholder (__NAME__) is a template a writer fills, such as the
+// firewall's unit Workspace, not a Workspace the bootstrap writes: the test
+// leaves that name out.
 func TestCLDG04Free(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(cldG04Repo, "infra", "providers", "*", "workspaces", "*.yaml"))
 	if err != nil {
@@ -964,7 +969,7 @@ func TestCLDG04Free(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(b)
-		if m := g04NameLine.FindStringSubmatch(s); m != nil && strings.Contains(s, "\nkind: Workspace\n") && strings.Contains(s, "\n  namespace: catalyst-infra\n") && !slices.Contains(names, m[1]) {
+		if m := g04NameLine.FindStringSubmatch(s); m != nil && strings.Contains(s, "\nkind: Workspace\n") && strings.Contains(s, "\n  namespace: catalyst-infra\n") && !g04Placeholder.MatchString(m[1]) && !slices.Contains(names, m[1]) {
 			names = append(names, m[1])
 		}
 	}
