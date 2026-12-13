@@ -136,6 +136,17 @@ variable "user_data" {
   sensitive   = true
 }
 
+variable "ssh_ca_public_keys" {
+  type        = list(string)
+  description = "Public keys of the SSH CA of OpenBao, one line of authorized_keys each, from the ConfigMap machine-access the machine controller publishes. Not empty: the first boot trusts them for the user catalyst-ops (access.tf). Empty: no such user. Like user_data, a change is applied only when the machine is next replaced."
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for k in var.ssh_ca_public_keys : can(regex("^(ssh|ecdsa|sk)-[a-z0-9@.-]+ [A-Za-z0-9+/=]+( [^\\n]*)?$", k))])
+    error_message = "Every entry of ssh_ca_public_keys must be one SSH public key on one line: its type, its key in base64 and an optional comment."
+  }
+}
+
 variable "implementation" {
   type        = string
   description = "Name of the implementation whose image reference the machine runs, the key of refs in the image catalogue: native."

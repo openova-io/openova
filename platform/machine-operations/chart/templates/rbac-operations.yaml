@@ -1,8 +1,11 @@
 {{- if .Values.enabled }}
 # Access of the operations controller. It reads Machines, ScanPolicies and
 # HardeningBaselines, writes MachineRuns, the status of Machines and
-# ScanPolicies, and the hardening PolicyReports. Jobs and Pods it reaches only
-# in the release namespace, through a Role. It has no verb on Secrets.
+# ScanPolicies, and the hardening PolicyReports. It reads a MachineSource by
+# name, to see whether a complete enumeration followed a quarantine for a
+# changed identity. Jobs, Pods, the service accounts mr-<namespace> of the runs
+# over SSH and their egress policies it reaches only in the release namespace,
+# through a Role. It has no verb on Secrets.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -56,6 +59,9 @@ rules:
     resources: [scanpolicies, hardeningbaselines]
     verbs: [get, list, watch]
   - apiGroups: [machines.openova.io]
+    resources: [machinesources]
+    verbs: [get]
+  - apiGroups: [machines.openova.io]
     resources: [scanpolicies/status]
     verbs: [update, patch]
   - apiGroups: [wgpolicyk8s.io]
@@ -95,6 +101,16 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
+  # A run over SSH: the service account mr-<namespace>, whose projected token
+  # signs in to OpenBao, the pull secrets copied from mr-node, and the egress
+  # policy of its Job (the machine on port 22, OpenBao, the evidence store, DNS);
+  # patch makes the Job the owner of its policy, so the policy goes with the Job.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create, get]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    verbs: [create, get, patch, delete]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [create]

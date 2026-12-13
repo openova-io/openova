@@ -43,6 +43,9 @@ spec:
           command:
             - /usr/local/bin/machine-controller
             - --controllers=inventory
+            {{- with .Values.openbao.address }}
+            - {{ printf "--openbao-address=%s" . | quote }}
+            {{- end }}
           ports:
             - name: health
               containerPort: 8081

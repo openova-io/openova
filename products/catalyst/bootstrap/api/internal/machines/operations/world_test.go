@@ -104,7 +104,7 @@ func newWorld(t *testing.T, funcs *interceptor.Funcs, objects ...client.Object) 
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	kinds := []schema.GroupVersionKind{v1alpha1.MachineKind, v1alpha1.ScanPolicyKind, v1alpha1.HardeningBaselineKind, v1alpha1.MachineRunKind, PolicyReportKind}
+	kinds := []schema.GroupVersionKind{v1alpha1.MachineKind, v1alpha1.ScanPolicyKind, v1alpha1.HardeningBaselineKind, v1alpha1.MachineRunKind, PolicyReportKind, v1alpha1.MachineSourceKind, CiliumNetworkPolicyKind}
 	for _, k := range kinds {
 		scheme.AddKnownTypeWithName(k, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(k.GroupVersion().WithKind(k.Kind+"List"), &unstructured.UnstructuredList{})
@@ -116,15 +116,30 @@ func newWorld(t *testing.T, funcs *interceptor.Funcs, objects ...client.Object) 
 	}})
 	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline).WithObjects(objects...).
 		WithStatusSubresource(newObject(v1alpha1.MachineKind), newObject(v1alpha1.ScanPolicyKind), newObject(v1alpha1.MachineRunKind))
+	// The fake client gives a created object no uid; the API server does, and an owner
+	// reference needs it.
+	var f interceptor.Funcs
 	if funcs != nil {
-		b = b.WithInterceptorFuncs(*funcs)
+		f = *funcs
 	}
+	create := f.Create
+	f.Create = func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if obj.GetUID() == "" {
+			obj.SetUID(types.UID("uid-" + obj.GetName()))
+		}
+		if create != nil {
+			return create(ctx, c, obj, opts...)
+		}
+		return c.Create(ctx, obj, opts...)
+	}
+	b = b.WithInterceptorFuncs(f)
 	w := &world{t: t, c: b.Build(), now: t0, store: &memStore{files: map[string][]byte{}}}
 	clock := func() time.Time { return w.now }
 	w.sched = &Scheduler{Client: w.c, Now: clock}
 	w.runs = &RunReconciler{Client: w.c, Reader: w.c, Store: w.store, Now: clock, Settings: Settings{
 		JobNamespace: jobNS, RunnerImage: "registry.example/machine-runner@sha256:0", EvidenceEndpoint: "https://s3.example",
 		EvidenceRegion: "region-1", EvidenceBucket: "machine-evidence", Retention: 720 * time.Hour,
+		OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200",
 	}}
 	return w
 }

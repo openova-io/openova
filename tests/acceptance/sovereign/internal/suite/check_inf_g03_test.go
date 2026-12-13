@@ -1021,6 +1021,7 @@ func TestINFG03Composition(t *testing.T) {
 	facts := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "infrastructure-facts", "key": "facts.auto.tfvars.json"}}
 	secret := map[string]any{"source": "SecretKey", "format": "JSON", "secretKeyRef": map[string]any{"name": "sovereign-base-secret-inputs", "key": "secret.auto.tfvars.json"}}
 	inputs := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "sovereign-base-inputs", "key": "inputs.auto.tfvars.json"}}
+	access := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "machine-access", "key": "access.auto.tfvars.json"}}
 	toJSON := []any{map[string]any{"type": "string", "string": map[string]any{"type": "Convert", "convert": "ToJson"}}}
 	toString := []any{map[string]any{"type": "convert", "convert": map[string]any{"toType": "string"}}}
 	disks := []any{toJSON[0], map[string]any{"type": "string", "string": map[string]any{"type": "Replace", "replace": map[string]any{"search": `"sizeGiB":`, "replace": `"size_gib":`}}}}
@@ -1046,8 +1047,8 @@ func TestINFG03Composition(t *testing.T) {
 	outputs := map[string]string{"cloud_id": "status.cloudId", "provider_id": "status.providerId", "private_address": "status.privateAddress", "power_state": "status.powerState"}
 	// The variables the variable files give, by pack.
 	fromFiles := map[string][]string{
-		"local":  {"machine_images", "region_code", "network_ids_json", "name_prefix"},
-		"huawei": {"machine_images", "region_code", "subnet_ids_json", "security_group_ids_json", "name_prefix", "regions", "huawei_access_key", "huawei_secret_key", "huawei_project_id"},
+		"local":  {"machine_images", "region_code", "network_ids_json", "name_prefix", "ssh_ca_public_keys"},
+		"huawei": {"machine_images", "region_code", "subnet_ids_json", "security_group_ids_json", "name_prefix", "regions", "huawei_access_key", "huawei_secret_key", "huawei_project_id", "ssh_ca_public_keys"},
 	}
 	same := func(a, b any) bool { return string(g04JSON(t, a)) == string(g04JSON(t, b)) }
 	variableRE := regexp.MustCompile(`(?m)^variable "([a-z0-9_]+)" \{\n((?:.*\n)*?)\}\n`)
@@ -1086,7 +1087,7 @@ func TestINFG03Composition(t *testing.T) {
 	if !same(lists, map[string][]string{"data_disks": {"name", "size_gib"}, "ingress": {"from", "port", "protocol"}}) {
 		t.Errorf("the items of the definition's lists are %v", lists)
 	}
-	for pack, files := range map[string][]any{"local": {images, facts, inputs}, "huawei": {images, facts, secret, inputs}} {
+	for pack, files := range map[string][]any{"local": {images, facts, inputs, access}, "huawei": {images, facts, secret, inputs, access}} {
 		t.Run(pack, func(t *testing.T) {
 			file := filepath.Join(cldG04Repo, "clusters", "_template", "providers", pack, "compositions", "virtualmachine-native.yaml")
 			b, err := os.ReadFile(filepath.Clean(file))

@@ -81,10 +81,20 @@ const (
 
 // ConditionQuarantined is the condition of a Machine that the operations
 // controller does not target. Its reasons say which rule set it.
+// ReasonIdentityMismatch is set by the operations controller when a run over
+// SSH met a host key that is not pinned or a fingerprint that is not the
+// Machine's; only a complete enumeration of its source finished after the
+// quarantine, followed by a run that compares an identifier of
+// status.pinnedFingerprint equal, or a run whose spec.targets names the
+// Machine, clears it.
+// ConditionEnrolled is True once the Machine's host keys are pinned.
 const (
 	ConditionQuarantined    = "Quarantined"
 	ReasonDuplicateIdentity = "DuplicateIdentity"
 	ReasonAddressConflict   = "AddressConflict"
+	ReasonIdentityMismatch  = "IdentityMismatch"
+	ConditionEnrolled       = "Enrolled"
+	ReasonHostKeysPinned    = "HostKeysPinned"
 )
 
 // Annotations a person sets. AnnotationAdopted "true" on a Machine of the
@@ -150,8 +160,26 @@ type MachineStatus struct {
 	PowerState string `json:"powerState,omitempty"`
 	// Shape is the size the source reports; nil when it reports none.
 	Shape *Shape `json:"shape,omitempty"`
-	// Conditions holds Quarantined.
+	// HostKeys are the SSH host keys the operations controller pinned at the
+	// Machine's first run over SSH; a later run trusts only these.
+	HostKeys []HostKey `json:"hostKeys,omitempty"`
+	// PinnedFingerprint holds the identifiers the operations controller read
+	// from the machine at the facts run that pinned HostKeys: the first run, or
+	// the run that cleared an identity quarantine. Its one writer is the
+	// operations controller; the inventory's enumeration never writes it (it
+	// writes Fingerprint, what the source reports). Every later facts run is
+	// compared against it.
+	PinnedFingerprint *Fingerprint `json:"pinnedFingerprint,omitempty"`
+	// Conditions holds Quarantined and Enrolled.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// HostKey is one pinned SSH host key: its algorithm, its SHA256 fingerprint in
+// the form ssh-keygen prints, and when it was pinned.
+type HostKey struct {
+	Type     string      `json:"type"`
+	SHA256   string      `json:"sha256"`
+	PinnedAt metav1.Time `json:"pinnedAt"`
 }
 
 // Shape is the size of a machine. Zero and empty mean unknown.

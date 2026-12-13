@@ -191,13 +191,55 @@ spec:
                     memoryMiB:
                       type: integer
                       minimum: 0
+                hostKeys:
+                  type: array
+                  description: |
+                    The SSH host keys the operations controller pinned at the machine's
+                    first facts run. A later run over SSH trusts only these keys.
+                  items:
+                    type: object
+                    required: [type, sha256, pinnedAt]
+                    properties:
+                      type:
+                        type: string
+                        description: The key's algorithm, such as ssh-ed25519.
+                      sha256:
+                        type: string
+                        pattern: '^SHA256:[A-Za-z0-9+/]{43}$'
+                        description: The key's SHA256 fingerprint, as ssh-keygen prints it.
+                      pinnedAt:
+                        type: string
+                        format: date-time
+                pinnedFingerprint:
+                  type: object
+                  description: |
+                    The identifiers the operations controller read from the machine at the
+                    facts run that pinned hostKeys: the first run, or the run that cleared
+                    an identity quarantine. Its one writer is the operations controller; the
+                    inventory's enumeration never writes it (it writes fingerprint, what the
+                    source reports). Every later facts run is compared against it.
+                  properties:
+                    firmwareUUID:
+                      type: string
+                    instanceUUID:
+                      type: string
+                    serial:
+                      type: string
+                    machineID:
+                      type: string
                 conditions:
                   type: array
                   description: |
                     Quarantined True means the operations controller does not target the
                     machine: reason DuplicateIdentity when another active machine of any
                     source has the same identity, AddressConflict when it has the same
-                    primary address. It clears when only one such machine is left active.
+                    primary address; these clear when only one such machine is left
+                    active. Reason IdentityMismatch means a facts run met a host key that
+                    is not pinned or identifiers other than pinnedFingerprint; it clears
+                    only when a complete enumeration of the source finished after it and
+                    a facts run then compares an identifier of pinnedFingerprint equal, or
+                    a facts run whose spec.targets names the machine takes a rebuilt
+                    machine's new identity. Enrolled True means the host keys are pinned.
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
                   items:
@@ -206,7 +248,7 @@ spec:
                     properties:
                       type:
                         type: string
-                        enum: [Quarantined]
+                        enum: [Quarantined, Enrolled]
                       status:
                         type: string
                         enum: ["True", "False", Unknown]

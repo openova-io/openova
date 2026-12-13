@@ -21,11 +21,14 @@ const (
 )
 
 // The kinds of a MachineRun. A scan run starts one Job per machine; a rematch run starts
-// none and matches the newest stored bill of materials of each machine again.
+// none and matches the newest stored bill of materials of each machine again. A facts
+// run starts one Job per virtual machine or host that reaches it over SSH, reads its
+// identity and pins its host keys.
 // RequestedByController is spec.requestedBy of a run the operations controller created.
 const (
 	RunKindScan           = "scan"
 	RunKindRematch        = "rematch"
+	RunKindFacts          = "facts"
 	RequestedByController = "controller"
 )
 

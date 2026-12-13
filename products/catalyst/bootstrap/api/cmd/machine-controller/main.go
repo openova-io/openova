@@ -112,8 +112,14 @@ func run(args []string) error {
 	flags.DurationVar(&s.Retention, "runs-retention", 720*time.Hour, "operations: how long a finished MachineRun is kept")
 	flags.StringVar(&s.VulnerabilityDB, "vulnerability-db-repository", "", "operations: the OCI repository of the vulnerability database; empty: Trivy's own repositories")
 	rematchText := flags.String("rematch-schedule", operations.DefaultRematchSchedule, "operations: when the daily rematch runs are created, five-field cron in UTC")
+	flags.StringVar(&s.OpenBaoAddress, "openbao-address", "", "inventory and operations: the address of OpenBao, for the SSH CA; empty: no first-boot trust (the ConfigMap machine-access holds no key) and no runs over SSH")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if s.OpenBaoAddress != "" {
+		if _, err := runner.CheckEndpoint(s.OpenBaoAddress); err != nil {
+			return fmt.Errorf("--openbao-address %q %w", s.OpenBaoAddress, err)
+		}
 	}
 	names, err := parseControllers(*value)
 	if err != nil {
@@ -165,6 +171,12 @@ func run(args []string) error {
 			r := &inventory.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetClient()}
 			if err := r.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("set up the inventory controller: %w", err)
+			}
+			// Always: the virtual-machine Compositions read the ConfigMap it writes, which
+			// holds no key without OpenBao.
+			publisher := &inventory.AccessPublisher{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), OpenBao: s.OpenBaoAddress}
+			if err := mgr.Add(publisher); err != nil {
+				return fmt.Errorf("set up the SSH access publisher: %w", err)
 			}
 		case "operations":
 			scheduler := &operations.Scheduler{Client: mgr.GetClient()}

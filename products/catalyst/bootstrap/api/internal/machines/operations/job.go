@@ -3,6 +3,7 @@ package operations
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
 // Settings are the facts the operations controller gets from its arguments.
@@ -24,7 +26,21 @@ type Settings struct {
 	EvidenceBucket   string        // the bucket
 	Retention        time.Duration // how long a finished run is kept
 	VulnerabilityDB  string        // the OCI repository of the vulnerability database; empty: Trivy's own
+	OpenBaoAddress   string        // OpenBao, which signs the SSH certificates (runner.CheckEndpoint); empty: no SSH run
 }
+
+// The fixed parts of an SSH-mode runner Job.
+const (
+	IdentityMountPath = runner.TokenDir // the projected token OpenBao logs in with, where the runner reads it
+	TokenAudience     = "openbao"
+	TokenSeconds      = 600 // the shortest life the API server gives a projected token
+	SSHRunAsUser      = 65532
+)
+
+// SSHServiceAccount is the service account of the SSH-mode Jobs on the Machines of one
+// namespace: mr- and the namespace. OpenBao signs a certificate for the principal of
+// that name only, and a machine created in the namespace trusts only that principal.
+func SSHServiceAccount(machineNamespace string) string { return runner.Principal(machineNamespace) }
 
 // The fixed parts of a node-mode runner Job.
 const (
@@ -37,7 +53,10 @@ const (
 	JobTTLSeconds         = 86400
 	AnnotationRun         = "machines.openova.io/run"
 	AnnotationMachine     = "machines.openova.io/machine"
-	LabelJobName          = "batch.kubernetes.io/job-name" // set by the Job controller on the Pods of a Job
+	// AnnotationMachineUID holds the uid of the Machine a Job was made for. collect drops
+	// the result of a Job whose uid is not the uid of the Machine it reads under that name.
+	AnnotationMachineUID = "machines.openova.io/machine-uid"
+	LabelJobName         = "batch.kubernetes.io/job-name" // set by the Job controller on the Pods of a Job
 	// LabelManagedBy names this controller on every runner Job. A Job is created by the
 	// controller, never by Flux, and its MachineRun is in another namespace, so it cannot be
 	// the Job's owner: the policy flux-managed of bp-kyverno-policies admits a Job of
@@ -101,6 +120,106 @@ func (s Settings) TaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Ma
 	return args
 }
 
+// FactsArgs are the arguments of the runner for the task facts over SSH: the machine's
+// address, OpenBao, the host keys pinned on the Machine and the fingerprint the
+// inventory knows. A clearing run (see clearing) gets no pinned keys: it is the run that
+// may take new keys, and the runner refuses every key it was not given as a pin;
+// ApplyIdentity pins them only when an identifier of status.pinnedFingerprint compared
+// equal or the run names the machine. The fingerprint stays: it follows the source's
+// enumeration, so the run still proves the machine is the one the source names.
+func (s Settings) FactsArgs(run *v1alpha1.MachineRun, m *v1alpha1.Machine, clearing bool) ([]string, error) {
+	args := []string{
+		"--task=" + runner.TaskFacts, "--mode=" + runner.ModeSSH,
+		"--machine=" + m.Namespace + "/" + m.Name, "--run=" + run.Namespace + "/" + run.Name,
+		"--address=" + m.Status.PrimaryAddress, "--openbao-address=" + s.OpenBaoAddress,
+		"--evidence-endpoint=" + s.EvidenceEndpoint, "--evidence-region=" + s.EvidenceRegion, "--evidence-bucket=" + s.EvidenceBucket,
+		"--evidence-prefix=" + m.Namespace + "/" + m.Name + "/" + run.Name + "/",
+	}
+	if len(m.Status.HostKeys) > 0 && !clearing {
+		pins := make([]runresult.HostKey, 0, len(m.Status.HostKeys))
+		for _, k := range m.Status.HostKeys {
+			pins = append(pins, runresult.HostKey{Type: k.Type, SHA256: k.SHA256})
+		}
+		data, err := json.Marshal(pins)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--pinned-host-keys="+string(data))
+	}
+	if f := m.Status.Fingerprint; f != nil && *f != (v1alpha1.Fingerprint{}) {
+		data, err := json.Marshal(f)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--expected-fingerprint="+string(data))
+	}
+	return args, nil
+}
+
+// SSHServiceAccountObject is the service account of the SSH runs on the machines of one
+// namespace, in the namespace of the Jobs. Its name is the SSH principal those machines
+// accept and the role of OpenBao that signs for it. It mounts no token of its own: the
+// Job projects one for the audience openbao. The account is shared by the runs of the
+// namespace and stays when a run ends.
+func (s Settings) SSHServiceAccountObject(machineNamespace string) *corev1.ServiceAccount {
+	no := false
+	return &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: SSHServiceAccount(machineNamespace), Namespace: s.JobNamespace,
+			Labels: map[string]string{"app.kubernetes.io/name": "machine-runner", LabelManagedBy: ManagedBy}},
+		AutomountServiceAccountToken: &no,
+	}
+}
+
+// SSHJob builds the Job of the task facts on one machine reached over SSH: one container
+// as a user other than root with a read-only root file system, under the service account
+// of the machine's namespace, whose projected token (audience openbao) is the runner's
+// only credential for OpenBao. It gets no token of the Kubernetes API, a memory volume of
+// its own as the work folder and the evidence binding as a CSI volume. The policy of
+// Egress lets it reach the machine, OpenBao, the evidence store and DNS only.
+func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, args []string) *batchv1.Job {
+	no, yes, user := false, true, int64(SSHRunAsUser)
+	backoff, deadline, ttl, life := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds), int64(TokenSeconds)
+	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", "machines.openova.io/mode": runner.ModeSSH, LabelManagedBy: ManagedBy}
+	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name, AnnotationMachine: m.Namespace + "/" + m.Name, AnnotationMachineUID: string(m.UID)}
+	pod := corev1.PodSpec{
+		ServiceAccountName:           SSHServiceAccount(m.Namespace),
+		AutomountServiceAccountToken: &no,
+		RestartPolicy:                corev1.RestartPolicyNever,
+		EnableServiceLinks:           &no,
+		SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user, FSGroup: &user,
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		Volumes: []corev1.Volume{
+			{Name: "work-" + runner.TaskFacts, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+			{Name: "evidence-store", VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
+				Driver: "secrets-store.csi.k8s.io", ReadOnly: &yes,
+				VolumeAttributes: map[string]string{"secretProviderClass": EvidenceProviderClass},
+			}}},
+			{Name: "openbao-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
+				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: TokenAudience, ExpirationSeconds: &life, Path: runner.TokenName},
+			}}}}},
+		},
+		Containers: []corev1.Container{{
+			Name: runner.TaskFacts, Image: s.RunnerImage, Args: args,
+			Resources:              requests(NodeTaskCPU, NodeTaskMemory),
+			TerminationMessagePath: corev1.TerminationMessagePathDefault,
+			SecurityContext: &corev1.SecurityContext{ReadOnlyRootFilesystem: &yes, AllowPrivilegeEscalation: &no,
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "work-" + runner.TaskFacts, MountPath: WorkMountPath},
+				{Name: "evidence-store", MountPath: EvidenceMountPath, ReadOnly: true},
+				{Name: "openbao-token", MountPath: IdentityMountPath, ReadOnly: true},
+			},
+		}},
+	}
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: JobName(run.Namespace+"/"+run.Name, m.Namespace+"/"+m.Name), Namespace: s.JobNamespace, Labels: labels, Annotations: annotations},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: &backoff, ActiveDeadlineSeconds: &deadline, TTLSecondsAfterFinished: &ttl,
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations}, Spec: pod},
+		},
+	}
+}
+
 // NodeJob builds the Job of one run on one Machine of class node: one container per
 // task, on the target's Node, as root with a read-only root file system, the Node's file
 // system read-only at /host, a memory volume of its own as the work folder and the
@@ -109,7 +228,7 @@ func (s Settings) NodeJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks [
 	no, yes, root := false, true, int64(0)
 	backoff, deadline, ttl := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds)
 	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", "machines.openova.io/mode": runner.ModeNode, LabelManagedBy: ManagedBy}
-	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name, AnnotationMachine: m.Namespace + "/" + m.Name}
+	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name, AnnotationMachine: m.Namespace + "/" + m.Name, AnnotationMachineUID: string(m.UID)}
 	pod := corev1.PodSpec{
 		ServiceAccountName:           NodeServiceAccount,
 		AutomountServiceAccountToken: &no,
