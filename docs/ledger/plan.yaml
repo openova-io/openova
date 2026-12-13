@@ -43859,7 +43859,7 @@ packages:
   - tests/acceptance/sovereign/internal/suite/check_inf_g05_test.go
   resources: []
   flips: []
-  implements: []
+  implements: [INF-G05]
   proven_by: null
   precondition:
     run: "ls products/catalyst/bootstrap/api/internal/machines/runner | grep -c ssh"

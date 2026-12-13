@@ -1626,6 +1626,7 @@ checks:
   needs: []
   proof: running
   asserts: Per-run certificate
+  implemented_by: INF-420
   delivered_by: INF-430
 - id: INF-G06
   title: Patch with a human gate
