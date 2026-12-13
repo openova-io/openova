@@ -1,0 +1,26 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000008", "title": "dns lookups fail", "severity": 1, "state": "resolved", "openedAt": "2026-11-08T10:00:00Z", "resolvedAt": "2026-11-08T10:10:00Z", "entities": ["deployment/kube-system/coredns", "ingress/shop/web"]},
+    "timeline": [
+      {"at": "2026-11-08T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signals 01JFSA00000000000000000801 and 01JFSA00000000000000000802"},
+      {"at": "2026-11-08T10:01:00Z", "actorKind": "person", "actor": "ana", "kind": "acknowledged", "text": "acknowledged"},
+      {"at": "2026-11-08T10:10:00Z", "actorKind": "person", "actor": "ana", "kind": "resolved", "text": "restarted coredns after the upstream resolver came back"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000801", "kind": "dns-errors", "entity": "deployment/kube-system/coredns", "title": "coredns answers SERVFAIL to 60 % of lookups", "firstSeen": "2026-11-08T10:00:00Z", "lastSeen": "2026-11-08T10:09:00Z", "state": "cleared", "severityFloor": 1},
+      {"signalId": "01JFSA00000000000000000802", "kind": "http-errors", "entity": "ingress/shop/web", "title": "the shop answers 502 to 40 % of requests", "firstSeen": "2026-11-08T10:00:00Z", "lastSeen": "2026-11-08T10:09:00Z", "state": "cleared", "severityFloor": 2}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000008: coredns answered SERVFAIL to 60 % of lookups (01JFSA00000000000000000801) and the shop answered 502 to 40 % of requests (01JFSA00000000000000000802) while the upstream resolver was away; ana restarted coredns and resolved it at 10:10."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000008: the shop answered 502 to 40 % of requests (01JFSA00000000000000000802); ana resolved it at 10:10."},
+    {"summary": "INC-01JFRB00000000000000000008: coredns answered SERVFAIL (01JFSA00000000000000000801); ana restarted it at 10:10."}
+  ],
+  "notes": "Two signals that began at the same second; the summary names both, the cause and the effect."
+}

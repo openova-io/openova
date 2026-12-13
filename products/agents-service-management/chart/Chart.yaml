@@ -13,10 +13,13 @@ type: application
 # appVersion 0.2.0 (AIP-242): the investigator: AgentTemplate + Agent, the
 # same Harness, model alias and strict schema, the six read tools of
 # ops-records (not add_incident_note) + investigator.md and investigator.json
-# in the ConfigMaps. The chart version is release-owned (FND-011): the release
-# writer of blueprint-release.yaml bumps it after the merge.
+# in the ConfigMaps.
+# appVersion 0.3.0 (AIP-243): the scribe: AgentTemplate + Agent, the same
+# Harness, model alias, strict schema and six read tools + scribe.md and
+# scribe.json in the ConfigMaps. The chart version is release-owned (FND-011):
+# the release writer of blueprint-release.yaml bumps it after the merge.
 version: 0.1.1
-appVersion: 0.2.0
+appVersion: 0.3.0
 keywords:
   - agents
   - kagent

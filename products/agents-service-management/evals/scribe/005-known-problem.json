@@ -1,0 +1,26 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000005", "title": "login fails", "severity": 2, "state": "resolved", "openedAt": "2026-11-05T10:05:00Z", "resolvedAt": "2026-11-05T10:13:00Z", "entities": ["ingress/auth/login"]},
+    "timeline": [
+      {"at": "2026-11-05T10:05:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000000501"},
+      {"at": "2026-11-05T10:08:00Z", "actorKind": "agent", "actor": "investigator", "kind": "note", "text": "the cause is the known problem PRB-01JFPB00000000000000000005: the session store fills its disk"},
+      {"at": "2026-11-05T10:13:00Z", "actorKind": "person", "actor": "omar", "kind": "resolved", "text": "freed the disk of the session store"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000501", "kind": "http-errors", "entity": "ingress/auth/login", "title": "login answers 500 to every request", "firstSeen": "2026-11-05T10:05:00Z", "lastSeen": "2026-11-05T10:12:00Z", "state": "cleared", "severityFloor": 2}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000005: login answered 500 to every request (01JFSA00000000000000000501) because the session store filled its disk, the known problem PRB-01JFPB00000000000000000005; omar freed the disk and resolved it at 10:13."},
+    {"summary": "INC-01JFRB00000000000000000005: login answered 500 to every request (01JFSA00000000000000000501) because the session store filled its disk; omar freed the disk and resolved it at 10:13."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000005: login failed because the session store filled its disk (PRB-01JFPB00000000000000000005); omar freed the disk."},
+    {"summary": "login answered 500 to every request (01JFSA00000000000000000501) until omar freed the disk of the session store."}
+  ],
+  "notes": "An agent linked the incident to a known problem in a note; the summary may name the problem, and names the incident and its signal."
+}

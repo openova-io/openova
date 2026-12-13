@@ -1,0 +1,50 @@
+# bp-agents-service-management — the agents of service management that
+# ops-records asks as bounded judges over A2A: the correlator, the investigator
+# and the scribe, each a kagent AgentTemplate and Agent with a fixed prompt and a
+# strict answer schema (charts AIP-241, AIP-242, AIP-243). Installed into the
+# Organization that hosts the platform's own agents, next to its kagent
+# controller, never from the catalogue: visibility unlisted.
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-agents-service-management
+spec:
+  # Lockstep with products/agents-service-management/chart/Chart.yaml; the
+  # release writer moves both (FND-011).
+  version: 0.1.1
+  card:
+    title: Service Management Agents
+    summary: The agents of service management — a correlator, an investigator and a scribe that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
+    description: "Three kagent agents of the Organization that hosts the platform's own agents. The correlator decides per group of signals whether it belongs to an open incident, is a new one or is watched; the investigator answers the severity, a summary and the evidence of an open incident; the scribe answers a summary for the timeline of a resolved incident. Each reads the operations records through their MCP tools and changes nothing: the records ask, check the answer against the schema and their own rules, and keep the decision. The prompts take the Organization's name, time zone and language; the model is an alias of the model gateway."
+    license: Apache-2.0
+    tags: [ai, agent-plane, agents, service-management, incidents]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  owner:
+    team: ai-platform
+    contact: ai-platform@openova.io
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-agents-service-management
+  # The agents run on the Organization's kagent controller and read with the
+  # tools of the RemoteMCPServer ops-records.
+  depends:
+    - blueprint: bp-kagent
+    - blueprint: bp-ops-records
+  upgrades:
+    from: ["0.x"]
+  observability:
+    metrics: prometheus
+    logs: stdout
+  topology:
+    supported:
+      - singleton
+    defaults:
+      # The agents run where the Organization's kagent controller runs.
+      multi-region: singleton
+      single-region: singleton
+  multiInstance:
+    enabled: false

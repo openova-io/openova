@@ -85,6 +85,49 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-agents-service-management
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.1
+  card:
+    title: Service Management Agents
+    summary: The agents of service management — a correlator, an investigator and a scribe that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
+    description: "Three kagent agents of the Organization that hosts the platform's own agents. The correlator decides per group of signals whether it belongs to an open incident, is a new one or is watched; the investigator answers the severity, a summary and the evidence of an open incident; the scribe answers a summary for the timeline of a resolved incident. Each reads the operations records through their MCP tools and changes nothing: the records ask, check the answer against the schema and their own rules, and keep the decision. The prompts take the Organization's name, time zone and language; the model is an alias of the model gateway."
+    license: Apache-2.0
+    tags: [ai, agent-plane, agents, service-management, incidents]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-agents-service-management
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-agents-service-management
+    version: 0.1.1
+  depends:
+  - blueprint: bp-kagent
+  - blueprint: bp-ops-records
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-axon
   labels:
     catalyst.openova.io/managed-by: catalog-seed

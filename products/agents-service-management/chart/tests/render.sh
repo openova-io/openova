@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The render test of bp-agents-service-management (AIP-241, AIP-242): the Agent
-# and AgentTemplate of the correlator and of the investigator, the prompt and
-# schema ConfigMaps, and the refusals of the values.
+# The render test of bp-agents-service-management (AIP-241, AIP-242, AIP-243):
+# the Agent and AgentTemplate of the correlator, of the investigator and of the
+# scribe, the prompt and schema ConfigMaps, and the refusals of the values.
 # Run as: bash tests/render.sh <chart dir>
 set -euo pipefail
 
@@ -24,16 +24,16 @@ OUT="$(render)"
 doc() { printf '%s\n' "$OUT" | yq ea "select(.kind == \"$1\" and .metadata.name == \"$2\")" -; }
 
 expect "the kinds and names, and nothing else" \
-  "Agent/correlator Agent/investigator AgentTemplate/correlator AgentTemplate/investigator ConfigMap/agent-prompts ConfigMap/agent-schemas " \
+  "Agent/correlator Agent/investigator Agent/scribe AgentTemplate/correlator AgentTemplate/investigator AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas " \
   "$(printf '%s\n' "$OUT" | yq -N e 'select(. != null) | .kind + "/" + .metadata.name' - | LC_ALL=C sort | tr '\n' ' ')"
-for o in AgentTemplate/correlator Agent/correlator AgentTemplate/investigator Agent/investigator ConfigMap/agent-prompts ConfigMap/agent-schemas; do
+for o in AgentTemplate/correlator Agent/correlator AgentTemplate/investigator Agent/investigator AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas; do
   k="${o%%/*}"; n="${o#*/}"
   expect "$o in the release namespace" "$NS" "$(doc "$k" "$n" | yq '.metadata.namespace' -)"
   expect "$o part of agents-service-management" "agents-service-management" \
     "$(doc "$k" "$n" | yq '.metadata.labels["app.kubernetes.io/part-of"]' -)"
 done
-expect "the prompts, one per agent" "correlator.md,investigator.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
-expect "the schemas, one per agent" "correlator.json,investigator.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
+expect "the prompts, one per agent" "correlator.md,investigator.md,scribe.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
+expect "the schemas, one per agent" "correlator.json,investigator.json,scribe.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
 
 # agent <name> <read tools> checks the AgentTemplate and the Agent of one agent.
 agent() {
@@ -63,6 +63,8 @@ agent() {
 agent correlator "get_incident,get_incident_timeline,list_signals,search_problems"
 # Every tool of the ops-records MCP server but add_incident_note, the one that writes.
 agent investigator "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
+# The scribe reads with the same six tools; the records write its summary.
+agent scribe "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
 
 expect "the correlator schema requires all six keys" "groupId,decision,incidentId,causalChain,confidence,severity" \
   "$(yq -p json '.properties.decisions.items.required | join(",")' "$CHART/files/correlator.json")"
@@ -79,8 +81,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER="$HERE/../../../../tools/guards/cmd/agent-eval/investigator.go"
 expect "the runner holds the evidence to 8 items" "8" "$(sed -n 's/^\tmaxEvidence *= *\([0-9]*\).*/\1/p' "$RUNNER")"
 expect "the runner holds the summary to 600 characters" "600" "$(sed -n 's/^\tmaxSummary *= *\([0-9]*\).*/\1/p' "$RUNNER")"
+# The scribe schema, and the limit of tools/guards/cmd/agent-eval/scribe.go.
+S="$CHART/files/scribe.json"
+expect "the scribe schema requires the summary" "summary" "$(yq -p json '.required | join(",")' "$S")"
+expect "the scribe schema takes no other key" "false" "$(yq -p json '.additionalProperties' "$S")"
+expect "the scribe summary is 1 to 2000 characters" "string 1 2000" \
+  "$(yq -p json '.properties.summary | .type + " " + (.minLength | tostring) + " " + (.maxLength | tostring)' "$S")"
+expect "the scribe schema has one property" "1" "$(yq -p json '.properties | length' "$S")"
+expect "the runner holds the scribe summary to 2000 characters" "2000" \
+  "$(sed -n 's/^\tmaxScribeSummary *= *\([0-9]*\).*/\1/p' "$HERE/../../../../tools/guards/cmd/agent-eval/scribe.go")"
 
-for name in correlator investigator; do
+for name in correlator investigator scribe; do
   P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
   case "$P" in *"{{"*|*"}}"*) fail "$name: the prompt keeps template braces";; *) pass "$name: the prompt has no template braces";; esac
   case "$P" in *"the Organization named in the organization field"*) pass "$name: no name: the request names the Organization";; *) fail "$name: no name: the request names the Organization";; esac
@@ -90,9 +101,12 @@ done
 P="$(doc ConfigMap agent-prompts | yq '.data["investigator.md"]' -)"
 case "$P" in *"at most 600 characters"*) pass "the investigator prompt states the summary limit";; *) fail "the investigator prompt states the summary limit";; esac
 case "$P" in *"one to eight facts"*) pass "the investigator prompt states the evidence limit";; *) fail "the investigator prompt states the evidence limit";; esac
+P="$(doc ConfigMap agent-prompts | yq '.data["scribe.md"]' -)"
+case "$P" in *"at most 2000"*) pass "the scribe prompt states the summary limit";; *) fail "the scribe prompt states the summary limit";; esac
+case "$P" in *"was detached from the"*) pass "the scribe prompt keeps detached signals out";; *) fail "the scribe prompt keeps detached signals out";; esac
 
 OUT="$(render --set organizationName='Acme Retail' --set timeZone=Europe/Berlin --set language=de-CH --set modelAlias=fast-small)"
-for name in correlator investigator; do
+for name in correlator investigator scribe; do
   P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
   case "$P" in *"service management of Acme Retail."*) pass "$name: organizationName reaches the prompt";; *) fail "$name: organizationName reaches the prompt";; esac
   case "$P" in *"organization field of each request"*) fail "$name: a named Organization still points at the request";; *) pass "$name: a named Organization does not point at the request";; esac
