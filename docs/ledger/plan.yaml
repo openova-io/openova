@@ -36802,7 +36802,7 @@ packages:
   - id: A2
     run: "d=\"$(mktemp -d)\"; (cd core/controllers && NO_COLOR=1 go test -count=1 -v ./organization/internal/gitops/ > \"$d/out\" 2>&1); for t in TestRender_DefaultOfferIsByteIdentical TestRender_PublishedOfferSizesThePlanQuota TestRender_UnknownSlugTakesTheSmallestPackage TestPlanKnown TestRender_GrowBlockOfTheOffer TestRender_PlanQuotaGolden; do grep -q -F -- \"--- PASS: $t \" \"$d/out\" || exit 1; done; grep -q -E '^func planQuotaIn\\(d \\*offer\\.Document, planSlug string\\) PlanQuota \\{$' core/controllers/organization/internal/gitops/manifests.go || exit 1; ! grep -q -E 'planQuotaTable|planQuotasFrom\\(offer\\.Default\\(\\)\\)' core/controllers/organization/internal/gitops/manifests.go"
   - id: A3
-    run: "d=\"$(mktemp -d)\"; r=products/catalyst/chart/templates/controllers/organization-controller-offer-role.yaml; awk '/^                planSlug:$/{f=1;print;next} f && /^                [a-zA-Z]/{f=0} f' products/catalyst/chart/crds/organization.yaml > \"$d/s\"; grep -E '^ {18}pattern: ' \"$d/s\" | grep -q -F '^[a-z0-9][a-z0-9-]{0,30}$' || exit 1; ! grep -q -E '^ {18}enum:' \"$d/s\" || exit 1; test \"$(grep -c -x -F '    resources: [\"configmaps\"]' \"$r\")\" = 1 || exit 1; test \"$(grep -c -x -F '    resourceNames: [\"commerce-offer\"]' \"$r\")\" = 1 || exit 1; test \"$(grep -c -x -F '    verbs: [\"get\", \"list\", \"watch\"]' \"$r\")\" = 1 || exit 1; test \"$(grep -c -x -F '  namespace: catalyst-system' \"$r\")\" = 2 || exit 1; grep -q -x -F '  - kind: ServiceAccount' \"$r\""
+    run: "d=\"$(mktemp -d)\"; r=products/catalyst/chart/templates/controllers/organization-controller-offer-role.yaml; awk '/^                planSlug:$/{f=1;print;next} f && /^                [a-zA-Z]/{f=0} f' products/catalyst/chart/crds/organization.yaml > \"$d/s\"; grep -E '^ {18}pattern: ' \"$d/s\" | grep -q -F '^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$' || exit 1; ! grep -q -E '^ {18}enum:' \"$d/s\" || exit 1; test \"$(grep -c -x -F '    resources: [\"configmaps\"]' \"$r\")\" = 1 || exit 1; test \"$(grep -c -x -F '    resourceNames: [\"commerce-offer\"]' \"$r\")\" = 1 || exit 1; test \"$(grep -c -x -F '    verbs: [\"get\", \"list\", \"watch\"]' \"$r\")\" = 1 || exit 1; test \"$(grep -c -x -F '  namespace: catalyst-system' \"$r\")\" = 2 || exit 1; grep -q -x -F '  - kind: ServiceAccount' \"$r\""
   - id: A4
     run: "d=\"$(mktemp -d)\"; (cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestQuotaFromOfferCheck' ./internal/suite/ > \"$d/out\" 2>&1); for t in TestQuotaFromOfferCheck TestQuotaFromOfferCheck_QuotaCatchesUp TestQuotaFromOfferCheck_OnboardingFailed TestQuotaFromOfferCheck_Registered; do grep -q -F -- \"--- PASS: $t \" \"$d/out\" || exit 1; done; awk '/^- id: /{f=($0 == \"- id: BSS-G04\")} f' docs/ledger/gates.yaml > \"$d/g\"; grep -q -x -F '  state: expected-fail' \"$d/g\" || exit 1; grep -q -x -F '  implementation: tests/acceptance/sovereign/internal/suite/check_bss_quota_from_offer.go' \"$d/g\""
   rollback: revert
@@ -36812,7 +36812,7 @@ packages:
     files: 60
     lines: 3500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The organization-controller sizes every Organization's plan quota from the package of the offer the cluster has committed, renders every Organization again when that offer changes, writes nothing while the offer cannot be known, and says on a PlanKnown condition when a plan is not a package of the offer.
 - id: BSS-104
