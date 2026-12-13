@@ -567,23 +567,6 @@ type Handler struct {
 	// pre-bridge state produced.
 	orgJWTSecret []byte
 
-	// ── Sovereign Anthropic seed (issues #4277 / #4111) ─────────────────────
-	// sovereignAnthropicSeedClientFactory — test-only override for building
-	// a kubernetes.Interface from a kubeconfig YAML, for the
-	// mothership→Sovereign write of
-	// catalyst-system/sovereign-anthropic-credentials. Production wires
-	// helmwatch.NewKubernetesClientFromKubeconfig. See
-	// sovereign_anthropic_seed_mothership.go.
-	sovereignAnthropicSeedClientFactory SovereignAnthropicSeedClientFactory
-
-	// anthropicRefreshRejected — the refresh token the OAuth endpoint has
-	// DEFINITIVELY rejected (#6317 follow-up). A spent/revoked refresh token
-	// never recovers, so re-sending it every 10-minute pass only earns rate
-	// limits (measured: HTTP 429 after weeks of retries on hw305). The memo is
-	// keyed by fingerprint; an operator rotation changes the token and clears
-	// it implicitly. See sovereign_anthropic_refresh.go.
-	anthropicRefreshRejected anthropicRejectedRefresh
-
 	// ── Multi-zone PowerDNS (issue #827, parent epic #825) ──────────────────
 	// powerdnsZoneClient — narrow client for runtime parent-zone creation.
 	// The bootstrap-kit's bp-powerdns Helm hook Job creates the operator's

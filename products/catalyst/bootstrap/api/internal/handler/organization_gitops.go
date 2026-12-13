@@ -390,8 +390,7 @@ const orgTenantBPAgenity = `# bp-agenity (#4180) — the per-Organization agenti
 #     rtz platform agenity install runs with zero dependsOn. Gating agenity
 #     on bp-keycloak would needlessly hold the dashboard hostage to the
 #     Org's SSO stack — the founder's URL must serve the new dashboard even
-#     while keycloak/cnpg converge. The agent runtime authenticates to
-#     Anthropic via the Org openbao token (ExternalSecret), not keycloak.
+#     while keycloak/cnpg converge.
 #
 # Chart contract (products/agenity/chart/values.yaml):
 #   - sovereignFqdn        : the per-Org identity zone (<slug>.<pool>) the
@@ -408,9 +407,6 @@ const orgTenantBPAgenity = `# bp-agenity (#4180) — the per-Organization agenti
 #                            fromEntities:[ingress] carve-out — without it
 #                            the gateway→agenity hop is default-denied and
 #                            the browser sees envoy 503 (#4180).
-#   - anthropic.externalSecret : pulls the sk-ant token (+ claude-code
-#                            credentials.json) from the Org's openbao via
-#                            vault-region1 so the solo agent can call Claude.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -511,23 +507,6 @@ spec:
       enabled: true
       ingress:
         allowGatewayEntity: true
-    # Anthropic token (+ claude-code credentials.json) for the solo agent,
-    # pulled from the Org's openbao via the region-1 ClusterSecretStore.
-    # The chart's externalsecret-anthropic.yaml reads
-    # secret/catalyst/anthropic/token — the path the catalyst-api producer
-    # (seedAnthropicToken, #4277) writes at Org-create. It MUST live under
-    # the catalyst/ prefix: that is the only KV sub-tree a Sovereign can
-    # WRITE (catalyst-api-write policy); the external-secrets role used by
-    # vault-region1 is read-only. The path is cluster-shared — one seed
-    # serves every Org's agenity install.
-    anthropic:
-      externalSecret:
-        enabled: true
-        secretStoreRef: vault-region1
-        secretStoreKind: ClusterSecretStore
-        remoteKey: catalyst/anthropic/token
-        remoteProperty: apiKey
-        remoteCredentialsProperty: credentialsJson
     # The openova-MCP's tool identity is the short-lived token the chart's
     # tool-identity sidecar renews; no bearer is seeded or wired here.
     openovaMCP:

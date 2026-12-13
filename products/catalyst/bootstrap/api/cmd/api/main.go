@@ -715,20 +715,6 @@ func main() {
 	// once converged.
 	go h.RunSecondaryKubeconfigSecretMaterializer(context.Background())
 
-	// #4877 — level-triggered self-heal for the OpenBao anthropic seed seam.
-	// That seed fires from EXACTLY ONE place (runOrganizationPipeline, once per
-	// HTTP Org-create, no retry). If that single write misses — catalyst-api
-	// OOM mid-pipeline (#4811) or a prereq not yet reflected — the OpenBao path
-	// is never written and the ExternalSecrets reading it stay
-	// SecretSyncedError forever (agenity's agent gets no Anthropic cred). This
-	// reconciler re-runs the seed on startup + a periodic tick, seeding ONLY
-	// when the path is absent/empty (read-before-write → zero churn on a
-	// healthy path). Idempotent + non-fatal; dormant on the
-	// orchestrator (nil OpenBao) and behind CATALYST_SEED_RECONCILER_ENABLED.
-	// Wired here, after SetOpenBao (#189) + SetHandoverSigner (#233) +
-	// SetOrganizationDeps (all seed prerequisites) are in place.
-	h.StartSovereignSeedReconciler(context.Background())
-
 	// The routes are registered in routes.go and the routes_<concern>.go files.
 	r := buildRouter(routeDeps{
 		corsOrigin:   corsOrigin,

@@ -689,7 +689,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		"relaunchAfterKubeconfigMissing", relaunchAfterTerminalKubeconfigMissing,
 	)
 
-	// Anthropic seed + Phase-1 watch launch happen ONCE per deployment, on
+	// The Phase-1 watch launch happens ONCE per deployment, on
 	// the primary CP's PUT. Secondary-region PUTs just deposit the
 	// per-region kubeconfig file; runPhase1Watch's per-region
 	// helmwatch.Bridge spawner picks them up at its next refresh.
@@ -699,23 +699,6 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// catalyst-system/sovereign-smtp-credentials in the cluster, and the
 	// parent's mailbox credential is never copied into a Sovereign.
 	if region == "" {
-		// Issues #4277 / #4111 — seed the Sovereign-side
-		// catalyst-system/sovereign-anthropic-credentials Secret from the
-		// mothership's own Anthropic credential.
-		//
-		// Before this, that Secret had two readers and NO writer anywhere
-		// in the repo: it came into existence only when a human ran
-		// `kubectl create secret` on that one Sovereign. Every Sovereign
-		// therefore started life with its Agenity workspaces unable to
-		// reach Anthropic, and the gap re-opened on every fresh prov.
-		//
-		// The seed cannot invent a credential the mothership does not
-		// hold — that branch skips loudly and provisioning continues
-		// exactly as before. What it removes is the per-Sovereign manual
-		// step for every Sovereign after the founder's one-time edit.
-		anthropicSeedOutcome := h.seedSovereignAnthropicCredentials(r.Context(), dep, string(body))
-		h.emitSovereignAnthropicSeedEvent(dep, anthropicSeedOutcome)
-
 		// Launch the helmwatch goroutine in the background.
 		//
 		// phase1WatchWG (test-only; nil in production) lets a test

@@ -56,7 +56,6 @@
       "products/catalyst/bootstrap/api/internal/handler/phase1_watch.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/pinstore.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/secondary_kubeconfig_secret_materializer.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/sovereign_seed_reconciler.go": 1,
       "products/catalyst/bootstrap/api/internal/helmwatch/helmwatch.go": 3,
       "products/catalyst/bootstrap/api/internal/k8scache/factory.go": 1,
       "products/catalyst/bootstrap/api/internal/k8scache/snapshot.go": 1,
