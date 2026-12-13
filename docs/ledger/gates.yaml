@@ -562,12 +562,13 @@ checks:
 - id: BSS-G08
   title: Suspend and resume by decision
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Suspend and resume by decision
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_suspend_resume.go
   delivered_by: BSS-112
 - id: BSS-G09
   title: Model usage is booked and rated

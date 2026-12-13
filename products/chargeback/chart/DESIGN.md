@@ -62,19 +62,17 @@ never identity — no duplication across instances.
   Secrets named by `costSources[].credentialRef` are granted by per-Organization
   Roles the org-gitops emitter writes on the named Secret (`resourceNames get`),
   never a cluster-wide secrets read.
-- **Platform enforcement** (`platformApi.url`, DESIGN.md §9.6, #6867) — when
-  set, `PLATFORM_API_URL` is wired and a **projected ServiceAccount token**
-  volume (`serviceAccountToken`, `expirationSeconds: 3600`, `audience` only
-  when `platformApi.tokenAudience` names one) is mounted read-only at
-  `/var/run/secrets/platform-api/token` with `PLATFORM_API_BEARER_FILE`
-  pointing at it (`PLATFORM_API_TOKEN_FILE` through chart 0.1.32 — a path,
-  not a secret, but the Kyverno `secret-not-in-env` policy keys on the NAME;
-  the binary reads the old name as a deprecated alias for one release). The
-  binary re-reads that file on every suspend/resume call
-  to the sovereign-admin API's `/api/v1/internal/organizations/{slug}/…`
-  routes, which verify it with a TokenReview against
-  `system:serviceaccount:<namespace>:<sa>`. Empty url ⇒ none of this renders
-  and the Enforcer is a Nop.
+- **Platform enforcement** (`enforcement.transport`, DESIGN.md §9.6, #6867,
+  BSS-112) — renders `ENFORCEMENT_TRANSPORT`: `events` (the default) records
+  each decision to suspend or resume an Organization, or to stop or resume its
+  overage, and publishes it on the bus (`entitlement.decision.v1`; it needs
+  `nats.url` and the adapter on); catalyst-api consumes it and commits the
+  Organization file with the trailer `Decision-Id`, and the org-controller
+  parks the per-Org Flux Kustomizations. `none` records nothing at the
+  platform. The engine calls no API of the Sovereign: the HTTP seam
+  (`platformApi.*`, `PLATFORM_API_URL`, the projected `platform-api-token`
+  volume) and the four internal suspend and overage routes of the
+  sovereign-admin API are deleted.
 - **The wallet** (`adapter.billingHook`, BSS-122) — `WALLET_PROVIDER` always
   renders (`walletProvider`, default `internal`), whatever `adapter.enabled`
   says, so a broken pair stops the binary at start instead of going quiet;
@@ -124,12 +122,12 @@ portal instead (ADR-0014 D10).
     the instance Pod's postgres container (the Pod the policy evaluates).
   - `secret-not-in-env` — no env whose NAME matches
     `(?i)(PASSWORD|TOKEN|KEY|SECRET)` carries a literal `value:`:
-    `PLATFORM_API_BEARER_FILE` (was `PLATFORM_API_TOKEN_FILE`), the app-key
+    `BILLING_HOOK_BEARER_FILE` (a path), the app-key
     Job's `TARGET_NAME`/`TARGET_FIELD` (were `SECRET_NAME`/`SECRET_KEY`), the
     DSN-sync Job's `SOURCE_NAME`/`DEST_NAME` (were `SOURCE_SECRET`/`DEST_SECRET`).
     Real secrets stay `secretKeyRef`s.
-  - Gate: `tests/kyverno-policies.sh` renders the chart (platformApi on and
-    off, callback secret set), stamps the two `helm.toolkit.fluxcd.io/*`
+  - Gate: `tests/kyverno-policies.sh` renders the chart (enforcement over
+    events and off, callback secret set), stamps the two `helm.toolkit.fluxcd.io/*`
     labels Flux's helm-controller adds at apply time, and runs every
     ClusterPolicy of `bp-kyverno-policies` (canonical actions,
     `bootstrapMode=false`) against the render with the kyverno CLI pinned to

@@ -55,6 +55,10 @@ const (
 	// was reached and the Organization is held at its package until the
 	// next period (internal/spendlimit/evaluator.go).
 	EventOverageSpendLimit = "overage.spend_limit_reached"
+	// EventDecisionNotApplied tells the operators that an entitlement
+	// decision about an Organization was not applied in time
+	// (internal/adapter/openova/orgsync.go).
+	EventDecisionNotApplied = "entitlement.decision_not_applied"
 )
 
 // Category groups events for the console. It carries no behaviour.
@@ -271,6 +275,27 @@ var catalogue = []Event{
 		},
 		Example: map[string]any{
 			"organization": "sohar", "limit": "25", "currency": "OMR",
+		},
+	},
+	{
+		Key:       EventDecisionNotApplied,
+		Title:     "Decision not applied",
+		Desc:      "A suspend, resume, overage stop or overage resume of an Organization was published and the Organization still does not carry it after the wait. Sent to the operators once per decision.",
+		Category:  CategoryBilling,
+		Mandatory: true,
+		Channels:  []string{ChannelEmail},
+		DefaultOn: true,
+		Source:    "internal/adapter/openova/orgsync.go — the sweep of decisions not applied",
+		Payload: []Field{
+			{Name: "organization", Desc: "the Organization slug"},
+			{Name: "decision", Desc: "suspend, resume, overage-stop or overage-resume"},
+			{Name: "decision_id", Desc: "the decision's identifier"},
+			{Name: "sequence", Desc: "the decision's sequence"},
+			{Name: "created", Desc: "when the decision was recorded, RFC 3339"},
+			{Name: "minutes", Desc: "the whole minutes of the wait the Organization had to carry it; the decision may have been recorded longer ago (see created)"},
+		},
+		Example: map[string]any{
+			"organization": "sohar", "decision": "suspend", "minutes": 15,
 		},
 	},
 	{

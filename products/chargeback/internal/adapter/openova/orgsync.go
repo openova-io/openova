@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -77,10 +78,83 @@ type OrgSync struct {
 	// #6850). Optional — nil disables overhead attribution entirely.
 	OverheadSink interface{ SetOverheadOrg(string) }
 
+	// Decisions keeps the outcome of the entitlement decisions: the sync
+	// marks applied the decision an Organization carries by id (its
+	// annotations catalyst.openova.io/decision-id and decision-seq) and
+	// superseded the earlier ones it overtook, and a sweep marks again what
+	// the store did not take, then hands NotApplied the newest decision of an
+	// Organization neither applied nor superseded DecisionWait after it was
+	// recorded. Optional — nil tracks nothing.
+	Decisions DecisionTracker
+	// NotApplied tells the operators about a decision not applied in time;
+	// an error releases the claim, so the next sweep tries again. nil logs
+	// the decision only.
+	NotApplied func(ctx context.Context, d store.Decision, wait time.Duration) error
+	// DecisionWait is how long a decision may wait to be applied; 0 = 15
+	// minutes.
+	DecisionWait time.Duration
+
 	// Now is the clock (tests); nil = time.Now.
 	Now func() time.Time
 
 	loggedAbsent bool
+
+	// sweepEvery is how often the sweep runs (tests); 0 = decisionSweepEvery.
+	sweepEvery time.Duration
+	// unmarked holds, per Organization, the decision it carries that the
+	// store did not take as applied. The sweep marks it again before it looks
+	// for decisions not applied, and never claims a notice for a decision an
+	// Organization is known to carry, so a store outage is not reported as a
+	// decision not applied.
+	mu       sync.Mutex
+	unmarked map[string]carried
+}
+
+// carried is the decision an Organization carries: its id and its sequence
+// (0 when the annotation is absent or no positive integer).
+type carried struct {
+	id  string
+	seq int64
+}
+
+// covers reports whether carrying c settles d, so no notice is owed for it: d
+// is the decision carried (applied), or an earlier one c's sequence overtakes
+// (superseded). Without an id nothing is settled: store.MarkDecisionsCarried
+// marks the same.
+func (c carried) covers(d store.Decision) bool {
+	return c.id != "" && (c.id == d.ID || (c.seq > 0 && d.Sequence <= c.seq))
+}
+
+// DecisionTracker is the part of the store that keeps the outcome of an
+// entitlement decision (internal/store/events.go).
+type DecisionTracker interface {
+	MarkDecisionsCarried(ctx context.Context, orgSlug, decisionID string, seq int64, at time.Time) (applied, superseded int64, err error)
+	DecisionsNotApplied(ctx context.Context, createdBefore time.Time) ([]store.Decision, error)
+	ClaimDecisionNotice(ctx context.Context, orgSlug string, seq int64, at time.Time) (bool, error)
+	ReleaseDecisionNotice(ctx context.Context, orgSlug string, seq int64, at time.Time) error
+}
+
+// The annotations the receiver of a decision writes into the Organization
+// (catalyst-api internal/intent/entitlement.go); Flux puts them on the CR.
+const (
+	decisionIDAnnotation  = "catalyst.openova.io/decision-id"
+	decisionSeqAnnotation = "catalyst.openova.io/decision-seq"
+)
+
+// The metrics of the decision outcome.
+const (
+	metricDecisionsCarried = "chargeback_adapter_decisions_carried_total"
+	metricDecisionNotices  = "chargeback_adapter_decision_notices_total"
+)
+
+// decisionSweepEvery is how often the sweep looks for decisions not applied.
+const decisionSweepEvery = time.Minute
+
+func (s *OrgSync) decisionWait() time.Duration {
+	if s.DecisionWait > 0 {
+		return s.DecisionWait
+	}
+	return 15 * time.Minute
 }
 
 func (s *OrgSync) now() time.Time {
@@ -106,8 +180,12 @@ func (s *OrgSync) resync() time.Duration {
 
 // Run blocks until ctx is done. When the Organization CRD is not served
 // (the standalone D5 placement, or a Sovereign mid-bootstrap) it logs once
-// and idles, probing every five minutes until the CRD appears.
+// and idles, probing every five minutes until the CRD appears. With Decisions
+// set the sweep of decisions not applied runs alongside, until ctx is done.
 func (s *OrgSync) Run(ctx context.Context) {
+	if s.Decisions != nil {
+		go s.sweepDecisions(ctx)
+	}
 	for ctx.Err() == nil {
 		if err := s.probe(ctx); err != nil {
 			if !s.loggedAbsent {
@@ -173,6 +251,164 @@ func (s *OrgSync) runInformer(ctx context.Context) {
 	}
 	slog.Info("openova adapter: organization sync started", "gvr", OrganizationGVR.String(), "resync", s.resync())
 	inf.Run(ctx.Done())
+}
+
+// trackDecision marks the decision the Organization carries, read from its
+// annotations: the decision of that id applied, and every earlier decision
+// about the Organization the sequence overtakes superseded. Without a
+// decision-id nothing is marked. A failure is logged and counted and the
+// decision kept for the sweep to mark again; the sync goes on.
+func (s *OrgSync) trackDecision(ctx context.Context, u *unstructured.Unstructured, slug string) {
+	if s.Decisions == nil {
+		return
+	}
+	ann := u.GetAnnotations()
+	id := strings.TrimSpace(ann[decisionIDAnnotation])
+	if id == "" {
+		return
+	}
+	var seq int64
+	if raw := strings.TrimSpace(ann[decisionSeqAnnotation]); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			slog.Warn("openova adapter: the Organization's decision-seq is not a positive integer; only its decision-id is marked", "org", slug, "decision_seq", raw)
+		} else {
+			seq = n
+		}
+	}
+	c := carried{id: id, seq: seq}
+	ok := s.markCarried(ctx, slug, c)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ok {
+		delete(s.unmarked, slug)
+		return
+	}
+	if s.unmarked == nil {
+		s.unmarked = map[string]carried{}
+	}
+	s.unmarked[slug] = c
+}
+
+// decisionsCarriedHelp is the help text of metricDecisionsCarried.
+const decisionsCarriedHelp = "Entitlement decisions marked applied (marked) or superseded by a later decision of another id (superseded), by result"
+
+// markCarried marks the decision c an Organization carries applied and the
+// earlier ones it overtook superseded, logs and counts the result, and
+// reports whether the store took it.
+func (s *OrgSync) markCarried(ctx context.Context, slug string, c carried) bool {
+	applied, superseded, err := s.Decisions.MarkDecisionsCarried(ctx, slug, c.id, c.seq, s.now())
+	if err != nil {
+		slog.Warn("openova adapter: marking the decision the Organization carries failed; the sweep tries again", "org", slug, "decision_id", c.id, "sequence", c.seq, "error", err)
+		s.metricsReg().Inc(metricDecisionsCarried, decisionsCarriedHelp, map[string]string{"result": "error"}, 1)
+		return false
+	}
+	if applied > 0 || superseded > 0 {
+		slog.Info("openova adapter: the Organization carries its entitlement decision", "org", slug, "decision_id", c.id, "sequence", c.seq, "applied", applied, "superseded", superseded)
+	}
+	if applied > 0 {
+		s.metricsReg().Inc(metricDecisionsCarried, decisionsCarriedHelp, map[string]string{"result": "marked"}, float64(applied))
+	}
+	if superseded > 0 {
+		s.metricsReg().Inc(metricDecisionsCarried, decisionsCarriedHelp, map[string]string{"result": "superseded"}, float64(superseded))
+	}
+	return true
+}
+
+// markUnmarked marks again each decision an Organization carries that the
+// store did not take, and returns those it still did not take.
+func (s *OrgSync) markUnmarked(ctx context.Context) map[string]carried {
+	s.mu.Lock()
+	todo := make(map[string]carried, len(s.unmarked))
+	for slug, c := range s.unmarked {
+		todo[slug] = c
+	}
+	s.mu.Unlock()
+	left := map[string]carried{}
+	for slug, c := range todo {
+		if s.markCarried(ctx, slug, c) {
+			s.mu.Lock()
+			if s.unmarked[slug] == c {
+				delete(s.unmarked, slug)
+			}
+			s.mu.Unlock()
+			continue
+		}
+		left[slug] = c
+	}
+	return left
+}
+
+// sweepDecisions runs CheckDecisions every decisionSweepEvery until ctx is
+// done.
+func (s *OrgSync) sweepDecisions(ctx context.Context) {
+	every := decisionSweepEvery
+	if s.sweepEvery > 0 {
+		every = s.sweepEvery
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			s.CheckDecisions(ctx)
+		}
+	}
+}
+
+// CheckDecisions hands NotApplied, once, the newest decision of each
+// Organization that is not applied DecisionWait after it was recorded, and
+// returns how many it reported (logged, and sent when NotApplied is set). The
+// notice is claimed in the store first,
+// so of two replicas one tells; a notice that fails is given back for the
+// next sweep. It first marks again what the sync saw carried but could not
+// mark, and never reports a decision an Organization is known to carry.
+func (s *OrgSync) CheckDecisions(ctx context.Context) int {
+	if s.Decisions == nil {
+		return 0
+	}
+	unmarked := s.markUnmarked(ctx)
+	wait := s.decisionWait()
+	late, err := s.Decisions.DecisionsNotApplied(ctx, s.now().Add(-wait))
+	if err != nil {
+		slog.Warn("openova adapter: listing the decisions not applied failed", "error", err)
+		s.metricsReg().Inc(metricDecisionNotices, "Notices of decisions not applied in time, by result", map[string]string{"result": "error"}, 1)
+		return 0
+	}
+	sent := 0
+	for _, d := range late {
+		if c, ok := unmarked[d.OrgSlug]; ok && c.covers(d) {
+			continue
+		}
+		at := s.now()
+		claimed, err := s.Decisions.ClaimDecisionNotice(ctx, d.OrgSlug, d.Sequence, at)
+		if err != nil {
+			slog.Warn("openova adapter: claiming the notice of a decision not applied failed", "org", d.OrgSlug, "decision_id", d.ID, "error", err)
+			s.metricsReg().Inc(metricDecisionNotices, "Notices of decisions not applied in time, by result", map[string]string{"result": "error"}, 1)
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		slog.Warn("openova adapter: an entitlement decision is not applied in time", "org", d.OrgSlug, "decision", d.Decision, "decision_id", d.ID, "sequence", d.Sequence, "recorded", d.CreatedAt, "wait", wait)
+		result := "logged"
+		if s.NotApplied != nil {
+			if err := s.NotApplied(ctx, d, wait); err != nil {
+				slog.Warn("openova adapter: the notice of a decision not applied was not sent; the next sweep tries again", "org", d.OrgSlug, "decision_id", d.ID, "error", err)
+				if err := s.Decisions.ReleaseDecisionNotice(ctx, d.OrgSlug, d.Sequence, at); err != nil {
+					slog.Warn("openova adapter: giving back the notice claim failed", "org", d.OrgSlug, "decision_id", d.ID, "error", err)
+				}
+				s.metricsReg().Inc(metricDecisionNotices, "Notices of decisions not applied in time, by result", map[string]string{"result": "failed"}, 1)
+				continue
+			}
+			result = "sent"
+		}
+		s.metricsReg().Inc(metricDecisionNotices, "Notices of decisions not applied in time, by result", map[string]string{"result": result}, 1)
+		sent++
+	}
+	return sent
 }
 
 // orgFields is the subset of an Organization CR the sync reads.
@@ -468,6 +704,7 @@ func (s *OrgSync) SyncOrganization(ctx context.Context, u *unstructured.Unstruct
 	if err != nil {
 		return err
 	}
+	s.trackDecision(ctx, u, f.Slug)
 	if f.Internal {
 		return s.syncInternalOrganization(ctx, f)
 	}

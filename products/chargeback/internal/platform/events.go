@@ -17,8 +17,7 @@ type DecisionStore interface {
 	RecordDecision(ctx context.Context, orgSlug, decision, reason string, until *time.Time, publish bool) (id string, sequence int64, err error)
 }
 
-// The four decisions; each is also the last element of its route on the
-// sovereign-admin API.
+// The four decisions, as the event's decision field names them.
 const (
 	actionSuspend       = "suspend"
 	actionResume        = "resume"
@@ -59,20 +58,16 @@ func (e *Events) Name() string { return "events" }
 
 // The values of ENFORCEMENT_TRANSPORT.
 const (
-	TransportHTTP   = "http"
 	TransportEvents = "events"
 	TransportNone   = "none"
 )
 
 // Wiring is what Choose decides from.
 type Wiring struct {
-	// Transport is ENFORCEMENT_TRANSPORT: http (the default), events or none.
+	// Transport is ENFORCEMENT_TRANSPORT: events (the default) or none.
 	Transport string
 	// BusOn is the condition of the bus: the adapter on and NATS_URL set.
 	BusOn bool
-	// HTTP is the client of the sovereign-admin API, nil when
-	// PLATFORM_API_URL is unset.
-	HTTP *HTTP
 	// Decisions records the decisions.
 	Decisions DecisionStore
 }
@@ -80,19 +75,12 @@ type Wiring struct {
 // Choose returns the client enforcement runs through, and one sentence for
 // the log that says why:
 //
-//   - http: the HTTP client, which records each decision unpublished and
-//     sends its id and sequence; without PLATFORM_API_URL the Nop, as before;
 //   - events: Events while the bus is on; with the bus off the Nop, because
 //     a decision written for a bus that never comes would wait for ever;
-//   - none, and any other value: the Nop (config refuses any other value).
+//   - none, and any other value (the retired http among them): the Nop
+//     (config refuses any other value).
 func Choose(w Wiring) (Client, string) {
 	switch strings.TrimSpace(w.Transport) {
-	case TransportHTTP:
-		if w.HTTP == nil {
-			return Nop{}, "platform enforcement off: PLATFORM_API_URL unset; suspensions are recorded here only"
-		}
-		w.HTTP.Decisions = w.Decisions
-		return w.HTTP, "platform enforcement over HTTP: each decision is recorded with its id and sequence and sent to the sovereign-admin API"
 	case TransportEvents:
 		if !w.BusOn || w.Decisions == nil {
 			return Nop{}, "platform enforcement off: ENFORCEMENT_TRANSPORT=events needs the bus (the adapter on and NATS_URL set)"
@@ -102,5 +90,5 @@ func Choose(w Wiring) (Client, string) {
 		return Nop{}, "platform enforcement off: ENFORCEMENT_TRANSPORT=none"
 	}
 	slog.Warn("platform enforcement: unknown transport", "transport", w.Transport)
-	return Nop{}, "platform enforcement off: ENFORCEMENT_TRANSPORT " + w.Transport + " is not http, events or none"
+	return Nop{}, "platform enforcement off: ENFORCEMENT_TRANSPORT " + w.Transport + " is not events or none"
 }

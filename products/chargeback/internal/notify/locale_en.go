@@ -105,6 +105,14 @@ To grow again before then, raise the spend limit or move to a larger package.
 `,
 		},
 
+		EventDecisionNotApplied: {
+			Subject: `Decision not applied: {{.decision}} of {{.organization}} after {{.minutes}} minutes`,
+			Body: `The decision {{.decision}} of the Organization {{.organization}} (id {{.decision_id}}, sequence {{.sequence}}) was recorded at {{.created}} and the Organization does not carry it {{.minutes}} minutes later.
+
+Check that the platform receives entitlement decisions and that the fleet repository reconciles.
+`,
+		},
+
 		EventBudgetThreshold: {
 			Subject: `Budget {{.budget_name}}: {{.threshold}}% of {{.amount}} {{.currency}} reached for {{.period}}`,
 			Body: `Budget {{printf "%q" .budget_name}} ({{.scope}}) has reached {{.threshold}}% of its {{.amount}} {{.currency}} cap for {{.period}}.

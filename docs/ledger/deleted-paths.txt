@@ -447,3 +447,7 @@ core/cmd/k8s-ws-proxy/internal/auth/hmac_test.go
 core/cmd/k8s-ws-proxy/internal/proxy/podresolve.go
 core/cmd/k8s-ws-proxy/internal/proxy/podresolve_test.go
 platform/k8s-ws-proxy/chart/templates/hmac-bootstrap-job.yaml
+products/catalyst/bootstrap/api/internal/handler/org_suspend_internal.go
+products/catalyst/bootstrap/api/internal/handler/org_suspend_internal_test.go
+products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal.go
+products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal_test.go

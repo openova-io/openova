@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -47,29 +44,6 @@ func (f *fakeDecisions) recorded() []decisionCall {
 	return append([]decisionCall{}, f.calls...)
 }
 
-// rawRequest is one request a stand-in sovereign-admin API received.
-type rawRequest struct{ Path, Body string }
-
-// rawServer records every request's path and body, byte for byte.
-func rawServer(t *testing.T) (*httptest.Server, func() []rawRequest) {
-	t.Helper()
-	var mu sync.Mutex
-	var got []rawRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		got = append(got, rawRequest{r.URL.Path, string(b)})
-		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, func() []rawRequest {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]rawRequest{}, got...)
-	}
-}
-
 var stopUntil = time.Date(2026, 12, 1, 4, 0, 0, 0, time.FixedZone("Muscat", 4*3600))
 
 // drive makes the four calls on c, in the order suspend, resume, overage
@@ -89,80 +63,6 @@ func drive(t *testing.T, c interface {
 		if err != nil {
 			t.Fatalf("call %d: %v", i, err)
 		}
-	}
-}
-
-// What the receiver gets: without a decision store the four bodies are
-// those of the HTTP client before decisions had an identifier, byte for
-// byte; with one each body is the same plus decisionId and sequence, the
-// pair RecordDecision returned for that call, recorded unpublished.
-func TestHTTPBodiesTheReceiverGets(t *testing.T) {
-	paths := []string{
-		"/api/v1/internal/organizations/acme/suspend",
-		"/api/v1/internal/organizations/acme/resume",
-		"/api/v1/internal/organizations/acme/overage-stop",
-		"/api/v1/internal/organizations/acme/overage-resume",
-	}
-	before := []string{
-		`{"reason":"45 days overdue"}`,
-		`{}`,
-		`{"reason":"spend limit reached","until":"2026-12-01T00:00:00Z"}`,
-		`{}`,
-	}
-	after := []string{
-		`{"decisionId":"01JCE0R6N00000000000000001","reason":"45 days overdue","sequence":7}`,
-		`{"decisionId":"01JCE0R6N00000000000000002","sequence":8}`,
-		`{"decisionId":"01JCE0R6N00000000000000003","reason":"spend limit reached","sequence":9,"until":"2026-12-01T00:00:00Z"}`,
-		`{"decisionId":"01JCE0R6N00000000000000004","sequence":10}`,
-	}
-	for _, withStore := range []bool{false, true} {
-		t.Run(fmt.Sprintf("decision store %v", withStore), func(t *testing.T) {
-			srv, got := rawServer(t)
-			c := NewHTTP(srv.URL, "", "")
-			c.Client = srv.Client()
-			dec := &fakeDecisions{}
-			want := before
-			if withStore {
-				c.Decisions, want = dec, after
-			}
-			drive(t, c)
-			reqs := got()
-			if len(reqs) != 4 {
-				t.Fatalf("%d requests, want 4", len(reqs))
-			}
-			for i, r := range reqs {
-				if r.Path != paths[i] || r.Body != want[i] {
-					t.Errorf("request %d = %s %s, want %s %s", i, r.Path, r.Body, paths[i], want[i])
-				}
-			}
-			wantCalls := []decisionCall{
-				{"acme", "suspend", "45 days overdue", "", false},
-				{"acme", "resume", "", "", false},
-				{"acme", "overage-stop", "spend limit reached", "2026-12-01T00:00:00Z", false},
-				{"acme", "overage-resume", "", "", false},
-			}
-			if !withStore {
-				wantCalls = nil
-			}
-			if calls := dec.recorded(); fmt.Sprint(calls) != fmt.Sprint(wantCalls) {
-				t.Fatalf("RecordDecision calls %+v, want %+v", calls, wantCalls)
-			}
-		})
-	}
-}
-
-// A decision that cannot be recorded is not sent: the call fails, the
-// caller audits it and its next pass tries again.
-func TestHTTPSendsNothingWhenTheDecisionIsNotRecorded(t *testing.T) {
-	srv, got := rawServer(t)
-	c := NewHTTP(srv.URL, "", "")
-	c.Client = srv.Client()
-	c.Decisions = &fakeDecisions{Err: errors.New("database down")}
-	if err := c.SuspendOrganization(context.Background(), "acme", "overdue"); err == nil {
-		t.Fatal("a decision that was not recorded was reported sent")
-	}
-	if n := len(got()); n != 0 {
-		t.Fatalf("%d requests; want none", n)
 	}
 }
 
@@ -191,53 +91,51 @@ func TestEventsRecordsAndPublishesEachDecision(t *testing.T) {
 	}
 }
 
-// Every combination of the transport, the bus and PLATFORM_API_URL, and
-// what enforcement runs through. http keeps today's choice (the HTTP client
-// with a URL, else the Nop) and hands it the decision store; events needs
-// the bus and never uses the HTTP client; none and an unknown value enforce
-// nothing at the platform.
+// The Nop records nothing and fails every call with ErrNotConfigured, so the
+// caller audits the decision as not executed at the platform.
+func TestNopEnforcesNothing(t *testing.T) {
+	ctx := context.Background()
+	var n Nop
+	for i, err := range []error{
+		n.SuspendOrganization(ctx, "acme", "overdue"),
+		n.ResumeOrganization(ctx, "acme"),
+		n.StopOverage(ctx, "acme", stopUntil, "spend limit reached"),
+		n.ResumeOverage(ctx, "acme"),
+	} {
+		if !errors.Is(err, ErrNotConfigured) {
+			t.Fatalf("call %d = %v, want ErrNotConfigured", i, err)
+		}
+	}
+}
+
+// Every combination of the transport and the bus, and what enforcement runs
+// through. events needs the bus; none, the retired http and an unknown value
+// enforce nothing at the platform.
 func TestChooseEveryCombination(t *testing.T) {
 	cases := []struct {
 		transport string
 		busOn     bool
-		url       bool
-		want      string // "http", "events" or "nop"
+		want      string // "events" or "nop"
 	}{
-		{"http", false, false, "nop"},
-		{"http", false, true, "http"},
-		{"http", true, false, "nop"},
-		{"http", true, true, "http"},
-		{"events", false, false, "nop"},
-		{"events", false, true, "nop"},
-		{"events", true, false, "events"},
-		{"events", true, true, "events"},
-		{"none", false, false, "nop"},
-		{"none", false, true, "nop"},
-		{"none", true, false, "nop"},
-		{"none", true, true, "nop"},
-		{"nats", false, false, "nop"},
-		{"nats", false, true, "nop"},
-		{"nats", true, false, "nop"},
-		{"nats", true, true, "nop"},
+		{"events", false, "nop"},
+		{"events", true, "events"},
+		{" events ", true, "events"},
+		{"none", false, "nop"},
+		{"none", true, "nop"},
+		{"http", false, "nop"},
+		{"http", true, "nop"},
+		{"nats", false, "nop"},
+		{"nats", true, "nop"},
 	}
 	for _, c := range cases {
-		t.Run(fmt.Sprintf("%s/bus=%v/url=%v", c.transport, c.busOn, c.url), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/bus=%v", c.transport, c.busOn), func(t *testing.T) {
 			dec := &fakeDecisions{}
-			var h *HTTP
-			if c.url {
-				h = NewHTTP("http://catalyst-api.example:8080", "", "")
-			}
-			got, why := Choose(Wiring{Transport: c.transport, BusOn: c.busOn, HTTP: h, Decisions: dec})
+			got, why := Choose(Wiring{Transport: c.transport, BusOn: c.busOn, Decisions: dec})
 			if why == "" {
 				t.Error("no sentence for the log")
 			}
 			kind := "nop"
 			switch v := got.(type) {
-			case *HTTP:
-				kind = "http"
-				if v != h || v.Decisions != dec {
-					t.Errorf("the HTTP client is not the one given, with the decision store")
-				}
 			case *Events:
 				kind = "events"
 				if v.Store != dec {

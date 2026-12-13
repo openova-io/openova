@@ -670,6 +670,13 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// very END: migrations are positional. Located by content as
 	// MigrationFederation.
 	federationMigrationSQL,
+	// BSS-112 — when the operators were told a decision was not applied in
+	// time, and when a later decision of another writer overtook one; the
+	// decisions recorded before the engine read outcomes count as told, so the
+	// first start sends no notice about them. Appended at the very END, after
+	// the federation migration: migrations are positional. Located by content
+	// as MigrationDecisionNotice.
+	decisionNoticeMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

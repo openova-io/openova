@@ -12,35 +12,6 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/secretfile"
 )
 
-// The projected-token path env was renamed PLATFORM_API_TOKEN_FILE →
-// PLATFORM_API_BEARER_FILE (the Sovereign's Kyverno `secret-not-in-env`
-// policy flags a TOKEN-named env carrying a literal value). Both names are
-// read for one release; the new one wins when both are set.
-func TestPlatformAPIBearerFileEnvAndDeprecatedAlias(t *testing.T) {
-	cases := []struct {
-		name, bearer, legacy, want string
-	}{
-		{"new name only", "/run/new", "", "/run/new"},
-		{"deprecated alias only", "", "/run/old", "/run/old"},
-		{"both set — new name wins", "/run/new", "/run/old", "/run/new"},
-		{"neither", "", "", ""},
-		{"whitespace-only new name falls back to the alias", "  ", "/run/old", "/run/old"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PLATFORM_API_BEARER_FILE", tc.bearer)
-			t.Setenv("PLATFORM_API_TOKEN_FILE", tc.legacy)
-			c, err := FromEnv()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if c.PlatformAPITokenFile != tc.want {
-				t.Fatalf("PlatformAPITokenFile = %q, want %q", c.PlatformAPITokenFile, tc.want)
-			}
-		})
-	}
-}
-
 // DEFAULT_OFFER (DESIGN.md §22.12) is on by default for the sovereign profile
 // — a fresh Sovereign must publish the offer the engine ships with — and off
 // for operator-central, which sells no packages. An explicit value wins.
@@ -205,19 +176,22 @@ func TestDatabaseOpenBaoRoleRefusesCredentialsInTheURL(t *testing.T) {
 	}
 }
 
-// ENFORCEMENT_TRANSPORT is http when unset (today's behaviour), takes http,
-// events and none in any case, and refuses any other value at start.
-func TestEnforcementTransportDefaultsToHTTPAndRefusesOtherValues(t *testing.T) {
+// ENFORCEMENT_TRANSPORT is events when unset, takes events and none in any
+// case, and refuses any other value at start — the retired http among them,
+// so a slot still asking for the HTTP doors fails loudly instead of
+// enforcing nothing.
+func TestEnforcementTransportDefaultsToEventsAndRefusesOtherValues(t *testing.T) {
 	cases := []struct {
 		env, want string
 		refused   bool
 	}{
-		{"", "http", false},
-		{"   ", "http", false},
-		{"http", "http", false},
+		{"", "events", false},
+		{"   ", "events", false},
 		{"events", "events", false},
 		{" Events ", "events", false},
 		{"none", "none", false},
+		{"http", "", true},
+		{"HTTP", "", true},
 		{"nats", "", true},
 		{"http,events", "", true},
 	}
@@ -226,7 +200,7 @@ func TestEnforcementTransportDefaultsToHTTPAndRefusesOtherValues(t *testing.T) {
 			t.Setenv("ENFORCEMENT_TRANSPORT", tc.env)
 			c, err := FromEnv()
 			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "ENFORCEMENT_TRANSPORT must be http, events or none") {
+				if err == nil || !strings.Contains(err.Error(), "ENFORCEMENT_TRANSPORT must be events or none") {
 					t.Fatalf("FromEnv() = %v; want the refusal of ENFORCEMENT_TRANSPORT", err)
 				}
 				return

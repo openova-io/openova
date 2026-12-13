@@ -4,7 +4,7 @@
 #
 # WHAT
 #   Renders this chart the way the bootstrap-kit slot 13f and a per-Org install
-#   do (platformApi.url unset AND set; adapter.billingHook.callbackSecret set),
+#   do (enforcement off AND over events on the bus; adapter.billingHook.callbackSecret set),
 #   renders EVERY ClusterPolicy and ValidatingPolicy of platform/kyverno-policies/chart at its
 #   canonical action (compliancePolicies.bootstrapMode=false), and runs
 #   `kyverno apply <policies> --resource <render>` with the kyverno CLI. Any
@@ -149,13 +149,13 @@ stamp_flux() {
   '
 }
 
-# A: the Sovereign slot before platform enforcement is wired (platformApi.url unset).
-render --set "sovereignFqdn=$FQDN" | stamp_flux > "$work/render-a.yaml"
-# B: the Sovereign slot fully wired — adapter on, platform enforcement on,
-#    billing callback Secret named, SMTP Secret named, token audience named.
+# A: the Sovereign slot with platform enforcement off (transport none, no bus).
+render --set "sovereignFqdn=$FQDN" --set enforcement.transport=none | stamp_flux > "$work/render-a.yaml"
+# B: the Sovereign slot fully wired — adapter on, the bus named, enforcement
+#    over events (the default), billing callback Secret named, SMTP Secret
+#    named.
 render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
-  --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080 \
-  --set platformApi.tokenAudience=sovereign-admin-api \
+  --set nats.url=nats://nats-jetstream.nats-system.svc.cluster.local:4222 \
   --set adapter.billingHook.callbackSecret=chargeback-billing-callback \
   --set adapter.billingHook.tokenSecret=chargeback-billing-hook \
   --set smtp.existingSecret=chargeback-smtp \
@@ -170,8 +170,9 @@ for r in a b; do
   stamped="$(grep -c 'helm.toolkit.fluxcd.io/name: chargeback' "$f" || true)"
   [ "$stamped" -eq "$docs" ] || fail "render $r: $stamped of $docs objects carry the Flux post-render label — the stamp step is broken"
 done
-grep -q 'name: PLATFORM_API_URL' "$work/render-b.yaml" || fail "render b did not wire platformApi — the enforcement env is not under test"
-grep -q 'name: PLATFORM_API_URL' "$work/render-a.yaml" && fail "render a wired platformApi with platformApi.url unset"
+grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' "$work/render-b.yaml" | grep -q 'value: "events"' || fail "render b did not wire enforcement over events — the enforcement env is not under test"
+grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' "$work/render-a.yaml" | grep -q 'value: "none"' || fail "render a did not carry enforcement.transport=none"
+grep -q 'name: NATS_URL' "$work/render-b.yaml" || fail "render b did not wire the bus — the events transport has no bus under test"
 # E-invoicing renders env whose names sit closest to `secret-not-in-env`: the
 # policy matches (?i)(PASSWORD|TOKEN|KEY|SECRET) as a SUBSTRING against any env
 # carrying a literal value, so a name like EINVOICE_SIGNING_KEY_FILE is refused
@@ -212,4 +213,4 @@ for r in a b; do
 done
 
 [ "$overall" -eq 0 ] || exit 1
-echo "PASS: bp-chargeback satisfies all $policy_count bp-kyverno-policies policies (kyverno CLI $KYVERNO_CLI_VERSION; platformApi unset + set, callbackSecret set; zero fail, zero error)"
+echo "PASS: bp-chargeback satisfies all $policy_count bp-kyverno-policies policies (kyverno CLI $KYVERNO_CLI_VERSION; enforcement none + events, callbackSecret set; zero fail, zero error)"

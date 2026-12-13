@@ -216,27 +216,15 @@ spec:
     # service with no new perimeter.
     docrender:
       enabled: true
-    # #6867 — platform ENFORCEMENT. Without this the collections Enforcer is
-    # a Nop: a customer escalated, at zero prepaid balance, or suspended by
-    # the operator flips to `suspended` inside chargeback while its
-    # Organization keeps reconciling. With it chargeback POSTs the in-cluster
-    # sovereign-admin API — /api/v1/internal/organizations/{slug}/suspend |
-    # /resume, the same catalyst-api Service the cutover auto-trigger dials —
-    # presenting the projected ServiceAccount token the chart mounts at
-    # /var/run/secrets/platform-api/token. catalyst-api verifies it with a
-    # TokenReview against its allow-list (system:serviceaccount:chargeback:
-    # chargeback — this release, this namespace) and stamps spec.suspended on
-    # the Organization CR; the org-controller parks the per-Org Flux
-    # Kustomizations. The umbrella's baseline-allow-chargeback-enforcement
-    # CNP admits this namespace to catalyst-api:8080 (the default-deny in
-    # catalyst-system otherwise drops the call).
-    #
-    # tokenAudience stays empty: catalyst-api reviews the token with no
-    # audience set (the apiserver default), exactly as it does the cutover
-    # runner's standard mount.
-    platformApi:
-      url: http://catalyst-api.catalyst-system.svc.cluster.local:8080
-      tokenAudience: ""
+    # #6867 — platform ENFORCEMENT, over the bus. A customer escalated, at
+    # zero prepaid balance, or suspended by the operator flips to
+    # `suspended` inside chargeback, which records the decision and
+    # publishes it on the bus of this region (nats, below). catalyst-api
+    # consumes it, writes the Organization file in the fleet repository with
+    # the commit trailer Decision-Id, and the org-controller parks the
+    # per-Org Flux Kustomizations. chargeback calls no API of the Sovereign.
+    enforcement:
+      transport: events
     # BSS-090 — the bus of this region (slot 07, bp-nats-jetstream): the
     # relay of the engine's event outbox publishes there, with the adapter on
     # (above). The chart opens its egress to nats-system on 4222 while this
