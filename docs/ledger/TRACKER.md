@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T09:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T09:30:09Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9860](https://github.com/openova-io/openova/issues/9860) | SOV-430 Parent side of the release: release token, purge, custody scan and repor | Other |
 | [#9863](https://github.com/openova-io/openova/issues/9863) | ACC-121 Intent routes for targets and grants | Other |
 | [#9868](https://github.com/openova-io/openova/issues/9868) | SOV-240 The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | Other |
 | [#9870](https://github.com/openova-io/openova/issues/9870) | BSS-131 The engine books model usage events | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10380](https://github.com/openova-io/openova/issues/10380) | MIG-101 Module skeleton and API types | Other |
 | [#10383](https://github.com/openova-io/openova/issues/10383) | AIP-183 Delete kit slot 80 and what points at it | Other |
 | [#10387](https://github.com/openova-io/openova/issues/10387) | AIP-190 Delete credential seeding and refresh outside Axon | Other |
+| [#10391](https://github.com/openova-io/openova/issues/10391) | CTL-802 Promotion: a writer lease on the witness and a one-commit writer value | Other |
 
 ---
 
@@ -307,15 +307,18 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T09:26 | [#10390](https://github.com/openova-io/openova/pull/10390) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:48 | [#10386](https://github.com/openova-io/openova/pull/10386) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:36 | [#10385](https://github.com/openova-io/openova/pull/10385) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:27 | [#10382](https://github.com/openova-io/openova/pull/10382) | #7087 | docs(ledger): plan update |
+| 2026-12-13T09:26 | [#10381](https://github.com/openova-io/openova/pull/10381) | #10380 | feat(vm-migration): the Go module of the migration product a |
 | 2026-12-13T07:12 | [#10379](https://github.com/openova-io/openova/pull/10379) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:03 | [#10378](https://github.com/openova-io/openova/pull/10378) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:54 | [#10377](https://github.com/openova-io/openova/pull/10377) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:49 | [#10376](https://github.com/openova-io/openova/pull/10376) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:37 | [#10374](https://github.com/openova-io/openova/pull/10374) | #7087 | docs(ledger): plan update |
+| 2026-12-13T09:25 | [#10373](https://github.com/openova-io/openova/pull/10373) | #10372 | refactor(catalyst-api): the console sidebar overrides are a  |
 | 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
 | 2026-12-13T08:15 | [#10370](https://github.com/openova-io/openova/pull/10370) | #10368 | refactor(chargeback): every usage line carries a neutral met |
 | 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-12T15:43 | [#10349](https://github.com/openova-io/openova/pull/10349) | #7087 | docs(ledger): plan update |
 | 2026-12-13T09:03 | [#10348](https://github.com/openova-io/openova/pull/10348) | #10346 | feat(fingate): publish bp-fingate and bp-fingate-sandbox (PR |
 | 2026-12-12T15:28 | [#10345](https://github.com/openova-io/openova/pull/10345) | #7087 | docs(ledger): plan update |
-| 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
-| 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
-| 2026-12-13T06:18 | [#10341](https://github.com/openova-io/openova/pull/10341) | #10339 | refactor(console): the console pod shell opens an access ses |
 
 ---
 
