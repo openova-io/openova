@@ -136,6 +136,42 @@ func TestSyncStartFailureIsReadable(t *testing.T) {
 	}
 }
 
+// TestSyncStartOfAWebSource: a web source's Job names the web connector and each page, with no
+// git reference, no path and no credential; a web block without a page fails the run without a
+// Job, and a connector with no fetch fails it the same way.
+func TestSyncStartOfAWebSource(t *testing.T) {
+	f, runs, kc := newFetchJobs(`{"urls":["https://docs.example.com/guide","https://docs.example.com/faq"]}`)
+	runs.run.Connector = "web"
+	if err := f.Handle(context.Background(), syncJob("start")); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := kc.BatchV1().Jobs("acme-ai").List(context.Background(), metav1.ListOptions{})
+	if len(list.Items) != 1 || runs.run.State != "running" {
+		t.Fatalf("jobs %d, run %s %q: want one Job", len(list.Items), runs.run.State, runs.reason)
+	}
+	p := list.Items[0].Spec.Template.Spec
+	args := strings.Join(p.Containers[0].Args, " ")
+	if !strings.HasPrefix(args, "--connector=web --url=https://docs.example.com/guide --url=https://docs.example.com/faq --run=") ||
+		strings.Contains(args, "--ref=") || strings.Contains(args, "--path=") || strings.Contains(args, "--credential-file=") || len(p.Volumes) != 1 {
+		t.Errorf("args %s, volumes %d: want the web connector, its pages and the token only", args, len(p.Volumes))
+	}
+	for _, c := range []struct{ connector, cfg, reason string }{
+		{"web", `{"urls":[]}`, "not a web block"},
+		{"web", `{"url":"https://git.example.com/docs.git"}`, "not a web block"},
+		{"upload", `{}`, `the connector "upload" has no fetch`},
+	} {
+		f, runs, kc := newFetchJobs(c.cfg)
+		runs.run.Connector = c.connector
+		if err := f.Handle(context.Background(), syncJob("start")); err != nil {
+			t.Fatal(err)
+		}
+		list, _ := kc.BatchV1().Jobs("acme-ai").List(context.Background(), metav1.ListOptions{})
+		if len(list.Items) != 0 || runs.run.State != "failed" || !strings.Contains(runs.reason, c.reason) {
+			t.Errorf("%s %s: %d Jobs, run %s %q", c.connector, c.cfg, len(list.Items), runs.run.State, runs.reason)
+		}
+	}
+}
+
 // TestSyncStartRefusesALimitThatDoesNotParse: a CPU or memory limit that does not parse fails
 // the run with a readable reason and creates no Job: never a Job without a limit.
 func TestSyncStartRefusesALimitThatDoesNotParse(t *testing.T) {

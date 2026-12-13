@@ -51,10 +51,11 @@ route:
     namespace: kube-system
     sectionName: ""
 
-# The fetch Jobs of the git connector: the index process creates one Kubernetes Job per sync run
-# that reads the remote in a sandbox and posts what it read to the result route on 9091. Only
-# these Jobs talk to the outside; their fence (templates/networkpolicy.yaml) renders whatever
-# networkPolicy.enabled says. A source's credential is the OpenBao entry
+# The fetch Jobs of the git and web connectors: the index process creates one Kubernetes Job per
+# sync run, asked from the console or by the CronJob of a source with a connector.schedule
+# (templates/cronjob-sync.yaml), that reads the remote in a sandbox and posts what it read to the
+# result route on 9091. Only these Jobs talk to the outside; their fence
+# (templates/networkpolicy.yaml) renders whatever networkPolicy.enabled says. A source's credential is the OpenBao entry
 # mounted/data/<namespace>/shared/user-<credential>/e1, key "value", mounted into the Job only.
 fetch:
   # The run time of a Job; its run times out a minute after it.
@@ -98,3 +99,7 @@ resources:
   functionTest:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 128Mi}
+  # The pod of a source's CronJob (templates/cronjob-sync.yaml): one request, then it ends.
+  schedule:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {memory: 64Mi}

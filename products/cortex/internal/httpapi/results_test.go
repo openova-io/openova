@@ -89,7 +89,7 @@ func newResultsFixture(t *testing.T, maxItems int) *resultsFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := &runFake{runs: map[string]*store.SyncRun{runID: {ID: runID, SourceID: "repo", State: "running", JobName: fetchJob}},
+	runs := &runFake{runs: map[string]*store.SyncRun{runID: {ID: runID, SourceID: "repo", State: "running", JobName: fetchJob, Connector: "git"}},
 		seen: map[string]map[string]string{}, ended: map[string]string{}}
 	logs := &bytes.Buffer{}
 	return &resultsFixture{fixture: f, runs: runs, logs: logs, x: &Results{Auth: checker, Runs: runs, Objects: f.objects,
@@ -217,6 +217,29 @@ func TestResultsStoreAndEnd(t *testing.T) {
 	if DocumentID("other", "git:docs/guide.md") == job.DocumentID {
 		t.Error("two sources share a document id")
 	}
+	// A page of a web run is named by its own connector.
+	w := newResultsFixture(t, 10)
+	w.runs.runs[runID].Connector = "web"
+	if code, body := w.post(t, w.fetchToken(t, nil), item("docs.example.com/guide", "Guide")); code != http.StatusNoContent || len(w.runs.jobs) != 1 {
+		t.Fatalf("a page of a web run: %d %s", code, body)
+	}
+	var page ingest.Item
+	if err := json.Unmarshal(w.runs.jobs[0].Item, &page); err != nil || page.ExternalID != "web:docs.example.com/guide" ||
+		w.runs.jobs[0].DocumentID != DocumentID("repo", "web:docs.example.com/guide") || page.Title != "guide" {
+		t.Fatalf("the queued page: %+v %+v", w.runs.jobs[0], page)
+	}
+	// Text that begins like markup is text: the page of the element <div> is taken, not skipped.
+	if code, body := w.post(t, w.fetchToken(t, nil), item("docs.example.com/div", "<div>: The Content Division element - HTML | MDN\n")); code != http.StatusNoContent ||
+		len(w.runs.jobs) != 2 {
+		t.Fatalf("a page whose text begins with <div>: %d %s", code, body)
+	}
+	// A web run is held to the web rule: a NUL byte or bytes that are not UTF-8 are not text.
+	for what, content := range map[string]string{"a NUL byte": "a\x00b\n", "not UTF-8": "caf\xe9\n"} {
+		if code, body := w.post(t, w.fetchToken(t, nil), item("docs.example.com/bad", content)); code != http.StatusUnprocessableEntity ||
+			!strings.Contains(body, `"not-text"`) || len(w.runs.jobs) != 2 {
+			t.Errorf("%s on a web run: %d %s", what, code, body)
+		}
+	}
 	for what, c := range map[string]struct {
 		body any
 		code string
@@ -224,7 +247,11 @@ func TestResultsStoreAndEnd(t *testing.T) {
 		"a path out of the tree": {item("../etc/passwd", "x"), `"bad-path"`},
 		"an absolute path":       {item("/etc/passwd", "x"), `"bad-path"`},
 		"a binary file":          {item("a.bin", "\x00\x01\x02"), `"not-text"`},
-		"a file over the bound":  {item("big.md", strings.Repeat("x", 1<<10+1)), `"too-large"`},
+		"binary after markup":    {item("a.htm", "<p>\x00\x01\x02"), `"not-text"`},
+		// A git run keeps the git rule: an .html file and the text of a page are not text there.
+		"an html file of a git run": {item("page.html", "<html><body><p>Guide</p></body></html>\n"), `"not-text"`},
+		"page text on a git run":    {item("div.txt", "<div>: The Content Division element - HTML | MDN\n"), `"not-text"`},
+		"a file over the bound":     {item("big.md", strings.Repeat("x", 1<<10+1)), `"too-large"`},
 	} {
 		if code, body := r.post(t, tok, c.body); code != http.StatusUnprocessableEntity || !strings.Contains(body, c.code) {
 			t.Errorf("%s: %d %s", what, code, body)

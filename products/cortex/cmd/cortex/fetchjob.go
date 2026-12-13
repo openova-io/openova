@@ -105,16 +105,14 @@ func (f *fetchJobs) start(ctx context.Context, id string) error {
 		_, err := f.Runs.EndRun(ctx, id, "failed", reason)
 		return err
 	}
-	var cfg definitions.GitConfig
+	src, refused := fetchSourceOf(run)
 	switch {
-	case run.Connector != "git":
-		return fail(fmt.Sprintf("the connector %q has no fetch", run.Connector))
-	case json.Unmarshal(run.Config, &cfg) != nil || cfg.URL == "":
-		return fail("the source's connector block is not a git block")
+	case refused != "":
+		return fail(refused)
 	case f.Image == "":
 		return fail("this Cortex has no fetch image")
 	}
-	job, err := f.spec(name, id, cfg)
+	job, err := f.spec(name, id, src)
 	if err != nil {
 		return fail("the fetch Job has no limits: " + err.Error())
 	}
@@ -127,6 +125,41 @@ func (f *fetchJobs) start(ctx context.Context, id string) error {
 		return fail("the fetch Job was not created: " + reason)
 	}
 	return nil
+}
+
+// fetchSource is what a fetch Job reads: the arguments that name the source to /cortex-fetch,
+// and the name of the source's credential, empty for none.
+type fetchSource struct {
+	args       []string
+	credential string
+}
+
+// fetchSourceOf is the fetch of the run's connector block, or why the run has none. A web
+// source has no credential: its pages are public.
+func fetchSourceOf(run store.SyncRun) (fetchSource, string) {
+	switch run.Connector {
+	case "git":
+		var cfg definitions.GitConfig
+		if json.Unmarshal(run.Config, &cfg) != nil || cfg.URL == "" {
+			return fetchSource{}, "the source's connector block is not a git block"
+		}
+		args := []string{"--connector=git", "--url=" + cfg.URL, "--ref=" + cfg.Ref}
+		for _, p := range cfg.Paths {
+			args = append(args, "--path="+p)
+		}
+		return fetchSource{args: args, credential: cfg.Credential}, ""
+	case "web":
+		var cfg definitions.WebConfig
+		if json.Unmarshal(run.Config, &cfg) != nil || len(cfg.URLs) == 0 {
+			return fetchSource{}, "the source's connector block is not a web block"
+		}
+		args := []string{"--connector=web"}
+		for _, u := range cfg.URLs {
+			args = append(args, "--url="+u)
+		}
+		return fetchSource{args: args}, ""
+	}
+	return fetchSource{}, fmt.Sprintf("the connector %q has no fetch", run.Connector)
 }
 
 // check ends run id timed_out when its Job did not end it by the deadline, and deletes the Job.
@@ -163,38 +196,33 @@ func (f *fetchJobs) log() *slog.Logger {
 // service account for the result route only; the credential is a file from the secret store,
 // named by the source, never a value in the spec. A CPU or memory limit that does not parse is
 // an error: never a Job without a limit.
-func (f *fetchJobs) spec(name, id string, cfg definitions.GitConfig) (*batchv1.Job, error) {
+func (f *fetchJobs) spec(name, id string, src fetchSource) (*batchv1.Job, error) {
 	labels := map[string]string{
 		"app.kubernetes.io/name":      "bp-cortex",
 		"app.kubernetes.io/instance":  f.Release,
 		"app.kubernetes.io/component": "fetch",
 		fetchRoleLabel:                "fetch",
 	}
-	args := []string{
-		"--url=" + cfg.URL,
-		"--ref=" + cfg.Ref,
-		"--run=" + id,
-		"--results-url=" + f.ResultsURL,
-		"--token-file=" + fetchIdentityDir + "/token",
-		"--max-items=" + strconv.Itoa(f.Limits.MaxItems),
-		"--max-item-bytes=" + strconv.FormatInt(f.Limits.MaxItemBytes, 10),
-		"--max-bytes=" + strconv.FormatInt(f.Limits.MaxBytes, 10),
-		"--cluster-cidrs=" + strings.Join(f.CIDRs, ","),
-	}
-	for _, p := range cfg.Paths {
-		args = append(args, "--path="+p)
-	}
+	args := append(append([]string{}, src.args...),
+		"--run="+id,
+		"--results-url="+f.ResultsURL,
+		"--token-file="+fetchIdentityDir+"/token",
+		"--max-items="+strconv.Itoa(f.Limits.MaxItems),
+		"--max-item-bytes="+strconv.FormatInt(f.Limits.MaxItemBytes, 10),
+		"--max-bytes="+strconv.FormatInt(f.Limits.MaxBytes, 10),
+		"--cluster-cidrs="+strings.Join(f.CIDRs, ","),
+	)
 	mounts := []corev1.VolumeMount{{Name: "token", MountPath: fetchIdentityDir, ReadOnly: true}}
 	volumes := []corev1.Volume{{Name: "token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 		Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
 			Audience: httpapi.FetchAudience, ExpirationSeconds: ptr(int64(fetchTokenSeconds)), Path: "token"}}},
 	}}}}
-	if cfg.Credential != "" {
+	if src.credential != "" {
 		args = append(args, "--credential-file="+fetchMountDir+"/value")
 		mounts = append(mounts, corev1.VolumeMount{Name: "credential", MountPath: fetchMountDir, ReadOnly: true})
 		volumes = append(volumes, corev1.Volume{Name: "credential", VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
 			Driver: "secrets-store.csi.k8s.io", ReadOnly: ptr(true),
-			VolumeAttributes: map[string]string{"secretProviderClass": f.Release + "-credential-" + cfg.Credential},
+			VolumeAttributes: map[string]string{"secretProviderClass": f.Release + "-credential-" + src.credential},
 		}}})
 	}
 	limits := corev1.ResourceList{}

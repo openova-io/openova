@@ -38,9 +38,10 @@ spec:
   sso:
     realm: '{{.OrgSlug}}'
     protocolMapper: oidc
-  # The parameters of an Application of bp-cortex. A source takes documents by upload or from a
-  # Git repository (connector.type git), which a sandboxed fetch Job reads when a manager starts a
-  # sync. The application controller refuses an Application whose parameters do not match.
+  # The parameters of an Application of bp-cortex. A source takes documents by upload, from a
+  # Git repository (connector.type git) or from web pages (connector.type web), which a sandboxed
+  # fetch Job reads when a manager starts a sync or at each time of the source's connector.schedule.
+  # The application controller refuses an Application whose parameters do not match.
   configSchema:
     type: object
     required: [models]
@@ -110,7 +111,23 @@ spec:
               required: [type]
               additionalProperties: false
               properties:
-                type: {type: string, enum: [upload, git]}
+                type: {type: string, enum: [upload, git, web]}
+                web:
+                  type: object
+                  required: [urls]
+                  additionalProperties: false
+                  description: "The pages of a web source; a fetch Job reads each one, on a public address only."
+                  properties:
+                    urls:
+                      type: array
+                      minItems: 1
+                      maxItems: 200
+                      description: "https addresses of the pages, each a DNS name without a user, query or fragment; each page is one item."
+                      items: {type: string, pattern: '^https://[^/@?#\s]+(/[^?#\s]*)?$', maxLength: 2048}
+                schedule:
+                  type: string
+                  pattern: '^[0-9*,/-]+( [0-9*,/-]+){4}$'
+                  description: "Of a git or web source: five numeric cron fields in UTC (minute, hour, day of the month, month, day of the week), each a list of numbers, ranges or *, with an optional step; a CronJob asks a sync at each time. Unset: a sync runs only when a manager asks."
                 git:
                   type: object
                   required: [url]
