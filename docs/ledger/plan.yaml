@@ -38074,7 +38074,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 32
+    lines: 1100
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -43290,7 +43292,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 4400
   repeatable: false
   ticket_rev: 1
   dropped: false
