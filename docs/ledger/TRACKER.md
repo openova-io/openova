@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T23:30:08Z` |
+| Last refreshed | `2026-12-13T23:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T23:42 | [#10502](https://github.com/openova-io/openova/pull/10502) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:21 | [#10501](https://github.com/openova-io/openova/pull/10501) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:15 | [#10500](https://github.com/openova-io/openova/pull/10500) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:07 | [#10499](https://github.com/openova-io/openova/pull/10499) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
 | 2026-12-13T22:32 | [#10465](https://github.com/openova-io/openova/pull/10465) | #10462 | feat(machines): runner SSH mode with per-run certificates, t |
 | 2026-12-13T16:46 | [#10464](https://github.com/openova-io/openova/pull/10464) | #7087 | docs(ledger): plan update |
-| 2026-12-13T16:42 | [#10463](https://github.com/openova-io/openova/pull/10463) | #7087 | docs(ledger): plan update |
 
 ---
 
