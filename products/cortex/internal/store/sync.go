@@ -35,6 +35,8 @@ var (
 	ErrRunFull   = errors.New("store: the sync run holds its largest number of items")
 	// ErrBadCredential: the source's credential is not the name of a secret of its own namespace.
 	ErrBadCredential = errors.New("store: the source's credential is not a secret name")
+	// ErrNotFetched: the source's connector fetches nothing; it takes uploads.
+	ErrNotFetched = errors.New("store: the source's connector does not fetch")
 )
 
 // credentialName is the form of a credential's name: a DNS-1123 label, so it names one secret of
@@ -49,21 +51,25 @@ type SyncItem struct {
 
 // StartSync opens a sync run of the source id and queues its start job, in one transaction,
 // and returns the job's id. It returns ErrSyncRunning when a run of the source is open,
-// ErrNotFound when the source does not exist and ErrBadCredential when the source's credential
-// is not a secret name.
+// ErrNotFound when the source does not exist, ErrNotFetched when it is not a git or web source
+// and ErrBadCredential when the source's credential is not a secret name.
 func (p *Postgres) StartSync(ctx context.Context, sourceID string) (string, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return "", wrap(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var credential string
-	err = tx.QueryRow(ctx, `SELECT coalesce(connector_config->>'credential', '') FROM source WHERE id = $1`, sourceID).Scan(&credential)
+	var connector, credential string
+	err = tx.QueryRow(ctx, `SELECT coalesce(connector, ''), coalesce(connector_config->>'credential', '') FROM source WHERE id = $1`,
+		sourceID).Scan(&connector, &credential)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("%w: source %s", ErrNotFound, sourceID)
 	}
 	if err != nil {
 		return "", wrap(err)
+	}
+	if connector != "git" && connector != "web" {
+		return "", fmt.Errorf("%w: %q", ErrNotFetched, connector)
 	}
 	if credential != "" && !credentialName.MatchString(credential) {
 		return "", fmt.Errorf("%w: %q", ErrBadCredential, credential)

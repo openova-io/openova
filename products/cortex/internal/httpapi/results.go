@@ -20,6 +20,7 @@ import (
 
 	"github.com/openova-io/openova/products/cortex/internal/ingest"
 	"github.com/openova-io/openova/products/cortex/internal/ingest/connector"
+	"github.com/openova-io/openova/products/cortex/internal/ingest/web"
 	"github.com/openova-io/openova/products/cortex/internal/store"
 )
 
@@ -194,9 +195,20 @@ func (x *Results) post(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// item stores one fetched file and queues its index job, unless the source holds it with the
-// same content. Its document id is derived from the source and the path, so a later fetch of
-// the same path replaces the same document.
+// isText is the rule of text for an item of a run of the named connector: a page of a web run is
+// the text the web connector extracted and is judged by the web rule (valid UTF-8, no NUL byte);
+// a file of any other run is judged by connector.IsText, so a git run's .html file stays not text.
+func isText(connectorName string, content []byte) bool {
+	if connectorName == "web" {
+		return web.IsText(content)
+	}
+	return connector.IsText(content)
+}
+
+// item stores one fetched file or page and queues its index job, unless the source holds it with
+// the same content. Its external id is the run's connector and the path (git:docs/guide.md,
+// web:docs.example.com/guide); its document id is derived from the source and the external id,
+// so a later fetch of the same path replaces the same document.
 func (x *Results) item(w http.ResponseWriter, r *http.Request, run store.SyncRun, it *connector.ResultItem) {
 	ctx := r.Context()
 	switch {
@@ -206,13 +218,13 @@ func (x *Results) item(w http.ResponseWriter, r *http.Request, run store.SyncRun
 	case int64(len(it.Content)) > x.MaxItemBytes:
 		writeError(w, http.StatusUnprocessableEntity, "too-large")
 		return
-	case !connector.IsText(it.Content):
+	case !isText(run.Connector, it.Content):
 		writeError(w, http.StatusUnprocessableEntity, "not-text")
 		return
 	}
 	sum := sha256.Sum256(it.Content)
 	hexSum := hex.EncodeToString(sum[:])
-	externalID := "git:" + it.Path
+	externalID := run.Connector + ":" + it.Path
 	docID := DocumentID(run.SourceID, externalID)
 	entry := ingest.Item{ExternalID: externalID, Title: itemTitle(it.Path), URI: "/v1/documents/" + docID + "/content",
 		MediaType: "text/plain", SHA256: hexSum, Object: docID + "/" + hexSum}

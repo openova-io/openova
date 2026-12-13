@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/products/cortex/internal/ingest/web"
 	"github.com/openova-io/openova/products/cortex/internal/store"
 )
 
@@ -240,6 +241,65 @@ func TestGitBlock(t *testing.T) {
 		`{type: upload, git: {url: "https://git.example.com/a.git"}}`, `{type: web, credential: x}`} {
 		if defs, err := Parse([]byte(src(conn))); err == nil {
 			t.Errorf("%s: accepted %+v", conn, defs)
+		}
+	}
+}
+
+// TestWebBlockAndSchedule reads the web block of a web source into Config and admits a schedule
+// on a git or web source; it refuses a web source without addresses, addresses the connector's
+// rules refuse, two addresses of one item, a block of another connector, a schedule on an upload
+// source and a schedule Kubernetes would not read the same way.
+func TestWebBlockAndSchedule(t *testing.T) {
+	src := func(conn string) string {
+		return "sources:\n  - {id: hr, title: HR, connector: " + conn + ", access: {readers: [], managers: [\"group:a\"]}}\n"
+	}
+	block := `web: {urls: ["https://docs.example.com/guide/", "https://docs.example.com/"]}`
+	defs, err := Parse([]byte(src(`{type: web, schedule: "* * * * *", ` + block + `}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"urls":["https://docs.example.com/guide/","https://docs.example.com/"]}`; defs[0].Connector != "web" || string(defs[0].Config) != want {
+		t.Errorf("%s config %s; want web and %s", defs[0].Connector, defs[0].Config, want)
+	}
+	manual, err := Parse([]byte(src(`{type: web, ` + block + `}`)))
+	if err != nil || manual[0].Digest == defs[0].Digest {
+		t.Errorf("a source without a schedule: %v; its digest must differ from the scheduled one", err)
+	}
+	for _, s := range []string{"*/15 * * * *", "0 2 * * 1-5", "5,35 0-23/2 1,15 1-12 0", "59 23 31 12 6"} {
+		if _, err := Parse([]byte(src(`{type: git, schedule: "` + s + `", git: {url: "https://git.example.com/a.git"}}`))); err != nil {
+			t.Errorf("schedule %q: %v", s, err)
+		}
+	}
+	many := make([]string, web.MaxURLs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf(`"https://docs.example.com/p%d"`, i)
+	}
+	const urls = `: connector.web.urls: connector: refused by rule `
+	for conn, want := range map[string]string{
+		`{type: web}`:                  `: a web source needs connector.web with its urls`,
+		`{type: web, web: {urls: []}}`: urls + "8: a web source names at least one address",
+		`{type: web, web: {}}`:         urls + "8: a web source names at least one address",
+		`{type: web, web: {urls: ["http://docs.example.com/a"]}}`:                                 urls + "1: ",
+		`{type: web, web: {urls: ["https://10.0.0.1/a"]}}`:                                        urls + "2: ",
+		`{type: web, web: {urls: ["https://docs.example.com/a?b=c"]}}`:                            urls + "6: ",
+		`{type: web, web: {urls: ["https://u@docs.example.com/a"]}}`:                              urls + "1: ",
+		`{type: web, web: {urls: ["https://docs.example.com/a", "https://docs.example.com/a/"]}}`: urls + "7: two addresses name the item docs.example.com/a",
+		`{type: web, web: {urls: [` + strings.Join(many, ", ") + `]}}`:                            urls + fmt.Sprintf("8: a web source names at most %d addresses", web.MaxURLs),
+		`{type: web, git: {url: "https://git.example.com/a.git"}, ` + block + `}`:                 `: connector.git and connector.credential are for a git source, not web`,
+		`{type: web, credential: x, ` + block + `}`:                                               `: connector.git and connector.credential are for a git source, not web`,
+		`{type: git, git: {url: "https://git.example.com/a.git"}, ` + block + `}`:                 `: connector.web is for a web source, not git`,
+		`{type: upload, ` + block + `}`:                                                           `: connector.git, connector.web and connector.credential are not for a source of type upload`,
+		`{type: upload, schedule: "* * * * *"}`:                                                   `: connector.schedule is for a git or web source, not upload`,
+	} {
+		defs, err := Parse([]byte(src(conn)))
+		if err == nil || !strings.HasPrefix(err.Error(), `definitions: sources[0] "hr"`+want) {
+			t.Errorf("%.80s: gave %+v, %v; want the refusal %q", conn, defs, err, want)
+		}
+	}
+	for _, s := range []string{"* * * *", "* * * * * *", "@hourly", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *",
+		"* * * * 7", "* * * * MON", "*/0 * * * *", "5-1 * * * *", "*  * * * *", " * * * * *", "TZ=UTC * * * * *", "1,,2 * * * *"} {
+		if defs, err := Parse([]byte(src(`{type: web, schedule: "` + s + `", ` + block + `}`))); err == nil {
+			t.Errorf("schedule %q: accepted %+v", s, defs)
 		}
 	}
 }

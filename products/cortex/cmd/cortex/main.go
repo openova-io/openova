@@ -1,5 +1,6 @@
 // Command cortex runs the processes of the AI hub's document search: the query process, the
-// index process of index.go and the chart's function test of functiontest.go:
+// index process of index.go, the chart's function test of functiontest.go and the request of a
+// scheduled sync of requestsync.go:
 //
 //	cortex query --database-dir <folder> --issuer <https address> --embed-alias <alias>
 //	    --embed-dimensions <64..4096> [--rerank-alias <alias>] [--model-gateway-url <address>]
@@ -82,6 +83,7 @@ type deps struct {
 	openIndex  func(ctx context.Context, url string, dimensions int) (indexDB, error)  // nil: migrate, then open as cortex_index
 	openBucket func(dir string) (ingest.Objects, error)                                // nil: ingest.OpenBucket
 	kube       func() (kubernetes.Interface, error)                                    // nil: the in-cluster client
+	keys       auth.KeySource                                                          // nil: the cluster's key set (/openid/v1/jwks), for the internal routes
 	listening  func(api, health net.Addr)                                              // called when the addresses are bound
 	poll       time.Duration                                                           // 0: the function test reads a job each second
 	client     *http.Client                                                            // nil: a client with a 30 s timeout, for the key sets and the gateway
@@ -108,8 +110,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	if len(args) > 0 && args[0] == "function-test" {
 		return runFunctionTest(ctx, args[1:], stderr, d)
 	}
+	if len(args) > 0 && args[0] == "request-sync" {
+		return runRequestSync(ctx, args[1:], stderr, d)
+	}
 	if len(args) == 0 || args[0] != "query" {
-		_, _ = fmt.Fprintln(stderr, "usage: cortex query|index|function-test [flags]; run cortex <process> -h for the flags")
+		_, _ = fmt.Fprintln(stderr, "usage: cortex query|index|function-test [flags], or cortex request-sync [flags]; run cortex <process> -h for the flags")
 		return 2
 	}
 	fs := flag.NewFlagSet("cortex query", flag.ContinueOnError)

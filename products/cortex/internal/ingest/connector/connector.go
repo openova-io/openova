@@ -1,6 +1,7 @@
 // Package connector holds the rules of the connectors that fetch from outside the cluster and
-// the Git connector. Only the fetch Job runs a fetch (cmd/cortex-fetch); the query and index
-// processes use this package to check a source's definition and never dial out with it.
+// the Git connector; the web connector (internal/ingest/web) fetches under the same rules. Only
+// the fetch Job runs a fetch (cmd/cortex-fetch); the query and index processes use this package
+// to check a source's definition and never dial out with it.
 //
 // The rules, each of which a refusal names:
 //
@@ -241,6 +242,13 @@ func NewFence(cidrs ...string) (*Fence, error) {
 		f.refused = append(f.refused, p.Masked())
 	}
 	return f, nil
+}
+
+// WithResolver returns a copy of f that resolves hosts with resolve and admits, before the
+// ranges, an address admit admits: the injected dialer of a test that serves a source on its own
+// loopback server under a DNS name. The fetch Job never calls it.
+func (f *Fence) WithResolver(resolve func(ctx context.Context, host string) ([]netip.Addr, error), admit func(netip.Addr) bool) *Fence {
+	return &Fence{refused: f.refused, resolve: resolve, allow: admit}
 }
 
 // Check refuses an address that is not a public unicast address or is in a cluster range.
