@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T15:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-13T16:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
-| [#9948](https://github.com/openova-io/openova/issues/9948) | CLD-175 NodePool definition with its two Compositions | Other |
 | [#9953](https://github.com/openova-io/openova/issues/9953) | BSS-201 Collector interface and registry; the existing collector behind it | Other |
 | [#9963](https://github.com/openova-io/openova/issues/9963) | CMP-076 Delete the parent's enforce patch | Other |
 | [#9968](https://github.com/openova-io/openova/issues/9968) | PRD-307 The release train switches transcription on and declares model-transcrip | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10433](https://github.com/openova-io/openova/issues/10433) | MIG-102 Definitions, chart skeleton, Blueprint file | Other |
 | [#10446](https://github.com/openova-io/openova/issues/10446) | INF-340 Console: ownership and inventory health | Other |
 | [#10449](https://github.com/openova-io/openova/issues/10449) | INF-330 Account source on by default, coverage rule; flip INF-G04 | Other |
+| [#10454](https://github.com/openova-io/openova/issues/10454) | BSS-160 The platform collector meters a virtual machine Application | Other |
+| [#10455](https://github.com/openova-io/openova/issues/10455) | SEC-252 A secondary region's issuers are signed by the primary | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T15:56 | [#10453](https://github.com/openova-io/openova/pull/10453) | #7087 | docs(ledger): plan update |
+| 2026-12-13T15:51 | [#10452](https://github.com/openova-io/openova/pull/10452) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:13 | [#10451](https://github.com/openova-io/openova/pull/10451) | #7087 | docs(ledger): plan update |
 | 2026-12-13T15:02 | [#10448](https://github.com/openova-io/openova/pull/10448) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:56 | [#10445](https://github.com/openova-io/openova/pull/10445) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T15:13 | [#10398](https://github.com/openova-io/openova/pull/10398) | #10397 | refactor(organization-controller): read the committed offer  |
 | 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
 | 2026-12-13T11:19 | [#10395](https://github.com/openova-io/openova/pull/10395) | #10394 | refactor(catalyst-chart): remove the old gateway from the um |
-| 2026-12-13T10:15 | [#10393](https://github.com/openova-io/openova/pull/10393) | #7087 | docs(ledger): plan update |
-| 2026-12-13T10:17 | [#10392](https://github.com/openova-io/openova/pull/10392) | #10351 | fix(tests): a Workspace template with a placeholder name is  |
 
 ---
 
