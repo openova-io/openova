@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T18:00:04Z` |
+| Last refreshed | `2026-12-13T18:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T18:14 | [#10471](https://github.com/openova-io/openova/pull/10471) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:49 | [#10470](https://github.com/openova-io/openova/pull/10470) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:27 | [#10467](https://github.com/openova-io/openova/pull/10467) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T16:09 | [#10427](https://github.com/openova-io/openova/pull/10427) | #10426 | refactor(k8s-ws-proxy): the exec proxy accepts the access ce |
 | 2026-12-13T13:17 | [#10425](https://github.com/openova-io/openova/pull/10425) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
-| 2026-12-13T14:39 | [#10423](https://github.com/openova-io/openova/pull/10423) | #10421 | docs(ledger): result of the spike ACC-221, RDP with a checke |
 
 ---
 
