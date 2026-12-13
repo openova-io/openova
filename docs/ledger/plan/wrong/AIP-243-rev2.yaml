@@ -1,0 +1,33 @@
+schema: openova.io/plan-wrong/v1
+id: AIP-243
+ticket_rev: 2
+base_commit: 4f54d578093d3b35af8ff976d96f7d28e5946bd8
+stage: check
+ref: tree-guards
+command: |
+    bash scripts/check-upstream-literals.sh
+expected: |
+    the check finishes green
+actual: |
+    tree-guards on head e9b19fb7ef of pull request 10340: failure in 33m24s at the step
+    'upstream-literals | No scope holds more source addresses than its baseline'.
+    The same step run on that head prints:
+    infra=17
+    kit=5
+    charts=149
+    api=9
+    controllers=8
+    console=15
+    blueprints=7
+    check-upstream-literals: note: api is below its baseline of 10. Lower the baseline in the same change: bash scripts/check-upstream-literals.sh --write-baseline
+    check-upstream-literals: note: controllers is below its baseline of 9. Lower the baseline in the same change: bash scripts/check-upstream-literals.sh --write-baseline
+    check-upstream-literals: FAIL charts: 149 lines, the baseline allows 148. List them: bash scripts/check-upstream-literals.sh --list charts
+    check-upstream-literals: a source address is an input of the Sovereign, not a literal in the code
+    The line above the baseline is the catalog seed entry of bp-agents-service-management that
+    scripts/generate-catalog.py writes: products/catalyst/chart/templates/catalog-seed/blueprints.yaml:114
+    'url: oci://ghcr.io/openova-io'. Passing needs charts=149 in scripts/upstream-literals-baseline.txt,
+    as INF-240, SVC-330 and AIP-226 did for their new Blueprint; --write-baseline refuses to raise a
+    number, and field 14 does not allow scripts/upstream-literals-baseline.txt (stop condition 2).
+    tree-guards is red a second time (stop condition 4): the first time, at head a8874f2116, the
+    no-new-polling step failed and hid this step; that was repaired in e9b19fb7ef.
+reported_at: 2026-12-13T05:39:10Z
