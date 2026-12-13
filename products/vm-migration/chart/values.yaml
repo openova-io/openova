@@ -1,0 +1,31 @@
+registryHost: ""              # string, required. The Sovereign's own registry host; ${LOCAL_REGISTRY_HOST} in the HelmRelease.
+writerRegion: ""              # string, required. Region code of the cluster this release runs in.
+sovereignFQDN: ""             # string, required. ${SOVEREIGN_FQDN}. Used in the source attribute of events.
+events:
+  natsURL: ""                 # string, required. Address of the one event stream, the value the Organization controller's
+                              #   Deployment already receives.
+images:
+  controller: ""              # string, required, by digest. Written by the release train.
+  worker: ""                  # string, required, by digest.
+  relay: ""                   # string, required, by digest.
+worker:
+  deadlineSeconds: 86400      # integer. activeDeadlineSeconds of a worker Job.
+  pool: migration             # string. Value of node label catalyst.openova.io/pool the workers select.
+landing:                      # Supplied by the pack overlay through the optional ConfigMap provider-values-vm-migration
+                              #   (the pack's provider values). The chart never receives a provider name.
+  enabled: false              # boolean. false: every plan of route cloud-server gets concern RouteNotOffered.
+  moduleSource: ""            # string. Module address of the pack's day2/virtualmachine unit module, in the form the pack's
+                              #   own Compositions use.
+  varFiles: []                # list. The varFiles of the pack's virtualmachine-native Composition, verbatim.
+  volumeMode: Block           # string. Enum Block | Filesystem. How a worker receives a target disk.
+  maxDisksPerWorker: 0        # integer >= 0. Volumes one worker node can hold beside its own. 0 with enabled true is refused at start.
+  firmware: [bios]            # list of string, subset of bios, efi. Firmware the pack can boot a landed volume with.
+  fixedAddress: true          # boolean. true: the pack honours private_address; a differing output fails the machine.
+  securityGroupIds: []        # list of string. Installation value: security groups of every landed port.
+  rehearsalSubnetId: ""       # string. Installation value: an isolated subnet for rehearsals. "" = rehearsal not offered.
+  rehearsalCidr: ""           # string. The range of that subnet. Required when rehearsalSubnetId is set.
+  applyTimeoutSeconds: 1800   # integer. How long the controller waits for a landing Workspace at one stage.
+validation:
+  databaseNamePattern: "(?i)(sql|ora|db|pg|mongo)"   # string, RE2.
+snapshots:
+  staleAfterMinutes: 120      # integer. Worker snapshots older than this with no running Job are removed and alerted.

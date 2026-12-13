@@ -1,0 +1,20 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-vm-migration
+spec:
+  version: 0.1.0
+  class: infrastructure
+  lifecycle: experimental
+  # unlisted keeps it out of the catalogue a User picks from while the chart holds only the five
+  # definitions of a migration (chart/crds) and no controller: an install could accept a plan and
+  # never act on it.
+  visibility: unlisted
+  card:
+    title: Virtual machine migration
+    summary: Moves virtual machines from VMware into the Sovereign's cloud with their addresses.
+  manifests:
+    chart: bp-vm-migration
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}

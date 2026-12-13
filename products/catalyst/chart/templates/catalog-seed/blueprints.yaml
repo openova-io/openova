@@ -5055,6 +5055,38 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-vm-migration
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: infrastructure
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Virtual machine migration
+    summary: Moves virtual machines from VMware into the Sovereign's cloud with their addresses.
+  manifests:
+    chart: bp-vm-migration
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-vm-migration
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-vpa
   labels:
     catalyst.openova.io/managed-by: catalog-seed

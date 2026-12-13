@@ -1,0 +1,13 @@
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders nothing (its five
+# definitions sit in crds/), so the guard renders it a second time with these values and its
+# definitions, and scans that render for a NodePort. The values are those of ci/test-values.yaml,
+# so the render still succeeds once templates that require them arrive.
+registryHost: registry.example.test
+writerRegion: region-a
+sovereignFQDN: sov.example.test
+events:
+  natsURL: nats://nats.example.test:4222
+images:
+  controller: registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  worker: registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  relay: registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000

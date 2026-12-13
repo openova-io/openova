@@ -1,0 +1,108 @@
+# The worked example of the design: one vCenter provider, its network and
+# storage maps, a warm plan of two machines and one run of it. Every object
+# must pass the generated definitions in chart/crds (crd_validation_test.go).
+apiVersion: migration.openova.io/v1alpha1
+kind: SourceProvider
+metadata:
+  name: dc1
+  namespace: vm-migration-system
+spec:
+  type: vsphere
+  url: https://vcenter.example.test/sdk
+  thumbprint: "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD"
+  credentials:
+    name: dc1
+    epoch: 1
+  readPath: vddk
+  diskLibrary:
+    image: harbor.sov.example.test/private/vddk@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  limits:
+    connectionsPerHost: 2
+    machinesInFlight: 4
+  networkCIDRs:
+    - 192.0.2.10/32
+    - 192.0.2.64/27
+---
+apiVersion: migration.openova.io/v1alpha1
+kind: NetworkMap
+metadata:
+  name: dc1-prod
+  namespace: vm-migration-system
+spec:
+  provider: dc1
+  map:
+    - source:
+        id: dvportgroup-88
+        name: VLAN210-APP
+      destination:
+        type: extension
+        extensionRef: vlan210
+    - source:
+        id: network-1021
+        name: VLAN300-DB
+      destination:
+        type: subnet
+        subnetId: 11111111-2222-3333-4444-555555555555
+        cidr: 10.30.0.0/24
+---
+apiVersion: migration.openova.io/v1alpha1
+kind: StorageMap
+metadata:
+  name: dc1-default
+  namespace: vm-migration-system
+spec:
+  provider: dc1
+  map:
+    - source:
+        id: datastore-55
+        name: vsan-prod
+      destination:
+        storageClass: evs-ssd
+---
+apiVersion: migration.openova.io/v1alpha1
+kind: MigrationPlan
+metadata:
+  name: app-tier-1
+  namespace: vm-migration-system
+spec:
+  provider: dc1
+  target:
+    route: cloud-server
+    region: region-a
+    organization: acme
+  map:
+    network: dc1-prod
+    storage: dc1-default
+  type: warm
+  warm:
+    precopyIntervalMinutes: 30
+    lagAlarmFactor: 3
+  shutdownGraceSeconds: 300
+  vms:
+    - id: vm-4711
+      name: app01
+      flavor: example.xlarge.8
+      group: app
+      probes: [22, 443]
+    - id: vm-4712
+      name: app02
+      flavor: example.xlarge.8
+      group: app
+      probes: [22, 443]
+  hooks:
+    - name: smoke
+      phase: PostCutover
+      image: harbor.sov.example.test/acme/smoke@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      args: [--suite, app]
+      scope: PerMigration
+      timeoutSeconds: 900
+      onFailure: Abort
+---
+apiVersion: migration.openova.io/v1alpha1
+kind: Migration
+metadata:
+  name: app-tier-1-run1
+  namespace: vm-migration-system
+spec:
+  plan: app-tier-1
+  cutover: "2026-12-05T21:00:00Z"

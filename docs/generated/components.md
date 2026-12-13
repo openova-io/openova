@@ -123,4 +123,4 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/openova-flow | - | - | - | - |
 | products/openova-mcp | bp-openova-mcp | bp-openova-mcp | unlisted | 13d |
 | products/ops-records | bp-ops-records | bp-ops-records | unlisted | 83 |
-| products/vm-migration | - | - | - | - |
+| products/vm-migration | bp-vm-migration | bp-vm-migration | unlisted | - |
