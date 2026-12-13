@@ -1,0 +1,4 @@
+# The values of the chart once build-bp-fingate.yaml has pinned the image tag on main: the chart
+# takes no other value. Read by chart/tests/*.sh.
+image:
+  tag: "0000000"

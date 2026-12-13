@@ -522,6 +522,39 @@ func TestProfilesSecurity(t *testing.T) {
 	}
 }
 
+// TestOpenBaoAddress: the registrar reaches OpenBao at the platform's in-cluster address, plain http
+// to a Service of the cluster, or over https anywhere; plain http to any other host, an address
+// with a path and an address without a host are refused with the reason.
+func TestOpenBaoAddress(t *testing.T) {
+	for _, ok := range []string{
+		"http://openbao.openbao.svc.cluster.local:8200",
+		"http://openbao.openbao.svc:8200/",
+		"https://openbao.openbao.svc:8200",
+		"https://bao.bank.example",
+	} {
+		if err := openbaoAddress("openbao-url", ok); err != nil {
+			t.Errorf("%s is refused: %v", ok, err)
+		}
+	}
+	for _, c := range []struct{ value, want string }{
+		{"http://bao.bank.example:8200", `--openbao-url "http://bao.bank.example:8200" is plain http to bao.bank.example, which is not a Service of the cluster`},
+		{"http://openbao.openbao.svc.example", "is plain http to openbao.openbao.svc.example, which is not a Service"},
+		{"http://10.0.0.7:8200", "is plain http to 10.0.0.7, which is not a Service"},
+		{"http://openbao.openbao.svc.cluster.local:8200/v1", `--openbao-url "http://openbao.openbao.svc.cluster.local:8200/v1" has a path`},
+		{"https://bao.bank.example/v1/pki", "has a path"},
+		{"https://bao.bank.example?x=1", "has a path"},
+		{"http://", `--openbao-url "http://" has no host`},
+		{"https://:8200", "has no host"},
+		{"", `--openbao-url "" has no host`},
+		{"ftp://openbao.openbao.svc", "is neither https nor http to a Service of the cluster"},
+	} {
+		err := openbaoAddress("openbao-url", c.value)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: error %v, want %q", c.value, err, c.want)
+		}
+	}
+}
+
 // TestRegistrarRefusesABadStart: a start with a missing or unreadable file stops with an error.
 func TestRegistrarRefusesABadStart(t *testing.T) {
 	dir := t.TempDir()
@@ -550,14 +583,17 @@ func TestRegistrarRefusesABadStart(t *testing.T) {
 		{"a period of passes", map[string]string{"--sweep": "1m"}, nil, "flag provided but not defined: -sweep"},
 		{"no validity", map[string]string{"--ttl": "0s"}, nil, "--ttl 0s is not a positive time"},
 		{"validity above the role", map[string]string{"--ttl": "8761h"}, nil, "--ttl 8761h0m0s is above 8760h0m0s, the longest lifetime of a partner certificate"},
-		{"plain OpenBao", map[string]string{"--openbao-url": "http://bao.bank.example"}, nil, `--openbao-url "http://bao.bank.example" is not an https address without a path`},
-		{"OpenBao with a path", map[string]string{"--openbao-url": "https://bao.bank.example/v1"}, nil, `--openbao-url "https://bao.bank.example/v1" is not`},
-		{"OpenBao without a host", map[string]string{"--openbao-url": "https://"}, nil, `--openbao-url "https://" is not`},
+		{"plain OpenBao", map[string]string{"--openbao-url": "http://bao.bank.example"}, nil, `--openbao-url "http://bao.bank.example" is plain http to bao.bank.example, which is not a Service of the cluster`},
+		{"OpenBao with a path", map[string]string{"--openbao-url": "https://bao.bank.example/v1"}, nil, `--openbao-url "https://bao.bank.example/v1" has a path`},
+		{"OpenBao without a host", map[string]string{"--openbao-url": "https://"}, nil, `--openbao-url "https://" has no host`},
 		{"no token file", map[string]string{"--openbao-token-file": absent}, nil, "no such file"},
 		{"OpenBao authority without a certificate", map[string]string{"--openbao-ca-file": noPEM}, nil, "nopem holds no PEM certificate"},
 		{"OpenBao authority absent", map[string]string{"--openbao-ca-file": absent}, nil, "no such file"},
 		{"empty database address", map[string]string{"--database-url-file": empty}, nil, "--database-url-file " + empty + " is empty"},
 		{"no database address", map[string]string{"--database-url-file": absent}, nil, "no such file"},
+		{"two database sources", map[string]string{"--database-dir": dir}, nil, "exactly one of --database-url-file and --database-dir is required"},
+		{"no database source", map[string]string{"--database-url-file": ""}, nil, "required: --database-url-file or --database-dir\n"},
+		{"a binding without its keys", map[string]string{"--database-url-file": "", "--database-dir": absent}, nil, "no readable key type"},
 		{"bad health address", map[string]string{"--health-listen": "127.0.0.1:99999"}, nil, "invalid port"},
 	}
 	for _, c := range cases {
@@ -590,7 +626,7 @@ func TestRegistrarRefusesABadStart(t *testing.T) {
 	}
 	out := newLines()
 	if code := run(context.Background(), nil, out, deps{}); code != 2 || !strings.Contains(out.text(),
-		"required: --database-url-file, --namespace, --profiles-dir, --openbao-url, --openbao-token-file\n") {
+		"required: --database-url-file or --database-dir, --namespace, --profiles-dir, --openbao-url, --openbao-token-file\n") {
 		t.Errorf("no flags: exit %d\n%s", code, out.text())
 	}
 	out = newLines()

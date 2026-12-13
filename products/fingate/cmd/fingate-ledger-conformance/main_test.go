@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -114,6 +115,59 @@ func TestUntrustedCertificateFails(t *testing.T) {
 	}
 	if !strings.Contains(out, "FAIL capabilities: ") {
 		t.Fatalf("the capabilities check did not fail:\n%s", out)
+	}
+}
+
+// TestVerdictLine: the pass line is printed last on a pass, the fail line last on a failed check
+// and on a run that could not start, and neither without the flags.
+// failedNames lists the checks a run printed as FAIL, in order, and the number of checks it ran.
+func failedNames(out string) ([]string, int) {
+	var names []string
+	passed, total := 0, -1
+	for _, l := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(l, "FAIL "); ok {
+			name, _, _ := strings.Cut(rest, ": ")
+			names = append(names, name)
+		}
+		_, _ = fmt.Sscanf(l, "checks passed: %d/%d", &passed, &total) // the summary line alone matches
+	}
+	return names, total
+}
+
+// TestVerdictLine holds the verdict line to the runbook's form "FUNCTION-TEST <pass|fail>
+// <blueprint name> <one-line reason>": the line given, then the reason of the run, printed last.
+func TestVerdictLine(t *testing.T) {
+	lines := []string{"--pass-line", "FUNCTION-TEST pass kit ", "--fail-line", "FUNCTION-TEST fail kit "}
+	addr, _ := tlsLedger(t)
+	failing := []string{"--target", addr, "--fixture", fixtureFile(t), "--timeout", "20s"}
+	_, failedOut, _ := runCmd(failing...)
+	names, total := failedNames(failedOut)
+	if len(names) == 0 || total < len(names) {
+		t.Fatalf("the failing run printed no FAIL line or no count of checks:\n%s", failedOut)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		tail string
+	}{
+		{"pass", []string{"--target", "inmemory"}, 0,
+			"operations called: 14/14\nFUNCTION-TEST pass kit all 41 checks passed, 14 of 14 operations called\n"},
+		{"failed check", failing, 1, fmt.Sprintf("\nFUNCTION-TEST fail kit %d of %d checks failed: %s\n", len(names), total, strings.Join(names, ", "))},
+		{"could not start", []string{"--target", "127.0.0.1:1"}, 2,
+			"FUNCTION-TEST fail kit the run could not start: --fixture is required unless the target is inmemory\n"},
+	} {
+		code, out, errOut := runCmd(append(append([]string{}, lines...), tc.args...)...)
+		if code != tc.code || !strings.HasSuffix(out, tc.tail) || strings.Count(out, "FUNCTION-TEST") != 1 {
+			t.Errorf("%s: exit %d, want %d and an output ending %q\n%s%s", tc.name, code, tc.code, tc.tail, out, errOut)
+		}
+	}
+	if code, out, _ := runCmd("--pass-line", "FUNCTION-TEST pass kit", "--target", "inmemory"); code != 0 ||
+		!strings.HasSuffix(out, "\nFUNCTION-TEST pass kit all 41 checks passed, 14 of 14 operations called\n") {
+		t.Errorf("a line without a trailing space: exit %d, output\n%s", code, out)
+	}
+	if code, out, _ := runCmd("--target", "inmemory"); code != 0 || strings.Contains(out, "FUNCTION-TEST") {
+		t.Errorf("no verdict flags: exit %d, output\n%s", code, out)
 	}
 }
 

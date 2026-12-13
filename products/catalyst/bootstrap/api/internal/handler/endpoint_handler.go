@@ -61,6 +61,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 )
 
 // ── Wire shapes (mirror docs/api/catalyst-api-openapi.yaml) ─────────
@@ -752,15 +753,14 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	if err := binding.Write(obj.Object, bindings); err != nil {
 		return nil, "", &refError{Status: http.StatusInternalServerError, Code: "create-failed", Message: err.Error()}
 	}
-	// The Blueprint CR's own spec.version (validateInstallRefs), falling back to the catalog projection.
-	binding.StampVersion(obj, refs.BlueprintVersion, bpDoc.Version)
+	binding.StampVersion(obj, refs.BlueprintVersion, bpDoc.Version) // the Blueprint CR's own spec.version (validateInstallRefs), else the catalog projection
 	if len(dependsOnEntries) > 0 {
 		_ = unstructured.SetNestedSlice(obj.Object, dependsOnEntries, "spec", "dependsOn")
 	}
-	// The dry check, the one commit of the consumer, its new backing Applications and the Context of each
-	// reused instance (CTL-162) on exactly the mark the check read, then the shared sections (binding.AddConsumer).
-	o, err := binding.AddConsumer(ctx, h.appIntent, d, h.endpointDeps.CapabilityIndex, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...),
-		edits, rejection != nil, chartVersion, intentAuthor(ctx), gitwrite.ViaAPI)
+	// The passthrough hosts in the Organization's file first, then the dry check, the one commit of the consumer, its new backing Applications and the Context of each reused instance (CTL-162) on exactly the mark the check read, then the shared sections (binding.AddConsumer).
+	o, err := passthrough.Install(ctx, h.orgIntent, refs.Org, bpDoc.Endpoints, intentAuthor(ctx), func() (intent.Outcome, error) {
+		return binding.AddConsumer(ctx, h.appIntent, d, h.endpointDeps.CapabilityIndex, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), edits, rejection != nil, chartVersion, intentAuthor(ctx), gitwrite.ViaAPI)
+	})
 	if r := (*binding.Refusal)(nil); errors.As(err, &r) {
 		return nil, "", &refError{Status: r.Status, Code: r.Code, Message: r.Message}
 	}
