@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T10:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T10:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9868](https://github.com/openova-io/openova/issues/9868) | SOV-240 The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | Other |
 | [#9870](https://github.com/openova-io/openova/issues/9870) | BSS-131 The engine books model usage events | Other |
 | [#9874](https://github.com/openova-io/openova/issues/9874) | CTL-195 Entitlement decisions arrive as events | Other |
 | [#9879](https://github.com/openova-io/openova/issues/9879) | SOV-724 Kubernetes 1.35 with the feature gates of the agent substrate | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10387](https://github.com/openova-io/openova/issues/10387) | AIP-190 Delete credential seeding and refresh outside Axon | Other |
 | [#10391](https://github.com/openova-io/openova/issues/10391) | CTL-802 Promotion: a writer lease on the witness and a one-commit writer value | Other |
 | [#10394](https://github.com/openova-io/openova/issues/10394) | AIP-185 Remove the old gateway from the umbrella chart's policies | Other |
+| [#10397](https://github.com/openova-io/openova/issues/10397) | BSS-103 The organization-controller reads the committed offer | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:15 | [#10393](https://github.com/openova-io/openova/pull/10393) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:17 | [#10392](https://github.com/openova-io/openova/pull/10392) | #10351 | fix(tests): a Workspace template with a placeholder name is  |
 | 2026-12-13T09:26 | [#10390](https://github.com/openova-io/openova/pull/10390) | #7087 | docs(ledger): plan update |
@@ -324,6 +325,7 @@ flowchart LR
 | 2026-12-13T09:25 | [#10373](https://github.com/openova-io/openova/pull/10373) | #10372 | refactor(catalyst-api): the console sidebar overrides are a  |
 | 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
 | 2026-12-13T08:15 | [#10370](https://github.com/openova-io/openova/pull/10370) | #10368 | refactor(chargeback): every usage line carries a neutral met |
+| 2026-12-13T10:38 | [#10369](https://github.com/openova-io/openova/pull/10369) | #10365 | feat(machines): the sources declared and cloud-account, the  |
 | 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:57 | [#10366](https://github.com/openova-io/openova/pull/10366) | #10363 | feat(librechat): chat forwards the user token to cortex (PRD |
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:24 | [#10354](https://github.com/openova-io/openova/pull/10354) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:11 | [#10353](https://github.com/openova-io/openova/pull/10353) | #7087 | docs(ledger): plan update |
-| 2026-12-12T16:01 | [#10352](https://github.com/openova-io/openova/pull/10352) | #7087 | docs(ledger): plan update |
-| 2026-12-13T07:49 | [#10351](https://github.com/openova-io/openova/pull/10351) | #10350 | feat(huawei): the native firewall unit module for the refere |
 
 ---
 
