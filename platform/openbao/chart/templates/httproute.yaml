@@ -136,10 +136,96 @@ The catch-all rule of gateway.path stays the last rule.
               type: ReplaceFullPath
               replaceFullPath: "/ui/"
             statusCode: 302
+{{- /*
+SEC-252: in the primary region, the peers' logins and the root's
+sign-intermediate are served on this region's own name bao-<region>.<pki.domain>
+(the route below) and not on the public name: the same 302 to /ui/.
+*/}}
+{{- $pt := include "openbao.peerTrust" . | fromJson }}
+{{- $pki := include "openbao.pki" . | fromJson }}
+{{- $domain := (.Values.pki | default dict).domain | default "" | toString | trim }}
+{{- if and $pt.peers $pki.enabled $pki.primary (ne $domain "") }}
+    - matches:
+{{- range $pt.peers }}
+        - path:
+            type: PathPrefix
+            value: {{ printf "/v1/auth/jwt-pki-%s" . | quote }}
+{{- end }}
+        - path:
+            type: PathPrefix
+            value: "/v1/pki-root/root/sign-intermediate"
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            hostname: {{ .Values.gateway.host | quote }}
+            port: 443
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: "/ui/"
+            statusCode: 302
+{{- end }}
     - matches:
         - path:
             type: PathPrefix
             value: {{ .Values.gateway.path | default "/" | quote }}
+      backendRefs:
+        - name: {{ .Values.gateway.backendService | default (ternary .Release.Name (printf "%s-openbao" .Release.Name) (contains "openbao" .Release.Name)) | quote }}
+          port: {{ .Values.gateway.backendPort | default 8200 }}
+{{- end }}
+{{- end }}
+{{- /* SEC-252 — this region's own name bao-<region>.<pki.domain> (spike SEC-251):
+the paths over which the regions of one Sovereign sign each other's
+intermediates, and nothing else. Every such region serves its identity keys
+(the primary region checks a peer's token against them); the primary region
+also serves the login of each peer (auth/jwt-pki-<peer>) and the root's
+sign-intermediate. Exact paths and no catch-all: the UI and every other path
+stay on gateway.host. It renders only where this region has peers, the PKI
+is on and pki.domain names the Sovereign, and this region either signs (the
+primary) or has its intermediates signed (bootstrap remote). Each region
+routes its own name only: the label edge-scope=region tells guard edge-hosts
+that the other region does not serve it, by design. The DNS record of the
+name points at this region's own edge (bp-powerdns zone-bootstrap). */ -}}
+{{- if and .Values.gateway .Values.gateway.enabled }}
+{{- $pt := include "openbao.peerTrust" . | fromJson }}
+{{- $pki := include "openbao.pki" . | fromJson }}
+{{- $boot := include "openbao.bootstrap" . | fromJson }}
+{{- $domain := (.Values.pki | default dict).domain | default "" | toString | trim }}
+{{- $signer := and $pki.enabled $pki.primary (ne $domain "") }}
+{{- if and $pt.peers (ne $domain "") (or $signer $boot.remote) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "%s-region" (.Values.gateway.name | default "openbao") | quote }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao
+    catalyst.openova.io/edge-scope: region
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.parentRef.name | default "cilium-gateway" | quote }}
+      namespace: {{ .Values.gateway.parentRef.namespace | default "kube-system" | quote }}
+      {{- with .Values.gateway.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
+  hostnames:
+    - {{ printf "bao-%s.%s" $pt.self $domain | quote }}
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /v1/identity/oidc/.well-known/keys
+        {{- if $signer }}
+        {{- range $pt.peers }}
+        - path:
+            type: Exact
+            value: {{ printf "/v1/auth/jwt-pki-%s/login" . | quote }}
+        {{- end }}
+        - path:
+            type: Exact
+            value: /v1/pki-root/root/sign-intermediate
+        {{- end }}
       backendRefs:
         - name: {{ .Values.gateway.backendService | default (ternary .Release.Name (printf "%s-openbao" .Release.Name) (contains "openbao" .Release.Name)) | quote }}
           port: {{ .Values.gateway.backendPort | default 8200 }}

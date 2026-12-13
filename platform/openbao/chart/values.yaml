@@ -482,13 +482,19 @@ restoreDrill:
 # fingate-partner, puts the caller's namespace in the names it allows, and
 # fingate-api trusts that intermediate alone for partner certificates.
 #
-# A secondary region renders nothing that needs the primary region's OpenBao:
-# no pki-root/, and the Job and role pki-bootstrap there hold no PKI step or
-# grant (only the SSH authority of engines.ssh). It gets pki/ and pki-partner/,
-# their roles and role cert-manager-pki, but neither holds an intermediate, so
-# OpenBao refuses every signing request there. Signing a secondary region's intermediate with
-# the primary's root needs a path between the regions that is not decided yet;
-# a later package adds it. The kit switches the PKI on (slot 08).
+# A secondary region has no pki-root/. It gets pki/ and pki-partner/, their
+# roles and role cert-manager-pki; SEC-252: when pki.primaryRegion is one of
+# its peers (peerTrust), Job openbao-pki-bootstrap there makes the key and
+# signing request of each intermediate in this region, logs in at the primary
+# region's OpenBao over https://bao-<primaryRegion>.<domain> on mount
+# jwt-pki-<this region> with this region's identity token (audience
+# openbao-pki, 5 minutes), has the root sign the request (one use, 5 minutes,
+# this region's two names only) and sets the signed certificate and the default
+# issuer here. The primary region's reconciler writes that mount, its role
+# pki-sign and policy pki-sign-intermediate-<peer> for every peer; the mount
+# checks the token with the peer's keys at https://bao-<peer>.<domain>. Without
+# a known primary peer a secondary region signs nothing, and OpenBao refuses
+# every signing request there. The kit switches the PKI on (slot 08).
 pki:
   enabled: false
   # primary or secondary; the kit sets SOVEREIGN_REGION_ROLE. With enabled,
@@ -497,6 +503,10 @@ pki:
   # The Sovereign's domain, in the common names of the root and the
   # intermediate; the kit sets SOVEREIGN_FQDN. Empty: the Job ends with an error.
   domain: ""
+  # SEC-252: the region id (as in peerTrust.regions) of the region that holds
+  # the root; the kit sets SOVEREIGN_PRIMARY_REGION. Read in a secondary region
+  # only; empty or not a peer: that region's intermediates are not signed.
+  primaryRegion: ""
 
 # ─── G91.openbao (#2655) SSO opt-in ───────────────────────────────────────
 # Per SECURITY.md §6.3 every Application Blueprint declares SSO support

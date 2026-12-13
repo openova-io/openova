@@ -21,9 +21,11 @@ ECDSA, Ed25519); ECDSA P-256 is the one to ask for
 (privateKey: {algorithm: ECDSA, size: 256}).
 
 Not for public names: Gateway certificates come from the ACME issuers of
-clusterissuers.yaml. In a secondary region pki/ holds no intermediate yet
-(bp-openbao values §pki), so OpenBao refuses the requests of both issuers
-there.
+clusterissuers.yaml. In a secondary region (SEC-252) pki/ holds that
+region's own intermediate, signed by the root in the primary region's
+OpenBao (bp-openbao values §pki, templates/pki-bootstrap-job.yaml), so both
+issuers sign there under the same root; until that intermediate is set,
+OpenBao refuses their requests.
 */ -}}
 {{- $server := "http://openbao.openbao.svc.cluster.local:8200" }}
 {{- range $name, $path := dict "openbao-internal" "pki/sign/internal-server" "sovereign-mesh-ca" "pki/sign/mesh" }}

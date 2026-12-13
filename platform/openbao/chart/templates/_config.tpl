@@ -605,7 +605,14 @@ The Job also lists issuers/ of both mounts; the PKI engine serves that list
 without a token check (OpenBao 2.7.2 builtin/logical/pki/backend.go, the
 Unauthenticated paths), so it needs no grant here. SEC-310: with engines.ssh,
 in every region, also ssh/config/ca, which it reads to learn whether this
-region's SSH authority exists and writes once to make it. */ -}}
+region's SSH authority exists and writes once to make it. SEC-252: in a
+secondary region whose primary is a peer (bootstrap remote), the key and
+signing request and the signed certificate of pki/ and pki-partner/ (the
+first issuer set in an empty mount is its default, as in the primary region),
+and the read that mints
+this region's identity token for audience openbao-pki, which the primary
+region's mount jwt-pki-<this region> takes. Nothing of pki-root/: the root
+signs in the primary region, under that region's own grant. */ -}}
 {{- define "openbao.policy.pki-bootstrap" -}}
 {{- if .boot.pki -}}
 {{- range list "pki-root/root/generate/internal" "pki-root/root/sign-intermediate" "pki/intermediate/generate/internal" "pki/intermediate/set-signed" "pki-partner/intermediate/generate/internal" "pki-partner/intermediate/set-signed" -}}
@@ -614,12 +621,40 @@ path "{{ . }}" {
 }
 {{ end -}}
 {{- end -}}
+{{- if .boot.remote -}}
+{{- range list "pki/intermediate/generate/internal" "pki/intermediate/set-signed" "pki-partner/intermediate/generate/internal" "pki-partner/intermediate/set-signed" -}}
+path "{{ . }}" {
+  capabilities = ["create", "update"]
+}
+{{ end -}}
+path "identity/oidc/token/openbao-pki" {
+  capabilities = ["read"]
+}
+{{ end -}}
 {{- if .boot.ssh -}}
 path "ssh/config/ca" {
   capabilities = ["create", "update", "read"]
 }
 {{ end -}}
 {{- end -}}
+
+{{- /* SEC-252 — the grant of a login on jwt-pki-<peer> in the primary region:
+the root signs a signing request whose name is one of that peer's two
+intermediates ("<domain> <peer> intermediate" and "<domain> <peer> partner
+intermediate"), for exactly the intermediate lifetime. Any other parameter is
+refused (allowed_parameters), so neither another name, nor a longer life, nor
+the signing request's own values (use_csr_values), nor name constraints or
+alternative names can be asked for. */ -}}
+{{- define "openbao.policy.pki-sign-intermediate" -}}
+path "pki-root/root/sign-intermediate" {
+  capabilities = ["update"]
+  allowed_parameters = {
+    "csr" = []
+    "common_name" = [{{ printf "%s %s intermediate" .domain .peer | quote }}, {{ printf "%s %s partner intermediate" .domain .peer | quote }}]
+    "ttl" = [{{ .ttl | quote }}]
+  }
+}
+{{ end -}}
 
 {{- /* SEC-250 — the PKI of this region, from the value `pki`, as JSON:
 enabled (pki.enabled and kubernetesAuth.enabled), primary (pki.regionRole is
@@ -641,14 +676,24 @@ its own. */ -}}
 {{- /* SEC-310 — what Job openbao-pki-bootstrap does in this region, as JSON: pki
 (the root and the intermediate: the PKI on, primary region) and ssh (this
 region's SSH authority: engines.ssh and kubernetesAuth.enabled, every region).
-The Job, its role and its policy pki-bootstrap render when either is true. */ -}}
+SEC-252: remote (the PKI on, secondary region, and pki.primaryRegion is one of
+this region's peers): the Job makes this region's intermediates and has the
+primary region's root sign them over bao-<primary>.<pki.domain>; primary is
+that region's id. A secondary region whose primary is not a known peer, or
+with no pki.domain to address it by, signs nothing. The Job, its role and its
+policy pki-bootstrap render when any of the three is true. */ -}}
 {{- define "openbao.bootstrap" -}}
 {{- $pki := include "openbao.pki" . | fromJson -}}
+{{- $pt := include "openbao.peerTrust" . | fromJson -}}
+{{- $prim := (.Values.pki | default dict).primaryRegion | default "" | toString | trim -}}
+{{- $dom := (.Values.pki | default dict).domain | default "" | toString | trim -}}
 {{- $p := false -}}
 {{- if and $pki.enabled $pki.primary }}{{ $p = true }}{{ end -}}
+{{- $r := false -}}
+{{- if and $pki.enabled (not $pki.primary) (has $prim $pt.peers) (ne $dom "") }}{{ $r = true }}{{ end -}}
 {{- $s := false -}}
 {{- if and (hasKey (.Values.engines | default dict) "ssh") (.Values.kubernetesAuth | default dict).enabled }}{{ $s = true }}{{ end -}}
-{{- dict "pki" $p "ssh" $s "render" (or $p $s) | toJson -}}
+{{- dict "pki" $p "remote" $r "primary" $prim "ssh" $s "render" (or $p $r $s) | toJson -}}
 {{- end -}}
 
 {{- /*
@@ -1114,6 +1159,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
 {{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
+{{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (printf "http://%s:8200" (index $pt.hosts $self)))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
@@ -1132,6 +1178,14 @@ and only policy sovereign-ops reads it. */ -}}
 {{- if $hr -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-sovereign-ops" "payload" (dict "key" $aud "client_id" "openbao-peer-sovereign-ops" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
 {{- end -}}
+{{- /* SEC-252: in a secondary region whose primary is a peer, the identity role
+of Job openbao-pki-bootstrap; the token names this region, lives 5 minutes,
+and only policy pki-bootstrap reads it. */ -}}
+{{- if $boot.remote -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-pki" "payload" (dict "key" $aud "client_id" "openbao-pki" "ttl" "5m" "template" (dict "openova_region" $self | toJson))) -}}
+{{- end -}}
+{{- $pkiDomain := (.Values.pki | default dict).domain | default "" | toString | trim -}}
+{{- $signer := and $pki.enabled $pki.primary (ne $pkiDomain "") -}}
 {{- range $pt.peers -}}
 {{- $issuer := printf "http://%s:8200/v1/identity/oidc" (index $pt.hosts .) -}}
 {{- $probe := printf "%s/.well-known/openid-configuration" $issuer -}}
@@ -1151,6 +1205,24 @@ policy's paths are templated. */ -}}
 {{- /* SEC-229: sovereign-ops of that peer region writes the hand-over's cloud values here. */ -}}
 {{- if $hr -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/sovereign-ops" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-sovereign-ops") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "sovereign-ops-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
+{{- /* SEC-252: in the primary region, the mount on which Job
+openbao-pki-bootstrap of peer region <peer> logs in to have the root sign its
+intermediates. The peer's identity token is fetched over the peer's own name
+bao-<peer>.<pki.domain> (its keys, which the gateway serves); the issuer it
+names is the peer's cluster address, so oidc_discovery_url (whose issuer must
+match the fetched host) cannot be used. The probe is that keys URL: OpenBao
+fetches it when the config is written. The login gives policy
+pki-sign-intermediate-<peer> for 5 minutes and one use: the root signs only
+that peer's two intermediate names, for one year. */ -}}
+{{- if $signer -}}
+{{- $jwks := printf "https://bao-%s.%s/v1/identity/oidc/.well-known/keys" $peer $pkiDomain -}}
+{{- $pm := printf "jwt-pki-%s" $peer -}}
+{{- $sp := printf "pki-sign-intermediate-%s" $peer -}}
+{{- $ops = append $ops (dict "kind" "mount" "path" (printf "sys/auth/%s" $pm) "probe" $jwks "payload" (dict "type" "jwt" "description" "SEC-252 peer-region intermediate signing (bp-openbao)")) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/config" $pm) "probe" $jwks "payload" (dict "jwks_url" $jwks "bound_issuer" $issuer)) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/%s" $sp) "probe" $jwks "payload" (dict "policy" (include "openbao.policy.pki-sign-intermediate" (dict "domain" $pkiDomain "peer" $peer "ttl" $pki.intermediateTTL)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/pki-sign" $pm) "probe" $jwks "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-pki") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list $sp) "token_ttl" "5m" "token_max_ttl" "5m" "token_num_uses" 1)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

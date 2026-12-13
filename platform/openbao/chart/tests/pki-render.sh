@@ -92,6 +92,23 @@
 #       api/response.go ResponseError, internal/command/read.go). Policy
 #       pki-bootstrap of the secondary grants exactly the paths the script
 #       reads and writes, each with the capability it uses.
+#   P10 a secondary region's intermediates, signed by the primary (SEC-252),
+#       with the regions named by id. The primary: per peer, mount
+#       jwt-pki-<peer> before its config (jwks_url the peer's keys over
+#       bao-<peer>.<domain>, bound_issuer the peer's cluster issuer), policy
+#       pki-sign-intermediate-<peer> before role pki-sign (audience
+#       openbao-pki, claim openova_region=<peer>, 5m, one use), the policy
+#       signing only the peer's two names for 8760h; no identity role
+#       openbao-pki. The secondary: identity role openbao-pki (5m, its region),
+#       the client id on the key, policy pki-bootstrap exact (its two mounts'
+#       intermediate paths, the token read, ssh/), no jwt-pki or pki-root op,
+#       PRIMARY_ADDR https://bao-primary.<domain>. With no pki.domain, or a
+#       primary that is not a peer, neither side has any of it. Its script against the
+#       stand-in: CSR here, login at the primary with the identity token and
+#       no token, the root signs with the one-use token, set-signed here, for
+#       both mounts; a second run writes nothing; a login refused throughout
+#       or a primary without its root ends it with no set-signed; a login
+#       refused twice is retried and succeeds.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -193,6 +210,11 @@ kit_render secondary "$today" "$vars/two-region-secondary.env"
 domain="$(fixture SOVEREIGN_FQDN "$today")"
 region="$(fixture SOVEREIGN_REGION_CANONICAL_LABEL "$today")"
 [ -n "$domain" ] && [ -n "$region" ] || die "today.env names no SOVEREIGN_FQDN or SOVEREIGN_REGION_CANONICAL_LABEL"
+# SEC-252: the two-region fixtures name their regions by key only; this overlay names them by id, in
+# the shape the provisioner writes (infra/providers/huawei/main.tf: cloudRegion = the canonical label).
+printf '%s\n' 'SOVEREIGN_REGIONS_JSON=[{"cloudRegion":"primary"},{"cloudRegion":"secondary"}]' > "$tmp/peers.env"
+kit_render primary2p "$today" "$vars/two-region-primary.env" "$tmp/peers.env"
+kit_render secondary2p "$today" "$vars/two-region-secondary.env" "$tmp/peers.env"
 
 INTERNAL='{"allowed_domains":["svc.cluster.local","cluster.local"],"allow_subdomains":true,"server_flag":true,"client_flag":true,"max_ttl":"720h","key_type":"any","require_cn":false}'
 MESH='{"allow_any_name":true,"server_flag":true,"client_flag":true,"max_ttl":"2160h","key_type":"any","require_cn":false}'
@@ -342,9 +364,26 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/bao" <<'EOF'
 #!/bin/sh
 # Stand-in for bao: state in $ST (<mount>.issuer, logins), every call in $ST/calls.
-{ printf 'token=%s' "${BAO_TOKEN:-none}"; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$ST/calls"
+{ [ "$BAO_ADDR" != "${PRIMARY_ADDR:-}" ] || printf '@primary '; printf 'token=%s' "${BAO_TOKEN:-none}"; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$ST/calls"
 arg() { for a in "$@"; do case "$a" in "$K"=@*) cat "${a#*=@}"; return ;; esac; done; }
+# SEC-252: the primary region's OpenBao at PRIMARY_ADDR (its root in $ST/primary.root); a login on
+# jwt-pki-<region> takes only that region's identity token and no token, and gives a token of one use.
+if [ "$BAO_ADDR" = "${PRIMARY_ADDR:-}" ]; then
+  case "$1 $2 $3" in
+    "write -field=token auth/jwt-pki-$REGION/login")
+      n=$(($(cat "$ST/sign-logins" 2>/dev/null || echo 0) + 1)); echo "$n" > "$ST/sign-logins"
+      [ -z "$BAO_TOKEN" ] && [ "$4" = role=pki-sign ] && [ "$(K=jwt arg "$@")" = "id-jwt-$REGION" ] || { echo "Error writing data: permission denied" >&2; exit 2; }
+      if [ "$SIGN_FAILS" = all ] || [ "$n" -le "$SIGN_FAILS" ]; then echo "Error writing data to auth/jwt-pki-$REGION/login: Code: 400. Errors: * role \"pki-sign\" could not be found" >&2; exit 2; fi
+      echo "s.sign-$n" > "$ST/sign-token"; cat "$ST/sign-token" ;;
+    "write -field=certificate pki-root/root/sign-intermediate")
+      [ -f "$ST/primary.root" ] && [ "$BAO_TOKEN" = "$(cat "$ST/sign-token" 2>/dev/null)" ] || { echo "Error writing data: permission denied" >&2; exit 2; }
+      rm -f "$ST/sign-token"; echo "ROOT-SIGNED($(K=csr arg "$@"))" ;;
+    *) echo "unexpected at the primary: $*" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
 case "$1 $2" in
+  "read -field=token") [ "$3" = identity/oidc/token/openbao-pki ] && [ "$BAO_TOKEN" = s.fake ] || exit 2; echo "id-jwt-$REGION" ;;
   "write -field=token")
     n=$(($(cat "$ST/logins" 2>/dev/null || echo 0) + 1)); echo "$n" > "$ST/logins"
     [ "$(K=jwt arg "$@")" = the-jwt ] || { echo "Error writing data: no jwt" >&2; exit 2; }
@@ -384,7 +423,7 @@ run() {
   mkdir -p "$w/work"
   set +e
   env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" WORK_DIR="$w/work" HOME="$w/work" \
-    ST="$STATE" LOGIN_FAILS=0 LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
+    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
   echo $? > "$w/rc"
   set -e
 }
@@ -601,6 +640,132 @@ refused h7 "reading ssh/config/ca failed (exit 2)" "secondary: a 400 with anothe
 fresh sh8; run h8 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\n'"$EMPTY_LINES"
 [ "$(cat "$tmp/run-h8/rc")" = 0 ] && [ -f "$STATE/ssh.ca" ] && pass "secondary: the stand-in's empty answer given through the same path is read as empty (the cases above differ only in the line they change)" \
   || fail "secondary: the exact empty answer was not read as empty: exit $(cat "$tmp/run-h8/rc"); $(cat "$tmp/run-h8/out")"
+
+echo "[bp-openbao] P10: a secondary region's intermediates, signed by the primary (SEC-252)"
+d="$tmp/primary2p"
+JWKS="https://bao-secondary.$domain/v1/identity/oidc/.well-known/keys"
+same "primary: mount jwt-pki-secondary" "$d/p/sys.auth.jwt-pki-secondary.json" '{"type":"jwt","description":"SEC-252 peer-region intermediate signing (bp-openbao)"}'
+same "primary: jwt-pki-secondary checks the peer's keys, fetched over bao-secondary.<domain>, and its cluster issuer" "$d/p/auth.jwt-pki-secondary.config.json" \
+  "{\"jwks_url\":\"$JWKS\",\"bound_issuer\":\"http://openbao-secondary.openbao.svc.cluster.local:8200/v1/identity/oidc\"}"
+same "primary: role pki-sign takes only the peer's token for openbao-pki and gives a token of one use for 5m" "$d/p/auth.jwt-pki-secondary.role.pki-sign.json" \
+  '{"role_type":"jwt","bound_audiences":["openbao-pki"],"user_claim":"sub","bound_claims":{"openova_region":"secondary"},"token_policies":["pki-sign-intermediate-secondary"],"token_ttl":"5m","token_max_ttl":"5m","token_num_uses":1}'
+PKI_SIGN="path \"pki-root/root/sign-intermediate\" {
+  capabilities = [\"update\"]
+  allowed_parameters = {
+    \"csr\" = []
+    \"common_name\" = [\"$domain secondary intermediate\", \"$domain secondary partner intermediate\"]
+    \"ttl\" = [\"8760h\"]
+  }
+}"
+got="$(policy_of "$d" pki-sign-intermediate-secondary)"
+[ "$got" = "$PKI_SIGN" ] && pass "primary: policy pki-sign-intermediate-secondary signs only the peer's two names, for 8760h" || fail "primary: policy pki-sign-intermediate-secondary is: $got"
+for op in "mount sys/auth/jwt-pki-secondary" "write auth/jwt-pki-secondary/config" "write sys/policies/acl/pki-sign-intermediate-secondary" "write auth/jwt-pki-secondary/role/pki-sign"; do
+  [ -n "$(line_of "$d" "$op $JWKS")" ] && pass "primary: '$op', probed on the peer's keys" || fail "primary: no line '$op $JWKS'"
+done
+before "$d" "mount sys/auth/jwt-pki-secondary $JWKS" "write auth/jwt-pki-secondary/config $JWKS" "primary: jwt-pki-secondary is mounted before its config"
+before "$d" "write auth/jwt-pki-secondary/config $JWKS" "write auth/jwt-pki-secondary/role/pki-sign $JWKS" "primary: the config of jwt-pki-secondary before its role"
+before "$d" "write sys/policies/acl/pki-sign-intermediate-secondary $JWKS" "write auth/jwt-pki-secondary/role/pki-sign $JWKS" "primary: policy pki-sign-intermediate-secondary before role pki-sign"
+n="$(grep -cF openbao-pki "$d/manifest" || true)"; c="$(jq -r '.allowed_client_ids | index("openbao-pki") // "none"' "$d/p/identity.oidc.key.openbao-peer-push.json" 2>/dev/null || echo unread)"
+[ "$n" = 0 ] && [ "$c" = none ] && pass "primary: no identity role openbao-pki and no such client on its key" || fail "primary: $n lines name openbao-pki, the key's client index is $c"
+[ "$(policy_of "$d" pki-bootstrap)" = "$BOOT_POLICY" ] && pass "primary: policy pki-bootstrap is the primary's" || fail "primary: policy pki-bootstrap is: $(policy_of "$d" pki-bootstrap)"
+n="$(cat "$tmp/primary/manifest" "$tmp/primary2/manifest" "$tmp/secondary/manifest" | grep -cE 'jwt-pki|openbao-pki' || true)"
+[ "$n" = 0 ] && pass "regions not named by id (one region, two by key only): no line names jwt-pki or openbao-pki" || fail "$n lines name jwt-pki or openbao-pki without peers"
+# The same two regions with no pki.domain, and a secondary whose primary is not a peer: nothing to
+# address the other region by, so neither side opens or takes a signing route.
+for v in primary2p:primary2nd:pki.domain=:primary2 secondary2p:secondary2nd:pki.domain=:secondary secondary2p:secondary2x:pki.primaryRegion=elsewhere:secondary; do
+  IFS=: read -r src dst set base <<< "$v"; d="$tmp/$dst"; mkdir -p "$d"
+  helm template openbao "$chart_dir" --namespace openbao -f "$tmp/$src/values.yaml" --set "$set" > "$d/render.yaml" 2> "$d/err" || die "$dst: render failed: $(cat "$d/err")"
+  desired "$d"
+  n="$(cat "$d/manifest" "$d"/p/* | grep -cE 'jwt-pki|openbao-pki([^-]|$)|pki-sign-intermediate' || true)"
+  a="$(grep -c PRIMARY_ADDR "$d/render.yaml" || true)"
+  k="$(grep -c 'jwt-peer-' "$d/manifest" || true)"
+  b="$(policy_of "$d" pki-bootstrap)"
+  [ "$n" = 0 ] && [ "$a" = 0 ] && [ "$k" -gt 0 ] && [ "$b" = "$(policy_of "$tmp/$base" pki-bootstrap)" ] \
+    && pass "$dst ($set): no signing route, login or token, no primary address, policy pki-bootstrap as in $base, the peer push still there" \
+    || fail "$dst ($set): $n lines name a signing route, login or token; $a name PRIMARY_ADDR; $k peer-push lines; policy pki-bootstrap: $b"
+done
+d="$tmp/secondary2p"
+same "secondary: identity role openbao-pki names this region and lives 5m" "$d/p/identity.oidc.role.openbao-pki.json" '{"key":"openbao-peer-push","client_id":"openbao-pki","ttl":"5m","template":"{\"openova_region\":\"secondary\"}"}'
+c="$(jq -r '.allowed_client_ids | index("openbao-pki") // "none"' "$d/p/identity.oidc.key.openbao-peer-push.json" 2>/dev/null || echo unread)"
+[ "$c" != none ] && [ "$c" != unread ] && pass "secondary: the key signs tokens for client openbao-pki" || fail "secondary: the key's client index of openbao-pki is $c"
+REMOTE_POLICY=""
+for p in pki/intermediate/generate/internal pki/intermediate/set-signed pki-partner/intermediate/generate/internal pki-partner/intermediate/set-signed; do
+  REMOTE_POLICY+="path \"$p\" {"$'\n''  capabilities = ["create", "update"]'$'\n''}'$'\n'
+done
+REMOTE_POLICY+='path "identity/oidc/token/openbao-pki" {'$'\n''  capabilities = ["read"]'$'\n''}'$'\n'"$SSH_BOOT_POLICY"
+[ "$(policy_of "$d" pki-bootstrap)" = "$REMOTE_POLICY" ] && pass "secondary: policy pki-bootstrap is its two intermediates, the token read and ssh/, nothing of pki-root/" \
+  || fail "secondary: policy pki-bootstrap is: $(policy_of "$d" pki-bootstrap)"
+n="$(grep -cE 'jwt-pki|pki-root' "$d/manifest" || true)"
+[ -s "$d/manifest" ] && [ "$n" = 0 ] && pass "secondary: no line names jwt-pki or pki-root" || fail "secondary: $n lines name jwt-pki or pki-root"
+yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | .name + "=" + .value' "$d/render.yaml" > "$d/env"
+for kv in "PRIMARY_ADDR=https://bao-primary.$domain" "DOMAIN=$domain" "REGION=secondary" "INTERMEDIATE_TTL=8760h"; do
+  grep -qxF "$kv" "$d/env" && pass "secondary: the Job has $kv" || fail "secondary: the Job has no $kv: $(tr '\n' ' ' < "$d/env")"
+done
+n="$(yq ea '[select(.kind == "Job")] | length' "$d/render.yaml")"
+r="$(grep -c '^ROOT_TTL=' "$d/env" || true)"
+[ "$n" = 1 ] && [ "$r" = 0 ] && pass "secondary: one Job, with no root lifetime" || fail "secondary: $n Jobs, $r root lifetimes"
+# The secondary's script against the stand-in; the primary region answers at PRIMARY_ADDR.
+script_of "$d" > "$d/bootstrap.sh"
+mapfile -t jobenv < "$d/env"
+script_file="$d/bootstrap.sh"
+CN2="$domain secondary intermediate"
+PCN2="$domain secondary partner intermediate"
+W="$tmp/run-r1/work"
+fresh sr1; touch "$STATE/primary.root"; run r1
+cat > "$tmp/wantr1" <<EOF
+$LOGIN
+token=s.fake [list] [pki/issuers]
+token=s.fake [write] [-field=csr] [pki/intermediate/generate/internal] [common_name=$CN2] [key_type=ec] [key_bits=256]
+token=s.fake [read] [-field=token] [identity/oidc/token/openbao-pki]
+@primary token=none [write] [-field=token] [auth/jwt-pki-secondary/login] [role=pki-sign] [jwt=@$W/id.jwt]
+@primary token=s.sign-1 [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$W/csr.pem] [common_name=$CN2] [ttl=8760h]
+token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$W/cert.pem]
+token=s.fake [list] [pki-partner/issuers]
+token=s.fake [write] [-field=csr] [pki-partner/intermediate/generate/internal] [common_name=$PCN2] [key_type=ec] [key_bits=256]
+token=s.fake [read] [-field=token] [identity/oidc/token/openbao-pki]
+@primary token=none [write] [-field=token] [auth/jwt-pki-secondary/login] [role=pki-sign] [jwt=@$W/id.jwt]
+@primary token=s.sign-2 [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$W/partner-csr.pem] [common_name=$PCN2] [ttl=8760h]
+token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$W/partner-cert.pem]
+token=s.fake [read] [-field=public_key] [ssh/config/ca]
+token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
+token=s.fake [token] [revoke] [-self]
+EOF
+if [ "$(cat "$tmp/run-r1/rc")" = 0 ] && diff "$tmp/wantr1" "$STATE/calls" > "$tmp/diffr1"; then
+  pass "secondary, empty store: each intermediate's request made here, signed at the primary after a login with the identity token alone, set here"
+else
+  fail "secondary, empty store: exit $(cat "$tmp/run-r1/rc"); $(cat "$tmp/diffr1" "$tmp/run-r1/out")"
+fi
+[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] && [ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-partner-1)" ] \
+  && pass "secondary: each mount sets exactly its own request, signed by the primary's root" \
+  || fail "secondary: set-signed got $(cat "$STATE/set-signed" 2>/dev/null), pki-partner/ got $(cat "$STATE/partner-set-signed" 2>/dev/null)"
+pol="$(policy_of "$d" pki-bootstrap)"
+{ sed -n -E 's/^token=[^ ]+ \[(write|read)\] (\[-[^]]*\] )*\[([^]]*)\].*$/\1 \3/p' "$STATE/calls" | grep -v -x -F "write auth/kubernetes/login" || true; } > "$tmp/used-r1"
+got=""
+while read -r op p; do [ "$(grants "$pol" "$p" "$([ "$op" = read ] && echo read || echo update)")" = yes ] || got+=" $op:$p"; done < "$tmp/used-r1"
+grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort -u > "$tmp/granted-r1"
+cut -d' ' -f2 "$tmp/used-r1" | sort -u > "$tmp/usedp-r1"
+[ -s "$tmp/used-r1" ] && [ -z "$got" ] && diff "$tmp/granted-r1" "$tmp/usedp-r1" > /dev/null \
+  && pass "secondary: policy pki-bootstrap grants exactly the paths the script reads and writes here, each with its capability" \
+  || fail "secondary: not granted:${got:- none}; granted $(tr '\n' ' ' < "$tmp/granted-r1"), used $(tr '\n' ' ' < "$tmp/usedp-r1")"
+: > "$STATE/calls"; run r2
+n="$(grep -c '^@primary' "$STATE/calls" || true)"
+[ "$(cat "$tmp/run-r2/rc")" = 0 ] && [ "$(writes)" = 0 ] && [ "$n" = 0 ] && pass "secondary: a second run writes nothing and calls no primary" || fail "secondary, second run: exit $(cat "$tmp/run-r2/rc"), $(writes) writes, $n calls at the primary"
+fresh sr3; touch "$STATE/primary.root"; run r3 SIGN_FAILS=all WAIT_SECONDS=20
+n="$(grep -c 'sign-intermediate' "$STATE/calls" || true)"
+if [ "$(cat "$tmp/run-r3/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds: Error writing data to auth/jwt-pki-secondary/login" "$tmp/run-r3/out" \
+  && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 3 ]; then
+  pass "secondary: a login refused for WAIT_SECONDS is tried 3 times, then ends the Job with its error, nothing signed or set"
+else
+  fail "secondary, login refused: exit $(cat "$tmp/run-r3/rc"), $n signs, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r3/out")"
+fi
+fresh sr4; touch "$STATE/primary.root"; run r4 SIGN_FAILS=2
+n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
+[ "$(cat "$tmp/run-r4/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] && [ "$(cat "$STATE/sign-logins")" = 4 ] \
+  && pass "secondary: a login refused twice (the primary not bound yet) is tried again, on the one request" \
+  || fail "secondary, login refused twice: exit $(cat "$tmp/run-r4/rc"), $n requests, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r4/out")"
+fresh sr5; run r5 WAIT_SECONDS=20
+[ "$(cat "$tmp/run-r5/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds: Error writing data: permission denied" "$tmp/run-r5/out" && [ ! -e "$STATE/set-signed" ] \
+  && pass "secondary: a primary without its root ends the Job, nothing set" || fail "secondary, primary without root: exit $(cat "$tmp/run-r5/rc"); $(cat "$tmp/run-r5/out")"
 
 [ "$FAIL" = 0 ] || { echo "FAIL: bp-openbao internal PKI"; exit 1; }
 echo "PASS: bp-openbao internal PKI"

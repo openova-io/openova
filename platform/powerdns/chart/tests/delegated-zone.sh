@@ -49,6 +49,10 @@
 #   D11 a secondary rendered before the network registry exists skips its
 #      zones and ends well.
 #   D12 one region listed renders the Job as before.
+#   D13 two regions, the writer: bao-<region>.<zone> is an A record of that
+#      region's own edge address, one per region (SEC-252, the name OpenBao
+#      signs intermediates over); a secondary, one region and a region list
+#      that does not pair with the registry write none.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -318,3 +322,19 @@ pass "D11 a secondary rendered before the network registry exists skips its zone
 diff <(yq "$job" "$tmp/upgrade.yaml") <(yq "$job" "$tmp/one.yaml") > /dev/null || fail "D12 one region listed changes the Job"
 grep -q -e 'primary=yes' -e 'secondary=yes' "$tmp/one.yaml" || fail "D12 the server is not ready to replicate"
 pass "D12 one region renders the Job as before"
+
+# D13
+[ "$(envof "$tmp/writer.yaml" BAO_HOSTS)" = "a=192.0.2.21,b=192.0.2.22" ] || fail "D13 the writer's BAO_HOSTS: '$(envof "$tmp/writer.yaml" BAO_HOSTS)'"
+run "$tmp/writer.yaml" || fail "D13 the writer's script failed: $(tail -5 "$tmp/out")"
+for p in a=192.0.2.21 b=192.0.2.22; do
+  has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"bao-${p%%=*}.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"${p#*=}\",\"disabled\":false}]}]}" "D13 bao-${p%%=*}"
+done
+[ "$(grep -c '"name":"bao-' "$tmp/calls")" = 2 ] || fail "D13 the writer writes other bao- names: $(grep '"name":"bao-' "$tmp/calls")"
+for r in secondary lonely one; do
+  [ -z "$(envof "$tmp/$r.yaml" BAO_HOSTS)" ] || fail "D13 the render $r carries BAO_HOSTS"
+done
+printf '%s' '[{"cloudRegion":"a"},{"cloudRegion":"b"},{"cloudRegion":"c"}]' > "$tmp/three.json"
+"$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/three.json" \
+  --set-file "regions.registry=$tmp/registry.json" --set regions.self=a > "$tmp/unpaired.yaml"
+[ -z "$(envof "$tmp/unpaired.yaml" BAO_HOSTS)" ] || fail "D13 three regions over a registry of two carry BAO_HOSTS: $(envof "$tmp/unpaired.yaml" BAO_HOSTS)"
+pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own edge address; a secondary, one region or an unpaired registry writes none"

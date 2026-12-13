@@ -20,6 +20,8 @@
 #      (silent-skip behaviour preserved for standalone-install
 #      contexts on non-Catalyst clusters)
 #   4. Operator host override propagates correctly
+#   7. Two regions: each region's own name bao-<region>.<pki.domain>
+#      serves only the paths of intermediate signing (SEC-252)
 
 set -euo pipefail
 
@@ -174,5 +176,69 @@ check_denied "bare-URL sign-in off" "$("$helm" template smoke "$chart_dir" \
         --set gateway.host=openbao.smoke.omani.works \
         --set sso.bareURL.enabled=false 2>&1)"
 echo "[bp-openbao] Case 6: PASS"
+
+# ── Case 7: each region's own name bao-<region>.<pki.domain> (SEC-252) ─
+# Two regions a (primary) and b, named by id as the provisioner writes them.
+# The primary's route openbao-region serves, on bao-a.<domain> only, exactly
+# its identity keys, peer b's login and the root's sign-intermediate, with no
+# catch-all, labelled edge-scope=region; the public route answers those two
+# signing paths with the 302 to /ui/. The secondary's route serves its keys
+# on bao-b.<domain> and nothing else. No route without peers, without
+# pki.domain, or for a secondary whose primary is not a peer.
+echo "[bp-openbao] Case 7: the per-region name of intermediate signing (SEC-252)"
+tmp7="$(mktemp -d)"
+trap 'rm -rf "$tmp7"' EXIT
+printf '%s\n' '[{"cloudRegion":"a"},{"cloudRegion":"b"}]' > "$tmp7/regions.json"
+two=(--namespace openbao --set gateway.enabled=true --set gateway.host=openbao.smoke.omani.works
+     --set kubernetesAuth.enabled=true --set pki.enabled=true --set pki.domain=t1.sov.test
+     --set-file "peerTrust.regions=$tmp7/regions.json")
+"$helm" template openbao "$chart_dir" "${two[@]}" --set pki.regionRole=primary --set peerTrust.selfRegion=a > "$tmp7/p.yaml"
+"$helm" template openbao "$chart_dir" "${two[@]}" --set pki.regionRole=secondary --set peerTrust.selfRegion=b --set pki.primaryRegion=a > "$tmp7/s.yaml"
+region_route() {   # $1: render file; prints host, label, then "<type> <path>" per match, then the backend
+  yq ea -N 'select(.kind == "HTTPRoute" and .metadata.name == "openbao-region") |
+    ((.spec.hostnames[0]), (.metadata.labels["catalyst.openova.io/edge-scope"]), (.spec.rules | length),
+    (.spec.rules[0].matches[] | .path.type + " " + .path.value),
+    (.spec.rules[0].backendRefs[0].name + ":" + (.spec.rules[0].backendRefs[0].port | tostring)))' "$1"
+}
+want_p='bao-a.t1.sov.test
+region
+1
+Exact /v1/identity/oidc/.well-known/keys
+Exact /v1/auth/jwt-pki-b/login
+Exact /v1/pki-root/root/sign-intermediate
+openbao:8200'
+got="$(region_route "$tmp7/p.yaml")"
+if [ "$got" != "$want_p" ]; then
+  echo "FAIL: the primary's route openbao-region is:"; echo "$got"; echo "want:"; echo "$want_p"; exit 1
+fi
+want_s='bao-b.t1.sov.test
+region
+1
+Exact /v1/identity/oidc/.well-known/keys
+openbao:8200'
+got="$(region_route "$tmp7/s.yaml")"
+if [ "$got" != "$want_s" ]; then
+  echo "FAIL: the secondary's route openbao-region is:"; echo "$got"; echo "want:"; echo "$want_s"; exit 1
+fi
+refused="$(yq ea -N 'select(.kind == "HTTPRoute" and .metadata.name == "openbao") | .spec.rules[] |
+  select(.filters[0].requestRedirect.path.replaceFullPath == "/ui/" and .backendRefs == null) | .matches[] |
+  select(.path.value == "/v1/auth/jwt-pki-*" or .path.value == "/v1/pki-root/*") | .path.type + " " + .path.value' "$tmp7/p.yaml")"
+if [ "$refused" != "PathPrefix /v1/auth/jwt-pki-b
+PathPrefix /v1/pki-root/root/sign-intermediate" ]; then
+  echo "FAIL: the primary's public route does not answer the signing paths with the 302 to /ui/: $refused"; exit 1
+fi
+n="$(yq ea -N 'select(.kind == "HTTPRoute" and .metadata.name == "openbao") | .spec.rules[].matches[] | select(.path.value == "/v1/auth/jwt-pki-*" or .path.value == "/v1/pki-root/*") | .path.value' "$tmp7/s.yaml" | wc -l)"
+if [ "$n" -ne 0 ]; then
+  echo "FAIL: the secondary's public route names $n signing paths"; exit 1
+fi
+for v in "primary:pki.domain=" "primary:peerTrust.selfRegion=c" "secondary:pki.primaryRegion=elsewhere" "secondary:pki.enabled=false"; do
+  role="${v%%:*}"; set_="${v#*:}"; self=a; [ "$role" = primary ] || self=b
+  "$helm" template openbao "$chart_dir" "${two[@]}" --set pki.regionRole="$role" --set peerTrust.selfRegion="$self" --set pki.primaryRegion=a --set "$set_" > "$tmp7/x.yaml"
+  out7="$(yq ea -N 'select(.kind == "HTTPRoute")' "$tmp7/x.yaml")"
+  if [ -z "$out7" ] || [[ "$out7" == *'openbao-region'* || "$out7" == *jwt-pki-* || "$out7" == *pki-root* ]]; then
+    echo "FAIL: $role with $set_ renders the per-region route or a signing path"; exit 1
+  fi
+done
+echo "[bp-openbao] Case 7: PASS"
 
 echo "[bp-openbao] All HTTPRoute render cases PASS"
