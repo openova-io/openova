@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T06:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T06:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -325,6 +325,7 @@ flowchart LR
 | 2026-12-12T15:28 | [#10345](https://github.com/openova-io/openova/pull/10345) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
+| 2026-12-13T06:18 | [#10341](https://github.com/openova-io/openova/pull/10341) | #10339 | refactor(console): the console pod shell opens an access ses |
 | 2026-12-12T14:04 | [#10338](https://github.com/openova-io/openova/pull/10338) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:07 | [#10337](https://github.com/openova-io/openova/pull/10337) | #10336 | test(access): gate check ACC-G09, Organization isolation jou |
 | 2026-12-12T13:57 | [#10335](https://github.com/openova-io/openova/pull/10335) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T13:15 | [#10326](https://github.com/openova-io/openova/pull/10326) | #10325 | feat(access): live observation of a session still recording, |
 | 2026-12-12T11:20 | [#10324](https://github.com/openova-io/openova/pull/10324) | #7087 | docs(ledger): plan update |
 | 2026-12-12T10:59 | [#10323](https://github.com/openova-io/openova/pull/10323) | #7087 | docs(ledger): plan update |
-| 2026-12-12T14:06 | [#10322](https://github.com/openova-io/openova/pull/10322) | #10321 | refactor(catalyst-api): the marketplace toggle commits a val |
 
 ---
 
