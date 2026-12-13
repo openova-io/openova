@@ -18,16 +18,21 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
 
-// delegation.go — SOV-310: the Sovereign's zone is delegated to its own
-// PowerDNS, on a Sovereign of one region only.
+// delegation.go — SOV-310, NET-200: the Sovereign's zone is delegated to its
+// own PowerDNS, one name server per region.
 //
 // The parent decides it once, when the deployment is created
 // (DecideZoneDelegation, kept in Request.ZoneDelegation, so a retry keeps
-// the decision of the first provisioning): the zone is delegated only when
-// the variables document's DNS_MODE is delegated (contract C5: upstream-
-// managed keeps the central path) and the Sovereign has exactly one region.
-// Each region's PowerDNS has its own database, so a second name server would
-// not answer the challenges written into the first. The child does not decide
+// the decision of the first provisioning): the zone is delegated when the
+// variables document's DNS_MODE is delegated (contract C5: upstream-managed
+// keeps the central path), whatever the number of regions. On a Sovereign of
+// two or more regions every region's PowerDNS serves the same zone: the first
+// region's is the writer and the others are secondaries that transfer the zone
+// from it (NOTIFY and AXFR over port 53, signed with a TSIG key) and forward
+// the signed dynamic updates written into them to it (the zone-bootstrap Job
+// of bp-powerdns, NET-200). A deployment decided before NET-200 keeps the
+// decision it was given: a Sovereign of two regions stays on the central
+// path. The child does not decide
 // again: the provider modules get the kept decision as the input
 // zone_delegated (writeTfvars) and pass it to the kit as the value of the kit
 // key WILDCARD_CERT_ISSUER (the issuer pair of the own zone exactly when it is
@@ -38,13 +43,14 @@ import (
 // and not completed (DelegationOwed), and the wipe deletes what was written
 // (RemoveDelegation).
 //
-// The zone's name server is ns1.<fqdn>, at the public address of the
-// region's primary control-plane node: the contract output
+// The zone's name servers are ns<i>.<fqdn>, one per region in the order of the
+// regions, each at the public address of the region's primary control-plane
+// node: the contract output
 // control_plane_ips_per_region, which the node registers as its ExternalIP and
 // where check NET-G19 proves that port 53 answers. The parent writes, in the
 // zone of its own PowerDNS that encloses the Sovereign's FQDN, the NS set of
-// the Sovereign's zone and the glue address of the name server, and nothing
-// else under that name. It writes only after the name server has answered
+// the Sovereign's zone and the glue address of each name server, and nothing
+// else under that name. It writes only after every name server has answered
 // an authoritative SOA query for the zone over UDP and over TCP; until then it
 // writes nothing, says so on the deployment, and asks again. A copy of the
 // Sovereign's zone that the parent's PowerDNS hosts itself (the child zone the
@@ -52,8 +58,9 @@ import (
 // servers answer from such a copy instead of returning the referral.
 //
 // The child waits for this write before it asks for its certificate: the
-// zone-bootstrap Job of bp-powerdns (kit slot 11) waits for the referral and
-// copies the glue into the zone, and the certificate webhook (kit slot 49)
+// zone-bootstrap Job of bp-powerdns (kit slot 11) of the writer waits for the
+// referral and copies the glue into the zone (a secondary transfers it), and
+// the certificate webhook (kit slot 49)
 // depends on that release.
 
 // ZoneDelegation is the parent's kept decision on the zone of a Sovereign,
@@ -84,15 +91,25 @@ func DecideZoneDelegation(req Request) ZoneDelegation {
 	if err != nil {
 		return ZoneDelegation{Decision: "the variables document cannot be built: " + err.Error()}
 	}
-	return ZoneDelegation{Decision: zoneDelegationOf(doc["DNS_MODE"], len(moduleRegions(req)))}
+	mode := doc["DNS_MODE"]
+	if DNSModeOf != nil {
+		mode = DNSModeOf(req)
+	}
+	return ZoneDelegation{Decision: zoneDelegationOf(mode, len(moduleRegions(req)))}
 }
+
+// DNSModeOf, when set, is the DNS_MODE DecideZoneDelegation reads in place of
+// the variables document's own; nil reads the document. No create request
+// sets the key (contract C5), so the tests of the handler replace it to create
+// a Sovereign whose zone the parent's DNS keeps.
+var DNSModeOf func(Request) string
 
 func zoneDelegationOf(dnsMode string, regions int) string {
 	switch {
 	case dnsMode != "delegated":
 		return fmt.Sprintf("DNS_MODE is %q: the parent's DNS keeps the zone (contract C5)", dnsMode)
-	case regions != 1:
-		return fmt.Sprintf("the Sovereign has %d regions: only a Sovereign of one region is delegated, each region's PowerDNS has its own database", regions)
+	case regions < 1:
+		return fmt.Sprintf("the Sovereign has %d regions: a zone is delegated to the name server of a region", regions)
 	}
 	return ZoneDelegated
 }

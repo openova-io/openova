@@ -599,7 +599,7 @@ func TestDelegationRemovalDeletesTheNSSetAndTheGlueItWrote(t *testing.T) {
 		"completed":            {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, result, nil, []string{"patch omani.works."}, "omani.works.", "info: the delegation of t1.omani.works. is deleted from omani.works.: its NS set and the glue of ns1.t1.omani.works. at 203.0.113.1"},
 		"decided, not written": {delegate, result, map[string]bool{"omani.works.": true}, []string{"exists omani.works.", "patch omani.works."}, "omani.works.", "info: the delegation of t1.omani.works. is deleted from omani.works.: its NS set and the glue of ns1.t1.omani.works. at 203.0.113.1"},
 		"no zone above":        {delegate, result, map[string]bool{}, []string{"exists omani.works."}, "", "info: the parent's PowerDNS holds no zone that encloses t1.omani.works: it holds no delegation of it to delete"},
-		"central path":         {ZoneDelegation{Decision: zoneDelegationOf("delegated", 2)}, result, nil, nil, "", ""},
+		"central path":         {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}, result, nil, nil, "", ""},
 		"created before":       {ZoneDelegation{}, result, nil, nil, "", ""},
 		"no name server":       {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, &Result{SovereignFQDN: "t1.omani.works"}, nil, nil, "", ""},
 		"no result":            {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, nil, nil, nil, "", ""},
@@ -666,7 +666,7 @@ func TestZoneDelegationIsTheModuleInputZoneDelegated(t *testing.T) {
 		"delegated":      {delegate, true},
 		"completed":      {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, true},
 		"created before": {ZoneDelegation{}, false},
-		"central path":   {ZoneDelegation{Decision: zoneDelegationOf("delegated", 2)}, false},
+		"central path":   {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}, false},
 	} {
 		dir := t.TempDir()
 		req := Request{SovereignFQDN: "t1.omani.works", OrgName: "Acme", OrgEmail: "ops@acme.io", Provider: "hetzner",
@@ -696,7 +696,7 @@ func TestZoneDelegationIsTheModuleInputZoneDelegated(t *testing.T) {
 func TestStartDelegationSaysWhyItStartsNothing(t *testing.T) {
 	t.Cleanup(func() { StopDelegation("t1.omani.works") }) // the parked start of "no client"
 	z := &fakeZones{hosted: map[string]bool{"omani.works.": true}}
-	two := ZoneDelegation{Decision: zoneDelegationOf("delegated", 2)}
+	two := ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}
 	for name, c := range map[string]struct {
 		zones    DelegationZones
 		decision ZoneDelegation
@@ -704,7 +704,7 @@ func TestStartDelegationSaysWhyItStartsNothing(t *testing.T) {
 		level    string
 		why      string
 	}{
-		"two regions":     {z, two, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "info", "the zone of t1.omani.works stays on the central path: " + two.Decision},
+		"central":         {z, two, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "info", "the zone of t1.omani.works stays on the central path: " + two.Decision},
 		"created before":  {z, ZoneDelegation{}, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "info", "the zone of t1.omani.works stays on the central path: the deployment was created before the parent delegated zones"},
 		"no client":       {nil, delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "warn", "the delegation of t1.omani.works waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)"},
 		"no delete":       {DelegationZonesOf(struct{}{}), delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "warn", "the delegation of t1.omani.works waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)"},
@@ -725,19 +725,22 @@ func TestStartDelegationSaysWhyItStartsNothing(t *testing.T) {
 	}
 }
 
-// The zone is delegated only with DNS_MODE delegated and exactly one region;
+// The zone is delegated with DNS_MODE delegated and one region or more (NET-200:
+// the regions' PowerDNS serve one zone, a writer and its secondaries);
 // DecideZoneDelegation reads DNS_MODE from the variables document of the
 // request and counts its regions as the provider module gets them.
-func TestZoneDelegationOnlyForDNSModeDelegatedAndOneRegion(t *testing.T) {
+func TestZoneDelegationForDNSModeDelegatedAndEveryRegionCount(t *testing.T) {
 	for _, c := range []struct {
 		mode    string
 		regions int
 		want    string
 	}{
 		{"delegated", 1, "delegated"},
+		{"delegated", 2, "delegated"},
+		{"delegated", 3, "delegated"},
 		{"upstream-managed", 1, `DNS_MODE is "upstream-managed": the parent's DNS keeps the zone (contract C5)`},
-		{"delegated", 2, "the Sovereign has 2 regions: only a Sovereign of one region is delegated, each region's PowerDNS has its own database"},
-		{"delegated", 0, "the Sovereign has 0 regions: only a Sovereign of one region is delegated, each region's PowerDNS has its own database"},
+		{"upstream-managed", 2, `DNS_MODE is "upstream-managed": the parent's DNS keeps the zone (contract C5)`},
+		{"delegated", 0, "the Sovereign has 0 regions: a zone is delegated to the name server of a region"},
 	} {
 		if got := zoneDelegationOf(c.mode, c.regions); got != c.want {
 			t.Errorf("DNS_MODE %s, %d regions: %q, want %q", c.mode, c.regions, got, c.want)
@@ -748,8 +751,8 @@ func TestZoneDelegationOnlyForDNSModeDelegatedAndOneRegion(t *testing.T) {
 		t.Errorf("one region of the legacy fields: %+v, want a decision to delegate, not completed", got)
 	}
 	req.Regions = []RegionSpec{{Provider: "huawei", CloudRegion: "me-east-215-a"}, {Provider: "huawei", CloudRegion: "me-east-215-b"}}
-	if got := DecideZoneDelegation(req); !strings.HasPrefix(got.Decision, "the Sovereign has 2 regions") || got.Delegated() {
-		t.Errorf("two regions: %+v", got)
+	if got := DecideZoneDelegation(req); got != (ZoneDelegation{Decision: ZoneDelegated}) || !got.Delegated() || got.Completed() {
+		t.Errorf("two regions: %+v, want a decision to delegate, not completed", got)
 	}
 }
 
