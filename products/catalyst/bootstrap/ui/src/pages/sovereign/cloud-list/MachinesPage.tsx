@@ -12,7 +12,15 @@
  *     and vulnerability reports the machine controller writes, in the
  *     machine's namespace, labelled machines.openova.io/machine=<machine>.
  *   - MachineSource: a source whose condition StaleHold is True holds its
- *     sweep; the page shows a banner with the source's message.
+ *     sweep; the page shows a banner with the source's message. Below the
+ *     banners the sources panel (MachineSourcesPanel, INF-340) shows each
+ *     source's last enumeration, its unreadable scopes and a held sweep.
+ *
+ * The health filter keeps the unmanaged Machines (status.ownership), the stale
+ * ones (status.phase) or the quarantined ones (condition Quarantined True). A
+ * quarantined row names the reason and that runs are blocked: no run is
+ * created for a quarantined Machine. The page carries no button: it neither
+ * clears a quarantine nor releases a hold.
  *
  * Open critical and high findings count the results of the vulnerability
  * report that are open (fail); "—" when the machine has no such report.
@@ -31,6 +39,7 @@ import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { UNCHANGED, useLiveQuery, type K8sStreamEvent } from '@/lib/useLiveQuery'
 import { resourceDetailHref } from './resource.api'
 import { regionLabel } from './k8sColumns'
+import { MachineSourcesPanel, type HeldSweep, type LastEnumeration } from './MachineSourcesPanel'
 
 const LABEL_REPORT = 'machines.openova.io/report'
 const LABEL_MACHINE = 'machines.openova.io/machine'
@@ -41,17 +50,21 @@ const FACETS = [
   { key: 'phase', label: 'Phase', values: ['Active', 'Stale', 'Retired'] },
 ] as const
 type FacetKey = (typeof FACETS)[number]['key']
+const HEALTH = ['unmanaged', 'stale', 'quarantined'] as const
+type Health = (typeof HEALTH)[number]
 
 interface Item {
   metadata?: { name?: string; namespace?: string; labels?: Record<string, string>; annotations?: Record<string, string> }
-  spec?: { class?: string }
+  spec?: { class?: string; type?: string }
   status?: {
     phase?: string
     ownership?: string
     primaryAddress?: string
     os?: { family?: string; version?: string }
     sbom?: { collectedAt?: string }
-    conditions?: Array<{ type?: string; status?: string; message?: string }>
+    conditions?: Array<{ type?: string; status?: string; reason?: string; message?: string }>
+    lastEnumeration?: LastEnumeration
+    held?: HeldSweep
   }
   summary?: { pass?: number; fail?: number }
   results?: Array<{ result?: string; severity?: string; timestamp?: { seconds?: number } }>
@@ -105,6 +118,23 @@ function facetValue(m: Item, key: FacetKey): string {
   return (key === 'class' ? m.spec?.class : m.status?.[key]) ?? ''
 }
 
+/** The condition Quarantined of a Machine when it is True. */
+function quarantine(m: Item) {
+  return m.status?.conditions?.find((c) => c.type === 'Quarantined' && c.status === 'True')
+}
+
+function isHealth(m: Item, h: Health): boolean {
+  if (h === 'unmanaged') return m.status?.ownership === 'unmanaged'
+  if (h === 'stale') return m.status?.phase === 'Stale'
+  return quarantine(m) !== undefined
+}
+
+/** The quarantine cell: the reason, that runs are blocked, and the controller's message. */
+function quarantineText(m: Item): string {
+  const q = quarantine(m)
+  return q ? `Quarantined (${q.reason ?? ''}): runs are blocked. ${q.message ?? ''}`.trim() : '—'
+}
+
 function findings(report: Item | undefined): string {
   if (!report) return '—'
   const results = report.results ?? []
@@ -133,6 +163,7 @@ export function MachinesPage() {
   const { deploymentId } = useCloud()
   const base = DETECTED_MODE.mode === 'sovereign' || !deploymentId ? '/cloud' : `/provision/${deploymentId}/cloud`
   const [filter, setFilter] = useState<Record<FacetKey, string>>({ class: '', ownership: '', phase: '' })
+  const [health, setHealth] = useState<Health | ''>('')
   const q = useLiveQuery<MachinesData>({
     queryKey: ['live', 'machines', deploymentId],
     queryFn: () => fetchMachines(deploymentId),
@@ -158,10 +189,13 @@ export function MachinesPage() {
     return { machines, holds, report: (kind: string, m: Item) => reports.get(`${kind}#${keyOf(m.cluster, m.metadata?.namespace, m.metadata?.name)}`) }
   }, [q.data])
 
-  const shown = (view?.machines ?? []).filter((m) => FACETS.every((f) => !filter[f.key] || facetValue(m, f.key) === filter[f.key]))
+  const shown = (view?.machines ?? []).filter(
+    (m) => FACETS.every((f) => !filter[f.key] || facetValue(m, f.key) === filter[f.key]) && (!health || isHealth(m, health)),
+  )
   const regions = (view?.machines ?? []).some((m) => m.cluster)
   const box = 'rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6 text-sm text-[var(--color-text-dim)]'
-  const headers = ['Name', 'Class', 'Ownership', 'Phase', 'Operating system', 'Address', 'Last scan', 'Open critical and high', 'Hardening score']
+  const select = 'rounded border border-[var(--color-border)] bg-[var(--color-bg-2)] px-2 py-1 text-[var(--color-text)]'
+  const headers = ['Name', 'Class', 'Ownership', 'Phase', 'Operating system', 'Address', 'Last scan', 'Open critical and high', 'Hardening score', 'Quarantine']
 
   return (
     <div data-testid="cloud-machines-page">
@@ -184,13 +218,14 @@ export function MachinesPage() {
         q.error ? null : <div className={box}>Loading machines…</div>
       ) : (
         <>
+          <MachineSourcesPanel sources={q.data?.sources ?? []} />
           <div className="mb-3 flex flex-wrap gap-4">
             {FACETS.map((f) => (
               <label key={f.key} className="inline-flex items-center gap-2 text-sm text-[var(--color-text-dim)]">
                 {f.label}
                 <select
                   data-testid={`machines-facet-${f.key}`}
-                  className="rounded border border-[var(--color-border)] bg-[var(--color-bg-2)] px-2 py-1 text-[var(--color-text)]"
+                  className={select}
                   value={filter[f.key]}
                   onChange={(e) => setFilter({ ...filter, [f.key]: e.target.value })}
                 >
@@ -203,6 +238,17 @@ export function MachinesPage() {
                 </select>
               </label>
             ))}
+            <label className="inline-flex items-center gap-2 text-sm text-[var(--color-text-dim)]">
+              Health
+              <select data-testid="machines-facet-health" className={select} value={health} onChange={(e) => setHealth(e.target.value as Health | '')}>
+                <option value="">All ({view.machines.length})</option>
+                {HEALTH.map((h) => (
+                  <option key={h} value={h}>
+                    {h} ({view.machines.filter((m) => isHealth(m, h)).length})
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           {shown.length === 0 ? (
             <div className={box} data-testid="machines-empty">
@@ -235,6 +281,7 @@ export function MachinesPage() {
                       lastScan(m, hardening),
                       findings(view.report('vulnerability', m)),
                       score(hardening),
+                      quarantineText(m),
                       ...(regions ? [regionLabel(m.cluster ?? '')] : []),
                     ]
                     return (

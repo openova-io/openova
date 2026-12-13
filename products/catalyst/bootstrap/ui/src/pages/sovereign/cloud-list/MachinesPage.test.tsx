@@ -13,6 +13,16 @@
  *     the event of a PolicyReport that is not a machine report reads nothing.
  *   - A list the API refuses shows the error, never an empty list.
  *   - The kind catalogue holds the entry `machines` (compute, not primary).
+ *
+ * INF-340: ownership and inventory health.
+ *
+ *   - The sources panel shows each source's type and last enumeration; a held
+ *     source shows its numbers and that a Git commit releases it, an
+ *     incomplete enumeration its unreadable scopes, a source not yet
+ *     enumerated says so. The page has no button.
+ *   - A quarantined machine names its reason and that runs are blocked; a
+ *     condition Quarantined that is False marks nothing. The health filter
+ *     keeps exactly the unmanaged, the stale or the quarantined machines.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -43,12 +53,15 @@ const report = (machineName: string, kind: string, body: object, annotations?: o
   ...body,
 })
 const vuln = (result: string, severity?: string) => ({ source: 'machine-vulnerability', policy: 'CVE-1', rule: 'pkg', result, severity, timestamp: at('2026-12-03T01:00:00Z') })
-const holdSource = (name: string, status: string) => ({
+const holdSource = (name: string, status: string, type: string, extra: object = {}) => ({
   metadata: { name, namespace: NS },
-  status: { conditions: [{ type: 'StaleHold', status, reason: 'TooManyMissing', message: '10 of 12 active machines are missing', lastTransitionTime: '2026-12-03T00:00:00Z' }] },
+  spec: { type },
+  status: { conditions: [{ type: 'StaleHold', status, reason: 'TooManyMissing', message: '10 of 12 active machines are missing', lastTransitionTime: '2026-12-03T00:00:00Z' }], ...extra },
 })
+const quarantined = (reason: string, message: string, status = 'True') => ({ type: 'Quarantined', status, reason, message, lastTransitionTime: '2026-12-03T02:00:00Z' })
 
 let machines: unknown[] = []
+let sources: unknown[] = []
 let reports: unknown[] = []
 let machineStatus = 200
 const reads: Record<string, number> = {}
@@ -63,7 +76,7 @@ function installFetch() {
       reads[kind] = (reads[kind] ?? 0) + 1
       const items = (list: unknown[]) => new Response(JSON.stringify({ kind, items: list }), { status: 200 })
       if (kind === 'machine') return machineStatus === 200 ? items(machines) : new Response('k8scache: kind "machine" not registered', { status: machineStatus })
-      if (kind === 'machinesource') return items([holdSource('nodes', 'True'), holdSource('declared', 'False')])
+      if (kind === 'machinesource') return items(sources)
       if (kind === 'policyreport') {
         selectors.push(url.searchParams.get('labelSelector') ?? '')
         return items(reports)
@@ -96,6 +109,29 @@ beforeEach(() => {
     machine('vm-b', 'virtual-machine', 'declared', 'Stale', { primaryAddress: '' }),
     machine('host-c', 'host', 'unmanaged', 'Active', { primaryAddress: '10.0.0.3', os: { family: 'rhel', version: '9.4' }, sbom: { key: 'k', sha256: 's', collectedAt: '2026-12-03T05:30:00Z' } }),
   ]
+  sources = [
+    holdSource('nodes', 'True', 'nodes', {
+      lastEnumeration: { id: 'enum-7', startedAt: '2026-12-03T00:00:01Z', finishedAt: '2026-12-03T00:00:04Z', complete: true, sightings: 2, created: 0, markedStale: 0, scopes: [{ name: 'nodes', readable: true, count: 2 }] },
+      held: { enumerationId: 'enum-7', wouldMarkStale: 10, live: 12, since: '2026-12-03T00:00:05Z' },
+    }),
+    holdSource('declared', 'False', 'declared', {
+      lastEnumeration: {
+        id: 'enum-3',
+        startedAt: '2026-12-02T23:00:00Z',
+        finishedAt: '2026-12-02T23:00:02Z',
+        complete: false,
+        sightings: 5,
+        created: 1,
+        markedStale: 0,
+        scopes: [
+          { name: 'rack-1', readable: true, count: 5 },
+          { name: 'rack-2', readable: false, error: 'dial tcp 10.0.9.1:443: connection refused', count: 0 },
+          { name: 'rack-3', readable: false, count: 0 },
+        ],
+      },
+    }),
+    { metadata: { name: 'cloud', namespace: NS }, spec: { type: 'cloud-account' } },
+  ]
   reports = [
     report('node-a', 'hardening', { summary: { pass: 3, fail: 1, skip: 2 }, results: [{ result: 'fail', timestamp: at('2026-12-02T08:00:00Z') }] }),
     report('node-a', 'vulnerability', { results: [vuln('pass'), vuln('fail', 'critical'), vuln('fail', 'critical'), vuln('fail', 'high'), vuln('fail', 'medium'), vuln('pass', 'critical')] }),
@@ -117,9 +153,9 @@ describe('INF-170 — the Machines page', () => {
   it('renders the three machines with their columns, a link to the detail page and the hold banner', async () => {
     renderPage()
     await screen.findByTestId('machines-table')
-    expect(cells('node-a')).toEqual(['node-a', 'node', 'adopted', 'Active', 'ubuntu 24.04', '10.0.0.1', '2026-12-02 08:00 UTC', '2 critical, 1 high', '75 %'])
-    expect(cells('vm-b')).toEqual(['vm-b', 'virtual-machine', 'declared', 'Stale', '—', '—', '—', '—', '—'])
-    expect(cells('host-c')).toEqual(['host-c', 'host', 'unmanaged', 'Active', 'rhel 9.4', '10.0.0.3', '2026-12-03 05:30 UTC', 'at least 1 critical, 1 high', '—'])
+    expect(cells('node-a')).toEqual(['node-a', 'node', 'adopted', 'Active', 'ubuntu 24.04', '10.0.0.1', '2026-12-02 08:00 UTC', '2 critical, 1 high', '75 %', '—'])
+    expect(cells('vm-b')).toEqual(['vm-b', 'virtual-machine', 'declared', 'Stale', '—', '—', '—', '—', '—', '—'])
+    expect(cells('host-c')).toEqual(['host-c', 'host', 'unmanaged', 'Active', 'rhel 9.4', '10.0.0.3', '2026-12-03 05:30 UTC', 'at least 1 critical, 1 high', '—', '—'])
     expect(within(screen.getByTestId('machines-row-node-a')).getByRole('link', { name: 'node-a' }).getAttribute('href')).toBe('/cloud/resource/machine/catalyst-infra/node-a/overview')
     const banners = screen.getAllByTestId('machines-hold-banner')
     expect(banners.map((b) => b.textContent)).toEqual(['Source catalyst-infra/nodes holds its sweep: 10 of 12 active machines are missing'])
@@ -172,5 +208,68 @@ describe('INF-170 — the Machines page', () => {
     const entry = KINDS.find((k) => k.id === 'machines')
     expect(entry && [entry.label, entry.category, entry.primary, entry.Component]).toEqual(['Machines', 'compute', false, MachinesPage])
     expect(KIND_TO_REGISTRY.machines).toBe('machine')
+  })
+})
+
+describe('INF-340 — ownership and inventory health', () => {
+  const card = (source: string) => {
+    const el = screen.getAllByTestId('machines-source').find((c) => c.getAttribute('data-source') === `${NS}/${source}`)
+    if (!el) throw new Error(`no source card ${source}`)
+    const part = (id: string) => within(el).queryByTestId(id)?.textContent ?? null
+    return [part('machines-source-name'), part('machines-source-type'), part('machines-source-enumeration'), part('machines-source-unreadable'), part('machines-source-held')]
+  }
+
+  it('the sources panel shows a held source with its numbers, the unreadable scopes and a source not yet enumerated, and no button', async () => {
+    renderPage()
+    await screen.findByTestId('machines-table')
+    expect(screen.getAllByTestId('machines-source').map((c) => c.getAttribute('data-source'))).toEqual([`${NS}/cloud`, `${NS}/declared`, `${NS}/nodes`])
+    expect(card('nodes')).toEqual([
+      `${NS}/nodes`,
+      'type nodes',
+      'Last enumeration enum-7 finished 2026-12-03T00:00:04Z: complete, 2 sightings, 0 created, 0 marked stale.',
+      'Unreadable scopes: none.',
+      'Sweep held since 2026-12-03T00:00:05Z: enumeration enum-7 would mark 10 of 12 live machines stale. It is released by a Git commit that sets spec.stale.releaseHoldFor to enum-7 on this source.',
+    ])
+    expect(card('declared')).toEqual([
+      `${NS}/declared`,
+      'type declared',
+      'Last enumeration enum-3 finished 2026-12-02T23:00:02Z: incomplete, 5 sightings, 1 created, 0 marked stale.',
+      'Unreadable scopes: rack-2 (dial tcp 10.0.9.1:443: connection refused); rack-3.',
+      null,
+    ])
+    expect(card('cloud')).toEqual([`${NS}/cloud`, 'type cloud-account', 'No enumeration yet.', null, null])
+    expect(screen.getAllByRole('status').map((s) => s.getAttribute('data-testid'))).toEqual(['machines-source-held'])
+    expect(screen.queryByTestId('machines-source-region')).toBeNull()
+    expect(screen.queryAllByRole('button')).toEqual([])
+  })
+
+  it('a quarantined machine names its reason and that runs are blocked; the health filter keeps the unmanaged, stale or quarantined ones', async () => {
+    const message = 'the primary address 10.0.0.9 is shared by the Machines catalyst-infra/vm-e, catalyst-infra/vm-f'
+    machines = [
+      ...machines.slice(0, 2),
+      machine('host-c', 'host', 'unmanaged', 'Active', { conditions: [quarantined('DuplicateIdentity', 'cleared', 'False')] }),
+      machine('vm-e', 'virtual-machine', 'adopted', 'Active', { primaryAddress: '10.0.0.9', conditions: [{ type: 'Ready', status: 'True' }, quarantined('AddressConflict', message)] }),
+    ]
+    renderPage()
+    await screen.findByTestId('machines-table')
+    const rows = () => screen.getAllByTestId(/^machines-row-/).map((r) => r.getAttribute('data-testid'))
+    const footer = () => screen.getByTestId('machines-table').parentElement?.lastElementChild?.textContent
+    expect(cells('vm-e')[9]).toBe(`Quarantined (AddressConflict): runs are blocked. ${message}`)
+    expect([cells('host-c')[9], cells('node-a')[9], cells('vm-b')[9]]).toEqual(['—', '—', '—'])
+    const options = within(screen.getByTestId('machines-facet-health')).getAllByRole('option').map((o) => o.textContent)
+    expect(options).toEqual(['All (4)', 'unmanaged (1)', 'stale (1)', 'quarantined (1)'])
+    fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: 'unmanaged' } })
+    expect(rows()).toEqual(['machines-row-host-c'])
+    fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: 'stale' } })
+    expect(rows()).toEqual(['machines-row-vm-b'])
+    fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: 'quarantined' } })
+    expect(rows()).toEqual(['machines-row-vm-e'])
+    expect(footer()).toBe('1 of 4 machines')
+    fireEvent.change(screen.getByTestId('machines-facet-ownership'), { target: { value: 'unmanaged' } })
+    expect(screen.getByTestId('machines-empty').textContent).toBe('No machine matches the filters.')
+    fireEvent.change(screen.getByTestId('machines-facet-ownership'), { target: { value: '' } })
+    fireEvent.change(screen.getByTestId('machines-facet-health'), { target: { value: '' } })
+    expect(rows()).toEqual(['machines-row-host-c', 'machines-row-node-a', 'machines-row-vm-b', 'machines-row-vm-e'])
+    expect(screen.queryAllByRole('button')).toEqual([])
   })
 })
