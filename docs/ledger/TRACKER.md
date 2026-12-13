@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T13:45:04Z` |
+| Last refreshed | `2026-12-13T14:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T13:56 | [#10439](https://github.com/openova-io/openova/pull/10439) | #7087 | docs(ledger): plan update |
+| 2026-12-13T13:51 | [#10438](https://github.com/openova-io/openova/pull/10438) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:36 | [#10434](https://github.com/openova-io/openova/pull/10434) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:35 | [#10432](https://github.com/openova-io/openova/pull/10432) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:22 | [#10428](https://github.com/openova-io/openova/pull/10428) | #7087 | docs(ledger): plan update |
@@ -318,6 +320,7 @@ flowchart LR
 | 2026-12-13T12:30 | [#10414](https://github.com/openova-io/openova/pull/10414) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:08 | [#10411](https://github.com/openova-io/openova/pull/10411) | #10400 | docs(access): framework mapping as data and the privileged-a |
 | 2026-12-13T12:18 | [#10408](https://github.com/openova-io/openova/pull/10408) | #7087 | docs(ledger): plan update |
+| 2026-12-13T13:59 | [#10407](https://github.com/openova-io/openova/pull/10407) | #10403 | refactor(billing): drop the payment-provider key columns and |
 | 2026-12-13T12:59 | [#10406](https://github.com/openova-io/openova/pull/10406) | #10405 | test(release): the release train installs open banking and d |
 | 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-13T09:26 | [#10381](https://github.com/openova-io/openova/pull/10381) | #10380 | feat(vm-migration): the Go module of the migration product a |
 | 2026-12-13T07:12 | [#10379](https://github.com/openova-io/openova/pull/10379) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:03 | [#10378](https://github.com/openova-io/openova/pull/10378) | #7087 | docs(ledger): plan update |
-| 2026-12-13T05:54 | [#10377](https://github.com/openova-io/openova/pull/10377) | #7087 | docs(ledger): plan update |
-| 2026-12-13T05:49 | [#10376](https://github.com/openova-io/openova/pull/10376) | #7087 | docs(ledger): plan update |
-| 2026-12-13T05:37 | [#10374](https://github.com/openova-io/openova/pull/10374) | #7087 | docs(ledger): plan update |
 
 ---
 
