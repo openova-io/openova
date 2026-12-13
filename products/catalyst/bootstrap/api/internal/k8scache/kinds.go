@@ -137,6 +137,11 @@ const (
 	KindMachineRun    = "machinerun"
 )
 
+// KindVirtualMachine is the registry name of the VirtualMachine claim of
+// bp-virtual-machine (INF-240). The Virtual machines page of the console
+// reads it from the cache (INF-260).
+const KindVirtualMachine = "virtualmachine"
+
 // The registry names of the access kinds of bp-guacamole: the access routes
 // (internal/accessintent, ACC-121) read targets and grants from the cache, the
 // Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession.
@@ -396,6 +401,9 @@ var DefaultKinds = []Kind{
 	{Name: KindMachine, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machines"}, Namespaced: true, Optional: true},
 	{Name: KindMachineSource, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machinesources"}, Namespaced: true, Optional: true},
 	{Name: KindMachineRun, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machineruns"}, Namespaced: true, Optional: true},
+	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
+	// cluster without the Blueprint has no definition of the kind.
+	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},
 	// ACC-121 — AccessTarget and AccessGrant of bp-guacamole. Optional: a
 	// cluster without the Blueprint serves neither (CMP-016). Not sensitive:
 	// names, a person's e-mail, a reason and a window.

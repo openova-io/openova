@@ -1,7 +1,8 @@
 # The inputs of the unit module virtualmachine of the local pack, by source:
-# the machine's values (spec.forProvider.vars), the image catalogue (ConfigMap
-# catalyst-infra/machine-images), the facts and the bootstrap module's inputs
-# (the container engine asks for no credential); the start-up data user_data
+# the machine's values (spec.forProvider.vars, among them the machine's image
+# entry, which the Composition takes from the machine's spec.resolvedImage),
+# the facts and the bootstrap module's inputs (the container engine asks for
+# no credential); the start-up data user_data
 # is sensitive. A key no variable declares
 # is ignored with a warning. The machine's values are those of every pack,
 # with the same rules; the fields this pack does not honour are listed in
@@ -152,7 +153,7 @@ variable "implementation" {
   description = "Name of the implementation whose image reference the machine runs, the key of refs in the image catalogue: native."
 }
 
-# ── The image catalogue (ConfigMap catalyst-infra/machine-images) ────────────
+# ── The machine's image entry (spec.resolvedImage, as a one-entry catalogue) ──
 
 variable "machine_images" {
   type = map(object({
@@ -162,7 +163,7 @@ variable "machine_images" {
     arch         = string
     default_user = string
   }))
-  description = "The image catalogue: image name to its references by implementation and its description. The machine runs machine_images[image].refs[implementation], an image of the container engine that boots systemd and cloud-init, as the pack's own machine image (../../image) does."
+  description = "The machine's image entry as a one-entry image catalogue: image name to its references by implementation and its description. The Composition builds it from the machine's spec.image and spec.resolvedImage, the catalogue's entry the code that writes the machine resolved when it wrote it; a machine without that entry composes an empty map. The machine runs machine_images[image].refs[implementation], an image of the container engine that boots systemd and cloud-init, as the pack's own machine image (../../image) does."
 }
 
 # ── The facts (ConfigMap catalyst-infra/infrastructure-facts) ─────────────────

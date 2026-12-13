@@ -9,16 +9,18 @@
 # clusters/_template/providers/<pack>/compositions/virtualmachine-native.yaml,
 # so a region holds one of the two; it composes one unit Workspace named as
 # the machine, external name <namespace>-<name>, of the pack's module
-# day2/virtualmachine. The image is a key of the image catalogue, ConfigMap
-# machine-images of the machine's namespace (key
-# machine-images.auto.tfvars.json, schema
-# infra/providers/_contract/machine-images.schema.json), not a kind; the disks
-# are inline.
+# day2/virtualmachine. The image is a name of the image catalogue
+# (schema infra/providers/_contract/machine-images.schema.json), not a kind;
+# the code that writes the machine resolves the name when it writes and puts
+# the image's data in resolvedImage, beside the name, so a machine keeps the
+# image it was created with and its Composition reads the image from the
+# machine alone. The disks are inline.
 #
 # The four rules below that compare a change with the stored machine are the
 # ones the module cannot keep by itself:
-#   1. image changes only on a stateless machine (stateless true before and
-#      after): a new image replaces the machine and its system disk;
+#   1. image and resolvedImage change only on a stateless machine (stateless
+#      true before and after): a new image replaces the machine and its
+#      system disk;
 #   2. no disk shrinks: rootDisk.sizeGiB and the sizeGiB of each data disk,
 #      matched by name, only grow;
 #   3. zone is fixed at creation;
@@ -76,10 +78,10 @@ spec:
                   maxLength: 63
             spec:
               type: object
-              required: [flavor, image, rootDisk]
+              required: [flavor, image, resolvedImage, rootDisk]
               x-kubernetes-validations:
-                - rule: self.image == oldSelf.image || (self.stateless && oldSelf.stateless)
-                  message: image changes only on a stateless machine; a new image replaces the machine and its system disk. Set stateless to true first, or add a new machine.
+                - rule: (self.image == oldSelf.image && (!has(oldSelf.resolvedImage) || self.resolvedImage == oldSelf.resolvedImage)) || (self.stateless && oldSelf.stateless)
+                  message: image and resolvedImage change only on a stateless machine; a new image replaces the machine and its system disk. Set stateless to true first, or add a new machine.
                 - rule: self.rootDisk.sizeGiB >= oldSelf.rootDisk.sizeGiB && oldSelf.dataDisks.all(o, self.dataDisks.all(d, d.name != o.name || d.sizeGiB >= o.sizeGiB))
                   message: a disk never shrinks; rootDisk.sizeGiB and the sizeGiB of each data disk only grow.
               properties:
@@ -92,7 +94,37 @@ spec:
                   type: string
                   maxLength: 63
                   pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
-                  description: Key of the image catalogue, ConfigMap machine-images of the machine's namespace, whose entry names the image the machine boots. Changes only when stateless is true before and after.
+                  description: Name of an image of the image catalogue. Changes only when stateless is true before and after.
+                resolvedImage:
+                  type: object
+                  required: [refs, osFamily, osVersion, arch, defaultUser]
+                  description: The catalogue's entry for image, written by the code that writes the machine when it writes; the machine boots refs.native. A machine without it is refused. Changes only with image, when stateless is true before and after.
+                  properties:
+                    refs:
+                      type: object
+                      required: [native]
+                      properties:
+                        native:
+                          type: string
+                          maxLength: 255
+                          pattern: '^[A-Za-z0-9][-A-Za-z0-9._:/@+]*$'
+                          description: The image reference the native implementation boots, an image identifier of the cloud or of the container engine.
+                    osFamily:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
+                    osVersion:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
+                    arch:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
+                    defaultUser:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
                 stateless:
                   type: boolean
                   default: false

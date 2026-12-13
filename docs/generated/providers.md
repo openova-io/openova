@@ -144,5 +144,5 @@ Price: for display only; the billing engine keeps the price book.
 | hetzner | `ccx43` | 16 | 64 | `control-plane`, `worker` | every region | 124.99 EUR per month |
 | hetzner | `ccx53` | 32 | 128 | `control-plane`, `worker` | every region | 249.99 EUR per month |
 | hetzner | `ccx63` | 48 | 192 | `control-plane`, `worker` | every region | 374.49 EUR per month |
-| local | `small` | 2 | 4 | `control-plane`, `worker` | every region | - |
-| local | `medium` | 4 | 8 | `control-plane`, `worker` | every region | - |
+| local | `small` | 2 | 4 | `control-plane`, `worker`, `virtual-machine` | every region | - |
+| local | `medium` | 4 | 8 | `control-plane`, `worker`, `virtual-machine` | every region | - |

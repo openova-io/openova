@@ -26,6 +26,7 @@ import { PvcsPage } from '../cloud-storage/PvcsPage'
 import { BucketsPage } from '../cloud-storage/BucketsPage'
 import { VolumesPage } from '../cloud-storage/VolumesPage'
 import { MachinesPage } from './MachinesPage'
+import { VirtualMachinesPage } from './VirtualMachinesPage'
 import {
   PodsListPage,
   DeploymentsListPage,
@@ -75,6 +76,8 @@ export type CloudListKind =
   | 'worker-nodes'
   // INF-170 — the Machine objects of the machine inventory.
   | 'machines'
+  // INF-260 — the virtual machines asked for through bp-virtual-machine.
+  | 'virtual-machines'
   | 'load-balancers'
   | 'services'
   | 'ingresses'
@@ -162,6 +165,7 @@ export const KIND_TO_REGISTRY: Partial<Record<CloudListKind, string>> = {
   persistentvolumes: 'persistentvolume',
   // INF-170 — the chip counts the Machine objects of the snapshot.
   machines: 'machine',
+  'virtual-machines': 'virtualmachine',
   // #5611 — storage.k8s.io/StorageClass. Adding the mapping here is what
   // auto-subscribes the CloudPage SSE (CLOUD_PAGE_K8S_KINDS is derived
   // from this map) AND makes the chip count tally live objects instead
@@ -345,6 +349,7 @@ export const KINDS: readonly CloudKindEntry[] = [
   { id: 'pvcs', label: 'PVCs', tagline: 'Persistent volume claims', hasData: true, Component: PvcsPage, icon: ICON_PVC, category: 'storage', primary: true },
   { id: 'load-balancers', label: 'Load Balancers', tagline: 'Cloud-provisioned LBs fronting clusters', hasData: true, Component: LoadBalancersPage, icon: ICON_LB, category: 'network', primary: true },
   { id: 'buckets', label: 'Buckets', tagline: 'S3-compatible (SeaweedFS / provider)', hasData: true, Component: BucketsPage, icon: ICON_BUCKET, category: 'storage', primary: true },
+  { id: 'virtual-machines', label: 'Virtual machines', tagline: 'Machines asked for through bp-virtual-machine: power, size and removal', hasData: true, Component: VirtualMachinesPage, icon: ICON_MACHINE, category: 'compute', primary: true },
 
   /* ── Overflow — accessible via the `+ More` popover ───────────── */
 

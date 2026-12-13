@@ -304,7 +304,7 @@ func TestSameRecordComparesTheWholeRecord(t *testing.T) {
 		if c.change != nil {
 			c.change(o)
 		}
-		if got := SameRecord(stored, o); got != c.same {
+		if got := SameRecord(Deps{}, stored, o); got != c.same {
 			t.Errorf("%s: SameRecord = %v; want %v", c.name, got, c.same)
 		}
 	}

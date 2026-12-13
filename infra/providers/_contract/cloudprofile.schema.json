@@ -3,7 +3,7 @@
   "$id": "urn:openova:catalyst:cloudprofile:v1alpha1",
   "title": "CloudProfile",
   "description": "Contract C2: the cloud profile of a provider pack (infra/providers/<name>/profile.yaml), and the effective profile after an installation document is merged over it. A data file, never a served resource. A field is here only when a work package reads it.",
-  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of another composite kind> as {available, reason} (SVC); spec.machines (INF); the value virtual-machine in spec.compute.flavors[].roles (INF-260); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
+  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of another composite kind> as {available, reason} (SVC); spec.machines (INF); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
@@ -96,7 +96,7 @@
                   "name": {"type": "string", "minLength": 1},
                   "vcpu": {"type": "integer", "minimum": 1},
                   "memoryGiB": {"type": "number", "exclusiveMinimum": 0},
-                  "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control-plane", "worker"]}},
+                  "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control-plane", "worker", "virtual-machine"]}, "description": "control-plane and worker: the nodes of the Sovereign's clusters. virtual-machine: a size a virtual machine of an Organization may take; the console's flavor picker offers only these and the install route refuses any other."},
                   "regions": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Region codes where the flavor can be ordered; absent or empty: every region."},
                   "price": {
                     "type": "object",

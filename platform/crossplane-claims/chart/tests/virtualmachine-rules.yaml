@@ -31,10 +31,15 @@ namespace: virtualmachine-test
 
 kept:
   - name: plain
-    spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}
+    spec:
+      flavor: s6.large.2
+      image: ubuntu-24.04
+      resolvedImage: &ri {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}
+      rootDisk: {sizeGiB: 40}
     stored:
       flavor: s6.large.2
       image: ubuntu-24.04
+      resolvedImage: *ri
       stateless: false
       powerState: Running
       zone: ""
@@ -45,6 +50,7 @@ kept:
     spec: &full
       flavor: s6.large.2
       image: ubuntu-24.04
+      resolvedImage: *ri
       stateless: false
       powerState: Running
       zone: me-east-215a
@@ -65,6 +71,12 @@ kept:
     spec: &edges
       flavor: "{{a*63}}"
       image: "{{b*63}}"
+      resolvedImage:
+        refs: {native: "N{{n*247}}-._:/@+"}
+        osFamily: "_{{f*60}}.-"
+        osVersion: "{{9*63}}"
+        arch: "{{A*63}}"
+        defaultUser: "{{u*63}}"
       stateless: true
       powerState: Stopped
       zone: "{{C*63}}"
@@ -83,6 +95,7 @@ kept:
     spec: &lows
       flavor: a
       image: "0"
+      resolvedImage: {refs: {native: a}, osFamily: a, osVersion: "0", arch: x, defaultUser: u}
       stateless: false
       powerState: Running
       zone: Z
@@ -97,70 +110,95 @@ kept:
     stored: *lows
 
 refused:
-  - {rule: metadata.name maxLength 63, name: "{{a*64}}", spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "metadata.name: Too long"}
-  - {rule: spec required flavor, name: no-flavor, spec: {image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "spec.flavor: Required value"}
-  - {rule: spec required image, name: no-image, spec: {flavor: s6.large.2, rootDisk: {sizeGiB: 40}}, text: "spec.image: Required value"}
-  - {rule: spec required rootDisk, name: no-root-disk, spec: {flavor: s6.large.2, image: ubuntu-24.04}, text: "spec.rootDisk: Required value"}
-  - {rule: spec.flavor maxLength 63, name: long-flavor, spec: {flavor: "{{a*64}}", image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "spec.flavor: Too long"}
-  - {rule: spec.flavor pattern, name: capital-flavor, spec: {flavor: S6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "spec.flavor in body should match"}
-  - {rule: spec.flavor pattern, name: empty-flavor, spec: {flavor: "", image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "spec.flavor in body should match"}
-  - {rule: spec.flavor pattern, name: dash-flavor, spec: {flavor: s6-large, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "spec.flavor in body should match"}
-  - {rule: spec.image maxLength 63, name: long-image, spec: {flavor: s6.large.2, image: "{{a*64}}", rootDisk: {sizeGiB: 40}}, text: "spec.image: Too long"}
-  - {rule: spec.image pattern, name: capital-image, spec: {flavor: s6.large.2, image: Ubuntu, rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
-  - {rule: spec.image pattern, name: empty-image, spec: {flavor: s6.large.2, image: "", rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
-  - {rule: spec.image pattern, name: dash-image, spec: {flavor: s6.large.2, image: ubuntu-, rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
-  - {rule: spec.image pattern, name: interp-image, spec: {flavor: s6.large.2, image: "u${x}", rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
-  - {rule: "spec.powerState enum Running,Stopped", name: paused, spec: {flavor: s6.large.2, image: ubuntu-24.04, powerState: Paused, rootDisk: {sizeGiB: 40}}, text: "spec.powerState: Unsupported value"}
-  - {rule: spec.zone maxLength 63, name: long-zone, spec: {flavor: s6.large.2, image: ubuntu-24.04, zone: "{{a*64}}", rootDisk: {sizeGiB: 40}}, text: "spec.zone: Too long"}
-  - {rule: spec.zone pattern, name: space-zone, spec: {flavor: s6.large.2, image: ubuntu-24.04, zone: me east, rootDisk: {sizeGiB: 40}}, text: "spec.zone in body should match"}
-  - {rule: spec.zone pattern, name: dash-zone, spec: {flavor: s6.large.2, image: ubuntu-24.04, zone: me-east-, rootDisk: {sizeGiB: 40}}, text: "spec.zone in body should match"}
-  - {rule: spec.rootDisk required sizeGiB, name: no-root-size, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {}}, text: "spec.rootDisk.sizeGiB: Required value"}
-  - {rule: spec.rootDisk.sizeGiB type integer, name: root-fraction, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40.5}}, text: "spec.rootDisk.sizeGiB in body must be of type integer"}
-  - {rule: spec.rootDisk.sizeGiB minimum 1, name: root-zero, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 0}}, text: "spec.rootDisk.sizeGiB in body should be greater than or equal to 1"}
-  - {rule: spec.rootDisk.sizeGiB maximum 1024, name: root-over, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 1025}}, text: "spec.rootDisk.sizeGiB in body should be less than or equal to 1024"}
-  - {rule: spec.dataDisks maxItems 23, name: many-disks, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: {repeat: 24, item: {name: d%d, sizeGiB: 10}}}, text: "spec.dataDisks: Too many"}
-  - {rule: spec.dataDisks x-kubernetes-list-map-keys name, name: twin-disks, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 10}, {name: data, sizeGiB: 20}]}, text: "spec.dataDisks[1]: Duplicate value"}
-  - {rule: "spec.dataDisks[] required name", name: no-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{sizeGiB: 10}]}, text: "spec.dataDisks[0].name: Required value"}
-  - {rule: "spec.dataDisks[] required sizeGiB", name: no-disk-size, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data}]}, text: "spec.dataDisks[0].sizeGiB: Required value"}
-  - {rule: "spec.dataDisks[].name maxLength 15", name: long-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: "{{d*16}}", sizeGiB: 10}]}, text: "spec.dataDisks[0].name: Too long"}
-  - {rule: "spec.dataDisks[].name pattern", name: digit-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: 1data, sizeGiB: 10}]}, text: "spec.dataDisks[0].name in body should match"}
-  - {rule: "spec.dataDisks[].name pattern", name: empty-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: "", sizeGiB: 10}]}, text: "spec.dataDisks[0].name in body should match"}
-  - {rule: "spec.dataDisks[].name pattern", name: quote-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: 'a"sizegib":', sizeGiB: 10}]}, text: "spec.dataDisks[0].name in body should match"}
-  - {rule: "spec.dataDisks[].sizeGiB type integer", name: disk-fraction, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 10.5}]}, text: "spec.dataDisks[0].sizeGiB in body must be of type integer"}
-  - {rule: "spec.dataDisks[].sizeGiB minimum 10", name: disk-small, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 9}]}, text: "spec.dataDisks[0].sizeGiB in body should be greater than or equal to 10"}
-  - {rule: "spec.dataDisks[].sizeGiB maximum 32768", name: disk-over, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 32769}]}, text: "spec.dataDisks[0].sizeGiB in body should be less than or equal to 32768"}
-  - {rule: spec.network.privateAddress pattern, name: address-octet, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {privateAddress: 10.20.0.256}}, text: "spec.network.privateAddress in body should match"}
-  - {rule: spec.network.privateAddress pattern, name: address-short, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {privateAddress: 10.20.0}}, text: "spec.network.privateAddress in body should match"}
-  - {rule: spec.network.privateAddress pattern, name: address-long, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {privateAddress: 010.020.000.010}}, text: "spec.network.privateAddress in body should match"}
-  - {rule: spec.network.ingress maxItems 64, name: many-rules, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: {repeat: 65, item: {protocol: tcp, port: 22, from: 10.0.0.%d/32}}}}, text: "spec.network.ingress: Too many"}
-  - {rule: "spec.network.ingress x-kubernetes-list-map-keys protocol,port,from", name: twin-rules, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: 10.0.0.0/8}, {protocol: tcp, port: 22, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[1]: Duplicate value"}
-  - {rule: "spec.network.ingress[] required protocol", name: no-protocol, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{port: 22, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].protocol: Required value"}
-  - {rule: "spec.network.ingress[] required port", name: no-port, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port: Required value"}
-  - {rule: "spec.network.ingress[] required from", name: no-from, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22}]}}, text: "spec.network.ingress[0].from: Required value"}
-  - {rule: "spec.network.ingress[].protocol enum tcp,udp", name: icmp, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: icmp, port: 22, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].protocol: Unsupported value"}
-  - {rule: "spec.network.ingress[].port type integer", name: port-fraction, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22.5, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port in body must be of type integer"}
-  - {rule: "spec.network.ingress[].port minimum 1", name: port-zero, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 0, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port in body should be greater than or equal to 1"}
-  - {rule: "spec.network.ingress[].port maximum 65535", name: port-over, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 65536, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port in body should be less than or equal to 65535"}
-  - {rule: "spec.network.ingress[].from pattern", name: from-address, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: 10.0.0.1}]}}, text: "spec.network.ingress[0].from in body should match"}
-  - {rule: "spec.network.ingress[].from pattern", name: from-prefix, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: 10.0.0.0/33}]}}, text: "spec.network.ingress[0].from in body should match"}
-  - {rule: "spec.network.ingress[].from pattern", name: from-interp, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: "${x}"}]}}, text: "spec.network.ingress[0].from in body should match"}
-  - {rule: spec.userDataSecretRef required name, name: no-user-data-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {key: k}}, text: "spec.userDataSecretRef.name: Required value"}
-  - {rule: spec.userDataSecretRef required key, name: no-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a}}, text: "spec.userDataSecretRef.key: Required value"}
-  - {rule: spec.userDataSecretRef.name maxLength 253, name: long-user-data-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: "{{a*254}}", key: k}}, text: "spec.userDataSecretRef.name: Too long"}
-  - {rule: spec.userDataSecretRef.name pattern, name: capital-user-data-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: Capital, key: k}}, text: "spec.userDataSecretRef.name in body should match"}
-  - {rule: spec.userDataSecretRef.key maxLength 253, name: long-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: "{{k*254}}"}}, text: "spec.userDataSecretRef.key: Too long"}
-  - {rule: spec.userDataSecretRef.key pattern, name: slash-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: a/b}}, text: "spec.userDataSecretRef.key in body should match"}
-  - {rule: spec.userData unknown, name: plain-user-data, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userData: "#cloud-config\n"}, text: 'unknown field "spec.userData"'}
-  - {rule: spec.userDataSecretRef.namespace unknown, name: namespaced-user-data, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: k, namespace: other}}, text: 'unknown field "spec.userDataSecretRef.namespace"'}
+  - {rule: metadata.name maxLength 63, name: "{{a*64}}", spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "metadata.name: Too long"}
+  - {rule: spec required flavor, name: no-flavor, spec: {image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.flavor: Required value"}
+  - {rule: spec required image, name: no-image, spec: {flavor: s6.large.2, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.image: Required value"}
+  - {rule: spec required resolvedImage, name: no-resolved-image, spec: {flavor: s6.large.2, image: ubuntu-24.04, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage: Required value"}
+  - {rule: spec required rootDisk, name: no-root-disk, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri}, text: "spec.rootDisk: Required value"}
+  - {rule: spec.flavor maxLength 63, name: long-flavor, spec: {flavor: "{{a*64}}", image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.flavor: Too long"}
+  - {rule: spec.flavor pattern, name: capital-flavor, spec: {flavor: S6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.flavor in body should match"}
+  - {rule: spec.flavor pattern, name: empty-flavor, spec: {flavor: "", image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.flavor in body should match"}
+  - {rule: spec.flavor pattern, name: dash-flavor, spec: {flavor: s6-large, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.flavor in body should match"}
+  - {rule: spec.image maxLength 63, name: long-image, spec: {flavor: s6.large.2, image: "{{a*64}}", resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.image: Too long"}
+  - {rule: spec.image pattern, name: capital-image, spec: {flavor: s6.large.2, image: Ubuntu, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
+  - {rule: spec.image pattern, name: empty-image, spec: {flavor: s6.large.2, image: "", resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
+  - {rule: spec.image pattern, name: dash-image, spec: {flavor: s6.large.2, image: ubuntu-, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
+  - {rule: spec.image pattern, name: interp-image, spec: {flavor: s6.large.2, image: "u${x}", resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.image in body should match"}
+  - {rule: spec.resolvedImage required refs, name: no-image-refs, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs: Required value"}
+  - {rule: spec.resolvedImage required osFamily, name: no-image-os-family, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osFamily: Required value"}
+  - {rule: spec.resolvedImage required osVersion, name: no-image-os-version, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osVersion: Required value"}
+  - {rule: spec.resolvedImage required arch, name: no-image-arch, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.arch: Required value"}
+  - {rule: spec.resolvedImage required defaultUser, name: no-image-default-user, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.defaultUser: Required value"}
+  - {rule: spec.resolvedImage.refs required native, name: no-native-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs.native: Required value"}
+  - {rule: spec.resolvedImage.refs.native maxLength 255, name: long-native-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: "{{a*256}}"}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs.native: Too long"}
+  - {rule: spec.resolvedImage.refs.native pattern, name: empty-native-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: ""}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs.native in body should match"}
+  - {rule: spec.resolvedImage.refs.native pattern, name: quote-native-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: 'img"},"x":{"'}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs.native in body should match"}
+  - {rule: spec.resolvedImage.refs.native pattern, name: interp-native-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: "img-${x}"}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs.native in body should match"}
+  - {rule: spec.resolvedImage.refs.native pattern, name: dash-native-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: "-img"}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.refs.native in body should match"}
+  - {rule: spec.resolvedImage.osFamily maxLength 63, name: long-os-family, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: "{{a*64}}", osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osFamily: Too long"}
+  - {rule: spec.resolvedImage.osFamily pattern, name: empty-os-family, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: "", osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osFamily in body should match"}
+  - {rule: spec.resolvedImage.osFamily pattern, name: quote-os-family, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: 'u"x', osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osFamily in body should match"}
+  - {rule: spec.resolvedImage.osVersion maxLength 63, name: long-os-version, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "{{4*64}}", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osVersion: Too long"}
+  - {rule: spec.resolvedImage.osVersion pattern, name: slash-os-version, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: 24/04, arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.osVersion in body should match"}
+  - {rule: spec.resolvedImage.arch maxLength 63, name: long-arch, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", arch: "{{x*64}}", defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.arch: Too long"}
+  - {rule: spec.resolvedImage.arch pattern, name: space-arch, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", arch: x86 64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.arch in body should match"}
+  - {rule: spec.resolvedImage.defaultUser maxLength 63, name: long-default-user, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: "{{u*64}}"}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.defaultUser: Too long"}
+  - {rule: spec.resolvedImage.defaultUser pattern, name: interp-default-user, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: "u${x}"}, rootDisk: {sizeGiB: 40}}, text: "spec.resolvedImage.defaultUser in body should match"}
+  - {rule: spec.resolvedImage.refs.kubevirt unknown, name: kubevirt-ref, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: {refs: {native: img-0001, kubevirt: k}, osFamily: ubuntu, osVersion: "24.04", arch: x86_64, defaultUser: ubuntu}, rootDisk: {sizeGiB: 40}}, text: 'unknown field "spec.resolvedImage.refs.kubevirt"'}
+  - {rule: "spec.powerState enum Running,Stopped", name: paused, spec: {flavor: s6.large.2, image: ubuntu-24.04, powerState: Paused, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.powerState: Unsupported value"}
+  - {rule: spec.zone maxLength 63, name: long-zone, spec: {flavor: s6.large.2, image: ubuntu-24.04, zone: "{{a*64}}", resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.zone: Too long"}
+  - {rule: spec.zone pattern, name: space-zone, spec: {flavor: s6.large.2, image: ubuntu-24.04, zone: me east, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.zone in body should match"}
+  - {rule: spec.zone pattern, name: dash-zone, spec: {flavor: s6.large.2, image: ubuntu-24.04, zone: me-east-, resolvedImage: *ri, rootDisk: {sizeGiB: 40}}, text: "spec.zone in body should match"}
+  - {rule: spec.rootDisk required sizeGiB, name: no-root-size, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {}}, text: "spec.rootDisk.sizeGiB: Required value"}
+  - {rule: spec.rootDisk.sizeGiB type integer, name: root-fraction, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40.5}}, text: "spec.rootDisk.sizeGiB in body must be of type integer"}
+  - {rule: spec.rootDisk.sizeGiB minimum 1, name: root-zero, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 0}}, text: "spec.rootDisk.sizeGiB in body should be greater than or equal to 1"}
+  - {rule: spec.rootDisk.sizeGiB maximum 1024, name: root-over, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 1025}}, text: "spec.rootDisk.sizeGiB in body should be less than or equal to 1024"}
+  - {rule: spec.dataDisks maxItems 23, name: many-disks, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: {repeat: 24, item: {name: d%d, sizeGiB: 10}}}, text: "spec.dataDisks: Too many"}
+  - {rule: spec.dataDisks x-kubernetes-list-map-keys name, name: twin-disks, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 10}, {name: data, sizeGiB: 20}]}, text: "spec.dataDisks[1]: Duplicate value"}
+  - {rule: "spec.dataDisks[] required name", name: no-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{sizeGiB: 10}]}, text: "spec.dataDisks[0].name: Required value"}
+  - {rule: "spec.dataDisks[] required sizeGiB", name: no-disk-size, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data}]}, text: "spec.dataDisks[0].sizeGiB: Required value"}
+  - {rule: "spec.dataDisks[].name maxLength 15", name: long-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: "{{d*16}}", sizeGiB: 10}]}, text: "spec.dataDisks[0].name: Too long"}
+  - {rule: "spec.dataDisks[].name pattern", name: digit-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: 1data, sizeGiB: 10}]}, text: "spec.dataDisks[0].name in body should match"}
+  - {rule: "spec.dataDisks[].name pattern", name: empty-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: "", sizeGiB: 10}]}, text: "spec.dataDisks[0].name in body should match"}
+  - {rule: "spec.dataDisks[].name pattern", name: quote-disk-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: 'a"sizegib":', sizeGiB: 10}]}, text: "spec.dataDisks[0].name in body should match"}
+  - {rule: "spec.dataDisks[].sizeGiB type integer", name: disk-fraction, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 10.5}]}, text: "spec.dataDisks[0].sizeGiB in body must be of type integer"}
+  - {rule: "spec.dataDisks[].sizeGiB minimum 10", name: disk-small, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 9}]}, text: "spec.dataDisks[0].sizeGiB in body should be greater than or equal to 10"}
+  - {rule: "spec.dataDisks[].sizeGiB maximum 32768", name: disk-over, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, dataDisks: [{name: data, sizeGiB: 32769}]}, text: "spec.dataDisks[0].sizeGiB in body should be less than or equal to 32768"}
+  - {rule: spec.network.privateAddress pattern, name: address-octet, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {privateAddress: 10.20.0.256}}, text: "spec.network.privateAddress in body should match"}
+  - {rule: spec.network.privateAddress pattern, name: address-short, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {privateAddress: 10.20.0}}, text: "spec.network.privateAddress in body should match"}
+  - {rule: spec.network.privateAddress pattern, name: address-long, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {privateAddress: 010.020.000.010}}, text: "spec.network.privateAddress in body should match"}
+  - {rule: spec.network.ingress maxItems 64, name: many-rules, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: {repeat: 65, item: {protocol: tcp, port: 22, from: 10.0.0.%d/32}}}}, text: "spec.network.ingress: Too many"}
+  - {rule: "spec.network.ingress x-kubernetes-list-map-keys protocol,port,from", name: twin-rules, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: 10.0.0.0/8}, {protocol: tcp, port: 22, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[1]: Duplicate value"}
+  - {rule: "spec.network.ingress[] required protocol", name: no-protocol, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{port: 22, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].protocol: Required value"}
+  - {rule: "spec.network.ingress[] required port", name: no-port, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port: Required value"}
+  - {rule: "spec.network.ingress[] required from", name: no-from, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22}]}}, text: "spec.network.ingress[0].from: Required value"}
+  - {rule: "spec.network.ingress[].protocol enum tcp,udp", name: icmp, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: icmp, port: 22, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].protocol: Unsupported value"}
+  - {rule: "spec.network.ingress[].port type integer", name: port-fraction, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22.5, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port in body must be of type integer"}
+  - {rule: "spec.network.ingress[].port minimum 1", name: port-zero, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 0, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port in body should be greater than or equal to 1"}
+  - {rule: "spec.network.ingress[].port maximum 65535", name: port-over, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 65536, from: 10.0.0.0/8}]}}, text: "spec.network.ingress[0].port in body should be less than or equal to 65535"}
+  - {rule: "spec.network.ingress[].from pattern", name: from-address, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: 10.0.0.1}]}}, text: "spec.network.ingress[0].from in body should match"}
+  - {rule: "spec.network.ingress[].from pattern", name: from-prefix, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: 10.0.0.0/33}]}}, text: "spec.network.ingress[0].from in body should match"}
+  - {rule: "spec.network.ingress[].from pattern", name: from-interp, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, network: {ingress: [{protocol: tcp, port: 22, from: "${x}"}]}}, text: "spec.network.ingress[0].from in body should match"}
+  - {rule: spec.userDataSecretRef required name, name: no-user-data-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {key: k}}, text: "spec.userDataSecretRef.name: Required value"}
+  - {rule: spec.userDataSecretRef required key, name: no-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a}}, text: "spec.userDataSecretRef.key: Required value"}
+  - {rule: spec.userDataSecretRef.name maxLength 253, name: long-user-data-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: "{{a*254}}", key: k}}, text: "spec.userDataSecretRef.name: Too long"}
+  - {rule: spec.userDataSecretRef.name pattern, name: capital-user-data-name, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: Capital, key: k}}, text: "spec.userDataSecretRef.name in body should match"}
+  - {rule: spec.userDataSecretRef.key maxLength 253, name: long-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: "{{k*254}}"}}, text: "spec.userDataSecretRef.key: Too long"}
+  - {rule: spec.userDataSecretRef.key pattern, name: slash-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: a/b}}, text: "spec.userDataSecretRef.key in body should match"}
+  - {rule: spec.userData unknown, name: plain-user-data, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userData: "#cloud-config\n"}, text: 'unknown field "spec.userData"'}
+  - {rule: spec.userDataSecretRef.namespace unknown, name: namespaced-user-data, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: k, namespace: other}}, text: 'unknown field "spec.userDataSecretRef.namespace"'}
 
 updates:
-  # Rule 1 of spec: the image changes only when stateless is true before and
-  # after.
-  - {of: full, patch: {image: ubuntu-22.04}, rule: spec x-kubernetes-validations 1, text: "image changes only on a stateless machine"}
-  - {of: full, patch: {image: ubuntu-22.04, stateless: true}, rule: spec x-kubernetes-validations 1, text: "image changes only on a stateless machine"}
+  # Rule 1 of spec: the image and its resolved data change only when
+  # stateless is true before and after.
+  - {of: full, patch: {image: ubuntu-22.04}, rule: spec x-kubernetes-validations 1, text: "image and resolvedImage change only on a stateless machine"}
+  - {of: full, patch: {image: ubuntu-22.04, stateless: true}, rule: spec x-kubernetes-validations 1, text: "image and resolvedImage change only on a stateless machine"}
+  - {of: full, patch: {resolvedImage: {refs: {native: img-0002}}}, rule: spec x-kubernetes-validations 1, text: "image and resolvedImage change only on a stateless machine"}
   - {of: full, patch: {stateless: true}}
   - {of: full, patch: {image: ubuntu-22.04}}
-  - {of: full, patch: {image: ubuntu-24.04, stateless: false}, rule: spec x-kubernetes-validations 1, text: "image changes only on a stateless machine"}
+  - {of: full, patch: {resolvedImage: {refs: {native: img-0002}}}}
+  - {of: full, patch: {image: ubuntu-24.04, stateless: false}, rule: spec x-kubernetes-validations 1, text: "image and resolvedImage change only on a stateless machine"}
+  - {of: full, patch: {resolvedImage: {refs: {native: img-0001}}, stateless: false}, rule: spec x-kubernetes-validations 1, text: "image and resolvedImage change only on a stateless machine"}
   - {of: full, patch: {stateless: false}}
   # Rule 2 of spec: no disk shrinks; disks are matched by name, not place.
   - {of: full, patch: {rootDisk: {sizeGiB: 39}}, rule: spec x-kubernetes-validations 2, text: "a disk never shrinks"}

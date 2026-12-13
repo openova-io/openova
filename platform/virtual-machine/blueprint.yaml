@@ -32,11 +32,44 @@ spec:
         maxLength: 63
         pattern: '^[a-z0-9]+([.][a-z0-9]+)*$'
         description: Flavor of the machine, one the cloud's module accepts. A change resizes it.
+        x-catalyst-ui-hint: machine-flavor
       image:
         type: string
         maxLength: 63
         pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
-        description: Key of the image catalogue, ConfigMap machine-images of the Application's namespace. Changes only when stateless is true before and after.
+        description: Name of an image of the Sovereign's image catalogue. Changes only when stateless is true before and after.
+        x-catalyst-ui-hint: machine-image
+      resolvedImage:
+        type: object
+        additionalProperties: false
+        default: {}
+        description: The catalogue's entry for image. The install and edit routes write it from the image catalogue and ignore a value a User sends; the machine boots refs.native. It requires no field here, so the install dialog accepts its default {}; the definition requires them all.
+        x-catalyst-ui-hint: hidden
+        properties:
+          refs:
+            type: object
+            required: [native]
+            properties:
+              native:
+                type: string
+                maxLength: 255
+                pattern: '^[A-Za-z0-9][-A-Za-z0-9._:/@+]*$'
+          osFamily:
+            type: string
+            maxLength: 63
+            pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
+          osVersion:
+            type: string
+            maxLength: 63
+            pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
+          arch:
+            type: string
+            maxLength: 63
+            pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
+          defaultUser:
+            type: string
+            maxLength: 63
+            pattern: '^[A-Za-z0-9_][-A-Za-z0-9._]*$'
       stateless:
         type: boolean
         default: false

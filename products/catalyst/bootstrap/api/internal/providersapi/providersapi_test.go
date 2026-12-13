@@ -1,6 +1,7 @@
 package providersapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,5 +196,25 @@ func TestProfiles(t *testing.T) {
 		if code != http.StatusOK || got != want || len(spec.Credentials.Fields) != 1 || !reflect.DeepEqual(spec.Credentials.Fields[0], field) {
 			t.Errorf("GET %s: %d %q fields %v, want 200 %q fields [%v]", path, code, got, spec.Credentials.Fields, want, field)
 		}
+	}
+}
+
+// TestMachineFlavors: the sizes a virtual machine may take are the flavors of
+// role virtual-machine of this Sovereign's effective profile, in its order.
+func TestMachineFlavors(t *testing.T) {
+	t.Setenv(cloudprofile.ProviderEnv, "beta")
+	t.Setenv(cloudprofile.InstallationEnv, "site-1")
+	doc := strings.Replace(installation, "flavors: [{name: big,", "flavors: [{name: vm.small, vcpu: 2, memoryGiB: 4, roles: [virtual-machine]}, "+
+		"{name: vm.big, vcpu: 8, memoryGiB: 32, roles: [worker, virtual-machine]}, {name: big,", 1)
+	got, err := New(packsDir(t, false), cluster(doc)).MachineFlavors(context.Background())
+	if err != nil || !reflect.DeepEqual(got, []string{"vm.small", "vm.big"}) {
+		t.Fatalf("MachineFlavors: %v %v, want [vm.small vm.big]", got, err)
+	}
+	if got, err := New(packsDir(t, false), cluster(installation)).MachineFlavors(context.Background()); err != nil || len(got) != 0 {
+		t.Fatalf("MachineFlavors of a profile with no such flavor: %v %v, want none", got, err)
+	}
+	t.Setenv(cloudprofile.ProviderEnv, "")
+	if _, err := New(packsDir(t, false), cluster(doc)).MachineFlavors(context.Background()); err == nil {
+		t.Fatal("MachineFlavors of a Sovereign with no profile: no error")
 	}
 }

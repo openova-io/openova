@@ -188,7 +188,7 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 			if a.GetName() != consumer.GetName() {
 				continue
 			}
-			if !SameAdd(a, consumer) {
+			if !SameAdd(d, a, consumer) {
 				return intent.Outcome{}, otherSettings(consumer.GetName(), org)
 			}
 			if r := RewriteSections(ctx, deps, idx, org, version, author); r != nil {
@@ -233,8 +233,8 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 // add would write, its pending binding paths given the epochs a holds, compared with a in the canonical form a
 // commit writes (intent.SameRecord). Any other field that differs (the values, the isolation level, the
 // Blueprint's version, one binding) is another request.
-func SameAdd(a, consumer *unstructured.Unstructured) bool {
-	return intent.SameRecord(a, consumer)
+func SameAdd(d intent.Deps, a, consumer *unstructured.Unstructured) bool {
+	return intent.SameRecord(d, a, consumer)
 }
 
 // otherSettings is the 409 name-collision of an add whose name an Application with other settings holds: nothing is

@@ -1,13 +1,16 @@
 # A virtual machine of the local pack, the shape the chart of
 # bp-virtual-machine renders in its Application's namespace (contract C6,
 # sections Compositions and selection and Single writer; INF-230). The writer
-# fills __NAME__ (machine name), __FLAVOR__, __IMAGE__ (a key of the image
-# catalogue, ConfigMap machine-images of the namespace) and __ZONE__ (empty:
-# the region code). The Composition virtualmachine-native of the pack
+# fills __NAME__ (machine name), __FLAVOR__, __IMAGE__ (a name of the image
+# catalogue, schema infra/providers/_contract/machine-images.schema.json) and
+# __ZONE__ (empty: the region code), and resolvedImage with the catalogue's
+# entry for __IMAGE__ as it reads it when it writes: __IMAGE_REF__ (its native
+# reference), __OS_FAMILY__, __OS_VERSION__, __ARCH__ and __DEFAULT_USER__.
+# The Composition virtualmachine-native of the pack
 # (clusters/_template/providers/local/compositions/virtualmachine-native.yaml)
-# makes it the unit Workspace of the module day2/virtualmachine, whose
-# variable files carry the image catalogue, the facts and the bootstrap
-# inputs; the engine asks for no credential. The fields the module's file
+# makes it the unit Workspace of the module day2/virtualmachine: the image
+# from the machine alone, the facts and the bootstrap inputs from variable
+# files; the engine asks for no credential. The fields the module's file
 # UNSUPPORTED lists (zone, network.privateAddress, network.ingress) are taken
 # and not honoured.
 #
@@ -23,6 +26,13 @@ metadata:
 spec:
   flavor: "__FLAVOR__"
   image: "__IMAGE__"
+  resolvedImage:
+    refs:
+      native: "__IMAGE_REF__"
+    osFamily: "__OS_FAMILY__"
+    osVersion: "__OS_VERSION__"
+    arch: "__ARCH__"
+    defaultUser: "__DEFAULT_USER__"
   zone: "__ZONE__"
   rootDisk:
     sizeGiB: 40
