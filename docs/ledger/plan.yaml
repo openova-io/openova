@@ -43675,7 +43675,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [CLD-080, INF-170, INF-175, INF-240, INF-250, SVC-180]
-  after: []
+  after: [FND-011]
   touches:
   - clusters/_template/providers/huawei/compositions/virtualmachine-native.yaml
   - clusters/_template/providers/local/compositions/virtualmachine-native.yaml
