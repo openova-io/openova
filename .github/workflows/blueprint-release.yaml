@@ -342,7 +342,7 @@ jobs:
             # Their build workflow runs on a change of the chart folder; a push that
             # changed only a file:// dependency starts none, so the version is written here.
             case "${CHART_PATH}" in
-              products/catalyst|platform/guacamole|platform/newapi|platform/k8s-ws-proxy)
+              products/catalyst|platform/guacamole|platform/k8s-ws-proxy)
                 if [ -n "$(git diff --name-only "${PUSH_BEFORE}" "${PUSH_AFTER}" -- "${CHART_PATH}/chart")" ]; then
                   echo "${CHART_PATH} is versioned by its own build workflow, which dispatches this workflow: nothing to publish from this push."
                   echo "bumped=false" >> "$GITHUB_OUTPUT"

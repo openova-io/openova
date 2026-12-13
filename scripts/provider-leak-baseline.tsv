@@ -58,12 +58,8 @@ platform/livekit/blueprint.yaml	4
 platform/livekit/chart/Chart.yaml	1
 platform/livekit/chart/templates/networkpolicy.yaml	1
 platform/netbird/chart/values.yaml	1
-platform/newapi/chart/templates/crossregion-netpol.yaml	1
 platform/oidc-gate/chart/templates/instances.yaml	2
 platform/openbao/chart/templates/init-job.yaml	1
-platform/openclaw/chart/Chart.yaml	4
-platform/openclaw/chart/templates/cilium-ingress-networkpolicy.yaml	4
-platform/openclaw/controller/main.go	1
 platform/plane-isolation/chart/templates/apiserver-egress-cnp.yaml	1
 platform/plane-isolation/chart/templates/apiserver-webhook-ingress-cnp.yaml	1
 platform/postgres/chart/templates/_helpers.tpl	3

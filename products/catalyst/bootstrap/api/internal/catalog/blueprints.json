@@ -2761,78 +2761,6 @@
       "hasUserUIEndpoint": false
     },
     {
-      "id": "bp-newapi",
-      "slug": "newapi",
-      "title": "NewAPI",
-      "summary": "Multi-tenant LLM marketplace gateway. Wraps the upstream NewAPI (github.com/Calcium-Ion/new-api, MIT, fork of OneAPI) with credits, per-key budgets, channel routing, and BYOK as first-class primitives. Deployed in **backend-only** mode: the OpenAI-compatible API at `api.<host>/v1/*` is customer-facing; the upstream's portal UI is disabled at ingress; Catalyst replaces it as the customer surface; NewAPI's admin UI at `admin.<host>` is exposed only to ops staff (IdP-gated). Compliance posture (channel attestation, geographic AUP, BYOK isolation, reseller disclosure) enforced at the blueprint layer. Use `bp-newapi` when the Sovereign operator's business model is reselling LLM access to its own customers; use `bp-llm-gateway` for self-consumption. ",
-      "icon": "newapi.svg",
-      "tagline": null,
-      "tags": [
-        "llm",
-        "gateway",
-        "marketplace",
-        "multi-tenant",
-        "credits",
-        "byok",
-        "openai-compatible",
-        "reseller"
-      ],
-      "visibility": "unlisted",
-      "class": "ai-service",
-      "lifecycle": "deprecated",
-      "version": "1.4.177",
-      "depends": [],
-      "shareable": false,
-      "contextSchema": null,
-      "topology": {
-        "supported": [
-          "active-passive",
-          "singleton"
-        ],
-        "multiRegion": "active-passive",
-        "singleRegion": "singleton",
-        "perTopology": {
-          "active-passive": {
-            "replication": {
-              "backend": "cnpg-pair",
-              "mode": "sync",
-              "lagSloSeconds": 0
-            },
-            "switchover": {
-              "mechanism": "bp-continuum",
-              "rtoSeconds": 30,
-              "rpoSeconds": 0
-            },
-            "placement": {
-              "tier": "",
-              "clusters": [
-                "A",
-                "B"
-              ],
-              "roles": {
-                "A": "active",
-                "B": "passive"
-              }
-            }
-          },
-          "singleton": {
-            "replication": null,
-            "switchover": null,
-            "placement": {
-              "tier": "",
-              "clusters": [
-                "A"
-              ],
-              "roles": {
-                "A": "singleton"
-              }
-            }
-          }
-        }
-      },
-      "hasUserUIEndpoint": true
-    },
-    {
       "id": "bp-object-bucket",
       "slug": "object-bucket",
       "title": "Object storage (in-cluster)",
@@ -3015,54 +2943,6 @@
               }
             }
           },
-          "singleton": {
-            "replication": null,
-            "switchover": null,
-            "placement": {
-              "tier": "",
-              "clusters": [
-                "A"
-              ],
-              "roles": {
-                "A": "singleton"
-              }
-            }
-          }
-        }
-      },
-      "hasUserUIEndpoint": true
-    },
-    {
-      "id": "bp-openclaw",
-      "slug": "openclaw",
-      "title": "OpenClaw",
-      "summary": "Per-user agentic workspace for an Organization. A multi-tenant controller deployment in the Organization namespace authenticates end users via the Organization-vcluster Keycloak realm and spawns one runtime pod per active session. Each runtime pod reads ONLY two env vars (NEWAPI_BASE_URL + NEWAPI_KEY) mounted from the per-user `newapi-key-{uuid}` Secret rendered by the unified-rbac user-create hook (ADR-0003). Identity-blind by construction. ",
-      "icon": "openclaw.svg",
-      "tagline": null,
-      "tags": [
-        "openclaw",
-        "agentic",
-        "workspace",
-        "org",
-        "keycloak",
-        "newapi",
-        "multi-tenant",
-        "per-user-pod"
-      ],
-      "visibility": "unlisted",
-      "class": "ai-service",
-      "lifecycle": "deprecated",
-      "version": "0.2.25",
-      "depends": [],
-      "shareable": false,
-      "contextSchema": null,
-      "topology": {
-        "supported": [
-          "singleton"
-        ],
-        "multiRegion": "singleton",
-        "singleRegion": "singleton",
-        "perTopology": {
           "singleton": {
             "replication": null,
             "switchover": null,

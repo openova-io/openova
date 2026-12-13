@@ -56,7 +56,7 @@ type blueprintDoc struct {
 // violations found".
 func catalogBlueprintFiles(t *testing.T) (root string, files []string) {
 	t.Helper()
-	root = repoRootFor5389(t)
+	root = repoRootFor5389Tokens(t)
 	for _, tree := range []string{"platform", "products"} {
 		matches, err := filepath.Glob(filepath.Join(root, tree, "*", "blueprint.yaml"))
 		if err != nil {
@@ -293,7 +293,7 @@ func TestBlueprints_ListedWithHTTPRouteChartDeclaresEndpoints(t *testing.T) {
 //	(c) a Blueprint with no HTTPRoute template must NOT be examined, so the
 //	    guard cannot be trivially true by matching everything.
 func TestBlueprints_ListedWithHTTPRouteChartDeclaresEndpoints_VacuityCheck(t *testing.T) {
-	root := repoRootFor5389(t)
+	root := repoRootFor5389Tokens(t)
 
 	anchorDir := filepath.Join(root, "platform", "wordpress-tenant")
 	doc := readBlueprintDoc(t, filepath.Join(anchorDir, "blueprint.yaml"))

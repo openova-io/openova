@@ -569,7 +569,6 @@ var errEOFSentinel = fmt.Errorf("EOF")
 var perOrgCatalogBlueprints = map[string]string{
 	"bp-wordpress-tenant": "wordpress-tenant",
 	"bp-stalwart-tenant":  "stalwart-tenant",
-	"bp-openclaw":         "openclaw",
 	// bp-sandbox RETIRED 2026-07-15 (#5114, Refs #3988): the marketplace
 	// Sandbox concept was removed (products/sandbox/ has no blueprint.yaml/
 	// chart; bootstrap-kit slot 19a retired; catalog-seed entry removed).

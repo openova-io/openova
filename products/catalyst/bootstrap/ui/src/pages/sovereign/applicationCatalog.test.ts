@@ -100,7 +100,7 @@ function renderDetail(id: string) {
 }
 describe('AppDetail — the family chip (ADR-0015 D4)', () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks() })
-  it.each(['wordpress-tenant', 'agenity', 'chargeback', 'openclaw', 'stalwart-tenant'])('bp-%s, a catalogue Blueprint outside the kit, renders no app-detail-family', async (s) => {
+  it.each(['wordpress-tenant', 'agenity', 'chargeback', 'stalwart-tenant'])('bp-%s, a catalogue Blueprint outside the kit, renders no app-detail-family', async (s) => {
     expect([BLUEPRINT_BY_ID[`bp-${s}`]?.id, KIT_COMPONENT_IDS.includes(s)]).toEqual([`bp-${s}`, false])
     vi.spyOn(catalogApi, 'getApplication').mockResolvedValue({ name: 'inst', namespace: 'ns', blueprint: `bp-${s}` } as never)
     renderDetail('inst')

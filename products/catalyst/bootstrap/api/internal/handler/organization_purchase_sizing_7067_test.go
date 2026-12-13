@@ -21,7 +21,7 @@ import (
 
 func purchaseRepoFile(t *testing.T, parts ...string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(append([]string{repoRootFor5389(t)}, parts...)...))
+	b, err := os.ReadFile(filepath.Join(append([]string{repoRootFor5389Tokens(t)}, parts...)...))
 	if err != nil {
 		t.Fatalf("read %s: %v", filepath.Join(parts...), err)
 	}

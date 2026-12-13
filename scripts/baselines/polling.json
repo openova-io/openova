@@ -50,7 +50,6 @@
       "core/services/billing/handlers/settlement_launch_reconciler.go": 1,
       "core/services/model-meter/meter/publisher.go": 1,
       "platform/huawei-evs-csi/driver-src/pkg/utils/mounts/mount.go": 1,
-      "platform/openclaw/controller/main.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_engine_lease.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/janitor.go": 1,

@@ -94,18 +94,6 @@ func repoRoot(t *testing.T) string {
 // agenity chart change that did not run this workflow).
 var pinnedSources = []string{
 	"clusters/_template/bootstrap-kit/09-keycloak.yaml",
-	// The retiring releases: still pinned while an existing Organization runs them.
-	"platform/newapi/chart/Chart.yaml",
-	"platform/newapi/chart/templates/000-external-secrets-webhook-readiness-job.yaml",
-	"platform/newapi/chart/templates/admin-sso-seed-job.yaml",
-	"platform/newapi/chart/templates/channel-seed-job.yaml",
-	"platform/newapi/chart/templates/database-secret-sync-job.yaml",
-	"platform/newapi/chart/templates/deployment.yaml",
-	"platform/newapi/chart/values.yaml",
-	"platform/openclaw/chart/Chart.yaml",
-	"platform/openclaw/chart/templates/controller-deployment.yaml",
-	"platform/openclaw/chart/templates/per-user-pod-template.yaml",
-	"platform/openclaw/chart/values.yaml",
 	"platform/secrets-lib/chart/templates/_generated-secrets.tpl",
 	"platform/stalwart-tenant/chart/templates/deployment.yaml",
 	"platform/stalwart-tenant/chart/templates/generated-secrets.yaml",
