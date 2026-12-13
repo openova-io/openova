@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T17:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-13T17:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9963](https://github.com/openova-io/openova/issues/9963) | CMP-076 Delete the parent's enforce patch | Other |
 | [#9968](https://github.com/openova-io/openova/issues/9968) | PRD-307 The release train switches transcription on and declares model-transcrip | Other |
 | [#9971](https://github.com/openova-io/openova/issues/9971) | BSS-133 The engine books request counts and audio seconds | Other |
 | [#9976](https://github.com/openova-io/openova/issues/9976) | PRD-512 OpenBao: partner client-certificate role and its policy line | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10454](https://github.com/openova-io/openova/issues/10454) | BSS-160 The platform collector meters a virtual machine Application | Other |
 | [#10455](https://github.com/openova-io/openova/issues/10455) | SEC-252 A secondary region's issuers are signed by the primary | Other |
 | [#10462](https://github.com/openova-io/openova/issues/10462) | INF-420 Runner SSH mode, trust on declared machines, identity rules; check INF-G | Other |
+| [#10468](https://github.com/openova-io/openova/issues/10468) | PRD-701 Portal: catalogue from the documents, application form, status, sandbox  | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T17:27 | [#10467](https://github.com/openova-io/openova/pull/10467) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:46 | [#10464](https://github.com/openova-io/openova/pull/10464) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:42 | [#10463](https://github.com/openova-io/openova/pull/10463) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T12:53 | [#10420](https://github.com/openova-io/openova/pull/10420) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:50 | [#10419](https://github.com/openova-io/openova/pull/10419) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:38 | [#10417](https://github.com/openova-io/openova/pull/10417) | #7087 | docs(ledger): plan update |
-| 2026-12-13T14:26 | [#10415](https://github.com/openova-io/openova/pull/10415) | #10409 | feat(chargeback): instance identity and the signed usage sta |
 
 ---
 
