@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T21:45:03Z` |
+| Last refreshed | `2026-12-13T22:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T21:45 | [#10494](https://github.com/openova-io/openova/pull/10494) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:28 | [#10493](https://github.com/openova-io/openova/pull/10493) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:11 | [#10492](https://github.com/openova-io/openova/pull/10492) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:59 | [#10491](https://github.com/openova-io/openova/pull/10491) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T16:09 | [#10458](https://github.com/openova-io/openova/pull/10458) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:23 | [#10457](https://github.com/openova-io/openova/pull/10457) | #10454 | refactor(chargeback): the platform collector meters a virtua |
 | 2026-12-13T18:17 | [#10456](https://github.com/openova-io/openova/pull/10456) | #10455 | fix(openbao): the root of the primary region signs the inter |
-| 2026-12-13T15:56 | [#10453](https://github.com/openova-io/openova/pull/10453) | #7087 | docs(ledger): plan update |
 
 ---
 
