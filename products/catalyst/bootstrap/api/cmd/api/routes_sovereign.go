@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 )
 
@@ -124,6 +125,9 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// documents (SOV-760). See internal/lifecycle/kitkeys.go.
 	kitKeys := newKitKeysRoute(d.log, os.Getenv)
 	rg.Put("/api/v1/sovereign/kit-keys/{key}", kitKeys.Put)
+	// The image catalogue of the virtual machines (INF-250), changed by one
+	// commit to every region's file. See internal/machines/routes.
+	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)
 	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
 	// back as the stored version and Axon's state. See internal/modelsim.
 	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))
