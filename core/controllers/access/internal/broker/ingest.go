@@ -26,6 +26,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+	"github.com/openova-io/openova/core/controllers/access/internal/review"
 )
 
 // The largest chunk the ingest takes, and the header of its SHA-256.
@@ -43,6 +44,9 @@ type Ingest struct {
 	Wake  chan<- event.GenericEvent
 	Every time.Duration
 	Now   func() time.Time
+	// Review reads what a reviewed session types and what its terminal
+	// prints (ACC-202); nil reviews nothing.
+	Review *review.Matcher
 
 	mu      sync.Mutex
 	m       map[types.UID]*recState
@@ -223,6 +227,72 @@ func (x *Ingest) Forget(uid types.UID) {
 	}
 	delete(x.m, uid)
 	x.end(uid)
+	if x.Review != nil {
+		x.Review.Forget(uid)
+	}
+}
+
+// BeginReview starts the review of a session of a reviewed target of the
+// kind; a finding's offset counts from when the session went active.
+func (x *Ingest) BeginReview(s *accessv1.AccessSession, kind string) {
+	if x.Review == nil {
+		return
+	}
+	start := x.now()
+	if s.Status.StartedAt != nil {
+		start = s.Status.StartedAt.Time
+	}
+	x.Review.Begin(s.UID, review.Session{Namespace: s.Namespace, Name: s.Name, Kind: kind, Start: start, Keys: s.Spec.Controls.Keystrokes})
+}
+
+// EndReview drops the review of a session whose target is switched to review
+// mode off: what it types and prints from then on is not read, and a finding
+// not recorded yet is not recorded.
+func (x *Ingest) EndReview(uid types.UID) {
+	if x.Review != nil {
+		x.Review.Forget(uid)
+	}
+}
+
+// CutReview drops the line and the modifier keys of a session whose tunnel
+// ended, and frees its live terminal streams: the next tunnel types from a
+// fresh line.
+func (x *Ingest) CutReview(uid types.UID) {
+	if x.Review != nil {
+		x.Review.Cut(uid)
+	}
+}
+
+// ReviewFull reports whether a session holds as many live terminal streams as
+// its review reads, so that a new tunnel's terminal would go unread.
+func (x *Ingest) ReviewFull(uid types.UID) bool {
+	return x.Review != nil && x.Review.Full(uid)
+}
+
+// Key reads one key event the session's browser sent.
+func (x *Ingest) Key(s *accessv1.AccessSession, sym int, pressed bool) {
+	if x.Review != nil && x.Review.Key(s.UID, sym, pressed) {
+		x.found(s)
+	}
+}
+
+// found wakes the reconciler at once, so it records a new finding: a wake-up
+// due later is dropped for this one. A full queue drops the wake-up, and the
+// reconciler records the finding at its next pass.
+func (x *Ingest) found(s *accessv1.AccessSession) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if r := x.m[s.UID]; r != nil && r.session != nil {
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		x.send(r, x.now())
+		return
+	}
+	select {
+	case x.Wake <- event.GenericEvent{Object: &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: s.Name, UID: s.UID}}}:
+	default:
+	}
 }
 
 // A watch is a reader that follows a stream as it is stored (ACC-230): more
@@ -433,5 +503,10 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 	}
 	st.seq, st.prev, st.chain, st.bytes = seq, st.chain, next, st.bytes+int64(len(body))
 	h.Ingest.notify(uid, stream)
+	// What the terminal printed is reviewed once it is stored, so a chunk
+	// sent again is never read twice.
+	if h.Ingest.Review != nil && recording.Format(stream) == "typescript" && h.Ingest.Review.Terminal(uid, stream, body) {
+		h.Ingest.found(s)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

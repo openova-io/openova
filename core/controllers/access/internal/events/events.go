@@ -162,3 +162,31 @@ type RecordingReplayed struct {
 	ClientAddress string `json:"clientAddress"`
 	Live          bool   `json:"live"` // the stream of a session still recording, followed as it is stored (ACC-230)
 }
+
+// SubjectSessionFinding: a review rule matched what a session typed or what
+// its terminal printed (ACC-202). The reconciler sends it, acknowledged,
+// before it records the finding in the session's status; its id is the
+// session's UID and the finding's id, so a retry sends the same id.
+const SubjectSessionFinding = "catalyst.access.session_finding.v1"
+
+// SessionFinding is the data of SubjectSessionFinding: the session and the
+// finding as its status records it.
+type SessionFinding struct {
+	SessionUID string  `json:"sessionUID"`
+	Namespace  string  `json:"namespace"`
+	Session    string  `json:"session"`
+	Finding    Finding `json:"finding"`
+}
+
+// Finding is one finding of SessionFinding. Excerpt is the matched line with
+// every redaction of the rule file applied.
+type Finding struct {
+	ID            string `json:"id"`
+	RuleID        string `json:"ruleId"`
+	Severity      string `json:"severity"`
+	OffsetSeconds int64  `json:"offsetSeconds"`
+	Evidence      string `json:"evidence"`
+	Source        string `json:"source"`
+	Action        string `json:"action"`
+	Excerpt       string `json:"excerpt"`
+}

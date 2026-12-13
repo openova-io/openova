@@ -33,6 +33,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/openbao"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording/recordingtest"
+	"github.com/openova-io/openova/core/controllers/access/internal/review"
 )
 
 // TestSetupSessions_StartsTheReconcilerAndTheInternalPort starts the manager
@@ -95,16 +96,33 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	if err := fs.Parse([]string{"--openbao-address", "http://openbao.openbao.svc.cluster.local:8200"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 400, rec, none); err == nil {
+	// The rule file the chart mounts (ACC-202).
+	const rules = "../../../../platform/guacamole/chart/files/review-rules.yaml"
+	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", rules, 400, rec, none); err == nil {
 		t.Fatal("a session object lifetime of 400 days was accepted")
 	}
-	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 30, &recordingFlags{bindingDir: "/b", openbaoRole: "r", tokenFile: "/t", transitKey: "k"}, none); err == nil ||
+	if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", rules, 30, &recordingFlags{bindingDir: "/b", openbaoRole: "r", tokenFile: "/t", transitKey: "k"}, none); err == nil ||
 		!strings.Contains(err.Error(), "are each needed: the store the recordings are put in") {
 		t.Fatalf("setupSessions without OpenBao's address: %v", err)
 	}
-	r, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", 30, rec, none)
+	for bad, why := range map[string]string{"": "no file named", t.TempDir() + "/rules.yaml": "open "} {
+		if _, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", bad, 30, rec, none); err == nil ||
+			!strings.HasPrefix(err.Error(), fmt.Sprintf("--review-rules-file %q: review rules: %s", bad, why)) {
+			t.Fatalf("setupSessions with the rule file %q: %v", bad, err)
+		}
+	}
+	r, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", rules, 30, rec, none)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The ingest reviews by the rule file: a cleared history is found.
+	if r.Ingest.Review == nil {
+		t.Fatal("the ingest has no review")
+	}
+	r.Ingest.Review.Begin("u-1", review.Session{Namespace: "acme", Name: "s-1", Kind: accessv1.KindPod, Start: time.Now()})
+	if found := r.Ingest.Review.Terminal("u-1", "typescript-0", []byte("$ history -c\r\n")); !found || len(r.Ingest.Review.Findings("u-1")) != 1 ||
+		r.Ingest.Review.Findings("u-1")[0].RuleID != "history-wiped" {
+		t.Fatalf("the review of a cleared history: %v %+v", found, r.Ingest.Review.Findings("u-1"))
 	}
 	if s, ok := r.Signer.(openbao.Transit); !ok || s.Key != "access-recordings" || s.Version != 1 || r.KeyVersion != 1 || s.Client.Addr != "http://openbao.openbao.svc.cluster.local:8200" || s.Client.Role != "access-binder" ||
 		s.Client.TokenFile != "/var/run/secrets/openbao/token" || r.Store != (recording.S3{Dir: "/bindings/recordings"}) ||

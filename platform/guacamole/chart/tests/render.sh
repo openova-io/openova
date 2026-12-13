@@ -19,6 +19,8 @@
 #      its digests there);
 #      the exec proxy's authority: the key ca.crt alone of its mirrored Secret;
 #      the recordings (ACC-111): the binding's files and the OpenBao token;
+#      the review rules (ACC-202): files/review-rules.yaml as it is in the
+#      ConfigMap the flag's file is mounted from, and its checksum on the pod;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
 #   5. the ClusterRole reads the targets and grants, writes their status, the
 #      targets alone (their finalizer, ACC-131) and the sessions, reads pods and
@@ -111,7 +113,7 @@ same "the objects of default values with no digest" "$(objects "$TMP/default.yam
 render "$TMP/slot-render.yaml"
 same "the objects of the values of slot 52" "$(objects "$TMP/slot-render.yaml")" "$(printf '%s\n' \
   "Application guacamole/guacamole" "CiliumClusterwideNetworkPolicy /access-session-base" "ClusterRole /bp-guacamole-access-controller" \
-  "ClusterRoleBinding /bp-guacamole-access-controller" "Deployment guacamole/access-controller" \
+  "ClusterRoleBinding /bp-guacamole-access-controller" "ConfigMap guacamole/access-review-rules" "Deployment guacamole/access-controller" \
   "Role guacamole/access-controller-leader-election" "RoleBinding guacamole/access-controller-leader-election" \
   "SecretProviderClass guacamole/access-recordings" \
   "Service guacamole/access-controller" "ServiceAccount guacamole/access-controller" \
@@ -134,7 +136,8 @@ same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address
   '"--token-issuer=https://auth.t1.omani.works/realms/sovereign","--token-audience=guacamole-gate",' \
   '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true",' \
   '"--recording-binding-dir=/bindings/recordings","--openbao-address=http://openbao.openbao.svc.cluster.local:8200",' \
-  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings"]')"
+  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings",' \
+  '"--review-rules-file=/etc/access/review/rules.yaml"]')"
 render "$TMP/recording.yaml" --set access.recording.openbaoAddress=https://bao.example:8200 --set access.recording.openbaoRole=binder-b \
   --set access.recording.transitKey=key-b
 same "the recording flags" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(openbao-address|openbao-role|transit-key)"))' "$TMP/recording.yaml")" \
@@ -149,10 +152,19 @@ same "the broker's flags" "$(yq -N 'select(.kind == "Deployment") | .spec.templa
 same "the volumes" "$(pod '.volumes')" "$(printf '%s' \
   '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-client-tls","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
   '{"name":"recordings","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-recordings"}}},' \
-  '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}}]')"
+  '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}},' \
+  '{"name":"review-rules","configMap":{"name":"access-review-rules"}}]')"
 same "the mounts" "$(pod '.containers[0].volumeMounts')" "$(printf '%s' \
   '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true},{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},' \
-  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true}]')"
+  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true},{"name":"review-rules","mountPath":"/etc/access/review","readOnly":true}]')"
+# The review rules (ACC-202): the chart's rule file byte for byte at the key the
+# flag's file is, and its checksum on the pod, which rolls it on a change.
+yq 'select(.kind == "ConfigMap" and .metadata.name == "access-review-rules")' "$TMP/slot-render.yaml" > "$TMP/rules-cm.yaml"
+same "the ConfigMap's rules.yaml is files/review-rules.yaml" \
+  "$(yq -N ".data[\"rules.yaml\"] == load_str(\"$chart_dir/files/review-rules.yaml\")" "$TMP/rules-cm.yaml")" "true"
+same "the keys of the rules ConfigMap" "$(yq -N -o=json -I=0 '.data | keys' "$TMP/rules-cm.yaml")" '["rules.yaml"]'
+same "the pod's annotations" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/deploy.yaml")" \
+  "{\"checksum/review-rules\":\"$(sha256sum "$chart_dir/files/review-rules.yaml" | cut -d' ' -f1)\"}"
 same "the replicas" "$(yq '.spec.replicas' "$TMP/deploy.yaml")" "1"
 same "the update strategy" "$(yq -o=json -I=0 '.spec.strategy' "$TMP/deploy.yaml")" '{"type":"Recreate"}'
 same "the service account" "$(pod '.serviceAccountName')" '"access-controller"'
@@ -283,7 +295,9 @@ same "the files of crds/" "$(cd "$chart_dir/crds" && ls | LC_ALL=C sort | tr '\n
 same "the definitions" "$(yq -N '.metadata.name + " " + .spec.scope + " " + .spec.versions[0].name' "$chart_dir"/crds/*.yaml)" \
   "$(printf '%s\n' "accessgrants.access.openova.io Namespaced v1alpha1" "accesssessions.access.openova.io Namespaced v1alpha1" "accesstargets.access.openova.io Namespaced v1alpha1")"
 same "the session status the controller writes" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | keys | join(",")' "$chart_dir/crds/accesssession.yaml")" \
-  "phase,targetPod,podRef,podIP,credentialID,tokenAccessor,startedAt,endedAt,endReason,connections,recording,conditions"
+  "phase,targetPod,podRef,podIP,credentialID,tokenAccessor,startedAt,endedAt,endReason,connections,recording,review,conditions"
+same "the finding severities of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.review.properties.findings.items.properties.severity.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
+  "$(grep '^var Severities' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z]*"' | tr -d '"' | paste -sd, -)"
 same "the recording states of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.recording.properties.state.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
   "$(grep -E '^\s+Recording[A-Z][a-z]+ +=' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z]*"' | tr -d '"' | paste -sd, -)"
 same "the end reasons of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.endReason.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \

@@ -1,0 +1,195 @@
+# The review rules of the access controller (ACC-202). The controller reads
+# this file at start (--review-rules-file) and refuses to start on an unknown
+# field, a pattern that does not compile, or one that matches an empty line.
+#
+# A rule reads one stream:
+#   keys      the lines a session typed, rebuilt from its key events when the
+#             target records keystrokes, and the lines its terminal printed
+#             (the echo of a command is the evidence when keys are not
+#             recorded);
+#   terminal  the lines the terminal printed only.
+# Its pattern (RE2 syntax) starts where a command starts (anchor: command; the
+# start of the line, after ; & | ( { or a backquote, after sudo, nohup, exec,
+# env, xargs or time, and on a printed line after a prompt ending in $ # > or
+# %) or anywhere in the line (anchor: anywhere). A rule that names kinds reads
+# only sessions to targets of those kinds.
+#
+# A match is a finding in the session's status (review.findings) and a
+# catalyst.access.session_finding.v1 event. No action is taken on a session:
+# every finding records the action "none".
+#
+# A finding keeps the line that matched as its excerpt, after the redactions
+# below, cut to 200 characters. The line a session types after its terminal
+# printed a secret prompt is neither matched nor kept.
+schema: openova.io/access-review-rules/v1
+
+prompts:
+  - id: secret-prompt
+    pattern: '(?i)(?:password|passphrase|passcode|\bpin\b)[^:]*:\s*$'
+
+redactions:
+  - id: url-credentials
+    pattern: '(://[^/\s:@]+:)[^@\s/]+@'
+    replace: '${1}[redacted]@'
+  - id: bearer
+    pattern: '(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}'
+    replace: '${1}[redacted]'
+  - id: jwt
+    pattern: '\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*'
+    replace: '[redacted]'
+  - id: assigned-secret
+    pattern: '(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)\w*\s*[=:]\s*)("[^"]*"|''[^'']*''|\S+)'
+    replace: '${1}[redacted]'
+  - id: sql-password
+    pattern: '(?i)(\b(?:password|identified\s+by)\s+)(''[^'']*''|"[^"]*")'
+    replace: '${1}[redacted]'
+  - id: mysql-password
+    pattern: '(?i)(\bmysql(?:dump|admin)?\b.*\s-p)\S+'
+    replace: '${1}[redacted]'
+  - id: answered-prompt
+    pattern: '(?i)((?:password|passphrase|passcode|\bpin\b)[^:]*:\s*)\S.*$'
+    replace: '${1}[redacted]'
+  - id: card-number
+    pattern: '\b(?:\d[ -]?){12,18}\d\b'
+    replace: '[card]'
+  - id: long-encoded
+    pattern: '[A-Za-z0-9+/]{40,}={0,2}'
+    replace: '[redacted]'
+
+rules:
+  - id: log-cleared
+    title: System logs deleted, emptied or vacuumed
+    severity: high
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: anywhere
+      pattern: '\btruncate\s+(?:\S+\s+)*-s\s*0\s+(?:\S+\s+)*\S*/var/log/|\b(?:rm|shred|unlink)\s+(?:\S+\s+)*\S*/var/log/|(?:^|[^>0-9&])>\s*/var/log/\S|\bjournalctl\s+.*--vacuum-(?:time|size|files)'
+  - id: security-agent-stopped
+    title: A security or audit agent stopped, disabled or switched to permissive
+    severity: high
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?:systemctl\s+(?:\S+\s+)*?(?:stop|disable|mask|kill)\s+(?:\S+\s+)*?|(?:pkill|killall)\s+(?:-\S+\s+)*)(?:auditd|falco|falcon-sensor|wazuh-agent|ossec|osqueryd|tetragon|apparmor|fail2ban)\b|service\s+(?:auditd|falco|falcon-sensor|wazuh-agent|ossec|osqueryd|apparmor|fail2ban)\s+stop\b|setenforce\s+(?:0|permissive)\b|auditctl\s+(?:-e\s*0|-D)\b'
+  - id: admin-account-created
+    title: An administrator account created or a user given administrator rights
+    severity: high
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?:useradd|adduser)\s+.*(?:-G\s*\S*\b(?:sudo|wheel|admin|root)\b|-u\s*0\b)|usermod\s+.*-a?G\s*\S*\b(?:sudo|wheel|admin|root)\b|(?:gpasswd\s+-a|adduser)\s+\S+\s+(?:sudo|wheel|admin)\b|echo\s+.*NOPASSWD.*>>?\s*/etc/sudoers|kubectl\s+create\s+(?:cluster)?rolebinding\s+.*--clusterrole[= ]cluster-admin\b'
+  - id: credentials-dumped
+    title: A credential store read or copied
+    severity: high
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?:cat|less|more|head|tail|strings|cp|scp|base64|xxd|od|grep|tar)\s+(?:\S+\s+)*\S*(?:/etc/g?shadow\b|\.ssh/id_[a-z0-9]+(?:\s|$)|\.aws/credentials\b|\.kube/config\b|\.docker/config\.json\b|\.git-credentials\b|\.netrc\b|\.pgpass\b)|(?:mimikatz|secretsdump(?:\.py)?|lazagne|unshadow)\b'
+  - id: private-key-printed
+    title: A private key printed on the terminal
+    severity: high
+    kinds: [ssh, pod]
+    match:
+      stream: terminal
+      anchor: anywhere
+      pattern: '-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----'
+  - id: bulk-copy-out
+    title: Data copied out of the machine in bulk
+    severity: medium
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?:scp|rsync)\s+(?:\S+\s+)+\S*[A-Za-z0-9._-]+:\S*\s*$|(?:tar|zip|cat|dd)\s+.*\|\s*(?:nc|ncat|ssh|curl)\b|curl\b.*\s(?:-T\s*\S|--upload-file\s|-F\s*\S*=@|--data-binary\s+@)'
+  - id: history-wiped
+    title: Shell history cleared, deleted or switched off
+    severity: medium
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: 'history\s+(?:-[a-z]*c[a-z]*|-d\s+\d+)\b|unset\s+HISTFILE\b|(?:export\s+)?HISTFILE=/dev/null\b|(?:export\s+)?HISTSIZE=0\b|set\s+\+o\s+history\b|(?:rm|shred|unlink)\s+(?:\S+\s+)*\S*\.\w*_history\b|(?:\S+\s+)*>\s*\S*\.\w*_history\b|ln\s+-s\S*\s+/dev/null\s+\S*_history\b'
+  - id: cluster-secrets-read
+    title: Kubernetes or OpenBao secrets read
+    severity: high
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: 'kubectl\s+(?:\S+\s+)*(?:get|describe|edit)\s+(?:\S+\s+)*(?:secrets?|secret/\S+)(?:\s|$)|cat\s+\S*/var/run/secrets/kubernetes\.io/serviceaccount/token\b|(?:bao|vault)\s+(?:kv\s+get|read)\s|etcdctl\s+.*\bget\s+.*/registry/secrets'
+  - id: persistence-added
+    title: Something set to start again by itself (cron, a service, a login file, an authorized key)
+    severity: medium
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: 'crontab\s+(?:-u\s+\S+\s+)?(?:-e\b|-\s*$|[^-\s]\S*\s*$)|systemctl\s+(?:-\S+\s+)*enable\s|(?:echo|printf|cat)\b.*>>?\s*\S*(?:/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/init\.d/|/etc/rc\.local|\.bashrc\b|\.profile\b|\.ssh/authorized_keys\b)|(?:cp|mv|tee|install)\s+(?:\S+\s+)*\S*(?:/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/init\.d/|/etc/rc\.local|\.bashrc\b|\.profile\b|\.ssh/authorized_keys\b)\S*\s*$'
+  - id: firewall-changed
+    title: Firewall rules flushed or a port opened
+    severity: medium
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: 'ip6?tables\S*\s+(?:\S+\s+)*?(?:-F|--flush|-X|-P\s+\S+\s+ACCEPT)(?:\s|$)|nft\s+(?:flush|delete)\s|ufw\s+(?:disable|allow)\b|firewall-cmd\s+.*--(?:add-port|add-service|remove-service|panic-off)\b'
+  - id: tool-downloaded
+    title: A tool or a script fetched from the network and run
+    severity: medium
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?:curl|wget)\s+.*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|(?:curl|wget)\s+.*\|\s*python[0-9.]*\b|(?:curl|wget)\s+.*(?:&&|;)\s*chmod\s+\+x\b|chmod\s+(?:\+x|[0-7]*7[0-7]{2})\s+/(?:tmp|dev/shm)/'
+  - id: reverse-shell
+    title: A reverse shell opened
+    severity: critical
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: anywhere
+      pattern: '/dev/(?:tcp|udp)/[^/\s]+/\d+|\bnc(?:at)?\s+(?:\S+\s+)*-[a-z]*e\s*\S*(?:ba|z|da)?sh\b|\bsocat\s+.*(?i:exec|system):|\bmkfifo\s+.*\|\s*n(?:c|cat)\b|\bpython[0-9.]*\s+-c\s+.*socket.*(?:subprocess|pty|dup2)|\bperl\s+-e\s+.*socket|\bphp\s+-r\s+.*fsockopen'
+  - id: destructive-wipe
+    title: Files or disks destroyed in bulk
+    severity: critical
+    kinds: [ssh, pod]
+    match:
+      stream: keys
+      anchor: command
+      pattern: 'rm\s+(?:-\S+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(?:-\S+\s+)*(?:/|/\*|/(?:etc|usr|var|home|root|boot|lib|lib64|bin|sbin|opt|srv)/?\*?)(?:\s|$)|(?:mkfs(?:\.\w+)?|wipefs\s+-a)\s+/dev/|dd\s+.*\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk)|shred\s+.*/dev/(?:sd|nvme|vd|xvd)|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:'
+  - id: database-bulk-export
+    title: Data exported from the database in bulk
+    severity: medium
+    kinds: [database]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?i)\\copy\s+.*\bto\b|copy\s+.*\bto\s+(?:''|stdout\b|program\b)|select\s+.*\binto\s+outfile\b|pg_dump(?:all)?\b|mysqldump\b|\\o\s+\S'
+  - id: database-privilege-granted
+    title: Database rights granted or a superuser made
+    severity: high
+    kinds: [database]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?i)grant\s+\S.*\bto\s|alter\s+(?:role|user)\s+\S+\s+.*\b(?:superuser|createrole|createdb|bypassrls|replication)\b|create\s+(?:role|user)\s+\S+\s+.*\b(?:superuser|createrole|bypassrls)\b'
+  - id: database-audit-disabled
+    title: Database auditing or statement logging switched off
+    severity: high
+    kinds: [database]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?i)(?:alter\s+system\s+set|set)\s+(?:\S+\s+)?(?:(?:log_statement|log_connections|log_disconnections|pgaudit\.\w+|general_log)\s*(?:=|\bto\b)\s*''?(?:none|off|false|0)\b|log_min_duration_statement\s*(?:=|\bto\b)\s*''?-1\b|sql_log_off\s*(?:=|\bto\b)\s*''?(?:on|true|1)\b)|drop\s+extension\s+(?:if\s+exists\s+)?pgaudit\b|alter\s+system\s+reset\s+(?:all|log_\w+|pgaudit\.\w+)'
+  - id: database-schema-dropped
+    title: A table, schema or database dropped or emptied
+    severity: high
+    kinds: [database]
+    match:
+      stream: keys
+      anchor: command
+      pattern: '(?i)drop\s+(?:table|schema|database|owned)\b|truncate\s+(?:table\s+)?\S|delete\s+from\s+\S+\s*;?\s*$'

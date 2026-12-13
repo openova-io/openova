@@ -141,7 +141,28 @@ type TargetPolicy struct {
 	Recording  RecordingPolicy  `json:"recording,omitempty"`
 	Controls   ControlsPolicy   `json:"controls,omitempty"`
 	BreakGlass BreakGlassPolicy `json:"breakGlass,omitempty"`
+
+	// Read by the broker, which reviews the session's commands (ACC-202).
+	Review ReviewPolicy `json:"review,omitempty"`
 }
+
+// ReviewPolicy says how a session on the target is reviewed: not at all
+// (off), with findings only (advisory, the default), or with the actions the
+// rules name (enforce), which needs the key strokes recorded.
+type ReviewPolicy struct {
+	Mode string `json:"mode,omitempty"`
+}
+
+// The modes of a target's review.
+const (
+	ReviewOff      = "off"
+	ReviewAdvisory = "advisory"
+	ReviewEnforce  = "enforce"
+)
+
+// Reviewed reports whether a session on the target is reviewed: its mode is
+// not off. An absent mode is the definition's default, advisory.
+func (t *AccessTarget) Reviewed() bool { return t.Spec.Policy.Review.Mode != ReviewOff }
 
 // RecordingPolicy says whether key strokes are recorded (default false), how
 // many days a recording is kept locked (default 365) and which groups review
@@ -620,6 +641,64 @@ type AccessSessionStatus struct {
 	Connections   int32              `json:"connections,omitempty"`
 	Conditions    []metav1.Condition `json:"conditions,omitempty"`
 	Recording     *RecordingStatus   `json:"recording,omitempty"`
+	// Review holds the findings on the session's commands (ACC-202); it is
+	// absent until the first finding.
+	Review *ReviewStatus `json:"review,omitempty"`
+}
+
+// ReviewStatus is the review of a session: its state, the highest severity
+// among its findings, a summary and the findings themselves.
+type ReviewStatus struct {
+	State    string          `json:"state"`
+	Verdict  string          `json:"verdict,omitempty"`
+	Summary  string          `json:"summary,omitempty"`
+	Findings []ReviewFinding `json:"findings,omitempty"`
+}
+
+// The states of a session's review, and the most findings a session keeps.
+const (
+	ReviewStateOff      = "off"
+	ReviewStatePending  = "pending"
+	ReviewStateReviewed = "reviewed"
+	MaxFindings         = 50
+)
+
+// Severities are the severities of a finding, lowest first; a review's verdict
+// is one of them, or none.
+var Severities = []string{"low", "medium", "high", "critical"}
+
+// ReviewFinding is one thing a rule (or a model) found in a session: where in
+// the session, from which stream, the redacted text and what was done.
+type ReviewFinding struct {
+	ID            string              `json:"id"`
+	RuleID        string              `json:"ruleId"`
+	Severity      string              `json:"severity"`
+	OffsetSeconds int64               `json:"offsetSeconds"`
+	Evidence      string              `json:"evidence"`
+	Source        string              `json:"source"`
+	Excerpt       string              `json:"excerpt,omitempty"`
+	Action        string              `json:"action"`
+	Disposition   *FindingDisposition `json:"disposition,omitempty"`
+}
+
+// FindingDisposition is a reviewer's decision on a finding.
+type FindingDisposition struct {
+	By       string      `json:"by"`
+	At       metav1.Time `json:"at"`
+	Decision string      `json:"decision"`
+	Comment  string      `json:"comment,omitempty"`
+}
+
+// Verdict is the highest severity among the findings, or none.
+func Verdict(fs []ReviewFinding) string {
+	v := -1
+	for _, f := range fs {
+		v = max(v, slices.Index(Severities, f.Severity))
+	}
+	if v < 0 {
+		return "none"
+	}
+	return Severities[v]
 }
 
 // AccessSessionList is a list of sessions.
@@ -664,6 +743,18 @@ func (in *AccessSession) DeepCopyInto(out *AccessSession) {
 		c := *r
 		c.Streams, c.SealedAt, c.RetainUntil = slices.Clone(r.Streams), r.SealedAt.DeepCopy(), r.RetainUntil.DeepCopy()
 		out.Status.Recording = &c
+	}
+	if r := in.Status.Review; r != nil {
+		c := *r
+		c.Findings = slices.Clone(r.Findings)
+		for i, f := range r.Findings {
+			if f.Disposition != nil {
+				d := *f.Disposition
+				f.Disposition.At.DeepCopyInto(&d.At)
+				c.Findings[i].Disposition = &d
+			}
+		}
+		out.Status.Review = &c
 	}
 }
 

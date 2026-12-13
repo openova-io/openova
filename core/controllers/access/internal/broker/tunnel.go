@@ -195,7 +195,15 @@ func (b *Broker) tunnel(w http.ResponseWriter, r *http.Request, id Identity, s *
 		fail(w, http.StatusServiceUnavailable, "unavailable", "the target could not be read: "+terr.Error())
 	case !byGrant && !tg.BreakGlassAllowed():
 		fail(w, http.StatusForbidden, "break-glass-not-allowed", "the session's target no longer allows a session without a grant")
+	case b.Live != nil && tg.Reviewed() && b.Live.ReviewFull(s.UID): // ACC-202: never a terminal no one reads
+		fail(w, http.StatusConflict, "not-reviewable", "the session cannot be reviewed: it holds as many live terminal streams as its review reads")
 	default:
+		switch { // ACC-202: what it types and prints is reviewed, unless the target is switched off
+		case b.Live != nil && tg.Reviewed():
+			b.Live.BeginReview(s, tg.Spec.Kind)
+		case b.Live != nil:
+			b.Live.EndReview(s.UID)
+		}
 		b.relay(w, r, s, q)
 	}
 }
@@ -285,7 +293,7 @@ func (b *Broker) relay(w http.ResponseWriter, r *http.Request, s *accessv1.Acces
 		if err != nil {
 			break
 		}
-		fwd, pings, input, rest, err := split(append(pending, msg...))
+		fwd, pings, input, keys, rest, err := split(append(pending, msg...))
 		if err != nil || len(rest) >= maxPending {
 			t.close(statusBad)
 			break
@@ -302,6 +310,14 @@ func (b *Broker) relay(w http.ResponseWriter, r *http.Request, s *accessv1.Acces
 		if len(fwd) > 0 && t.agent.WriteMessage(websocket.TextMessage, fwd) != nil {
 			break
 		}
+		for _, k := range keys { // reviewed once guacd has them
+			if b.Live != nil {
+				b.Live.Key(s, k.sym, k.pressed)
+			}
+		}
+	}
+	if b.Live != nil { // a key held or a line half typed ends with the tunnel that carried it
+		b.Live.CutReview(s.UID)
 	}
 	t.close("")
 	<-done
@@ -322,30 +338,42 @@ func (b *Broker) finish(uid types.UID, t *relay) {
 	}
 }
 
+// key is a key event the browser sent: its keysym, and whether it was pressed.
+type key struct {
+	sym     int
+	pressed bool
+}
+
 // split takes the whole instructions at the head of buf: the bytes for guacd
 // (all but the internal ones, of empty opcode), the pings to echo, whether one
-// was key or mouse input, and what is left (a frame may end mid-instruction).
-func split(buf []byte) (fwd []byte, pings [][]byte, input bool, rest []byte, err error) {
+// was key or mouse input, the key events in order, and what is left (a frame
+// may end mid-instruction).
+func split(buf []byte) (fwd []byte, pings [][]byte, input bool, keys []key, rest []byte, err error) {
 	for len(buf) > 0 {
 		n, op, arg, err := instruction(buf)
 		if err != nil || n == 0 {
-			return fwd, pings, input, buf, err
+			return fwd, pings, input, keys, buf, err
 		}
 		switch {
-		case op == "" && arg == "ping":
+		case op == "" && arg[0] == "ping":
 			pings = append(pings, buf[:n])
 		case op != "":
 			fwd = append(fwd, buf[:n]...)
 			input = input || op == "key" || op == "mouse"
 		}
+		if sym, err := strconv.Atoi(arg[0]); op == "key" && err == nil {
+			keys = append(keys, key{sym: sym, pressed: arg[1] == "1"})
+		}
 		buf = buf[n:]
 	}
-	return fwd, pings, input, buf, nil
+	return fwd, pings, input, keys, buf, nil
 }
 
 // instruction reads <length>.<value>,...; at the head of b (lengths in
-// characters): its size in bytes (0 while incomplete), opcode, first argument.
-func instruction(b []byte) (n int, op, arg string, err error) {
+// characters): its size in bytes (0 while incomplete), opcode, first two
+// arguments.
+func instruction(b []byte) (int, string, [2]string, error) {
+	var op, first, second string
 	bad := errors.New("not a Guacamole instruction")
 	for i, elem := 0, 0; ; elem++ {
 		j := i
@@ -353,33 +381,35 @@ func instruction(b []byte) (n int, op, arg string, err error) {
 			j++
 		}
 		if j == len(b) {
-			return 0, "", "", nil
+			return 0, "", [2]string{}, nil
 		}
 		if j == i || b[j] != '.' {
-			return 0, "", "", bad
+			return 0, "", [2]string{}, bad
 		}
 		size, _ := strconv.Atoi(string(b[i:j]))
 		k := j + 1
 		for c := 0; c < size; c++ {
 			if k >= len(b) || !utf8.FullRune(b[k:]) {
-				return 0, "", "", nil
+				return 0, "", [2]string{}, nil
 			}
 			_, w := utf8.DecodeRune(b[k:])
 			k += w
 		}
 		if k >= len(b) {
-			return 0, "", "", nil
+			return 0, "", [2]string{}, nil
 		}
 		switch elem {
 		case 0:
 			op = string(b[j+1 : k])
 		case 1:
-			arg = string(b[j+1 : k])
+			first = string(b[j+1 : k])
+		case 2:
+			second = string(b[j+1 : k])
 		}
 		if b[k] == ';' {
-			return k + 1, op, arg, nil
+			return k + 1, op, [2]string{first, second}, nil
 		} else if b[k] != ',' {
-			return 0, "", "", bad
+			return 0, "", [2]string{}, bad
 		}
 		i = k + 1
 	}

@@ -52,6 +52,10 @@ spec:
                 # fills the defaults (policy {}, maxDuration 1h) before it checks a rule, so both fields are present.
                 - rule: "self.kind != 'database' || duration(self.policy.maxDuration) <= duration('55m')"
                   message: spec.policy.maxDuration must be at most 55m when spec.kind is database
+                # ACC-202: a review that acts on what is typed needs the key strokes; the defaults
+                # (review mode advisory, recording keystrokes false) are filled before this rule runs.
+                - rule: "self.policy.review.mode != 'enforce' || self.policy.recording.keystrokes"
+                  message: spec.policy.review.mode enforce needs spec.policy.recording.keystrokes true
               properties:
                 kind:
                   type: string
@@ -162,6 +166,16 @@ spec:
                         reviewerGroups: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}, description: 'The groups that review the recordings of the target, written into each signed manifest; none named means sovereign-admins.'}
                     controls: {type: object, default: {}, properties: {clipboardCopy: {type: boolean, default: false, description: Whether text may be copied out of a session.}, clipboardPaste: {type: boolean, default: true, description: Whether text may be pasted into a session.}}}
                     breakGlass: {type: object, default: {}, properties: {allowed: {type: boolean, default: true, description: Whether a member of the break-glass group may open a session without a grant.}}}
+                    # ACC-202: the broker matches a session's commands against the review rules.
+                    review:
+                      type: object
+                      default: {}
+                      properties:
+                        mode:
+                          type: string
+                          enum: ['off', advisory, enforce]
+                          default: advisory
+                          description: How a session on the target is reviewed. off reviews nothing; advisory writes findings into the session and takes no action; enforce also takes the action a rule names, and needs the key strokes recorded.
             status:
               type: object
               properties:

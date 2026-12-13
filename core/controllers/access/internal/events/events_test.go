@@ -48,6 +48,10 @@ func TestEnvelope(t *testing.T) {
 			Stream: "screen-0", By: "omar.said@example.org", ClientAddress: "203.0.113.24", Live: true},
 			`{"sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/","stream":"screen-0",` +
 				`"by":"omar.said@example.org","clientAddress":"203.0.113.24","live":true}`},
+		SubjectSessionFinding: {SessionFinding{SessionUID: "u", Namespace: "acme", Session: "s-1", Finding: Finding{ID: "history-wiped-42",
+			RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 42, Evidence: "keys", Source: "rule", Action: "none", Excerpt: "history -c"}},
+			`{"sessionUID":"u","namespace":"acme","session":"s-1","finding":{"id":"history-wiped-42","ruleId":"history-wiped",` +
+				`"severity":"medium","offsetSeconds":42,"evidence":"keys","source":"rule","action":"none","excerpt":"history -c"}}`},
 		SubjectBreakGlassUsed: {BreakGlassUsed{OpeningID: "01J", Namespace: "acme", Target: "shell", Subject: "jane.roe@example.org",
 			Reason: "the database is down", ClientAddress: "203.0.113.24"},
 			`{"openingID":"01J","namespace":"acme","target":"shell","subject":"jane.roe@example.org","reason":"the database is down","clientAddress":"203.0.113.24"}`},

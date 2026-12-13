@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -382,13 +383,24 @@ func TestEvents_Stream(t *testing.T) {
 func TestSplit(t *testing.T) {
 	for in, want := range map[string][2]string{"4.sync,4.1000;": {"4.sync,4.1000;", ""}, "4.sync,4.10": {"", "4.sync,4.10"},
 		"4.name,2.日本;3.nop;4.na": {"4.name,2.日本;3.nop;", "4.na"}, "4.name,2.日\xe6\x9c": {"", "4.name,2.日\xe6\x9c"}, "0.,4.ping,1.1;0.,3.foo;3.nop;": {"3.nop;", ""}} {
-		if fwd, _, _, rest, err := split([]byte(in)); err != nil || string(fwd) != want[0] || string(rest) != want[1] {
+		if fwd, _, _, _, rest, err := split([]byte(in)); err != nil || string(fwd) != want[0] || string(rest) != want[1] {
 			t.Errorf("%q: %q %q %v", in, fwd, rest, err)
 		}
 	}
 	for _, bad := range []string{"x.sync;", "3.sync;", "4.syncX", ".sync;", "4.sync,1234567890.x;"} {
-		if _, _, _, _, err := split([]byte(bad)); err == nil {
+		if _, _, _, _, _, err := split([]byte(bad)); err == nil {
 			t.Errorf("%q is taken", bad)
 		}
+	}
+}
+
+// TestSplitKeys: the key events of whole instructions, in order, by keysym
+// and pressed; a key instruction not yet whole, a mouse event and a key whose
+// keysym is not a number give none.
+func TestSplitKeys(t *testing.T) {
+	_, _, input, keys, rest, err := split([]byte("3.key,3.104,1.1;5.mouse,2.10,2.20,1.1;3.key,3.104,1.0;3.key,1.x,1.1;3.key,5.65293,1.1;3.key,2.10"))
+	want := []key{{sym: 104, pressed: true}, {sym: 104}, {sym: 65293, pressed: true}}
+	if err != nil || !input || !reflect.DeepEqual(keys, want) || string(rest) != "3.key,2.10" {
+		t.Fatalf("keys %+v, rest %q, input %v, err %v", keys, rest, input, err)
 	}
 }
