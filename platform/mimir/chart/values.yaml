@@ -531,7 +531,7 @@ ruleLoader:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-rule-loader
-    digest: sha256:423618f1b44f34e7ff21d8206890360652e40f77cbc8d4e24f8d6db1bfc8feb7
+    digest: sha256:3c51cfb387d060f9e52a0ba4a340e9743b8118b5b81c665c86201ee1e7245a8c
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:
