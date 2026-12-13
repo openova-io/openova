@@ -24,8 +24,8 @@ own log, region A:
   WARN [org.keycloak.events] type="IDENTITY_PROVIDER_LOGIN_ERROR"
   realmName="sovereign" clientId="grafana"
 
-…with the same line for clientId `gitea`, `openbao`, `guacamole-gate` and
-`newapi-admin`. The Keycloak admin console falls back to the realm login form
+…with the same line for clientId `gitea`, `openbao` and `guacamole-gate`.
+The Keycloak admin console falls back to the realm login form
 for the same reason: no keycloak session is obtainable while the broker leg
 is down. UAT rows 30/31/33/34/35/37/39/219 all terminate here.
 

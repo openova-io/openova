@@ -156,16 +156,31 @@ if ! grep -q '"org-services"' <<<"$(awk '/egress:/,0' "$TMP/cnp.yaml")"; then
 fi
 echo "  PASS (egress to 'org-services' namespace allowed — Console → gateway.org-services.svc unblocked)"
 
-echo "[baseline-cnp] Case 5d: egress allow-list includes 'newapi' namespace — #1920 regression guard (TBD-A43)"
-# catalyst-system controllers reach the NewAPI v2 service plane in the
-# `newapi` namespace for the customer-journey D29 flows. Without
-# `newapi` in the egress allow-list, every catalyst-system → NewAPI v2
-# call times out.
-if ! grep -q '"newapi"' <<<"$(awk '/egress:/,0' "$TMP/cnp.yaml")"; then
-  echo "FAIL: egress allow-list missing 'newapi' namespace — catalyst-system → NewAPI v2 will time out (#1920 regression)" >&2
+echo "[baseline-cnp] Case 5d: no policy names the removed 'newapi' namespace (AIP-185)"
+# The old gateway bp-newapi (kit slot 80) is deleted (AIP-183): no Sovereign
+# installs namespace `newapi`, so no policy may name it. Three renders: the
+# default values, the template's own fallback list (allowedPlatformNamespaces
+# unset), and the qa-fixtures default-deny CCNP, whose exclusion list must not
+# carry it either. Each render is first checked to hold the policy it reads,
+# so an empty render cannot pass.
+helm template smoke-fallback . --set security.baselineCnp.allowedPlatformNamespaces=null --show-only "${CNP_TEMPLATE}" > "$TMP/cnp-fallback.yaml"
+if ! grep -q '"org-services"' "$TMP/cnp-fallback.yaml"; then
+  echo "FAIL: fallback render lacks 'org-services' — the template's default allow-list did not render" >&2
   exit 1
 fi
-echo "  PASS (egress to 'newapi' namespace allowed — NewAPI v2 plane reachable)"
+helm template qa . --set qaFixtures.enabled=true --set qaFixtures.cnpgPrimaryRegion=hw-me-east-215-a-rtz-prod \
+  --show-only templates/qa-fixtures/cilium-network-policies.yaml > "$TMP/qa-cnp.yaml"
+if ! grep -q '"catalyst-system"' "$TMP/qa-cnp.yaml"; then
+  echo "FAIL: qa-fixtures render lacks the default-deny exclusion list" >&2
+  exit 1
+fi
+for f in "$TMP/cnp.yaml" "$TMP/cnp-fallback.yaml" "$TMP/qa-cnp.yaml"; do
+  if grep -n 'newapi' "$f" >&2; then
+    echo "FAIL: $(basename "$f") still names namespace 'newapi' — bp-newapi is removed" >&2
+    exit 1
+  fi
+done
+echo "  PASS (no rendered policy names namespace 'newapi')"
 
 echo "[baseline-cnp] Case 6: egress allow-list includes DNS (53/UDP + 53/TCP) to kube-dns"
 # Without DNS, every name lookup in catalyst-system fails. The CNP
