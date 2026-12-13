@@ -184,13 +184,12 @@ type RevenueSummary struct {
 	ActiveSubscriptions int `json:"active_subscriptions"`
 }
 
-// Settings stores admin-configured billing configuration (Stripe keys, etc).
-// There is a single row with id = 1.
+// Settings stores admin-configured billing configuration: the publishable
+// Stripe key and the time of the last change. No payment-provider credential
+// is kept in the database. There is a single row with id = 1.
 type Settings struct {
-	StripeSecretKey     string    `json:"stripe_secret_key,omitempty"`
-	StripeWebhookSecret string    `json:"stripe_webhook_secret,omitempty"`
-	StripePublicKey     string    `json:"stripe_public_key,omitempty"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	StripePublicKey string    `json:"stripe_public_key,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // PromoCode grants a credit amount to the customer when redeemed.
@@ -302,12 +301,15 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS prepaid_baisa BIGINT NOT NULL DEFAULT 0`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			id INT PRIMARY KEY DEFAULT 1,
-			stripe_secret_key TEXT NOT NULL DEFAULT '',
-			stripe_webhook_secret TEXT NOT NULL DEFAULT '',
 			stripe_public_key TEXT NOT NULL DEFAULT '',
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			CONSTRAINT settings_single_row CHECK (id = 1)
 		)`,
+		// The payment-provider credentials leave the database: a row
+		// written before held them in two plain columns. Their values are
+		// not moved anywhere; nothing in the service reads them since the
+		// card checkout was removed.
+		`ALTER TABLE settings DROP COLUMN IF EXISTS stripe_secret_key, DROP COLUMN IF EXISTS stripe_webhook_secret`,
 		`INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS promo_codes (
 			code TEXT PRIMARY KEY,
@@ -687,9 +689,9 @@ func (s *Store) GetRevenueSummary(ctx context.Context) (*RevenueSummary, error) 
 func (s *Store) GetSettings(ctx context.Context) (*Settings, error) {
 	var st Settings
 	err := s.db.QueryRowContext(ctx,
-		`SELECT stripe_secret_key, stripe_webhook_secret, stripe_public_key, updated_at
+		`SELECT stripe_public_key, updated_at
 		 FROM settings WHERE id = 1`,
-	).Scan(&st.StripeSecretKey, &st.StripeWebhookSecret, &st.StripePublicKey, &st.UpdatedAt)
+	).Scan(&st.StripePublicKey, &st.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return &Settings{}, nil
 	}
@@ -700,16 +702,14 @@ func (s *Store) GetSettings(ctx context.Context) (*Settings, error) {
 }
 
 // UpdateSettings overwrites the settings row with the given values.
-// Empty strings clear the corresponding field.
+// An empty publishable key clears it.
 func (s *Store) UpdateSettings(ctx context.Context, st *Settings) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE settings
-		 SET stripe_secret_key = $1,
-		     stripe_webhook_secret = $2,
-		     stripe_public_key = $3,
+		 SET stripe_public_key = $1,
 		     updated_at = now()
 		 WHERE id = 1`,
-		st.StripeSecretKey, st.StripeWebhookSecret, st.StripePublicKey,
+		st.StripePublicKey,
 	)
 	if err != nil {
 		return fmt.Errorf("store: update settings: %w", err)

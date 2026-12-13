@@ -28,8 +28,6 @@
   let error = $state('');
   let message = $state('');
 
-  let secretInput = $state('');
-  let webhookInput = $state('');
   let publicInput = $state('');
   let saving = $state(false);
 
@@ -86,13 +84,9 @@
     error = '';
     message = '';
     try {
-      // Send only provided fields — empty secret inputs are treated as "no change".
-      const body: Record<string, string> = { stripe_public_key: publicInput };
-      if (secretInput) body.stripe_secret_key = secretInput;
-      if (webhookInput) body.stripe_webhook_secret = webhookInput;
-      await updateBillingSettings(body as any);
-      secretInput = '';
-      webhookInput = '';
+      // Only the publishable key is sent: the route refuses any other field
+      // (422 unknown-field), the payment-provider credentials among them.
+      await updateBillingSettings({ stripe_public_key: publicInput });
       message = 'Settings saved.';
       await load(userRole);
     } catch (e: any) {
@@ -146,7 +140,7 @@
       <div>
         <h1 class="text-2xl font-bold text-[var(--color-text-strong)]">Billing</h1>
         <p class="mt-1 text-sm text-[var(--color-text-dim)]">
-          {user.role === 'sovereign-admin' ? 'Vouchers (promo codes) for this Sovereign.' : 'Stripe keys and promo codes.'}
+          {user.role === 'sovereign-admin' ? 'Vouchers (promo codes) for this Sovereign.' : 'Stripe publishable key and promo codes.'}
         </p>
       </div>
 
@@ -166,42 +160,11 @@
         <section class="mt-8 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6">
           <h2 class="text-base font-semibold text-[var(--color-text-strong)]">Stripe Configuration</h2>
           <p class="mt-1 text-xs text-[var(--color-text-dim)]">
-            Paste the Stripe secret and webhook signing secret from your Stripe dashboard. Leave blank to keep
-            the existing value. Once keys are present, real checkout sessions will be created; otherwise the
-            checkout falls back to credit-only payment.
+            The publishable key from your Stripe dashboard. Checkout is paid from credit; no Stripe secret key
+            or webhook signing secret is kept here.
           </p>
 
           <form onsubmit={saveSettings} class="mt-5 space-y-4">
-            <div>
-              <label class="block text-xs font-medium text-[var(--color-text-dim)]">Stripe Secret Key</label>
-              <div class="mt-1 flex items-center gap-3">
-                <input
-                  type="password"
-                  bind:value={secretInput}
-                  placeholder={settings.stripe_secret_key_configured ? `sk_****${settings.stripe_secret_key_last4}` : 'sk_test_... or sk_live_...'}
-                  class="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-sm font-mono"
-                />
-                <span class="shrink-0 text-xs {settings.stripe_secret_key_configured ? 'text-[var(--color-success)]' : 'text-[var(--color-warn)]'}">
-                  {settings.stripe_secret_key_configured ? 'configured' : 'not configured'}
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <label class="block text-xs font-medium text-[var(--color-text-dim)]">Stripe Webhook Signing Secret</label>
-              <div class="mt-1 flex items-center gap-3">
-                <input
-                  type="password"
-                  bind:value={webhookInput}
-                  placeholder={settings.stripe_webhook_secret_configured ? `whsec_****${settings.stripe_webhook_secret_last4}` : 'whsec_...'}
-                  class="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-sm font-mono"
-                />
-                <span class="shrink-0 text-xs {settings.stripe_webhook_secret_configured ? 'text-[var(--color-success)]' : 'text-[var(--color-warn)]'}">
-                  {settings.stripe_webhook_secret_configured ? 'configured' : 'not configured'}
-                </span>
-              </div>
-            </div>
-
             <div>
               <label class="block text-xs font-medium text-[var(--color-text-dim)]">Stripe Publishable Key</label>
               <input
@@ -230,7 +193,7 @@
 
         <!-- #115 — Voucher (PromoCode) section is visible to BOTH superadmin
              and sovereign-admin. The Stripe-settings section above is
-             superadmin-only because the keys are global to the Sovereign,
+             superadmin-only because the publishable key is global to the Sovereign,
              not tenant-scoped. -->
         <section class="mt-8 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6">
           <h2 class="text-base font-semibold text-[var(--color-text-strong)]">Vouchers (Promo Codes)</h2>
