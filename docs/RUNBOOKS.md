@@ -1113,6 +1113,69 @@ A fresh Sovereign never has another region's members in a pool, so it needs noth
 4. DNS holds every region's address.
 5. Only then set `cloudController.sweepPeerRegionMembers: true` in Git, in the values of the Sovereign's release of `bp-huawei-cloud-controller`. Each controller then also removes the other regions' members, so each pool holds exactly its own region's edge nodes.
 
+### 2.22 Privileged access: targets, grants, sessions and recordings (ACC-140)
+
+The access plane (ADR-0033) gives a person a session of limited time on a pod, a machine (§2.19) or a database (§2.20) under a grant, records it and replays it to a reviewer. It is `bp-guacamole`; its access controller runs in the primary region only. Each step has a console page under **Access** (tabs Targets, Requests, My access, Sessions) and a catalyst-api route under `/api/v1/sovereigns/{id}/access`; without the Blueprint the routes answer 404 `access-not-installed`. Targets and grants are files in the Sovereign's Git repository: every request, approval, suspension and revocation is a commit, so Git's history is the record of who asked, who decided and when.
+
+1. **Declare a target.** A sovereign-admin of tier admin: Targets → "Add a target", or `PUT /targets/{namespace}/{name}` with `{"spec": {...}}`. The kind is `pod`, `ssh` (§2.19) or `database` (§2.20). The policy and its defaults:
+   ```yaml
+   policy:
+     requesters: {minTier: admin}            # the lowest tier that may request
+     approval: {required: true, count: 1, approvers: {minTier: admin}}   # count 1 to 3, each a different person
+     maxDuration: 1h                         # 5m to 12h; at most 55m for kind database
+     recording: {keystrokes: false, retentionDays: 365, reviewerGroups: [sovereign-admins]}
+     controls: {clipboardCopy: false, clipboardPaste: true}
+     breakGlass: {allowed: true}
+   ```
+   A target is removed only while no grant names it (409 `target-in-use`).
+2. **Request.** The person who needs access: My access → "Request access", or `POST /grants`:
+   ```json
+   {"namespace": "acme", "target": "db-1", "reason": "rebuild the index after the failed migration",
+    "ticket": "CHG-1042", "notAfter": "2026-12-13T12:00:00Z", "account": "ops"}
+   ```
+   The reason is 10 to 500 characters, the ticket at most 80. `notBefore` is now when absent, at most 5 minutes back and 30 days ahead; the window is never longer than the target's `maxDuration` (422 `window-too-long`). A requester below `requesters.minTier` gets 403 `tier-too-low`. Within 30 days of a suspension of the requester's grant on the target, the next grant needs approval even when the target asks for none.
+3. **Approve or reject.** Another person of tier `approvers.minTier`: Requests → Approve, or `POST /grants/{namespace}/{name}/approvals`. The subject approving their own grant gets 403 `self-approval`; a grant already decided, 409 `not-pending`. Reject is `DELETE /grants/{namespace}/{name}`; the same call from the subject withdraws the request ("Withdraw your request"), and on an approved grant it revokes it.
+4. **Connect.** Inside the window: My access → Connect, which opens `https://guacamole.<fqdn>/connect?namespace=<ns>&grant=<grant>`. The person signs on through Keycloak, accepts the recording notice and the session opens. A grant holds at most 2 open sessions (409 `session-limit`; value `access.session.maxConcurrentPerGrant`), and a session idle for 15 minutes ends (`access.session.idleTimeoutMinutes`). 403 `no-active-grant`: the window is not open, or the grant is not approved, is suspended or is revoked. 503 `audit-unavailable`: the event could not be written, and no session opens unrecorded.
+5. **Replay.** An ended session: `https://guacamole.<fqdn>/replay/<session uid>`. A session still running: Sessions → Watch, the same page with `?follow=true`. Only a member of the target's `recording.reviewerGroups` plays a recording, never the person whose session it is (403 `own-session`; anyone else 403 `not-reviewer`). 404 `not-sealed`: the recording is still being written; 409 `integrity-failed`: its manifest does not match its chunks. A session object is deleted 30 days after its end (`access.sessionObjectTTLDays`); its recording stays, and the replay then takes `?prefix=<prefix>`.
+6. **Verify a recording.** The prefix is the session's `status.recording.prefix` (`kubectl get accesssession -A`): `org/<slug>/yyyy/mm/dd/<uid>/` or `platform/yyyy/mm/dd/<uid>/`. In the primary region:
+   ```
+   kubectl -n guacamole exec deploy/access-controller -c controller -- /access-controller verify \
+     --prefix <prefix> --openbao-address http://openbao.openbao.svc.cluster.local:8200
+   ```
+   The other flags default to the chart's values; take them from the Deployment's args when those differ. It prints one JSON verdict: `valid` (exit 0), `integrity-failed` (1) or `not-checked` (2). An auditor who cannot sign passes `--public-key-file <file>` with the answer of `bao read -format=json transit/keys/access-recordings` and needs no OpenBao login. Gate check ACC-G06 runs this command.
+7. **Break-glass.** When no grant can be approved in time, a member of `sovereign-admins` (`access.breakGlass.group`) opens `https://guacamole.<fqdn>/connect?namespace=<ns>&target=<target>&breakGlass=1` and writes a reason of 10 to 500 characters (400 `break-glass-reason`). Not a member, or the target's `breakGlass.allowed` is false: 403 `break-glass-not-allowed`. The session records keystrokes whatever the target's policy says, Sessions shows "break-glass: <reason>", and the event `catalyst.access.break_glass_used.v1` is sent with `session_opened.v1`. Replay every break-glass session (step 5).
+8. **Suspend and resume.** A person of tier `approvers.minTier`, the subject included: `POST /grants/{namespace}/{name}/suspend` with `{"reason": "..."}` of 10 to 300 characters (422 `reason-invalid`; 409 `not-suspendable` when already suspended or ended). The open sessions end and the approvals are removed. `POST .../resume` by another person, never the subject, is the grant's one approval (409 `not-suspended`).
+9. **Recordings after a move of the Primary.** Recordings stay in the object store of the region that wrote them; nothing moves or copies them. The recordings bucket (kit slot 63, alias `recordings`) is written per region and is not replicated. After a move, the new Primary's controller writes and reads its own region's bucket, so replay and verify there answer not-found for earlier sessions, and the old region, now secondary, runs no controller.
+   - Keep the old region's recordings bucket, its binding `mounted/data/guacamole/shared/binding-recordings/e<N>` and its transit key `access-recordings` for as long as any recording in it is inside its retention (`status.recording.retainUntil`). Each object is locked until then; none can be deleted earlier.
+   - To verify an earlier recording while the old region runs: read the six keys of that binding from the old region's OpenBao (`endpoint`, `region`, `bucket`, `path-style`, `access-key-id`, `secret-access-key`) and write each as a file of that name in one directory, with `endpoint` set to an address of the old region's S3 gateway that you can reach. Read `bao read -format=json transit/keys/access-recordings` from the same OpenBao into a file, then run `access-controller verify --prefix <prefix> --recording-binding-dir <directory> --public-key-file <file>`. Remove the directory afterwards.
+   - While the old region is down its recordings cannot be read; the lock keeps them until it returns.
+
+**Control mapping.** Each row names a control, the references as cited, what the platform does and the gate check that asserts it. A row is met only when its check is green in the gate verdict; the state of each check is in `docs/ledger/gates.yaml`. A row with no check is not counted as met. The references are as cited and are checked against the current texts by the compliance area.
+
+| Control | References as cited | What the platform does | Gate check |
+|---|---|---|---|
+| Privileged rights by need and time-limited | ISO/IEC 27001:2022 A.8.2, A.5.15, A.5.18; EU 2024/1774 Art. 21 | a grant with a window; no standing account | ACC-G04, ACC-G03, ACC-G13 |
+| Approved by another person | PCI DSS v4.0 7.2.3 | self-approval refused; a second identity approves | ACC-G04, ACC-G17 |
+| Access reviewed periodically | PCI DSS v4.0 7.2.4 | targets and grants are Git files with their history | none: not met |
+| Unique identity per session | PCI DSS v4.0 8.2.1, 8.2.2; ISO A.5.16 | personal sign-on; SSH key id is the session UID; a database user per session | ACC-G07, ACC-G08, ACC-G14 |
+| Third-party access | PCI DSS v4.0 8.2.7; ISO A.5.19–A.5.22 | the same grant, approval and recording | ACC-G04, ACC-G02 |
+| Authentication information protected | ISO A.5.17; PCI DSS v4.0 8.6.2 | credentials made per session by OpenBao, never stored or shown | ACC-G03, ACC-G08 |
+| Privileged actions logged and protected | PCI DSS v4.0 10.2.1.2, 10.3, 10.5.1; ISO A.8.15; EU 2024/1774 Art. 12 | recording under object lock, 365 days by default, signed manifest | ACC-G06, ACC-G02 |
+| Segregation of duties | ISO A.5.3 | no replay of one's own session; Organizations isolated | ACC-G02, ACC-G09 |
+| Privileged utilities | ISO A.8.18 | tools only in the session image; no shell in the database tool | ACC-G08, ACC-G15 |
+| Data leakage | ISO A.8.12 | a session reaches its one target | ACC-G05 |
+| Strong authentication | PCI DSS v4.0 8.3, 8.4; ISO A.8.5; EU 2024/1774 Art. 21 | Keycloak sign-on at the broker; the second factor is the realm's setting | none for the second factor: not met |
+| Idle sessions end | PCI DSS v4.0 8.2.8 | 15 minutes | none (a unit test only): not met |
+| Clipboard copy off | ISO A.8.12 | `clipboardCopy` false by default | none: not met |
+| Monitoring and review of sessions | ISO A.8.16; PCI DSS v4.0 10.4.1.1 | review findings | ACC-G10, not built |
+| Break-glass reviewed | ADR-0033 | keystrokes forced, event sent | ACC-G18 (disposition), not built |
+
+Known limits, not yet built:
+- A break-glass session has no recorded disposition (gate check ACC-G18); its review is the replay of step 5.
+- No check asserts the clipboard controls, the idle end or a second factor at the broker.
+- Recordings of an earlier Primary are read only by the manual step 9: no route of the new Primary reaches the other region's bucket, and the bucket is not replicated.
+- The framework model's `checks` field (`platform/kyverno-policies/chart/model/schema/framework.schema.json`) takes only lower-case identifiers, so the mapping above cannot be loaded as gate checks there; it lives in this section.
+
 ---
 
 ## §3 — Blueprint authoring
