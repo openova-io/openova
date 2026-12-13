@@ -198,7 +198,7 @@ products/chargeback/internal/recommend/recommend.go	1
 products/chargeback/internal/store/allocation.go	3
 products/chargeback/internal/store/capacity.go	3
 products/chargeback/internal/store/capacity_legacy_migration.go	10
-products/chargeback/internal/store/cost.go	9
+products/chargeback/internal/store/cost.go	7
 products/chargeback/internal/store/eip_traffic.go	1
 products/chargeback/internal/store/ledgerexport.go	3
 products/chargeback/internal/store/metric_skus.go	2

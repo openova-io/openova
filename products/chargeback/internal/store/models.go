@@ -414,6 +414,12 @@ type UsageRecord struct {
 	// the resource id.
 	ChargeClass   string `json:"charge_class,omitempty"`
 	BillingPeriod string `json:"billing_period,omitempty"`
+	// MeterClass is the neutral class of what the line measures (the
+	// MeterClass constants), named by the collector of its source. Empty
+	// leaves the class of a stored line as it is, and a new line without one
+	// gets the class of an engine SKU (PlatformMeterClass) or waits for the
+	// backfill.
+	MeterClass string `json:"meter_class,omitempty"`
 }
 
 // UsageRow is one aggregated usage line.

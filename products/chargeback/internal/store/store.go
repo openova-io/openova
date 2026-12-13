@@ -660,6 +660,11 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	walletAttemptMigrationSQL,
 	// BSS-122: the count of asks and the released state.
 	walletAsksMigrationSQL,
+	// BSS-203 — the neutral meter class of a usage line, written by its
+	// collector at insert; lines already stored get it from the backfill the
+	// program runs at start (meterclass.go). Appended at the very END:
+	// migrations are positional. Located by content as MigrationMeterClass.
+	meterClassMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

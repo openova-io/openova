@@ -801,6 +801,7 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 					WindowStart:  sl.Start,
 					WindowEnd:    sl.End,
 					Labels:       labels,
+					MeterClass:   store.PlatformMeterClass(line.sku),
 				})
 				if len(batch) >= usageBatch {
 					if err := flush(); err != nil {
@@ -841,6 +842,7 @@ func (c *PlatformCollector) EmitOrg(ctx context.Context, org string) (int, error
 				WindowStart:  sl.Start,
 				WindowEnd:    sl.End,
 				Labels:       labels,
+				MeterClass:   store.MeterClassPlatformPlan,
 			})
 			if len(batch) >= usageBatch {
 				if err := flush(); err != nil {
