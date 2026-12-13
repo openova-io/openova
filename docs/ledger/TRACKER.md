@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T12:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T12:30:09Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9894](https://github.com/openova-io/openova/issues/9894) | CTL-710 Push for the Organization console and the storefront | Other |
 | [#9905](https://github.com/openova-io/openova/issues/9905) | CLD-176 Bootstrap unit provisioner-access: the provisioner's API-port rule leave | Other |
 | [#9909](https://github.com/openova-io/openova/issues/9909) | SEC-292 Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databa | Other |
 | [#9914](https://github.com/openova-io/openova/issues/9914) | CLD-174 Unit module nodepool for the local and Huawei packs, proven as plain uni | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10403](https://github.com/openova-io/openova/issues/10403) | BSS-142 Payment-provider keys leave the database | Other |
 | [#10404](https://github.com/openova-io/openova/issues/10404) | NET-257 The WebApplicationFirewall definition with waf-coraza and waf-native, an | Other |
 | [#10405](https://github.com/openova-io/openova/issues/10405) | PRD-510 The release train installs open banking and declares product-open-bankin | Other |
+| [#10409](https://github.com/openova-io/openova/issues/10409) | BSS-301 Instance identity and the usage statement intake (parent side) | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T12:30 | [#10414](https://github.com/openova-io/openova/pull/10414) | #7087 | docs(ledger): plan update |
+| 2026-12-13T12:18 | [#10408](https://github.com/openova-io/openova/pull/10408) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
 | 2026-12-13T11:19 | [#10395](https://github.com/openova-io/openova/pull/10395) | #10394 | refactor(catalyst-chart): remove the old gateway from the um |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:39 | [#10360](https://github.com/openova-io/openova/pull/10360) | #10356 | feat(cortex): web connector and a CronJob per scheduled sour |
-| 2026-12-13T06:38 | [#10359](https://github.com/openova-io/openova/pull/10359) | #10358 | refactor(billing): checkout is paid from credit only; the ca |
-| 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
 
 ---
 
