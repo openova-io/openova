@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T15:00:05Z` |
+| Last refreshed | `2026-12-13T15:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9941](https://github.com/openova-io/openova/issues/9941) | INF-220 Unit module day2/virtualmachine for the reference and local packs | Other |
 | [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
 | [#9948](https://github.com/openova-io/openova/issues/9948) | CLD-175 NodePool definition with its two Compositions | Other |
 | [#9953](https://github.com/openova-io/openova/issues/9953) | BSS-201 Collector interface and registry; the existing collector behind it | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10430](https://github.com/openova-io/openova/issues/10430) | INF-250 Image catalogue routes | Other |
 | [#10433](https://github.com/openova-io/openova/issues/10433) | MIG-102 Definitions, chart skeleton, Blueprint file | Other |
 | [#10446](https://github.com/openova-io/openova/issues/10446) | INF-340 Console: ownership and inventory health | Other |
+| [#10449](https://github.com/openova-io/openova/issues/10449) | INF-330 Account source on by default, coverage rule; flip INF-G04 | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T15:13 | [#10451](https://github.com/openova-io/openova/pull/10451) | #7087 | docs(ledger): plan update |
+| 2026-12-13T15:02 | [#10448](https://github.com/openova-io/openova/pull/10448) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:56 | [#10445](https://github.com/openova-io/openova/pull/10445) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:30 | [#10444](https://github.com/openova-io/openova/pull/10444) | #7087 | docs(ledger): plan update |
 | 2026-12-13T14:25 | [#10443](https://github.com/openova-io/openova/pull/10443) | #7087 | docs(ledger): plan update |
@@ -330,13 +332,11 @@ flowchart LR
 | 2026-12-13T13:59 | [#10407](https://github.com/openova-io/openova/pull/10407) | #10403 | refactor(billing): drop the payment-provider key columns and |
 | 2026-12-13T12:59 | [#10406](https://github.com/openova-io/openova/pull/10406) | #10405 | test(release): the release train installs open banking and d |
 | 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
+| 2026-12-13T15:13 | [#10398](https://github.com/openova-io/openova/pull/10398) | #10397 | refactor(organization-controller): read the committed offer  |
 | 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
 | 2026-12-13T11:19 | [#10395](https://github.com/openova-io/openova/pull/10395) | #10394 | refactor(catalyst-chart): remove the old gateway from the um |
 | 2026-12-13T10:15 | [#10393](https://github.com/openova-io/openova/pull/10393) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:17 | [#10392](https://github.com/openova-io/openova/pull/10392) | #10351 | fix(tests): a Workspace template with a placeholder name is  |
-| 2026-12-13T09:26 | [#10390](https://github.com/openova-io/openova/pull/10390) | #7087 | docs(ledger): plan update |
-| 2026-12-13T11:07 | [#10389](https://github.com/openova-io/openova/pull/10389) | #10387 | refactor(catalyst-api): delete credential seeding and refres |
-| 2026-12-13T07:54 | [#10388](https://github.com/openova-io/openova/pull/10388) | #7087 | docs(ledger): plan update |
 
 ---
 
