@@ -515,6 +515,10 @@ func build(d Deps) (http.Handler, *routeTable) {
 	// verified by the gateway's signature through settle.Gateway.VerifyCallback,
 	// booked through the commercial provider, idempotent on the reference.
 	mux.HandleFunc("POST /api/v1/gateways/{name}/callback", h.gatewayCallback)
+	// A child instance's usage statement (instance_statements.go):
+	// unauthenticated, verified by the signature of the link secret its
+	// source was issued, over the raw bytes, before the body is read.
+	mux.HandleFunc("POST /api/v1/instances/{instanceId}/usage-statements", h.instanceStatement)
 
 	// Customer self-service (DESIGN.md §16) — what a paying customer does
 	// without the operator. A saved payment method rides the SAME gateway

@@ -250,6 +250,7 @@ routes:
   - {component: chargeback, method: POST, path: "/api/v1/gateways/{name}/callback", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/icons", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/icons/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: chargeback, method: POST, path: "/api/v1/instances/{instanceId}/usage-statements", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/invites/{token}/activate", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: PUT, path: "/api/v1/notifications/preferences", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/notifications/preferences/{event}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}

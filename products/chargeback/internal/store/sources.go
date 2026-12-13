@@ -15,19 +15,21 @@ import (
 // the bound instant a spend stop is still in force against
 // (overage_stopped_until) — the store's present (Store.now), never the
 // database's, so the Source document a spend-limit evaluator under a fixed
-// clock leaves behind reads at that clock too.
+// clock leaves behind reads at that clock too. The same instant decides
+// whether a child instance that pushes its usage is stale (StatusStale).
 func sourceColumnsAsOf(asOfParam int) string {
 	return fmt.Sprintf(sourceColumnsFmt, asOfParam)
 }
 
 const sourceColumnsFmt = `s.id, s.customer_id, COALESCE((SELECT c.name FROM customers c WHERE c.id = s.customer_id), ''), s.kind, s.layer, s.price_book_id,
 	COALESCE((SELECT b.name FROM price_books b WHERE b.id = s.price_book_id), ''), s.internal,
-	s.region, s.project_id, s.domain_id, s.credential_id, s.status, s.verified_at, s.last_collected_at, s.last_error, s.scope_token,
+	s.region, s.project_id, s.domain_id, s.credential_id, ` + instanceStaleStatusFmt + `, s.verified_at, s.last_collected_at, s.last_error, s.scope_token,
 	COALESCE((SELECT c.access_key FROM credentials c WHERE c.id = s.credential_id), ''),
 	ARRAY(SELECT f.key FROM source_addons sa JOIN features f ON f.id = sa.feature_id WHERE sa.source_id = s.id ORDER BY f.sort_order, f.key)::text[],
 	s.overage_mode, s.grow_ceiling_vcpu::text, s.grow_ceiling_memory_gb::text, s.grow_ceiling_disk_gb::text, s.grow_ceiling_bandwidth_mbps::text, s.spend_limit_month::text,
 	s.prepaid_amount::text,
-	(SELECT ss.until FROM spend_stops ss WHERE ss.source_id = s.id AND ss.cleared_at IS NULL AND ss.until > $%d::timestamptz ORDER BY ss.period_start DESC LIMIT 1)`
+	(SELECT ss.until FROM spend_stops ss WHERE ss.source_id = s.id AND ss.cleared_at IS NULL AND ss.until > $%[1]d::timestamptz ORDER BY ss.period_start DESC LIMIT 1),
+	s.link_mode`
 
 func scanSource(row interface{ Scan(...any) error }) (CostSource, error) {
 	var src CostSource
@@ -38,7 +40,7 @@ func scanSource(row interface{ Scan(...any) error }) (CostSource, error) {
 	var stoppedUntil sql.NullTime
 	err := row.Scan(&src.ID, &customer, &src.CustomerName, &src.Kind, &src.Layer, &book, &src.PriceBookName, &src.Internal,
 		&src.Region, &src.ProjectID, &domain, &cred, &src.Status, &verified, &collected, &lastErr, &src.ScopeToken, &src.AccessKey, pq.Array(&addons),
-		&src.OverageMode, &gV, &gM, &gD, &gB, &spend, &prepaid, &stoppedUntil)
+		&src.OverageMode, &gV, &gM, &gD, &gB, &spend, &prepaid, &stoppedUntil, &src.LinkMode)
 	if err != nil {
 		return src, mapErr(err)
 	}

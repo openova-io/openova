@@ -69,6 +69,10 @@ const (
 	// It is never billed and only Allocation reads it.
 	SourceKindPlatform  = "openova-platform"
 	SourceKindNamespace = "k8s-namespace"
+	// SourceKindBSSInstance is a child billing instance whose usage reaches
+	// this one as signed daily statements; its project id is the child's
+	// instance id (federation.go).
+	SourceKindBSSInstance = "bss-instance"
 
 	LayerCloud    = "cloud"
 	LayerPlatform = "platform"
@@ -365,6 +369,10 @@ type CostSource struct {
 	// Organization is held at its package headline until this instant, the
 	// next period start (DESIGN.md §22.11); absent otherwise.
 	OverageStoppedUntil *time.Time `json:"overage_stopped_until,omitempty"`
+	// LinkMode is how a child instance's usage reaches a bss-instance
+	// source: LinkModePush (it posts signed statements) or LinkModeNone (no
+	// link secret was issued). Empty for every other kind.
+	LinkMode string `json:"link_mode,omitempty"`
 }
 
 // Credential is the API view of a stored AK/SK: the secret never leaves the
