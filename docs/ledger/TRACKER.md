@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T07:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-13T07:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T07:36 | [#10385](https://github.com/openova-io/openova/pull/10385) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:27 | [#10382](https://github.com/openova-io/openova/pull/10382) | #7087 | docs(ledger): plan update |
 | 2026-12-13T07:12 | [#10379](https://github.com/openova-io/openova/pull/10379) | #7087 | docs(ledger): plan update |
 | 2026-12-13T06:03 | [#10378](https://github.com/openova-io/openova/pull/10378) | #7087 | docs(ledger): plan update |
@@ -318,6 +319,7 @@ flowchart LR
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
+| 2026-12-13T07:39 | [#10360](https://github.com/openova-io/openova/pull/10360) | #10356 | feat(cortex): web connector and a CronJob per scheduled sour |
 | 2026-12-13T06:38 | [#10359](https://github.com/openova-io/openova/pull/10359) | #10358 | refactor(billing): checkout is paid from credit only; the ca |
 | 2026-12-12T16:54 | [#10357](https://github.com/openova-io/openova/pull/10357) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:49 | [#10355](https://github.com/openova-io/openova/pull/10355) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T13:57 | [#10335](https://github.com/openova-io/openova/pull/10335) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:41 | [#10334](https://github.com/openova-io/openova/pull/10334) | #10331 | fix(catalog): the storefront's application list is generated |
 | 2026-12-12T13:37 | [#10332](https://github.com/openova-io/openova/pull/10332) | #7087 | docs(ledger): plan update |
-| 2026-12-12T12:56 | [#10330](https://github.com/openova-io/openova/pull/10330) | #7087 | docs(ledger): plan update |
-| 2026-12-13T04:37 | [#10329](https://github.com/openova-io/openova/pull/10329) | #10328 | refactor(marketplace): the storefront reads one offer and ev |
 
 ---
 
