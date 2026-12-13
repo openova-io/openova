@@ -302,7 +302,7 @@ func main() {
 		if derr != nil || cerr != nil {
 			slog.Error("openova adapter: build Kubernetes clients", "dynamic_error", derr, "clientset_error", cerr)
 		} else {
-			platform := &openova.PlatformCollector{Client: clientset, Repo: st, Metrics: reg}
+			platform := &openova.PlatformCollector{Client: clientset, Dyn: dyn, Repo: st, Metrics: reg}
 			// #6850 — OrgSync tells the collector which Organization carries
 			// the platform-overhead line, so the Sovereign's own footprint is
 			// metered instead of dropped.

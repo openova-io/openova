@@ -145,6 +145,19 @@ func IsPlatformLimitMeter(sku string) bool { return sku == SKUVCPULimit || sku =
 // bandwidth feature is an allowance on.
 const SKUBandwidth = "eip.bandwidth_mbps"
 
+// A virtual machine Application (bp-virtual-machine) is metered by the
+// platform collector as one compute hour per hour while the machine runs,
+// under the SKU of its flavor; its disks ride the storage meter SKUPVC. A
+// flavor is priced by a price item for its SKU, so the store holds no flavor
+// table.
+const (
+	SKUVMPrefix = "vm."
+	UnitVMHour  = "hour"
+)
+
+// VMSKU is the compute SKU of a virtual machine of the given flavor.
+func VMSKU(flavor string) string { return SKUVMPrefix + flavor }
+
 // IsPlatformMeter reports whether sku is one of PlatformMeterSKUs.
 func IsPlatformMeter(sku string) bool {
 	for _, s := range PlatformMeterSKUs {
