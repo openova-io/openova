@@ -3796,7 +3796,7 @@
       "visibility": "unlisted",
       "class": "platform-component",
       "lifecycle": "experimental",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "depends": [],
       "shareable": false,
       "contextSchema": null,
