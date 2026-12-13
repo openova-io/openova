@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T05:00:05Z` |
+| Last refreshed | `2026-12-13T05:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
 | [#9847](https://github.com/openova-io/openova/issues/9847) | CMP-170 Efficiency measure | Other |
 | [#9854](https://github.com/openova-io/openova/issues/9854) | SOV-410 ownership-pivot, part 1: own key, encrypted state push, plan gate | Other |
 | [#9857](https://github.com/openova-io/openova/issues/9857) | BSS-131 The engine books model usage events | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10358](https://github.com/openova-io/openova/issues/10358) | BSS-123 Delete the recurring card subscription and the second invoice system | Other |
 | [#10363](https://github.com/openova-io/openova/issues/10363) | PRD-303 Chat front end with the user's identity | Other |
 | [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
+| [#10368](https://github.com/openova-io/openova/issues/10368) | BSS-203 Neutral meter class | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
@@ -320,6 +321,7 @@ flowchart LR
 | 2026-12-12T15:12 | [#10344](https://github.com/openova-io/openova/pull/10344) | #7087 | docs(ledger): plan update |
 | 2026-12-12T15:07 | [#10342](https://github.com/openova-io/openova/pull/10342) | #7087 | docs(ledger): plan update |
 | 2026-12-12T14:04 | [#10338](https://github.com/openova-io/openova/pull/10338) | #7087 | docs(ledger): plan update |
+| 2026-12-13T05:07 | [#10337](https://github.com/openova-io/openova/pull/10337) | #10336 | test(access): gate check ACC-G09, Organization isolation jou |
 | 2026-12-12T13:57 | [#10335](https://github.com/openova-io/openova/pull/10335) | #7087 | docs(ledger): plan update |
 | 2026-12-12T16:41 | [#10334](https://github.com/openova-io/openova/pull/10334) | #10331 | fix(catalog): the storefront's application list is generated |
 | 2026-12-12T13:37 | [#10332](https://github.com/openova-io/openova/pull/10332) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-12T09:40 | [#10318](https://github.com/openova-io/openova/pull/10318) | #7087 | docs(ledger): plan update |
 | 2026-12-12T11:22 | [#10317](https://github.com/openova-io/openova/pull/10317) | #10316 | refactor(console): the Organization console and the back off |
 | 2026-12-12T09:28 | [#10315](https://github.com/openova-io/openova/pull/10315) | #7087 | docs(ledger): plan update |
-| 2026-12-12T09:22 | [#10314](https://github.com/openova-io/openova/pull/10314) | #7087 | docs(ledger): plan update |
-| 2026-12-12T09:13 | [#10313](https://github.com/openova-io/openova/pull/10313) | #7087 | docs(ledger): plan update |
 
 ---
 
