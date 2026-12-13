@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T05:15:03Z` |
+| Last refreshed | `2026-12-13T05:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9847](https://github.com/openova-io/openova/issues/9847) | CMP-170 Efficiency measure | Other |
 | [#9854](https://github.com/openova-io/openova/issues/9854) | SOV-410 ownership-pivot, part 1: own key, encrypted state push, plan gate | Other |
 | [#9857](https://github.com/openova-io/openova/issues/9857) | BSS-131 The engine books model usage events | Other |
 | [#9859](https://github.com/openova-io/openova/issues/9859) | CMP-085 Remediation requests | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10363](https://github.com/openova-io/openova/issues/10363) | PRD-303 Chat front end with the user's identity | Other |
 | [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
 | [#10368](https://github.com/openova-io/openova/issues/10368) | BSS-203 Neutral meter class | Other |
+| [#10372](https://github.com/openova-io/openova/issues/10372) | CTL-222 Batch D2: console sidebar overrides from Git | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T05:17 | [#10371](https://github.com/openova-io/openova/pull/10371) | #7087 | docs(ledger): plan update |
 | 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
 | 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-12T09:52 | [#10319](https://github.com/openova-io/openova/pull/10319) | #7087 | docs(ledger): plan update |
 | 2026-12-12T09:40 | [#10318](https://github.com/openova-io/openova/pull/10318) | #7087 | docs(ledger): plan update |
 | 2026-12-12T11:22 | [#10317](https://github.com/openova-io/openova/pull/10317) | #10316 | refactor(console): the Organization console and the back off |
-| 2026-12-12T09:28 | [#10315](https://github.com/openova-io/openova/pull/10315) | #7087 | docs(ledger): plan update |
 
 ---
 
