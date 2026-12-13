@@ -4,11 +4,11 @@
 # Verifies:
 #   - default-OFF renders 0 resources
 #   - empty image.tag fails fast
-#   - full-ON renders DaemonSet + Service + ServiceAccount (DS) + ClusterRole + ClusterRoleBinding +
-#     ServiceAccount (HMAC bootstrap) + Role + RoleBinding + Job (HMAC bootstrap) = 9 resources
-#   - HMAC bootstrap Job is a pre-install/pre-upgrade hook with weight -10
-#   - HMAC bootstrap Role splits `create` (no resourceNames) from `get`
-#     per memory/feedback_rbac_create_no_resourcenames.md
+#   - full-ON without cert-manager renders DaemonSet + Service +
+#     ServiceAccount + ClusterRole + ClusterRoleBinding = 5 resources,
+#     and nothing else (no bootstrap Job, no Role, no RoleBinding)
+#   - full-ON with cert-manager.io/v1 adds 2 Issuers + 4 Certificates = 11
+#   - the workload name is `k8s-ws-proxy` whatever the release name
 
 set -euo pipefail
 
@@ -54,114 +54,34 @@ if ! grep -q 'image.tag is empty' "$TMP/err"; then
 fi
 echo "PASS: empty image.tag fails fast"
 
-# 3. Full-ON
-# Pre-Fix-#78 expected 5 resources (DaemonSet + Service + ServiceAccount +
-# ClusterRole + ClusterRoleBinding). Fix #78 (Gap E) added 4 more for
-# the HMAC-bootstrap pre-install hook (ServiceAccount + Role +
-# RoleBinding + Job), bringing the full-ON total to 9.
+# 3. Full-ON without cert-manager: exactly the five workload objects.
 on_render="$TMP/on.yaml"
 helm template bp-k8s-ws-proxy . \
   --set k8sWsProxy.enabled=true \
   --set k8sWsProxy.image.tag=abc1234 > "$on_render"
-on="$(grep -cE '^kind:' "$on_render" || true)"
-if [[ "$on" != "9" ]]; then
-  echo "FAIL: full-ON rendered $on resources, want 9"
-  grep -E '^kind:' "$on_render"
+kinds="$(grep -E '^kind:' "$on_render" | sort | tr '\n' ' ')"
+want="kind: ClusterRole kind: ClusterRoleBinding kind: DaemonSet kind: Service kind: ServiceAccount "
+if [[ "$kinds" != "$want" ]]; then
+  echo "FAIL: full-ON rendered [$kinds], want [$want]"
   exit 1
 fi
-echo "PASS: full-ON = 9 resources"
+echo "PASS: full-ON = 5 resources (no bootstrap Job, no Role)"
 
-# 3a. HMAC-bootstrap Job present with correct hook annotations (Fix #78).
-# The Job MUST be a pre-install/pre-upgrade hook with weight -10 so it
-# runs BEFORE the DaemonSet rolls — without this the DS pods stick in
-# ContainerCreating waiting for the absent Secret.
-if ! grep -qE '^  name: k8s-ws-proxy-hmac-bootstrap$' "$on_render"; then
-  echo "FAIL: hmac-bootstrap resources not rendered (Fix #78 missing)"
+# 3a. Full-ON with cert-manager: the five plus 2 Issuers + 4 Certificates.
+tls_render="$TMP/tls.yaml"
+helm template bp-k8s-ws-proxy . \
+  --api-versions cert-manager.io/v1 \
+  --set k8sWsProxy.enabled=true \
+  --set k8sWsProxy.image.tag=abc1234 > "$tls_render"
+tls_total="$(grep -cE '^kind:' "$tls_render" || true)"
+issuers="$(grep -cE '^kind: Issuer$' "$tls_render" || true)"
+certs="$(grep -cE '^kind: Certificate$' "$tls_render" || true)"
+if [[ "$tls_total" != "11" || "$issuers" != "2" || "$certs" != "4" ]]; then
+  echo "FAIL: TLS render total=$tls_total issuers=$issuers certificates=$certs, want 11/2/4"
+  grep -E '^kind:' "$tls_render"
   exit 1
 fi
-if ! grep -qE '"helm\.sh/hook-weight": *"-10"' "$on_render"; then
-  echo "FAIL: hmac-bootstrap Job missing pre-install hook-weight -10"
-  grep -E 'helm.sh/hook' "$on_render"
-  exit 1
-fi
-if ! grep -qE '"helm\.sh/hook": *"pre-install,pre-upgrade"' "$on_render"; then
-  echo "FAIL: hmac-bootstrap Job missing pre-install,pre-upgrade hook"
-  grep -E 'helm.sh/hook' "$on_render"
-  exit 1
-fi
-# 3b. RBAC split per memory/feedback_rbac_create_no_resourcenames.md:
-# the Role MUST have a `create` rule WITHOUT resourceNames, and the
-# `get` rule WITH resourceNames as a separate rule. Combined-rule
-# pattern (verbs:[create,get] resourceNames:[...]) is the silent-403
-# trap that wedged bp-openbao 6+ chart iterations.
-if ! grep -qE 'verbs: \[ *"create" *\]|verbs:\s*-\s*create|verbs: \[create\]' "$on_render"; then
-  echo "FAIL: hmac-bootstrap Role missing isolated 'create' verb"
-  grep -E 'verbs:|resourceNames:' "$on_render"
-  exit 1
-fi
-echo "PASS: hmac-bootstrap Job + RBAC rendered with correct hook-weight + split verbs"
-
-# 3c. (Fix #95, regression of Fix #78) Hook-weight ORDERING across the
-# hmac-bootstrap quartet. Helm semantics: within the same hook phase,
-# LOWER weights run FIRST. The Job references its ServiceAccount, so
-# the SA MUST be applied before the Job — i.e. the SA's weight MUST be
-# numerically LESS than the Job's (-10). Pre-Fix-#95 SA/Role/RoleBinding
-# all had weight 0 (later than the Job at -10), causing prov #8 to fail
-# with `serviceaccount "k8s-ws-proxy-hmac-bootstrap" not found`. Target
-# ordering: SA=-20, Role+RoleBinding=-15, Job=-10.
-#
-# Use awk to walk each `kind:` block in the rendered YAML and capture
-# its hook-weight; assert the ServiceAccount weight is the most
-# negative, the Job weight is -10, and the Role/RoleBinding sit between.
-weights="$(awk '
-  /^kind:/                                      { kind=$2; weight="" }
-  /name: k8s-ws-proxy-hmac-bootstrap$/          { is_hmac=1 }
-  /"helm\.sh\/hook-weight"/                     { gsub(/.*"helm\.sh\/hook-weight":[ ]*"/,""); gsub(/".*/,""); weight=$0 }
-  /^---$/ {
-    if (is_hmac && weight != "") print kind"="weight
-    is_hmac=0; kind=""; weight=""
-  }
-  END {
-    if (is_hmac && weight != "") print kind"="weight
-  }
-' "$on_render")"
-
-sa_w="$(echo "$weights" | grep -E '^ServiceAccount=' | head -1 | cut -d= -f2)"
-role_w="$(echo "$weights" | grep -E '^Role=' | head -1 | cut -d= -f2)"
-rb_w="$(echo "$weights" | grep -E '^RoleBinding=' | head -1 | cut -d= -f2)"
-job_w="$(echo "$weights" | grep -E '^Job=' | head -1 | cut -d= -f2)"
-
-if [[ -z "$sa_w" || -z "$role_w" || -z "$rb_w" || -z "$job_w" ]]; then
-  echo "FAIL: gate-9 could not extract all four hmac-bootstrap hook-weights"
-  echo "Captured: SA=$sa_w Role=$role_w RoleBinding=$rb_w Job=$job_w"
-  echo "All weights:"
-  echo "$weights"
-  exit 1
-fi
-# Ordering invariant: SA < Role <= RoleBinding < Job (numerically; all negative).
-# Lower number = applied first by Helm.
-if (( sa_w >= role_w )); then
-  echo "FAIL: gate-9 ordering — SA weight ($sa_w) must be LESS THAN Role weight ($role_w) so SA lands first"
-  exit 1
-fi
-if (( sa_w >= rb_w )); then
-  echo "FAIL: gate-9 ordering — SA weight ($sa_w) must be LESS THAN RoleBinding weight ($rb_w) so SA lands first"
-  exit 1
-fi
-if (( role_w >= job_w )); then
-  echo "FAIL: gate-9 ordering — Role weight ($role_w) must be LESS THAN Job weight ($job_w)"
-  exit 1
-fi
-if (( rb_w >= job_w )); then
-  echo "FAIL: gate-9 ordering — RoleBinding weight ($rb_w) must be LESS THAN Job weight ($job_w)"
-  exit 1
-fi
-# Belt-and-suspenders: Job MUST stay at -10 (Fix #78 gate 3a requires it).
-if [[ "$job_w" != "-10" ]]; then
-  echo "FAIL: gate-9 — Job weight is $job_w, want -10 (Fix #78 gate 3a invariant)"
-  exit 1
-fi
-echo "PASS: gate-9 hook-weight ordering — SA=$sa_w < Role=$role_w / RoleBinding=$rb_w < Job=$job_w"
+echo "PASS: full-ON with cert-manager = 11 resources (2 Issuers, 4 Certificates)"
 
 # 4. Canonical workload name. Per qa-loop iter-7 Fix #39, the test
 #    matrix (TC-236, TC-237) and the catalyst-api shells/issue handler

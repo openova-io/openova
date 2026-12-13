@@ -8,13 +8,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -65,9 +65,8 @@ func (ca *accCA) leaf(t *testing.T, cn string, uris []string, from, to time.Dura
 	return r
 }
 
-// accRig is an authorizer with all three legs: the shared secret "k", the
-// subject leg (allow-list guacd.guacamole.svc.cluster.local, CA others) and
-// the access leg (CA access).
+// accRig is an authorizer of the access leg (CA access); others is the
+// proxy's own CA, which no longer opens anything.
 func accRig(t *testing.T) (*Authorizer, *accCA, *accCA, string) {
 	t.Helper()
 	access, others := newAccCA(t, "pki intermediate"), newAccCA(t, "k8s-ws-proxy-ca")
@@ -75,16 +74,11 @@ func accRig(t *testing.T) (*Authorizer, *accCA, *accCA, string) {
 	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: access.cert.Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hmac, _ := NewVerifier([]byte("k"), 0)
-	cert, _ := NewCertVerifier([]string{"guacd.guacamole.svc.cluster.local"})
-	authz, err := NewAuthorizer(hmac, cert)
+	authz, err := NewAuthorizer(NewAccessVerifier(NewAccessTrust(file), func() time.Time { return accNow }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := x509.NewCertPool()
-	subject.AddCert(others.cert)
-	clock := func() time.Time { return accNow }
-	return authz.WithAccess(NewAccessVerifier(NewAccessTrust(file), clock)).WithSubjectRoots(subject, clock), access, others, file
+	return authz, access, others, file
 }
 
 // allowed is the whole rule: the access leg authenticates the request and
@@ -143,58 +137,42 @@ func TestAccessScope_EveryCombination(t *testing.T) {
 	}
 }
 
-// TestAccessLeg_ExistingWaysAreNotWidened: beside the access leg the shared
-// secret and the subject leg decide as before, and a certificate of the
-// access authority never falls through to either, not even when the
-// authority's file is gone between the handshake and the request (gone): the
-// subject leg verifies a chain against its own authority.
-func TestAccessLeg_ExistingWaysAreNotWidened(t *testing.T) {
+// TestAccessLeg_IsTheOnlyCredential: a request is accepted only with a
+// valid certificate of the access authority. The proxy's own CA (the
+// authority of the removed client certificate), a certificate named as the
+// guacd subject the proxy once allow-listed, request headers and no
+// credential at all are each refused, and so is everything while the
+// authority's file is gone.
+func TestAccessLeg_IsTheOnlyCredential(t *testing.T) {
 	a, access, others, file := accRig(t)
 	c, m, guacd := x509.ExtKeyUsageClientAuth, time.Minute, "guacd.guacamole.svc.cluster.local"
-	signed := func(r *http.Request, secret string) *http.Request {
-		ts := time.Now().Unix()
-		r.Header.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
-		r.Header.Set(HeaderHMAC, ComputeHex([]byte(secret), ts, r.URL.Path))
-		return r
-	}
 	plain := func() *http.Request { return httptest.NewRequest(http.MethodGet, "http://proxy/proxy/exec/x/y/z", nil) }
+	headers := plain()
+	headers.Header.Set("X-Catalyst-Timestamp", "1")
 	for _, k := range []struct {
 		name string
 		req  *http.Request
 		mode Mode
-		gone bool
+		want error
 	}{
-		{"the shared secret over plaintext", signed(plain(), "k"), ModeHMAC, false},
-		{"a wrong shared secret", signed(plain(), "wrong"), ModeNone, false},
-		{"no credential", plain(), ModeNone, false},
-		{"the subject leg's allow-listed certificate", others.leaf(t, guacd, nil, -m, time.Hour, c), ModeClientCert, false},
-		{"the subject leg's allow-listed certificate, the access file gone", others.leaf(t, guacd, nil, -m, time.Hour, c), ModeClientCert, true},
-		{"the subject leg's certificate of another subject", others.leaf(t, "intruder", nil, -m, time.Hour, c), ModeNone, false},
-		{"the subject leg's certificate with an access URI name", others.leaf(t, guacd, []string{accScope}, -m, time.Hour, c), ModeClientCert, false},
-		{"the subject leg's certificate for server use", others.leaf(t, guacd, nil, -m, time.Hour, x509.ExtKeyUsageServerAuth), ModeNone, false},
-		{"an access certificate named as the allow-listed subject, with no scope", access.leaf(t, guacd, nil, -m, time.Hour, c), ModeNone, false},
-		{"an access certificate named as the allow-listed subject, the access file gone", access.leaf(t, guacd, []string{accScope}, -m, time.Hour, c), ModeNone, true},
-		{"an expired access certificate with the shared secret", signed(access.leaf(t, "s", []string{accScope}, -time.Hour, -m, c), "k"), ModeNone, false},
-		{"an access certificate with a bad scope and the shared secret", signed(access.leaf(t, "s", []string{AccessURIPrefix + "a:b"}, -m, time.Hour, c), "k"), ModeNone, false},
-		{"a valid access certificate with the shared secret", signed(access.leaf(t, "s", []string{accScope}, -m, time.Hour, c), "k"), ModeAccessCert, false},
+		{"no credential", plain(), ModeNone, ErrAccessCertMissing},
+		{"request headers only", headers, ModeNone, ErrAccessCertMissing},
+		{"the proxy CA's certificate named as guacd", others.leaf(t, guacd, nil, -m, time.Hour, c), ModeNone, ErrAccessCertMissing},
+		{"the proxy CA's certificate with an access URI name", others.leaf(t, guacd, []string{accScope}, -m, time.Hour, c), ModeNone, ErrAccessCertMissing},
+		{"an access certificate named as guacd, with no scope", access.leaf(t, guacd, nil, -m, time.Hour, c), ModeNone, ErrAccessCertNoScope},
+		{"an expired access certificate", access.leaf(t, "s", []string{accScope}, -time.Hour, -m, c), ModeNone, ErrAccessCertNotValid},
+		{"an access certificate with a bad scope", access.leaf(t, "s", []string{AccessURIPrefix + "a:b"}, -m, time.Hour, c), ModeNone, ErrAccessCertBadScope},
+		{"a valid access certificate", access.leaf(t, "s", []string{accScope}, -m, time.Hour, c), ModeAccessCert, nil},
 	} {
-		if k.gone { // the file changed after the handshake that verified the chain
-			_ = os.Remove(file)
-		}
 		d, err := a.Decide(k.req)
-		if k.gone {
-			if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: access.cert.Raw}), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if d.Mode != k.mode || (k.mode == ModeNone) != (err != nil) || (k.mode != ModeAccessCert && len(d.Scopes) > 0) {
-			t.Errorf("%s: mode %q, scopes %v, error %v; want mode %q", k.name, d.Mode, d.Scopes, err, k.mode)
+		if d.Mode != k.mode || !errors.Is(err, k.want) || (k.want == nil) != (err == nil) || (k.mode != ModeAccessCert && len(d.Scopes) > 0) {
+			t.Errorf("%s: mode %q, scopes %v, error %v; want mode %q, error %v", k.name, d.Mode, d.Scopes, err, k.mode, k.want)
 		}
 	}
-	// Without the authority's file the leg is off; then it is written again.
+	// Without the authority's file nothing is accepted; then it is written again.
 	_ = os.Remove(file)
 	req := access.leaf(t, "s", []string{accScope}, -m, time.Hour, c)
-	if d, err := a.Decide(req); err == nil || d.Mode != ModeNone {
+	if d, err := a.Decide(req); !errors.Is(err, ErrAccessCertMissing) || d.Mode != ModeNone {
 		t.Fatalf("without the authority's file an access certificate gave mode %q, error %v", d.Mode, err)
 	}
 	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: access.cert.Raw}), 0o600); err != nil {
@@ -203,15 +181,12 @@ func TestAccessLeg_ExistingWaysAreNotWidened(t *testing.T) {
 	if !allowed(a, req, "acme", "api-7d9f", "main") {
 		t.Fatal("the authority's file written again is not read")
 	}
-	// Beside the access leg, a subject leg with no authority of its own
-	// refuses every certificate; without the access leg it is as before.
-	hmac, _ := NewVerifier([]byte("k"), 0)
-	cert, _ := NewCertVerifier([]string{guacd})
-	for _, access := range []*AccessVerifier{NewAccessVerifier(NewAccessTrust(file), func() time.Time { return accNow }), nil} {
-		bare, _ := NewAuthorizer(hmac, cert)
-		d, err := bare.WithAccess(access).Decide(others.leaf(t, guacd, nil, -m, time.Hour, c))
-		if want := map[bool]Mode{true: ModeNone, false: ModeClientCert}[access != nil]; d.Mode != want {
-			t.Fatalf("a subject leg with no authority of its own, the access leg on %v: mode %q, error %v; want %q", access != nil, d.Mode, err, want)
-		}
+	// An authorizer with no access leg cannot be built, and a nil one refuses.
+	if _, err := NewAuthorizer(nil); !errors.Is(err, ErrNoVerifier) {
+		t.Fatalf("NewAuthorizer(nil) = %v, want ErrNoVerifier", err)
+	}
+	var none *Authorizer
+	if mode, err := none.Authorize(req); mode != ModeNone || !errors.Is(err, ErrNoVerifier) {
+		t.Fatalf("a nil authorizer gave mode %q, error %v", mode, err)
 	}
 }

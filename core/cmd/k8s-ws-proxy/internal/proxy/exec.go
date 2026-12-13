@@ -1,5 +1,5 @@
 // Package proxy implements the WebSocket exec-proxy: an HTTP handler
-// that accepts an upstream-signed WebSocket upgrade on
+// that accepts a WebSocket upgrade carrying an access certificate on
 // `/proxy/exec/{namespace}/{pod}/{container}` and bridges it to the
 // kube-apiserver's `/api/v1/namespaces/{ns}/pods/{name}/exec` endpoint.
 //
@@ -14,10 +14,11 @@
 //  2. Putting the proxy on the node (DaemonSet) keeps the exec stream
 //     node-local — the apiserver and the proxy share a kernel TCP
 //     stack, no cross-node hop, latency is sub-ms.
-//  3. The HMAC layer (auth/hmac.go) lets the upstream caller
-//     (catalyst-api or Guacamole) authenticate WITHOUT shipping a
-//     kubeconfig to the browser. The proxy uses the in-cluster
-//     ServiceAccount token to talk to the apiserver.
+//  3. The access certificate (auth/accesscert.go) lets the caller
+//     authenticate WITHOUT shipping a kubeconfig to the browser: it
+//     names the namespace, pod and container it opens, and nothing
+//     else. The proxy uses the in-cluster ServiceAccount token to talk
+//     to the apiserver.
 //
 // Frame protocol: the proxy is transparent at the WebSocket-frame
 // layer. Bytes the browser sends → the apiserver receives byte-equal;
@@ -38,7 +39,6 @@ package proxy
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -70,32 +70,12 @@ const channelV4 = "v4.channel.k8s.io"
 // HandlerOptions captures everything the HTTP handler needs. Wired
 // from main.go at startup.
 type HandlerOptions struct {
-	Logger   *slog.Logger
-	Verifier *auth.Verifier
+	Logger *slog.Logger
 
-	// CertVerifier enables the mTLS client-certificate credential as an
-	// ALTERNATIVE to the HMAC headers (#5991). Optional: nil keeps the
-	// proxy HMAC-only, which is the default and the pre-#5991
-	// behaviour. When set, New combines it with Verifier into a single
-	// auth.Authorizer — the one seam that decides accept/reject.
-	CertVerifier *auth.CertVerifier
-
-	// AccessVerifier enables the access leg (ACC-104): a certificate of the
-	// access authority, allowed only for the namespace, pod and container
-	// one of its URI names states. Optional: nil keeps the leg off.
+	// AccessVerifier is the only credential (ACC-260): a certificate of
+	// the access authority, allowed only for the namespace, pod and
+	// container one of its URI names states. Required.
 	AccessVerifier *auth.AccessVerifier
-
-	// SubjectRoots is the CA of TLS_CLIENT_CA_FILE, the authority the
-	// CertVerifier's certificates must chain to on their own (ACC-104):
-	// beside AccessVerifier the listener trusts a second authority. With
-	// both verifiers set and no roots, no client certificate passes it.
-	SubjectRoots *x509.CertPool
-
-	// PodResolver, when non-nil, maps the pod segment of the request
-	// path to a Pod that exists right now (see podresolve.go). nil
-	// means the segment is used verbatim and the proxy makes no
-	// apiserver read before dialing — the pre-#5991 behaviour.
-	PodResolver PodResolver
 
 	// RESTConfig is the in-cluster kube REST config the proxy uses
 	// to dial the apiserver. The ServiceAccount + Token files live
@@ -106,12 +86,6 @@ type HandlerOptions struct {
 	// TmuxCascade enables the bastion-shell wrapper. Default: false
 	// (transparent passthrough).
 	TmuxCascade bool
-
-	// AllowedNamespaces, if non-empty, limits which (ns) the proxy
-	// will dial. An empty slice means "all namespaces" — the operator
-	// must pair the binary with NetworkPolicy + RBAC to scope the
-	// blast radius. Default empty (allow-all).
-	AllowedNamespaces []string
 
 	// PingPeriod controls how often the proxy sends WebSocket ping
 	// frames to detect dead connections. Defaults to 30s.
@@ -124,22 +98,22 @@ type HandlerOptions struct {
 	// upgrader is constructed once per HandlerOptions.
 	upgrader websocket.Upgrader
 
-	// authorizer is built by New from Verifier + CertVerifier. Never
-	// set by callers.
+	// authorizer is built by New from AccessVerifier. Never set by
+	// callers.
 	authorizer *auth.Authorizer
 }
 
 // New constructs an HTTP handler that proxies `/proxy/exec/{ns}/{pod}/{container}`
 // requests onto the kube-apiserver's exec stream. Returns an error
-// when the verifier or RESTConfig is nil — the caller (main.go)
-// surfaces the failure to operator logs without starting the
-// listener.
+// when the access verifier or RESTConfig is nil — the caller
+// (main.go) surfaces the failure to operator logs without starting
+// the listener.
 func New(opts HandlerOptions) (http.Handler, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	if opts.Verifier == nil {
-		return nil, errors.New("proxy: HandlerOptions.Verifier is required")
+	if opts.AccessVerifier == nil {
+		return nil, errors.New("proxy: HandlerOptions.AccessVerifier is required")
 	}
 	if opts.RESTConfig == nil {
 		return nil, errors.New("proxy: HandlerOptions.RESTConfig is required")
@@ -150,16 +124,16 @@ func New(opts HandlerOptions) (http.Handler, error) {
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = 10 * time.Second
 	}
-	authorizer, err := auth.NewAuthorizer(opts.Verifier, opts.CertVerifier)
+	authorizer, err := auth.NewAuthorizer(opts.AccessVerifier)
 	if err != nil {
 		return nil, fmt.Errorf("proxy: %w", err)
 	}
-	opts.authorizer = authorizer.WithAccess(opts.AccessVerifier).WithSubjectRoots(opts.SubjectRoots, time.Now)
+	opts.authorizer = authorizer
 	opts.upgrader = websocket.Upgrader{
 		HandshakeTimeout: opts.HandshakeTimeout,
 		Subprotocols:     []string{channelV4},
-		// CheckOrigin returns true unconditionally — the HMAC verifier
-		// is the actual authn gate. The proxy does NOT browse to the
+		// CheckOrigin returns true unconditionally — the access
+		// certificate is the actual authn gate. The proxy does NOT browse to the
 		// open internet; cross-origin from a browser SPA is exactly
 		// the supported call shape.
 		CheckOrigin: func(*http.Request) bool { return true },
@@ -175,12 +149,11 @@ type handler struct {
 //  1. parse {namespace,pod,container} from the URL path — either the
 //     canonical /proxy/exec/… shape or the apiserver-shaped
 //     /api/v1/namespaces/… shape guacd hardcodes (#5991)
-//  2. authorize: HMAC headers OR mTLS client certificate
-//  3. enforce AllowedNamespaces (if configured)
-//  4. resolve the pod segment to a Pod that exists right now
-//  5. open the apiserver exec stream
-//  6. WebSocket-upgrade the client
-//  7. bridge the two streams (this method blocks until either side
+//  2. authorize: an access certificate, the only credential
+//  3. allow only the namespace, pod and container the certificate names
+//  4. open the apiserver exec stream
+//  5. WebSocket-upgrade the client
+//  6. bridge the two streams (this method blocks until either side
 //     closes)
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ns, pod, container, ok := parseExecPath(r.URL.Path)
@@ -205,41 +178,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.opts.Logger.Warn("proxy: authorization failed",
 			"err", err, "path", r.URL.Path, "remote", r.RemoteAddr,
-			"tls", r.TLS != nil, "clientCertAuth", h.opts.authorizer.ClientCertEnabled())
+			"tls", r.TLS != nil)
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
 
-	// The access leg (ACC-104): the certificate is the scope. The
-	// namespace allow-list and the workload alias are not consulted; the
-	// pod segment is a literal pod name and the container must be named.
-	if mode == auth.ModeAccessCert {
-		if !auth.Allows(decision.Scopes, ns, pod, container) {
-			h.opts.Logger.Warn("proxy: outside the access certificate's scope",
-				"ns", ns, "pod", pod, "container", container, "scopes", decision.Scopes)
-			writeError(w, http.StatusForbidden, "the access certificate does not name this namespace, pod and container")
-			return
-		}
-	} else if !h.namespaceAllowed(ns) {
-		h.opts.Logger.Warn("proxy: namespace denied",
-			"ns", ns, "pod", pod, "container", container, "authMode", mode)
-		writeError(w, http.StatusForbidden, "namespace not in AllowedNamespaces")
+	// The certificate is the scope: the pod segment is a literal pod
+	// name and the container must be named.
+	if !auth.Allows(decision.Scopes, ns, pod, container) {
+		h.opts.Logger.Warn("proxy: outside the access certificate's scope",
+			"ns", ns, "pod", pod, "container", container, "scopes", decision.Scopes)
+		writeError(w, http.StatusForbidden, "the access certificate does not name this namespace, pod and container")
 		return
-	}
-
-	if h.opts.PodResolver != nil && mode != auth.ModeAccessCert {
-		resolved, err := h.opts.PodResolver.Resolve(r.Context(), ns, pod)
-		if err != nil {
-			h.opts.Logger.Warn("proxy: pod resolution failed",
-				"err", err, "ns", ns, "segment", pod, "authMode", mode)
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if resolved != pod {
-			h.opts.Logger.Info("proxy: pod segment resolved via alias label",
-				"ns", ns, "segment", pod, "pod", resolved)
-		}
-		pod = resolved
 	}
 
 	cmd := parseCommand(r.URL.Query())
@@ -312,20 +262,6 @@ func (h *handler) bridge(
 		return fmt.Errorf("StreamWithContext: %w", err)
 	}
 	return nil
-}
-
-// namespaceAllowed implements the AllowedNamespaces gate. Empty list =
-// allow all (default: operator must pair with NetworkPolicy/RBAC).
-func (h *handler) namespaceAllowed(ns string) bool {
-	if len(h.opts.AllowedNamespaces) == 0 {
-		return true
-	}
-	for _, allowed := range h.opts.AllowedNamespaces {
-		if allowed == ns {
-			return true
-		}
-	}
-	return false
 }
 
 // parseExecPath extracts the {ns}/{pod}/{container} segments from the

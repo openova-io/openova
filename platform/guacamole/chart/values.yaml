@@ -95,9 +95,10 @@ access:
     # (ACC-104; --recording-volume-size-limit).
     recordingVolumeSizeLimit: 2Gi
     # The Secret whose key ca.crt is the exec proxy's own authority, the
-    # one session pods verify the proxy with (ACC-104): the client Secret
-    # bp-k8s-ws-proxy mirrors here. The controller mounts that key alone.
-    proxyAuthoritySecret: k8s-ws-proxy-client-tls
+    # one session pods verify the proxy with (ACC-104): the authority Secret
+    # bp-k8s-ws-proxy mirrors here (ACC-260). The controller mounts that key
+    # alone.
+    proxyAuthoritySecret: k8s-ws-proxy-authority
     # The fence of the session pods (ACC-108), on in the chart and again in
     # slot 52, which tests/render.sh reads: admissionPolicy renders the
     # admission policy access-session-pods and its binding

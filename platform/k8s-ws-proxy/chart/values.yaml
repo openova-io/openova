@@ -3,10 +3,11 @@
 # Per docs/INVIOLABLE-PRINCIPLES.md:
 #   #1   waterfall — full DaemonSet + Service + RBAC + NetworkPolicy
 #        ships at first cut.
-#   #4   never hardcode — image tag, listen address, namespace
-#        allowlist, etc. are operator-driven.
+#   #4   never hardcode — image tag, listen port, etc. are
+#        operator-driven.
 #   #4a  SHA-pinned tag; empty fails-fast in templates/_helpers.tpl.
-#   #5   HMAC secret comes from a K8s Secret reference; never inlined.
+#   #5   the only credential is the access certificate; the chart holds
+#        no key and generates none.
 #
 # Default-OFF gate.
 
@@ -31,84 +32,44 @@ k8sWsProxy:
     # or platform/k8s-ws-proxy/chart/**.
     tag: "08a0bb3"
     pullPolicy: IfNotPresent
-  # The DaemonSet binds to host port 0 (random); the ClusterIP
-  # Service in front uses `internalTrafficPolicy: Local` so kube-proxy
-  # routes only onto the local node's pod (zero cross-node hops).
-  port: 8080
-  # HMAC shared-secret reference. The chart does NOT generate the
-  # secret — operator pre-creates it via SealedSecret or
-  # external-secrets. Empty secretName fails the chart render.
-  hmacSecret:
-    name: k8s-ws-proxy-hmac
-    key: secret
-  # Skew tolerance for HMAC timestamps (in either direction).
-  hmacSkewSeconds: 300
-  # ── mTLS listener (#5991 / UAT row 115) ────────────────────────
-  # A SECOND way to present the same authority, for one reason: Apache
-  # guacd cannot set HTTP headers on its WebSocket upgrade, so it can
-  # never produce an X-Catalyst-HMAC. It CAN present a TLS client
-  # certificate (guacamole-server 1.5.5 `kubernetes` protocol:
-  # client-cert / client-key / ca-cert). Without this, no Guacamole
-  # connection through this proxy could authenticate, which is why UAT
-  # row 115's connection list had no producer that survived a click.
-  #
-  # The plaintext listener on `port` above is UNCHANGED and still
-  # HMAC-only: a plaintext request has no TLS state, so the certificate
-  # leg cannot authenticate it however this block is configured.
+  # ── The one listener: TLS (#5991 / UAT row 115) ────────────────
+  # The access certificate (ACC-104) is the only credential: a session
+  # pod's client certificate whose URI name
+  # urn:openova:access:exec:<ns>:<pod>:<container> is its whole scope.
+  # The listener trusts the access authority alone (the Certificate
+  # <workloadName>-access-trust of the ClusterIssuer openbao-internal,
+  # its ca.crt mounted optional: where pki/ holds no intermediate the
+  # proxy accepts no client). There is no plaintext listener.
   tls:
-    # Gated additionally on the cert-manager.io/v1 CRD being present —
-    # see the bp-k8s-ws-proxy.tlsEnabled helper. Rendering a Certificate
-    # on a cluster without cert-manager would fail the whole atomic Helm
-    # apply and take the exec proxy down with it.
+    # Renders the cert-manager objects that issue the listener's
+    # certificates. Gated additionally on the cert-manager.io/v1 CRD
+    # being present — see the bp-k8s-ws-proxy.tlsEnabled helper.
+    # Rendering a Certificate on a cluster without cert-manager would
+    # fail the whole atomic Helm apply. false leaves the Secret
+    # <workloadName>-server-tls to the operator; the DaemonSet mounts it
+    # either way.
     enabled: true
     # ClusterIP port only. NEVER a nodePort (docs/PRINCIPLES.md).
     port: 8443
-    # The identity the proxy ACCEPTS — written to the client
-    # Certificate's commonName AND to CLIENT_CERT_ALLOWED_SUBJECTS. An
-    # empty value fails the render, because an empty allowlist silently
-    # disables client-certificate auth: the connection would then
-    # authenticate against nothing and every click would 401.
-    clientSubject: guacd.guacamole.svc.cluster.local
-    # Namespaces the issued client Secret (tls.crt/tls.key/ca.crt) is
-    # mirrored into by reflector. `guacamole` is where guacd runs; the
-    # bp-guacamole seed reads the PEM from that mirror at run time and
-    # writes it into the connection's client-cert/client-key/ca-cert
-    # parameters. Empty list = no mirror (mTLS material stays in this
-    # namespace and no in-cluster caller can use it).
-    reflectClientCertTo:
+    # Namespaces the authority Secret (the proxy CA's ca.crt, which a
+    # caller verifies the server with) is mirrored into by reflector.
+    # `guacamole` is where the session pods run; they mount its key
+    # ca.crt alone. The Secret's own key opens nothing. Empty list = no
+    # mirror.
+    reflectAuthorityTo:
       - guacamole
     # Extra SANs for the server leaf, if a Sovereign fronts the proxy
-    # under another name. guacd verifies the server hostname itself, so
-    # a name absent here cannot be dialed.
+    # under another name. A caller verifies the server hostname, so a
+    # name absent here cannot be dialed.
     extraServerNames: []
     duration: 8760h # 1y leaves
     renewBefore: 720h # 30d
     caDuration: 43800h # 5y CA
     caRenewBefore: 720h
-  # The access authority (ACC-104): a third way in, a session pod's client
-  # certificate whose URI name urn:openova:access:exec:<ns>:<pod>:<container>
-  # is its whole scope. true (slot 51) renders the Certificate
-  # <workloadName>-access-trust of the ClusterIssuer openbao-internal and
-  # mounts its ca.crt, optional: where pki/ holds no intermediate the leg is off.
-  accessClientCA:
-    enabled: false
-  # Label key used to resolve a WORKLOAD name in the pod position of an
-  # exec URL to a Pod running right now (#5991). Empty disables it and
-  # the proxy makes no apiserver read per request.
-  #
-  # This is what keeps a SEEDED Guacamole connection working: the row
-  # stores a pod string once and is read on every click, so a literal
-  # Deployment/DaemonSet pod name in it goes stale at the next rollout.
-  # The literal name is still tried FIRST, so existing callers that name
-  # a real Pod are unaffected.
-  podAliasLabel: app.kubernetes.io/name
   # tmux-cascade — wraps every exec in a shared `catalyst-ops`
   # session. Default false; operators flip on for dedicated bastion
   # nodes.
   tmuxCascade: false
-  # Optional namespace allowlist. Empty = all namespaces (operator
-  # MUST pair with NetworkPolicy + RBAC to scope the blast radius).
-  allowedNamespaces: []
   # Pod runs with the in-cluster ServiceAccount token. The chart
   # creates the SA + ClusterRole + ClusterRoleBinding (templates/rbac.yaml).
   serviceAccount:

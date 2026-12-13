@@ -147,7 +147,7 @@ same "the broker's flags" "$(yq -N 'select(.kind == "Deployment") | .spec.templa
 # The recordings: the binding's files by the mount class access-recordings at
 # the flag's directory, and a token of audience openbao at the flag's file.
 same "the volumes" "$(pod '.volumes')" "$(printf '%s' \
-  '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-client-tls","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
+  '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-authority","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
   '{"name":"recordings","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-recordings"}}},' \
   '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}}]')"
 same "the mounts" "$(pod '.containers[0].volumeMounts')" "$(printf '%s' \

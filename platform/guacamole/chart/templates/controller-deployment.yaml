@@ -130,7 +130,7 @@ spec:
         # The exec proxy's own authority (ACC-104), which session pods verify
         # its server certificate with: the key ca.crt alone, a public
         # certificate, of the Secret bp-k8s-ws-proxy mirrors into this
-        # namespace (k8sWsProxy.tls.reflectClientCertTo). No other key of it
+        # namespace (k8sWsProxy.tls.reflectAuthorityTo). No other key of it
         # is mounted. Optional: until the mirror lands no session of kind pod
         # starts, and each says why.
         - name: proxy-ca

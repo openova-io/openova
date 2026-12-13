@@ -1,16 +1,15 @@
-// accesscert.go — the third way into the exec proxy (ACC-104, ADR-0033): a
+// accesscert.go — the only way into the exec proxy (ACC-104, ADR-0033): a
 // client certificate of the access authority whose URI names scope it to one
 // namespace, pod and container.
 //
 // A session pod of the access plane mounts a certificate that OpenBao issues
 // for it alone (pki/issue/access-exec, five minutes) with the URI name
 // urn:openova:access:exec:<namespace>:<pod>:<container>, and guacd presents
-// it on the TLS listener. The certificate is the whole authorisation: the
-// namespace allow-list and the workload alias of the other legs are not
-// consulted, and a request is allowed only for a namespace, pod and container
-// that one of its URI names states exactly. A certificate that chains to the
-// access authority is decided here alone: one without a valid scope, or not
-// valid now, is refused, with no fall-through to another leg.
+// it on the TLS listener. The certificate is the whole authorisation: a
+// request is allowed only for a namespace, pod and container that one of its
+// URI names states exactly. A certificate that chains to the access authority
+// is decided here alone: one without a valid scope, or not valid now, is
+// refused.
 package auth
 
 import (
