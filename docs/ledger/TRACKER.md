@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T12:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T13:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9905](https://github.com/openova-io/openova/issues/9905) | CLD-176 Bootstrap unit provisioner-access: the provisioner's API-port rule leave | Other |
-| [#9909](https://github.com/openova-io/openova/issues/9909) | SEC-292 Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databa | Other |
 | [#9914](https://github.com/openova-io/openova/issues/9914) | CLD-174 Unit module nodepool for the local and Huawei packs, proven as plain uni | Other |
 | [#9923](https://github.com/openova-io/openova/issues/9923) | CMP-131 Daily snapshot, history route and screen; the unread history bucket goes | Other |
 | [#9926](https://github.com/openova-io/openova/issues/9926) | SOV-331 The planted pool-domain credential leaves a child Sovereign | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10404](https://github.com/openova-io/openova/issues/10404) | NET-257 The WebApplicationFirewall definition with waf-coraza and waf-native, an | Other |
 | [#10405](https://github.com/openova-io/openova/issues/10405) | PRD-510 The release train installs open banking and declares product-open-bankin | Other |
 | [#10409](https://github.com/openova-io/openova/issues/10409) | BSS-301 Instance identity and the usage statement intake (parent side) | Other |
+| [#10421](https://github.com/openova-io/openova/issues/10421) | ACC-221 Spike: RDP with a directory account checked out for the session | Other |
+| [#10422](https://github.com/openova-io/openova/issues/10422) | AIP-184 Delete the charts, the bridge sidecar and their builds | Other |
 
 ---
 
@@ -307,9 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-13T12:57 | [#10424](https://github.com/openova-io/openova/pull/10424) | #7087 | docs(ledger): plan update |
+| 2026-12-13T12:53 | [#10420](https://github.com/openova-io/openova/pull/10420) | #7087 | docs(ledger): plan update |
+| 2026-12-13T12:50 | [#10419](https://github.com/openova-io/openova/pull/10419) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:38 | [#10417](https://github.com/openova-io/openova/pull/10417) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:30 | [#10414](https://github.com/openova-io/openova/pull/10414) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:18 | [#10408](https://github.com/openova-io/openova/pull/10408) | #7087 | docs(ledger): plan update |
+| 2026-12-13T12:59 | [#10406](https://github.com/openova-io/openova/pull/10406) | #10405 | test(release): the release train installs open banking and d |
 | 2026-12-13T12:10 | [#10399](https://github.com/openova-io/openova/pull/10399) | #7087 | docs(ledger): plan update |
 | 2026-12-13T10:35 | [#10396](https://github.com/openova-io/openova/pull/10396) | #7087 | docs(ledger): plan update |
 | 2026-12-13T11:19 | [#10395](https://github.com/openova-io/openova/pull/10395) | #10394 | refactor(catalyst-chart): remove the old gateway from the um |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-13T08:15 | [#10370](https://github.com/openova-io/openova/pull/10370) | #10368 | refactor(chargeback): every usage line carries a neutral met |
 | 2026-12-13T10:38 | [#10369](https://github.com/openova-io/openova/pull/10369) | #10365 | feat(machines): the sources declared and cloud-account, the  |
 | 2026-12-13T05:01 | [#10367](https://github.com/openova-io/openova/pull/10367) | #7087 | docs(ledger): plan update |
-| 2026-12-13T07:57 | [#10366](https://github.com/openova-io/openova/pull/10366) | #10363 | feat(librechat): chat forwards the user token to cortex (PRD |
-| 2026-12-13T04:51 | [#10364](https://github.com/openova-io/openova/pull/10364) | #7087 | docs(ledger): plan update |
-| 2026-12-13T04:46 | [#10362](https://github.com/openova-io/openova/pull/10362) | #7087 | docs(ledger): plan update |
-| 2026-12-13T04:42 | [#10361](https://github.com/openova-io/openova/pull/10361) | #7087 | docs(ledger): plan update |
 
 ---
 
