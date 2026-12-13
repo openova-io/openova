@@ -234,7 +234,6 @@ RENDER_SKIP_ALLOWLIST=(
   platform/huawei-evs-csi/chart
   platform/k8s-ws-proxy/chart
   platform/knative/chart
-  platform/librechat/chart
   platform/netbird/chart
   platform/oidc-gate/chart
   platform/plane-isolation/chart
