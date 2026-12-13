@@ -23,7 +23,7 @@ type: application
 # problem-manager.json in the ConfigMaps. The chart version is release-owned
 # (FND-011): the release writer of blueprint-release.yaml bumps it after the
 # merge.
-version: 0.1.2
+version: 0.1.3
 appVersion: 0.4.0
 keywords:
   - agents
