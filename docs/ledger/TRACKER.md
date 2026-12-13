@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-13T17:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-13T17:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -326,6 +326,7 @@ flowchart LR
 | 2026-12-13T14:05 | [#10440](https://github.com/openova-io/openova/pull/10440) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:56 | [#10439](https://github.com/openova-io/openova/pull/10439) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:51 | [#10438](https://github.com/openova-io/openova/pull/10438) | #7087 | docs(ledger): plan update |
+| 2026-12-13T17:32 | [#10436](https://github.com/openova-io/openova/pull/10436) | #10433 | feat(vm-migration): the five definitions, the chart skeleton |
 | 2026-12-13T13:36 | [#10434](https://github.com/openova-io/openova/pull/10434) | #7087 | docs(ledger): plan update |
 | 2026-12-13T13:35 | [#10432](https://github.com/openova-io/openova/pull/10432) | #7087 | docs(ledger): plan update |
 | 2026-12-13T16:14 | [#10431](https://github.com/openova-io/openova/pull/10431) | #10430 | feat(catalyst-api): image catalogue routes of the virtual ma |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-13T14:39 | [#10423](https://github.com/openova-io/openova/pull/10423) | #10421 | docs(ledger): result of the spike ACC-221, RDP with a checke |
 | 2026-12-13T12:53 | [#10420](https://github.com/openova-io/openova/pull/10420) | #7087 | docs(ledger): plan update |
 | 2026-12-13T12:50 | [#10419](https://github.com/openova-io/openova/pull/10419) | #7087 | docs(ledger): plan update |
-| 2026-12-13T12:38 | [#10417](https://github.com/openova-io/openova/pull/10417) | #7087 | docs(ledger): plan update |
 
 ---
 
