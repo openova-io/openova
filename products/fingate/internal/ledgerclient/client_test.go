@@ -104,6 +104,58 @@ func TestEveryReadReachesTheLedger(t *testing.T) {
 	}
 }
 
+func TestPaymentsReachTheLedger(t *testing.T) {
+	conn, stop, err := ledgertest.Serve(ledgertest.NewMemory(ledgertest.FullCapabilities()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); stop() })
+	c := New(conn, 0)
+	ctx := context.Background()
+	gbp := func(a string) *ledgerv1.Money { return &ledgerv1.Money{Amount: a, Currency: "GBP"} }
+
+	if f, err := c.CheckFunds(ctx, "cust-alice", "acc-1002", gbp("50.00")); err != nil || !f.GetAvailable() {
+		t.Fatalf("funds equal to the balance: %v %v", f, err)
+	}
+	if f, err := c.CheckFunds(ctx, "cust-alice", "acc-1002", gbp("50.01")); err != nil || f.GetAvailable() {
+		t.Fatalf("funds above the balance: %v %v", f, err)
+	}
+	if _, err := c.CheckFunds(ctx, "cust-alice", "acc-2001", gbp("1.00")); !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("funds of another customer's account: %v", err)
+	}
+
+	req := &ledgerv1.SubmitPaymentRequest{IdempotencyKey: "k-1", CustomerId: "cust-alice", DebtorAccountId: "acc-1002",
+		Type: "domestic", Amount: gbp("20.00"), CreditorName: "Kit Creditor", CreditorSchemeName: "UK.OBIE.SortCodeAccountNumber",
+		CreditorIdentification: "40400411111111", EndToEndId: "e2e-1"}
+	p, err := c.SubmitPayment(ctx, req)
+	if err != nil || p.GetPaymentId() != "pay-1" || p.GetStatus() != "accepted" {
+		t.Fatalf("SubmitPayment: %v %v", p, err)
+	}
+	again, err := c.SubmitPayment(ctx, req)
+	if err != nil || again.GetPaymentId() != "pay-1" {
+		t.Fatalf("the same key and content made another payment: %v %v", again, err)
+	}
+	if f, err := c.CheckFunds(ctx, "cust-alice", "acc-1002", gbp("30.01")); err != nil || f.GetAvailable() {
+		t.Fatalf("the repeated submission was paid twice: %v %v", f, err)
+	}
+	other := &ledgerv1.SubmitPaymentRequest{IdempotencyKey: "k-1", CustomerId: "cust-alice", DebtorAccountId: "acc-1002",
+		Type: "domestic", Amount: gbp("21.00")}
+	if _, err := c.SubmitPayment(ctx, other); !errors.Is(err, ErrConflict) {
+		t.Fatalf("the same key with other content: %v", err)
+	}
+	refused := &ledgerv1.SubmitPaymentRequest{IdempotencyKey: "k-2", CustomerId: "cust-alice", DebtorAccountId: "acc-1002",
+		Type: "domestic", Amount: gbp("31.00")}
+	if _, err := c.SubmitPayment(ctx, refused); !errors.Is(err, ErrRefused) {
+		t.Fatalf("an amount above the balance: %v", err)
+	}
+	if got, err := c.Payment(ctx, "pay-1"); err != nil || got.GetPaymentId() != "pay-1" || got.GetStatus() != "accepted" {
+		t.Fatalf("Payment: %v %v", got, err)
+	}
+	if _, err := c.Payment(ctx, "pay-9"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown payment: %v", err)
+	}
+}
+
 func TestTheLedgersCodesAreMapped(t *testing.T) {
 	c := memory(t) // no resource offered
 	ctx := context.Background()

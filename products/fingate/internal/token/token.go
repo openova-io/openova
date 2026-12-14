@@ -486,6 +486,10 @@ func (c *Checker) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	return nil, fail("T2", "key %q is unknown", kid)
 }
 
+// ParseKeySet reads a JSON Web Key Set and keeps, by key identifier, the RSA signature keys of
+// at least 2048 bits that have one; the resource server reads a partner's set with it.
+func ParseKeySet(doc []byte) (map[string]*rsa.PublicKey, error) { return parseKeySet(doc) }
+
 // parseKeySet keeps the RSA signature keys of at least 2048 bits that have a key identifier.
 func parseKeySet(doc []byte) (map[string]*rsa.PublicKey, error) {
 	var set struct {

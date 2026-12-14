@@ -9,7 +9,7 @@
     "G-P4": {},
     "G-P5": {},
     "G-P7": {
-      "products/fingate/internal/api/unimplemented.txt": 34
+      "products/fingate/internal/api/unimplemented.txt": 28
     }
   },
   "schema": "openova.io/guard-baseline/v1"

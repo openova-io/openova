@@ -66,8 +66,10 @@ func key(t *testing.T) *rsa.PrivateKey {
 	return signKey
 }
 
-func jwks(t *testing.T) []byte {
-	pub := key(t).PublicKey
+func jwks(t *testing.T) []byte { return jwksOf(&key(t).PublicKey) }
+
+// jwksOf is the key set of pub under the key id keyID.
+func jwksOf(pub *rsa.PublicKey) []byte {
 	doc, _ := json.Marshal(map[string]any{"keys": []map[string]string{{"kty": "RSA", "use": "sig", "kid": keyID,
 		"n": base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
 		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes())}}})
@@ -132,6 +134,25 @@ type fixture struct {
 	profile *profile.Profile
 	now     *time.Time
 	uri     *url.URL // the URI name of the client certificate of a call; nil: clientURI
+	keysAt  []string // the URIs of the partner key sets the server fetched
+}
+
+// testSigner signs with k, or key(t) when k is nil, under the key id kid; the server's transit
+// key in the tests.
+type testSigner struct {
+	kid string
+	k   *rsa.PrivateKey
+}
+
+func (s testSigner) KeyID() string { return s.kid }
+
+func (s testSigner) Sign(_ context.Context, input []byte) ([]byte, error) {
+	d := sha256.Sum256(input)
+	k := s.k
+	if k == nil {
+		k = signKey
+	}
+	return rsa.SignPSS(rand.Reader, k, crypto.SHA256, d[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 }
 
 // newFixture serves the sandbox ledger of package sandbox, whose codes are the documents' codes.
@@ -166,7 +187,9 @@ func newFixtureOn(t *testing.T, led ledgerv1.LedgerServer) *fixture {
 	}
 	n := 0
 	f.srv, err = New(Config{Profile: p, Documents: os.DirFS(profileDir), Definitions: f.holder, Checker: checker,
-		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { n++; return fmt.Sprintf("%032d", n) }})
+		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { n++; return fmt.Sprintf("%032d", n) },
+		Payments: f.store, Signer: testSigner{kid: bankKeyID}, SigningIssuer: bankIssuer, TrustAnchor: trustAnchor,
+		PartnerKeys: func(_ context.Context, uri string) ([]byte, error) { f.keysAt = append(f.keysAt, uri); return doc, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,3 +11,7 @@ import (
 func TestMemoryPassesThePortTests(t *testing.T) {
 	storetest.Run(t, func(_ *testing.T, now func() time.Time) store.Store { return store.NewMemory(now) })
 }
+
+func TestMemoryPassesThePaymentsPortTests(t *testing.T) {
+	storetest.RunPayments(t, func(_ *testing.T, now func() time.Time) storetest.PaymentStore { return store.NewMemory(now) })
+}

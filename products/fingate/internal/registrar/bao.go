@@ -104,6 +104,14 @@ func (o *OpenBao) call(ctx context.Context, rel string, body, out any) (signIn b
 	return false, err
 }
 
+// Call signs in and posts body to the path rel, decoding the answer into out, for a caller
+// outside the package (the resource server's signing through the transit engine). A failed
+// sign-in and a refused call are both errors; OpenBao's answer is in a *StatusError.
+func (o *OpenBao) Call(ctx context.Context, rel string, body, out any) error {
+	_, err := o.call(ctx, rel, body, out)
+	return err
+}
+
 func (o *OpenBao) post(ctx context.Context, rel, token string, body, out any) error {
 	b, err := json.Marshal(body)
 	if err != nil {
