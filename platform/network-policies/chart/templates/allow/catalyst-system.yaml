@@ -70,7 +70,9 @@ providerAPICIDRs (the cloud clients of catalyst-api); on UDP
 53 the five public resolvers the propagation panel of the parent domains
 asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
 784, dialled at line 850; CATALYST_DNS_PROPAGATION_RESOLVERS is set by no
-chart).
+chart); catalyst-api alone (its pods entry) to the access controller of
+namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
+disposition of a finding of a recorded access session, ACC-204).
 Left denied: the cloud's API by its DNS name, on a cloud whose API has no
 fixed range and whose providerAPICIDRs is empty; no kit key carries that
 name and a shared file may not name a cloud (a row of
@@ -148,5 +150,8 @@ pods:
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-gateway}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

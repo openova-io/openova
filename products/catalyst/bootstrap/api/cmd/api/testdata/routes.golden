@@ -250,6 +250,7 @@ POST /api/v1/sovereigns/{id}/access/grants accessintent.(*Routes).request-fm 2
 POST /api/v1/sovereigns/{id}/access/grants/{namespace}/{name}/approvals accessintent.(*Routes).approve-fm 2
 POST /api/v1/sovereigns/{id}/access/grants/{namespace}/{name}/resume accessintent.(*Routes).resume-fm 2
 POST /api/v1/sovereigns/{id}/access/grants/{namespace}/{name}/suspend accessintent.(*Routes).suspend-fm 2
+POST /api/v1/sovereigns/{id}/access/sessions/{namespace}/{name}/findings/{findingId}/disposition accessintent.(*Routes).dispose-fm 2
 POST /api/v1/sovereigns/{id}/applications handler.(*Handler).HandleApplicationInstall-fm 2
 POST /api/v1/sovereigns/{id}/applications/preview handler.(*Handler).HandleApplicationPreview-fm 2
 POST /api/v1/sovereigns/{id}/applications/{name}/topology/preview handler.(*Handler).HandleApplicationTopologyPreview-fm 2

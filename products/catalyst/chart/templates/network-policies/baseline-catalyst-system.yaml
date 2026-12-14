@@ -295,6 +295,21 @@ spec:
         - ports:
             - port: "3000"
               protocol: TCP
+    # 3e. ACC-204: the access controller of namespace guacamole (bp-guacamole),
+    #     on its internal port 8081 only, of this region's cluster: the
+    #     finding disposition route of catalyst-api forwards there
+    #     (CATALYST_ACCESS_BROKER_URL, internal/accessintent/dispositions.go).
+    #     Rule 4 does not name guacamole, so without this rule the forward is
+    #     dropped. The controller's side admits catalyst-api alone on that
+    #     port (allow-guacamole of bp-network-policies).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: guacamole
+            k8s:app.kubernetes.io/name: access-controller
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.

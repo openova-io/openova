@@ -29,6 +29,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
+	"github.com/openova-io/openova/core/controllers/access/internal/review"
 )
 
 // SessionFinalizer holds a session until its pod, mount class and policy are
@@ -53,7 +54,8 @@ type SessionReconciler struct {
 	// the controller's namespace, mounted alone); read at each start.
 	ProxyCAFile string
 	Signals     *broker.Signals
-	TTL         time.Duration // access.sessionObjectTTLDays
+	Internal    *broker.Internal // the internal port's handler, whose dispositions the broker serves (ACC-204)
+	TTL         time.Duration    // access.sessionObjectTTLDays
 	Now         func() time.Time
 
 	// Events takes session_closed before a session is recorded Closed (ACC-107).
@@ -127,8 +129,8 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		wait, err = r.watch(ctx, &s, sig, now)
 		// A finding not acknowledged leaves the end the watch found, and the
 		// findings recorded before it, to be written; it is sent again on the
-		// next pass.
-		reviewed = r.review(ctx, &s)
+		// next pass. A finding that acts ends the session (ACC-204).
+		reviewed = r.review(ctx, &s, now)
 	}
 	if err == nil && !equality.Semantic.DeepEqual(before, s.Status) {
 		err = r.Status().Update(ctx, &s) // a new phase wakes the next pass
@@ -140,6 +142,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	r.Signals.Applied(s.UID, sig, final)
 	if final {
 		r.Ingest.Forget(s.UID)
+		r.forgetDecisions(string(s.UID))
 	}
 	if final && controllerutil.RemoveFinalizer(&s, SessionFinalizer) {
 		err = r.Update(ctx, &s)
@@ -156,17 +159,28 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // on the session clock (accessv1.ClockSession). At the cap a rule's finding
 // takes the place of the oldest finding a model added; with no model finding
 // held it is not recorded. The first finding opens the review pending; the
-// verdict is the highest severity found. Nothing is done to the session on a
-// finding.
-func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSession) error {
+// verdict is the highest severity found.
+//
+// Each new finding's action is review.Decide's (ACC-204): end-session or hold
+// only on a target in enforce mode, for a rule's finding on typed keys, while
+// the session is Active and not break-glass, within review.LiveWindow of the
+// match. Either ends the session with the reason review; a hold also asks
+// catalyst-api, through the finding's event, to suspend the subject's grants.
+// The decision is kept in memory until the status records the finding, so a
+// pass that runs again after a failed update sends and records the same
+// action the first sent, whatever the time is then.
+func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSession, now time.Time) error {
 	if r.Ingest == nil || r.Ingest.Review == nil {
 		return nil
 	}
+	var mode *string // the target's review mode, read once, at the first new finding
 	for _, f := range r.Ingest.Review.Findings(s.UID) {
+		key := string(s.UID) + "/" + f.ID
 		rv := s.Status.Review
 		drop := -1
 		if rv != nil {
 			if slices.ContainsFunc(rv.Findings, func(o accessv1.ReviewFinding) bool { return o.ID == f.ID }) {
+				r.Signals.Forget(key)
 				continue
 			}
 			if len(rv.Findings) >= accessv1.MaxFindings {
@@ -175,9 +189,29 @@ func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSessio
 				}
 			}
 		}
+		if d, ok := r.Signals.Decided(key); ok {
+			f.Action = d
+		} else {
+			if mode == nil {
+				m, err := r.reviewMode(ctx, s)
+				if err != nil {
+					return err
+				}
+				mode = &m
+			}
+			var started time.Time
+			if s.Status.StartedAt != nil {
+				started = s.Status.StartedAt.Time
+			}
+			f.Action = review.Decide(review.Bar{Mode: *mode, Source: f.Source, Evidence: f.Evidence, RuleID: f.RuleID,
+				Phase: s.Status.Phase, BreakGlass: s.Spec.BreakGlass != nil || s.Spec.GrantRef == nil,
+				StartedAt: started, OffsetSeconds: f.OffsetSeconds, Now: now})
+			r.Signals.Decide(key, f.Action)
+		}
 		f.Clock = accessv1.ClockSession
 		if err := r.send(ctx, s, events.SubjectSessionFinding, "finding/"+f.ID, events.SessionFinding{SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name,
-			Finding: events.Finding{ID: f.ID, RuleID: f.RuleID, Severity: f.Severity, OffsetSeconds: f.OffsetSeconds, Evidence: f.Evidence,
+			Subject: s.Spec.Subject.Email,
+			Finding: events.Finding{ID: f.ID, RuleID: f.RuleID, Severity: f.Severity, OffsetSeconds: f.OffsetSeconds, Clock: f.Clock, Evidence: f.Evidence,
 				Source: f.Source, Action: f.Action, Excerpt: f.Excerpt}}); err != nil {
 			return err
 		}
@@ -190,8 +224,29 @@ func (r *SessionReconciler) review(ctx context.Context, s *accessv1.AccessSessio
 		}
 		rv.Findings = append(rv.Findings, f)
 		rv.Verdict = accessv1.Verdict(rv.Findings)
+		if f.Action != review.ActionNone && s.Status.Phase == accessv1.PhaseActive {
+			end(s, review.EndReason, now)
+		}
 	}
 	return nil
+}
+
+// reviewMode is the review mode of the session's target; a target gone has
+// none, so no finding acts.
+func (r *SessionReconciler) reviewMode(ctx context.Context, s *accessv1.AccessSession) (string, error) {
+	var t accessv1.AccessTarget
+	switch err := r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.TargetRef.Name}, &t); {
+	case apierrors.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	return t.Spec.Policy.Review.Mode, nil
+}
+
+// forgetDecisions drops the decisions kept for a session that ended.
+func (r *SessionReconciler) forgetDecisions(uid string) {
+	r.Signals.ForgetSession(uid)
 }
 
 func end(s *accessv1.AccessSession, reason string, now time.Time) {
@@ -519,7 +574,7 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 	if done, retry, err := r.seal(ctx, s, now); !done || err != nil {
 		return retry, err // the session stays Closing until its recording is sealed
 	}
-	if err := r.review(ctx, s); err != nil {
+	if err := r.review(ctx, s, now); err != nil { // a Closing session: no finding acts
 		return 0, err // the session stays Closing until each of its findings is recorded; the seal took the last chunk
 	}
 	if err := r.sendClosed(ctx, s); err != nil {
@@ -845,8 +900,13 @@ func (r *SessionReconciler) manifest(ctx context.Context, s *accessv1.AccessSess
 	return m, nil
 }
 
-// expire deletes a Closed or Failed session once it is older than the TTL.
+// expire deletes a Closed or Failed session once it is older than the TTL and
+// no finding of its review waits for a reviewer's disposition (ACC-204): the
+// disposition, a write to the session's status, wakes the next pass.
 func (r *SessionReconciler) expire(ctx context.Context, s *accessv1.AccessSession, now time.Time) (time.Duration, error) {
+	if s.Status.Review != nil && slices.ContainsFunc(s.Status.Review.Findings, func(f accessv1.ReviewFinding) bool { return f.Disposition == nil }) {
+		return 0, nil
+	}
 	end := s.CreationTimestamp.Time
 	if s.Status.EndedAt != nil {
 		end = s.Status.EndedAt.Time

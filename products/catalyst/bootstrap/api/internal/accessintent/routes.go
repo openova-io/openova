@@ -46,6 +46,8 @@ type Routes struct {
 	List   func(clusterID, kind string) ([]*unstructured.Unstructured, error) // the cache's objects of one kind; an error when the kind is not served
 	Synced func(clusterID, kind string) bool                                  // whether the cache has listed the kind once
 	Now    func() time.Time                                                   // the server's clock; time.Now when nil
+	// Disposition forwards a finding's disposition to the access broker.
+	Disposition *Forward
 }
 
 // Register registers the routes on r.
@@ -59,6 +61,7 @@ func (rt *Routes) Register(r chi.Router) {
 	r.Delete(Base+"/grants/{namespace}/{name}", rt.remove)
 	r.Post(Base+"/grants/{namespace}/{name}/suspend", rt.suspend)
 	r.Post(Base+"/grants/{namespace}/{name}/resume", rt.resume)
+	r.Post(Base+"/sessions/{namespace}/{name}/findings/{findingId}/disposition", rt.dispose)
 }
 
 func (rt *Routes) now() time.Time {

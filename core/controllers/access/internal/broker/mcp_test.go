@@ -742,8 +742,8 @@ func TestTools_AddFinding(t *testing.T) {
 		ID string `json:"@id"`
 		events.SessionFinding
 	}
-	wantEv := events.SessionFinding{SessionUID: "uid-s-2", Namespace: "acme", Session: "s-2", Finding: events.Finding{ID: "model-42", RuleID: ModelRuleID, Severity: "high",
-		OffsetSeconds: 42, Evidence: "terminal", Source: "model", Action: "none", Excerpt: "export DB_PASSWORD=[redacted]"}}
+	wantEv := events.SessionFinding{SessionUID: "uid-s-2", Namespace: "acme", Session: "s-2", Subject: jane, Finding: events.Finding{ID: "model-42", RuleID: ModelRuleID, Severity: "high",
+		OffsetSeconds: 42, Clock: accessv1.ClockRecording, Evidence: "terminal", Source: "model", Action: "none", Excerpt: "export DB_PASSWORD=[redacted]"}}
 	if json.Unmarshal(b, &ev) != nil || len(ev) != 1 || ev[0].ID != "uid-s-2/finding/model-42" || ev[0].SessionFinding != wantEv || strings.Contains(string(b), "hunter2") {
 		t.Fatalf("the events: %s", b)
 	}

@@ -1,6 +1,7 @@
 // Package review matches what an access session typed and what its terminal
 // printed against a rule file, and turns each match into a finding (ACC-202).
-// It takes no action: every finding it makes carries the action "none".
+// The matcher takes no action: every finding it makes carries the action
+// "none", and Decide (ACC-204) is the one place that gives a finding another.
 package review
 
 import (

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -10,12 +11,16 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/broker"
+	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/review"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 )
@@ -65,8 +70,8 @@ var historyWiped = accessv1.ReviewFinding{ID: "history-wiped-120", RuleID: "hist
 
 // findingData is the data of the session_finding of the finding f, written out.
 func findingData(id, rule, severity string, offset int, excerpt string) string {
-	return fmt.Sprintf(`{"sessionUID":%q,"namespace":"acme","session":"s-1","finding":{"id":%q,"ruleId":%q,"severity":%q,"offsetSeconds":%d,"evidence":"terminal","source":"rule","action":"none","excerpt":%q}}`,
-		sessUID, id, rule, severity, offset, excerpt)
+	return fmt.Sprintf(`{"sessionUID":%q,"namespace":"acme","session":"s-1","subject":%q,"finding":{"id":%q,"ruleId":%q,"severity":%q,"offsetSeconds":%d,"clock":"session","evidence":"terminal","source":"rule","action":"none","excerpt":%q}}`,
+		sessUID, subject, id, rule, severity, offset, excerpt)
 }
 
 // ids lists the envelope ids sent.
@@ -261,5 +266,182 @@ func TestSessionReview_NotReviewed(t *testing.T) {
 		if rig.print(t, 3*time.Minute, 2, "$ history -c\r\n"); rig.r.Ingest.Review.Findings(sessUID) != nil {
 			t.Fatalf("off %v: the review is kept: %+v", off, rig.r.Ingest.Review.Findings(sessUID))
 		}
+	}
+}
+
+// keysRig is an active rig whose session's keys are recorded, whose target's
+// review mode is mode, and whose review began.
+func keysRig(t *testing.T, mode string, change func(*accessv1.AccessSession)) *sessRig {
+	t.Helper()
+	rig := active(t, acmeNS())
+	rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) {
+		s := o.(*accessv1.AccessSession)
+		s.Spec.Controls.Keystrokes = true
+		if change != nil {
+			change(s)
+		}
+	})
+	rig.update(t, &accessv1.AccessTarget{}, types.NamespacedName{Namespace: "acme", Name: "shell"}, func(o client.Object) {
+		o.(*accessv1.AccessTarget).Spec.Policy.Review.Mode = mode
+	})
+	rules, err := review.Parse([]byte(reviewRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.r.Ingest.Review = review.New(rules, func() time.Time { return rig.now })
+	rig.r.Ingest.BeginReview(rig.session(t), accessv1.KindPod)
+	return rig
+}
+
+// typeLine types the line and Return at the offset (from the start, t0+1m)
+// given, as the session's browser sends them.
+func (g *sessRig) typeLine(t *testing.T, offset time.Duration, line string) {
+	t.Helper()
+	g.now = t0.Add(time.Minute + offset)
+	s := g.session(t)
+	for _, r := range line {
+		g.r.Ingest.Key(s, int(r), true)
+		g.r.Ingest.Key(s, int(r), false)
+	}
+	g.r.Ingest.Key(s, 0xff0d, true) // Return
+}
+
+// actionOf is the action and the clock the session_finding sent last carries.
+func actionOf(t *testing.T, got []natsbus.CloudEvent) (string, string) {
+	t.Helper()
+	if len(got) == 0 {
+		return "", ""
+	}
+	var d events.SessionFinding
+	if err := json.Unmarshal(got[len(got)-1].Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d.Finding.Action, d.Finding.Clock
+}
+
+// TestSessionReview_Acts: a rule's finding on typed keys, on a target in
+// enforce mode, of a rule whose action is hold, matched within ten seconds
+// while the session is Active and not break-glass, records and sends hold and
+// ends the session with the reason review. Each other case records and sends
+// none and the session stays Active: advisory mode, the same line only
+// printed, a pass more than ten seconds after the match, break-glass. A typed
+// line of a rule without an action (root-shell reads the terminal only) makes
+// no finding at all.
+func TestSessionReview_Acts(t *testing.T) {
+	breakGlass := func(s *accessv1.AccessSession) {
+		s.Spec.GrantRef, s.Spec.BreakGlass = nil, &accessv1.BreakGlass{Reason: "the database is down"}
+	}
+	// A session that names no grant counts as break-glass even without the
+	// break-glass record: a finding on it takes no action.
+	noGrant := func(s *accessv1.AccessSession) { s.Spec.GrantRef, s.Spec.BreakGlass = nil, nil }
+	for _, c := range []struct {
+		name     string
+		mode     string
+		change   func(*accessv1.AccessSession)
+		printed  bool
+		late     time.Duration
+		action   string
+		evidence string
+	}{
+		{"enforced", accessv1.ReviewEnforce, nil, false, 0, review.ActionHold, review.EvidenceTyped},
+		{"at the edge of the window", accessv1.ReviewEnforce, nil, false, review.LiveWindow, review.ActionHold, review.EvidenceTyped},
+		{"advisory", accessv1.ReviewAdvisory, nil, false, 0, review.ActionNone, review.EvidenceTyped},
+		{"printed, not typed", accessv1.ReviewEnforce, nil, true, 0, review.ActionNone, review.EvidenceTerminal},
+		{"a pass after the window", accessv1.ReviewEnforce, nil, false, review.LiveWindow + time.Second, review.ActionNone, review.EvidenceTyped},
+		{"break-glass", accessv1.ReviewEnforce, breakGlass, false, 0, review.ActionNone, review.EvidenceTyped},
+		{"no grant, no break-glass record", accessv1.ReviewEnforce, noGrant, false, 0, review.ActionNone, review.EvidenceTyped},
+	} {
+		rig := keysRig(t, c.mode, c.change)
+		if c.printed {
+			rig.print(t, 2*time.Minute, 1, "$ history -c\r\n")
+		} else {
+			rig.typeLine(t, 2*time.Minute, "history -c")
+		}
+		rig.now = rig.now.Add(c.late)
+		rig.reconcile(t)
+		s := rig.session(t).Status
+		phase, reason := accessv1.PhaseActive, ""
+		if c.action != review.ActionNone {
+			phase, reason = accessv1.PhaseClosing, review.EndReason
+		}
+		action, clock := actionOf(t, rig.ev.got)
+		if s.Review == nil || len(s.Review.Findings) != 1 || s.Review.Findings[0].Action != c.action || s.Review.Findings[0].Evidence != c.evidence ||
+			s.Review.Findings[0].Clock != accessv1.ClockSession || action != c.action || clock != accessv1.ClockSession || s.Phase != phase || s.EndReason != reason {
+			t.Fatalf("%s: phase %q, reason %q, review %+v, sent action %q clock %q", c.name, s.Phase, s.EndReason, s.Review, action, clock)
+		}
+	}
+	rig := keysRig(t, accessv1.ReviewEnforce, nil)
+	rig.typeLine(t, 2*time.Minute, "sudo -i")
+	rig.reconcile(t)
+	if s := rig.session(t).Status; s.Review != nil || s.Phase != accessv1.PhaseActive || len(rig.ev.got) != 0 {
+		t.Fatalf("a typed line of a terminal rule: phase %q, review %+v, sent %v", s.Phase, s.Review, ids(rig.ev.got))
+	}
+}
+
+// TestSessionReview_ActionKept: a pass whose status write fails after the
+// finding's session_finding went out leaves the finding unrecorded; the next
+// pass, though it runs past the ten seconds, sends and records the same
+// action under the same id, and ends the session. Once the session ended the
+// kept decision is dropped.
+func TestSessionReview_ActionKept(t *testing.T) {
+	rig := keysRig(t, accessv1.ReviewEnforce, nil)
+	rig.typeLine(t, 2*time.Minute, "history -c")
+	refused := false
+	rig.r.Client = interceptor.NewClient(rig.c, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
+			if !refused {
+				refused = true
+				return errors.New("the API server is away")
+			}
+			return c.SubResource(sub).Update(ctx, o, opts...)
+		},
+	})
+	if _, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey}); err == nil {
+		t.Fatal("a refused status write did not fail the pass")
+	}
+	if s := rig.session(t).Status; s.Review != nil || s.Phase != accessv1.PhaseActive {
+		t.Fatalf("refused: phase %q, review %+v", s.Phase, s.Review)
+	}
+	rig.now = rig.now.Add(time.Minute)
+	rig.reconcile(t)
+	s := rig.session(t).Status
+	action, _ := actionOf(t, rig.ev.got)
+	if s.Review == nil || len(s.Review.Findings) != 1 || s.Review.Findings[0].Action != review.ActionHold || s.Phase != accessv1.PhaseClosing ||
+		s.EndReason != review.EndReason || action != review.ActionHold ||
+		!slices.Equal(ids(rig.ev.got), []string{sessUID + "/finding/history-wiped-120", sessUID + "/finding/history-wiped-120"}) {
+		t.Fatalf("again: phase %q, reason %q, review %+v, sent %v", s.Phase, s.EndReason, s.Review, ids(rig.ev.got))
+	}
+	if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosed {
+		t.Fatalf("closing: phase %q", s.Status.Phase)
+	}
+	if _, kept := rig.r.Signals.Decided(sessUID + "/history-wiped-120"); kept {
+		t.Fatal("the decision of an ended session is kept")
+	}
+}
+
+// TestSessionReview_KeptUntilDisposed: a Closed session past the TTL whose
+// finding waits for a disposition is not deleted; once the finding is
+// disposed it is.
+func TestSessionReview_KeptUntilDisposed(t *testing.T) {
+	rig := reviewRig(t)
+	rig.print(t, 2*time.Minute, 1, "$ history -c\r\n")
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	rig.reconcile(t)
+	if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosed || s.Status.Review == nil {
+		t.Fatalf("closed: phase %q, review %+v", s.Status.Phase, s.Status.Review)
+	}
+	rig.now = rig.now.Add(rig.r.TTL + time.Hour)
+	if res := rig.reconcile(t); res.RequeueAfter != 0 {
+		t.Fatalf("a session waiting for a disposition is woken after %v", res.RequeueAfter)
+	}
+	if err := rig.c.Get(context.Background(), sessKey, &accessv1.AccessSession{}); err != nil {
+		t.Fatalf("a session past the TTL with a finding not disposed was deleted: %v", err)
+	}
+	rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) {
+		o.(*accessv1.AccessSession).Status.Review.Findings[0].Disposition = &accessv1.FindingDisposition{By: approver, At: metav1.NewTime(rig.now), Decision: "dismissed"}
+	})
+	rig.reconcile(t)
+	if err := rig.c.Get(context.Background(), sessKey, &accessv1.AccessSession{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a disposed session past the TTL was kept: %v", err)
 	}
 }

@@ -28,6 +28,10 @@
 #   6. the robot token path of tokens.go lies below <ns>/sa/<sa>/ of the
 #      rendered catalyst-api Deployment: policy workload reads only the pod's
 #      own subtree mounted/data/<ns>/sa/<sa>/*.
+# And the second token of catalyst-api (ACC-204), cases 1 to 4 for its volume
+# access-disposition: audience access-disposition, the DispositionAudience the
+# access controller's TokenReview names, at DispositionTokenFile of
+# products/catalyst/bootstrap/api/internal/accessintent/dispositions.go.
 # On the chart before CTL-126 cases 3 and 4 fail for both pods; without the
 # producer entry case 5 fails.
 #
@@ -59,30 +63,38 @@ expect() { # label got want
 
 "$HELM" template t "$CHART_DIR" --namespace catalyst-system > "$TMP/render.yaml"
 
-# check DEPLOYMENT CONTAINER GO_SOURCE CONSTANT
+# check DEPLOYMENT CONTAINER GO_SOURCE CONSTANT [VOLUME AUDIENCE TOKEN_FILE]
+# (the volume openbao-token, audience openbao and WANT_FILE when not given)
 check() {
-  local deployment="$1" container="$2" source="$3" constant="$4" token_file mount_path
-  echo "[openbao-token] $deployment"
-  token_file="$(sed -n "s/^[[:space:]]*$constant = \"\\([^\"]*\\)\".*\$/\\1/p" "$REPO/$source")"
-  expect "$deployment: $constant in $source" "$token_file" "$WANT_FILE"
+  local deployment="$1" container="$2" source="$3" constant="$4" volume="${5:-openbao-token}" audience="${6:-openbao}" want="${7:-$WANT_FILE}" token_file mount_path
+  echo "[$volume] $deployment"
+  token_file="$(sed -n "s/^[[:space:]]*\\(const[[:space:]]\\{1,\\}\\)\\{0,1\\}$constant = \"\\([^\"]*\\)\".*\$/\\2/p" "$REPO/$source")"
+  expect "$deployment: $constant in $source" "$token_file" "$want"
   yq "select(.kind == \"Deployment\" and .metadata.name == \"$deployment\") | .spec.template.spec" "$TMP/render.yaml" > "$TMP/pod.yaml"
   expect "$deployment: containers named $container" "$(yq "[.containers[] | select(.name == \"$container\")] | length" "$TMP/pod.yaml")" "1"
-  expect "$deployment: volumes named openbao-token" "$(yq '[.volumes[] | select(.name == "openbao-token")] | length' "$TMP/pod.yaml")" "1"
-  yq '.volumes[] | select(.name == "openbao-token")' "$TMP/pod.yaml" > "$TMP/volume.yaml"
-  expect "$deployment: openbao-token keys" "$(yq 'keys | .[]' "$TMP/volume.yaml" | sort | tr '\n' ' ')" "name projected "
-  expect "$deployment: openbao-token sources" "$(yq '.projected.sources | length' "$TMP/volume.yaml")" "1"
-  expect "$deployment: openbao-token source keys" "$(yq '.projected.sources[0] | keys | .[]' "$TMP/volume.yaml" | tr '\n' ' ')" "serviceAccountToken "
-  expect "$deployment: serviceAccountToken.audience" "$(yq '.projected.sources[0].serviceAccountToken.audience' "$TMP/volume.yaml")" "openbao"
+  expect "$deployment: volumes named $volume" "$(yq "[.volumes[] | select(.name == \"$volume\")] | length" "$TMP/pod.yaml")" "1"
+  yq ".volumes[] | select(.name == \"$volume\")" "$TMP/pod.yaml" > "$TMP/volume.yaml"
+  expect "$deployment: $volume keys" "$(yq 'keys | .[]' "$TMP/volume.yaml" | sort | tr '\n' ' ')" "name projected "
+  expect "$deployment: $volume sources" "$(yq '.projected.sources | length' "$TMP/volume.yaml")" "1"
+  expect "$deployment: $volume source keys" "$(yq '.projected.sources[0] | keys | .[]' "$TMP/volume.yaml" | tr '\n' ' ')" "serviceAccountToken "
+  expect "$deployment: serviceAccountToken.audience" "$(yq '.projected.sources[0].serviceAccountToken.audience' "$TMP/volume.yaml")" "$audience"
   expect "$deployment: serviceAccountToken.path" "$(yq '.projected.sources[0].serviceAccountToken.path' "$TMP/volume.yaml")" "token"
   expect "$deployment: serviceAccountToken.expirationSeconds" "$(yq '.projected.sources[0].serviceAccountToken.expirationSeconds' "$TMP/volume.yaml")" "3600"
-  yq ".containers[] | select(.name == \"$container\") | .volumeMounts[] | select(.name == \"openbao-token\")" "$TMP/pod.yaml" > "$TMP/mount.yaml"
+  yq ".containers[] | select(.name == \"$container\") | .volumeMounts[] | select(.name == \"$volume\")" "$TMP/pod.yaml" > "$TMP/mount.yaml"
   mount_path="$(yq '.mountPath' "$TMP/mount.yaml")"
-  expect "$deployment: $container mount openbao-token readOnly" "$(yq '.readOnly' "$TMP/mount.yaml")" "true"
+  expect "$deployment: $container mount $volume readOnly" "$(yq '.readOnly' "$TMP/mount.yaml")" "true"
   expect "$deployment: mountPath/path = $constant" "$mount_path/$(yq '.projected.sources[0].serviceAccountToken.path' "$TMP/volume.yaml")" "$token_file"
 }
 
 check catalyst-organization-controller controller core/controllers/organization/internal/iacbootstrap/openbao_store.go TokenFile
 check catalyst-api catalyst-api products/catalyst/bootstrap/api/internal/intent/tokens.go RobotTokenFile
+# The token catalyst-api presents to the access controller with the
+# disposition of a finding (ACC-204); the controller's TokenReview names the
+# audience access-disposition (core/controllers/access/internal/broker/internal.go).
+check catalyst-api catalyst-api products/catalyst/bootstrap/api/internal/accessintent/dispositions.go DispositionTokenFile \
+  access-disposition access-disposition /var/run/secrets/access-disposition/token
+audience="$(sed -n 's/^const DispositionAudience = "\([^"]*\)".*$/\1/p' "$REPO/core/controllers/access/internal/broker/internal.go")"
+expect "DispositionAudience in internal/broker/internal.go" "$audience" "access-disposition"
 
 # identity DEPLOYMENT -> "<namespace> <service account>" of the render. A
 # Deployment that names no namespace lands in the release namespace, the

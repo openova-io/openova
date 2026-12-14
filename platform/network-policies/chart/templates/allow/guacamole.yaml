@@ -14,6 +14,13 @@ the broker's routes on 8080 from the guacamole gate's pods (slot 13c; ACC-107)
 of either region (the cluster key), and the reports and recording chunks of
 the session pods on 8081 (internal/agent), by the session label alone in this
 region's cluster (rule 2 of _README.tpl: the label is fenced by admission).
+On 8081 too, catalyst-api's pods of catalyst-system send the disposition of a
+finding (ACC-204: POST /internal/v1/sessions/{ns}/{name}/findings/{id}/disposition,
+internal/broker/internal.go), from this region's cluster only, as each
+region's catalyst-api forwards to its own broker; the broker takes it only
+with the token of audience access-disposition of the one account of its flag
+--disposition-account. The rule stays at port level: 8081 also takes the
+session pods' reports.
 The broker's tunnel to a session pod on 8443 (internal/broker/tunnel.go) is
 the controller's egress by the same label.
 Out: the bus, nats-jetstream.nats-system.svc:4222 (--nats-url, the audit
@@ -37,6 +44,8 @@ pods:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
     egress:
       - toEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]

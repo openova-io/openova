@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
+	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/accessintent"
@@ -43,7 +49,53 @@ func newAccessIntentRoutes(factory func() *k8scache.Factory, getenv func(string)
 			f := factory()
 			return f != nil && f.Synced()[clusterID][kind]
 		},
+		// The broker's internal listener records a finding's disposition
+		// (ACC-204); unset, the disposition route answers 503.
+		Disposition: &accessintent.Forward{URL: getenv("CATALYST_ACCESS_BROKER_URL")},
 	}
+}
+
+// startAccessHolds starts, with CATALYST_NATS_URL set, the consumer of the
+// holds of reviewed sessions (accessintent.Routes.ConsumeHolds) and returns
+// true; without the URL it logs why, starts nothing and returns false.
+func startAccessHolds(ctx context.Context, log *slog.Logger, getenv func(string) string, rt *accessintent.Routes) bool {
+	url := strings.TrimSpace(getenv("CATALYST_NATS_URL"))
+	if url == "" {
+		log.Warn("access hold: CATALYST_NATS_URL is empty; a hold of a reviewed session suspends no grant")
+		return false
+	}
+	go func() {
+		nc, err := nats.Connect(url, nats.Name(accessintent.HoldDurable), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
+		if err != nil {
+			log.Error("access hold: the consumer cannot connect to the bus", "err", err)
+			return
+		}
+		defer nc.Close()
+		js, err := jetstream.New(nc)
+		if err != nil {
+			log.Error("access hold: the consumer has no JetStream", "err", err)
+			return
+		}
+		wait := offerRetryFirst
+		for {
+			err := rt.ConsumeHolds(ctx, js, log, entitlementRedeliver)
+			if ctx.Err() != nil {
+				return
+			}
+			log.Warn("access hold: the consumer stopped; it starts again", "wait", wait.String(), "err", err)
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			if wait *= 2; wait > offerRetryMax {
+				wait = offerRetryMax
+			}
+		}
+	}()
+	return true
 }
 
 // notConfiguredErr is an error of the configuration, which lasts as long as

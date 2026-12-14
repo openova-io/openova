@@ -156,6 +156,12 @@ access:
     agent:
       namespace: ""
       serviceAccount: ""
+    # The one account whose token of audience access-disposition the broker
+    # accepts on its internal disposition route (ACC-204): catalyst-api's,
+    # which forwards a reviewer's disposition of a finding. It equals the
+    # serviceAccountName of bp-catalyst-platform's api-deployment in
+    # catalyst-system; tests/render.sh holds the two together.
+    dispositionAccount: system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
   # The accounts each namespace may lend to its targets of kind rdp (ACC-222),
   # namespace to exact names, in any case, e.g. acme: [svc-desk-1]; an unlisted
   # account gives AccountNotAllowed. The default empty list FAILS CLOSED: no

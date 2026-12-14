@@ -630,10 +630,11 @@ func (rv *Review) addFinding(ctx context.Context, _ string, raw json.RawMessage)
 		return *r // refused before the event: nothing is sent
 	}
 	// As the review of the rules does: the finding is an event, acknowledged,
-	// before it is in the status; a retry sends it again under the same id.
+	// before it is in the status; a retry sends it again under the same id. The
+	// event names the clock of the offset, as the status does: the recording's.
 	if err := rv.B.send(ctx, events.SubjectSessionFinding, string(s.UID)+"/finding/"+f.ID, events.SessionFinding{SessionUID: string(s.UID), Namespace: s.Namespace,
-		Session: s.Name, Finding: events.Finding{ID: f.ID, RuleID: f.RuleID, Severity: f.Severity, OffsetSeconds: f.OffsetSeconds, Evidence: f.Evidence,
-			Source: f.Source, Action: f.Action, Excerpt: f.Excerpt}}); err != nil {
+		Session: s.Name, Subject: s.Spec.Subject.Email, Finding: events.Finding{ID: f.ID, RuleID: f.RuleID, Severity: f.Severity, OffsetSeconds: f.OffsetSeconds,
+			Clock: f.Clock, Evidence: f.Evidence, Source: f.Source, Action: f.Action, Excerpt: f.Excerpt}}); err != nil {
 		return rv.unavailable(ctx, "audit-unavailable", "the finding could not be recorded as an event, so it is not added", err)
 	}
 	// A conflict means the try was not written, so a finding of the same id seen

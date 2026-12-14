@@ -93,6 +93,10 @@ spec:
             - {{ printf "--review-model-namespace=%s" $a.review.modelNamespace | quote }}
             - {{ printf "--review-agent-namespace=%s" $a.review.agent.namespace | quote }}
             - {{ printf "--review-agent-service-account=%s" $a.review.agent.serviceAccount | quote }}
+            # The disposition of a finding (ACC-204): the internal listener
+            # (:8081) takes it only from this account, catalyst-api's, by its
+            # token of audience access-disposition.
+            - {{ printf "--disposition-account=%s" $a.review.dispositionAccount | quote }}
           {{- $vars := dict "guacd" "ACCESS_IMAGE_GUACD" "agent" "ACCESS_IMAGE_AGENT" "dbProxy" "ACCESS_IMAGE_DB_PROXY" "toolPsql" "ACCESS_IMAGE_TOOL_PSQL" }}
           {{- $set := list }}
           {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" }}

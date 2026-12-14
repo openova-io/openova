@@ -408,6 +408,13 @@ spec:
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
               # and the host's `nats-system` namespace no longer exists.
               value: '{{ .Values.catalystApi.natsURL | default "nats://nats-jetstream.nats-system.svc.cluster.local:4222" }}'
+            # CATALYST_ACCESS_BROKER_URL (ACC-204) — the twin of the entry in
+            # api-deployment.yaml, by the same expression: the internal
+            # listener of the access broker (bp-guacamole's access-controller,
+            # port 8081) that the finding disposition route forwards to.
+            # Egress: rule 3e of network-policies/baseline-catalyst-system.yaml.
+            - name: CATALYST_ACCESS_BROKER_URL
+              value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CATALYST_K8SCACHE_KUBECONFIGS_DIR — issue #321. Directory
             # the k8scache.Factory reads kubeconfigs from at startup.
             # The data-plane SharedInformerFactory opens one informer

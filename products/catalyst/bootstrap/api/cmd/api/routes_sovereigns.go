@@ -136,7 +136,11 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// The routes of access targets and grants (ACC-121): every write is one
 	// commit to the intent repository; a grant is in force only when the
 	// primary region reports it Active. See internal/accessintent.
-	newAccessIntentRoutes(h.K8sCache, os.Getenv).Register(rg)
+	// A finding's disposition is forwarded to the access broker, and a hold of
+	// a reviewed session suspends its subject's grants in one commit (ACC-204).
+	accessRoutes := newAccessIntentRoutes(h.K8sCache, os.Getenv)
+	accessRoutes.Register(rg)
+	startAccessHolds(context.Background(), d.log, os.Getenv, accessRoutes)
 	// The write of a Gateway's web application firewall (NET-259): PUT adds or
 	// changes, DELETE removes, each one commit to the intent repository; only a
 	// Sovereign session at tier admin or owner may call it. See

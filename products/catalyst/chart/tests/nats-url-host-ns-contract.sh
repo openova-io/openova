@@ -34,6 +34,11 @@
 # placement re-home that re-mangles the name, a values default reverted, a typo)
 # fails Blueprint Release publish BEFORE the OCI artifact reaches a Sovereign.
 #
+# Case 2b holds the same contract for catalyst-api's CATALYST_ACCESS_BROKER_URL
+# (ACC-204): the access controller's Service in the namespace of kit slot 52,
+# on its internal port; Case 2c holds that the namespace baseline lets the
+# forward through, and Case 3 that both twins set it by the same expression.
+#
 # Test framework: pure `helm template` + grep on rendered YAML, matching the
 # established tests/sovereign-fqdn-lb-ip-contract.sh + tests/baseline-cnp-allowlist.sh
 # pattern. Picked up automatically by .github/workflows/blueprint-release.yaml
@@ -111,6 +116,48 @@ if grep -qE "value:.*${DEAD_NATS}" "$TMP/api.yaml"; then
 fi
 echo "  PASS (CATALYST_NATS_URL default → ${HOST_NATS})"
 
+echo "[nats-url] Case 2b: catalyst-api CATALYST_ACCESS_BROKER_URL default renders the access controller's host-ns Service on its internal port (ACC-204)"
+# catalyst-api forwards the disposition of a finding of a recorded session to
+# the access controller's internal route; the default names bp-guacamole's
+# Service access-controller (platform/guacamole/chart/templates/controller-service.yaml,
+# port 8081 named internal) in the namespace of kit slot 52.
+# The working folder is the chart since the cd above, and CHART_DIR may be relative.
+REPO_ROOT="$(cd ../../.. && pwd)"
+GUAC_NS="$(yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.targetNamespace' "$REPO_ROOT/clusters/_template/bootstrap-kit/52-bp-guacamole.yaml")"
+GUAC_PORT="$(sed -n '/- name: internal/{n;s/^[[:space:]]*port: *//p;}' "$REPO_ROOT/platform/guacamole/chart/templates/controller-service.yaml")"
+HOST_BROKER="http://access-controller.${GUAC_NS}.svc.cluster.local:${GUAC_PORT}"
+if [ "$HOST_BROKER" != "http://access-controller.guacamole.svc.cluster.local:8081" ]; then
+  echo "FAIL: the access controller's internal address read from slot 52 and its Service is '${HOST_BROKER}'" >&2
+  exit 1
+fi
+BROKER="$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select(.name == "CATALYST_ACCESS_BROKER_URL") | .value' "$TMP/api.yaml")"
+if [ "$BROKER" != "$HOST_BROKER" ]; then
+  echo "FAIL: catalyst-api CATALYST_ACCESS_BROKER_URL default rendered '${BROKER}', want '${HOST_BROKER}' — every disposition of a finding fails (ACC-204)" >&2
+  exit 1
+fi
+helm template smoke-api . --set global.sovereignFQDN=omantel.biz --set catalystApi.accessBrokerURL=http://broker.example:9 \
+  --show-only "${API_TEMPLATE}" > "$TMP/api-broker.yaml"
+BROKER="$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select(.name == "CATALYST_ACCESS_BROKER_URL") | .value' "$TMP/api-broker.yaml")"
+if [ "$BROKER" != "http://broker.example:9" ]; then
+  echo "FAIL: catalystApi.accessBrokerURL=http://broker.example:9 rendered CATALYST_ACCESS_BROKER_URL '${BROKER}'" >&2
+  exit 1
+fi
+echo "  PASS (CATALYST_ACCESS_BROKER_URL default → ${HOST_BROKER}; catalystApi.accessBrokerURL moves it)"
+
+echo "[nats-url] Case 2c: the namespace baseline lets catalyst-system reach the access controller on its internal port alone (ACC-204)"
+# baseline-default-deny denies every egress of catalyst-system it does not name,
+# and its rule 4 does not name guacamole: rule 3e is the one path of the forward.
+helm template smoke-api . --set global.sovereignFQDN=omantel.biz \
+  --show-only templates/network-policies/baseline-catalyst-system.yaml > "$TMP/cnp.yaml"
+BROKER_RULE='select(.metadata.name == "baseline-default-deny") | .spec.egress[] | select(.toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] == "'"${GUAC_NS}"'")'
+RULES="$(yq -o=json -I=0 "[${BROKER_RULE}]" "$TMP/cnp.yaml")"
+WANT='[{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"'"${GUAC_NS}"'","k8s:app.kubernetes.io/name":"access-controller"}}],"toPorts":[{"ports":[{"port":"'"${GUAC_PORT}"'","protocol":"TCP"}]}]}]'
+if [ "$RULES" != "$WANT" ]; then
+  echo "FAIL: baseline-default-deny's egress to namespace ${GUAC_NS} is ${RULES}, want ${WANT} — the disposition forward is dropped (ACC-204)" >&2
+  exit 1
+fi
+echo "  PASS (baseline-default-deny admits ${GUAC_NS}/access-controller on ${GUAC_PORT}/TCP and nothing else of ${GUAC_NS})"
+
 echo "[nats-url] Case 3: api-deployment-kustomize twin carries the same host-ns default (render-split parity)"
 # The kustomize twin renders only on the kustomize path; assert the source
 # default directly so a drift between the two api-deployment templates is caught
@@ -125,6 +172,15 @@ if ! grep -qF "${HOST_NATS}" "${API_KUSTOMIZE_TEMPLATE}"; then
   exit 1
 fi
 echo "  PASS (api-deployment-kustomize.yaml default → ${HOST_NATS})"
+# The broker's address is set in both twins by the same expression (ACC-204).
+broker_expr() { sed -n '/- name: CATALYST_ACCESS_BROKER_URL/{n;s/^[[:space:]]*//p;}' "$1"; }
+HELM_BROKER="$(broker_expr "${API_TEMPLATE}")"
+KUST_BROKER="$(broker_expr "${API_KUSTOMIZE_TEMPLATE}")"
+if [ -z "$HELM_BROKER" ] || [ "$HELM_BROKER" != "$KUST_BROKER" ]; then
+  echo "FAIL: CATALYST_ACCESS_BROKER_URL is '${HELM_BROKER}' in ${API_TEMPLATE} and '${KUST_BROKER}' in ${API_KUSTOMIZE_TEMPLATE}; the twins must carry the same expression (ACC-204)" >&2
+  exit 1
+fi
+echo "  PASS (both twins: ${HELM_BROKER})"
 
 echo "[nats-url] Case 4: no mangled NATS or Valkey default anywhere live in the chart source"
 # Belt-and-braces: the whole chart source tree must carry ZERO live references
