@@ -119,6 +119,18 @@
       "networkPolicy.egress.enabled=true"
     ]
   },
+  "products/vm-migration/chart": {
+    "set": [
+      "registryHost=harbor.t99.omani.works",
+      "writerRegion=rtz-a",
+      "sovereignFQDN=t99.omani.works",
+      "events.natsURL=nats://nats-jetstream.nats-system.svc:4222",
+      "images.controller=harbor.t99.omani.works/openova/vm-migration-controller@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "images.worker=harbor.t99.omani.works/openova/vmcopy@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "images.relay=harbor.t99.omani.works/openova/vm-migration-relay@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "why": "The chart's templates render only when the Sovereign's values and the three images by digest are set; without them the release renders nothing and refuses a partial set."
+  },
   "platform/kagent/chart": {
     "set": [
       "cluster=true",

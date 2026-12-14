@@ -1,0 +1,96 @@
+{{- /*
+The static policy controller, which selects the controller's pod. The
+controller renders the policies of the Jobs it starts itself, one set per
+source provider and per migration; this one is the chart's.
+
+Ingress: catalyst-api of namespace catalyst-system on 8080, the internal
+endpoint; the kubelet's probes from the node on 8082. Nothing scrapes the
+metrics port yet, so it admits no one there.
+
+Egress: the Kubernetes API; cluster DNS (through Cilium's DNS proxy, which the
+name rule below needs); the event stream of namespace nats-system on the port
+of events.natsURL; the Sovereign's own registry on 443, by its name and through
+the gateway that serves it (the entities ingress, host and remote-node), for
+the check that a disk library image is in it; each relay's control address on
+TCP 8443, which sits in the source's network outside the cluster. No rule
+reaches a source environment's management address and none the cloud's API.
+*/ -}}
+{{- if .Values.images.controller }}
+{{- include "vm-migration.required" . }}
+{{- $nats := urlParse .Values.events.natsURL }}
+{{- if not $nats.hostname }}
+{{- fail (printf "events.natsURL %q names no host" .Values.events.natsURL) }}
+{{- end }}
+{{- $natsPort := trimPrefix ":" (regexFind ":[0-9]+$" $nats.host) | default "4222" }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: controller
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: catalyst-system
+            k8s:app.kubernetes.io/name: catalyst-api
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - fromEntities: [host]
+      toPorts:
+        - ports:
+            - port: "8082"
+              protocol: TCP
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: nats-system
+      toPorts:
+        - ports:
+            - port: {{ $natsPort | quote }}
+              protocol: TCP
+    - toFQDNs:
+        - matchName: {{ .Values.registryHost | quote }}
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    - toEntities: [ingress, host, remote-node]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    - toEntities: [world]
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+{{- end }}

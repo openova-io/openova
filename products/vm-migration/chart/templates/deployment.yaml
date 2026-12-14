@@ -1,0 +1,93 @@
+{{- /*
+The controller: one replica (a second one would wait on the Lease
+vm-migration-controller), non-root, read-only root file system, no host
+access and no credential mount of any kind. The service account token it
+gets is its own Kubernetes identity; a source login reaches only the helper
+Jobs it starts, mounted there from OpenBao. Rendered once images.controller
+is set; vm-migration.required then refuses a release without the other
+required values.
+*/ -}}
+{{- if .Values.images.controller }}
+{{- include "vm-migration.required" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vm-migration-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  replicas: 1
+  # Recreate: a rolling update of one replica would leave maxUnavailable
+  # at 0, so the old Pod could never make room on a full node; the Lease
+  # lets only one controller act anyway.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels:
+        {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 8 }}
+    spec:
+      serviceAccountName: vm-migration-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: {{ include "vm-migration.image" (dict "root" $ "name" "controller") }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: WRITER_REGION
+              value: {{ .Values.writerRegion | quote }}
+            - name: REGISTRY_HOST
+              value: {{ .Values.registryHost | quote }}
+            - name: WORKER_IMAGE
+              value: {{ include "vm-migration.image" (dict "root" $ "name" "worker") | quote }}
+            - name: WORKER_POOL
+              value: {{ .Values.worker.pool | quote }}
+            - name: LANDING_JSON
+              value: {{ toJson .Values.landing | quote }}
+          ports:
+            - name: internal
+              containerPort: 8080
+              protocol: TCP
+            - name: metrics
+              containerPort: 8081
+              protocol: TCP
+            - name: probes
+              containerPort: 8082
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

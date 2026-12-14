@@ -23,6 +23,8 @@ Commands:
   sync     copy the disks of a VM, or what changed since the last cycle, to block devices
   fetch    download disk images, check their sha256 and write them to block devices
   convert  make a copied guest ready to boot on KubeVirt
+  ping     sign in to the source and report its product and instance identifier
+  describe-refs  report the VLAN of networks and whether datastores exist at the source
 
 Each command writes its result as JSON to --result-file, by default the
 termination log of the container. Run "vmcopy <command> -h" for its flags.
@@ -61,9 +63,11 @@ type declare func(fs *flag.FlagSet) func() (command, error)
 
 func (a *app) commands() map[string]declare {
 	return map[string]declare{
-		"sync":    a.syncFlags,
-		"fetch":   notBuiltIn(result.ReadFailed, "the fetch command is not built into this vmcopy"),
-		"convert": a.convertFlags,
+		"sync":          a.syncFlags,
+		"fetch":         notBuiltIn(result.ReadFailed, "the fetch command is not built into this vmcopy"),
+		"convert":       a.convertFlags,
+		"ping":          a.pingFlags,
+		"describe-refs": a.describeRefsFlags,
 	}
 }
 

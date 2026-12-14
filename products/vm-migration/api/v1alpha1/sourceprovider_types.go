@@ -52,6 +52,10 @@ const (
 // provider of type vsphere means vddk, which is why diskLibrary is required for
 // it.
 //
+// networkCIDRs is an Organization's input that opens egress for the Pods that
+// hold the source's login, which is why its items refuse the whole address
+// space, loopback, link-local and IPv4 prefixes shorter than /8.
+//
 // +kubebuilder:validation:XValidation:rule="self.type != 'vsphere' || has(self.url)",message="spec.url is required when spec.type is vsphere"
 // +kubebuilder:validation:XValidation:rule="self.type != 'image' || !has(self.url)",message="spec.url is forbidden when spec.type is image"
 // +kubebuilder:validation:XValidation:rule="self.type != 'vsphere' || has(self.thumbprint)",message="spec.thumbprint is required when spec.type is vsphere"
@@ -107,8 +111,22 @@ type SourceProviderSpec struct {
 
 	// NetworkCIDRs are the addresses of the vCenter server and of every
 	// hypervisor host. The controller renders the worker egress rule from it.
+	//
+	// An Organization writes this field, and it opens egress for the Pods that
+	// hold the source's login. So an item may not be or contain 0.0.0.0/0 or
+	// ::/0, may not overlap the loopback (127.0.0.0/8, ::1/128) or link-local
+	// (169.254.0.0/16, which holds the cloud's metadata address, and fe80::/10)
+	// ranges, and an IPv4 item is /8 or longer. The item rule here and
+	// CheckNetworkCIDR, which the controller runs before it renders the
+	// policy, refuse the same items; a provider with a refused item gets no
+	// source policy at all. The bounds on the list and on an item (the longest
+	// IPv6 text with an IPv4 tail and /128 is 49 characters) keep the rule's
+	// cost within the server's budget.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=49
 	// +kubebuilder:validation:items:Format=cidr
+	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self) && (cidr(self).ip().family() != 4 || cidr(self).prefixLength() >= 8) && !cidr(self).containsIP(ip('127.0.0.0')) && !cidr('127.0.0.0/8').containsIP(cidr(self).ip()) && !cidr(self).containsIP(ip('::1')) && !cidr('::1/128').containsIP(cidr(self).ip()) && !cidr(self).containsIP(ip('169.254.0.0')) && !cidr('169.254.0.0/16').containsIP(cidr(self).ip()) && !cidr(self).containsIP(ip('fe80::')) && !cidr('fe80::/10').containsIP(cidr(self).ip())",message="each item of spec.networkCIDRs must be a range, /8 or longer for IPv4, that does not overlap 127.0.0.0/8, ::1/128, 169.254.0.0/16 or fe80::/10 (so neither 0.0.0.0/0 nor ::/0)"
 	// +optional
 	NetworkCIDRs []string `json:"networkCIDRs,omitempty"`
 }

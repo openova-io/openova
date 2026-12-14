@@ -2,14 +2,20 @@ name: Build vm-migration
 
 # products/vm-migration is the Go module of the optional Blueprint
 # bp-vm-migration (ADR-0032). It holds the API types of the group
-# migration.openova.io, the chart skeleton whose crds/ folder controller-gen
-# writes from those types, and vmcopy, the program of the worker image. The
-# job test vets the module and runs its tests (among them the test that every
-# enumerated value of the types names the package that acts on it, and the
-# tests that run the committed definitions through the API server's own
-# validation), proves the committed definitions are what controller-gen writes
-# today, and lints the chart. blueprint-release.yaml packages and publishes the
-# chart.
+# migration.openova.io, the chart whose crds/ folder controller-gen writes from
+# those types and whose templates run the controller, the controller, and
+# vmcopy, the program of the worker image. The job test vets the module and
+# runs its tests (among them the test that every enumerated value of the types
+# names the package that acts on it, the tests that run the committed
+# definitions through the API server's own validation, and the tests of
+# cmd/controller that render the chart with helm and check every object and
+# the landing rule), proves the committed definitions are what controller-gen
+# writes today, and lints the chart. blueprint-release.yaml packages and
+# publishes the chart.
+#
+# The job controller-image builds the controller image
+# (Containerfile.controller) and, on a push to main, pushes the image it built
+# and signs it.
 #
 # The job worker-image builds the worker image (Containerfile.worker: vmcopy,
 # nbdkit with its VDDK plug-in, virt-v2v and the virtio-win drivers), proves no
@@ -20,8 +26,8 @@ name: Build vm-migration
 #
 # The path filter keeps it off a pull request that does not touch the module,
 # so the jobs a pull request starts stay within the limit of
-# scripts/check-pr-jobs.py. Merge groups run the job test always; the image job
-# takes most of an hour and runs on pull requests and pushes only.
+# scripts/check-pr-jobs.py. Merge groups run the job test always; the image jobs
+# (the worker image takes most of an hour) run on pull requests and pushes only.
 #
 # It deploys nothing and reads no cluster.
 
@@ -60,6 +66,12 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends nbdkit
+      # The chart tests of cmd/controller render the chart with helm;
+      # CHART_TOOLS_REQUIRED makes a missing helm fail them.
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
       - name: go vet
         working-directory: products/vm-migration
         run: go vet ./...
@@ -68,8 +80,9 @@ jobs:
         working-directory: products/vm-migration
         env:
           VMCOPY_TOOLS_REQUIRED: "1"
+          CHART_TOOLS_REQUIRED: "1"
         # -v prints each test's PASS or SKIP line, so the log shows the tests
-        # that need nbdkit ran.
+        # that need nbdkit and helm ran.
         run: go test -v ./... -count=1
       # controller-gen, the tool go.mod declares at the version it pins,
       # rewrites chart/crds and the deepcopy file; any change or new file means
@@ -81,11 +94,6 @@ jobs:
           go tool controller-gen object crd paths=./api/... output:crd:dir=chart/crds
           git diff --exit-code -- .
           test -z "$(git status --porcelain -- .)"
-      - name: Install Helm
-        if: ${{ !cancelled() }}
-        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
-        with:
-          version: v3.18.4
       - name: helm lint
         if: ${{ !cancelled() }}
         working-directory: products/vm-migration
@@ -177,6 +185,75 @@ jobs:
         run: |
           set -euo pipefail
           docker tag vm-migration-worker:ci "$REF"
+          docker push "$REF"
+          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
+          case "$digest" in
+          sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::no digest for $REF: $digest"; exit 1 ;;
+          esac
+      - name: Sign and attest the image
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.push.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+  controller-image:
+    name: build and publish the controller image
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      # id-token write is required by cosign keyless signing (Sigstore).
+      id-token: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE: ghcr.io/openova-io/vm-migration-controller
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set short SHA
+        id: vars
+        run: echo "sha_short=$(echo "$GITHUB_SHA" | head -c 7)" >> "$GITHUB_OUTPUT"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build the image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: products/vm-migration/Containerfile.controller
+          load: true
+          push: false
+          tags: vm-migration-controller:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=vm-migration-controller
+            org.opencontainers.image.description=Reconciles the migration resources of bp-vm-migration and holds no credential
+          # provenance=false: containerd 1.7.x on k3s cannot pull images that carry an attestation
+          # manifest. The bill of materials is attested by the signing action below.
+          provenance: false
+          sbom: false
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The image built above is pushed as it is, so the digest signed below is
+      # the digest of the image this run built.
+      - name: Push the image
+        id: push
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          docker tag vm-migration-controller:ci "$REF"
           docker push "$REF"
           digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
           case "$digest" in

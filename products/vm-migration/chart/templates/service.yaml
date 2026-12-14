@@ -1,0 +1,27 @@
+{{- /*
+The cluster-internal address of the controller's internal endpoint,
+vm-migration-controller.<namespace>.svc:8080. The caller presents its own
+service account token of audience vm-migration. Inside the cluster only: a
+ClusterIP, never a node port.
+*/ -}}
+{{- if .Values.images.controller }}
+{{- include "vm-migration.required" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: vm-migration-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: controller
+  ports:
+    - name: internal
+      port: 8080
+      targetPort: internal
+      protocol: TCP
+{{- end }}

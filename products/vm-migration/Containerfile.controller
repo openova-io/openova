@@ -1,0 +1,24 @@
+# vm-migration-controller: the controller of bp-vm-migration.
+#
+# Build context: the repository root.
+#   docker build -f products/vm-migration/Containerfile.controller .
+#
+# Published as ghcr.io/openova-io/vm-migration-controller by .github/workflows/build-vm-migration.yaml.
+#
+# A static binary on a distroless base (which carries the CA certificates the disk-library check
+# against the Sovereign's registry needs). The image holds no source login and no cloud
+# credential; the default user is not root. Base images are named by digest.
+
+FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+WORKDIR /src
+COPY products/vm-migration/go.mod products/vm-migration/go.sum ./
+RUN go mod download
+COPY products/vm-migration/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/vm-migration-controller ./cmd/controller
+
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
+COPY --from=build /out/vm-migration-controller /vm-migration-controller
+LABEL org.opencontainers.image.source=https://github.com/openova-io/openova
+USER 65532:65532
+EXPOSE 8080 8081 8082
+ENTRYPOINT ["/vm-migration-controller"]
