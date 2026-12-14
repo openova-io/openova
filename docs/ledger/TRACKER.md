@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T10:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-14T10:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T10:25 | [#10564](https://github.com/openova-io/openova/pull/10564) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:06 | [#10559](https://github.com/openova-io/openova/pull/10559) | #7087 | docs(ledger): plan update |
 | 2026-12-14T09:13 | [#10558](https://github.com/openova-io/openova/pull/10558) | #7087 | docs(ledger): plan update |
+| 2026-12-14T10:15 | [#10557](https://github.com/openova-io/openova/pull/10557) | #10556 | fix(openbao): a workload signs with its own transit keys and |
 | 2026-12-14T08:54 | [#10555](https://github.com/openova-io/openova/pull/10555) | #7087 | docs(ledger): plan update |
 | 2026-12-14T08:21 | [#10554](https://github.com/openova-io/openova/pull/10554) | #7087 | docs(ledger): plan update |
 | 2026-12-14T07:56 | [#10551](https://github.com/openova-io/openova/pull/10551) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T02:33 | [#10525](https://github.com/openova-io/openova/pull/10525) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:22 | [#10524](https://github.com/openova-io/openova/pull/10524) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:13 | [#10523](https://github.com/openova-io/openova/pull/10523) | #7087 | docs(ledger): plan update |
-| 2026-12-14T02:07 | [#10522](https://github.com/openova-io/openova/pull/10522) | #7087 | docs(ledger): plan update |
-| 2026-12-14T02:00 | [#10521](https://github.com/openova-io/openova/pull/10521) | #7087 | docs(ledger): plan update |
 
 ---
 
