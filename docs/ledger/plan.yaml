@@ -13319,9 +13319,14 @@ packages:
   - core/controllers/organization/internal/controller/tenant_dns_step_test.go
   - core/controllers/organization/internal/controller/tenant_dns_test.go
   - core/controllers/organization/internal/controller/tenant_identity_step_test.go
+  - core/controllers/organization/internal/controller/tenant_networking_teardown.go
   - core/controllers/pkg/upstream/contract/c5-kit-keys.txt
+  - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
+  - docs/RUNBOOKS.md
   - docs/contracts/c5-kit-keys.txt
+  - docs/contracts/c5-upstream-variables.schema.json
   - docs/ledger/deleted-paths.txt
+  - docs/ledger/plan/found/SOV-311.md
   - infra/providers/PROVIDER-INTERFACE.md
   - infra/providers/_contract/contract.json
   - infra/providers/_shared/cloudinit-control-plane.tftpl
@@ -13355,6 +13360,7 @@ packages:
   - products/catalyst/chart/templates/pool-powerdns-credentials-host-bridge.yaml
   - products/catalyst/chart/tests/org-dns-switch.sh
   - products/catalyst/chart/values.yaml
+  - scripts/cloudinit-size-check.py
   - scripts/cloudinit-size-check.sh
   - scripts/lifecycle-ratchets-baseline.txt
   - scripts/lint-cloudinit.sh
@@ -14441,7 +14447,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-032, SEC-190, SOV-080, SOV-420]
-  after: [FND-027, FND-029, FND-038, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-076, CLD-121, CLD-125, CLD-143, CLD-151, CLD-152, CLD-174, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-310, SOV-340, SOV-343, SOV-723, SOV-724, SEC-010, SEC-060, SEC-061, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-171, NET-172, NET-184, NET-185, NET-192, NET-200, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-207, CTL-210, CTL-320, CTL-345, CTL-802, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-156, CMP-170, BSS-030, BSS-060, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-184, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, ACC-131, ACC-132, ACC-140, ACC-203, PRD-207, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506]
+  after: [FND-027, FND-029, FND-038, FND-151, FND-152, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-076, CLD-121, CLD-125, CLD-143, CLD-151, CLD-152, CLD-174, CLD-175, CLD-221, CLD-222, SOV-171, SOV-175, SOV-310, SOV-311, SOV-340, SOV-343, SOV-723, SOV-724, SEC-010, SEC-060, SEC-061, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-171, NET-172, NET-184, NET-185, NET-192, NET-200, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-207, CTL-210, CTL-320, CTL-345, CTL-802, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-156, CMP-170, BSS-030, BSS-060, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-184, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, ACC-131, ACC-132, ACC-140, ACC-203, PRD-207, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506]
   touches:
   - core/cmd/sovereign-ops/internal/restore/**
   - tests/hermetic/handover/assert/
@@ -14767,7 +14773,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-032, SOV-520]
-  after: [FND-027, FND-029, CLD-076, CLD-107, CLD-143, SOV-410, SOV-723, SOV-724, SEC-126, SEC-180, SEC-181, SEC-190, NET-184, SVC-137, CTL-207, CTL-815, AIP-184, ACC-131, ACC-132, ACC-140]
+  after: [FND-027, FND-029, CLD-076, CLD-107, CLD-143, SOV-311, SOV-410, SOV-723, SOV-724, SEC-126, SEC-180, SEC-181, SEC-190, NET-184, SVC-137, CTL-207, CTL-815, AIP-184, ACC-131, ACC-132, ACC-140]
   touches:
   - core/cmd/sovereign-ops/internal/bundle/**
   - docs/RUNBOOKS.md
@@ -17461,7 +17467,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [SEC-130, SEC-162, SOV-720, SOV-721]
-  after: [FND-027, FND-029, CLD-076, CLD-143, SOV-723, SOV-724, SEC-126, SEC-180, SEC-181, SEC-190, NET-184, SVC-137, CTL-207, CTL-815, AIP-184, ACC-131, ACC-132, ACC-140]
+  after: [FND-027, FND-029, CLD-076, CLD-143, SOV-311, SOV-723, SOV-724, SEC-126, SEC-180, SEC-181, SEC-190, NET-184, SVC-137, CTL-207, CTL-815, AIP-184, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
   - scripts/sec-migrate-existing-sovereign.sh
@@ -32296,7 +32302,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [CTL-162, CTL-180, CTL-210, FND-035, FND-130, FND-184, FND-185]
-  after: [FND-027, FND-029, FND-037, FND-038, FND-039, FND-064, FND-065, FND-072, FND-075, FND-077, FND-141, FND-144, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-076, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SOV-724, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-184, NET-192, NET-200, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-151, CTL-190, CTL-205, CTL-207, CTL-320, CTL-345, CTL-620, CTL-710, CTL-802, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-184, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-140, ACC-203, ACC-222, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506]
+  after: [FND-027, FND-029, FND-037, FND-038, FND-039, FND-064, FND-065, FND-072, FND-075, FND-077, FND-141, FND-144, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-076, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-311, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SOV-724, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-184, NET-192, NET-200, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-151, CTL-190, CTL-205, CTL-207, CTL-320, CTL-345, CTL-620, CTL-710, CTL-802, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-184, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-140, ACC-203, ACC-222, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506]
   touches:
   - scripts/rebuild-from-git-drill.sh
   - tests/acceptance/sovereign/**
@@ -44882,7 +44888,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [INF-515]
-  after: [CLD-076, CLD-143, SOV-723, SOV-724, SEC-126, SEC-180, SEC-181, NET-184, SVC-137, CTL-207, CTL-620, CTL-815, AIP-184, ACC-131, ACC-132, ACC-140]
+  after: [CLD-076, CLD-143, SOV-311, SOV-723, SOV-724, SEC-126, SEC-180, SEC-181, NET-184, SVC-137, CTL-207, CTL-620, CTL-815, AIP-184, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -46752,7 +46758,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-133, MIG-144]
-  after: [CLD-076, CLD-143, SOV-010, SOV-723, SOV-724, SEC-110, SEC-126, SEC-180, SEC-181, NET-184, SVC-137, SVC-162, CTL-207, CTL-620, CTL-815, BSS-020, AIP-184, ACC-131, ACC-132, ACC-140]
+  after: [CLD-076, CLD-143, SOV-010, SOV-311, SOV-723, SOV-724, SEC-110, SEC-126, SEC-180, SEC-181, NET-184, SVC-137, SVC-162, CTL-207, CTL-620, CTL-815, BSS-020, AIP-184, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
   - docs/STATUS.md
@@ -48856,6 +48862,7 @@ packages:
   - platform/guacamole/chart/templates/controller-rbac.yaml
   - platform/guacamole/chart/tests/render.sh
   - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
+  - products/catalyst/bootstrap/ui/e2e/gate/access-machine/acc-g26.spec.ts
   - products/catalyst/bootstrap/ui/e2e/gate/access/acc-g26.spec.ts
   resources: []
   flips: [ACC-G26]
@@ -48880,7 +48887,7 @@ packages:
   - id: A7
     run: "d=infra/providers/local/day2/virtualmachine && tofu -chdir=\"$d\" init -backend=false -input=false -no-color > /dev/null && tofu -chdir=\"$d\" fmt -check -recursive > /dev/null && tofu -chdir=\"$d\" validate -no-color > /dev/null && out=\"$(tofu -chdir=\"$d\" test -no-color)\" && n=\"$(grep -c -x -E '  run \"(ca_keys_and_access_logins|access_logins_without_ca_keys|access_login_not_a_login|access_login_root|access_login_catalyst_ops|access_login_twice|access_logins_17|access_login_opening_on_a_digit|access_login_of_33_characters|access_logins_16_one_of_32_characters)\"\\.\\.\\. pass' <<< \"$out\")\" && test \"$n\" = 10 && grep -q -x -E 'Success! [0-9]+ passed, 0 failed\\.' <<< \"$out\""
   - id: A8
-    run: "yq -e '.checks[] | select(.id == \"ACC-G26\" and .state == \"expected-fail\" and .implementation == \"products/catalyst/bootstrap/ui/e2e/gate/access\" and .delivered_by == \"ACC-245\")' docs/ledger/gates.yaml > /dev/null"
+    run: "yq -e '.checks[] | select(.id == \"ACC-G26\" and .state == \"expected-fail\" and .implementation == \"products/catalyst/bootstrap/ui/e2e/gate/access-machine\" and .delivered_by == \"ACC-245\")' docs/ledger/gates.yaml > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -48888,7 +48895,7 @@ packages:
     files: 30
     lines: 1500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: An SSH target names a Machine of its own namespace by ssh.machineRef, the access controller reads that Machine's address with get alone and connects the target's sessions there, the virtual-machine unit module of both packs writes the principal files of the access logins at first boot, and the check ACC-G26 is built and stays expected-fail.
 - id: ACC-250
