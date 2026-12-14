@@ -48346,7 +48346,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [ACC-122, ACC-203]
-  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, SVC-300, CTL-180, CTL-190, CTL-195, CTL-205, CTL-207, CTL-210, CTL-220, CTL-222, CTL-224, CTL-345, CTL-710, CMP-022, CMP-052, CMP-053, CMP-072, CMP-081, CMP-082, CMP-093, CMP-101, CMP-113, CMP-123, CMP-131, CMP-141, CMP-150, BSS-040, BSS-106, BSS-108, BSS-111, BSS-112, BSS-122, BSS-123, BSS-131, BSS-132, BSS-202, BSS-301, BSS-302, AIP-160, AIP-227, AIP-228, AIP-245, AIP-270, INF-250, ACC-109, ACC-230, PRD-308]
+  after: [FND-011, FND-088, FND-095, FND-096, FND-203, FND-204, FND-208, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-121, CLD-122, CLD-124, CLD-144, CLD-151, CLD-152, CLD-162, CLD-171, CLD-173, CLD-175, SOV-035, SOV-135, SOV-180, SOV-181, SOV-190, SOV-240, SOV-242, SOV-260, SOV-322, SOV-330, SOV-331, SOV-335, SOV-340, SOV-342, SOV-430, SOV-510, SOV-760, SOV-761, SEC-103, SEC-234, SEC-242, NET-040, NET-041, NET-071, NET-140, NET-196, NET-224, SVC-180, SVC-185, SVC-200, SVC-205, SVC-230, SVC-261, SVC-280, SVC-300, CTL-020, CTL-038, CTL-039, CTL-126, CTL-172, CTL-174, CTL-176, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-220, CTL-222, CTL-223, CTL-224, CTL-242, CTL-250, CTL-260, CTL-345, CTL-347, CTL-355, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-700, CTL-710, CTL-801, CTL-802, CTL-810, CMP-022, CMP-041, CMP-045, CMP-052, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-071, CMP-072, CMP-074, CMP-075, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-082, CMP-083, CMP-084, CMP-086, CMP-091, CMP-093, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-123, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-050, BSS-101, BSS-102, BSS-106, BSS-107, BSS-108, BSS-111, BSS-112, BSS-113, BSS-122, BSS-123, BSS-131, BSS-132, BSS-141, BSS-201, BSS-202, BSS-301, BSS-302, AIP-060, AIP-145, AIP-154, AIP-156, AIP-157, AIP-160, AIP-181, AIP-182, AIP-184, AIP-190, AIP-227, AIP-228, AIP-245, AIP-270, AIP-320, AIP-321, INF-010, INF-054, INF-110, INF-130, INF-135, INF-140, INF-250, INF-260, INF-420, ACC-010, ACC-040, ACC-050, ACC-109, ACC-123, ACC-222, ACC-230, ACC-260, PRD-030, PRD-201, PRD-203, PRD-208, PRD-303, PRD-306, PRD-308, PRD-501, PRD-508, PRD-511]
   touches:
   - core/controllers/access/internal/review/action.go
   - core/controllers/access/internal/broker/sessions.go
@@ -48360,6 +48360,15 @@ packages:
   - docs/contracts/C9-mutating-routes.yaml
   - products/catalyst/bootstrap/ui/e2e/gate/access/acc-g18.spec.ts
   - docs/ledger/gates.yaml
+  - core/controllers/access/**
+  - products/catalyst/bootstrap/api/internal/accessintent/**
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/access/**
+  - products/catalyst/bootstrap/ui/src/lib/**
+  - products/catalyst/bootstrap/ui/public/**
+  - platform/guacamole/chart/**
+  - scripts/baselines/**
+  - docs/contracts/**
   resources: []
   flips: [ACC-G18]
   implements: []
@@ -48369,7 +48378,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 48
+    lines: 4300
   repeatable: false
   ticket_rev: 0
   dropped: false
