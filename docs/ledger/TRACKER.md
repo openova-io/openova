@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T20:15:04Z` |
+| Last refreshed | `2026-12-14T20:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10122](https://github.com/openova-io/openova/issues/10122) | AIP-280 Traces from gateway and agent runtime to the cluster collector | Other |
 | [#10128](https://github.com/openova-io/openova/issues/10128) | NET-182 Gateway listeners bind on edge nodes only | Other |
 | [#10131](https://github.com/openova-io/openova/issues/10131) | BSS-104 Order capture prices from the committed offer | Other |
 | [#10142](https://github.com/openova-io/openova/issues/10142) | PRD-209 Publish bp-cortex | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10597](https://github.com/openova-io/openova/issues/10597) | CMP-155 Access signals on the posture hub | Other |
 | [#10599](https://github.com/openova-io/openova/issues/10599) | INF-450 MaintenanceWindow, PatchPolicy and the roll-out logic | Other |
 | [#10608](https://github.com/openova-io/openova/issues/10608) | BSS-125 A credited wallet settles open invoices at once | Other |
+| [#10617](https://github.com/openova-io/openova/issues/10617) | ACC-211 Kind web: a recorded browser per session | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T20:26 | [#10616](https://github.com/openova-io/openova/pull/10616) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:55 | [#10615](https://github.com/openova-io/openova/pull/10615) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:50 | [#10614](https://github.com/openova-io/openova/pull/10614) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:09 | [#10613](https://github.com/openova-io/openova/pull/10613) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T13:11 | [#10578](https://github.com/openova-io/openova/pull/10578) | #7087 | docs(ledger): plan update |
 | 2026-12-14T16:36 | [#10577](https://github.com/openova-io/openova/pull/10577) | #10576 | test(chargeback): the standalone installation option is prov |
 | 2026-12-14T12:51 | [#10575](https://github.com/openova-io/openova/pull/10575) | #7087 | docs(ledger): plan update |
-| 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
 
 ---
 
