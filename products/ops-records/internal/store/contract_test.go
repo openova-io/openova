@@ -46,6 +46,7 @@ func runContract(t *testing.T, open opener) {
 		{"problem search", testSearchProblems},
 		{"judgement filters and order", testJudgements},
 		{"feedback", testFeedback},
+		{"change links", testChangeLinks},
 		{"a failed transaction keeps nothing", testRollback},
 		{"a panicking transaction keeps nothing", testPanic},
 		{"a finished transaction refuses calls", testTxDone},

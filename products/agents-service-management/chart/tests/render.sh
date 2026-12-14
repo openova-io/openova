@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The render test of bp-agents-service-management (AIP-241 to AIP-244): the Agent
-# and AgentTemplate of the coordinator, the correlator, the investigator, the
-# problem-manager and the scribe, the prompt and schema ConfigMaps, and the
+# The render test of bp-agents-service-management (AIP-241 to AIP-245): the Agent
+# and AgentTemplate of the coordinator, the correlator, the fixer, the investigator,
+# the problem-manager and the scribe, the prompt and schema ConfigMaps, and the
 # refusals of the values.
 # Run as: bash tests/render.sh <chart dir>
 set -euo pipefail
@@ -25,20 +25,21 @@ OUT="$(render)"
 doc() { printf '%s\n' "$OUT" | yq ea "select(.kind == \"$1\" and .metadata.name == \"$2\")" -; }
 
 expect "the kinds and names, and nothing else" \
-  "Agent/coordinator Agent/correlator Agent/investigator Agent/problem-manager Agent/scribe AgentTemplate/coordinator AgentTemplate/correlator AgentTemplate/investigator AgentTemplate/problem-manager AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas " \
+  "Agent/coordinator Agent/correlator Agent/fixer Agent/investigator Agent/problem-manager Agent/scribe AgentTemplate/coordinator AgentTemplate/correlator AgentTemplate/fixer AgentTemplate/investigator AgentTemplate/problem-manager AgentTemplate/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas " \
   "$(printf '%s\n' "$OUT" | yq -N e 'select(. != null) | .kind + "/" + .metadata.name' - | LC_ALL=C sort | tr '\n' ' ')"
-for o in AgentTemplate/coordinator Agent/coordinator AgentTemplate/correlator Agent/correlator AgentTemplate/investigator Agent/investigator AgentTemplate/problem-manager Agent/problem-manager AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas; do
+for o in AgentTemplate/coordinator Agent/coordinator AgentTemplate/correlator Agent/correlator AgentTemplate/fixer Agent/fixer AgentTemplate/investigator Agent/investigator AgentTemplate/problem-manager Agent/problem-manager AgentTemplate/scribe Agent/scribe ConfigMap/agent-prompts ConfigMap/agent-schemas; do
   k="${o%%/*}"; n="${o#*/}"
   expect "$o in the release namespace" "$NS" "$(doc "$k" "$n" | yq '.metadata.namespace' -)"
   expect "$o part of agents-service-management" "agents-service-management" \
     "$(doc "$k" "$n" | yq '.metadata.labels["app.kubernetes.io/part-of"]' -)"
 done
-expect "the prompts, one per agent" "coordinator.md,correlator.md,investigator.md,problem-manager.md,scribe.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
-expect "the schemas, one per agent" "coordinator.json,correlator.json,investigator.json,problem-manager.json,scribe.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
+expect "the prompts, one per agent" "coordinator.md,correlator.md,fixer.md,investigator.md,problem-manager.md,scribe.md" "$(doc ConfigMap agent-prompts | yq '.data | keys | join(",")' -)"
+expect "the schemas, one per agent" "coordinator.json,correlator.json,fixer.json,investigator.json,problem-manager.json,scribe.json" "$(doc ConfigMap agent-schemas | yq '.data | keys | join(",")' -)"
 
-# agent <name> <read tools> checks the AgentTemplate and the Agent of one agent.
+# agent <name> <read tools> [<bindings>] checks the AgentTemplate and the Agent of one
+# agent; the first of its tool bindings (one unless said) is the ops-records reads.
 agent() {
-  local name="$1" tools="$2" T A
+  local name="$1" tools="$2" bindings="${3:-1}" T A
   expect "$name: kagent API version" "api.kagent.dev/v1alpha3" "$(doc AgentTemplate "$name" | yq '.apiVersion' -)"
   expect "$name: the Agent API version" "api.kagent.dev/v1alpha3" "$(doc Agent "$name" | yq '.apiVersion' -)"
   T="$(doc AgentTemplate "$name")"
@@ -48,7 +49,7 @@ agent() {
   expect "$name: the schema reference" "agent-schemas/$name.json" \
     "$(printf '%s\n' "$T" | yq '.spec.outputSchemaFrom.name + "/" + .spec.outputSchemaFrom.key' -)"
   expect "$name: the schema is strict" "true" "$(printf '%s\n' "$T" | yq '.spec.outputSchemaStrict' -)"
-  expect "$name: one tool binding" "1" "$(printf '%s\n' "$T" | yq '.spec.tools | length' -)"
+  expect "$name: the tool bindings" "$bindings" "$(printf '%s\n' "$T" | yq '.spec.tools | length' -)"
   expect "$name: the tool server" "RemoteMCPServer/ops-records" \
     "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.server.kind + "/" + .spec.tools[0].mcp.server.name' -)"
   expect "$name: the server has no apiGroup" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[0].mcp.server | has("apiGroup")' -)"
@@ -70,6 +71,18 @@ agent scribe "get_incident,get_incident_timeline,get_problem,list_incidents,list
 # apply their answers.
 agent coordinator "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
 agent problem-manager "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems"
+# The fixer reads with the same six tools, and its second binding is propose_change of
+# the Organization's openova-mcp server (made by bp-kagent), the one tool that writes:
+# a pull request a person merges.
+agent fixer "get_incident,get_incident_timeline,get_problem,list_incidents,list_signals,search_problems" 2
+T="$(doc AgentTemplate fixer)"
+expect "fixer: the change server" "RemoteMCPServer/openova-mcp" \
+  "$(printf '%s\n' "$T" | yq '.spec.tools[1].mcp.server.kind + "/" + .spec.tools[1].mcp.server.name' -)"
+expect "fixer: the change server has no apiGroup" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[1].mcp.server | has("apiGroup")' -)"
+expect "fixer: the change tool, and nothing else" "propose_change" "$(printf '%s\n' "$T" | yq '.spec.tools[1].mcp.tools | join(",")' -)"
+expect "fixer: no approval asked for a pull request" "false" "$(printf '%s\n' "$T" | yq '.spec.tools[1].mcp.requireApproval' -)"
+expect "the kagent chart names the server openova-mcp" "openova-mcp" \
+  "$(sed -n 's/^  name: \(openova-mcp\)$/\1/p' "$(dirname "$0")/../../../../platform/kagent/chart/templates/remotemcpserver.yaml")"
 
 expect "the correlator schema requires all six keys" "groupId,decision,incidentId,causalChain,confidence,severity" \
   "$(yq -p json '.properties.decisions.items.required | join(",")' "$CHART/files/correlator.json")"
@@ -112,8 +125,17 @@ expect "the runner reads the coordinator keys" "decision parentId reason" \
   "$(sed -n 's/^var groupingKeys = \[\]string{"\(.*\)"}$/\1/p' "$HERE/../../../../tools/guards/cmd/agent-eval/coordinator.go" | sed 's/", "/ /g')"
 expect "the runner reads the problem-manager keys" "decision problemId reason recurrenceOf" \
   "$(sed -n 's/^var problemKeys = \[\]string{"\(.*\)"}$/\1/p' "$HERE/../../../../tools/guards/cmd/agent-eval/problem_manager.go" | sed 's/", "/ /g')"
+# The fixer schema, and the keys the records read from its answer (ValidateFix of
+# products/ops-records/internal/judge/fixer.go).
+S="$CHART/files/fixer.json"
+expect "the fixer schema requires the four keys" "decision,changeId,pullRequestURL,reason" "$(yq -p json '.required | join(",")' "$S")"
+expect "the fixer schema takes no other key" "false" "$(yq -p json '.additionalProperties' "$S")"
+expect "the fixer decisions" "proposed,none" "$(yq -p json '.properties.decision.enum | join(",")' "$S")"
+expect "the fixer reason is never empty" "1" "$(yq -p json '.properties.reason.minLength' "$S")"
+expect "the records read the fixer keys" "decision changeId pullRequestURL reason" \
+  "$(sed -n 's/^\tm, err := stringFields(answer, "\(.*\)")$/\1/p' "$HERE/../../../ops-records/internal/judge/fixer.go" | sed 's/", "/ /g')"
 
-for name in coordinator correlator investigator problem-manager scribe; do
+for name in coordinator correlator fixer investigator problem-manager scribe; do
   P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
   case "$P" in *"{{"*|*"}}"*) fail "$name: the prompt keeps template braces";; *) pass "$name: the prompt has no template braces";; esac
   case "$P" in *"the Organization named in the organization field"*) pass "$name: no name: the request names the Organization";; *) fail "$name: no name: the request names the Organization";; esac
@@ -130,9 +152,12 @@ P="$(doc ConfigMap agent-prompts | yq '.data["coordinator.md"]' -)"
 case "$P" in *"always the one opened first"*) pass "the coordinator prompt asks for the cause as parent";; *) fail "the coordinator prompt asks for the cause as parent";; esac
 P="$(doc ConfigMap agent-prompts | yq '.data["problem-manager.md"]' -)"
 case "$P" in *"same signal from another cause"*) pass "the problem-manager prompt keeps look-alikes apart";; *) fail "the problem-manager prompt keeps look-alikes apart";; esac
+P="$(doc ConfigMap agent-prompts | yq '.data["fixer.md"]' -)"
+case "$P" in *"nothing changes until a person"*) pass "the fixer prompt applies nothing";; *) fail "the fixer prompt applies nothing";; esac
+case "$P" in *"Call it at most once"*) pass "the fixer prompt proposes one change";; *) fail "the fixer prompt proposes one change";; esac
 
 OUT="$(render --set organizationName='Acme Retail' --set timeZone=Europe/Berlin --set language=de-CH --set modelAlias=fast-small)"
-for name in coordinator correlator investigator problem-manager scribe; do
+for name in coordinator correlator fixer investigator problem-manager scribe; do
   P="$(doc ConfigMap agent-prompts | yq ".data[\"$name.md\"]" -)"
   case "$P" in *"service management of Acme Retail."*) pass "$name: organizationName reaches the prompt";; *) fail "$name: organizationName reaches the prompt";; esac
   case "$P" in *"organization field of each request"*) fail "$name: a named Organization still points at the request";; *) pass "$name: a named Organization does not point at the request";; esac

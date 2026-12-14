@@ -74,8 +74,19 @@ policy:
       urgentDeadlineSeconds: 30
       tokenTier: developer
       tokenTTLSeconds: 300
+    # The fixer is asked once about each open root incident; it answers with
+    # the pull request it opened on branch change/<id> of
+    # <organization>/catalyst-tenant (a person merges it) or with none. Its
+    # token is a developer token, the tier the change-proposal route admits.
+    fixer:
+      agent: fixer
+      lane: background
+      deadlineSeconds: 600
+      tokenTier: developer
+      tokenTTLSeconds: 900
   lanes:
     deciding: 1
+    background: 1
   batchSeconds: 60
   urgentBatchSeconds: 10
   turnBudget:

@@ -82,6 +82,11 @@ const classDirectory = `{"items":[
 
 const classCatalog = `{"items":[{"name":"bp-postgres","version":"1.0.0"}]}`
 
+// classProposal — POST /api/v1/org/change-proposals, which takes the Org from
+// the caller's session; the pull request is in the caller's own repository.
+const classProposal = `{"changeId":"01JHQX00000000000000000001","branch":"change/01JHQX00000000000000000001",
+ "pullRequestURL":"https://gitea.example/org-hw293walkone/hw293walkone/pulls/7","state":"awaiting-approval"}`
+
 // classAPI returns a client over the poisoned backend plus the recorder of
 // every path the tool under test actually reached.
 func classAPI(t *testing.T) (*catalystapi.Client, *[]string) {
@@ -98,6 +103,8 @@ func classAPI(t *testing.T) (*catalystapi.Client, *[]string) {
 				return jsonResp(200, classDirectory), nil
 			case r.URL.Path == "/api/v1/catalog":
 				return jsonResp(200, classCatalog), nil
+			case r.URL.Path == "/api/v1/org/change-proposals":
+				return jsonResp(202, classProposal), nil
 			case strings.HasPrefix(r.URL.Path, "/api/v1/sovereigns/"):
 				return jsonResp(200, classSovereignWide), nil
 			default:
@@ -133,6 +140,10 @@ func orgReadCases() []orgReadCase {
 		{tool: "get_application", handler: handleGetApplication, args: `{"name":"uat50-ahs-pg"}`},
 		{tool: "get_application/foreign-name", handler: handleGetApplication,
 			args: `{"name":"uatm4-agenity"}`, wantErr: true},
+		// propose_change is a write that names no Organization: the route
+		// takes it from the session, so it must reach only the own-org seam.
+		{tool: "propose_change", handler: handleProposeChange,
+			args: `{"title":"t","files":[{"path":"intent/applications/a.yaml","content":"x"}]}`},
 	}
 }
 

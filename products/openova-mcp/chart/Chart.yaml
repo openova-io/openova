@@ -132,7 +132,9 @@ version: 0.1.15
 # 0.2.12 (AIP-157): the stdio server reads no bearer from the environment.
 # 0.2.13 (CTL-162): create_application returns the change identifier and
 # "committed; not yet applied" when the catalyst-api answers 202.
-appVersion: "0.2.13"
+# 0.2.14 (AIP-245): the propose_change tool (tier developer and up, Org
+# context) sends a change as a pull request a person merges.
+appVersion: "0.2.14"
 keywords:
   - mcp
   - agent

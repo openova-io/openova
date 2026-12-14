@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000014",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/14",
+      "reason": "Resizer is throttled at its CPU limit of 200m; the change raises the limit of the Application to 1000m."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000014",
+      "openedAt": "2026-12-06T14:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "image resizing takes minutes"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/resizer",
+        "kind": "cpu-throttling",
+        "state": "open",
+        "title": "resizer is throttled 80 % of the time at its CPU limit of 200m"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "Resizer is throttled at its CPU limit of 200m; the change raises the limit of the Application to 1000m.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

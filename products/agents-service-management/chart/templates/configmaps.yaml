@@ -15,6 +15,8 @@ data:
     {{- tpl (.Files.Get "files/coordinator.md") . | trim | nindent 4 }}
   correlator.md: |
     {{- tpl (.Files.Get "files/correlator.md") . | trim | nindent 4 }}
+  fixer.md: |
+    {{- tpl (.Files.Get "files/fixer.md") . | trim | nindent 4 }}
   investigator.md: |
     {{- tpl (.Files.Get "files/investigator.md") . | trim | nindent 4 }}
   problem-manager.md: |
@@ -34,6 +36,8 @@ data:
     {{- .Files.Get "files/coordinator.json" | trim | nindent 4 }}
   correlator.json: |
     {{- .Files.Get "files/correlator.json" | trim | nindent 4 }}
+  fixer.json: |
+    {{- .Files.Get "files/fixer.json" | trim | nindent 4 }}
   investigator.json: |
     {{- .Files.Get "files/investigator.json" | trim | nindent 4 }}
   problem-manager.json: |

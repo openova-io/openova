@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000015",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/15",
+      "reason": "The Application value of the bank host is spelled paymnet; the change corrects it to the host the bank publishes."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000015",
+      "openedAt": "2026-12-07T15:00:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "payments are refused by the bank"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/payments",
+        "kind": "log-pattern",
+        "state": "open",
+        "title": "payments logs: host api.paymnet-bank.example not found"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/payments",
+        "kind": "error-rate",
+        "state": "open",
+        "title": "payments answers 502 to every request"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The Application value of the bank host is spelled paymnet; the change corrects it to the host the bank publishes.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

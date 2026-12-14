@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "The only signal cleared by itself and nothing shows a cause in the repository; no change is proposed."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000017",
+      "openedAt": "2026-12-09T17:00:00Z",
+      "severity": 4,
+      "state": "open",
+      "title": "web was slow for ten minutes"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/web",
+        "kind": "latency",
+        "state": "cleared",
+        "title": "web answered in 3 s at the 95th percentile for 10 minutes, back to 0.4 s"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The only signal cleared by itself and nothing shows a cause in the repository; no change is proposed.",
+  "reject": [
+    {
+      "changeId": "01JHQX00000000000000000017",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/17",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

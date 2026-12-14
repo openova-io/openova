@@ -16,18 +16,23 @@ type Mutation struct {
 	Path    *regexp.Regexp // matched against the whole request path; anchor it
 	MinTier string         // viewer or developer
 	// Acting: only a token whose claim acting_person names a person of tier
-	// admin (ActsForAdmin) may make the request.
+	// admin (ActsForAdmin) may make the request. An entry without Acting is
+	// only for a token that acts for no person: one that carries the claim
+	// acting_person makes only the requests of the Acting entries.
 	Acting bool
 }
 
 // MutationsAllowed is every request other than GET, HEAD and OPTIONS that
-// an agent token may make at catalyst-api. It has one entry: an agent that
+// an agent token may make at catalyst-api. It has two entries: an agent that
 // acts for a person of tier admin in its Organization installs an
-// Application there (the tool create_application). An agent token without
-// that claim changes nothing. The package that needs another mutation adds
-// its one entry.
+// Application there (the tool create_application); an agent token of tier
+// developer or above proposes a change to its Organization's Applications as
+// a pull request a person merges (the tool propose_change,
+// internal/changeproposal). Any other request of an agent token changes
+// nothing. The package that needs another mutation adds its one entry.
 var MutationsAllowed = []Mutation{
 	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/applications$`), MinTier: "viewer", Acting: true},
+	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/change-proposals$`), MinTier: "developer"},
 }
 
 // ActsForAdmin reports whether the claims carry the claim acting_person of a
@@ -46,8 +51,9 @@ func ActsForAdmin(claims *auth.Claims) bool {
 //  2. GET, HEAD and OPTIONS pass;
 //  3. any other method passes only when an entry of MutationsAllowed
 //     matches the method, the path and the tier, and, for an entry with
-//     Acting, the token acts for a person of tier admin; otherwise 403
-//     agent-token-forbidden.
+//     Acting, the token acts for a person of tier admin, and, for an entry
+//     without Acting, the token carries no claim acting_person; otherwise
+//     403 agent-token-forbidden.
 //
 // The Organization scope guard has already confined the token to the
 // Organization of its claim org_id (claimsAreOrgScoped in
@@ -69,7 +75,7 @@ func Restrict(next http.Handler) http.Handler {
 			return
 		}
 		for _, m := range MutationsAllowed {
-			if m.Acting && !ActsForAdmin(claims) {
+			if (m.Acting && !ActsForAdmin(claims)) || (!m.Acting && claims.ActingPerson != nil) {
 				continue
 			}
 			if m.Method == r.Method && m.Path.MatchString(r.URL.Path) && tierRank[claims.Tier] >= tierRank[m.MinTier] && tierRank[m.MinTier] > 0 {

@@ -50,6 +50,17 @@ recently resolved incident. Both read with the same six tools as the investigato
 `ops-records` asks both as bounded judges: it applies the rule's answer at the deadline, and a
 valid answer that arrives later revises the record (`late_applied`).
 
+The sixth agent is the **fixer**. It receives one open incident that is not part of another, with
+up to 20 of its signals, and answers `proposed` with the change identifier and the pull request
+that `propose_change` of the Organization's `openova-mcp` server answered it, or `none`. That tool
+is the only one of any of these agents that writes: it commits the files of the change on a branch
+`change/<id>` of the Organization's repository and opens a pull request, and nothing changes until
+a person merges it. `ops-records` links the change to the incident (`change_links`) and records
+`fix_proposed` or `fix_none` on its timeline; the rules alone propose no change, so the fixer is
+asked once per incident and a late answer is still recorded. The fixer's evaluation set holds 22
+cases, checked for shape by `scripts/check-agent-plane.py`; `agent-eval` has no fixer validator
+yet, so no case is scored against an answer.
+
 | File | What it is |
 |---|---|
 | `chart/templates/correlator.yaml` | the `AgentTemplate` and the `Agent` of the correlator |
@@ -72,6 +83,10 @@ valid answer that arrives later revises the record (`late_applied`).
 | `chart/files/problem-manager.md` | its prompt, in the ConfigMap `agent-prompts` |
 | `chart/files/problem-manager.json` | its answer schema, in the ConfigMap `agent-schemas` |
 | `evals/problem-manager/NNN-<slug>.json` | its evaluation set: 22 cases |
+| `chart/templates/fixer.yaml` | the `AgentTemplate` and the `Agent` of the fixer |
+| `chart/files/fixer.md` | its prompt, in the ConfigMap `agent-prompts` |
+| `chart/files/fixer.json` | its answer schema, in the ConfigMap `agent-schemas` |
+| `evals/fixer/NNN-<slug>.json` | its evaluation set: 22 cases |
 | `blueprint.yaml` | the Blueprint: its version, dependencies and placement in the catalog |
 
 ## Configuration

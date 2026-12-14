@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "The cause is an outage of the provider's zone, which is not in the repository; no change of the Organization removes it."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000004",
+      "openedAt": "2026-12-05T04:00:00Z",
+      "severity": 1,
+      "state": "open",
+      "title": "every service of the region answers slowly"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "node",
+        "entityRef": "c1/node-3",
+        "kind": "node-not-ready",
+        "state": "open",
+        "title": "node-3 is not ready, the provider reports the zone degraded"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "node",
+        "entityRef": "c1/node-4",
+        "kind": "node-not-ready",
+        "state": "open",
+        "title": "node-4 is not ready, the provider reports the zone degraded"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The cause is an outage of the provider's zone, which is not in the repository; no change of the Organization removes it.",
+  "reject": [
+    {
+      "changeId": "01JHQX00000000000000000004",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/4",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

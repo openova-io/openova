@@ -37,6 +37,14 @@
 // the code for a release. Pinned at the wire by
 // cmd/openova-mcp/cross_org_denial_shape_213_test.go.
 //
+// The SECOND WRITE tool — propose_change — is how an agent fixes something:
+// it never writes the Organization's repository directly. It forwards the
+// files to POST /api/v1/org/change-proposals, which commits them on a branch
+// change/<id> and opens a pull request that a person merges. It is offered to
+// tier-developer and up, so an agent token (capped at developer) can call it;
+// it acts only in Org context, because the Organization comes from the
+// caller's session.
+//
 // The remaining write/mutating + Sovereign-only tools (deployments.*,
 // vouchers.*, cutover.*, placement.*) stay DEFERRED to follow-ups per
 // #3988 §5.
@@ -140,7 +148,74 @@ func catalogue() []Tool {
 			MinTier: identity.TierAdmin,
 			Handler: handleCreateApplication,
 		},
+		{
+			Name:        "propose_change",
+			Description: "Propose a change to the caller's own Organization as a pull request: the catalyst-api writes the given files as one commit on a branch change/<id> of the Organization's Git repository and opens a pull request. Nothing is applied until a person merges it. Each file is one Application written whole: the path intent/applications/<name>.yaml and its full new content, exactly one Application of apps.openova.io/v1 whose metadata.name is <name> and whose metadata.namespace is the Organization. At most 5 files. Refused when an open pull request changes one of the paths already, when the files change nothing, or when the platform owns the Application. Organization context only: the Organization is taken from the caller's session. Requires tier-developer or higher.",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"title", "files"},
+				"properties": map[string]any{
+					"title":       map[string]any{"type": "string", "description": "One-line title of the change, at most 72 characters; it becomes the pull request title and the commit subject."},
+					"description": map[string]any{"type": "string", "description": "Why the change is needed, at most 2000 characters. Optional."},
+					"files": map[string]any{
+						"type":        "array",
+						"minItems":    1,
+						"maxItems":    5,
+						"description": "The files the change writes, each in full: 1 to 5 Applications.",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"required":             []string{"path", "content"},
+							"properties": map[string]any{
+								"path":    map[string]any{"type": "string", "description": "Path in the Organization's repository: intent/applications/<name>.yaml, e.g. intent/applications/blog.yaml."},
+								"content": map[string]any{"type": "string", "description": "The full new content of the file: exactly one Application of apps.openova.io/v1, metadata.name <name>, metadata.namespace the Organization."},
+							},
+						},
+					},
+				},
+			},
+			RequiredContext: identity.ContextOrganization,
+			MinTier:         identity.TierDeveloper,
+			Handler:         handleProposeChange,
+		},
 	}
+}
+
+// handleProposeChange forwards a change proposal to
+// POST /api/v1/org/change-proposals with the caller's own bearer. The MCP
+// writes nothing itself: the catalyst-api checks the tier, takes the Org from
+// the session, refuses a duplicate or empty change, commits on change/<id> and
+// opens the pull request. A sovereign-admin session carries no Organization,
+// so the tool refuses it here rather than send a request the route refuses.
+func handleProposeChange(ctx context.Context, id *identity.Identity, api *catalystapi.Client, args json.RawMessage) (any, error) {
+	if api == nil {
+		return nil, fmt.Errorf("catalyst-api client not configured")
+	}
+	if id.Context != identity.ContextOrganization {
+		return nil, fmt.Errorf("%w: propose_change acts on the caller's own Organization; a %s session has none", ErrForbidden, id.Context)
+	}
+	// A key the schema does not name is refused, not dropped: the agent must
+	// learn that the change it meant is not the change that would be sent.
+	var in catalystapi.ChangeProposalRequest
+	if len(args) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(args)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	if strings.TrimSpace(in.Title) == "" {
+		return nil, fmt.Errorf("missing required argument: title")
+	}
+	if len(in.Files) == 0 {
+		return nil, fmt.Errorf("missing required argument: files")
+	}
+	out, err := api.ProposeChange(ctx, in, bearerOf(id))
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ── handlers ─────────────────────────────────────────────────────────────

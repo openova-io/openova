@@ -18,7 +18,9 @@ import (
 //
 //   - batches: judge.CorrelationTicker, else correlate.Engine;
 //   - clusters: judge.CoordinationTicker, else correlate.CoordinateEngine;
-//   - recurrences: judge.ProblemTicker, else correlate.ProblemEngine.
+//   - recurrences: judge.ProblemTicker, else correlate.ProblemEngine;
+//   - fixes: judge.FixerTicker asks once about each open root incident; the rules alone
+//     propose no change, so without the fixer judge there is no step.
 //
 // An incident that a round's correlation opens is grouped and linked in the same round. A step
 // that fails does not stop the steps after it.
@@ -47,7 +49,7 @@ func newDecider(s store.Store, cfg serveConfig, hub *api.Hub, logf func(string, 
 		woken: make(chan struct{}, 1)}
 	judged := func(name string) bool { _, ok := cfg.policy.Judges[name]; return ok }
 	var disp *judge.Dispatcher
-	if judged(judge.Correlator) || judged(judge.Coordinator) || judged(judge.ProblemManager) {
+	if judged(judge.Correlator) || judged(judge.Coordinator) || judged(judge.ProblemManager) || judged(judge.Fixer) {
 		var err error
 		disp, err = judge.New(s, cfg.policy, &judge.Tokens{BaseURL: cfg.catalystAPI}, &judge.A2A{}, judge.Options{
 			Decided: func(j store.Judgement) {
@@ -114,6 +116,10 @@ func newDecider(s store.Store, cfg serveConfig, hub *api.Hub, logf func(string, 
 			}
 			return err
 		})
+	}
+	if judged(judge.Fixer) {
+		ticker := &judge.FixerTicker{Store: s, Dispatcher: disp}
+		steps = append(steps, func(ctx context.Context) error { _, err := ticker.Tick(ctx); return err })
 	}
 	d.tick = func(ctx context.Context) error {
 		var errs []error

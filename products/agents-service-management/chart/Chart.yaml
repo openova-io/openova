@@ -20,11 +20,15 @@ type: application
 # appVersion 0.4.0 (AIP-244): the coordinator and the problem-manager:
 # AgentTemplate + Agent each, the same Harness, model alias, strict schema and
 # six read tools + coordinator.md, problem-manager.md, coordinator.json and
-# problem-manager.json in the ConfigMaps. The chart version is release-owned
-# (FND-011): the release writer of blueprint-release.yaml bumps it after the
-# merge.
+# problem-manager.json in the ConfigMaps.
+# appVersion 0.5.0 (AIP-245): the fixer: AgentTemplate + Agent, the same
+# Harness, model alias, strict schema and six read tools, and a second binding,
+# propose_change of the RemoteMCPServer openova-mcp (a pull request a person
+# merges) + fixer.md and fixer.json in the ConfigMaps. The chart version is
+# release-owned (FND-011): the release writer of blueprint-release.yaml bumps
+# it after the merge.
 version: 0.1.3
-appVersion: 0.4.0
+appVersion: 0.5.0
 keywords:
   - agents
   - kagent
