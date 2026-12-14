@@ -91,9 +91,8 @@ type sov340Child struct {
 
 // sov340NewChild builds the child: the primary region's kubeconfig in
 // primaryDir, the peer region's in dir (the parent's kubeconfigs directory).
-func sov340NewChild(t *testing.T, id, fqdn, primaryDir, dir string, lbIPs [2]string) *sov340Child {
+func sov340NewChild(t *testing.T, id, fqdn, primaryDir, dir string) *sov340Child {
 	t.Helper()
-	caCert, caKey := genCAForTest(t, "sov340-"+id)
 	regions := []provisioner.RegionSpec{
 		{Provider: "huawei", CloudRegion: "me-east-215-a"},
 		{Provider: "huawei", CloudRegion: "me-east-215-b"},
@@ -101,8 +100,8 @@ func sov340NewChild(t *testing.T, id, fqdn, primaryDir, dir string, lbIPs [2]str
 	peerKey := regionKeyFromSpec(regions[1], 1)
 	paths := [2]string{writeFakeKubeconfig(t, primaryDir, id, ""), writeFakeKubeconfig(t, dir, id, peerKey)}
 	c := &sov340Child{clients: map[string]kubernetes.Interface{}, dyn: map[string]dynamic.Interface{}}
-	for i, lb := range lbIPs {
-		cs := buildFakeClusterMeshCluster(t, lb, caCert, caKey)
+	for i := range paths {
+		cs := buildFakeClusterMeshCluster(t, i, len(paths), true)
 		if i == 0 {
 			seedCNPGPairSourceSecrets(t, cs)
 		} else {
@@ -172,7 +171,6 @@ func sov340Handler(t *testing.T, dir string) (*Handler, *sov340Log) {
 	t.Helper()
 	h := &Handler{kubeconfigsDir: dir}
 	logs := sov340Capture(h)
-	setClusterMeshLBOverrides(t, 150*time.Millisecond, 25*time.Millisecond)
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	h.clusterMeshRetryBudget = 2 * time.Hour
@@ -255,7 +253,7 @@ func sov340WantStanding(t *testing.T, h *Handler, id string, want ...string) {
 func TestStandingLoops_MeshLoopDialsNothingForAHandedOverSovereign_SOV340(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
 	dir := t.TempDir()
-	child := sov340NewChild(t, "sov340handed", "t40.omani.works", dir, dir, [2]string{"203.0.113.11", "203.0.113.12"})
+	child := sov340NewChild(t, "sov340handed", "t40.omani.works", dir, dir)
 	sov340Install(t, child)
 	h, logs := sov340Handler(t, dir)
 	sov340Stamp(child.dep, true, true)
@@ -278,7 +276,7 @@ func TestStandingLoops_MeshLoopDialsNothingForAHandedOverSovereign_SOV340(t *tes
 func TestStandingLoops_HealEndsAtTheHandover_SOV340(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
 	dir := t.TempDir()
-	child := sov340NewChild(t, "sov340heal", "t41.omani.works", dir, dir, [2]string{"203.0.113.21", "203.0.113.22"})
+	child := sov340NewChild(t, "sov340heal", "t41.omani.works", dir, dir)
 	sov340Install(t, child)
 	h, logs := sov340Handler(t, dir)
 	sov340CanHandOver(t, h)
@@ -360,8 +358,8 @@ func TestStandingLoops_RestartEndsOnlyTheHandedOverChild_SOV340(t *testing.T) {
 	// The handed-over child's primary kubeconfig lives outside the
 	// kubeconfigs directory, so the one-shot spine re-enrolment of a restart
 	// (a separate producer) finds nothing to dial.
-	handed := sov340NewChild(t, "sov340restarta", "t43.omani.works", t.TempDir(), dir, [2]string{"203.0.113.31", "203.0.113.32"})
-	live := sov340NewChild(t, "sov340restartb", "t44.omani.works", dir, dir, [2]string{"203.0.113.41", "203.0.113.42"})
+	handed := sov340NewChild(t, "sov340restarta", "t43.omani.works", t.TempDir(), dir)
+	live := sov340NewChild(t, "sov340restartb", "t44.omani.works", dir, dir)
 	sov340Install(t, handed, live)
 
 	st, err := store.New(storeDirForBackgroundWriters(t))
@@ -453,8 +451,8 @@ func sov340Release(t *testing.T, h *Handler, deps ...*Deployment) {
 func TestStandingLoops_HandoverOfOneChildEndsOnlyItsLoops_SOV340(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
 	dir := t.TempDir()
-	first := sov340NewChild(t, "sov340first", "t45.omani.works", dir, dir, [2]string{"203.0.113.51", "203.0.113.52"})
-	second := sov340NewChild(t, "sov340second", "t46.omani.works", dir, dir, [2]string{"203.0.113.61", "203.0.113.62"})
+	first := sov340NewChild(t, "sov340first", "t45.omani.works", dir, dir)
+	second := sov340NewChild(t, "sov340second", "t46.omani.works", dir, dir)
 	sov340Install(t, first, second)
 	h, logs := sov340Handler(t, dir)
 	sov340CanHandOver(t, h)
@@ -527,7 +525,7 @@ func TestStandingLoops_NotKnownSkipsTheEstablishPass_SOV340(t *testing.T) {
 			t.Setenv("SOVEREIGN_FQDN", "")
 			dir := t.TempDir()
 			id := "sov340notknown" + string(rune('a'+i))
-			child := sov340NewChild(t, id, "t47.omani.works", dir, dir, [2]string{"203.0.113.71", "203.0.113.72"})
+			child := sov340NewChild(t, id, "t47.omani.works", dir, dir)
 			sov340Install(t, child)
 			h, logs := sov340Handler(t, dir)
 			h.clusterMeshRetryInitialBackoff = time.Hour
@@ -576,7 +574,7 @@ func TestStandingLoops_NotKnownSkipsTheEstablishPass_SOV340(t *testing.T) {
 func TestStandingLoops_NotKnownSkipsTheHealPass_SOV340(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
 	dir := t.TempDir()
-	child := sov340NewChild(t, "sov340healnk", "t48.omani.works", dir, dir, [2]string{"203.0.113.81", "203.0.113.82"})
+	child := sov340NewChild(t, "sov340healnk", "t48.omani.works", dir, dir)
 	sov340Install(t, child)
 	h, logs := sov340Handler(t, dir)
 
@@ -606,7 +604,7 @@ func TestStandingLoops_NotKnownSkipsTheHealPass_SOV340(t *testing.T) {
 // after its hand-over.
 func TestStandingLoops_TheSovereignKeepsItsOwnLoops_SOV340(t *testing.T) {
 	dir := t.TempDir()
-	child := sov340NewChild(t, "sov340chroot", "t49.omani.works", dir, dir, [2]string{"203.0.113.91", "203.0.113.92"})
+	child := sov340NewChild(t, "sov340chroot", "t49.omani.works", dir, dir)
 	t.Setenv("SOVEREIGN_FQDN", "t49.omani.works")
 	sov340Install(t, child)
 	h, logs := sov340Handler(t, dir)

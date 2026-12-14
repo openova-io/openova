@@ -734,12 +734,11 @@ variable "gateway_member_port_http" {
 
 # #4784 — clustermesh-proxy host-socket dial port. The bp-cilium
 # clustermesh-proxy DaemonSet (hostNetwork) binds this port on every node and
-# TCP-passthroughs to the clustermesh-apiserver etcd; catalyst-api points
-# cross-region peers here via CLUSTERMESH_APISERVER_DIAL_PORT. MUST NOT be
-# 2379/2380 (k3s' own embedded etcd on the CP-node host) nor in the forbidden
-# 30000-32767 NodePort range. Default 12379 (proven free on hw225 kom4dc CP
-# nodes). MUST equal the chart value cilium.clustermeshProxy.hostPort AND the
-# catalyst-api CLUSTERMESH_APISERVER_DIAL_PORT env.
+# TCP-passthroughs to the clustermesh-apiserver etcd; the mesh layer points
+# cross-region peers here. MUST NOT be 2379/2380 (k3s' own embedded etcd on
+# the CP-node host) nor in the forbidden 30000-32767 NodePort range. Default
+# 12379 (proven free on hw225 kom4dc CP nodes). MUST equal the chart value
+# cilium.clustermeshProxy.hostPort.
 variable "clustermesh_proxy_port" {
   type        = number
   description = "Cilium clustermesh-proxy host-socket dial port (non-2379, host bind; NOT a NodePort). Peers dial <CP-EIP>:<this> → hostNetwork socat → clustermesh-apiserver etcd. Dodges the CP-node k3s-etcd :2379 collision (#4784)."

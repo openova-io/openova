@@ -599,7 +599,7 @@ Every mesh certificate comes from the cert-manager ClusterIssuer
 `<name>.mesh.cilium.io` of its `ips`, on the peer's `clustermesh-proxy` host
 port. **Never** a `NodePort` (forbidden platform-wide; see
 [`docs/SECURITY.md`](../../docs/SECURITY.md) §854). catalyst-api only reads
-the mesh (`CATALYST_CLUSTERMESH_MODE=observe`).
+the mesh; it writes no mesh object.
 
 The cluster.id allocation across the OpenOva fleet is tracked in
 [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) §8.7 (ClusterMesh ID

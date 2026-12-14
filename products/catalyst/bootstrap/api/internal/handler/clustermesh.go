@@ -1,110 +1,46 @@
-// Package handler — Cilium ClusterMesh auto-establishment after Phase-1.
+// Package handler — the ClusterMesh step after Phase-1.
 //
-// Why this exists:
+// What this does:
 //
-//   docs/SOVEREIGN-MULTI-REGION-DOD.md gates D9-D12 require Cilium
-//   ClusterMesh to be live and peered across every region of a freshly
-//   provisioned Sovereign. The upstream operator runbook at
-//   platform/cilium/chart/values-clustermesh.yaml documents the manual
-//   steps:
+//   Cilium connects the regions of a multi-region Sovereign itself, from
+//   the values the bootstrap kit renders. This step only READS the mesh
+//   (meshstatus.Observe): in every region it reads the Cilium
+//   configuration, the peer Secret `cilium-clustermesh` and the
+//   clustermesh-apiserver Deployment, and it writes nothing into
+//   kube-system. A region whose agents do not report every peer ready
+//   loses ReadyAt (meshagents.Demote) and the reconcile loop reads again.
 //
-//     cilium clustermesh enable  --context <each peer>
-//     cilium clustermesh connect --context <A> --destination-context <B>
-//
-//   Those CLI calls are a zero-touch violation per the founder ruling
-//   2026-05-15: every visible feature MUST converge without operator
-//   intervention. The catalyst-api Pod doesn't ship the `cilium` CLI
-//   anyway, so a shell-out wouldn't even work — we have to talk to each
-//   region's API server directly via the K8s Go client and write the
-//   per-peer trust material into the same Secrets the upstream chart
-//   reads on reload.
-//
-// What this writes (per the upstream Cilium chart's contract):
-//
-//   In every region's kube-system namespace, we ensure a Secret named
-//   `cilium-clustermesh` exists with one entry per peer. The entry key
-//   is the peer's `cluster.name` and the value is an etcd client config
-//   blob shaped like the upstream chart expects:
-//
-//     endpoints:
-//       - https://<peer-LB-IP>:2379
-//     trusted-ca-file: /var/lib/cilium/clustermesh/<peer-name>-ca.crt
-//     cert-file:       /var/lib/cilium/clustermesh/<peer-name>.crt
-//     key-file:        /var/lib/cilium/clustermesh/<peer-name>.key
-//
-//   The chart auto-mounts the Secret's keys into
-//   /var/lib/cilium/clustermesh on each Cilium DaemonSet Pod, so the
-//   peer's CA / cert / key files appear at exactly those paths. We add
-//   per-peer CA + cert + key entries with suffixes (`-ca.crt`, `.crt`,
-//   `.key`) keyed by peer name. The chart's reload-watch on the
-//   `cilium-clustermesh` Secret picks up new entries automatically, and
-//   we follow up with a rollout-restart on both `cilium-operator` and
-//   `cilium` to guarantee pickup even on chart versions that don't have
-//   inotify watch.
+//   Around the read, the same pass copies the shared-pg consumer hub
+//   Secrets and the follower inputs from the primary region to the
+//   followers, and flips the cnpg-pair gate once every region is fully
+//   meshed.
 //
 // Architecture invariants this respects:
 //
-//   A2 — Inter-region link = Cilium WireGuard over PUBLIC IPs ALWAYS.
-//        We read the LoadBalancer IP of each region's
-//        clustermesh-apiserver Service. The Service type must be
-//        LoadBalancer (per the chart overlay).
-//   A3 — clustermesh-apiserver Service = LoadBalancer always. The DIAL
-//        PORT however depends on what implements the LB (#3241 hw128):
-//        a real cloud LB (Hetzner hcloud-ccm) listens on 2379 itself,
-//        but Cilium nodeIPAM (kom4dc/Huawei — no CCM) "implements" the
-//        Service by stamping a NODE-owned EIP as the ingress IP. That
-//        EIP is DNAT'd to the node's private IP, so cilium's BPF VIP
-//        frontend (keyed on the public EIP) never matches inbound
-//        packets and EIP:2379 is connection-refused from outside; the
-//        only externally-reachable path is the Service NodePort.
-//        resolveClusterMeshEndpoint therefore dials NodePort exactly
-//        when the ingress IP equals a node ExternalIP, and 2379
-//        otherwise. Verified live on hw128: 212.72.24.52:2379 refused,
-//        :31744 (NodePort) open.
 //   A6 — Provider-agnostic. We pull region kubeconfigs from disk and
-//        talk to whatever API server they describe. No Hetzner-specific
+//        talk to whatever API server they describe. No provider-specific
 //        API calls.
-//
-// Idempotency:
-//
-//   Every write is a Get-then-Update with apierrors.IsAlreadyExists /
-//   IsNotFound handling. Re-running on a partially-meshed Sovereign
-//   converges to fully meshed. The function never deletes peer entries
-//   (a removed region would need an explicit wipe — out of scope).
 //
 // Failure modes:
 //
-//   - region kubeconfig missing → log warning + record peer as
+//   - region kubeconfig missing → log warning + record every peer as
 //     Connected=false in the status, function returns nil (caller logs
-//     + continues, post-handover finalisation can re-run).
-//   - LoadBalancer IP absent for up to 5 min → status Peer.Error set,
-//     Connected=false, no error returned.
-//   - cilium-ca Secret missing → status Peer.Error set, Connected=false.
-//   - rollout-restart fails → log warning, status records but does not
-//     fail the function (the chart's watch may still pick up the new
-//     bytes on the next reload tick).
+//     + continues, the reconcile loop re-runs).
+//   - peer not in the Secret or its clustermesh-apiserver not ready →
+//     status Peer.Error set, Connected=false, no error returned.
 
 package handler
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -127,73 +63,37 @@ import (
 )
 
 // ClusterMeshStatus and PeerStatus are the per-region summary of the mesh
-// step, defined in package meshstatus so that both modes return them.
+// step, defined in package meshstatus, which reads them.
 type (
 	ClusterMeshStatus = meshstatus.ClusterMeshStatus
 	PeerStatus        = meshstatus.PeerStatus
 )
 
-// clusterMeshObserve: CATALYST_CLUSTERMESH_MODE is "observe", so the mesh step only reads the
-// mesh (meshstatus.Observe) and writes nothing. Set at start-up; an invalid value stops the process.
-var clusterMeshObserve atomic.Bool
-
-func init() { clusterMeshObserve.Store(meshstatus.MustModeFromEnv() == meshstatus.ModeObserve) }
-
 // clusterMeshAgents reads the agents of every region that has its peer configuration. Tests replace it.
 var clusterMeshAgents = meshagents.Demote
 
-// regionSlot is a per-region intermediate the orchestrator carries
-// through the three steps (LB IP discovery, CA snapshot, peer write).
+// regionSlot is a per-region intermediate the orchestrator carries from
+// the kubeconfig resolution to the mesh read.
 type regionSlot struct {
 	key            string               // e.g. "fsn1-1", "hel1-2", "" for primary
 	kubeconfigPath string               // on-disk path to the region's kubeconfig YAML
 	clusterName    string               // Cilium cluster.name for this region
 	clusterID      int                  // Cilium cluster.id (1..255)
 	clientset      kubernetes.Interface // typed client built from kubeconfig
-	lbIP           string               // public LB IP of clustermesh-apiserver Service
-	apiPort        int                  // port peers DIAL on lbIP — clusterMeshDialPort(), the clustermesh-proxy host port. Never a NodePort (#4765).
-	caCert         []byte               // cilium-ca tls.crt bytes
-	caKey          []byte               // cilium-ca tls.key bytes
-	err            error                // non-nil if LB lookup / CA snapshot failed
+	err            error                // non-nil if the kubeconfig or client build failed
 }
 
-// clusterMeshConstants — module-level tunables. Per
-// docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), these are
-// overridable via env vars, but the defaults are sized for the
-// canonical Hetzner-LB-on-public-IP path (A2/A3).
+// clusterMeshConstants — module-level names and tunables.
 const (
-	clusterMeshSecretName       = "cilium-clustermesh"
-	clusterMeshCASecretName     = "cilium-ca"
-	clusterMeshApiserverService = "clustermesh-apiserver"
-	clusterMeshNamespace        = "kube-system"
-	// clusterMeshAPIServerPort — the etcd port of the clustermesh-apiserver
-	// (2379). A peer never dials it: on the CP node's address it is answered
-	// by k3s' own embedded etcd (#4784). Tests use it as the stale port.
-	clusterMeshAPIServerPort = 2379
-	// clusterMeshProxyDialPort — the bp-cilium clustermesh-proxy DaemonSet
-	// hostPort (#4784). On a no-CCM cloud (Huawei/kom4dc) there is no real
-	// LoadBalancer: the clustermesh-apiserver Service's ingress IP is the
-	// CP-node's public EIP (1:1 NAT to the CP private IP), and that host's
-	// :2379 is answered by k3s' OWN embedded etcd — so peers MUST dial the
-	// dedicated proxy host-socket instead. This value MUST match infra
-	// `clustermesh_proxy_port` + bp-cilium `clustermeshProxy.hostPort`
-	// (both 12379). NOT a NodePort — the proxy binds a hostNetwork socket.
-	clusterMeshProxyDialPort    = 12379
-	clusterMeshDialPortEnvVar   = "CLUSTERMESH_APISERVER_DIAL_PORT"
-	clusterMeshLBLookupTimeout  = 5 * time.Minute
-	clusterMeshLBLookupInterval = 10 * time.Second
-	clusterMeshCallTimeout      = 30 * time.Second
-	clusterMeshPhase            = "clustermesh-progress"
-	clusterMeshPeerCertValidity = 365 * 24 * time.Hour
+	clusterMeshCallTimeout = 30 * time.Second
+	clusterMeshPhase       = "clustermesh-progress"
 )
 
 // Level-triggered ClusterMesh reconcile defaults (#3241). hw126
-// (c986326a77d391d4) proved the one-shot fan-out loses the race
-// against LB-IPAM: the primary's clustermesh-apiserver LB IP landed
-// seconds AFTER the single 3-second fan-out gave up, and nothing ever
-// re-ran the establish (next trigger = handover), so a healthy cluster
-// stayed partially meshed forever — and the #3236 cnpg-pair flip
-// correctly refused forever with it. The runAutoEstablishClusterMesh
+// (c986326a77d391d4) proved a one-shot pass loses the race against the
+// regions coming up: nothing ever re-ran the pass (next trigger =
+// handover), so a healthy cluster stayed partially meshed forever — and
+// the #3236 cnpg-pair flip correctly refused forever with it. The runAutoEstablishClusterMesh
 // wrapper therefore loops until fully meshed: exponential backoff from
 // the initial value, capped at the max, bounded by the total budget.
 // The Handler fields clusterMeshRetry* override these for tests; zero
@@ -202,10 +102,8 @@ const (
 	clusterMeshRetryInitialBackoffDefault = 1 * time.Minute
 	clusterMeshRetryMaxBackoffDefault     = 5 * time.Minute
 	clusterMeshRetryBudgetDefault         = 6 * time.Hour
-	// Per-attempt bound: the orchestrator's per-region LB lookup is
-	// the longest internal wait (5 min). Three regions x 5 min worst
-	// case is ~15 min; pad to 20 min for the per-peer cert mint +
-	// Patch stack.
+	// Per-attempt bound on one pass: the early Secret syncs, the mesh
+	// read and the cnpg-pair flip.
 	clusterMeshAttemptTimeoutDefault = 20 * time.Minute
 
 	// Steady-state heal cadence (#3583). After the retry loop first
@@ -909,17 +807,6 @@ var fluxKustomizationGVR = schema.GroupVersionResource{
 	Resource: "kustomizations",
 }
 
-// clusterMeshDeploymentLabels — the upstream Cilium chart's
-// DaemonSet/Deployment names. Used by rollout-restart hints.
-var clusterMeshRolloutTargets = []struct {
-	kind string
-	name string
-}{
-	{"daemonset", "cilium"},
-	{"deployment", "cilium-operator"},
-	{"deployment", clusterMeshApiserverService},
-}
-
 // clusterMeshTestClientFactory — test-only hook. When set,
 // buildRegionSlots routes its kubeconfig → clientset construction
 // through this function instead of the production helmwatch parser.
@@ -979,37 +866,12 @@ func setClusterMeshTestDynamicClientFactory(fn clusterMeshDynamicClientFactory) 
 	clusterMeshTestDynamicClientFactoryPtr.Store(&fn)
 }
 
-// clusterMeshTestOverrideLBTimeout / clusterMeshTestOverrideLBInterval
-// — test-only override knobs for the LB-discovery poll loop. Zero
-// falls back to the production constants. Tests set these to
-// sub-second values so the LB-absent path runs in milliseconds.
+// AutoEstablishClusterMesh reads how far every region is meshed with its
+// peers (it writes nothing into kube-system). Called from deployments.go
+// AFTER phase1-watching reports all HRs Ready across all regions.
 //
-// #4811 part-b: stored as atomic.Int64 nanoseconds for the same reason
-// the factory hooks above are atomic — waitForClusterMeshLB READS them
-// from the long-lived steady-state heal goroutine, which some tests leave
-// running past their own boundary (status never leaves "ready"), while a
-// LATER test WRITES them. A plain time.Duration var makes that a `-race`
-// data race that crashes the package test binary in CI. Production never
-// sets them (both stay 0 → the load returns 0 → production constants win).
-var (
-	clusterMeshTestOverrideLBTimeoutNanos  atomic.Int64
-	clusterMeshTestOverrideLBIntervalNanos atomic.Int64
-)
-
-func clusterMeshTestOverrideLBTimeout() time.Duration {
-	return time.Duration(clusterMeshTestOverrideLBTimeoutNanos.Load())
-}
-
-func clusterMeshTestOverrideLBInterval() time.Duration {
-	return time.Duration(clusterMeshTestOverrideLBIntervalNanos.Load())
-}
-
-// AutoEstablishClusterMesh wires every region's clustermesh-apiserver
-// into a fully-connected peer mesh. Called from deployments.go AFTER
-// phase1-watching reports all HRs Ready across all regions.
-//
-// Idempotent — re-running on a partially-meshed Sovereign converges to
-// fully meshed. Caller writes to dep.Events for progress; this function
+// Idempotent — re-running reads the mesh again; the Secret copies around
+// the read converge. Caller writes to dep.Events for progress; this function
 // returns the final mesh-status summary (per-region peer count +
 // readiness).
 //
@@ -1100,11 +962,10 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 
 	// Surface slots that failed during buildRegionSlots (kubeconfig
 	// path empty / unreadable / client-build failure) BEFORE the
-	// fan-out. These slots enter Steps 1-3 with err pre-set and every
-	// step `continue`s past them before its first emit — on hw126
+	// fan-out. These slots enter the mesh read with err pre-set — on hw126
 	// (#3241) region-A failed exactly here and produced ZERO events
-	// (no "LB ready", no failure) while region-B reported "wired 0/1
-	// peers"; the operator had no way to tell the region's failure-
+	// while region-B reported 0/1 peers; the operator had no way to tell
+	// the region's failure-
 	// source from the stream. G91 lesson: a call whose failure has
 	// domain meaning must never vanish into a server-side log only —
 	// every per-region failure emits a clustermesh-progress warn event
@@ -1136,9 +997,8 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	// the flip left region-B's harbor-core in CreateContainerConfigError
 	// (`secret "harbor-database-secret" not found`) for the whole
 	// mesh-establishment window — ≈22m37s on hw274, recurring on every
-	// fresh 2-region prov. Firing it here, BEFORE the up-to-5-min-per-
-	// region LB polling below, lands the hubs as early as the reconcile
-	// tick allows. Level-triggered + BEST-EFFORT like every #3629-family
+	// fresh 2-region prov. Firing it here, BEFORE the mesh read below,
+	// lands the hubs as early as the reconcile tick allows. Level-triggered + BEST-EFFORT like every #3629-family
 	// sync: it skips quietly when a source hub is absent (shared-pg
 	// disabled / consumer unconfigured / not yet minted), DEFERS any hub
 	// whose host is not yet `-mesh-rw`, and tolerates a nil replica
@@ -1164,279 +1024,31 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	}
 	inputs.Run(ctx)
 
-	statuses := make([]ClusterMeshStatus, 0, len(slots))
-	if clusterMeshObserve.Load() {
-		observed := make([]meshstatus.Region, len(slots))
-		for i, s := range slots {
-			observed[i] = meshstatus.Region{Key: s.key, Client: s.clientset, Err: s.err}
-		}
-		statuses = meshstatus.Observe(ctx, observed, time.Now().UTC())
-		goto meshRead
+	// The mesh step only reads the mesh (meshstatus.Observe): each region's
+	// Cilium configuration, its peer Secret and its clustermesh-apiserver.
+	// Cilium connects the regions itself; this step writes nothing into
+	// kube-system.
+	observed := make([]meshstatus.Region, len(slots))
+	for i, s := range slots {
+		observed[i] = meshstatus.Region{Key: s.key, Client: s.clientset, Err: s.err}
 	}
-
-	// Step 1: per-region LB IP discovery (poll up to 5 min each).
-	for i := range slots {
-		s := &slots[i]
+	statuses := meshstatus.Observe(ctx, observed, time.Now().UTC())
+	for i, s := range slots {
 		if s.err != nil {
-			continue
-		}
-		lbIP, apiPort, err := h.waitForClusterMeshLB(ctx, s.clientset)
-		if err != nil {
-			s.err = fmt.Errorf("lb-discovery: %w", err)
-			h.log.Warn("clustermesh: LB lookup failed for region",
-				"id", dep.ID,
-				"region", s.key,
-				"cluster", s.clusterName,
-				"err", err,
-			)
 			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q LB lookup failed (%v) — peer will be marked disconnected", s.key, err))
+				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); 0/%d peers connected", s.key, s.err, len(slots)-1))
 			continue
 		}
-		s.lbIP = lbIP
-		s.apiPort = apiPort
-		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: region %q apiserver LB ready at %s (dial port %d)", s.key, lbIP, apiPort))
-	}
-
-	// Step 2: per-region cilium-ca snapshot. Without this we can't
-	// mint per-peer client certs nor populate the trusted-ca-file
-	// entries that other regions need to verify this region.
-	for i := range slots {
-		s := &slots[i]
-		if s.err != nil {
-			continue
-		}
-		cert, key, err := h.snapshotCiliumCA(ctx, s.clientset)
-		if err != nil {
-			s.err = fmt.Errorf("ca-snapshot: %w", err)
-			h.log.Warn("clustermesh: cilium-ca read failed for region",
-				"id", dep.ID,
-				"region", s.key,
-				"cluster", s.clusterName,
-				"err", err,
-			)
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q cilium-ca read failed (%v) — peer will be marked disconnected", s.key, err))
-			continue
-		}
-		s.caCert = cert
-		s.caKey = key
-	}
-
-	// Step 3: for every ordered pair (A, B), write into A the trust
-	// bundle that lets A's clustermesh-apiserver contact B. Builds a
-	// cilium-clustermesh Secret entry per peer.
-	for i := range slots {
-		a := &slots[i]
-		st := ClusterMeshStatus{
-			RegionKey:      a.key,
-			ClusterName:    a.clusterName,
-			ClusterID:      a.clusterID,
-			LoadBalancerIP: a.lbIP,
-			Peers:          make([]PeerStatus, 0, len(slots)-1),
-		}
-		if a.err != nil {
-			// Region is unreachable — every peer slot fails through.
-			for j := range slots {
-				if i == j {
-					continue
-				}
-				b := &slots[j]
-				st.Peers = append(st.Peers, PeerStatus{
-					Name:           b.clusterName,
-					LoadBalancerIP: b.lbIP,
-					Connected:      false,
-					Error:          fmt.Sprintf("local region unreachable: %v", a.err),
-				})
-			}
-			statuses = append(statuses, st)
-			// Terminal per-region event for the failed slot — the
-			// healthy regions get "wired N/M peers" below; without
-			// this emit a failed region ends the attempt with no
-			// terminal line at all (the hw126/#3241 silence shape).
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); wired 0/%d peers", a.key, a.err, len(slots)-1))
-			continue
-		}
-
-		// Build the per-peer Secret payload for this region (A). Each
-		// peer entry contains B's CA + a freshly minted A-as-client cert
-		// signed by A's CA. (The cert SAN is the cluster name; the
-		// upstream chart's mTLS only verifies cluster identity via SAN.)
-		peerEntries := make(map[string][]byte)
-		for j := range slots {
-			if i == j {
-				continue
-			}
-			b := &slots[j]
-			peer := PeerStatus{
-				Name:           b.clusterName,
-				LoadBalancerIP: b.lbIP,
-			}
-			if b.err != nil {
-				peer.Error = fmt.Sprintf("peer region unreachable: %v", b.err)
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			if b.lbIP == "" {
-				peer.Error = "peer LB IP absent"
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			if len(b.caCert) == 0 {
-				peer.Error = "peer cilium-ca CA cert missing"
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			if strings.TrimSpace(b.clusterName) == "" {
-				// Empty cluster name would become an empty Secret data
-				// key and Kubernetes rejects empty keys ("Invalid value:
-				// '': a valid config key must consist of alphanumeric
-				// characters, '-', '_' or '.'"). Skip this peer pair
-				// loudly rather than silently producing a Secret-Create
-				// error that kills the whole region's write. Caught on
-				// t125 (2026-05-16) — fixed in same PR by deriving
-				// clusterName from SovereignFQDN when the operator body
-				// omits ClusterMeshName.
-				peer.Error = "peer cluster name empty (operator ClusterMeshName unset AND auto-derive failed — check FQDN)"
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			// Mint A's client cert signed by B's CA (so B's
-			// clustermesh-apiserver, which trusts B's cilium-ca as its
-			// mTLS root, accepts the handshake when A connects).
-			//
-			// Caught on t126 (84c0848406dd6fdd, 2026-05-16): the prior
-			// code signed with `a.caCert/a.caKey`, putting A's CA at the
-			// signing root. B's apiserver (running B's cilium-ca trust
-			// pool) rejected the handshake with "unexpected eof while
-			// reading" because A's CA was not in B's trust root. Result:
-			// Snapshot B's existing `clustermesh-apiserver-remote-cert`
-			// Secret and use THOSE bytes as the client cert A presents
-			// when connecting to B's etcd. The upstream Cilium chart
-			// generates this Secret on every cluster where
-			// clustermesh.useAPIServer=true; the cert's CN is `remote`
-			// — exactly the etcd RBAC user that has read access on the
-			// cilium/* prefix (etcd auth was set up by the chart's
-			// post-install Job).
-			//
-			// Minting a fresh cert (the prior approach across PRs #1525,
-			// #1528, #1530) produced a valid TLS handshake but etcd
-			// returned `permission denied` because the cert's CN was
-			// the LOCAL cluster name, not `remote`. Caught on t129
-			// (6cddff7ef4432bdc, 2026-05-16): cilium-dbg status showed
-			// `etcd: 1/1 connected` (TLS OK) but
-			// `remote configuration: expected=true, retrieved=false`
-			// (etcd RBAC blocking the kvstore List call).
-			//
-			// This matches the canonical `cilium clustermesh connect`
-			// CLI behavior — it copies the peer's existing remote-cert
-			// rather than minting a new one.
-			clientCert, clientKey, err := h.snapshotRemoteCert(ctx, b.clientset)
-			if err != nil {
-				peer.Error = fmt.Sprintf("peer remote-cert snapshot failed: %v", err)
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			// Secret keys the upstream chart mounts at
-			// /var/lib/cilium/clustermesh/<filename>.
-			peerEntries[b.clusterName] = buildPeerConfigBlob(b.clusterName, b.apiPort)
-			peerEntries[b.clusterName+"-ca.crt"] = b.caCert
-			peerEntries[b.clusterName+".crt"] = clientCert
-			peerEntries[b.clusterName+".key"] = clientKey
-			peer.Connected = true
-			st.Peers = append(st.Peers, peer)
-		}
-
-		// No peer entry was built: log every peer's reason, or the run shows only
-		// `fullyMeshed=0` (t124, 2026-05-16).
-		if len(peerEntries) == 0 {
-			reasons := make([]string, 0, len(st.Peers))
-			for _, p := range st.Peers {
-				reasons = append(reasons, fmt.Sprintf("%s=%q", p.Name, p.Error))
-			}
-			h.log.Warn("clustermesh: zero peer entries built for region",
-				"id", dep.ID,
-				"region", a.key,
-				"cluster", a.clusterName,
-				"reasons", strings.Join(reasons, ", "),
-			)
-		}
-
-		// An idempotent re-run writes byte-identical Secret data, so no restart.
-		secretChanged, err := h.applyClusterMeshSecret(ctx, a.clientset, peerEntries)
-		if err != nil {
-			h.log.Warn("clustermesh: Secret apply failed",
-				"id", dep.ID,
-				"region", a.key,
-				"cluster", a.clusterName,
-				"err", err,
-			)
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q Secret write failed (%v) — chart's reload-watch will not see peer config", a.key, err))
-			for k := range st.Peers {
-				if st.Peers[k].Error == "" {
-					st.Peers[k].Connected = false
-					st.Peers[k].Error = fmt.Sprintf("secret apply failed: %v", err)
-				}
-			}
-			statuses = append(statuses, st)
-			continue
-		}
-
-		// hostAliases on the cilium DaemonSet map `<peer>.mesh.cilium.io` (a name
-		// the peer's server certificate covers) to the address the agents dial:
-		// meshstatus.DialAddress, the peer control plane's INTERNAL address where
-		// the peer answers the dial port on its nodes, else the peer LB IP.
-		peers := make([]hostAliasPeer, 0, len(slots)-1)
-		for j := range slots {
-			if i == j {
-				continue
-			}
-			b := &slots[j]
-			if b.err == nil && b.lbIP != "" && b.clusterName != "" {
-				peers = append(peers, hostAliasPeer{PeerName: b.clusterName, LBIP: meshstatus.DialAddress(ctx, b.clientset, b.lbIP)})
-			}
-		}
-		aliasesChanged, aliasErr := h.patchCiliumHostAliases(ctx, a.clientset, peers)
-		if aliasErr != nil {
-			h.log.Warn("clustermesh: hostAliases patch failed (continuing)",
-				"id", dep.ID,
-				"region", a.key,
-				"err", aliasErr,
-			)
-		}
-
-		// Restart cilium, cilium-operator and clustermesh-apiserver of this region so
-		// they read the new peer entries and hostAliases, but ONLY when something
-		// changed (#3241 layer 4): a restart on every pass of the level-triggered
-		// loop never left the agents time to connect. Errors are logged, not fatal.
-		if secretChanged || aliasesChanged {
-			h.rolloutRestartClusterMeshTargets(ctx, dep, a)
-		} else {
-			h.log.Info("clustermesh: peer config unchanged — skipping rollout-restart (idempotent re-run)",
-				"id", dep.ID,
-				"region", a.key,
-			)
-		}
-
-		readyCount := 0
-		for _, p := range st.Peers {
+		connected := 0
+		for _, p := range statuses[i].Peers {
 			if p.Connected {
-				readyCount++
+				connected++
 			}
 		}
-		if readyCount == len(slots)-1 {
-			st.ReadyAt = time.Now().UTC()
-		}
-		statuses = append(statuses, st)
-
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: region %q wired %d/%d peers", a.key, readyCount, len(slots)-1))
+			fmt.Sprintf("ClusterMesh: region %q sees %d/%d peers connected", s.key, connected, len(slots)-1))
 	}
 
-meshRead:
 	// A region is fully meshed when its agents report every peer ready, not when its
 	// peer configuration was written: the others lose ReadyAt here and the loop retries.
 	for _, why := range clusterMeshAgents(ctx, statuses, func(key string) (string, kubernetes.Interface) {
@@ -3111,479 +2723,6 @@ func regionKeyFromSpec(rs provisioner.RegionSpec, idx int) string {
 	return fmt.Sprintf("%s-%d", rs.CloudRegion, idx)
 }
 
-// clusterMeshDialPort returns the port a peer dials for the
-// clustermesh-apiserver endpoint: the clustermesh-proxy host port
-// (clusterMeshProxyDialPort, 12379) on every cloud; no provider name selects
-// it. CLUSTERMESH_APISERVER_DIAL_PORT, when it holds a valid port, overrides
-// it for this API process. Never a NodePort (#4765).
-func clusterMeshDialPort() int {
-	if v := strings.TrimSpace(os.Getenv(clusterMeshDialPortEnvVar)); v != "" {
-		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 65535 {
-			return p
-		}
-	}
-	return clusterMeshProxyDialPort
-}
-
-// waitForClusterMeshLB polls Service kube-system/clustermesh-apiserver
-// up to clusterMeshLBLookupTimeout for a LoadBalancer ingress IP, then
-// returns that IP paired with clusterMeshDialPort(). Per #4765 (founder
-// 2026-07-03) NodePort is ABSOLUTELY FORBIDDEN, so there is no
-// node-owned-EIP NodePort branch. The Service
-// type MUST be LoadBalancer; a typed-mismatch is a hard failure rather
-// than retried. A missing ingress after the timeout is likewise a hard
-// failure — the slot never silently falls back to a NodePort.
-func (h *Handler) waitForClusterMeshLB(ctx context.Context, client kubernetes.Interface) (string, int, error) {
-	timeout := clusterMeshLBLookupTimeout
-	if v := clusterMeshTestOverrideLBTimeout(); v > 0 {
-		timeout = v
-	}
-	interval := clusterMeshLBLookupInterval
-	if v := clusterMeshTestOverrideLBInterval(); v > 0 {
-		interval = v
-	}
-	deadline := time.Now().Add(timeout)
-	for {
-		callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		svc, err := client.CoreV1().Services(clusterMeshNamespace).Get(callCtx, clusterMeshApiserverService, metav1.GetOptions{})
-		cancel()
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				if time.Now().After(deadline) {
-					return "", 0, fmt.Errorf("Service %s/%s not found after %s",
-						clusterMeshNamespace, clusterMeshApiserverService, timeout)
-				}
-				if err := sleepCtx(ctx, interval); err != nil {
-					return "", 0, err
-				}
-				continue
-			}
-			return "", 0, fmt.Errorf("Get Service %s/%s: %w",
-				clusterMeshNamespace, clusterMeshApiserverService, err)
-		}
-		// Hard-fail if someone has retyped the Service: invariant A3.
-		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
-			return "", 0, fmt.Errorf("Service %s/%s type %q violates invariant A3 (must be LoadBalancer)",
-				clusterMeshNamespace, clusterMeshApiserverService, svc.Spec.Type)
-		}
-		for _, ing := range svc.Status.LoadBalancer.Ingress {
-			ip := ing.IP
-			if ip == "" {
-				ip = ing.Hostname
-			}
-			if ip == "" {
-				continue
-			}
-			// #4765 (founder 2026-07-03, "FUCK THE NODEPORTS!!!") — peers
-			// dial the clustermesh endpoint on clusterMeshDialPort(); a
-			// NodePort is ABSOLUTELY FORBIDDEN and there is no node-owned-EIP
-			// NodePort fallback (if the endpoint is unreachable the etcd
-			// connect step surfaces it with full peer context).
-			//
-			// #4784 CORRECTION (proven live on hw225): the pre-#4784 belief
-			// that ":2379 is served by Cilium's LB frontend on the ingress
-			// IP, reached over the WG node path on the no-CCM Huawei
-			// 1:1-NAT'd EIP" is FALSE. The ingress IP IS the CP node's public
-			// EIP, the EIP is a 1:1 NAT to the CP node's PRIVATE IP, and the
-			// CP node runs k3s' OWN embedded etcd on the host :2379 — so the
-			// post-NAT packet (dst=<CP-private>:2379) is answered by k3s etcd
-			// (host socket, dst-IP-agnostic), never by Cilium's LB-VIP
-			// datapath (which is keyed on the public EIP and never sees the
-			// post-NAT packet). openssl from region-B: <EIP>:2379 →
-			// CN=etcd-server (k3s CA, Verify 19); the SAME certs against a
-			// host-socket on a NON-2379 port → CN=clustermesh-apiserver.
-			// cilium.io (Cilium CA, Verify 0). The durable fix therefore
-			// serves the clustermesh etcd on a dedicated non-2379 host socket
-			// (clustermesh-proxy DaemonSet) and points peers at it via
-			// clusterMeshDialPort() — still NO NodePort.
-			return ip, clusterMeshDialPort(), nil
-		}
-		if time.Now().After(deadline) {
-			return "", 0, fmt.Errorf("Service %s/%s has no LoadBalancer ingress after %s",
-				clusterMeshNamespace, clusterMeshApiserverService, timeout)
-		}
-		if err := sleepCtx(ctx, interval); err != nil {
-			return "", 0, err
-		}
-	}
-}
-
-// snapshotRemoteCert reads kube-system/clustermesh-apiserver-remote-cert
-// and returns the tls.crt + tls.key bytes. The upstream Cilium chart
-// generates this Secret on every cluster where useAPIServer=true; the
-// cert's CN is `remote` and matches an etcd RBAC user that has read
-// access on the cilium/* prefix. Use these bytes verbatim as the
-// client cert a REMOTE cluster presents when connecting in — matches
-// the canonical `cilium clustermesh connect` CLI behavior.
-//
-// Caught on t129 (6cddff7ef4432bdc, 2026-05-16): minting a fresh
-// cert (CN=local-cluster-name) failed etcd RBAC even though TLS
-// handshake succeeded. Snapshotting the existing remote-cert puts
-// the right CN on the wire.
-func (h *Handler) snapshotRemoteCert(ctx context.Context, client kubernetes.Interface) (cert, key []byte, err error) {
-	const name = "clustermesh-apiserver-remote-cert"
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, nil, fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, name, err)
-	}
-	cert = firstNonEmptyBytes(secret.Data["tls.crt"], secret.Data["ca.crt"])
-	key = firstNonEmptyBytes(secret.Data["tls.key"], secret.Data["ca.key"])
-	if len(cert) == 0 || len(key) == 0 {
-		return nil, nil, fmt.Errorf("Secret %s/%s missing tls.crt/tls.key (have keys: %v)",
-			clusterMeshNamespace, name, secretKeys(secret))
-	}
-	return cert, key, nil
-}
-
-// snapshotCiliumCA reads kube-system/cilium-ca and returns the CA cert
-// + key bytes. The upstream Cilium chart auto-generates this Secret on
-// every cluster where clustermesh.useAPIServer is true.
-func (h *Handler) snapshotCiliumCA(ctx context.Context, client kubernetes.Interface) (cert, key []byte, err error) {
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, clusterMeshCASecretName, metav1.GetOptions{})
-	if err != nil {
-		return nil, nil, fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshCASecretName, err)
-	}
-	// Cilium chart uses ca.crt / ca.key by default; some older builds
-	// used tls.crt / tls.key. Accept either, prefer ca.*.
-	cert = firstNonEmptyBytes(secret.Data["ca.crt"], secret.Data["tls.crt"])
-	key = firstNonEmptyBytes(secret.Data["ca.key"], secret.Data["tls.key"])
-	if len(cert) == 0 || len(key) == 0 {
-		return nil, nil, fmt.Errorf("Secret %s/%s missing CA cert/key bytes (have keys: %v)",
-			clusterMeshNamespace, clusterMeshCASecretName, secretKeys(secret))
-	}
-	return cert, key, nil
-}
-
-// mintPeerClientCert issues a short-lived client certificate signed by
-// the local Cilium CA. The SAN is the local cluster name; that's what
-// the upstream chart's clustermesh-apiserver verifies on the mTLS
-// handshake.
-//
-// The cert is intentionally not stored in a K8s Secret on the local
-// cluster — it's transmitted as the value of one peer entry in B's
-// cilium-clustermesh Secret. (B verifies it against A's CA, which we
-// also write into the same entry under `<peer>-ca.crt`.)
-func (h *Handler) mintPeerClientCert(caCertPEM, caKeyPEM []byte, clusterName string) (certPEM, keyPEM []byte, err error) {
-	caBlock, _ := pem.Decode(caCertPEM)
-	if caBlock == nil {
-		return nil, nil, fmt.Errorf("decode CA cert PEM: empty")
-	}
-	caCert, err := x509.ParseCertificate(caBlock.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse CA cert: %w", err)
-	}
-	keyBlock, _ := pem.Decode(caKeyPEM)
-	if keyBlock == nil {
-		return nil, nil, fmt.Errorf("decode CA key PEM: empty")
-	}
-	caKey, err := parsePrivateKey(keyBlock.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse CA key: %w", err)
-	}
-	clientKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate client key: %w", err)
-	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate serial: %w", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: clusterName},
-		DNSNames:     []string{clusterName, clusterMeshApiserverService},
-		NotBefore:    time.Now().Add(-5 * time.Minute),
-		NotAfter:     time.Now().Add(clusterMeshPeerCertValidity),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &clientKey.PublicKey, caKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("create certificate: %w", err)
-	}
-	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	keyBytes := x509.MarshalPKCS1PrivateKey(clientKey)
-	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes})
-	return certPEM, keyPEM, nil
-}
-
-// parsePrivateKey accepts both PKCS1 and PKCS8-encoded RSA keys, which
-// is the union of what cert-manager and openssl emit.
-func parsePrivateKey(der []byte) (any, error) {
-	if k, err := x509.ParsePKCS1PrivateKey(der); err == nil {
-		return k, nil
-	}
-	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
-		return k, nil
-	}
-	if k, err := x509.ParseECPrivateKey(der); err == nil {
-		return k, nil
-	}
-	return nil, fmt.Errorf("unsupported private key encoding")
-}
-
-// buildPeerConfigBlob returns the YAML clustermesh peer config the
-// upstream chart's apiserver consumes. Filename paths inside the blob
-// point at the well-known mount path /var/lib/cilium/clustermesh —
-// those filenames must match the Secret entry keys we write (peer ->
-// `<peer>-ca.crt`, `<peer>.crt`, `<peer>.key`).
-//
-// The endpoint uses the canonical Cilium `<peer>.mesh.cilium.io`
-// hostname, NOT the LB IP directly. That hostname matches the
-// `*.mesh.cilium.io` SAN in the clustermesh-apiserver server cert
-// the upstream Cilium chart generates by default. Cilium agents
-// resolve this hostname via a hostAliases entry on the cilium
-// DaemonSet pod spec that maps `<peer>.mesh.cilium.io` -> LB IP
-// (written by patchCiliumHostAliasesForPeer below). Caught on
-// t128 (9680edbdce8fefe8, 2026-05-16): the prior code put the
-// LB IP in the endpoint URL; TLS handshake failed because the
-// server cert had no IP SAN matching the public LB IP.
-//
-// peerDialPort is the port resolved by resolveClusterMeshDialPort —
-// 2379 behind a real cloud LB, the Service NodePort when the peer's
-// ingress IP is node-owned (nodeIPAM, #3241).
-func buildPeerConfigBlob(peerClusterName string, peerDialPort int) []byte {
-	endpoint := fmt.Sprintf("https://%s:%d", peerMeshHostname(peerClusterName), peerDialPort)
-	blob := strings.Join([]string{
-		"endpoints:",
-		"- " + endpoint,
-		fmt.Sprintf("trusted-ca-file: /var/lib/cilium/clustermesh/%s-ca.crt", peerClusterName),
-		fmt.Sprintf("cert-file:       /var/lib/cilium/clustermesh/%s.crt", peerClusterName),
-		fmt.Sprintf("key-file:        /var/lib/cilium/clustermesh/%s.key", peerClusterName),
-		"",
-	}, "\n")
-	return []byte(blob)
-}
-
-// peerMeshHostname returns the canonical Cilium clustermesh hostname
-// for a peer — `<cluster-name>.mesh.cilium.io`. Used by both the
-// peer config blob (etcd endpoint URL) and the hostAliases patch on
-// the local cilium DaemonSet pod spec, so the agent's TLS client
-// connects to a hostname the apiserver-server-cert covers via its
-// `*.mesh.cilium.io` SAN.
-func peerMeshHostname(peerClusterName string) string {
-	return peerClusterName + ".mesh.cilium.io"
-}
-
-// applyClusterMeshSecret writes/merges peer entries into the local
-// cluster's kube-system/cilium-clustermesh Secret. Existing entries
-// for OTHER peer names are preserved; entries for the peer names in
-// `entries` are overwritten with the freshly minted bytes (idempotent
-// re-runs converge byte-identically because mintPeerClientCert is the
-// only non-deterministic step and the new bytes always supersede).
-// The returned bool reports whether the Secret actually CHANGED (created
-// or content updated) — the caller keys the rollout-restart on it
-// (#3241 layer 4): the level-triggered reconcile re-runs this every
-// ~2 min, and an unconditional restart per pass turned the loop into a
-// mesh-component crash-cycle (clustermesh-apiserver Deployment hit
-// generation 35 on hw128) that never left the agents a stable window to
-// finish the remote-config sync.
-//
-// #4811 part-b INVARIANT (relied on by the establish path + pinned by
-// TestAutoEstablishClusterMesh_RewritesStaleDialPortOnReEstablish): the
-// per-peer ENDPOINT config-blob key (`<peer>` → buildPeerConfigBlob output)
-// is a MANAGED key, so it is ALWAYS overwritten — never merged-and-kept —
-// with the freshly-built blob. That blob carries the current
-// clusterMeshDialPort(), so an env whose peer endpoint was written in a
-// pre-12379 window (stale `:2379`) is authoritatively corrected to
-// `:12379` on the next establish pass rather than preserved. A future
-// refactor that turns this into skip-if-key-exists semantics would
-// silently reintroduce the stuck-`:2379` / ClusterMesh 0/1 symptom proven
-// live on hw228 — keep managed keys authoritative.
-func (h *Handler) applyClusterMeshSecret(ctx context.Context, client kubernetes.Interface, entries map[string][]byte) (bool, error) {
-	if len(entries) == 0 {
-		return false, nil
-	}
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	existing, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return false, fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, err)
-	}
-	if apierrors.IsNotFound(err) {
-		s := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      clusterMeshSecretName,
-				Namespace: clusterMeshNamespace,
-				Labels: map[string]string{
-					"app.kubernetes.io/name":       "cilium-clustermesh",
-					"app.kubernetes.io/managed-by": "catalyst-api",
-					"catalyst.openova.io/seed":     "clustermesh-peers",
-				},
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: entries,
-		}
-		if _, createErr := client.CoreV1().Secrets(clusterMeshNamespace).Create(callCtx, s, metav1.CreateOptions{}); createErr != nil {
-			if apierrors.IsAlreadyExists(createErr) {
-				// Race window — fall through to Update. Treat as changed:
-				// the racer's content is unknown.
-				return true, h.updateClusterMeshSecret(ctx, client, entries)
-			}
-			return false, fmt.Errorf("Create Secret %s/%s: %w",
-				clusterMeshNamespace, clusterMeshSecretName, createErr)
-		}
-		return true, nil
-	}
-	// Merge: keep entries we don't manage, overwrite ones we do.
-	merged := make(map[string][]byte, len(existing.Data)+len(entries))
-	for k, v := range existing.Data {
-		merged[k] = v
-	}
-	for k, v := range entries {
-		merged[k] = v
-	}
-	// Byte-identical content → no write, no restart (idempotent re-run).
-	if len(merged) == len(existing.Data) {
-		identical := true
-		for k, v := range merged {
-			if ev, ok := existing.Data[k]; !ok || !bytes.Equal(ev, v) {
-				identical = false
-				break
-			}
-		}
-		if identical {
-			return false, nil
-		}
-	}
-	patch := []byte(fmt.Sprintf(`{"data":%s}`, encodeSecretDataJSON(merged)))
-	if _, patchErr := client.CoreV1().Secrets(clusterMeshNamespace).Patch(callCtx, clusterMeshSecretName, types.MergePatchType, patch, metav1.PatchOptions{}); patchErr != nil {
-		return false, fmt.Errorf("Patch Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, patchErr)
-	}
-	return true, nil
-}
-
-// updateClusterMeshSecret is the race-window fallback when Create
-// raced an external writer.
-func (h *Handler) updateClusterMeshSecret(ctx context.Context, client kubernetes.Interface, entries map[string][]byte) error {
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	existing, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, err)
-	}
-	merged := make(map[string][]byte, len(existing.Data)+len(entries))
-	for k, v := range existing.Data {
-		merged[k] = v
-	}
-	for k, v := range entries {
-		merged[k] = v
-	}
-	existing.Data = merged
-	if _, updErr := client.CoreV1().Secrets(clusterMeshNamespace).Update(callCtx, existing, metav1.UpdateOptions{}); updErr != nil {
-		return fmt.Errorf("Update Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, updErr)
-	}
-	return nil
-}
-
-// patchCiliumHostAliases adds one hostAliases entry per peer to the
-// cilium DaemonSet's pod spec, mapping `<peer>.mesh.cilium.io` to
-// the peer's clustermesh-apiserver LoadBalancer IP. Without this
-// the agent can resolve the hostname but the TLS handshake fails
-// because the LB IP is not in the apiserver-server-cert's SANs.
-//
-// The hostAliases list is a strategic-merge replace of the entire
-// list on each call — idempotent re-runs converge to the same set.
-// Caught on t128 (9680edbdce8fefe8, 2026-05-16): clustermesh agents
-// stayed `0/2 remote clusters ready` despite full peer entries
-// because TLS hostname verification failed at handshake time.
-// The returned bool reports whether the DaemonSet pod template actually
-// changed — same restart-thrash rationale as applyClusterMeshSecret.
-func (h *Handler) patchCiliumHostAliases(ctx context.Context, client kubernetes.Interface, peers []hostAliasPeer) (bool, error) {
-	if len(peers) == 0 {
-		return false, nil
-	}
-	aliases := make([]map[string]any, 0, len(peers))
-	desired := make([]corev1.HostAlias, 0, len(peers))
-	for _, p := range peers {
-		if p.LBIP == "" || p.PeerName == "" {
-			continue
-		}
-		aliases = append(aliases, map[string]any{
-			"ip":        p.LBIP,
-			"hostnames": []string{peerMeshHostname(p.PeerName)},
-		})
-		desired = append(desired, corev1.HostAlias{IP: p.LBIP, Hostnames: []string{peerMeshHostname(p.PeerName)}})
-	}
-	if len(aliases) == 0 {
-		return false, nil
-	}
-	// No-op guard: identical hostAliases already on the pod template →
-	// skip the patch (a strategic-merge write with identical content
-	// still bumps nothing, but skipping keeps intent explicit + cheap).
-	getCtx, cancelGet := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	ds, getErr := client.AppsV1().DaemonSets(clusterMeshNamespace).Get(getCtx, "cilium", metav1.GetOptions{})
-	cancelGet()
-	if getErr == nil && reflect.DeepEqual(ds.Spec.Template.Spec.HostAliases, desired) {
-		return false, nil
-	}
-	patch := map[string]any{
-		"spec": map[string]any{
-			"template": map[string]any{
-				"spec": map[string]any{
-					"hostAliases": aliases,
-				},
-			},
-		},
-	}
-	patchBytes, err := json.Marshal(patch)
-	if err != nil {
-		return false, fmt.Errorf("marshal hostAliases patch: %w", err)
-	}
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	if _, err := client.AppsV1().DaemonSets(clusterMeshNamespace).Patch(callCtx, "cilium", types.StrategicMergePatchType, patchBytes, metav1.PatchOptions{}); err != nil {
-		return false, fmt.Errorf("patch cilium DaemonSet hostAliases: %w", err)
-	}
-	return true, nil
-}
-
-// hostAliasPeer is a minimal projection used by patchCiliumHostAliases.
-type hostAliasPeer struct {
-	PeerName string
-	LBIP     string
-}
-
-// rolloutRestartClusterMeshTargets bumps a restartedAt annotation on
-// cilium, cilium-operator, and clustermesh-apiserver so they pick up
-// the new Secret entries deterministically. Failures here are logged
-// but never abort the orchestrator — the chart's reload watch can
-// still pick up the new bytes on its next tick.
-func (h *Handler) rolloutRestartClusterMeshTargets(ctx context.Context, dep *Deployment, slot *regionSlot) {
-	stamp := time.Now().UTC().Format(time.RFC3339)
-	patch := []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"catalyst.openova.io/restartedAt":%q}}}}}`, stamp))
-	for _, t := range clusterMeshRolloutTargets {
-		callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		var err error
-		switch t.kind {
-		case "daemonset":
-			_, err = slot.clientset.AppsV1().DaemonSets(clusterMeshNamespace).Patch(callCtx, t.name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-		case "deployment":
-			_, err = slot.clientset.AppsV1().Deployments(clusterMeshNamespace).Patch(callCtx, t.name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-		}
-		cancel()
-		if err != nil && !apierrors.IsNotFound(err) {
-			h.log.Warn("clustermesh: rollout-restart failed (continuing)",
-				"id", dep.ID,
-				"region", slot.key,
-				"kind", t.kind,
-				"name", t.name,
-				"err", err,
-			)
-		}
-	}
-}
-
 // reconcileSharedPGConsumerRestart is the #4878-residual credential-consistency
 // gate in front of rolloutRestartConsumerWorkload. The original #4878 fix rolled
 // the consumer the instant syncSharedPGConsumerHubSecrets OVERWROTE the replica's
@@ -3642,9 +2781,8 @@ func (h *Handler) reconcileSharedPGConsumerRestart(ctx context.Context, dep *Dep
 	h.rolloutRestartConsumerWorkload(ctx, dep, slot, w, sharedPGConsumerCredentialFingerprint(src))
 }
 
-// rolloutRestartConsumerWorkload bumps the same
-// `catalyst.openova.io/restartedAt` annotation idiom
-// rolloutRestartClusterMeshTargets uses, but on a SINGLE consumer workload in a
+// rolloutRestartConsumerWorkload bumps the
+// `catalyst.openova.io/restartedAt` annotation on a SINGLE consumer workload in a
 // SPECIFIC replica region, so its Pod re-reads the (now corrected) shared-pg DB
 // Secret it cached at boot (#4878). Idempotent per CREDENTIAL: it first reads the
 // workload's current pod-template `sharedPGConsumerCredHashAnnotation`; if it
@@ -3983,11 +3121,9 @@ func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
 // from kubeconfigs dir" step writes the primary kubeconfig file to the PVC — so
 // shouldStartupClusterMeshReconcile's resolvePrimaryKubeconfigPath os.Stat
 // misses the file and the gate returns false. The old code dropped the mesh
-// reconcile on the floor (a one-shot else-if), so the establish loop — which
-// carries the steady-state heal that REGENERATES a stale cilium-clustermesh
-// endpoint (the live #4811 symptom: the mesh endpoint stuck at the :2379 KINE
-// port instead of the :12379 proxy dial port → ClusterMesh 0/1 forever) — never
-// started, and every OOM restart re-lost the same race.
+// reconcile on the floor (a one-shot else-if), so the mesh loop — which
+// carries the steady-state Secret copies and the mesh read — never started,
+// and every OOM restart re-lost the same race.
 //
 // This goroutine re-evaluates shouldStartupClusterMeshReconcile(dep) on
 // clusterMeshStartupRetryInterval and launches runAutoEstablishClusterMesh the
@@ -4103,56 +3239,6 @@ func (h *Handler) emitClusterMeshProgress(dep *Deployment, level, msg string) {
 }
 
 // ── small helpers ───────────────────────────────────────────────────
-
-func firstNonEmptyBytes(a, b []byte) []byte {
-	if len(a) > 0 {
-		return a
-	}
-	return b
-}
-
-func secretKeys(s *corev1.Secret) []string {
-	if s == nil {
-		return nil
-	}
-	out := make([]string, 0, len(s.Data))
-	for k := range s.Data {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// encodeSecretDataJSON marshals a map[string][]byte as the JSON shape
-// the K8s API expects for Secret.data (base64-encoded values keyed by
-// the entry name). Keeps the order stable so idempotent re-runs
-// produce byte-identical patches.
-func encodeSecretDataJSON(data map[string][]byte) string {
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var sb strings.Builder
-	sb.WriteString("{")
-	for i, k := range keys {
-		if i > 0 {
-			sb.WriteString(",")
-		}
-		sb.WriteString(`"`)
-		sb.WriteString(k)
-		sb.WriteString(`":"`)
-		sb.WriteString(base64Encode(data[k]))
-		sb.WriteString(`"`)
-	}
-	sb.WriteString("}")
-	return sb.String()
-}
-
-// base64Encode is std-lib base64.
-func base64Encode(b []byte) string {
-	return base64.StdEncoding.EncodeToString(b)
-}
 
 // sleepCtx is context.Sleep — interruptible sleep. Returns ctx.Err()
 // if the context is cancelled before the duration elapses.

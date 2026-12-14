@@ -24,8 +24,8 @@ bp-kyverno-policies
 # without it that Kustomization never builds (gate check SOV-G01 reads it not Ready). Since
 # NET-131 sovereign-tls also applies the mesh layer, ConfigMap cilium-mesh-values (in this
 # pack the document of local.mesh_self_patch in infra/providers/local/main.tf), which
-# bp-cilium reads through valuesFrom: without slot 12a the mesh API server never runs, the
-# Secrets kube-system/cilium-ca and clustermesh-apiserver-remote-cert never exist, and
-# scripts/local-pack.sh up cannot connect two regions. No CRD, no Pod but its Helm test
+# bp-cilium reads through valuesFrom: without slot 12a the mesh API server never runs, its
+# certificate Secrets in kube-system never exist, and scripts/local-pack.sh up cannot
+# connect two regions. No CRD, no Pod but its Helm test
 # (10m CPU), no dependsOn.
 bp-sovereign-tls-vars

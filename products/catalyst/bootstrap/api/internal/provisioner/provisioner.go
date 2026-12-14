@@ -4849,7 +4849,7 @@ func DeriveSecondaryClusterMeshName(req Request, rs RegionSpec) string {
 // (stripTrailingDigits) only removed TRAILING runs, which agreed with
 // tofu on Hetzner regions (`fsn1`, `hel1` — digits at the end) but
 // diverged on kom4dc (`me-east-215-b` — interior run). Live on hw128
-// (#3241 layer 5) the orchestrator wrote peer entries / hostAliases /
+// (#3241 layer 5) the orchestrator wrote peer entries / host aliases /
 // etcd lookups under `hw128-me-east-215-b` while region-b's cilium
 // registered as `hw128-me-east--b` → region-a polled a cluster-config
 // key that never existed and sat at `remote configuration:

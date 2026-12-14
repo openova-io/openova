@@ -94,7 +94,6 @@ locals {
     CILIUM_LB_IPAM_CIDRS               = "${local.external_ip[r.code]}/32"
     CILIUM_CLUSTERMESH_PROXY_ENABLED   = "true"
     CILIUM_CLUSTERMESH_PROXY_PORT      = tostring(var.clustermesh_proxy_port)
-    CLUSTERMESH_APISERVER_DIAL_PORT    = tostring(var.clustermesh_proxy_port)
     CILIUM_GATEWAY_HOSTNETWORK_ENABLED = "true"
     SOVEREIGN_GATEWAY_HTTPS_PORT       = "443"
     SOVEREIGN_GATEWAY_HTTP_PORT        = "80"

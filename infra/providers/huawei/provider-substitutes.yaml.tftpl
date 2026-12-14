@@ -76,15 +76,11 @@ CILIUM_LB_IPAM_CIDRS: "${node_external_ip_value}/32"
 # the bp-cilium clustermesh-proxy DaemonSet (hostNetwork socket on
 # a dedicated non-2379 port → TCP-passthrough to the
 # clustermesh-apiserver etcd) and point peers at it. The port MUST
-# match infra/providers/huawei clustermesh_proxy_port (SG rule) +
-# the catalyst-api CLUSTERMESH_APISERVER_DIAL_PORT env. Left UNSET
-# on Hetzner (hcloud-ccm LB IP has no k3s-etcd host collision).
+# match infra/providers/huawei clustermesh_proxy_port (SG rule).
+# Left UNSET on Hetzner (hcloud-ccm LB IP has no k3s-etcd host
+# collision).
 CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
 CILIUM_CLUSTERMESH_PROXY_PORT: "${clustermesh_proxy_port}"
-# catalyst-api dials peers on this port instead of 2379 (#4784).
-# Consumed by the catalyst-api Deployment env (products/catalyst
-# chart) — see clustermesh.go clusterMeshDialPort().
-CLUSTERMESH_APISERVER_DIAL_PORT: "${clustermesh_proxy_port}"
 # NET-185 — the Sovereign's name servers answer on public port 53: dnsdist
 # becomes the DaemonSet with hostPort 53 (UDP and TCP) on every node, reached
 # through the control-plane EIP's 1:1 NAT and the region security group's

@@ -1,37 +1,31 @@
-// Tests for Cilium ClusterMesh auto-establishment.
+// Tests for the ClusterMesh step of a multi-region Sovereign.
+//
+// The step only observes the mesh the Cilium chart builds in every
+// region (meshstatus.Observe) and runs the cross-region work that waits
+// on it: the follower input sync, the shared-PG consumer hub Secrets and
+// the cnpg-pair gate flip once every region is fully meshed.
 //
 // Coverage:
-//   - happy path: 2 regions, both LBs present, both CAs present, both
-//     peers wired
-//   - LB absent in one region: peer marked Connected=false, no orchestrator
-//     error returned
-//   - idempotent re-run: second invocation produces identical Secret
-//     bytes, no change, final status identical
-//   - single-region: orchestrator returns (nil, nil) without touching
-//     any client
-//   - invariant A3: NodePort-typed clustermesh-apiserver Service yields
-//     a hard error per region
+//   - happy path: 2 regions that declare each other as a peer
+//   - a region that declares no peer: its peers stay Connected=false and
+//     the step returns no error
+//   - idempotent re-run: same statuses, no write in kube-system
+//   - single-region: the step returns (nil, nil) without touching any
+//     client
 //
 // Tests use kfake.NewSimpleClientset with a per-region client wired via
-// SetClusterMeshClientFactory so no real cluster is needed. CA material
-// is generated once per test from a small in-process RSA keypair.
+// installClusterMeshClientFactory so no real cluster is needed.
 package handler
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -57,87 +51,65 @@ import (
 
 // ── test helpers ────────────────────────────────────────────────────
 
-// genCAForTest mints an RSA-2048 self-signed cert + key. Returned PEM
-// blocks are dropped into the kube-system/cilium-ca Secret of each fake
-// cluster.
-func genCAForTest(t *testing.T, cn string) (caCertPEM, caKeyPEM []byte) {
-	t.Helper()
-	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate CA key: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: cn},
-		NotBefore:             time.Now().Add(-1 * time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatalf("create CA cert: %v", err)
-	}
-	caCertPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	caKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(caKey)})
-	return caCertPEM, caKeyPEM
-}
+// meshClusterName is the Cilium cluster name of the fake region at idx.
+func meshClusterName(idx int) string { return "mesh-" + string(rune('a'+idx)) }
 
-// buildFakeClusterMeshCluster returns a fake clientset pre-seeded with:
-//   - kube-system/cilium-ca Secret (ca.crt / ca.key bytes)
-//   - kube-system/clustermesh-apiserver Service of type LoadBalancer
-//     with ingress IP set IF lbIP != "".
-//   - kube-system/cilium DaemonSet + cilium-operator Deployment +
-//     clustermesh-apiserver Deployment so the rollout-restart Patch
-//     calls have targets and don't IsNotFound (kept silent).
-func buildFakeClusterMeshCluster(t *testing.T, lbIP string, caCert, caKey []byte) kubernetes.Interface {
+// buildFakeClusterMeshCluster returns a fake clientset of one region of
+// an n-region mesh, holding what the Cilium chart renders there:
+//   - kube-system/cilium-config with cluster-name and cluster-id
+//   - a ready kube-system/clustermesh-apiserver Deployment
+//   - when declaresPeers, the kube-system/cilium-clustermesh peer
+//     configuration naming every other region (declareMeshPeers)
+func buildFakeClusterMeshCluster(t *testing.T, idx, n int, declaresPeers bool) kubernetes.Interface {
 	t.Helper()
 	cs := kfake.NewSimpleClientset()
 	ctx := context.Background()
 	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: clusterMeshNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: meshstatus.Namespace},
 	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("create namespace: %v", err)
 	}
-	if _, err := cs.CoreV1().Secrets(clusterMeshNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: clusterMeshCASecretName, Namespace: clusterMeshNamespace},
-		Type:       corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"ca.crt": caCert,
-			"ca.key": caKey,
+	if _, err := cs.CoreV1().ConfigMaps(meshstatus.Namespace).Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: meshstatus.ConfigMapName, Namespace: meshstatus.Namespace},
+		Data: map[string]string{
+			meshstatus.KeyClusterName: meshClusterName(idx),
+			meshstatus.KeyClusterID:   strconv.Itoa(idx + 1),
 		},
 	}, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create cilium-ca: %v", err)
+		t.Fatalf("create cilium-config: %v", err)
 	}
-	// clustermesh-apiserver-remote-cert — the upstream chart generates
-	// this with CN=remote. orchestrator's snapshotRemoteCert reads
-	// these bytes verbatim and writes them as the peer client cert in
-	// the REMOTE cluster's cilium-clustermesh Secret. Use the same
-	// fake CA bytes as the cilium-ca Secret so the seeded "cert" is
-	// at least syntactically a PEM blob.
-	if _, err := cs.CoreV1().Secrets(clusterMeshNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "clustermesh-apiserver-remote-cert", Namespace: clusterMeshNamespace},
-		Type:       corev1.SecretTypeTLS,
-		Data: map[string][]byte{
-			"ca.crt":  caCert,
-			"tls.crt": caCert,
-			"tls.key": caKey,
-		},
+	replicas := int32(1)
+	if _, err := cs.AppsV1().Deployments(meshstatus.Namespace).Create(ctx, &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: meshstatus.APIServerName, Namespace: meshstatus.Namespace},
+		Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+		Status:     appsv1.DeploymentStatus{ReadyReplicas: replicas},
 	}, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create clustermesh-apiserver-remote-cert: %v", err)
+		t.Fatalf("create clustermesh-apiserver Deployment: %v", err)
 	}
-	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: clusterMeshApiserverService, Namespace: clusterMeshNamespace},
-		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
-	}
-	if lbIP != "" {
-		svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: lbIP}}
-	}
-	if _, err := cs.CoreV1().Services(clusterMeshNamespace).Create(ctx, svc, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create clustermesh-apiserver Service: %v", err)
+	if declaresPeers {
+		if err := declareMeshPeers(ctx, cs, idx, n); err != nil {
+			t.Fatalf("declare mesh peers: %v", err)
+		}
 	}
 	return cs
+}
+
+// declareMeshPeers creates the region's cilium-clustermesh peer
+// configuration with one entry per other region of the n-region mesh —
+// what the Cilium chart renders from clustermesh.config. It returns an
+// error instead of failing the test so a goroutine may call it.
+func declareMeshPeers(ctx context.Context, cs kubernetes.Interface, idx, n int) error {
+	data := map[string][]byte{}
+	for j := 0; j < n; j++ {
+		if j != idx {
+			data[meshClusterName(j)] = []byte("endpoints: []\n")
+		}
+	}
+	_, err := cs.CoreV1().Secrets(meshstatus.Namespace).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: meshstatus.PeerConfigName, Namespace: meshstatus.Namespace},
+		Data:       data,
+	}, metav1.CreateOptions{})
+	return err
 }
 
 // seedCNPGPairSourceSecrets pre-creates the namespace `cnpg` and the two
@@ -328,15 +300,17 @@ func installClusterMeshClientFactory(clients map[string]kubernetes.Interface) fu
 	return func() { setClusterMeshTestClientFactory(prev) }
 }
 
-func newTestFixture(t *testing.T, lbIPs []string) *testFixture {
+// newTestFixture builds one fake region per entry of declaresPeers; an
+// entry is true when that region's Cilium already declares every other
+// region as a mesh peer.
+func newTestFixture(t *testing.T, declaresPeers []bool) *testFixture {
 	t.Helper()
 	dir := t.TempDir()
-	caCert, caKey := genCAForTest(t, "test-mesh-ca")
 
 	depID := "depclustermesh"
 	clients := map[string]kubernetes.Interface{}
 	regions := []provisioner.RegionSpec{}
-	for i, lbIP := range lbIPs {
+	for i, declares := range declaresPeers {
 		cloudRegion := "fsn1"
 		if i == 1 {
 			cloudRegion = "hel1"
@@ -344,12 +318,6 @@ func newTestFixture(t *testing.T, lbIPs []string) *testFixture {
 		if i == 2 {
 			cloudRegion = "nbg1"
 		}
-		regionKey := ""
-		clusterName := "test-mesh"
-		if i > 0 {
-			regionKey = "" // computed below
-		}
-		_ = clusterName
 		// Note: we let buildRegionSlots derive the key + name from
 		// dep.Request.Regions, matching production.
 		regions = append(regions, provisioner.RegionSpec{
@@ -360,9 +328,8 @@ func newTestFixture(t *testing.T, lbIPs []string) *testFixture {
 		// existence check passes; the factory intercepts the actual
 		// parse.
 		key := regionKeyFromSpec(regions[i], i)
-		_ = regionKey
 		kcPath := writeFakeKubeconfig(t, dir, depID, key)
-		cs := buildFakeClusterMeshCluster(t, lbIP, caCert, caKey)
+		cs := buildFakeClusterMeshCluster(t, i, len(declaresPeers), declares)
 		// #3254: seed the cnpg-pair replica-auth Secrets on the PRIMARY
 		// (idx 0) so the slot-16b flip's cross-cluster copy succeeds; seed
 		// the `cnpg` namespace on each replica (matches slot 16b shipping
@@ -527,23 +494,6 @@ func installClusterMeshDynamicClientFactory(clients map[string]dynamic.Interface
 	return func() { setClusterMeshTestDynamicClientFactory(prev) }
 }
 
-// setClusterMeshLBOverrides sets the atomic LB-discovery poll overrides for
-// the duration of the test and restores them on cleanup. Atomic-backed so a
-// steady-state heal goroutine leaked by an earlier test (status never leaves
-// "ready") reading these in waitForClusterMeshLB cannot data-race this write
-// under `go test -race` (#4811 part-b).
-func setClusterMeshLBOverrides(t *testing.T, timeout, interval time.Duration) {
-	t.Helper()
-	prevTimeout := clusterMeshTestOverrideLBTimeoutNanos.Load()
-	prevInterval := clusterMeshTestOverrideLBIntervalNanos.Load()
-	clusterMeshTestOverrideLBTimeoutNanos.Store(int64(timeout))
-	clusterMeshTestOverrideLBIntervalNanos.Store(int64(interval))
-	t.Cleanup(func() {
-		clusterMeshTestOverrideLBTimeoutNanos.Store(prevTimeout)
-		clusterMeshTestOverrideLBIntervalNanos.Store(prevInterval)
-	})
-}
-
 // getBootstrapKitKustomization re-reads the Kustomization from the fake
 // dynamic client so assertions observe post-patch state.
 func getBootstrapKitKustomization(t *testing.T, dyn dynamic.Interface) *unstructured.Unstructured {
@@ -559,10 +509,10 @@ func getBootstrapKitKustomization(t *testing.T, dyn dynamic.Interface) *unstruct
 // ── tests ───────────────────────────────────────────────────────────
 
 // TestAutoEstablishClusterMesh_HappyPath_TwoRegions — both regions
-// have LB IPs + CA bytes; the orchestrator wires each as a peer of
-// the other and returns Connected=true on every PeerStatus.
+// declare each other as a peer and run a ready clustermesh-apiserver;
+// the step returns Connected=true on every PeerStatus.
 func TestAutoEstablishClusterMesh_HappyPath_TwoRegions(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -579,9 +529,6 @@ func TestAutoEstablishClusterMesh_HappyPath_TwoRegions(t *testing.T) {
 		t.Fatalf("statuses len = %d, want 2", len(statuses))
 	}
 	for _, st := range statuses {
-		if st.LoadBalancerIP == "" {
-			t.Errorf("region %q LB IP empty", st.RegionKey)
-		}
 		if len(st.Peers) != 1 {
 			t.Errorf("region %q peers len = %d, want 1", st.RegionKey, len(st.Peers))
 		}
@@ -595,34 +542,17 @@ func TestAutoEstablishClusterMesh_HappyPath_TwoRegions(t *testing.T) {
 			t.Errorf("region %q ReadyAt not stamped despite all peers connected", st.RegionKey)
 		}
 	}
-
-	// Verify each region's cilium-clustermesh Secret carries the peer
-	// entries for the OTHER region.
-	for kcPath, client := range fx.clients {
-		secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(context.Background(), clusterMeshSecretName, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("Get cilium-clustermesh in %q: %v", kcPath, err)
-		}
-		// One peer per region (the other one): expect 4 keys (config
-		// blob + -ca.crt + .crt + .key).
-		if len(secret.Data) != 4 {
-			t.Errorf("Secret in %q has %d entries, want 4 (got keys %v)",
-				kcPath, len(secret.Data), secretKeys(secret))
-		}
-	}
 }
 
-// TestAutoEstablishClusterMesh_LBAbsentInOneRegion — region B has no
-// LoadBalancer ingress; the orchestrator marks B's peer entries on A
-// as Connected=false but does NOT return an error.
-func TestAutoEstablishClusterMesh_LBAbsentInOneRegion(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", ""})
+// TestAutoEstablishClusterMesh_UnconfiguredPeerIsReportedInTheEventStream —
+// region B declares no peer; the step marks B's peer as Connected=false,
+// does NOT return an error, and says so in the event stream with B's key.
+func TestAutoEstablishClusterMesh_UnconfiguredPeerIsReportedInTheEventStream(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, false})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
 	defer restoreDyn()
-	// Shrink the LB lookup timeout so the test isn't slow.
-	setClusterMeshLBOverrides(t, 200*time.Millisecond, 25*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -634,7 +564,7 @@ func TestAutoEstablishClusterMesh_LBAbsentInOneRegion(t *testing.T) {
 	if len(statuses) != 2 {
 		t.Fatalf("statuses len = %d, want 2", len(statuses))
 	}
-	// At least one PeerStatus must reflect the LB-absent gap. Both
+	// At least one PeerStatus must reflect the unconfigured peer. Both
 	// regions' Peers list contains the OTHER region, so we expect at
 	// least one Connected=false.
 	connectedFalse := 0
@@ -646,16 +576,16 @@ func TestAutoEstablishClusterMesh_LBAbsentInOneRegion(t *testing.T) {
 		}
 	}
 	if connectedFalse == 0 {
-		t.Errorf("expected at least one Connected=false peer when one region has no LB IP; got none")
+		t.Errorf("expected at least one Connected=false peer when one region declares no peer; got none")
 	}
 
-	// #3241 — the LB-never-appeared failure must be visible in the
-	// clustermesh-progress event stream WITH the failing region's key,
-	// not only in server-side logs (G91 lesson).
+	// #3241 — the gap must be visible in the clustermesh-progress event
+	// stream WITH the region's key, not only in server-side logs (G91
+	// lesson).
 	regionKey := regionKeyFromSpec(fx.dep.Request.Regions[1], 1)
-	if !hasClusterMeshEvent(fx.dep, "warn", regionKey, "LB lookup failed") {
-		t.Errorf("expected a warn clustermesh-progress event carrying region key %q + %q; events:\n%s",
-			regionKey, "LB lookup failed", dumpClusterMeshEvents(fx.dep))
+	if !hasClusterMeshEvent(fx.dep, "info", regionKey, "sees 0/1 peers connected") {
+		t.Errorf("expected an info clustermesh-progress event carrying region key %q + %q; events:\n%s",
+			regionKey, "sees 0/1 peers connected", dumpClusterMeshEvents(fx.dep))
 	}
 }
 
@@ -754,14 +684,14 @@ func watchAndStopSteadyStateOnConverged(fx *testFixture) func() {
 // TestAutoEstablishClusterMesh_RegionSlotFailureEmitsEventWithRegionKey
 // — the hw126 silence shape (#3241): a region whose slot fails during
 // buildRegionSlots (kubeconfig path empty / unreadable) used to enter
-// the fan-out with err pre-set and produce ZERO events — Steps 1-3 all
-// `continue` past failed slots before their first emit, so the region
-// simply vanished from the operator's stream while its peer reported
-// "wired 0/1 peers". Every per-region failure MUST emit a
+// the fan-out with err pre-set and produce ZERO events — the per-region
+// steps all `continue`d past failed slots before their first emit, so the
+// region simply vanished from the operator's stream while its peer reported
+// "0/1 peers". Every per-region failure MUST emit a
 // clustermesh-progress warn event carrying the region key + the error
 // string.
 func TestAutoEstablishClusterMesh_RegionSlotFailureEmitsEventWithRegionKey(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	// Break region B's kubeconfig resolution entirely: drop the
 	// explicit map entry AND the on-disk file so buildRegionSlots's
 	// filesystem fallback misses too — the slot enters the fan-out
@@ -795,7 +725,7 @@ func TestAutoEstablishClusterMesh_RegionSlotFailureEmitsEventWithRegionKey(t *te
 			regionKey, dumpClusterMeshEvents(fx.dep))
 	}
 	// And the failed region must get a terminal per-region line too —
-	// the healthy region gets "wired N/M peers"; the broken one must
+	// the healthy region gets "sees N/M peers connected"; the broken one must
 	// not end the attempt silently.
 	if !hasClusterMeshEvent(fx.dep, "warn", regionKey, "skipped") {
 		t.Errorf("expected a terminal warn event for skipped region %q; events:\n%s",
@@ -803,23 +733,21 @@ func TestAutoEstablishClusterMesh_RegionSlotFailureEmitsEventWithRegionKey(t *te
 	}
 }
 
-// TestRunAutoEstablishClusterMesh_RetryConvergesAfterLBAppears — the
-// level-triggered reconcile (#3241). Attempt 1 sees region-A (primary)
-// WITHOUT a LoadBalancer IP (the hw126 LB-IPAM race) and ends
-// partially meshed; the test then stamps the LB IP onto the fake
-// Service (LB-IPAM "catching up") and the retry loop must converge to
-// fully meshed, land the #3236 cnpg-pair flip, emit per-attempt
-// progress events, and stop cleanly with a final success event.
-func TestRunAutoEstablishClusterMesh_RetryConvergesAfterLBAppears(t *testing.T) {
-	fx := newTestFixture(t, []string{"", "203.0.113.20"})
+// TestRunAutoEstablishClusterMesh_RetryConvergesAfterPeerConfigurationAppears
+// — the level-triggered reconcile (#3241). Attempt 1 sees region-A
+// (primary) with NO peer configured yet (its cilium-clustermesh Secret
+// is not there) and ends partially meshed; the test then creates the
+// Secret (the GitOps-rendered configuration "catching up") and the retry
+// loop must converge to fully meshed, land the #3236 cnpg-pair flip, emit
+// per-attempt progress events, and stop cleanly with a final success event.
+func TestRunAutoEstablishClusterMesh_RetryConvergesAfterPeerConfigurationAppears(t *testing.T) {
+	fx := newTestFixture(t, []bool{false, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
 	defer restoreDyn()
 
-	// Fast knobs: sub-second LB poll + retry backoff so the loop
-	// converges in milliseconds.
-	setClusterMeshLBOverrides(t, 150*time.Millisecond, 25*time.Millisecond)
+	// Fast knobs: retry backoff so the loop converges in milliseconds.
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	fx.handler.clusterMeshRetryBudget = 20 * time.Second
@@ -836,23 +764,15 @@ func TestRunAutoEstablishClusterMesh_RetryConvergesAfterLBAppears(t *testing.T) 
 	stopSteady := watchAndStopSteadyStateOnConverged(fx)
 	defer stopSteady()
 
-	// Once attempt 1 reports partial mesh, stamp the missing LB IP —
-	// the level-trigger's whole point is that a later-arriving IP
-	// still converges without any external re-trigger.
+	// Once attempt 1 reports partial mesh, configure the missing peer —
+	// the level-trigger's whole point is that a later-arriving
+	// configuration still converges without any external re-trigger.
 	flipDone := make(chan error, 1)
 	go func() {
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			if hasClusterMeshEvent(fx.dep, "warn", "retrying in") {
-				cs := fx.clients[fx.primaryKubeconfigPath]
-				svc, err := cs.CoreV1().Services(clusterMeshNamespace).Get(context.Background(), clusterMeshApiserverService, metav1.GetOptions{})
-				if err != nil {
-					flipDone <- err
-					return
-				}
-				svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "203.0.113.10"}}
-				_, err = cs.CoreV1().Services(clusterMeshNamespace).Update(context.Background(), svc, metav1.UpdateOptions{})
-				flipDone <- err
+				flipDone <- declareMeshPeers(context.Background(), fx.clients[fx.primaryKubeconfigPath], 0, 2)
 				return
 			}
 			time.Sleep(5 * time.Millisecond)
@@ -871,7 +791,7 @@ func TestRunAutoEstablishClusterMesh_RetryConvergesAfterLBAppears(t *testing.T) 
 		t.Fatalf("reconcile loop did not terminate; events:\n%s", dumpClusterMeshEvents(fx.dep))
 	}
 	if err := <-flipDone; err != nil {
-		t.Fatalf("LB flip goroutine: %v", err)
+		t.Fatalf("peer configuration goroutine: %v", err)
 	}
 
 	// Per-attempt progress event (attempt N, fullyMeshed X/Y).
@@ -881,18 +801,6 @@ func TestRunAutoEstablishClusterMesh_RetryConvergesAfterLBAppears(t *testing.T) 
 	// Final success event — the loop stops cleanly once fully meshed.
 	if !hasClusterMeshEvent(fx.dep, "info", "fully meshed (2/2 regions)", "reconcile loop complete") {
 		t.Errorf("expected final success event after convergence; events:\n%s", dumpClusterMeshEvents(fx.dep))
-	}
-
-	// The mesh actually converged: both regions carry the 4 peer
-	// Secret entries.
-	for kcPath, client := range fx.clients {
-		secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(context.Background(), clusterMeshSecretName, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("Get cilium-clustermesh in %q: %v", kcPath, err)
-		}
-		if len(secret.Data) != 4 {
-			t.Errorf("Secret in %q has %d entries, want 4 (keys %v)", kcPath, len(secret.Data), secretKeys(secret))
-		}
 	}
 
 	// And the #3236 cnpg-pair flip landed on the converged attempt —
@@ -914,24 +822,22 @@ func TestRunAutoEstablishClusterMesh_RetryConvergesAfterLBAppears(t *testing.T) 
 // a stored status=ready multi-region deployment whose Phase-1 already
 // terminated gets the level-triggered reconcile loop kicked at
 // catalyst-api startup (this is what heals an hw126-shaped Sovereign
-// zero-touch on the next mothership roll — nothing else ever re-fires
-// the establish before handover).
+// zero-touch on the next mothership roll — nothing else ever re-runs
+// the mesh step before handover).
 func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "") // mothership mode for chrootEnsureOrgPoolSeed
 	dir := t.TempDir()
-	caCert, caKey := genCAForTest(t, "test-mesh-ca")
 
 	depID := "depstartupmesh"
 	regions := []provisioner.RegionSpec{
 		{Provider: "hetzner", CloudRegion: "fsn1"},
 		{Provider: "hetzner", CloudRegion: "hel1"},
 	}
-	lbIPs := []string{"203.0.113.30", "203.0.113.40"}
 	clients := map[string]kubernetes.Interface{}
 	for i := range regions {
 		key := regionKeyFromSpec(regions[i], i)
 		kcPath := writeFakeKubeconfig(t, dir, depID, key)
-		cs := buildFakeClusterMeshCluster(t, lbIPs[i], caCert, caKey)
+		cs := buildFakeClusterMeshCluster(t, i, len(regions), true)
 		// #3254: seed the cnpg-pair replica-auth source Secrets on the
 		// primary (idx 0) + the cnpg namespace on the replica, so the
 		// slot-16b flip's cross-cluster copy succeeds and the gate flips.
@@ -1006,21 +912,11 @@ func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	}
 	dep := val.(*Deployment)
 
-	// The startup-kicked loop must run the establish and converge —
+	// The startup-kicked loop must observe the mesh and converge —
 	// success event lands on the rehydrated record's durable buffer.
 	waitForClusterMeshEvent(t, dep, 10*time.Second, "info", "fully meshed (2/2 regions)", "reconcile loop complete")
 
-	// Establish was genuinely invoked: peer Secrets written in both
-	// fake regions + the #3236 flip landed.
-	for kcPath, client := range clients {
-		secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(context.Background(), clusterMeshSecretName, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("Get cilium-clustermesh in %q: %v", kcPath, err)
-		}
-		if len(secret.Data) != 4 {
-			t.Errorf("Secret in %q has %d entries, want 4 (keys %v)", kcPath, len(secret.Data), secretKeys(secret))
-		}
-	}
+	// The reconcile genuinely ran: the #3236 flip landed in both regions.
 	for kcPath, dyn := range dynClients {
 		ks := getBootstrapKitKustomization(t, dyn)
 		substitute, _, _ := unstructured.NestedStringMap(ks.Object, "spec", "postBuild", "substitute")
@@ -1181,7 +1077,7 @@ func TestShouldStartupClusterMeshReconcile_ConventionalFallback(t *testing.T) {
 // across every OOM restart. The FIX starts a bounded retry that re-checks the
 // gate and launches the establish the moment the kubeconfig lands.
 func TestStartupClusterMeshRetry_SelfHealsTransientKubeconfigMiss(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -1356,11 +1252,10 @@ func TestBuildRegionSlots_PrimaryConventionalFallback(t *testing.T) {
 	})
 }
 
-// TestAutoEstablishClusterMesh_Idempotent — second invocation produces
-// identical Secret keys (same number of entries, same names) and the
-// returned statuses match.
+// TestAutoEstablishClusterMesh_Idempotent — a second invocation returns
+// the same statuses and leaves every region's peer Secret as it was.
 func TestAutoEstablishClusterMesh_Idempotent(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -1390,146 +1285,15 @@ func TestAutoEstablishClusterMesh_Idempotent(t *testing.T) {
 				first[i].RegionKey, len(first[i].Peers), len(second[i].Peers))
 		}
 	}
-	// Verify the Secret entry NAMES are unchanged across runs (the
-	// cert bytes themselves rotate each time mintPeerClientCert runs,
-	// but the entry shape is stable — idempotent on shape, not on
-	// bytes).
+	// The step only reads: each region's Secret still holds exactly the
+	// one peer entry the mesh declared, after both runs.
 	for _, client := range fx.clients {
-		secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(context.Background(), clusterMeshSecretName, metav1.GetOptions{})
+		secret, err := client.CoreV1().Secrets(meshstatus.Namespace).Get(context.Background(), meshstatus.PeerConfigName, metav1.GetOptions{})
 		if err != nil {
 			t.Fatalf("Get cilium-clustermesh: %v", err)
 		}
-		if len(secret.Data) != 4 {
-			t.Errorf("Secret entries len = %d, want 4 after idempotent re-run", len(secret.Data))
-		}
-	}
-}
-
-// peerEndpointBlob returns the single cilium-clustermesh peer config-blob
-// entry (the key whose value carries `endpoints:`) from a region's Secret,
-// together with its key. Fails the test if zero or more than one such entry
-// exists — the 2-region fixture has exactly one peer per region.
-func peerEndpointBlob(t *testing.T, client kubernetes.Interface) (peerKey string, blob []byte) {
-	t.Helper()
-	secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(context.Background(), clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("Get cilium-clustermesh: %v", err)
-	}
-	for k, v := range secret.Data {
-		if bytes.Contains(v, []byte("endpoints:")) {
-			if peerKey != "" {
-				t.Fatalf("expected exactly one endpoint config-blob entry, found >1 (%q and %q)", peerKey, k)
-			}
-			peerKey, blob = k, append([]byte(nil), v...)
-		}
-	}
-	if peerKey == "" {
-		t.Fatalf("no endpoint config-blob entry in Secret (keys %v)", secretKeys(secret))
-	}
-	return peerKey, blob
-}
-
-// TestAutoEstablishClusterMesh_RewritesStaleDialPortOnReEstablish pins the
-// #4811 part-b migration invariant: an env whose cilium-clustermesh peer
-// endpoint was written in a PRE-12379 window (endpoint carries the stale
-// KINE `:2379` port) has that endpoint AUTHORITATIVELY corrected to the
-// current clusterMeshDialPort() (`:12379`) on the next establish pass —
-// the merge in applyClusterMeshSecret overwrites the managed endpoint key
-// rather than preserving the stale one. The per-peer cert/key/CA material
-// is preserved byte-for-byte across the port-only rewrite.
-//
-// Live proof this matters: on hw228 the mesh stayed ClusterMesh 0/1 until
-// the secret endpoint was patched `:2379`→`:12379` and cilium rolled. No
-// prior test asserted the endpoint PORT at all (they only checked the
-// 4-key entry COUNT), so a buildPeerConfigBlob regression that hardcoded
-// `:2379` would have shipped green — this test closes that gap.
-func TestAutoEstablishClusterMesh_RewritesStaleDialPortOnReEstablish(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
-	restore := installClusterMeshClientFactory(fx.clients)
-	defer restore()
-	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
-	defer restoreDyn()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// Pass 1 — the env override sets the stale KINE port 2379. This seeds
-	// each region's Secret with a peer endpoint carrying it, exactly the
-	// pre-12379-window shape.
-	t.Setenv(clusterMeshDialPortEnvVar, "2379")
-	if _, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep); err != nil {
-		t.Fatalf("pass 1 (default port): %v", err)
-	}
-	primary := fx.clients[fx.primaryKubeconfigPath]
-	stalePeerKey, staleBlob := peerEndpointBlob(t, primary)
-	staleEndpoint := fmt.Sprintf("https://%s:%d", peerMeshHostname(stalePeerKey), clusterMeshAPIServerPort)
-	if !bytes.Contains(staleBlob, []byte(staleEndpoint)) {
-		t.Fatalf("pass 1 endpoint blob does not carry default port %d:\n%s",
-			clusterMeshAPIServerPort, staleBlob)
-	}
-	// Snapshot the peer cert/key/CA bytes so we can prove they survive the
-	// port-only rewrite untouched.
-	staleSecret, err := primary.CoreV1().Secrets(clusterMeshNamespace).Get(ctx, clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("get stale secret: %v", err)
-	}
-	certMaterial := map[string][]byte{}
-	for _, suffix := range []string{"-ca.crt", ".crt", ".key"} {
-		k := stalePeerKey + suffix
-		v, ok := staleSecret.Data[k]
-		if !ok {
-			t.Fatalf("expected cert material key %q in seeded secret (keys %v)", k, secretKeys(staleSecret))
-		}
-		certMaterial[k] = append([]byte(nil), v...)
-	}
-
-	// Pass 2 — no override: the default clustermesh-proxy dial port
-	// (12379). The establish must REWRITE the stale endpoint.
-	t.Setenv(clusterMeshDialPortEnvVar, "")
-	if got := clusterMeshDialPort(); got != 12379 {
-		t.Fatalf("clusterMeshDialPort() = %d with no override, want 12379", got)
-	}
-	if _, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep); err != nil {
-		t.Fatalf("pass 2 (12379 override): %v", err)
-	}
-
-	freshPeerKey, freshBlob := peerEndpointBlob(t, primary)
-	if freshPeerKey != stalePeerKey {
-		t.Fatalf("peer key changed across passes: %q -> %q", stalePeerKey, freshPeerKey)
-	}
-	wantEndpoint := fmt.Sprintf("https://%s:12379", peerMeshHostname(freshPeerKey))
-	if !bytes.Contains(freshBlob, []byte(wantEndpoint)) {
-		t.Errorf("endpoint NOT corrected to :12379 after re-establish; blob:\n%s", freshBlob)
-	}
-	if bytes.Contains(freshBlob, []byte(staleEndpoint)) {
-		t.Errorf("stale :2379 endpoint PRESERVED after re-establish (merge kept it instead of overwriting):\n%s", freshBlob)
-	}
-
-	// Cert/key/CA material preserved byte-for-byte — only the port moved.
-	freshSecret, err := primary.CoreV1().Secrets(clusterMeshNamespace).Get(ctx, clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("get fresh secret: %v", err)
-	}
-	for k, want := range certMaterial {
-		got, ok := freshSecret.Data[k]
-		if !ok {
-			t.Errorf("cert material key %q dropped by re-establish", k)
-			continue
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("cert material key %q mutated by the port-only rewrite", k)
-		}
-	}
-}
-
-// TestClusterMeshDialPort_AlwaysProxyPort — every peer dials the
-// clustermesh-proxy host port (12379); no provider name selects the port.
-// A valid env override wins; an invalid one is ignored.
-func TestClusterMeshDialPort_AlwaysProxyPort(t *testing.T) {
-	for env, want := range map[string]int{"": 12379, "2379": 2379, "0": 12379, "65536": 12379, "port": 12379} {
-		t.Setenv(clusterMeshDialPortEnvVar, env)
-		if got := clusterMeshDialPort(); got != want {
-			t.Errorf("override %q: clusterMeshDialPort() = %d, want %d", env, got, want)
+		if len(secret.Data) != 1 {
+			t.Errorf("Secret entries len = %d, want 1 (the declared peer) after the re-run", len(secret.Data))
 		}
 	}
 }
@@ -1579,8 +1343,8 @@ func requireFullyMeshed(t *testing.T, statuses []ClusterMeshStatus) {
 	}
 }
 
-// TestAutoEstablishClusterMesh_FullMeshFlipsCNPGPairGate — after a
-// CONFIRMED full-mesh establishment across both regions, EVERY
+// TestAutoEstablishClusterMesh_FullMeshFlipsCNPGPairGate — once the
+// mesh is OBSERVED full across both regions, EVERY
 // region's flux-system/bootstrap-kit Kustomization must carry
 // postBuild.substitute.SOVEREIGN_ENABLE_CNPG_PAIR="true" plus the
 // reconcile.fluxcd.io/requestedAt annotation so slot 16b (bp-cnpg-pair)
@@ -1592,7 +1356,7 @@ func requireFullyMeshed(t *testing.T, statuses []ClusterMeshStatus) {
 // would leave the secondary rendering an empty release — no replica,
 // no WAL stream.
 func TestAutoEstablishClusterMesh_FullMeshFlipsCNPGPairGate(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -1614,7 +1378,7 @@ func TestAutoEstablishClusterMesh_FullMeshFlipsCNPGPairGate(t *testing.T) {
 			t.Fatalf("region %q: read spec.postBuild.substitute: found=%v err=%v", kcPath, found, err)
 		}
 		if got := substitute[clusterMeshCNPGPairSubstituteKey]; got != "true" {
-			t.Errorf("region %q: substitute[%s] = %q, want \"true\" after full mesh establishment (split-side: BOTH regions must flip)",
+			t.Errorf("region %q: substitute[%s] = %q, want \"true\" once the mesh is full (split-side: BOTH regions must flip)",
 				kcPath, clusterMeshCNPGPairSubstituteKey, got)
 		}
 		// The JSON merge patch must MERGE into the substitute map, never
@@ -1645,7 +1409,7 @@ func TestAutoEstablishClusterMesh_FullMeshFlipsCNPGPairGate(t *testing.T) {
 // secondary gated OFF) is exactly the broken hw126 topology — primary
 // Cluster waiting forever for a replica the secondary never renders.
 func TestAutoEstablishClusterMesh_SecondaryKustomizationMissingBlocksFlip(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	// Secondary dyn client exists but has NO bootstrap-kit Kustomization
 	// → the gather phase's Get fails for the secondary region.
 	fx.dynClients[fx.secondaryKubeconfigPath] = newFakeKustomizationDynClient(t)
@@ -1676,17 +1440,16 @@ func TestAutoEstablishClusterMesh_SecondaryKustomizationMissingBlocksFlip(t *tes
 }
 
 // TestAutoEstablishClusterMesh_PartialMeshDoesNotFlipCNPGPairGate —
-// region B never gets a LoadBalancer IP, so the mesh is NOT fully
-// established. The gate flip must NOT happen (🛑 hw124/#3196 anti-
-// pattern guard: flipping on raw 2-region-ness — or on partial mesh —
-// renders a replica that can never stream its basebackup).
+// region B never declares its peer, so the mesh is NOT full. The gate
+// flip must NOT happen (🛑 hw124/#3196 anti-pattern guard: flipping on
+// raw 2-region-ness — or on partial mesh — renders a replica that can
+// never stream its basebackup).
 func TestAutoEstablishClusterMesh_PartialMeshDoesNotFlipCNPGPairGate(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", ""})
+	fx := newTestFixture(t, []bool{true, false})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
 	defer restoreDyn()
-	setClusterMeshLBOverrides(t, 200*time.Millisecond, 25*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -1737,7 +1500,7 @@ func TestAutoEstablishClusterMesh_SubstitutePreconditionBlocksCNPGPairFlip(t *te
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+			fx := newTestFixture(t, []bool{true, true})
 			fx.dynClients[fx.primaryKubeconfigPath] = newFakeKustomizationDynClient(t,
 				buildBootstrapKitKustomization(tc.substitute))
 			var logBuf bytes.Buffer
@@ -1831,7 +1594,7 @@ func assertGateNotFlipped(t *testing.T, dyn dynamic.Interface, region string) {
 // CR's externalClusters sslKey/sslCert/sslRootCert refs would dangle and
 // the WAL stream could never authenticate (#3254).
 func TestAutoEstablishClusterMesh_FullMeshSyncsReplicaAuthSecretsThenFlips(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -1887,7 +1650,7 @@ func TestAutoEstablishClusterMesh_FullMeshSyncsReplicaAuthSecretsThenFlips(t *te
 // copied primary → replica before the gate flips. Assert all 6 land on the
 // replica byte-identical AND the gate flips on both regions.
 func TestAutoEstablishClusterMesh_SharedPGEnabled_SyncsSharedReplicaAuthThenFlips(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	enableSharedPGInFixture(t, fx)
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
@@ -1936,7 +1699,7 @@ func TestAutoEstablishClusterMesh_SharedPGEnabled_SyncsSharedReplicaAuthThenFlip
 // OFF) while the primary side flips (stage 1). Mirrors the cnpg-pair
 // missing-source guard, extended to the shared-pg secret set.
 func TestAutoEstablishClusterMesh_SharedPGEnabled_MissingSourceRefusesReplicaFlip(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	enableSharedPGInFixture(t, fx)
 	// Remove ONE shared-pg source Secret from the primary.
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
@@ -1972,7 +1735,7 @@ func TestAutoEstablishClusterMesh_SharedPGEnabled_MissingSourceRefusesReplicaFli
 // be SKIPPED entirely — the cnpg-pair flip proceeds even with NO shared-pg
 // source Secrets present. This is the default-shape regression-lock.
 func TestAutoEstablishClusterMesh_SharedPGDisabled_DoesNotBlockFlip(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	// Deliberately do NOT enable shared-pg and do NOT seed any shared-pg
 	// Secret (the default fixture). The cnpg-pair sync still has its own
 	// secrets seeded by newTestFixture.
@@ -2009,7 +1772,7 @@ func TestAutoEstablishClusterMesh_SharedPGDisabled_DoesNotBlockFlip(t *testing.T
 // gate stays OFF and no Secret lands on the replica. The level-trigger
 // re-run converges once the primary's Secret appears.
 func TestAutoEstablishClusterMesh_MissingSourceSecretRefusesFlip(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	// Remove ONE source Secret from the primary (simulates postgres
 	// mid-bootstrap).
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
@@ -2053,7 +1816,7 @@ func TestAutoEstablishClusterMesh_MissingSourceSecretRefusesFlip(t *testing.T) {
 // prevents). The PRIMARY side flips regardless (stage 1 of the #3241
 // two-stage flip — it has no dependency on the replica copy).
 func TestAutoEstablishClusterMesh_ReplicaCopyFailureRefusesFlip(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	// Make every Secret write into the replica's cnpg namespace fail.
 	replicaCS := fx.clients[fx.secondaryKubeconfigPath].(*kfake.Clientset)
 	failWrite := func(action ktesting.Action) (bool, runtime.Object, error) {
@@ -2103,10 +1866,10 @@ func TestAutoEstablishClusterMesh_ReplicaCopyFailureRefusesFlip(t *testing.T) {
 // (the primary finishing initdb); attempt 2 copies both Secrets and flips
 // both gates; the loop stops with the final success event.
 func TestAutoEstablishClusterMesh_ReRunAfterSecretsAppearConverges(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
 	// Source Secret missing at the start → attempt 1's flip refuses even
-	// though the mesh fully establishes (both LBs present from the start).
+	// though the mesh is full (both regions declare their peer from the start).
 	if err := primaryCS.CoreV1().Secrets(cnpgPairNamespace).Delete(context.Background(), cnpgPairReplicationCert, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("delete source Secret: %v", err)
 	}
@@ -2184,28 +1947,6 @@ func TestAutoEstablishClusterMesh_ReRunAfterSecretsAppearConverges(t *testing.T)
 	assertGateFlipped(t, fx.dynClients[fx.secondaryKubeconfigPath], "secondary")
 }
 
-// TestBuildPeerConfigBlob_AlwaysDialsVIP2379 locks in #4765 (founder
-// 2026-07-03, "FUCK THE NODEPORTS!!!"): peers ALWAYS dial the clustermesh
-// VIP on :2379 — NodePort is ABSOLUTELY FORBIDDEN. The pre-#4765
-// node-owned-EIP NodePort fallback (resolveClusterMeshDialPort, which
-// returned the Service NodePort on the DNAT'd Huawei EIP — the #3241
-// shape) is DELETED: the single sovereign-vip LB-IPAM pool gives the
-// Service a real VIP that Cilium's kube-proxy-replacement LB frontend
-// serves on 2379. The peer endpoint therefore always carries :2379 with
-// the canonical *.mesh.cilium.io hostname (TLS SAN), and NEVER a
-// 30000-32767 NodePort.
-func TestBuildPeerConfigBlob_AlwaysDialsVIP2379(t *testing.T) {
-	blob := string(buildPeerConfigBlob("hw224-me-east-b", clusterMeshAPIServerPort))
-	want := "- https://hw224-me-east-b.mesh.cilium.io:2379"
-	if !strings.Contains(blob, want) {
-		t.Errorf("blob missing canonical VIP dial %q:\n%s", want, blob)
-	}
-	// No NodePort (30000-32767) may ever appear on the peer endpoint.
-	if m := regexp.MustCompile(`mesh\.cilium\.io:3[0-2][0-9]{3}`).FindString(blob); m != "" {
-		t.Errorf("blob dials a forbidden NodePort %q (#4765):\n%s", m, blob)
-	}
-}
-
 // TestEnableCNPGPair_TwoStageFirstFlip locks in the #3241 first-flip
 // fix: on a FRESH env the primary's replica-auth Secrets cannot exist
 // yet (CNPG mints them only after the primary postgres initdb's, and
@@ -2216,7 +1957,7 @@ func TestBuildPeerConfigBlob_AlwaysDialsVIP2379(t *testing.T) {
 // The pre-fix behaviour — sync gating ALL patches — left both regions
 // OFF forever (the hw128 live deadlock).
 func TestEnableCNPGPair_TwoStageFirstFlip(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -2275,57 +2016,6 @@ func TestEnableCNPGPair_TwoStageFirstFlip(t *testing.T) {
 	}
 	if g := gateOf(fx.secondaryKubeconfigPath); g != "true" {
 		t.Errorf("run 2: REPLICA region gate = %q, want \"true\"", g)
-	}
-}
-
-// TestAutoEstablishClusterMesh_IdempotentRerunSkipsRolloutRestart locks
-// in the #3241 layer-4 fix: the level-triggered reconcile re-runs the
-// orchestrator every ~2 min, and an UNCONDITIONAL rollout-restart per
-// pass crash-cycled the mesh components (clustermesh-apiserver
-// Deployment reached generation 35 live on hw128) — the agents never
-// got a stable window to finish the remote-config sync. Run 1 (Secret
-// created) must stamp restartedAt; run 2 (byte-identical peer config)
-// must NOT bump it.
-func TestAutoEstablishClusterMesh_IdempotentRerunSkipsRolloutRestart(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
-	// Seed a minimal cilium DaemonSet on the primary so the
-	// rollout-restart patch has a real object to stamp (the fake
-	// otherwise swallows it as IsNotFound).
-	primaryCS := fx.clients[fx.primaryKubeconfigPath]
-	if _, err := primaryCS.AppsV1().DaemonSets(clusterMeshNamespace).Create(context.Background(),
-		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "cilium", Namespace: clusterMeshNamespace}},
-		metav1.CreateOptions{}); err != nil {
-		t.Fatalf("seed cilium DaemonSet: %v", err)
-	}
-	restore := installClusterMeshClientFactory(fx.clients)
-	defer restore()
-	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
-	defer restoreDyn()
-
-	stampOf := func() string {
-		t.Helper()
-		ds, err := primaryCS.AppsV1().DaemonSets(clusterMeshNamespace).Get(context.Background(), "cilium", metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("get cilium DaemonSet: %v", err)
-		}
-		return ds.Spec.Template.Annotations["catalyst.openova.io/restartedAt"]
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep); err != nil {
-		t.Fatalf("run 1: %v", err)
-	}
-	first := stampOf()
-	if first == "" {
-		t.Fatalf("run 1 did not stamp restartedAt despite creating the peer Secret")
-	}
-
-	if _, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep); err != nil {
-		t.Fatalf("run 2: %v", err)
-	}
-	if second := stampOf(); second != first {
-		t.Errorf("idempotent re-run bumped restartedAt %q -> %q — the #3241 layer-4 thrash", first, second)
 	}
 }
 
@@ -2502,7 +2192,7 @@ func TestSecretContentMatches(t *testing.T) {
 // cnpg-pair replica Secret; asserts both reappear; then flips status away
 // from "ready" to terminate the goroutine (the wipe path).
 func TestRunClusterMeshSteadyStateHeal_ReCopiesDeletedReplicaSecret(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	enableSharedPGInFixture(t, fx)
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
@@ -2598,7 +2288,7 @@ func TestRunClusterMeshSteadyStateHeal_ReCopiesDeletedReplicaSecret(t *testing.T
 // handoff window) — it must never hurl an establish at a tearing-down
 // cluster.
 func TestRunClusterMeshSteadyStateHeal_StopsImmediatelyWhenNotReady(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -3474,8 +3164,8 @@ func TestSyncSharedPGConsumerHubSecrets_VerifyAndRetry(t *testing.T) {
 // the #3629 consumer-hub Secret sync must fire from the EARLY per-slot phase of
 // autoEstablishClusterMesh — clustermesh NOT required — not from behind the
 // countFullyMeshedRegions full-mesh gate inside enableCNPGPairAfterFullMesh.
-// Region B deliberately has NO LB ingress, so the mesh can NEVER fully
-// establish and the cnpg-pair flip path is never reached; under the pre-#5230
+// Region B deliberately declares no peer, so the mesh is never full and the
+// cnpg-pair flip path is never reached; under the pre-#5230
 // wiring the replica's hub Secret therefore stayed divergent for the whole
 // mesh-establishment window (hw274: region-B harbor-core sat in
 // CreateContainerConfigError `secret "harbor-database-secret" not found` for
@@ -3483,13 +3173,11 @@ func TestSyncSharedPGConsumerHubSecrets_VerifyAndRetry(t *testing.T) {
 // genuinely has: region-A's authoritative `-mesh-rw` hub Secret + a reachable
 // replica clientset — both present here.
 func TestAutoEstablishClusterMesh_ConsumerHubSecretsSyncPreMesh(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", ""})
+	fx := newTestFixture(t, []bool{true, false})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
 	defer restoreDyn()
-	// Shrink the LB lookup timeout so region B's absent LB fails fast.
-	setClusterMeshLBOverrides(t, 200*time.Millisecond, 25*time.Millisecond)
 
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
 	replicaCS := fx.clients[fx.secondaryKubeconfigPath]
@@ -3510,7 +3198,7 @@ func TestAutoEstablishClusterMesh_ConsumerHubSecretsSyncPreMesh(t *testing.T) {
 		t.Fatalf("AutoEstablishClusterMesh returned error: %v", err)
 	}
 
-	// Sanity: the mesh must NOT be fully established (region B has no LB) —
+	// Sanity: the mesh must NOT be full (region B declares no peer) —
 	// this is exactly the window in which the pre-#5230 wiring never synced.
 	if fullyMeshed := countFullyMeshedRegions(statuses); fullyMeshed == len(statuses) {
 		t.Fatalf("fixture invalid: mesh fully established (%d/%d) — the pre-mesh window this test locks in did not occur", fullyMeshed, len(statuses))
@@ -4058,50 +3746,7 @@ func TestClusterMeshReconcileStatusGate_ConsoleDowngradedRecord(t *testing.T) {
 	}
 }
 
-// ── CATALYST_CLUSTERMESH_MODE=observe ───────────────────────────────
-
-// setClusterMeshObserveForTest switches the mesh step to observe for the
-// duration of the test. Atomic, so a goroutine left by an earlier test that
-// reads the switch does not race this write under `go test -race`.
-func setClusterMeshObserveForTest(t *testing.T) {
-	t.Helper()
-	prev := clusterMeshObserve.Load()
-	clusterMeshObserve.Store(true)
-	t.Cleanup(func() { clusterMeshObserve.Store(prev) })
-}
-
-// seedObservedMesh adds to one fake region what a declared mesh leaves
-// there: kube-system/cilium-config with the cluster name and id, the
-// Secret cilium-clustermesh with a key per configured peer, and a ready
-// Deployment clustermesh-apiserver.
-func seedObservedMesh(t *testing.T, cs kubernetes.Interface, name, id string, peers ...string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := cs.CoreV1().ConfigMaps(clusterMeshNamespace).Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "cilium-config", Namespace: clusterMeshNamespace},
-		Data:       map[string]string{"cluster-name": name, "cluster-id": id},
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create cilium-config: %v", err)
-	}
-	data := map[string][]byte{}
-	for _, p := range peers {
-		data[p] = []byte("endpoints: []")
-	}
-	if _, err := cs.CoreV1().Secrets(clusterMeshNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: clusterMeshSecretName, Namespace: clusterMeshNamespace},
-		Data:       data,
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create cilium-clustermesh: %v", err)
-	}
-	replicas := int32(1)
-	if _, err := cs.AppsV1().Deployments(clusterMeshNamespace).Create(ctx, &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: clusterMeshApiserverService, Namespace: clusterMeshNamespace},
-		Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
-		Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create clustermesh-apiserver Deployment: %v", err)
-	}
-}
+// ── the mesh step only observes ─────────────────────────────────────
 
 // kubeSystemWrites returns every create, update, patch and delete call a
 // fake region recorded in kube-system since its last ClearActions.
@@ -4115,7 +3760,7 @@ func kubeSystemWrites(t *testing.T, cs kubernetes.Interface) []string {
 	for _, a := range fake.Actions() {
 		switch a.GetVerb() {
 		case "create", "update", "patch", "delete", "delete-collection":
-			if a.GetNamespace() == clusterMeshNamespace {
+			if a.GetNamespace() == meshstatus.Namespace {
 				writes = append(writes, a.GetVerb()+" "+a.GetResource().Resource)
 			}
 		}
@@ -4123,15 +3768,12 @@ func kubeSystemWrites(t *testing.T, cs kubernetes.Interface) []string {
 	return writes
 }
 
-// TestAutoEstablishClusterMesh_ObserveModeWritesNothingInKubeSystem — in
-// observe mode the mesh step makes zero create, update, patch and delete
-// calls in kube-system of any region, returns the statuses it read, and
-// the steps after it (the cnpg-pair enable) run as before.
-func TestAutoEstablishClusterMesh_ObserveModeWritesNothingInKubeSystem(t *testing.T) {
-	setClusterMeshObserveForTest(t)
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
-	seedObservedMesh(t, fx.clients[fx.primaryKubeconfigPath], "mesh-a", "1", "mesh-b")
-	seedObservedMesh(t, fx.clients[fx.secondaryKubeconfigPath], "mesh-b", "2", "mesh-a")
+// TestAutoEstablishClusterMesh_WritesNothingInKubeSystem — the mesh step
+// makes zero create, update, patch and delete calls in kube-system of any
+// region, returns the statuses it read, and the steps after it (the
+// cnpg-pair enable) run on the observed full mesh.
+func TestAutoEstablishClusterMesh_WritesNothingInKubeSystem(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
 	for _, cs := range fx.clients {
 		cs.(*kfake.Clientset).ClearActions()
 	}
@@ -4149,7 +3791,7 @@ func TestAutoEstablishClusterMesh_ObserveModeWritesNothingInKubeSystem(t *testin
 	}
 	for kcPath, cs := range fx.clients {
 		if w := kubeSystemWrites(t, cs); len(w) != 0 {
-			t.Errorf("region %q: observe mode wrote in kube-system: %v", kcPath, w)
+			t.Errorf("region %q: the mesh step wrote in kube-system: %v", kcPath, w)
 		}
 	}
 
@@ -4178,14 +3820,11 @@ func TestAutoEstablishClusterMesh_ObserveModeWritesNothingInKubeSystem(t *testin
 	assertGateFlipped(t, fx.dynClients[fx.secondaryKubeconfigPath], secondaryKey)
 }
 
-// TestAutoEstablishClusterMesh_ObserveModeUnconfiguredPeer — in observe
-// mode a peer that the mesh does not declare stays disconnected: the step
-// writes no Secret entry for it and the cnpg-pair gate stays off.
-func TestAutoEstablishClusterMesh_ObserveModeUnconfiguredPeer(t *testing.T) {
-	setClusterMeshObserveForTest(t)
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
-	seedObservedMesh(t, fx.clients[fx.primaryKubeconfigPath], "mesh-a", "1", "mesh-b")
-	seedObservedMesh(t, fx.clients[fx.secondaryKubeconfigPath], "mesh-b", "2")
+// TestAutoEstablishClusterMesh_UnconfiguredPeerStaysDisconnected — a peer
+// that the mesh does not declare stays disconnected: the step writes no
+// Secret entry for it and the cnpg-pair gate stays off.
+func TestAutoEstablishClusterMesh_UnconfiguredPeerStaysDisconnected(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, false})
 	for _, cs := range fx.clients {
 		cs.(*kfake.Clientset).ClearActions()
 	}
@@ -4203,7 +3842,7 @@ func TestAutoEstablishClusterMesh_ObserveModeUnconfiguredPeer(t *testing.T) {
 	}
 	for kcPath, cs := range fx.clients {
 		if w := kubeSystemWrites(t, cs); len(w) != 0 {
-			t.Errorf("region %q: observe mode wrote in kube-system: %v", kcPath, w)
+			t.Errorf("region %q: the mesh step wrote in kube-system: %v", kcPath, w)
 		}
 	}
 	if n := countFullyMeshedRegions(statuses); n != 1 {
@@ -4214,35 +3853,4 @@ func TestAutoEstablishClusterMesh_ObserveModeUnconfiguredPeer(t *testing.T) {
 	}
 	assertGateNotFlipped(t, fx.dynClients[fx.primaryKubeconfigPath], "primary")
 	assertGateNotFlipped(t, fx.dynClients[fx.secondaryKubeconfigPath], "secondary")
-}
-
-// TestAutoEstablishClusterMesh_DefaultModeEstablishes — with
-// CATALYST_CLUSTERMESH_MODE unset the step establishes the mesh as before:
-// it writes the Secret cilium-clustermesh in kube-system of each region.
-func TestAutoEstablishClusterMesh_DefaultModeEstablishes(t *testing.T) {
-	if clusterMeshObserve.Load() {
-		t.Fatalf("the mesh step starts in observe mode; with %s unset it must start in establish mode", meshstatus.ModeEnv)
-	}
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
-	for _, cs := range fx.clients {
-		cs.(*kfake.Clientset).ClearActions()
-	}
-	restore := installClusterMeshClientFactory(fx.clients)
-	defer restore()
-	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
-	defer restoreDyn()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	statuses, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep)
-	if err != nil {
-		t.Fatalf("AutoEstablishClusterMesh returned error: %v", err)
-	}
-	requireFullyMeshed(t, statuses)
-	for kcPath, cs := range fx.clients {
-		if w := kubeSystemWrites(t, cs); len(w) == 0 {
-			t.Errorf("region %q: establish mode made no write in kube-system", kcPath)
-		}
-	}
 }

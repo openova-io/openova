@@ -56,7 +56,7 @@ func secretValue(t *testing.T, cs kubernetes.Interface, namespace, name, key str
 // unreachable (it sat in the last stage of the switch), and in which nothing
 // at all copied the Git auth Secret or the Harbor admin Secret.
 func TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", ""})
+	fx := newTestFixture(t, []bool{true, false})
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
 	followerCS := fx.clients[fx.secondaryKubeconfigPath]
 
@@ -101,7 +101,6 @@ func TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair(t *testi
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
 	defer restoreDyn()
-	setClusterMeshLBOverrides(t, 200*time.Millisecond, 25*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
