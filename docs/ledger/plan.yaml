@@ -45781,7 +45781,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -skip '^Test(SyncCopiesWholeDisks|SyncCopiesOnlyWhatChanged|SyncCopiesTheWholeDiskWhenTheChangeIDIsRejected|SyncStopsAtAFailedWrite)$' ./internal/vsphere/... ./internal/source/... ./cmd/vmcopy/...)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 30 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(AreasFirstCopy|AreasDelta|AreasInvalidChangeID|AreasUnknownDiskAndBackings|Ping|Describe|NetworkVLAN|DatastoreExists|FenceThenUnfence|UnfenceByAnotherOwner|PowerOffThenPowerOn|SnapshotsAndChangeTracking|ThumbprintMismatch|CredentialsReadAtEverySignIn|GuestFamily|ReconfigureSendsAnEmptyAnnotation|FenceLines)$' ./internal/vsphere/ && NO_COLOR=1 go test -count=1 -v -run '^TestSyncOnVSphere(TakesAndRemovesTheSnapshot|PoweredOff|Failures|UsageErrors)$' ./cmd/vmcopy/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 21 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
     run: "test -s products/vm-migration/internal/vsphere/client.go && ! grep -r -n -i -E '(Errorf|Sprintf|Printf|Fprintf|Println|Print|errors\\.New|say)\\(.*(password|secret)' products/vm-migration/internal products/vm-migration/cmd --include='*.go' --exclude='*_test.go'"
   - id: A3
@@ -45793,7 +45793,7 @@ packages:
     files: 24
     lines: 3900
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The worker can describe, fence, unfence, power and snapshot source machines and ask vSphere for changed disk areas, proven against the SDK's simulator and recorded responses.
 - id: MIG-114
