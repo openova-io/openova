@@ -78,7 +78,8 @@ func TestPhaseRules(t *testing.T) {
 	notForced.Annotations = map[string]string{accessv1.AnnotationApprovalForced: "false"}
 	// ACC-131: a target of kind ssh offers its principals, and a grant on it
 	// names one of them; a target of a kind this version does not know offers
-	// no account at all.
+	// no account at all. ACC-222: nor does one of kind rdp, whose session is
+	// lent whichever account of its library is free.
 	sshTarget := func(change func(*accessv1.AccessTarget)) *accessv1.AccessTarget {
 		tg := target(true, 1, "1h")
 		tg.Spec.Kind, tg.Spec.Pod, tg.Spec.SSH = accessv1.KindSSH, nil, &accessv1.SSHTarget{Host: "192.0.2.10", Principals: []string{"ops", "deploy"}}
@@ -131,8 +132,10 @@ func TestPhaseRules(t *testing.T) {
 		"ssh: an account not a principal":     {as("root"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 		"ssh: no account":                     {as(""), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 		"ssh: no ssh block":                   {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.SSH = nil }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
-		"an unknown kind: an account":         {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "rdp" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
-		"an unknown kind: no account":         {as(""), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "rdp" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"an unknown kind: an account":         {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "vnc" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"an unknown kind: no account":         {as(""), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "vnc" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"rdp: no account":                     {as(""), rdpTarget(), t0, accessv1.PhaseActive, ""},
+		"rdp: an account of its library":      {as("svc-desk-1"), rdpTarget(), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 		"database: ro on an ro target":        {as(accessv1.ModeReadOnly), dbTarget(accessv1.ModeReadOnly), t0, accessv1.PhaseActive, ""},
 		"database: rw on an ro target":        {as(accessv1.ModeReadWrite), dbTarget(accessv1.ModeReadOnly), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 		"database: rw on an ro and rw target": {as(accessv1.ModeReadWrite), dbTarget(accessv1.ModeReadOnly, accessv1.ModeReadWrite), t0, accessv1.PhaseActive, ""},

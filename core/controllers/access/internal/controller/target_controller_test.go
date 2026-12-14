@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -123,14 +125,23 @@ type targetRig struct {
 	roles                *fakeRoles
 	createErr, updateErr error
 	creates, updates     int
+	// listErr fails each read of a ConfigMap (the list of accounts).
+	listErr error
 }
 
 func newTargetRig(t *testing.T, objs ...client.Object) *targetRig {
 	t.Helper()
 	rig := &targetRig{roles: &fakeRoles{}}
+	objs = append([]client.Object{accountsMap("acme: [svc-desk-1, svc-desk-2]")}, objs...)
 	rig.c = fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).
 		WithStatusSubresource(&accessv1.AccessTarget{}).
 		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, list := obj.(*corev1.ConfigMap); list && rig.listErr != nil {
+					return rig.listErr
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				rig.creates++
 				if rig.createErr != nil {
@@ -162,6 +173,25 @@ func newTargetRig(t *testing.T, objs ...client.Object) *targetRig {
 	rig.r = &TargetReconciler{Client: rig.c, Reader: apiCopy{rig.c}, SessionNamespace: "guacamole",
 		DeniedNamespaces: []string{"openbao", "kube-system", "flux-system", "guacamole"}, Roles: rig.roles}
 	return rig
+}
+
+// accountsMap is the ConfigMap of the list raw, in the controller's namespace.
+func accountsMap(raw string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "guacamole", Name: AccountsConfigMap}, Data: map[string]string{AccountsKey: raw}}
+}
+
+// setList stores raw as the list of accounts, or removes its ConfigMap when
+// raw is empty; the counts of writes stay those of the controller.
+func (rig *targetRig) setList(t *testing.T, raw string) {
+	t.Helper()
+	err := rig.c.Delete(context.Background(), accountsMap(""))
+	if err == nil && raw != "" {
+		err = rig.c.Create(context.Background(), accountsMap(raw))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.creates = 0
 }
 
 // reconcile reconciles the target once and returns it after the pass, or nil
@@ -308,23 +338,62 @@ var wantPayload = map[string]any{
 	"default_extensions": map[string]string{"permit-pty": ""}, "allowed_extensions": "permit-pty", "allowed_critical_options": "",
 }
 
+// rdpTarget is acme/desk of kind rdp, lending svc-desk-1 and svc-desk-2.
+func rdpTarget() *accessv1.AccessTarget {
+	tg := target(true, 1, "55m")
+	tg.Name, tg.Generation = "desk", 2
+	tg.Spec.Kind, tg.Spec.Pod = accessv1.KindRDP, nil
+	tg.Spec.RDP = &accessv1.RDPTarget{Host: "192.0.2.20", Domain: "ACME", Library: []string{"svc-desk-1", "svc-desk-2"}}
+	return tg
+}
+
+// wantLibrary is the library set of acme/desk; only its holder checks it in.
+var wantLibrary = map[string]any{
+	"service_account_names": []string{"svc-desk-1", "svc-desk-2"}, "ttl": "55m", "max_ttl": "55m", "disable_check_in_enforcement": false,
+}
+
+// homeCase is, for one kind, a target and what it holds in OpenBao, and how to
+// make it invalid with the sentence that says so.
+type homeCase struct {
+	kind, prefix, what, finalizer, written, invalid string
+	target                                          func() *accessv1.AccessTarget
+	invalidate                                      func(*accessv1.AccessTarget)
+	payload                                         any
+}
+
+var homeCases = []homeCase{
+	{"ssh", "ssh/roles/", "role", "access.openova.io/ssh-role", "signs user certificates of 5 minutes for ops, deploy",
+		"spec.ssh.principals: Required value: a target of kind ssh names at least one account",
+		sshTarget, func(tg *accessv1.AccessTarget) { tg.Spec.SSH.Principals = nil }, wantPayload},
+	{"rdp", "ldap/library/", "library set", "access.openova.io/ldap-library",
+		"lends each session one free account of svc-desk-1, svc-desk-2, checked out for 55 minutes at most",
+		"spec.rdp.library: Required value: a target of kind rdp names at least one account",
+		rdpTarget, func(tg *accessv1.AccessTarget) { tg.Spec.RDP.Library = nil }, wantLibrary},
+}
+
+// path is the OpenBao path of the home of tg.
+func (k homeCase) path(tg *accessv1.AccessTarget) string {
+	return k.prefix + "acc." + tg.Namespace + "." + tg.Name
+}
+
 // cond is the status, reason and message of one condition.
 type cond struct{ status, reason, message string }
 
-// TestTargetSSH_EveryCombination: a target of kind ssh in every combination
-// of its namespace allowed, its spec valid, its finalizer on before the pass,
-// and the service-account create, the finalizer patch, the role write and
-// the role removal each succeeding or failing. Only an allowed, valid target
-// holds its role: the finalizer is stored after the role is written, never
-// when the write fails, the role has the payload above, and the status names
-// it. A refused or invalid
-// target has a role written before removed, and names none. The service
-// account is in the target's namespace. Every failure is a False condition
-// whose message is a sentence, and an error of the pass; Ready carries the
-// first False condition, or every message when all hold.
-func TestTargetSSH_EveryCombination(t *testing.T) {
-	names := []string{"namespace allowed", "spec valid", "finalizer on", "service account created", "finalizer stored", "role written", "role removed"}
+// TestTargetHome_EveryCombination: each kind in every combination of names.
+// Only an allowed, valid target holds its home (finalizer after the write,
+// never on a failed one); a refused or invalid one has it removed. Every
+// failure is a False condition and an error; Ready carries the first one.
+func TestTargetHome_EveryCombination(t *testing.T) {
+	names := []string{"namespace allowed", "spec valid", "finalizer on", "service account created", "finalizer stored", "home written", "home removed"}
 	all := 1<<len(names) - 1
+	for _, k := range homeCases {
+		everyCombination(t, k, names, all)
+	}
+}
+
+// everyCombination runs the cells of TestTargetHome_EveryCombination for k.
+func everyCombination(t *testing.T, k homeCase, names []string, all int) {
+	t.Helper()
 	for cell := range all + 1 {
 		on := func(i int) bool { return cell&(1<<i) != 0 }
 		refuse := func(i int, what string) error {
@@ -333,29 +402,29 @@ func TestTargetSSH_EveryCombination(t *testing.T) {
 			}
 			return errors.New("the " + what + " was refused")
 		}
-		tg := sshTarget()
+		tg := k.target()
 		if !on(0) {
 			tg.Namespace = "openbao"
 		}
 		if !on(1) {
-			tg.Spec.SSH.Principals = nil
+			k.invalidate(tg)
 		}
 		if on(2) {
-			tg.Finalizers, tg.Status.OpenbaoRole = []string{SSHRoleFinalizer}, "acc."+tg.Namespace+".shell"
+			tg.Finalizers, tg.Status.OpenbaoRole = []string{k.finalizer}, "acc."+tg.Namespace+"."+tg.Name
 		}
 		rig := newTargetRig(t, tg)
 		rig.createErr, rig.updateErr = refuse(3, "create"), refuse(4, "update")
 		rig.roles.writeErr, rig.roles.deleteErr = refuse(5, "write"), refuse(6, "removal")
 		got, err := rig.reconcile(t, client.ObjectKeyFromObject(tg))
 		if got == nil {
-			t.Fatalf("cell %07b: the target is gone", cell)
+			t.Fatalf("%s cell %07b: the target is gone", k.kind, cell)
 		}
 
-		path, allowed, valid := "ssh/roles/acc."+tg.Namespace+".shell", on(0), on(1)
+		path, allowed, valid := k.path(tg), on(0), on(1)
 		sa, sentences := cond{"True", "Present", "service account acme/access-session exists"}, []string{}
 		switch {
 		case !allowed:
-			sa = cond{"False", "NamespaceNotAllowed", "a target of kind ssh may not be in namespace openbao (access.session.deniedTargetNamespaces)"}
+			sa = cond{"False", "NamespaceNotAllowed", "a target of kind " + k.kind + " may not be in namespace openbao (access.session.deniedTargetNamespaces)"}
 		case !on(3):
 			sa = cond{"False", "ServiceAccountWriteFailed", "create service account acme/access-session: the create was refused"}
 			sentences = append(sentences, sa.message)
@@ -366,13 +435,13 @@ func TestTargetSSH_EveryCombination(t *testing.T) {
 			calls, role = []string{"write " + path}, cond{"False", "RoleWriteFailed", "the write was refused"}
 		case allowed && valid && !on(2) && !on(4):
 			calls, updates = []string{"write " + path}, 1
-			role = cond{"False", "RoleWriteFailed", "add the finalizer access.openova.io/ssh-role after the OpenBao role " + path + " was written: the update was refused"}
+			role = cond{"False", "RoleWriteFailed", "add the finalizer " + k.finalizer + " after the OpenBao " + k.what + " " + path + " was written: the update was refused"}
 		case allowed && valid:
-			calls, finalizer, named = []string{"write " + path}, true, "acc.acme.shell"
+			calls, finalizer, named = []string{"write " + path}, true, "acc.acme."+tg.Name
 			updates = map[bool]int{false: 1}[on(2)]
-			role = cond{"True", "Written", "OpenBao role " + path + " signs user certificates of 5 minutes for ops, deploy"}
+			role = cond{"True", "Written", "OpenBao " + k.what + " " + path + " " + k.written}
 		default:
-			role = cond{"False", "Invalid", "the target is not valid, so it holds no OpenBao role: spec.ssh.principals: Required value: a target of kind ssh names at least one account"}
+			role = cond{"False", "Invalid", "the target is not valid, so it holds no OpenBao " + k.what + ": " + k.invalid}
 			if !allowed {
 				role = cond{"False", "NamespaceNotAllowed", sa.message}
 			}
@@ -401,7 +470,7 @@ func TestTargetSSH_EveryCombination(t *testing.T) {
 		for typ, want := range map[string]cond{accessv1.ConditionServiceAccountReady: sa, accessv1.ConditionRoleReady: role, accessv1.ConditionReady: ready} {
 			c := condition(t, *got, typ)
 			if string(c.Status) != want.status || c.Reason != want.reason || c.Message != want.message || c.ObservedGeneration != 2 {
-				t.Errorf("cell %07b of %v: condition %s is %s %s %q at %d; want %s %s %q at 2", cell, names, typ, c.Status, c.Reason, c.Message, c.ObservedGeneration,
+				t.Errorf("%s cell %07b of %v: condition %s is %s %s %q at %d; want %s %s %q at 2", k.kind, cell, names, typ, c.Status, c.Reason, c.Message, c.ObservedGeneration,
 					want.status, want.reason, want.message)
 			}
 		}
@@ -409,75 +478,241 @@ func TestTargetSSH_EveryCombination(t *testing.T) {
 		for _, s := range sentences {
 			errOK = errOK && strings.Contains(err.Error(), s)
 		}
-		if !errOK || !slices.Equal(rig.roles.calls, calls) || controllerutil.ContainsFinalizer(got, SSHRoleFinalizer) != finalizer || got.Status.OpenbaoRole != named ||
+		if !errOK || !slices.Equal(rig.roles.calls, calls) || controllerutil.ContainsFinalizer(got, k.finalizer) != finalizer || got.Status.OpenbaoRole != named ||
 			rig.updates != updates || rig.creates != creates || (saErr == nil) != (allowed && on(3)) || got.Status.ObservedGeneration != 2 {
-			t.Errorf("cell %07b of %v: error %v, calls %v, finalizers %v, role %q, updates %d, creates %d, account %v; want the sentences %q, %v, finalizer %v, %q, %d, %d",
-				cell, names, err, rig.roles.calls, got.Finalizers, got.Status.OpenbaoRole, rig.updates, rig.creates, saErr, sentences, calls, finalizer, named, updates, creates)
+			t.Errorf("%s cell %07b of %v: error %v, calls %v, finalizers %v, home %q, updates %d, creates %d, account %v; want the sentences %q, %v, finalizer %v, %q, %d, %d",
+				k.kind, cell, names, err, rig.roles.calls, got.Finalizers, got.Status.OpenbaoRole, rig.updates, rig.creates, saErr, sentences, calls, finalizer, named, updates, creates)
 		}
-		if len(calls) == 1 && strings.HasPrefix(calls[0], "write ") && !reflect.DeepEqual(rig.roles.payload, wantPayload) {
-			t.Errorf("cell %07b: the role written is %v; want %v", cell, rig.roles.payload, wantPayload)
+		if len(calls) == 1 && strings.HasPrefix(calls[0], "write ") && !reflect.DeepEqual(rig.roles.payload, k.payload) {
+			t.Errorf("%s cell %07b: the %s written is %v; want %v", k.kind, cell, k.what, rig.roles.payload, k.payload)
 		}
 	}
 }
 
-// TestTargetSSH_EveryPassWritesTheRole: the role is written again on every
-// pass, so one changed or removed in OpenBao is put back at the target's next
-// pass (an event of the target; there is no timer); the finalizer is stored
-// once, and a pass that changes nothing leaves the status as it was.
-func TestTargetSSH_EveryPassWritesTheRole(t *testing.T) {
-	tg := sshTarget()
-	rig := newTargetRig(t, tg)
-	key := client.ObjectKeyFromObject(tg)
-	first, err := rig.reconcile(t, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := rig.reconcile(t, key)
-	want := []string{"write ssh/roles/acc.acme.shell", "write ssh/roles/acc.acme.shell"}
-	if err != nil || !slices.Equal(rig.roles.calls, want) || rig.updates != 1 || second.ResourceVersion != first.ResourceVersion ||
-		condition(t, *second, accessv1.ConditionReady).Status != metav1.ConditionTrue {
-		t.Fatalf("two passes: %v, calls %v, updates %d, resource version %s then %s; want %v, one update, the status unchanged and Ready",
-			err, rig.roles.calls, rig.updates, first.ResourceVersion, second.ResourceVersion, want)
-	}
-}
-
-// TestTargetSSH_Deleted: a deleted target with the finalizer has its role
-// removed, then the finalizer, and is gone; a removal that fails keeps the
-// finalizer and is an error naming the role and the target, as is a
-// finalizer that cannot be removed. A deleted target without the finalizer
-// is left to its other finalizers, and OpenBao is not called.
-func TestTargetSSH_Deleted(t *testing.T) {
-	const path = "ssh/roles/acc.acme.shell"
-	for _, c := range []struct {
-		name                 string
-		finalizers           []string
-		deleteErr, updateErr error
-		calls                []string
-		gone                 bool
-		left                 []string
-		sentence             string
-	}{
-		{"the role removed", []string{SSHRoleFinalizer}, nil, nil, []string{"delete " + path}, true, nil, ""},
-		{"the removal refused", []string{SSHRoleFinalizer}, errors.New("DELETE ssh/roles/acc.acme.shell answered 403"), nil, []string{"delete " + path}, false,
-			[]string{SSHRoleFinalizer}, "remove the OpenBao role ssh/roles/acc.acme.shell of the deleted target acme/shell: DELETE ssh/roles/acc.acme.shell answered 403"},
-		{"the finalizer kept by the API", []string{SSHRoleFinalizer}, nil, errors.New("the update was refused"), []string{"delete " + path}, false,
-			[]string{SSHRoleFinalizer}, "the update was refused"},
-		{"another finalizer alone", []string{"example.org/other"}, nil, nil, []string{}, false, []string{"example.org/other"}, ""},
-		{"another finalizer beside it", []string{"example.org/other", SSHRoleFinalizer}, nil, nil, []string{"delete " + path}, false, []string{"example.org/other"}, ""},
-	} {
-		tg := sshTarget()
-		now := metav1.Now()
-		tg.DeletionTimestamp, tg.Finalizers = &now, c.finalizers
+// TestTargetHome_EveryPassWritesIt: every pass writes the home again; the
+// finalizer is stored once and an unchanged pass leaves the status as it was.
+func TestTargetHome_EveryPassWritesIt(t *testing.T) {
+	for _, k := range homeCases {
+		tg := k.target()
 		rig := newTargetRig(t, tg)
-		rig.roles.deleteErr, rig.updateErr = c.deleteErr, c.updateErr
-		got, err := rig.reconcile(t, client.ObjectKeyFromObject(tg))
-		left := []string(nil)
-		if got != nil {
-			left = got.Finalizers
+		key := client.ObjectKeyFromObject(tg)
+		first, err := rig.reconcile(t, key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if (got == nil) != c.gone || !slices.Equal(left, c.left) || !slices.Equal(rig.roles.calls, c.calls) || (err == nil) != (c.sentence == "") ||
-			err != nil && err.Error() != c.sentence || len(rig.roles.calls) > 0 && rig.roles.payload != nil {
-			t.Errorf("%s: gone %v, finalizers %v, calls %v, error %v; want gone %v, %v, %v, %q", c.name, got == nil, left, rig.roles.calls, err, c.gone, c.left, c.calls, c.sentence)
+		second, err := rig.reconcile(t, key)
+		want := []string{"write " + k.path(tg), "write " + k.path(tg)}
+		if err != nil || !slices.Equal(rig.roles.calls, want) || rig.updates != 1 || second.ResourceVersion != first.ResourceVersion ||
+			condition(t, *second, accessv1.ConditionReady).Status != metav1.ConditionTrue {
+			t.Fatalf("%s, two passes: %v, calls %v, updates %d, resource version %s then %s; want %v, one update, the status unchanged and Ready",
+				k.kind, err, rig.roles.calls, rig.updates, first.ResourceVersion, second.ResourceVersion, want)
+		}
+	}
+}
+
+// TestTargetHome_Deleted: a deleted target loses its home, then the finalizer;
+// a failed removal keeps the finalizer and is an error naming both. Without
+// the finalizer OpenBao is not called.
+func TestTargetHome_Deleted(t *testing.T) {
+	for _, k := range homeCases {
+		path, fin, name := k.path(k.target()), k.finalizer, "acme/"+k.target().Name
+		for _, c := range []struct {
+			name                 string
+			finalizers           []string
+			deleteErr, updateErr error
+			calls                []string
+			gone                 bool
+			left                 []string
+			sentence             string
+		}{
+			{"the home removed", []string{fin}, nil, nil, []string{"delete " + path}, true, nil, ""},
+			{"the removal refused", []string{fin}, errors.New("DELETE " + path + " answered 403"), nil, []string{"delete " + path}, false,
+				[]string{fin}, "remove the OpenBao " + k.what + " " + path + " of the deleted target " + name + ": DELETE " + path + " answered 403"},
+			{"the finalizer kept by the API", []string{fin}, nil, errors.New("the update was refused"), []string{"delete " + path}, false,
+				[]string{fin}, "the update was refused"},
+			{"another finalizer alone", []string{"example.org/other"}, nil, nil, []string{}, false, []string{"example.org/other"}, ""},
+			{"another finalizer beside it", []string{"example.org/other", fin}, nil, nil, []string{"delete " + path}, false, []string{"example.org/other"}, ""},
+		} {
+			tg := k.target()
+			now := metav1.Now()
+			tg.DeletionTimestamp, tg.Finalizers = &now, c.finalizers
+			rig := newTargetRig(t, tg)
+			rig.roles.deleteErr, rig.updateErr = c.deleteErr, c.updateErr
+			got, err := rig.reconcile(t, client.ObjectKeyFromObject(tg))
+			left := []string(nil)
+			if got != nil {
+				left = got.Finalizers
+			}
+			if (got == nil) != c.gone || !slices.Equal(left, c.left) || !slices.Equal(rig.roles.calls, c.calls) || (err == nil) != (c.sentence == "") ||
+				err != nil && err.Error() != c.sentence || len(rig.roles.calls) > 0 && rig.roles.payload != nil {
+				t.Errorf("%s, %s: gone %v, finalizers %v, calls %v, error %v; want gone %v, %v, %v, %q", k.kind, c.name, got == nil, left, rig.roles.calls, err, c.gone, c.left, c.calls, c.sentence)
+			}
+		}
+	}
+}
+
+// notAllowed is the message of a target of acme refused the account a.
+func notAllowed(a string) string {
+	return "namespace acme may not lend the account " + a + ": it is not on the namespace's list (access.rdp.accounts), so the target holds no OpenBao library set"
+}
+
+// TestTargetAccounts_Listed: a set is written only when its own namespace's
+// list names each account, in any case; otherwise AccountNotAllowed, no call.
+func TestTargetAccounts_Listed(t *testing.T) {
+	for _, c := range []struct {
+		name, list string
+		library    []string
+		calls      []string
+		reason     string
+		message    string
+	}{
+		{"listed in another case", "acme: [SVC-DESK-1, svc-desk-2]", []string{"svc-desk-1", "Svc-Desk-2"}, []string{"write ldap/library/acc.acme.desk"}, "Present", ""},
+		{"a name that is a number, read as its text", "acme: [svc-desk-1, 123]", []string{"svc-desk-1", "123"}, []string{"write ldap/library/acc.acme.desk"}, "Present", ""},
+		{"one unlisted", "acme: [svc-desk-1]", nil, nil, "AccountNotAllowed", notAllowed("svc-desk-2")},
+		{"listed for another namespace alone", "acme: [svc-desk-1]\nbeta: [svc-desk-2]", nil, nil, "AccountNotAllowed", notAllowed("svc-desk-2")},
+		{"the default empty list", "{}", nil, nil, "AccountNotAllowed", notAllowed("svc-desk-1")},
+	} {
+		tg := rdpTarget()
+		if c.library != nil {
+			tg.Spec.RDP.Library = c.library
+		}
+		rig := newTargetRig(t, tg)
+		rig.setList(t, c.list)
+		got, err := rig.reconcile(t, client.ObjectKeyFromObject(tg))
+		r := condition(t, *got, accessv1.ConditionReady)
+		if err != nil || !slices.Equal(rig.roles.calls, c.calls) || r.Reason != c.reason || c.message != "" && r.Message != c.message {
+			t.Errorf("%s: error %v, calls %v, Ready %s %q; want %v, %s %q", c.name, err, rig.roles.calls, r.Reason, r.Message, c.calls, c.reason, c.message)
+		}
+	}
+}
+
+// TestTargetAccounts_Watch: a change of the list's ConfigMap, and of no other,
+// sends each target of kind rdp, of any namespace, for a pass.
+func TestTargetAccounts_Watch(t *testing.T) {
+	beta := rdpTarget()
+	beta.Namespace = "beta"
+	rig := newTargetRig(t, rdpTarget(), sshTarget(), beta)
+	var got []string
+	for _, q := range rig.r.rdpTargets(context.Background(), accountsMap("")) {
+		got = append(got, q.String())
+	}
+	slices.Sort(got)
+	if want := []string{"acme/desk", "beta/desk"}; !slices.Equal(got, want) {
+		t.Errorf("a change of the list sends %v; want %v", got, want)
+	}
+	other, elsewhere := accountsMap(""), accountsMap("")
+	other.Name, elsewhere.Namespace = "access-review-rules", "acme"
+	if !rig.r.isAccounts(accountsMap("")) || rig.r.isAccounts(other) || rig.r.isAccounts(elsewhere) {
+		t.Errorf("the watch takes the list %v, another name %v, another namespace %v; want only the list",
+			rig.r.isAccounts(accountsMap("")), rig.r.isAccounts(other), rig.r.isAccounts(elsewhere))
+	}
+}
+
+// TestTargetAccounts_ListChanged: an account of a Ready target taken off the
+// list, the list's ConfigMap removed, or an entry that is not a list of names
+// (an empty list) sends the target for a pass, which refuses it and deletes
+// its set without an error.
+func TestTargetAccounts_ListChanged(t *testing.T) {
+	for list, off := range map[string]string{"acme: [svc-desk-1]": "svc-desk-2", "": "svc-desk-1", "acme: svc-desk-1": "svc-desk-1", "acme: [svc-desk-1, [svc-desk-2]]": "svc-desk-1"} {
+		tg := rdpTarget()
+		rig := newTargetRig(t, tg)
+		key := client.ObjectKeyFromObject(tg)
+		if got, err := rig.reconcile(t, key); err != nil || got.Status.OpenbaoRole == "" {
+			t.Fatalf("first pass: %v, set %q; want the set written", err, got.Status.OpenbaoRole)
+		}
+		rig.setList(t, list)
+		if q := rig.r.rdpTargets(context.Background(), accountsMap("")); len(q) != 1 || q[0].NamespacedName != key {
+			t.Errorf("the change sends %v; want %s", q, key)
+		}
+		got, err := rig.reconcile(t, key)
+		r := condition(t, *got, accessv1.ConditionReady)
+		want := []string{"write ldap/library/acc.acme.desk", "delete ldap/library/acc.acme.desk"}
+		if err != nil || r.Reason != "AccountNotAllowed" || r.Message != notAllowed(off) || !slices.Equal(rig.roles.calls, want) || got.Status.OpenbaoRole != "" {
+			t.Errorf("list %q: %v, Ready %s %q, calls %v, set %q; want AccountNotAllowed for %s, %v, none", list, err, r.Reason, r.Message, rig.roles.calls, got.Status.OpenbaoRole, off, want)
+		}
+	}
+}
+
+// TestTargetAccounts_ReadError: a read of the list that fails other than by
+// its absence returns the error and changes nothing (no PUT, no DELETE, the set
+// and conditions as they were, a target with no set not Ready) but
+// AccountListRead, which names the error until a pass reads the list.
+func TestTargetAccounts_ReadError(t *testing.T) {
+	for _, readErr := range []error{
+		apierrors.NewForbidden(corev1.Resource("configmaps"), AccountsConfigMap, errors.New("access denied")),
+		apierrors.NewTimeoutError("the read of the list timed out", 1),
+		errors.New("dial tcp 10.0.0.1:443: connect: connection refused"),
+	} {
+		tg := rdpTarget()
+		rig := newTargetRig(t, tg)
+		key := client.ObjectKeyFromObject(tg)
+		rig.listErr = readErr
+		if got, err := rig.reconcile(t, key); !errors.Is(err, readErr) || rig.roles.calls != nil || meta.IsStatusConditionTrue(got.Status.Conditions, accessv1.ConditionReady) {
+			t.Errorf("%v, no set yet: error %v, calls %v, conditions %+v; want the error, no call, not Ready", readErr, err, rig.roles.calls, got.Status.Conditions)
+		}
+		rig.listErr = nil
+		first, err := rig.reconcile(t, key)
+		if err != nil || first.Status.OpenbaoRole == "" || meta.FindStatusCondition(first.Status.Conditions, "AccountListRead") != nil {
+			t.Fatalf("%v, then a read: error %v, set %q, conditions %+v; want the set, no AccountListRead", readErr, err, first.Status.OpenbaoRole, first.Status.Conditions)
+		}
+		rig.listErr = readErr
+		got, err := rig.reconcile(t, key)
+		c := meta.FindStatusCondition(got.Status.Conditions, "AccountListRead")
+		was := slices.DeleteFunc(slices.Clone(got.Status.Conditions), func(c metav1.Condition) bool { return c.Type == "AccountListRead" })
+		want := []string{"write ldap/library/acc.acme.desk"}
+		if !errors.Is(err, readErr) || !slices.Equal(rig.roles.calls, want) || got.Status.OpenbaoRole != first.Status.OpenbaoRole ||
+			!equality.Semantic.DeepEqual(was, first.Status.Conditions) || c == nil || c.Status != metav1.ConditionFalse || c.Reason != "ReadFailed" || !strings.HasSuffix(c.Message, ": "+readErr.Error()) {
+			t.Errorf("%v: error %v, calls %v, conditions %+v; want the error, %v, the conditions as they were, AccountListRead False ReadFailed naming it", readErr, err, rig.roles.calls, got.Status.Conditions, want)
+		}
+	}
+}
+
+// TestParseAccounts_OneNamespacePerAccount: an account listed for two
+// namespaces, in any case, is refused; listed twice for one, it is not.
+func TestParseAccounts_OneNamespacePerAccount(t *testing.T) {
+	if _, err := ParseAccounts([]byte("acme: [svc-a, SVC-A]\n")); err != nil {
+		t.Errorf("one namespace: %v; want none", err)
+	}
+	_, err := ParseAccounts([]byte("acme: [svc-a]\nbeta: [SVC-A]\n"))
+	if want := "the account SVC-A is listed for namespace acme and namespace beta; an account may be lent by one namespace only"; err == nil || err.Error() != want {
+		t.Errorf("two namespaces: %v; want %q", err, want)
+	}
+}
+
+// TestTargetAccounts_InUse: an account another target's set holds, in any
+// case, gives AccountInUse and a pass a minute later; of two holders the older
+// keeps its set and the younger's is deleted.
+func TestTargetAccounts_InUse(t *testing.T) {
+	holder, second := rdpTarget(), rdpTarget()
+	second.Name, second.Spec.RDP.Library, second.CreationTimestamp = "desk-2", []string{"SVC-DESK-2"}, metav1.Unix(200, 0)
+	holder.CreationTimestamp, holder.Finalizers, holder.Status.OpenbaoRole = metav1.Unix(100, 0), []string{LibraryFinalizer}, "acc.acme.desk"
+	inUse := "the account SVC-DESK-2 is held by the library set of target desk of this namespace, so this target holds none"
+	for _, c := range []struct {
+		name    string
+		both    bool
+		tg      *accessv1.AccessTarget
+		calls   []string
+		reason  string
+		requeue time.Duration
+	}{
+		{"a second target", false, second, nil, "AccountInUse", time.Minute},
+		{"both hold, the younger", true, second, []string{"delete ldap/library/acc.acme.desk-2"}, "AccountInUse", time.Minute},
+		{"both hold, the older", true, holder, []string{"write ldap/library/acc.acme.desk"}, "Present", 0},
+	} {
+		s := second.DeepCopy()
+		if c.both {
+			s.Finalizers, s.Status.OpenbaoRole = []string{LibraryFinalizer}, "acc.acme.desk-2"
+		}
+		rig := newTargetRig(t, holder.DeepCopy(), s)
+		key := client.ObjectKeyFromObject(c.tg)
+		res, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+		var got accessv1.AccessTarget
+		if gerr := rig.c.Get(context.Background(), key, &got); gerr != nil {
+			t.Fatal(gerr)
+		}
+		r := condition(t, got, accessv1.ConditionReady)
+		if err != nil || res.RequeueAfter != c.requeue || r.Reason != c.reason || c.requeue > 0 && r.Message != inUse || !slices.Equal(rig.roles.calls, c.calls) {
+			t.Errorf("%s: %v, again after %v, Ready %s %q, calls %v; want after %v, %s, %v", c.name, err, res.RequeueAfter, r.Reason, r.Message, rig.roles.calls, c.requeue, c.reason, c.calls)
 		}
 	}
 }

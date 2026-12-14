@@ -21,6 +21,10 @@ const (
 	// session's own sidecar holds a dynamic user that the OpenBao database
 	// engine issues for the session's mode (ACC-132).
 	KindDatabase = "database"
+	// KindRDP is a Windows machine entered over RDP as a directory account
+	// that the OpenBao LDAP engine checks out of the target's library for the
+	// session alone (ACC-222).
+	KindRDP = "rdp"
 )
 
 // The database engines and the modes of a target of kind database.
@@ -35,12 +39,17 @@ const (
 // login to OpenBao that lives one hour, so the session ends before that login does.
 const DatabaseMaxDuration = 55 * time.Minute
 
+// RDPMaxDuration is the longest window and session a target of kind rdp
+// allows: a session's pod checks its account out once, for 55 minutes, under a
+// login to OpenBao of 55 minutes, so the session ends before the check-out does.
+const RDPMaxDuration = 55 * time.Minute
+
 // Condition types of an AccessTarget.
 const (
 	ConditionReady               = "Ready"
 	ConditionServiceAccountReady = "ServiceAccountReady"
-	// ConditionRoleReady: the OpenBao role that issues the
-	// target's credentials is written (kind ssh).
+	// ConditionRoleReady: the OpenBao role that issues the target's
+	// credentials is written (kind ssh), or its account library (kind rdp).
 	ConditionRoleReady = "CredentialRoleReady"
 )
 
@@ -76,7 +85,30 @@ type AccessTargetSpec struct {
 	Pod         *PodTarget      `json:"pod,omitempty"`
 	SSH         *SSHTarget      `json:"ssh,omitempty"`
 	Database    *DatabaseTarget `json:"database,omitempty"`
+	RDP         *RDPTarget      `json:"rdp,omitempty"`
 	Policy      TargetPolicy    `json:"policy,omitempty"`
+}
+
+// RDPTarget names a Windows machine, its directory domain and the directory
+// accounts the target's library holds. A session checks one free account out
+// of the library, for itself alone, and the account is checked in, its
+// password changed, when the session's login to OpenBao is revoked.
+type RDPTarget struct {
+	Host    string   `json:"host"`
+	Port    int32    `json:"port,omitempty"`
+	Domain  string   `json:"domain"`
+	Library []string `json:"library"`
+}
+
+// DefaultRDPPort is the port the definition gives rdp.port when it is absent.
+const DefaultRDPPort = 3389
+
+// RDPPort returns the target's port, or DefaultRDPPort when it is absent.
+func (r *RDPTarget) RDPPort() int32 {
+	if r.Port == 0 {
+		return DefaultRDPPort
+	}
+	return r.Port
 }
 
 // DatabaseTarget names a database of a CloudNativePG cluster in the target's
@@ -219,7 +251,8 @@ const AnnotationApprovalForced = "access.openova.io/approval-forced"
 type AccessTargetStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// OpenbaoRole is the OpenBao SSH role that signs the target's
-	// certificates (kind ssh), once written.
+	// certificates (kind ssh), or the library set that checks its accounts
+	// out (kind rdp), once written.
 	OpenbaoRole string             `json:"openbaoRole,omitempty"`
 	Conditions  []metav1.Condition `json:"conditions,omitempty"`
 }
@@ -298,12 +331,14 @@ func (t *AccessTarget) BreakGlassAllowed() bool {
 }
 
 // OffersAccount reports whether a grant or a session may name account on the
-// target: a target of kind pod offers no account, one of kind ssh offers its
-// principals and one of kind database its modes, and a grant or session on
-// either names one of them; a kind this version does not know offers nothing.
+// target: a target of kind pod offers no account, nor does one of kind rdp,
+// whose session is given whichever account of its library is free; one of
+// kind ssh offers its principals and one of kind database its modes, and a
+// grant or session on either names one of them; a kind this version does not
+// know offers nothing.
 func (t *AccessTarget) OffersAccount(account string) bool {
 	switch t.Spec.Kind {
-	case KindPod:
+	case KindPod, KindRDP:
 		return account == ""
 	case KindSSH:
 		return t.Spec.SSH != nil && t.Spec.SSH.Allows(account)
@@ -413,6 +448,11 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 		d := *in.Spec.Database
 		d.Modes = slices.Clone(d.Modes)
 		out.Spec.Database = &d
+	}
+	if in.Spec.RDP != nil {
+		r := *in.Spec.RDP
+		r.Library = slices.Clone(r.Library)
+		out.Spec.RDP = &r
 	}
 	if r := in.Spec.Policy.Approval.Required; r != nil {
 		v := *r
@@ -573,8 +613,8 @@ const (
 	RecordingSealed           = "sealed"
 	RecordingFailed           = "failed"
 	ConditionRecordingHealthy = "RecordingHealthy"
-	// ConditionRevoked is True once the OpenBao token of a database session
-	// (status.tokenAccessor) is revoked at its close (ACC-132).
+	// ConditionRevoked is True once the OpenBao token of a database or rdp
+	// session (status.tokenAccessor) is revoked at its close (ACC-132, ACC-222).
 	ConditionRevoked = "Revoked"
 )
 
@@ -632,8 +672,9 @@ type AccessSessionStatus struct {
 	PodRef       *PodRef    `json:"podRef,omitempty"`
 	PodIP        string     `json:"podIP,omitempty"`
 	CredentialID string     `json:"credentialID,omitempty"`
-	// TokenAccessor names the OpenBao token of a database session's pod
-	// (ACC-132): revoked at close, it takes the session's database user along.
+	// TokenAccessor names the OpenBao token of a database or rdp session's pod
+	// (ACC-132, ACC-222): revoked at close, it takes the session's database
+	// user along, or checks the session's directory account back in.
 	TokenAccessor string             `json:"tokenAccessor,omitempty"`
 	StartedAt     *metav1.Time       `json:"startedAt,omitempty"`
 	EndedAt       *metav1.Time       `json:"endedAt,omitempty"`

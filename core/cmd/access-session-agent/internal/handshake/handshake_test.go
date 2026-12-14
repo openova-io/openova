@@ -223,11 +223,15 @@ func TestCredentialID(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "exec-cert", cert(t, 0x0102ab, time.Now().Add(time.Hour)))
 	write(t, dir, "db-username", []byte("v-kubernet-acme.acce-8sXq2LrPzK-1763647391\n"))
+	write(t, dir, "rdp-username", []byte("svc-desk-2\n"))
+	empty := t.TempDir()
+	write(t, empty, "db-username", []byte(" \n"))
+	write(t, empty, "rdp-username", []byte("\n"))
 	pod := podConfig(0, true)
-	ssh, db, other := *pod, *pod, *pod
-	ssh.Kind, db.Kind, other.Kind = "ssh", "database", "web"
+	ssh, db, rdp, other := *pod, *pod, *pod, *pod
+	ssh.Kind, db.Kind, rdp.Kind, other.Kind = "ssh", "database", "rdp", "web"
 	for c, want := range map[*config.Config]string{pod: "01:02:ab", &ssh: "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11",
-		&db: "v-kubernet-acme.acce-8sXq2LrPzK-1763647391"} {
+		&db: "v-kubernet-acme.acce-8sXq2LrPzK-1763647391", &rdp: "svc-desk-2"} {
 		if got, err := CredentialID(c, dir); err != nil || got != want {
 			t.Errorf("kind %s: got %q, %v, want %q", c.Kind, got, err, want)
 		}
@@ -235,25 +239,34 @@ func TestCredentialID(t *testing.T) {
 	if _, err := CredentialID(&other, dir); err == nil {
 		t.Error("kind web gave a credential identifier")
 	}
-	if _, err := CredentialID(&db, t.TempDir()); err == nil {
-		t.Error("kind database without the user file gave a credential identifier")
+	for _, c := range []*config.Config{&db, &rdp} {
+		for _, d := range []string{empty, t.TempDir()} {
+			if got, err := CredentialID(c, d); err == nil {
+				t.Errorf("kind %s without its account file gave the credential identifier %q", c.Kind, got)
+			}
+		}
 	}
 }
 
-// TestTokenAccessor: kind database reports the accessor of its token, trimmed;
-// a missing or empty file is an error; the other kinds report none (ACC-132).
+// TestTokenAccessor: kinds database and rdp report the accessor of their
+// token from their own file, trimmed; a missing or empty file is an error; the
+// other kinds report none (ACC-132, ACC-222).
 func TestTokenAccessor(t *testing.T) {
 	dir, empty := t.TempDir(), t.TempDir()
 	write(t, dir, "db-accessor", []byte("Xy7.ab-3\n"))
+	write(t, dir, "rdp-accessor", []byte("Rd9.cd-4\n"))
 	write(t, empty, "db-accessor", []byte(" \n"))
-	db, pod := *podConfig(0, true), podConfig(0, true)
-	db.Kind = "database"
-	if got, err := TokenAccessor(&db, dir); err != nil || got != "Xy7.ab-3" {
-		t.Errorf("kind database: got %q, %v", got, err)
-	}
-	for _, d := range []string{empty, t.TempDir()} {
-		if got, err := TokenAccessor(&db, d); err == nil {
-			t.Errorf("kind database without an accessor gave %q", got)
+	write(t, empty, "rdp-accessor", []byte("\n"))
+	db, rdp, pod := *podConfig(0, true), *podConfig(0, true), podConfig(0, true)
+	db.Kind, rdp.Kind = "database", "rdp"
+	for c, want := range map[*config.Config]string{&db: "Xy7.ab-3", &rdp: "Rd9.cd-4"} {
+		if got, err := TokenAccessor(c, dir); err != nil || got != want {
+			t.Errorf("kind %s: got %q, %v, want %q", c.Kind, got, err, want)
+		}
+		for _, d := range []string{empty, t.TempDir()} {
+			if got, err := TokenAccessor(c, d); err == nil {
+				t.Errorf("kind %s without an accessor gave %q", c.Kind, got)
+			}
 		}
 	}
 	if got, err := TokenAccessor(pod, dir); err != nil || got != "" {

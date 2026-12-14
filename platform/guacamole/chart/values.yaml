@@ -156,6 +156,12 @@ access:
     agent:
       namespace: ""
       serviceAccount: ""
+  # The accounts each namespace may lend to its targets of kind rdp (ACC-222),
+  # namespace to exact names, in any case, e.g. acme: [svc-desk-1]; an unlisted
+  # account gives AccountNotAllowed. The default empty list FAILS CLOSED: no
+  # namespace lends an account. One listed for two namespaces fails the render.
+  rdp:
+    accounts: {}
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips
 # bootstrapOwned.enabled=true so templates/application-cr.yaml renders the

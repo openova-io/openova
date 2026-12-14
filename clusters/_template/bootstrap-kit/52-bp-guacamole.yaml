@@ -233,6 +233,11 @@ spec:
       name: platform-placement
       valuesKey: bp-guacamole.yaml
       optional: true
+    # ACC-222: access.rdp.accounts (names, no credential); absent, it is empty and fails closed.
+    - kind: ConfigMap
+      name: bp-guacamole-rdp-accounts
+      valuesKey: values.yaml
+      optional: true
   values:
     # #4885 / #4892: global.imageRegistry override seam for the step-07 cutover
     # image-registry pivot (imageRegistryPivot.additionalHRs). step-07 patches

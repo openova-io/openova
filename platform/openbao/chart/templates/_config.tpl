@@ -295,7 +295,16 @@ named acc.* and no other. ACC-132: access-binder revokes, by its accessor, the
 token of a database session's pod when the session closes; the session's
 database user is a lease of that token and is dropped with it. It looks the
 accessor up first and revokes it only when OpenBao names it a login of the role
-access-session-db, of that pod's service account and namespace. */ -}}
+access-session-db, of that pod's service account and namespace. ACC-222, with
+the directory account library (engines.ldap): access-session may check out an
+account of a library set of its own namespace (acc.<namespace>.<target>) with
+ttl 55m and no other parameter, and access-binder writes and removes the sets
+of ldap/ (the mount is the access plane's own). The binder line names one path
+segment, never a sub-path: a glob such as ldap/library/acc.* would also let the
+binder check an account out (tests/access-ldap-live.sh holds both). The session
+line also matches the set itself and its check-in: the one value of ttl keeps a
+write there from changing the set. The binder's revocation by accessor checks
+the account in. */ -}}
 {{- define "openbao.policy.access-session" -}}
 path "pki/issue/access-exec-self" {
   capabilities = ["update"]
@@ -303,6 +312,14 @@ path "pki/issue/access-exec-self" {
 {{- if .boot.ssh }}
 path "ssh/issue/acc.{{ .ns }}.*" {
   capabilities = ["update"]
+}
+{{- end }}
+{{- if .ldap }}
+path "ldap/library/acc.{{ .ns }}.*" {
+  capabilities = ["update"]
+  allowed_parameters = {
+    "ttl" = ["55m"]
+  }
 }
 {{- end }}
 {{ end -}}
@@ -326,6 +343,11 @@ path "auth/token/lookup-accessor" {
 }
 {{- if .boot.ssh }}
 path "ssh/roles/acc.*" {
+  capabilities = ["create", "update", "delete"]
+}
+{{- end }}
+{{- if .ldap }}
+path "ldap/library/+" {
   capabilities = ["create", "update", "delete"]
 }
 {{- end }}
@@ -784,7 +806,8 @@ openbao.configOps — the ordered desired state as JSON
 {{- $idNs := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}" -}}
 {{- $idSa := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}" -}}
 {{- $db := hasKey $engines "db" -}}
-{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db "pki" $pki.enabled -}}
+{{- $ldap := hasKey $engines "ldap" -}}
+{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db "ldap" $ldap "pki" $pki.enabled -}}
 {{- /* SEC-200: the namespaces whose birth Job writes shared values into the
 peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs := list -}}

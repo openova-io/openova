@@ -138,7 +138,7 @@ func TestTargetSSHRules(t *testing.T) {
 	}{
 		"kind ssh without its machine":   {map[string]any{"kind": "ssh"}, both},
 		"kind pod with a machine":        {map[string]any{"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}, "ssh": machine(nil)}, both},
-		"an unknown kind":                {map[string]any{"kind": "rdp"}, "spec.kind"},
+		"an unknown kind":                {map[string]any{"kind": "vnc"}, "spec.kind"},
 		"no host":                        {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { delete(m, "host") })}, "spec.ssh.host"},
 		"a host in upper case":           {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["host"] = "DB-1.acme.internal" })}, "spec.ssh.host"},
 		"a host with a port":             {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["host"] = "db-1:22" })}, "spec.ssh.host"},
@@ -239,6 +239,106 @@ func TestTargetDatabaseRules(t *testing.T) {
 		"no mode":                            {capped(store(func(m map[string]any) { m["modes"] = []any{} }), "55m"), "should have at least 1 items"},
 		"an unknown mode":                    {capped(store(func(m map[string]any) { m["modes"] = []any{"admin"} }), "55m"), "spec.database.modes[0]"},
 		"the same mode twice":                {capped(store(func(m map[string]any) { m["modes"] = []any{"ro", "ro"} }), "55m"), "Duplicate value"},
+	}
+	for name, c := range refused {
+		errs := k.check(target(c.spec))
+		if len(errs) == 0 {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if got := errs.ToAggregate().Error(); !strings.Contains(got, c.want) {
+			t.Errorf("%s: refused for another reason, want %q in: %s", name, c.want, got)
+		}
+	}
+}
+
+// desk is a valid rdp block; mut changes it before the target is built.
+func desk(mut func(m map[string]any)) map[string]any {
+	m := map[string]any{"host": "192.0.2.20", "port": int64(3390), "domain": "CORP", "library": []any{"svc-acc-01", "svc-acc-02"}}
+	if mut != nil {
+		mut(m)
+	}
+	return m
+}
+
+// windowed is a spec of kind rdp with the rdp block b and the maxDuration d;
+// an empty d leaves the policy out.
+func windowed(b map[string]any, d string) map[string]any {
+	spec := map[string]any{"kind": "rdp", "rdp": b}
+	if d != "" {
+		spec["policy"] = map[string]any{"maxDuration": d}
+	}
+	return spec
+}
+
+// library is n distinct accounts.
+func library(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = "svc-" + strings.Repeat("a", i+1)
+	}
+	return out
+}
+
+// TestTargetRDPRules proves each rule of the rdp block and the cap of its
+// sessions (ACC-222) can fail: a create that breaks one is refused with the
+// rule's own words, and the targets that keep every rule are accepted, so no
+// rule is dead. The cap holds a session within the 55 minutes its account is
+// checked out for.
+func TestTargetRDPRules(t *testing.T) {
+	k := readTargetSchema(t)
+	accepted := map[string]map[string]any{
+		"two accounts, capped at 55m":      windowed(desk(nil), "55m"),
+		"a DNS host and domain, 30m":       windowed(desk(func(m map[string]any) { m["host"] = "win1.corp.example"; m["domain"] = "corp.example" }), "30m"),
+		"sixteen accounts, port 1":         windowed(desk(func(m map[string]any) { m["library"] = library(16); m["port"] = int64(1) }), "55m"),
+		"an account of 20 characters":      windowed(desk(func(m map[string]any) { m["library"] = []any{"S" + strings.Repeat("a", 18) + "1"} }), "55m"),
+		"a domain of 253 characters":       windowed(desk(func(m map[string]any) { m["domain"] = strings.Repeat("A.", 126) + "B" }), "55m"),
+		"port 65535, one account, 54m59s":  windowed(desk(func(m map[string]any) { m["port"] = int64(65535); m["library"] = []any{"a"} }), "54m59s"),
+		"kind ssh keeps a window of 4h":    {"kind": "ssh", "ssh": machine(nil), "policy": map[string]any{"maxDuration": "4h"}},
+		"an account with a dot and a dash": windowed(desk(func(m map[string]any) { m["library"] = []any{"svc.acc-01_x"} }), "55m"),
+	}
+	for name, spec := range accepted {
+		if errs := k.check(target(spec)); len(errs) != 0 {
+			t.Errorf("%s: refused: %v", name, errs)
+		}
+	}
+	// The port is filled by the API server when absent.
+	noPort := windowed(desk(func(m map[string]any) { delete(m, "port") }), "55m")
+	if errs := k.check(target(noPort)); len(errs) != 0 {
+		t.Fatalf("a target with no port: refused: %v", errs)
+	}
+	if got := noPort["rdp"].(map[string]any)["port"]; got != int64(3389) {
+		t.Errorf("a target with no port: port %v (%T), want 3389", got, got)
+	}
+	both := "spec.rdp is required when spec.kind is rdp, and forbidden otherwise"
+	cap55 := "spec.policy.maxDuration must be at most 55m when spec.kind is rdp"
+	refused := map[string]struct {
+		spec map[string]any
+		want string
+	}{
+		"kind rdp without its rdp":     {map[string]any{"kind": "rdp"}, both},
+		"kind ssh with an rdp":         {map[string]any{"kind": "ssh", "ssh": machine(nil), "rdp": desk(nil)}, both},
+		"kind database with an rdp":    {map[string]any{"kind": "database", "database": store(nil), "policy": map[string]any{"maxDuration": "55m"}, "rdp": desk(nil)}, both},
+		"no policy, so the default 1h": {windowed(desk(nil), ""), cap55},
+		"a maxDuration of 55m1s":       {windowed(desk(nil), "55m1s"), cap55},
+		"a maxDuration of 1h":          {windowed(desk(nil), "1h"), cap55},
+		"no host":                      {windowed(desk(func(m map[string]any) { delete(m, "host") }), "55m"), "spec.rdp.host"},
+		"a host in upper case":         {windowed(desk(func(m map[string]any) { m["host"] = "WIN1.corp.example" }), "55m"), "spec.rdp.host"},
+		"a host with a port":           {windowed(desk(func(m map[string]any) { m["host"] = "win1:3389" }), "55m"), "spec.rdp.host"},
+		"port 0":                       {windowed(desk(func(m map[string]any) { m["port"] = int64(0) }), "55m"), "spec.rdp.port"},
+		"port 65536":                   {windowed(desk(func(m map[string]any) { m["port"] = int64(65536) }), "55m"), "spec.rdp.port"},
+		"no domain":                    {windowed(desk(func(m map[string]any) { delete(m, "domain") }), "55m"), "spec.rdp.domain"},
+		"a domain with a backslash":    {windowed(desk(func(m map[string]any) { m["domain"] = `CORP\x` }), "55m"), "spec.rdp.domain"},
+		"a domain ending on a dot":     {windowed(desk(func(m map[string]any) { m["domain"] = "corp." }), "55m"), "spec.rdp.domain"},
+		"a domain of 254 characters":   {windowed(desk(func(m map[string]any) { m["domain"] = strings.Repeat("A.", 126) + "BC" }), "55m"), "spec.rdp.domain"},
+		"no library field":             {windowed(desk(func(m map[string]any) { delete(m, "library") }), "55m"), "spec.rdp.library"},
+		"no account":                   {windowed(desk(func(m map[string]any) { m["library"] = []any{} }), "55m"), "should have at least 1 items"},
+		"seventeen accounts":           {windowed(desk(func(m map[string]any) { m["library"] = library(17) }), "55m"), "must have at most 16 items"},
+		"an account of 21 characters":  {windowed(desk(func(m map[string]any) { m["library"] = []any{"svc", "S" + strings.Repeat("a", 20)} }), "55m"), "spec.rdp.library[1]"},
+		"an account opening on a dot":  {windowed(desk(func(m map[string]any) { m["library"] = []any{".svc"} }), "55m"), "spec.rdp.library[0]"},
+		"an account with a backslash":  {windowed(desk(func(m map[string]any) { m["library"] = []any{`CORP\svc`} }), "55m"), "spec.rdp.library[0]"},
+		"the same account twice":       {windowed(desk(func(m map[string]any) { m["library"] = []any{"svc-acc-01", "svc-acc-01"} }), "55m"), "Duplicate value"},
+		"one account in two cases":     {windowed(desk(func(m map[string]any) { m["library"] = []any{"svc-a", "svc-b", "SVC-A"} }), "55m"), "spec.rdp.library names each account once, regardless of case"},
 	}
 	for name, c := range refused {
 		errs := k.check(target(c.spec))

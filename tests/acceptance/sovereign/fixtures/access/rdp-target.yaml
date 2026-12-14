@@ -1,0 +1,155 @@
+# Gate check ACC-G12, an RDP session that checks out one directory account (ACC-222), applied by
+# products/catalyst/bootstrap/ui/e2e/gate/access/acc-g12.spec.ts. The check fills in ${NAMESPACE} (acc-g12, the one
+# namespace of the check: the sovereign-admin points ldap/config at acc-g12-machine.acc-g12.svc.cluster.local:636 once,
+# so its address may not change from run to run), ${DC_IMAGE} and ${RDP_IMAGE} and applies the part machine, then the
+# part target.
+#
+# The part machine is one pod with two containers sharing the directory /sam: dc runs a Samba AD domain controller of
+# domain G12 that holds the accounts acc-g12-a and acc-g12-b and answers LDAPS on 636; rdp runs a FreeRDP shadow
+# server on 3389 that accepts NLA alone and checks a logon against the NT hashes of the file /sam/SAM. The check
+# writes that file from the domain controller's own hashes of both accounts, so a logon passes only with the name and
+# the password of ONE account: the session's name with another account's password is refused. Two policies admit,
+# the session pods of this namespace on 3389 and OpenBao on 636 (the LDAP library binds to the directory there), and a
+# third lets the session pods out to the machine on 3389.
+#
+# The part target is the target of kind rdp: its library set acc.${NAMESPACE}.g12-rdp lends each session one free
+# account of acc-g12-a and acc-g12-b. Both accounts must be on ${NAMESPACE}'s entry of the list the sovereign-admin
+# keeps (access.rdp.accounts of bp-guacamole, passed by slot 52 from ConfigMap flux-system/bp-guacamole-rdp-accounts,
+# key values.yaml): the check removes the entry, sees the target refused with AccountNotAllowed and no set, and then
+# lists the library's two accounts there, which makes the target Ready.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: acc-g12-machine
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g12-machine
+    acc-g12/part: machine
+spec:
+  automountServiceAccountToken: false
+  volumes:
+    - name: sam
+      emptyDir: {}
+  containers:
+    - name: dc
+      image: ${DC_IMAGE}
+      ports:
+        - {name: ldaps, containerPort: 636, protocol: TCP}
+      volumeMounts:
+        - {name: sam, mountPath: /sam}
+      # The machine is Ready only once the directory answers on 636: the check
+      # reads the hashes and OpenBao binds there right after.
+      readinessProbe:
+        tcpSocket: {port: 636}
+    - name: rdp
+      image: ${RDP_IMAGE}
+      args: ["/port:3389", "/sec:nla", "/sam-file:/sam/SAM"]
+      ports:
+        - {name: rdp, containerPort: 3389, protocol: TCP}
+      volumeMounts:
+        - {name: sam, mountPath: /sam, readOnly: true}
+      readinessProbe:
+        tcpSocket: {port: 3389}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acc-g12-machine
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g12/part: machine
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: acc-g12-machine
+  ports:
+    - {name: rdp, port: 3389, targetPort: 3389, protocol: TCP}
+    - {name: ldaps, port: 636, targetPort: 636, protocol: TCP}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g12-rdp-from-session
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g12/part: machine
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: acc-g12-machine
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            access.openova.io/session: "true"
+      toPorts:
+        - ports:
+            - {port: "3389", protocol: TCP}
+---
+# The session pod's way to this machine. The machine is a pod of the cluster,
+# and the controller's rule to a target of kind rdp names the target's host by
+# toFQDNs, which Cilium matches against addresses outside the cluster only and
+# never against a pod's endpoint: without this policy the session pod would not
+# reach the machine. So the check proves the check-out and the logon here, and
+# the path through the controller's toFQDNs rule is proven against a machine
+# outside the cluster in the validation phase, as for ACC-G07.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g12-session-to-machine
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g12-machine
+    acc-g12/part: machine
+spec:
+  endpointSelector:
+    matchLabels:
+      access.openova.io/session: "true"
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: acc-g12-machine
+      toPorts:
+        - ports:
+            - {port: "3389", protocol: TCP}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g12-ldaps-from-openbao
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g12/part: machine
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: acc-g12-machine
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: openbao
+            app.kubernetes.io/name: openbao
+            component: server
+      toPorts:
+        - ports:
+            - {port: "636", protocol: TCP}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: g12-rdp
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g12/part: target
+spec:
+  kind: rdp
+  displayName: Gate check ACC-G12
+  rdp:
+    host: acc-g12-machine.${NAMESPACE}.svc.cluster.local
+    port: 3389
+    domain: G12
+    library: [acc-g12-a, acc-g12-b]
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 55m

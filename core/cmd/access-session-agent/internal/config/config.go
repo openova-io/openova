@@ -29,7 +29,7 @@ const (
 )
 
 // Kinds are the kinds whose credential identifier the agent knows (ADR-0033).
-var Kinds = []string{"pod", "ssh", "database"}
+var Kinds = []string{"pod", "ssh", "database", "rdp"}
 
 // Protocols are the protocols of guacd 1.6.0.
 var Protocols = []string{"kubernetes", "ssh", "telnet", "vnc", "rdp"}

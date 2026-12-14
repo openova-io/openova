@@ -29,8 +29,9 @@ spec:
           description: |
             AccessTarget says what a person may reach in a session, and under which rules
             (ADR-0033). It is desired state: Flux applies it from Git, and the access
-            controller writes only its status and, for kind ssh, the finalizer that holds it
-            until its OpenBao SSH role is removed. Its grants live in the same namespace.
+            controller writes only its status and, for kind ssh or rdp, the finalizer that holds
+            it until its OpenBao SSH role or account library is removed. Its grants live in the
+            same namespace.
           required: [spec]
           properties:
             apiVersion: {type: string}
@@ -52,6 +53,13 @@ spec:
                 # fills the defaults (policy {}, maxDuration 1h) before it checks a rule, so both fields are present.
                 - rule: "self.kind != 'database' || duration(self.policy.maxDuration) <= duration('55m')"
                   message: spec.policy.maxDuration must be at most 55m when spec.kind is database
+                # ACC-222: a target of kind rdp names its machine and the accounts its sessions borrow.
+                - rule: "(self.kind == 'rdp') == has(self.rdp)"
+                  message: spec.rdp is required when spec.kind is rdp, and forbidden otherwise
+                # A session's account is checked out for 55 minutes under a login to OpenBao of 55 minutes, and
+                # checked in when that login is revoked; a longer session would outlive its account.
+                - rule: "self.kind != 'rdp' || duration(self.policy.maxDuration) <= duration('55m')"
+                  message: spec.policy.maxDuration must be at most 55m when spec.kind is rdp
                 # ACC-202: a review that acts on what is typed needs the key strokes; the defaults
                 # (review mode advisory, recording keystrokes false) are filled before this rule runs.
                 - rule: "self.policy.review.mode != 'enforce' || self.policy.recording.keystrokes"
@@ -59,8 +67,8 @@ spec:
               properties:
                 kind:
                   type: string
-                  enum: [pod, ssh, database]
-                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session; database is a database entered with its command-line client, as a user made for the session alone.
+                  enum: [pod, ssh, database, rdp]
+                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session; database is a database entered with its command-line client, as a user made for the session alone; rdp is a Windows machine entered over RDP as a directory account checked out for the session alone.
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.kind is immutable}
                 displayName: {type: string, minLength: 1, maxLength: 80, description: The name the console shows. Default the object's name.}
@@ -132,6 +140,41 @@ spec:
                       x-kubernetes-list-type: set
                       items: {type: string, enum: [ro, rw]}
                       description: The modes a grant may name as its account; ro reads, rw also writes.
+                # ACC-222: the controller writes the OpenBao LDAP library set acc.<namespace>.<name> from it.
+                rdp:
+                  type: object
+                  required: [host, domain, library]
+                  description: |
+                    A Windows machine joined to the directory the OpenBao LDAP engine manages. A
+                    session's pod checks one free account of the library out for itself alone, and
+                    the account is checked in, its password changed, when the session's login to
+                    OpenBao is revoked. A grant names no account. An account belongs to the library
+                    of one target alone.
+                  properties:
+                    host:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                      description: The machine, an IPv4 address or a DNS name.
+                    port: {type: integer, format: int32, minimum: 1, maximum: 65535, default: 3389, description: The machine's RDP port.}
+                    domain:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*$'
+                      description: The directory domain the session signs in to, as a NetBIOS or a DNS name.
+                    library:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: set
+                      # A directory compares account names regardless of case, so svc-a and SVC-A are one account.
+                      x-kubernetes-validations:
+                        - rule: "self.all(a, self.filter(b, b.lowerAscii() == a.lowerAscii()).size() == 1)"
+                          message: spec.rdp.library names each account once, regardless of case
+                      items: {type: string, maxLength: 20, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$'}
+                      description: The directory accounts (sAMAccountName) a session may be given; as many sessions run at once as the library holds accounts.
                 policy:
                   type: object
                   default: {}
@@ -151,7 +194,7 @@ spec:
                       default: 1h
                       pattern: '^([0-9]+(h|m|s))+$'
                       maxLength: 16
-                      description: The longest window of a grant, a duration from 5m to 12h; at most 55m for kind database.
+                      description: The longest window of a grant, a duration from 5m to 12h; at most 55m for kind database or rdp.
                       x-kubernetes-validations:
                         - rule: duration(self) >= duration('5m') && duration(self) <= duration('12h')
                           message: spec.policy.maxDuration must be from 5m to 12h
@@ -180,13 +223,13 @@ spec:
               type: object
               properties:
                 observedGeneration: {type: integer, format: int64}
-                openbaoRole: {type: string, maxLength: 512, description: 'The OpenBao SSH role that signs the certificates of a target of kind ssh, once written.'}
+                openbaoRole: {type: string, maxLength: 512, description: 'The OpenBao SSH role that signs the certificates of a target of kind ssh, or the LDAP library set that checks the accounts of a target of kind rdp out, once written.'}
                 conditions:
                   type: array
                   maxItems: 8
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
-                  description: Ready, ServiceAccountReady and, for kind ssh, CredentialRoleReady.
+                  description: Ready, ServiceAccountReady and, for kind ssh or rdp, CredentialRoleReady.
                   items:
                     type: object
                     required: [type, status, lastTransitionTime, reason, message]

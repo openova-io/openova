@@ -52,7 +52,7 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 		return `{"kind":"APIResourceList","groupVersion":"` + gv + `","resources":[` + strings.Join(out, ",") + `]}`
 	}
 	gv := `{"groupVersion":"access.openova.io/v1alpha1","version":"v1alpha1"}`
-	docs := map[string]string{"/api": `{"kind":"APIVersions","versions":["v1"]}`, "/api/v1": res("v1", "Pod"),
+	docs := map[string]string{"/api": `{"kind":"APIVersions","versions":["v1"]}`, "/api/v1": res("v1", "Pod ConfigMap"),
 		"/apis":                            `{"kind":"APIGroupList","groups":[{"name":"access.openova.io","versions":[` + gv + `],"preferredVersion":` + gv + `}]}`,
 		"/apis/access.openova.io/v1alpha1": res("access.openova.io/v1alpha1", "AccessTarget AccessGrant AccessSession")}
 	lists := map[string]string{"/api/v1/pods": `"v1","kind":"PodList"`}

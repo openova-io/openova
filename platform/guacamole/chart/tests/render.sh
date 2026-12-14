@@ -25,13 +25,16 @@
 #      the ClusterIP Service, and a Role on the one model alias only once set;
 #      no fallback for their values: an empty model namespace renders empty,
 #      and the render fails without access.review in the values;
+#      access.rdp.accounts (ACC-222), empty by default and not mounted;
+#      one account listed for two namespaces, in any case, fails the render;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
 #   5. the ClusterRole reads the targets and grants, writes their status, the
 #      targets alone (their finalizer, ACC-131) and the sessions, reads pods and
 #      namespaces, and creates and deletes a session's pod, mount class and
 #      policy in any namespace (a session of kind ssh runs beside its target),
 #      and creates token reviews (the callers of the review tools, ACC-203);
-#      the namespaced Role holds the lease and the events alone;
+#      the namespaced Role holds the lease, the events and, by name alone, the
+#      ConfigMap of the accounts (get, list and watch);
 #   6. the writer lock names Flux and the controller, and its binding denies;
 #   7. access.enabled=false renders only the Application;
 #   8. the top-level keys of values.yaml, and the access values of slot 52;
@@ -118,8 +121,8 @@ same "the objects of default values with no digest" "$(objects "$TMP/default.yam
 render "$TMP/slot-render.yaml"
 same "the objects of the values of slot 52" "$(objects "$TMP/slot-render.yaml")" "$(printf '%s\n' \
   "Application guacamole/guacamole" "CiliumClusterwideNetworkPolicy /access-session-base" "ClusterRole /bp-guacamole-access-controller" \
-  "ClusterRoleBinding /bp-guacamole-access-controller" "ConfigMap guacamole/access-review-rules" "Deployment guacamole/access-controller" \
-  "Role guacamole/access-controller-leader-election" "RoleBinding guacamole/access-controller-leader-election" \
+  "ClusterRoleBinding /bp-guacamole-access-controller" "ConfigMap guacamole/access-rdp-accounts" "ConfigMap guacamole/access-review-rules" \
+  "Deployment guacamole/access-controller" "Role guacamole/access-controller-leader-election" "RoleBinding guacamole/access-controller-leader-election" \
   "SecretProviderClass guacamole/access-recordings" \
   "Service guacamole/access-controller" "ServiceAccount guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
@@ -198,6 +201,22 @@ same "the ConfigMap's rules.yaml is files/review-rules.yaml" \
 same "the keys of the rules ConfigMap" "$(yq -N -o=json -I=0 '.data | keys' "$TMP/rules-cm.yaml")" '["rules.yaml"]'
 same "the pod's annotations" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/deploy.yaml")" \
   "{\"checksum/review-rules\":\"$(sha256sum "$chart_dir/files/review-rules.yaml" | cut -d' ' -f1)\"}"
+# The accounts each namespace may lend (ACC-222): empty by default (fails closed).
+rdp_of() { yq -N 'select(.kind == "ConfigMap" and .metadata.name == "access-rdp-accounts") | .data["accounts.yaml"]' "$1"; }
+same "the accounts.yaml of the values of slot 52" "$(rdp_of "$TMP/slot-render.yaml")" "{}"
+same "access.rdp.accounts of values.yaml" "$(yq -N -o=json -I=0 '.access.rdp.accounts' "$chart_dir/values.yaml")" "{}"
+same "the keys of the accounts ConfigMap" "$(yq -N -o=json -I=0 'select(.kind == "ConfigMap" and .metadata.name == "access-rdp-accounts") | .data | keys' "$TMP/slot-render.yaml")" '["accounts.yaml"]'
+render "$TMP/rdp.yaml" --set-json 'access.rdp.accounts={"acme":["svc-desk-1","SVC-Desk-2"],"beta":["svc-beta"]}'
+same "the accounts.yaml of a list" "$(rdp_of "$TMP/rdp.yaml" | yq -N -o=json -I=0 '.')" '{"acme":["svc-desk-1","SVC-Desk-2"],"beta":["svc-beta"]}'
+! render "$TMP/rdp-twice.yaml" --set-json 'access.rdp.accounts={"acme":["svc-desk-1"],"beta":["SVC-DESK-1"]}' 2> "$TMP/rdp-twice.err" \
+  || fail "one account listed for two namespaces rendered"
+grep -qF 'access.rdp.accounts: the account SVC-DESK-1 is listed for namespace acme and namespace beta; an account may be lent by one namespace only' "$TMP/rdp-twice.err" \
+  || fail "one account listed for two namespaces failed for another reason: $(cat "$TMP/rdp-twice.err")"
+echo "PASS: one account listed for two namespaces fails the render"
+! render "$TMP/rdp-flat.yaml" --set-json 'access.rdp.accounts={"acme":"svc-desk-1"}' 2> "$TMP/rdp-flat.err" \
+  || fail "a namespace with no list of accounts rendered"
+grep -qF 'access.rdp.accounts.acme: a list of account names' "$TMP/rdp-flat.err" || fail "a namespace with no list of accounts failed for another reason: $(cat "$TMP/rdp-flat.err")"
+echo "PASS: a namespace with no list of accounts fails the render"
 same "the replicas" "$(yq '.spec.replicas' "$TMP/deploy.yaml")" "1"
 same "the update strategy" "$(yq -o=json -I=0 '.spec.strategy' "$TMP/deploy.yaml")" '{"type":"Recreate"}'
 same "the service account" "$(pod '.serviceAccountName')" '"access-controller"'
@@ -295,8 +314,8 @@ same "the rules of the ClusterRole" "$(yq -N 'select(.kind == "ClusterRole") | .
     "|serviceaccounts|get,create" "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch" \
     "|pods|create,delete" "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" \
     "cilium.io|ciliumnetworkpolicies|get,create,delete" "|namespaces|get" "authentication.k8s.io|tokenreviews|create")"
-same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
-  "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch" "|events|create,patch")"
+same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(",")) + "|" + ((.resourceNames // []) | join(","))' "$TMP/slot-render.yaml")" \
+  "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch|" "|events|create,patch|" "|configmaps|get,list,watch|access-rdp-accounts")"
 
 # 6. The writer lock.
 yq 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-kinds-writers")' "$TMP/slot-render.yaml" > "$TMP/vap.yaml"

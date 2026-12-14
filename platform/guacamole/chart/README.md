@@ -76,6 +76,18 @@ The CNPG `Cluster` + JDBC schema-seed Job + admin-enroll CronJob
 chart-managed OIDC `Secret` (or SealedSecret/bootstrap-Job legacy pair)
 render as before — see `tests/render.sh` for the exact bundles.
 
+## Accounts a namespace may lend — `access.rdp.accounts` (ACC-222)
+
+Writing the library set of a target of kind `rdp` checks its accounts in, which
+changes their passwords, so the sovereign-admin lists the exact accounts each
+namespace may lend (`acme: [svc-desk-1]`), in any case. An unlisted account
+gives `AccountNotAllowed`: no set is written, and one written before is removed,
+which checks its accounts in. An account another target holds gives
+`AccountInUse`; one listed for two namespaces fails the render. **The default
+empty list fails closed.** Slot 52 passes it from the optional ConfigMap
+`flux-system/bp-guacamole-rdp-accounts` (key `values.yaml`). A failed read of
+the list keeps every set and status, sets `AccountListRead` False, and retries.
+
 ## Notes
 
 - The public hostname `guacamole.<fqdn>` is served by the slot-13c
