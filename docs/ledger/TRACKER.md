@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T14:30:08Z` |
+| Last refreshed | `2026-12-14T14:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
 | [#10101](https://github.com/openova-io/openova/issues/10101) | CTL-207 Delete the legacy overlay, the pipeline state and the second client | Other |
 | [#10104](https://github.com/openova-io/openova/issues/10104) | AIP-226 bp-ops-records: chart, Blueprint file, slot 83, caller entry and check | Other |
 | [#10116](https://github.com/openova-io/openova/issues/10116) | ACC-201 Spike: text for review, and the model's fit | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
 | [#10576](https://github.com/openova-io/openova/issues/10576) | BSS-303 The standalone installation option is proven in CI | Other |
 | [#10580](https://github.com/openova-io/openova/issues/10580) | CTL-610 Rebuild-from-Git drill | Other |
+| [#10588](https://github.com/openova-io/openova/issues/10588) | MIG-121 Controller manager, SourceProvider reconciler, chart templates | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T14:43 | [#10587](https://github.com/openova-io/openova/pull/10587) | #7087 | docs(ledger): plan update |
+| 2026-12-14T14:37 | [#10586](https://github.com/openova-io/openova/pull/10586) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:23 | [#10585](https://github.com/openova-io/openova/pull/10585) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:18 | [#10584](https://github.com/openova-io/openova/pull/10584) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:15 | [#10583](https://github.com/openova-io/openova/pull/10583) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T05:52 | [#10547](https://github.com/openova-io/openova/pull/10547) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:26 | [#10546](https://github.com/openova-io/openova/pull/10546) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:25 | [#10545](https://github.com/openova-io/openova/pull/10545) | #7087 | docs(ledger): plan update |
-| 2026-12-14T05:20 | [#10544](https://github.com/openova-io/openova/pull/10544) | #7087 | docs(ledger): plan update |
-| 2026-12-14T05:08 | [#10543](https://github.com/openova-io/openova/pull/10543) | #7087 | docs(ledger): plan update |
 
 ---
 
