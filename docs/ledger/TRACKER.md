@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T07:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-14T07:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -323,6 +323,7 @@ flowchart LR
 | 2026-12-14T03:22 | [#10535](https://github.com/openova-io/openova/pull/10535) | #7087 | docs(ledger): plan update |
 | 2026-12-14T03:00 | [#10532](https://github.com/openova-io/openova/pull/10532) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:51 | [#10531](https://github.com/openova-io/openova/pull/10531) | #7087 | docs(ledger): plan update |
+| 2026-12-14T07:23 | [#10530](https://github.com/openova-io/openova/pull/10530) | #10529 | feat(machines): scans over SSH, a machine-created trigger an |
 | 2026-12-14T02:46 | [#10528](https://github.com/openova-io/openova/pull/10528) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:33 | [#10525](https://github.com/openova-io/openova/pull/10525) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:22 | [#10524](https://github.com/openova-io/openova/pull/10524) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T01:19 | [#10514](https://github.com/openova-io/openova/pull/10514) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:09 | [#10510](https://github.com/openova-io/openova/pull/10510) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:37 | [#10509](https://github.com/openova-io/openova/pull/10509) | #10504 | chore: delete the legacy promoter and failback templates (CT |
-| 2026-12-14T00:56 | [#10508](https://github.com/openova-io/openova/pull/10508) | #7087 | docs(ledger): plan update |
 
 ---
 
