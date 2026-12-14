@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T02:45:05Z` |
+| Last refreshed | `2026-12-14T03:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10017](https://github.com/openova-io/openova/issues/10017) | ACC-111 Recording store: bucket, ingest, chain, manifest, signature | Other |
-| [#10018](https://github.com/openova-io/openova/issues/10018) | AIP-321 A Sovereign without a model sign-in reaches its parent's gateway | Other |
 | [#10036](https://github.com/openova-io/openova/issues/10036) | INF-230 VirtualMachine definition, two Compositions, catalogue format | Other |
 | [#10057](https://github.com/openova-io/openova/issues/10057) | ACC-122 Console: targets, requests, approvals, sessions | Other |
 | [#10058](https://github.com/openova-io/openova/issues/10058) | CMP-125 OSCAL export | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10512](https://github.com/openova-io/openova/issues/10512) | NET-140 Delete mesh establishment from the API | Other |
 | [#10517](https://github.com/openova-io/openova/issues/10517) | MIG-112 Worker image and conversion | Other |
 | [#10526](https://github.com/openova-io/openova/issues/10526) | BSS-302 An instance reports its usage (child side) | Other |
+| [#10529](https://github.com/openova-io/openova/issues/10529) | INF-430 Scans over SSH; flip INF-G05 | Other |
+| [#10533](https://github.com/openova-io/openova/issues/10533) | AIP-245 Fixer; tool propose_change; change-proposal route; change_links | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T02:51 | [#10531](https://github.com/openova-io/openova/pull/10531) | #7087 | docs(ledger): plan update |
+| 2026-12-14T02:46 | [#10528](https://github.com/openova-io/openova/pull/10528) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:33 | [#10525](https://github.com/openova-io/openova/pull/10525) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:22 | [#10524](https://github.com/openova-io/openova/pull/10524) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:13 | [#10523](https://github.com/openova-io/openova/pull/10523) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T20:45 | [#10487](https://github.com/openova-io/openova/pull/10487) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:31 | [#10486](https://github.com/openova-io/openova/pull/10486) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:09 | [#10485](https://github.com/openova-io/openova/pull/10485) | #7087 | docs(ledger): plan update |
-| 2026-12-14T00:34 | [#10484](https://github.com/openova-io/openova/pull/10484) | #10483 | feat(console): Virtual machines page: list, create through t |
-| 2026-12-13T19:46 | [#10482](https://github.com/openova-io/openova/pull/10482) | #7087 | docs(ledger): plan update |
 
 ---
 
