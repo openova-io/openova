@@ -48058,16 +48058,21 @@ packages:
   depends_on: [ACC-202]
   after: [FND-011]
   touches:
+  - core/controllers/access/api/v1alpha1/review_test.go
+  - core/controllers/access/api/v1alpha1/types.go
   - core/controllers/access/cmd/main.go
   - core/controllers/access/cmd/main_test.go
   - core/controllers/access/internal/broker/mcp.go
   - core/controllers/access/internal/broker/mcp_test.go
+  - core/controllers/access/internal/controller/session_controller.go
+  - core/controllers/access/internal/controller/session_review_test.go
   - core/controllers/access/internal/review/matcher.go
   - core/controllers/access/internal/review/rules.go
   - core/controllers/access/internal/review/term.go
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/ACC-203.yaml
   - docs/ledger/plan/found/ACC-203.md
+  - platform/guacamole/chart/crds/accesssession.yaml
   - platform/guacamole/chart/templates/controller-deployment.yaml
   - platform/guacamole/chart/templates/controller-rbac.yaml
   - platform/guacamole/chart/templates/controller-service.yaml
@@ -48104,7 +48109,7 @@ packages:
     files: 24
     lines: 3500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The access controller serves five tools of the Model Context Protocol to the review agent on a port of their own, 8082, inside the cluster only: read a session, read the text of a window of its terminal recording, read the findings of its rules, add a finding of the model and set the review''s verdict and summary. Only the review agent''s service account passes, by a token of the audience access-review that the API server reviews, and every call is refused while the review''s model alias does not name a model of the model gateway that keeps data inside the Sovereign. A text read and a finding are each sent as an event and acknowledged before anything is read or written, no tool acts on a session, and the check of the fence, ACC-G19, is built and stays expected-fail until an agent is configured.'
 - id: ACC-204
@@ -48217,7 +48222,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [ACC-211]
-  after: [FND-011, ACC-121, ACC-202, ACC-222]
+  after: [FND-011, ACC-121, ACC-202, ACC-203, ACC-222]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
