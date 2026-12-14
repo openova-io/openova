@@ -464,3 +464,6 @@ platform/cnpg-pair/chart/templates/dr-failback.yaml
 platform/postgres/chart/templates/dr-promoter.yaml
 platform/postgres/chart/templates/dr-failback.yaml
 platform/postgres/chart/templates/failover-readiness.yaml
+clusters/_template/bootstrap-secrets/sovereign-tls-secrets.yaml
+clusters/_template/sovereign-tls/powerdns-api-credentials.yaml
+products/catalyst/chart/templates/pool-powerdns-credentials-host-bridge.yaml

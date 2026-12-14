@@ -142,13 +142,6 @@ variable "model_upstream_key" {
   sensitive   = true
 }
 
-variable "powerdns_api_key" {
-  type        = string
-  description = "DNS API key."
-  default     = ""
-  sensitive   = true
-}
-
 variable "k3s_version" {
   type        = string
   description = "k3s release that every machine installs."
@@ -276,12 +269,6 @@ variable "wildcard_cert_use_staging" {
   default     = "false"
 }
 
-variable "zone_delegated" {
-  type        = bool
-  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
-  default     = false
-}
-
 # variables — the variables document of this region (contract C5). The keys
 # ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM are optional here:
 # an absent key keeps the back end upstream of the model gateway off.
@@ -312,6 +299,10 @@ variable "variables" {
   validation {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
     error_message = "variables[\"HANDOVER_AUTO\"] must be the string 'true' or 'false'."
+  }
+  validation {
+    condition     = lookup(var.variables, "DNS_MODE", "") == "delegated"
+    error_message = "variables[\"DNS_MODE\"] must be 'delegated' (SOV-311): with any other mode the parent writes no delegation, no referral comes, and the issuer of the Sovereign's own zone, its only issuer, never gets a certificate."
   }
 }
 

@@ -1971,8 +1971,9 @@ spec:
     #
     # Per docs/INVIOLABLE-PRINCIPLES.md #4 every Sovereign may flip this
     # independently; the chart values.yaml carries the staging issuer
-    # name (`letsencrypt-dns01-staging-powerdns`, shipped by
-    # bp-cert-manager-powerdns-webhook 1.1.0+) as an overridable default.
+    # name (`letsencrypt-dns01-staging-own-zone`, the staging half of the
+    # own-zone pair of bp-cert-manager-powerdns-webhook) as an overridable
+    # default.
     wildcardCert:
       useStaging: ${WILDCARD_CERT_USE_STAGING:-false}
     # ─── Self-Sovereignty cutover auto-fire (North Star — decouple from QA) ──

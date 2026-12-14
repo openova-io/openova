@@ -922,6 +922,17 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
     condition     = !strcontains(local.control_plane_cloud_init, "openova.io/region=hz-fsn-rtz-prod")
     error_message = "Primary cloud-init must NOT carry the legacy hardcoded `openova.io/region=hz-fsn-rtz-prod` literal when var.region != fsn1 — broke t114-omani-works (primary=hel1) and every other non-fsn1 Sovereign."
   }
+
+  # ── SOV-311: with the production authority (wildcard_cert_use_staging at
+  # ── its default "false") every region's kit reads the production issuer
+  # ── of its own zone (main.tf local.wildcard_cert_issuer).
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      strcontains(doc, "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
+    ])
+    error_message = "SOV-311: with wildcard_cert_use_staging \"false\" the Flux bootstrap of every region must set WILDCARD_CERT_ISSUER to letsencrypt-dns01-prod-own-zone."
+  }
 }
 
 # ── #4057: SOVEREIGN_CNPG_STORAGE_CLASS reflects the operator's
@@ -1325,7 +1336,6 @@ run "post_back_render_fits_the_size_guards_with_room" {
     org_email                  = "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
     org_name                   = "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
     parent_domains_yaml        = "[{\"name\":\"ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works\",\"role\":\"primary\"},{\"name\":\"omani.homes\",\"role\":\"org-pool\"},{\"name\":\"omani.rest\",\"role\":\"org-pool\"},{\"name\":\"omani.trade\",\"role\":\"org-pool\"}]"
-    powerdns_api_key           = "qG5I3mpjZOOQFPsRBhyYUUFybJWNzvTY"
     provider_api_cidrs = [
       "149.104.149.0/24",
       "141.131.193.0/24",
@@ -1360,7 +1370,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
-      "DNS_MODE"                           = "upstream-managed"
+      "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
       "HANDOVER_AUTO"                      = "true"
@@ -1509,6 +1519,16 @@ run "post_back_render_fits_the_size_guards_with_room" {
       && strcontains(local.secondary_region_worker_cloud_init["nbg1-1"], "    content: |\n      ${local.registry_mirror_yaml_hetzner}\n")
     )
     error_message = "SOV-132: with no origin per name, every name must take the origin registry, the origin host must have its own entry, and only it the login; the secondary worker must write the file too."
+  }
+
+  # SOV-311: this run sets wildcard_cert_use_staging "true", so every region's
+  # kit reads the staging issuer of its own zone and no production issuer.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      strcontains(doc, "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-staging-own-zone\"\n") && !strcontains(doc, "letsencrypt-dns01-prod-own-zone")
+    ])
+    error_message = "SOV-311: with wildcard_cert_use_staging \"true\" the Flux bootstrap of every region must set WILDCARD_CERT_ISSUER to letsencrypt-dns01-staging-own-zone."
   }
 }
 

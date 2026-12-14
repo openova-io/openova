@@ -599,7 +599,7 @@ func TestDelegationRemovalDeletesTheNSSetAndTheGlueItWrote(t *testing.T) {
 		"completed":            {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, result, nil, []string{"patch omani.works."}, "omani.works.", "info: the delegation of t1.omani.works. is deleted from omani.works.: its NS set and the glue of ns1.t1.omani.works. at 203.0.113.1"},
 		"decided, not written": {delegate, result, map[string]bool{"omani.works.": true}, []string{"exists omani.works.", "patch omani.works."}, "omani.works.", "info: the delegation of t1.omani.works. is deleted from omani.works.: its NS set and the glue of ns1.t1.omani.works. at 203.0.113.1"},
 		"no zone above":        {delegate, result, map[string]bool{}, []string{"exists omani.works."}, "", "info: the parent's PowerDNS holds no zone that encloses t1.omani.works: it holds no delegation of it to delete"},
-		"central path":         {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}, result, nil, nil, "", ""},
+		"not delegated":        {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}, result, nil, nil, "", ""},
 		"created before":       {ZoneDelegation{}, result, nil, nil, "", ""},
 		"no name server":       {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, &Result{SovereignFQDN: "t1.omani.works"}, nil, nil, "", ""},
 		"no result":            {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, nil, nil, nil, "", ""},
@@ -645,7 +645,7 @@ func TestDelegationOwedOnlyForADecisionToDelegateThatIsNotCompleted(t *testing.T
 		"decided, not written": {delegate, result, true},
 		"completed":            {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, result, false},
 		"created before":       {ZoneDelegation{}, result, false},
-		"central path":         {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 1)}, result, false},
+		"not delegated":        {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 1)}, result, false},
 		"no name server":       {delegate, &Result{SovereignFQDN: "t1.omani.works"}, false},
 		"no result":            {delegate, nil, false},
 	} {
@@ -655,48 +655,42 @@ func TestDelegationOwedOnlyForADecisionToDelegateThatIsNotCompleted(t *testing.T
 	}
 }
 
-// The module gets the kept decision as its input zone_delegated and nothing
-// else decides: true only for a decision to delegate; a deployment created
-// before the decision existed, and a decision for the central path, get false.
-func TestZoneDelegationIsTheModuleInputZoneDelegated(t *testing.T) {
-	for name, c := range map[string]struct {
-		decision ZoneDelegation
-		want     bool
-	}{
-		"delegated":      {delegate, true},
-		"completed":      {ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, true},
-		"created before": {ZoneDelegation{}, false},
-		"central path":   {ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}, false},
-	} {
-		dir := t.TempDir()
-		req := Request{SovereignFQDN: "t1.omani.works", OrgName: "Acme", OrgEmail: "ops@acme.io", Provider: "hetzner",
-			Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"}, Region: "fsn1", WorkerCount: 2, ZoneDelegation: c.decision}
-		if err := writeTfvars(dir, req); err != nil {
-			t.Fatalf("%s: writeTfvars: %v", name, err)
-		}
-		raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "tofu.auto.tfvars.json")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var vars map[string]any
-		if err := json.Unmarshal(raw, &vars); err != nil {
-			t.Fatal(err)
-		}
-		if got, ok := vars["zone_delegated"].(bool); !ok || got != c.want {
-			t.Errorf("%s: zone_delegated = %v (%T), want %v", name, vars["zone_delegated"], vars["zone_delegated"], c.want)
+// The kept decision stays the parent's own (SOV-311): the module gets no input
+// for it, and no tfvars hand the Sovereign the parent's PowerDNS key.
+// writeTfvars reads no field of Request.ZoneDelegation, so one decision covers
+// every decision.
+func TestZoneDelegationIsNoModuleInput(t *testing.T) {
+	dir := t.TempDir()
+	req := Request{SovereignFQDN: "t1.omani.works", OrgName: "Acme", OrgEmail: "ops@acme.io", Provider: "hetzner",
+		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"}, Region: "fsn1", WorkerCount: 2, ZoneDelegation: delegate}
+	if err := writeTfvars(dir, req); err != nil {
+		t.Fatalf("writeTfvars: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "tofu.auto.tfvars.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vars map[string]any
+	if err := json.Unmarshal(raw, &vars); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"zone_delegated", "powerdns_api_key", "pdns_api_host"} {
+		if got, ok := vars[key]; ok {
+			t.Errorf("the tfvars hold %s = %v, want no such input", key, got)
 		}
 	}
 }
 
 // A delegation that is not started says why in one Event, never silently: an
-// info Event for a zone that stays on the central path, an error Event for a
-// delegation that was decided but cannot start, a warn Event for one parked until
-// a client is wired. A client that cannot delete a
-// zone does not compile as DelegationZones.
+// error Event for a decision that is not to delegate (no referral comes, so the
+// Sovereign gets no certificate) and for a delegation that was decided but
+// cannot start, a warn Event for one parked until a client is wired. A client
+// that cannot delete a zone does not compile as DelegationZones.
 func TestStartDelegationSaysWhyItStartsNothing(t *testing.T) {
 	t.Cleanup(func() { StopDelegation("t1.omani.works") }) // the parked start of "no client"
 	z := &fakeZones{hosted: map[string]bool{"omani.works.": true}}
-	two := ZoneDelegation{Decision: zoneDelegationOf("upstream-managed", 2)}
+	// The decision a Sovereign of two regions was given before NET-200.
+	two := ZoneDelegation{Decision: "the Sovereign has 2 regions: only a Sovereign of one region is delegated, each region's PowerDNS has its own database"}
 	for name, c := range map[string]struct {
 		zones    DelegationZones
 		decision ZoneDelegation
@@ -704,12 +698,12 @@ func TestStartDelegationSaysWhyItStartsNothing(t *testing.T) {
 		level    string
 		why      string
 	}{
-		"central":         {z, two, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "info", "the zone of t1.omani.works stays on the central path: " + two.Decision},
-		"created before":  {z, ZoneDelegation{}, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "info", "the zone of t1.omani.works stays on the central path: the deployment was created before the parent delegated zones"},
-		"no client":       {nil, delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "warn", "the delegation of t1.omani.works waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)"},
-		"no delete":       {DelegationZonesOf(struct{}{}), delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "warn", "the delegation of t1.omani.works waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)"},
-		"no name servers": {z, delegate, &Result{SovereignFQDN: "t1.omani.works"}, "error", "the delegation of t1.omani.works is not written: the provisioning result names no name server"},
-		"no result":       {z, delegate, nil, "error", "the delegation is not written: the provisioning gave no result"},
+		"kept for two regions": {z, two, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "error", "the zone of t1.omani.works is not delegated: " + two.Decision + "; no referral will come and the Sovereign gets no certificate"},
+		"created before":       {z, ZoneDelegation{}, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "error", "the zone of t1.omani.works is not delegated: the deployment was created before the parent delegated zones, so no referral will come and the Sovereign gets no certificate"},
+		"no client":            {nil, delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "warn", "the delegation of t1.omani.works waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)"},
+		"no delete":            {DelegationZonesOf(struct{}{}), delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, "warn", "the delegation of t1.omani.works waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)"},
+		"no name servers":      {z, delegate, &Result{SovereignFQDN: "t1.omani.works"}, "error", "the delegation of t1.omani.works is not written: the provisioning result names no name server"},
+		"no result":            {z, delegate, nil, "error", "the delegation is not written: the provisioning gave no result"},
 	} {
 		got := []Event{}
 		StartDelegation(c.zones, c.decision, c.result, func(ev Event) { got = append(got, ev) }, func(string) { t.Errorf("%s: written was called", name) })
@@ -813,7 +807,6 @@ func TestDelegationIsWiredIntoTheDeploymentFlow(t *testing.T) {
 		{"provisioner.go", "Provision", "if req.ZoneDelegation.Delegated()"},
 		{"provisioner.go", "Provision", "nameServers, ... = DelegationNameServers(req.SovereignFQDN, moduleRegions(req), normalisedPerRegion)"},
 		{"provisioner.go", "Provision", "NameServers: nameServers"},
-		{"provisioner.go", "writeTfvars", `"zone_delegated": req.ZoneDelegation.Delegated()`},
 	} {
 		if got := calls(c.file, c.fn); !slices.Contains(got, c.want) {
 			t.Errorf("%s %s does not hold %s", c.file, c.fn, c.want)

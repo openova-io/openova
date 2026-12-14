@@ -151,7 +151,6 @@ fixture_cp_common() {
     harbor_robot_token                = "harborTESTrobotTESTtoken0001"
     model_upstream_key                = "modelTESTupstreamkey0001"
     handover_jwt_public_key           = "{\"kty\":\"RSA\",\"n\":\"test-modulus\",\"e\":\"AQAB\"}"
-    powerdns_api_key                  = "pdnsTESTapikey0001"
     keycloak_client_secret_salt       = "keycloakTESTsalt0001"
     kubeconfig_bearer_token           = "kubeconfigTESTbearer0001"
     catalyst_api_url                  = "https://console.openova.io/sovereign"
@@ -214,7 +213,7 @@ fixture_cp_common() {
     enable_shared_pg                  = "false"
     default_storage_class             = "hcloud-volumes"
     sovereign_cnpg_instances          = "1"
-    wildcard_cert_issuer              = "letsencrypt-dns01-prod-powerdns"
+    wildcard_cert_issuer              = "letsencrypt-dns01-prod-own-zone"
     parent_domains_yaml               = "[{name: \"t99.omani.works\", role: \"primary\"}]"
     sovereign_regions_json            = "[{\"provider\":\"test\",\"cloudRegion\":\"xx-test-region-a-rtz-prod\",\"controlPlaneSize\":\"cx41\",\"workerSize\":\"cx41\",\"workerCount\":2}]"
     sovereign_configured_regions_yaml = "[\"xx-test-region-a-rtz-prod\"]"
@@ -239,9 +238,9 @@ HCL
 fixture_substitutes() {
   printf '    provider_substitutes_yaml = templatefile("%s/%s/provider-substitutes.yaml.tftpl", {\n' "${PROVIDERS_DIR}" "${FUNCNAME[1]#fixture_cp_}"
   fixture_cp_common | grep -E '^    (region|sovereign_fqdn_slug|default_storage_class|sovereign_region_role) +=' | sed 's/^/  /'
-  # CLD-132: the shared template reads none of these three; only the
+  # CLD-132: the shared template reads neither of these two; only the
   # substitutes file of a pack does.
-  printf '      node_external_ip_value = "203.0.113.10"\n      clustermesh_proxy_port = 12379\n      pdns_api_host          = "pdns.openova.io"\n'
+  printf '      node_external_ip_value = "203.0.113.10"\n      clustermesh_proxy_port = 12379\n'
   # CLD-162: the installation values of the huawei pack (the hetzner file
   # reads none of them), with the neutral values of the shared render test.
   printf '      cloud_api_domain         = "example-cloud.test"\n      cloud_auth_url           = "https://iam.region-1.example-cloud.test/v3"\n      cloud_region             = "region-1"\n'

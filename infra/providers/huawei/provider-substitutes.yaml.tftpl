@@ -9,8 +9,8 @@
 # and the cilium-provisioned gateway `type=LoadBalancer` Service
 # (#4682, hostNetwork OFF). The tofu HCS ELB L4-passthrough-maps
 # public 443→gateway-Service:443 + 80→…:80, so the Gateway
-# listeners serve the standard :443/:80. bastion mirror +
-# PDNS-host overrides also flow here.
+# listeners serve the standard :443/:80. The bastion mirror
+# override also flows here.
 HCLOUD_HR_SUSPEND: "true"
 HUAWEI_HR_SUSPEND: "false"
 # CLD-162 — the installation values of the installation document, as
@@ -99,7 +99,6 @@ CONSOLE_GATEWAY_HTTP_PORT: "8080"
 SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
 SOVEREIGN_GATEWAY_HTTP_PORT: "80"
 HARBOR_PROXY_MIRROR_ENDPOINT: "${registry_mirror_endpoint}"
-PDNS_API_HOST: "${pdns_api_host}"
 # #4656/#4854 — per-node pod-CIDR VPC route reconciler (bp-cilium
 # CronJob). The #4807 whole-/16 peering routes only carry pod
 # traffic INTO the peer VPC; without a per-/24 `type=ecs` route in

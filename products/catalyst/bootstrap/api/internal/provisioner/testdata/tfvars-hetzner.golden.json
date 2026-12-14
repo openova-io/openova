@@ -50,7 +50,6 @@
   ],
   "parent_domains_yaml": "[{\"name\":\"example.com\",\"role\":\"primary\"},{\"name\":\"orgs.example.net\",\"role\":\"org-pool\"}]",
   "pool_domain": "example.com",
-  "powerdns_api_key": "test-powerdns-api-key",
   "provider": "hetzner",
   "provisioner_cidrs": [
     "198.51.100.10/32"
@@ -135,6 +134,5 @@
   },
   "wildcard_cert_use_staging": "true",
   "worker_count": 3,
-  "worker_size": "cpx41",
-  "zone_delegated": false
+  "worker_size": "cpx41"
 }

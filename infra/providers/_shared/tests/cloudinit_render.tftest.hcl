@@ -116,9 +116,7 @@ run "hetzner_render_is_valid" {
   # SOV-130 — the substituted values live in ConfigMap
   # flux-system/sovereign-variables, which the root Kustomization reads
   # with postBuild.substituteFrom. No Kustomization keeps an inline
-  # substitute map, and the DNS-01 API key is only in the seed Secret
-  # flux-system/bootstrap-seed (SEC-153), from which Flux renders
-  # flux-system/sovereign-tls-secrets.
+  # substitute map.
   assert {
     condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata:\n  name: sovereign-variables\n  namespace: flux-system\ndata:\n")
     error_message = "SOV-130: the ConfigMap flux-system/sovereign-variables is missing from flux-bootstrap.yaml."
@@ -134,14 +132,16 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-130: an inline Flux Kustomization still carries a postBuild.substitute map; its values belong in ConfigMap sovereign-variables."
   }
 
+  # SOV-311 — a Sovereign holds no key to the parent's PowerDNS and no address
+  # of it: its user data names neither, in any form.
   assert {
-    condition     = !strcontains(output.flux_bootstrap_yaml, "POWERDNS_API_KEY") && length(regexall("POWERDNS_API_KEY", output.rendered_cloud_init)) == 1 && strcontains(output.rendered_cloud_init, "\n      POWERDNS_API_KEY=${base64encode("render-test-pdns-key")}\n")
-    error_message = "SOV-130, SEC-153: POWERDNS_API_KEY must appear once, as a line of the seed file bootstrap-seed.env, never in the ConfigMap sovereign-variables."
+    condition     = length(regexall("(?i)powerdns[-_]api[-_]key|pdns[-_]api[-_]host|sovereign-tls-secrets|pdns\\.openova\\.io", output.boot_text)) == 0
+    error_message = "SOV-311: the user data of a Sovereign must carry no key or address of the parent's PowerDNS (POWERDNS_API_KEY, PDNS_API_HOST, sovereign-tls-secrets, the parent's PowerDNS host)."
   }
 
-  # SEC-153, SEC-154 — first boot writes the raw values of five bootstrap
+  # SEC-153, SEC-154 — first boot writes the raw values of four bootstrap
   # Secrets once, into the seed file, creates the Secret flux-system/bootstrap-seed
-  # from it after the apply of cloud-credentials, and carries none of the five
+  # from it after the apply of cloud-credentials, and carries none of the four
   # manifests. Flux renders them from clusters/_template/bootstrap-secrets with
   # the seed: the same names, namespaces, types, keys, reflector annotations and
   # values first boot wrote before. The reflector annotations of ghcr-pull hold
@@ -149,11 +149,11 @@ run "hetzner_render_is_valid" {
   # tests/e2e/bootstrap-kit compares them with the Secret first boot wrote.
   # cloud-credentials stays the packed file of first boot, as before, and none
   # of its keys enters the seed. The kit waits for the Kustomization that does it.
-  # AIP-321 adds a sixth, model-upstream-key: the virtual key the parent issued
+  # AIP-321 adds a fifth, model-upstream-key: the virtual key the parent issued
   # for this Sovereign on its model gateway, which first boot alone writes.
   assert {
-    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), POWERDNS_API_KEY = base64encode("render-test-pdns-key"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt"), MODEL_UPSTREAM_KEY = base64encode("render-test-model-key") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
-    error_message = "SEC-153, SEC-154: the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the three of SEC-153 (SOV-331: no login of the pool-domain manager), the whole .dockerconfigjson of ghcr-pull, the five object-storage values, the Keycloak client secret salt (SEC-060) and the virtual key the parent issued for this Sovereign on its model gateway (AIP-321); nothing of cloud-credentials."
+    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt"), MODEL_UPSTREAM_KEY = base64encode("render-test-model-key") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
+    error_message = "SEC-153, SEC-154: the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the two of SEC-153 (SOV-331: no login of the pool-domain manager; SOV-311: no key of the parent's PowerDNS), the whole .dockerconfigjson of ghcr-pull, the five object-storage values, the Keycloak client secret salt (SEC-060) and the virtual key the parent issued for this Sovereign on its model gateway (AIP-321); nothing of cloud-credentials."
   }
 
   assert {
@@ -177,12 +177,11 @@ run "hetzner_render_is_valid" {
     condition = jsonencode(output.bootstrap_secrets.secrets) == jsonencode({
       "catalyst-handover-jwt-public.yaml" = { apiVersion = "v1", kind = "Secret", metadata = { name = "catalyst-handover-jwt-public", namespace = "catalyst-system" }, type = "Opaque", data = { "public.jwk" = base64encode("RENDER_TEST_JWK") } }
       "harbor-robot-token.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "harbor-robot-token", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "catalyst-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "catalyst-system" } }, type = "Opaque", data = { token = base64encode("render-test-harbor-token") } }
-      "sovereign-tls-secrets.yaml"        = { apiVersion = "v1", kind = "Secret", metadata = { name = "sovereign-tls-secrets", namespace = "flux-system" }, type = "Opaque", stringData = { POWERDNS_API_KEY = base64encode("render-test-pdns-key") } }
       "ghcr-pull.yaml"                    = { apiVersion = "v1", kind = "Secret", metadata = { name = "ghcr-pull", namespace = "flux-system", annotations = output.bootstrap_secrets.secrets["ghcr-pull.yaml"].metadata.annotations }, type = "kubernetes.io/dockerconfigjson", data = { ".dockerconfigjson" = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })) } }
       "object-storage.yaml"               = { apiVersion = "v1", kind = "Secret", metadata = { name = "object-storage", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "openbao,crossplane-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "openbao,crossplane-system" } }, type = "Opaque", data = { endpoint = base64encode("https://s3.example.test"), region = base64encode("us-east-1"), bucket = base64encode("render-test-bucket"), "s3-endpoint" = base64encode("https://s3.example.test"), "s3-region" = base64encode("us-east-1"), "s3-bucket" = base64encode("render-test-bucket"), "s3-access-key" = base64encode("render-test-ak"), "s3-secret-key" = base64encode("render-test-sk"), "access-key" = base64encode("render-test-ak"), "secret-key" = base64encode("render-test-sk") } }
       "model-upstream-key.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "model-upstream-key", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "model-gateway", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "model-gateway" } }, type = "Opaque", data = { key = base64encode("render-test-model-key") } }
-    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "sovereign-tls-secrets.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml", "model-upstream-key.yaml"])
-    error_message = "SEC-153, SEC-154: rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), plus model-upstream-key, which holds the parent's virtual key (AIP-321), and its kustomization.yaml must list exactly those six files."
+    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml", "model-upstream-key.yaml"])
+    error_message = "SEC-153, SEC-154: rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), plus model-upstream-key, which holds the parent's virtual key (AIP-321), and its kustomization.yaml must list exactly those five files (SOV-311: no Secret of the parent's PowerDNS)."
   }
 
   assert {
@@ -419,9 +418,7 @@ run "huawei_render_is_valid" {
   # SOV-130 (huawei branch) — the substituted values live in ConfigMap
   # flux-system/sovereign-variables, which the root Kustomization reads
   # with postBuild.substituteFrom. No Kustomization keeps an inline
-  # substitute map, and the DNS-01 API key is only in the seed Secret
-  # flux-system/bootstrap-seed (SEC-153), from which Flux renders
-  # flux-system/sovereign-tls-secrets.
+  # substitute map.
   assert {
     condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata:\n  name: sovereign-variables\n  namespace: flux-system\ndata:\n")
     error_message = "SOV-130 (huawei branch): the ConfigMap flux-system/sovereign-variables is missing from flux-bootstrap.yaml."
@@ -438,13 +435,13 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = !strcontains(output.flux_bootstrap_yaml, "POWERDNS_API_KEY") && length(regexall("POWERDNS_API_KEY", output.rendered_cloud_init)) == 1 && strcontains(output.rendered_cloud_init, "\n      POWERDNS_API_KEY=${base64encode("render-test-pdns-key")}\n")
-    error_message = "SOV-130, SEC-153 (huawei branch): POWERDNS_API_KEY must appear once, as a line of the seed file bootstrap-seed.env, never in the ConfigMap sovereign-variables."
+    condition     = length(regexall("(?i)powerdns[-_]api[-_]key|pdns[-_]api[-_]host|sovereign-tls-secrets|pdns\\.openova\\.io", output.boot_text)) == 0
+    error_message = "SOV-311 (huawei branch): the user data of a Sovereign must carry no key or address of the parent's PowerDNS (POWERDNS_API_KEY, PDNS_API_HOST, sovereign-tls-secrets, the parent's PowerDNS host)."
   }
 
-  # SEC-153, SEC-154 — first boot writes the raw values of five bootstrap
+  # SEC-153, SEC-154 — first boot writes the raw values of four bootstrap
   # Secrets once, into the seed file, creates the Secret flux-system/bootstrap-seed
-  # from it after the apply of cloud-credentials, and carries none of the five
+  # from it after the apply of cloud-credentials, and carries none of the four
   # manifests. Flux renders them from clusters/_template/bootstrap-secrets with
   # the seed: the same names, namespaces, types, keys, reflector annotations and
   # values first boot wrote before. The reflector annotations of ghcr-pull hold
@@ -452,11 +449,11 @@ run "huawei_render_is_valid" {
   # tests/e2e/bootstrap-kit compares them with the Secret first boot wrote.
   # cloud-credentials stays the packed file of first boot, as before, and none
   # of its keys enters the seed. The kit waits for the Kustomization that does it.
-  # AIP-321 adds a sixth, model-upstream-key: the virtual key the parent issued
+  # AIP-321 adds a fifth, model-upstream-key: the virtual key the parent issued
   # for this Sovereign on its model gateway, which first boot alone writes.
   assert {
-    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), POWERDNS_API_KEY = base64encode("render-test-pdns-key"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt"), MODEL_UPSTREAM_KEY = base64encode("render-test-model-key") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
-    error_message = "SEC-153, SEC-154 (huawei branch): the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the three of SEC-153 (SOV-331: no login of the pool-domain manager), the whole .dockerconfigjson of ghcr-pull, the five object-storage values, the Keycloak client secret salt (SEC-060) and the virtual key the parent issued for this Sovereign on its model gateway (AIP-321); nothing of cloud-credentials."
+    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt"), MODEL_UPSTREAM_KEY = base64encode("render-test-model-key") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
+    error_message = "SEC-153, SEC-154 (huawei branch): the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the two of SEC-153 (SOV-331: no login of the pool-domain manager; SOV-311: no key of the parent's PowerDNS), the whole .dockerconfigjson of ghcr-pull, the five object-storage values, the Keycloak client secret salt (SEC-060) and the virtual key the parent issued for this Sovereign on its model gateway (AIP-321); nothing of cloud-credentials."
   }
 
   assert {
@@ -480,12 +477,11 @@ run "huawei_render_is_valid" {
     condition = jsonencode(output.bootstrap_secrets.secrets) == jsonencode({
       "catalyst-handover-jwt-public.yaml" = { apiVersion = "v1", kind = "Secret", metadata = { name = "catalyst-handover-jwt-public", namespace = "catalyst-system" }, type = "Opaque", data = { "public.jwk" = base64encode("RENDER_TEST_JWK") } }
       "harbor-robot-token.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "harbor-robot-token", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "catalyst-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "catalyst-system" } }, type = "Opaque", data = { token = base64encode("render-test-harbor-token") } }
-      "sovereign-tls-secrets.yaml"        = { apiVersion = "v1", kind = "Secret", metadata = { name = "sovereign-tls-secrets", namespace = "flux-system" }, type = "Opaque", stringData = { POWERDNS_API_KEY = base64encode("render-test-pdns-key") } }
       "ghcr-pull.yaml"                    = { apiVersion = "v1", kind = "Secret", metadata = { name = "ghcr-pull", namespace = "flux-system", annotations = output.bootstrap_secrets.secrets["ghcr-pull.yaml"].metadata.annotations }, type = "kubernetes.io/dockerconfigjson", data = { ".dockerconfigjson" = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })) } }
       "object-storage.yaml"               = { apiVersion = "v1", kind = "Secret", metadata = { name = "object-storage", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "openbao,crossplane-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "openbao,crossplane-system" } }, type = "Opaque", data = { endpoint = base64encode("https://s3.example.test"), region = base64encode("us-east-1"), bucket = base64encode("render-test-bucket"), "s3-endpoint" = base64encode("https://s3.example.test"), "s3-region" = base64encode("us-east-1"), "s3-bucket" = base64encode("render-test-bucket"), "s3-access-key" = base64encode("render-test-ak"), "s3-secret-key" = base64encode("render-test-sk"), "access-key" = base64encode("render-test-ak"), "secret-key" = base64encode("render-test-sk") } }
       "model-upstream-key.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "model-upstream-key", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "model-gateway", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "model-gateway" } }, type = "Opaque", data = { key = base64encode("render-test-model-key") } }
-    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "sovereign-tls-secrets.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml", "model-upstream-key.yaml"])
-    error_message = "SEC-153, SEC-154 (huawei branch): rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), plus model-upstream-key, which holds the parent's virtual key (AIP-321), and its kustomization.yaml must list exactly those six files."
+    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml", "model-upstream-key.yaml"])
+    error_message = "SEC-153, SEC-154 (huawei branch): rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), plus model-upstream-key, which holds the parent's virtual key (AIP-321), and its kustomization.yaml must list exactly those five files (SOV-311: no Secret of the parent's PowerDNS)."
   }
 
   assert {

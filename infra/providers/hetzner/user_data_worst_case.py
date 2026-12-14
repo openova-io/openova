@@ -61,7 +61,6 @@ def worst_case(c, limit):
         "regions": regions,
         "ssh_public_key": c.SSH_KEY,
         "ghcr_pull_token": c.GHCR_TOKEN,
-        "powerdns_api_key": c.filler("powerdns", c.TOKENS["powerdns"], c.ALNUM),
         "kubeconfig_bearer_token": c.filler("bearer", c.TOKENS["bearer"], c.HEX),
         "catalyst_api_url": c.CATALYST_API_URL,
         # Required since CLD-090 (contract version 1): the durable class the

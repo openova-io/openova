@@ -164,12 +164,15 @@ func main() {
 	// (#4053) the per-Org console HTTPRoute attaches to + the per-pool
 	// `*.<parentDomain>` wildcard listener/Certificate are appended to.
 	// Defaults match clusters/_template/sovereign-tls/cilium-gateway-
-	// console.yaml + the DNS-01 ClusterIssuer every Sovereign installs
-	// (bp-cert-manager-powerdns-webhook). Per Inviolable Principle #4 all
-	// four knobs are env-overridable for non-canonical installs.
+	// console.yaml + the own-zone DNS-01 ClusterIssuer of
+	// bp-cert-manager-powerdns-webhook, which answers in the Sovereign's
+	// own PowerDNS for every Organization pool domain (SOV-330); the
+	// parent's issuer pair is not rendered on a Sovereign (SOV-311). Per
+	// Inviolable Principle #4 all four knobs are env-overridable for
+	// non-canonical installs.
 	consoleGatewayName := envOr("CATALYST_CONSOLE_GATEWAY_NAME", "cilium-gateway-console")
 	consoleGatewayNs := envOr("CATALYST_CONSOLE_GATEWAY_NAMESPACE", "kube-system")
-	consoleTLSIssuer := envOr("CATALYST_CONSOLE_TLS_CLUSTER_ISSUER", "letsencrypt-dns01-prod-powerdns")
+	consoleTLSIssuer := envOr("CATALYST_CONSOLE_TLS_CLUSTER_ISSUER", "letsencrypt-dns01-prod-own-zone")
 	consoleTLSCertNs := envOr("CATALYST_CONSOLE_TLS_CERT_NAMESPACE", "kube-system")
 
 	// #4186 — per-Org console HTTPRoute backends. The console host
@@ -207,51 +210,11 @@ func main() {
 	consoleAPIPort := int32(envIntOr("CATALYST_CONSOLE_API_PORT", 8080))
 	consoleUIPort := int32(envIntOr("CATALYST_CONSOLE_UI_PORT", 80))
 
-	// #4236 (the #4179 final layer) — per-Org pool-DNS A-record write. The
-	// org-controller writes `console.<slug>.<parentDomain>` + the per-Org
-	// wildcard to the CENTRAL PowerDNS (pdns.openova.io) so a fresh
-	// marketplace-funnel signup's console host resolves. #4222 wired this only
-	// into the catalyst-api BSS pipeline (a door the marketplace funnel never
-	// runs); the org-controller reconciles every Org CR so it covers both doors.
+	// #4236 — per-Org name A-record write. The org-controller writes
+	// `console.<slug>.<parentDomain>` + the per-Org wildcard to the Sovereign's
+	// own PowerDNS (tenant_dns.go); the Sovereign holds no key to the parent's
+	// PowerDNS (SOV-311).
 	//
-	// poolPowerDNSURL / poolPowerDNSAPIKey — the CENTRAL pool pdns endpoint + key.
-	// The key is the same central credential #4218 reflects into catalyst-system
-	// as `pool-powerdns-api-credentials` (this controller runs in catalyst-system
-	// too). Empty → the pool-DNS write degrades to a logged no-op (single-pdns /
-	// Catalyst-Zero), never a wedge. Per Inviolable Principle #4, env-driven.
-	poolPowerDNSURL := envOr("CATALYST_POOL_POWERDNS_API_URL", "")
-	poolPowerDNSAPIKey := strings.TrimSpace(os.Getenv("CATALYST_POOL_POWERDNS_API_KEY"))
-	// #4290/#4179 SELF-HEAL — the env above is a `secretKeyRef ... optional:true`
-	// bound ONCE at Pod start; on a fresh prov the Pod almost always starts before
-	// bp-reflector fills the bridged Secret, so the env is frozen empty and the
-	// pool A-record write never fires (have_key:false forever). These two name the
-	// Secret so the reconciler can READ THE KEY LIVE each reconcile and self-heal
-	// the moment reflection lands — no Pod roll. Defaults match the #4218 chart
-	// PULL-stub (Secret `pool-powerdns-api-credentials` in the controller's own
-	// namespace). Per Inviolable Principle #4, both env-overridable.
-	poolPowerDNSSecretName := envOr("CATALYST_POOL_POWERDNS_SECRET_NAME", "pool-powerdns-api-credentials")
-	poolPowerDNSSecretNS := strings.TrimSpace(os.Getenv("CATALYST_POOL_POWERDNS_SECRET_NAMESPACE"))
-	if poolPowerDNSSecretNS == "" {
-		// Default to the controller's own namespace (where the #4218 bridge
-		// reflects the key). POD_NAMESPACE is injected via the downward API in
-		// the chart; fall back to catalyst-system to match targetNamespace.
-		poolPowerDNSSecretNS = strings.TrimSpace(os.Getenv("POD_NAMESPACE"))
-		if poolPowerDNSSecretNS == "" {
-			poolPowerDNSSecretNS = "catalyst-system"
-		}
-	}
-	// #4475 §2 SELF-HEAL — the reflector SOURCE secret the bridged destination
-	// above is filled FROM. bp-reflector only re-emits into the destination on a
-	// reconcile cycle AFTER the source exists; on a fresh prov the source is
-	// created LATE (cert-manager DNS-01 solver) and the reflector can fail to
-	// re-scan after the late source-create, leaving the bridged destination empty
-	// INDEFINITELY. These two name the SOURCE so the reconciler can read the key
-	// DIRECTLY from it as a last-resort fallback — sidestepping a stuck reflector.
-	// Defaults match the #4218 chart PULL-stub source
-	// (`cert-manager/powerdns-api-credentials`). Per Inviolable Principle #4, both
-	// env-overridable.
-	poolPowerDNSSourceSecretName := envOr("CATALYST_POOL_POWERDNS_SOURCE_SECRET_NAME", "powerdns-api-credentials")
-	poolPowerDNSSourceSecretNS := envOr("CATALYST_POOL_POWERDNS_SOURCE_SECRET_NAMESPACE", "cert-manager")
 	// tenantConsoleLBIPv4 — the dedicated console-ELB EIP (#4053) the per-Org
 	// console host resolves to. tenantPrimaryLBIPv4 — the primary/shared LB IP
 	// fallback for a single-LB / pre-#4053 Sovereign. Both empty → the write is
@@ -345,54 +308,48 @@ func main() {
 
 	liveKC := controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret)
 	r := &controller.Reconciler{
-		Client:                            mgr.GetClient(),
-		PodReader:                         mgr.GetAPIReader(),
-		ControllerServiceAccount:          strings.TrimSpace(os.Getenv("CATALYST_ORG_CONTROLLER_SERVICE_ACCOUNT")),
-		ControllerNamespace:               strings.TrimSpace(os.Getenv("POD_NAMESPACE")),
-		Log:                               log.WithName("reconciler"),
-		Keycloak:                          liveKC,
-		PerOrgRealmEnabled:                perOrgRealmEnabled,
-		GiteaClient:                       giteaClient,
-		GitWriter:                         gitWriter,
-		HostCluster:                       hostCluster,
-		EnvRegionProvider:                 envRegionProvider,
-		EnvRegionCode:                     envRegionCode,
-		VClusterChartVersion:              chartVer,
-		VClusterHelmRepoName:              helmRepoName,
-		VClusterHelmRepoNamespace:         helmRepoNs,
-		VClusterImageRegistry:             vclusterImageRegistry,
-		OrgFenceAllowNamespaces:           fenceNamespaces,
-		OrgKeycloakChartVersion:           strings.TrimSpace(os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER")),
-		Branch:                            branch,
-		GiteaInClusterURL:                 giteaInClusterURL,
-		FluxNamespace:                     fluxNamespace,
-		FluxIntervalSeconds:               fluxIntervalSeconds,
-		FluxGiteaSecretRef:                fluxGiteaSecretRef,
-		Regions:                           regionRegistry,
-		SovereignFQDN:                     sovereignFQDN,
-		SovereignRegionRepoOwner:          sovereignRegionRepoOwner,
-		SovereignRegionRepo:               sovereignRegionRepo,
-		FederationSecretNamespace:         fedSecretNs,
-		UserAccessNamespace:               uaNs,
-		IacBootstrapGitea:                 iacGitea,
-		IacBootstrapTokens:                iacTokens,
-		ConsoleGatewayName:                consoleGatewayName,
-		ConsoleGatewayNamespace:           consoleGatewayNs,
-		ConsoleTLSClusterIssuer:           consoleTLSIssuer,
-		ConsoleTLSCertNamespace:           consoleTLSCertNs,
-		ConsoleRouteNamespace:             consoleRouteNs,
-		ConsoleAPIService:                 consoleAPISvc,
-		ConsoleUIService:                  consoleUISvc,
-		ConsoleAPIPort:                    consoleAPIPort,
-		ConsoleUIPort:                     consoleUIPort,
-		PoolPowerDNSURL:                   poolPowerDNSURL,
-		PoolPowerDNSAPIKey:                poolPowerDNSAPIKey,
-		PoolPowerDNSSecretName:            poolPowerDNSSecretName,
-		PoolPowerDNSSecretNamespace:       poolPowerDNSSecretNS,
-		PoolPowerDNSSourceSecretName:      poolPowerDNSSourceSecretName,
-		PoolPowerDNSSourceSecretNamespace: poolPowerDNSSourceSecretNS,
-		TenantConsoleLBIPv4:               tenantConsoleLBIPv4,
-		TenantPrimaryLBIPv4:               tenantPrimaryLBIPv4,
+		Client:                    mgr.GetClient(),
+		PodReader:                 mgr.GetAPIReader(),
+		ControllerServiceAccount:  strings.TrimSpace(os.Getenv("CATALYST_ORG_CONTROLLER_SERVICE_ACCOUNT")),
+		ControllerNamespace:       strings.TrimSpace(os.Getenv("POD_NAMESPACE")),
+		Log:                       log.WithName("reconciler"),
+		Keycloak:                  liveKC,
+		PerOrgRealmEnabled:        perOrgRealmEnabled,
+		GiteaClient:               giteaClient,
+		GitWriter:                 gitWriter,
+		HostCluster:               hostCluster,
+		EnvRegionProvider:         envRegionProvider,
+		EnvRegionCode:             envRegionCode,
+		VClusterChartVersion:      chartVer,
+		VClusterHelmRepoName:      helmRepoName,
+		VClusterHelmRepoNamespace: helmRepoNs,
+		VClusterImageRegistry:     vclusterImageRegistry,
+		OrgFenceAllowNamespaces:   fenceNamespaces,
+		OrgKeycloakChartVersion:   strings.TrimSpace(os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER")),
+		Branch:                    branch,
+		GiteaInClusterURL:         giteaInClusterURL,
+		FluxNamespace:             fluxNamespace,
+		FluxIntervalSeconds:       fluxIntervalSeconds,
+		FluxGiteaSecretRef:        fluxGiteaSecretRef,
+		Regions:                   regionRegistry,
+		SovereignFQDN:             sovereignFQDN,
+		SovereignRegionRepoOwner:  sovereignRegionRepoOwner,
+		SovereignRegionRepo:       sovereignRegionRepo,
+		FederationSecretNamespace: fedSecretNs,
+		UserAccessNamespace:       uaNs,
+		IacBootstrapGitea:         iacGitea,
+		IacBootstrapTokens:        iacTokens,
+		ConsoleGatewayName:        consoleGatewayName,
+		ConsoleGatewayNamespace:   consoleGatewayNs,
+		ConsoleTLSClusterIssuer:   consoleTLSIssuer,
+		ConsoleTLSCertNamespace:   consoleTLSCertNs,
+		ConsoleRouteNamespace:     consoleRouteNs,
+		ConsoleAPIService:         consoleAPISvc,
+		ConsoleUIService:          consoleUISvc,
+		ConsoleAPIPort:            consoleAPIPort,
+		ConsoleUIPort:             consoleUIPort,
+		TenantConsoleLBIPv4:       tenantConsoleLBIPv4,
+		TenantPrimaryLBIPv4:       tenantPrimaryLBIPv4,
 
 		SecondaryRegionKubeconfigSecretName:      secondaryKubeconfigSecret,
 		SecondaryRegionKubeconfigSecretNamespace: secondaryKubeconfigSecretNs,
@@ -432,32 +389,14 @@ func main() {
 		log.Info("gitea-system-hook: not started; commits reach Flux by the sources' interval only", "reason", err.Error())
 	}
 
-	// #4236 — surface whether the per-Org pool-DNS writer is wired so an
-	// operator can tell at a glance whether fresh-signup console hosts will get
-	// their central-pdns A-record (the #4179 close gate). Logged once at startup.
-	switch {
-	case poolPowerDNSURL != "" && poolPowerDNSAPIKey != "":
-		log.Info("tenant-dns: central pool-PowerDNS writer wired (console.<slug>.<pool> A-records target central pdns)",
-			"pool_url", poolPowerDNSURL,
-			"console_lb_ipv4", tenantConsoleLBIPv4,
-			"primary_lb_ipv4_fallback", tenantPrimaryLBIPv4)
-	case poolPowerDNSURL != "":
-		// #4290/#4179 — URL is set so this Sovereign DOES expect a central pool
-		// write, but the env key is empty (the secretKeyRef bound before
-		// bp-reflector filled the bridged Secret). This is NO LONGER a dead end:
-		// reconcileTenantDNS reads the key LIVE from the Secret each pass and
-		// self-heals the moment reflection lands. Log the live-read fallback so an
-		// operator knows the writer will activate without a Pod roll.
-		log.Info("tenant-dns: central pool-PowerDNS URL wired but env key empty — will resolve key via LIVE Secret read each reconcile (self-heals when reflector lands it; #4290/#4179)",
-			"pool_url", poolPowerDNSURL,
-			"secret", poolPowerDNSSecretName,
-			"secret_namespace", poolPowerDNSSecretNS,
-			"console_lb_ipv4", tenantConsoleLBIPv4,
-			"primary_lb_ipv4_fallback", tenantPrimaryLBIPv4)
-	default:
-		log.Info("tenant-dns: central pool-PowerDNS writer NOT wired — per-Org pool A-records will not be written (single-pdns / Catalyst-Zero)",
-			"have_url", false, "have_key", poolPowerDNSAPIKey != "")
-	}
+	// #4236 — surface where the per-Org name A-records go so a sovereign-admin
+	// can tell at a glance whether fresh-signup console hosts will resolve.
+	// Logged once at startup. Only the Sovereign's own PowerDNS is written
+	// (CATALYST_ORG_DNS=local); otherwise the step refuses (SOV-311).
+	log.Info("tenant-dns: Organization names go to the Sovereign's own PowerDNS only",
+		"org_dns", strings.TrimSpace(os.Getenv("CATALYST_ORG_DNS")),
+		"console_lb_ipv4", tenantConsoleLBIPv4,
+		"primary_lb_ipv4_fallback", tenantPrimaryLBIPv4)
 
 	// D35 consume-leg — subscribe to the two canonical Catalyst NATS
 	// subjects so a `tenant.created` / `order.placed` envelope nudges

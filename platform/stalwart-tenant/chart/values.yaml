@@ -83,16 +83,18 @@ stalwart:
       # with NO operator action. Skipped automatically when the tenant
       # domain is empty (smoke-render-safe).
       enabled: true
-      # ClusterIssuer to sign against. Defaults to the DNS-01 PowerDNS
-      # ClusterIssuer every Sovereign installs (`letsencrypt-dns01-prod-
-      # powerdns`) — the canonical per-Org issuer (matches catalyst-api's
-      # CATALYST_CONSOLE_TLS_CLUSTER_ISSUER default + the org-controller's
-      # consoleTLSDefaultClusterIssuer). `letsencrypt-prod` does NOT exist
+      # ClusterIssuer to sign against. Defaults to the own-zone DNS-01
+      # ClusterIssuer of bp-cert-manager-powerdns-webhook
+      # (`letsencrypt-dns01-prod-own-zone`), which answers in the
+      # Sovereign's own PowerDNS for every Organization pool domain
+      # (SOV-330); the parent's `-powerdns` pair is not rendered on a
+      # Sovereign (SOV-311). It matches the org-controller's
+      # consoleTLSDefaultClusterIssuer. `letsencrypt-prod` does NOT exist
       # on a real Sovereign (issue #4246); DNS-01 is also required because
       # the Cilium-gateway Sovereign does not wire a per-host HTTP-01
       # solver. A per-Sovereign overlay may swap to a staging issuer.
       issuerKind: "ClusterIssuer"
-      issuer: "letsencrypt-dns01-prod-powerdns"
+      issuer: "letsencrypt-dns01-prod-own-zone"
       duration: "2160h"      # 90d
       renewBefore: "360h"    # 15d
 
@@ -518,7 +520,7 @@ ingress:
     tls:
       enabled: true
       # See note above — `letsencrypt-prod` is absent on Sovereigns (#4246).
-      issuer: "letsencrypt-dns01-prod-powerdns"
+      issuer: "letsencrypt-dns01-prod-own-zone"
       secretName: "stalwart-webmail-tls"
     # ingress fallback (mode=ingress)
     ingressClassName: "traefik"

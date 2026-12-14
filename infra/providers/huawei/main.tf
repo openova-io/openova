@@ -1356,10 +1356,10 @@ locals {
       # (default isolation); "false" → cilium-gateway (shared) so the console
       # resolves even when no dedicated console ELB exists.
       console_isolation_enabled = var.console_isolation_enabled
-      # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
-      # delegates the zone to it: its kept decision, the input zone_delegated, which
-      # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
-      wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
+      # SOV-311: always the pair -own-zone (the Sovereign's own PowerDNS, which
+      # holds its delegated zone); kit slot 11 reads this key. There is no central
+      # issuer pair: a Sovereign holds no key to the parent's PowerDNS.
+      wildcard_cert_issuer = format("letsencrypt-dns01-%s-own-zone", var.wildcard_cert_use_staging == "true" ? "staging" : "prod")
 
       # SEC-060: the salt of the derived Keycloak client secrets.
       keycloak_client_secret_salt = random_password.keycloak_client_secret_salt.result
@@ -1379,7 +1379,6 @@ locals {
       catalyst_api_url           = var.catalyst_api_url
       enable_unattended_upgrades = var.enable_unattended_upgrades
       enable_fail2ban            = var.enable_fail2ban
-      powerdns_api_key           = var.powerdns_api_key
       harbor_robot_token         = var.harbor_robot_token
       model_upstream_key         = var.model_upstream_key
       # SOVEREIGN_LB_IP / SOVEREIGN_CONTROL_PLANE_IP → the RESTORED gateway ELB's
@@ -1423,14 +1422,12 @@ locals {
       provider_overlay_path       = "./clusters/_template/providers/huawei"
 
       # CLD-131 — the Flux substitutes of this pack, from its own file.
-      # clustermesh_proxy_port (#4784) drives CILIUM_CLUSTERMESH_PROXY_PORT;
-      # pdns_api_host is the per-Sovereign PDNS endpoint override (#2940).
+      # clustermesh_proxy_port (#4784) drives CILIUM_CLUSTERMESH_PROXY_PORT.
       provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                 = r.code
         default_storage_class  = var.default_storage_class
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address
         clustermesh_proxy_port = var.clustermesh_proxy_port
-        pdns_api_host          = var.pdns_api_host
         # CLD-162 — the installation values, as neutral substitutes.
         cloud_api_domain         = var.cloud_api_domain
         cloud_auth_url           = local.cloud_auth_url

@@ -317,8 +317,9 @@ type Reconciler struct {
 	// solves the per-pool `*.<parentDomain>` Certificate. It MUST be a
 	// DNS-01 issuer whose solver covers the pool parent zone (a
 	// wildcard SAN cannot be issued via HTTP-01). Default:
-	// letsencrypt-dns01-prod-powerdns (the PowerDNS DNS-01 ClusterIssuer
-	// every Sovereign installs via bp-cert-manager-powerdns-webhook).
+	// letsencrypt-dns01-prod-own-zone (the own-zone DNS-01 ClusterIssuer of
+	// bp-cert-manager-powerdns-webhook, answering in the Sovereign's own
+	// PowerDNS for every Organization pool domain).
 	ConsoleTLSClusterIssuer string
 
 	// ConsoleTLSCertNamespace is the namespace the per-pool wildcard
@@ -351,64 +352,14 @@ type Reconciler struct {
 	ConsoleUIService string
 	ConsoleUIPort    int32
 
-	// ── Per-Org pool-DNS A-record write (issue #4236) ─────────────────────────
+	// ── Per-Org name A-record write (issue #4236) ─────────────────────────────
 	// The org-controller writes `console.<slug>.<parentDomain>` +
-	// `*.<slug>.<parentDomain>` A-records to the CENTRAL PowerDNS so a fresh
-	// marketplace-funnel signup's console host resolves (the #4179 final layer:
-	// #4222's pool-DNS writer was wired only into the catalyst-api BSS pipeline,
-	// which the marketplace funnel never runs). See tenant_dns.go. All values
-	// flow through env per Inviolable Principle #4 — no hardcoded endpoint/IP.
+	// `*.<slug>.<parentDomain>` A-records to the Sovereign's own PowerDNS so a
+	// fresh marketplace-funnel signup's console host resolves. See
+	// tenant_dns.go. The Sovereign holds no key to the parent's PowerDNS
+	// (SOV-311): the key of its own PowerDNS is mounted by file.
 
-	// PoolPowerDNSURL / PoolPowerDNSAPIKey identify the CENTRAL PowerDNS
-	// (https://pdns.openova.io) authoritative for the shared omani.* subdomain
-	// pool. The key is the same central credential #4218 reflects into
-	// catalyst-system as `pool-powerdns-api-credentials` (the org-controller runs
-	// in catalyst-system too, so it reads that bridged secret directly). Empty →
-	// the pool-DNS write is a logged no-op (single-PowerDNS / Catalyst-Zero).
-	// Env: CATALYST_POOL_POWERDNS_API_URL / CATALYST_POOL_POWERDNS_API_KEY.
-	PoolPowerDNSURL    string
-	PoolPowerDNSAPIKey string
-
-	// PoolPowerDNSSecretName / PoolPowerDNSSecretNamespace let the reconciler
-	// read the central pool key LIVE at reconcile time when the env-frozen
-	// PoolPowerDNSAPIKey is empty. This is the #4290/#4179 self-heal: the env
-	// var is a `secretKeyRef ... optional:true` that the kubelet binds ONCE at
-	// Pod start. On a fresh prov the org-controller Pod almost always starts
-	// BEFORE bp-reflector has filled `catalyst-system/pool-powerdns-api-credentials`
-	// from the source `cert-manager/powerdns-api-credentials` (the reflector
-	// depends on the sovereign-tls Kustomization seeding the source first, then a
-	// reconcile cycle). With the env frozen empty and NOTHING rolling the Pod when
-	// the secret later lands, the writer stays `have_key:false` PERMANENTLY — the
-	// exact defect this fixes. Reading the Secret live each reconcile makes the
-	// per-Org pool A-record write self-heal zero-touch the moment the key lands,
-	// with no Pod restart. Env: CATALYST_POOL_POWERDNS_SECRET_NAME (default
-	// `pool-powerdns-api-credentials`) read from the controller's own namespace
-	// (CATALYST_POOL_POWERDNS_SECRET_NAMESPACE / POD_NAMESPACE, default
-	// `catalyst-system`). The Secret's `api-key` key carries the value.
-	PoolPowerDNSSecretName      string
-	PoolPowerDNSSecretNamespace string
-
-	// PoolPowerDNSSourceSecretName / PoolPowerDNSSourceSecretNamespace name the
-	// reflector SOURCE secret the bridged `pool-powerdns-api-credentials`
-	// destination is filled FROM (`cert-manager/powerdns-api-credentials`, the
-	// ${POWERDNS_API_KEY} central key bp-cert-manager-powerdns-webhook uses for
-	// DNS-01). #4475 §2 — the LAST-RESORT self-heal: bp-reflector only re-emits
-	// into the destination ON a reconcile cycle AFTER the source exists, and on a
-	// fresh prov the source is created LATE (cert-manager DNS-01 solver) — the
-	// reflector logged `Source could not be found` on its first pass and then
-	// never re-scanned the target after the source appeared, so the bridged
-	// DESTINATION stays empty and `console.<slug>.<pool>` stays NXDOMAIN even
-	// though the SOURCE key is sitting in cert-manager. Reading the SOURCE secret
-	// directly when the destination is empty sidesteps the reflector entirely:
-	// the moment cert-manager creates the source, the very next Org reconcile
-	// resolves the key and writes the A-records — zero-touch, no reflector re-emit
-	// and no Pod roll. Env: CATALYST_POOL_POWERDNS_SOURCE_SECRET_NAME (default
-	// `powerdns-api-credentials`) / CATALYST_POOL_POWERDNS_SOURCE_SECRET_NAMESPACE
-	// (default `cert-manager`). The Secret's `api-key` key carries the value.
-	PoolPowerDNSSourceSecretName      string
-	PoolPowerDNSSourceSecretNamespace string
-
-	// PoolPowerDNSHTTPClient overrides the HTTP client used for the central-pdns
+	// PoolPowerDNSHTTPClient overrides the HTTP client used for the PowerDNS
 	// PATCH (tests inject a client pointed at an httptest server). Nil → a 30s
 	// default client.
 	PoolPowerDNSHTTPClient httpDoer
@@ -568,7 +519,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// Per-Org tenant-networking teardown (#4459). The console Gateway
 		// listener pair, the per-Org wildcard Certificate (+ its TLS Secret),
-		// the per-Org console HTTPRoute, and the central-PowerDNS pool
+		// the per-Org console HTTPRoute, and the Organization-name
 		// A-records the up-path created all live OUTSIDE the Flux-pruned
 		// `<slug>` namespace (the listener is on the SHARED console Gateway in
 		// kube-system; the Certificate is in kube-system; the HTTPRoute is in

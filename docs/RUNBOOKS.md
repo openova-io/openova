@@ -2206,6 +2206,8 @@ Inter-region = DMZ WireGuard over **PUBLIC IPs** ALWAYS. Cilium ClusterMesh apis
 
 There is no in-place recovery for a cluster whose Flux controllers have been deleted (see §2.7). For zero-tx-loss claims to hold, validate on the topology you claim: never report multi-region pass against a single-region prov.
 
+**The parent's DNS key (SOV-311).** A Sovereign holds no key to the parent's PowerDNS since SOV-311: on upgrade the seed builder removes `POWERDNS_API_KEY` from `flux-system/bootstrap-seed`. The parent rotates its DNS key once its Sovereigns have taken this change; until then the key a Sovereign held stays valid. A Sovereign provisioned before the delegation story (SOV-310) cannot take this change by upgrade: its wildcard certificate names an issuer the upgrade removes, and it has no delegation. It is installed fresh.
+
 ### 6.6 OpenBao secrets-layer auto-unseal after region-kill (#5142/#5157)
 
 OpenBao is **region-local** (3-node Raft, no stretched cluster — SECURITY.md §5).

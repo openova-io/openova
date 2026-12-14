@@ -141,8 +141,8 @@ run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
   }
 
   assert {
-    condition     = alltrue([for code, doc in local.control_plane_flux_bootstrap : strcontains(nonsensitive(doc), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-powerdns\"\n")])
-    error_message = "SOV-310: without the parent's kept decision (zone_delegated) the issuer of the central path."
+    condition     = alltrue([for code, doc in local.control_plane_flux_bootstrap : strcontains(nonsensitive(doc), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")])
+    error_message = "SOV-311: the issuer is always that of the own zone; a Sovereign holds no key to the parent's PowerDNS."
   }
 }
 
@@ -288,23 +288,37 @@ run "one_region_has_no_mesh_endpoint" {
   }
 
   assert {
-    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-powerdns\"\n")
-    error_message = "SOV-310: one region with DNS_MODE delegated but no kept decision (zone_delegated, a deployment created before it) keeps the issuer of the central path; the module does not decide again."
+    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
+    error_message = "SOV-311: one region also gives the issuer of the own zone."
   }
 }
 
-run "the_kept_decision_selects_the_issuer_of_the_own_zone" {
+# SOV-311: with DNS_MODE upstream-managed the parent writes no delegation and
+# reports that as an error (StartDelegation): no referral comes, so the issuer
+# of the own zone, the Sovereign's only issuer, never gets a certificate. The
+# pack refuses that mode before it plans anything.
+run "dns_mode_upstream_managed_is_refused" {
   command = plan
 
   variables {
-    regions        = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
-    variables      = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { DNS_MODE = "upstream-managed", DNS_UPSTREAM_API_URL = "https://dns.parent.example.test" })
-    zone_delegated = true
+    regions   = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { DNS_MODE = "upstream-managed", DNS_UPSTREAM_API_URL = "https://dns.parent.example.test" })
+  }
+
+  expect_failures = [var.variables]
+}
+
+run "the_staging_authority_gives_the_staging_issuer_of_the_own_zone" {
+  command = plan
+
+  variables {
+    regions                   = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+    wildcard_cert_use_staging = "true"
   }
 
   assert {
-    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
-    error_message = "SOV-310: the parent's kept decision (zone_delegated) alone selects the issuer of the own zone, whatever DNS_MODE the variables document holds."
+    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-staging-own-zone\"\n") && !strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "letsencrypt-dns01-prod-own-zone")
+    error_message = "SOV-311: with wildcard_cert_use_staging \"true\" the issuer is the staging issuer of the own zone."
   }
 }
 

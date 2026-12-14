@@ -23,6 +23,11 @@ package bootstrapkit
 // holds its two values keeps them (the builder never removes a key), and
 // nothing renders them.
 //
+// SOV-311: the key of the parent's PowerDNS leaves the kit. The builder reads
+// no sovereign-tls-secrets and no manifest renders it; a seed that holds
+// POWERDNS_API_KEY loses it to the builder's merge patch. No provider module
+// declares the key or the parent's endpoint.
+//
 // The tests run that script against a kubectl stub that keeps Secrets as files,
 // render the manifests the way Flux substitutes them (a Secret source is
 // read decoded; ${NAME} is the value, the empty text when unset), and replay
@@ -33,6 +38,7 @@ package bootstrapkit
 //	TestBootstrapSeedUpgradeKeepsTheOldValues                   (c)
 //	TestBootstrapSeedUpgradeAddsWhatTheSeedLacks                (d)
 //	TestBootstrapSeedUpgradeDropsThePoolDomainManagersLogin     (e)
+//	TestBootstrapSeedUpgradeDropsTheParentsDNSKey               (f)
 //
 // Each also proves on a broken copy that its check can fail.
 
@@ -126,7 +132,8 @@ case "$1 $2" in
       echo "kubectl stub: unexpected patch $*" >&2
       exit 9
     fi
-    body=$(sed 's/^{"stringData":{//; s/}}$//' "$pfile")
+    if grep -q '^{"data":{"POWERDNS_API_KEY":null},' "$pfile"; then rm -f "$s/POWERDNS_API_KEY"; fi
+    body=$(sed 's/^{"data":{"POWERDNS_API_KEY":null},/{/; s/^{"stringData":{//; s/}}$//' "$pfile")
     printf '%s\n' "$body" | tr ',' '\n' | while IFS= read -r kv; do
       [ -n "$kv" ] || continue
       k=$(printf '%s' "$kv" | sed 's/^"\([^"]*\)":".*$/\1/')
@@ -194,7 +201,8 @@ func oldBootstrapSecrets() []liveSecret {
 // entry openbao-snapshot-bucket) and crossplane-system/object-storage for the
 // state back end of the provider pod (CLD-171, register entry
 // state-backend-bucket). The first boot before SEC-181 wrote none. The
-// pool-domain manager's login is not among them (SOV-331): nothing renders it.
+// pool-domain manager's login (SOV-331) and the key of the parent's PowerDNS
+// (SOV-311) are not among them: nothing renders them.
 // Last comes flux-system/model-upstream-key (AIP-321), which no first boot
 // before it wrote: rendered from a seed without its key, it holds the key
 // empty, copied into namespace model-gateway alone.
@@ -202,7 +210,7 @@ func upgradedBootstrapSecrets() []liveSecret {
 	var out []liveSecret
 	for _, s := range oldBootstrapSecrets() {
 		switch s.id() {
-		case poolLoginID:
+		case poolLoginID, formerDNSKeyID:
 			continue
 		case "flux-system/object-storage":
 			s.annotations = reflection("openbao,crossplane-system")
@@ -224,6 +232,22 @@ func poolLoginSeed() map[string]string {
 		if s.id() == poolLoginID {
 			out["PDM_BASIC_AUTH_USER"] = base64.StdEncoding.EncodeToString([]byte(s.data["username"]))
 			out["PDM_BASIC_AUTH_PASS"] = base64.StdEncoding.EncodeToString([]byte(s.data["password"]))
+		}
+	}
+	return out
+}
+
+// formerDNSKeyID is the Secret of the key of the parent's PowerDNS that the
+// kit planted before SOV-311; formerDNSKeySeed is its value as first boot wrote
+// it into the seed (the stored value of the Secret's key: the form text that
+// the builder then read).
+const formerDNSKeyID = "flux-system/sovereign-tls-secrets"
+
+func formerDNSKeySeed() map[string]string {
+	out := map[string]string{}
+	for _, s := range oldBootstrapSecrets() {
+		if s.id() == formerDNSKeyID {
+			out["POWERDNS_API_KEY"] = s.data["POWERDNS_API_KEY"]
 		}
 	}
 	return out
@@ -838,7 +862,7 @@ func TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue(t *testing.T) {
 			return out
 		}
 	}
-	empty, notBase64 := "", "not base64 text: $x"
+	empty := ""
 	for _, c := range []struct {
 		what, secret, key string
 		edit              func([]liveSecret) []liveSecret
@@ -846,11 +870,8 @@ func TestBootstrapSeedUpgradeNeverWritesAnEmptyOrUnresolvedValue(t *testing.T) {
 		{"a missing Secret", "flux-system/harbor-robot-token", "token", change("flux-system/harbor-robot-token", "", nil)},
 		{"a missing Secret of catalyst-system", "catalyst-system/catalyst-handover-jwt-public", "public.jwk", change("catalyst-system/catalyst-handover-jwt-public", "", nil)},
 		{"a missing Secret object-storage", "flux-system/object-storage", "s3-endpoint", change("flux-system/object-storage", "", nil)},
-		{"a missing Secret sovereign-tls-secrets", "flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", change("flux-system/sovereign-tls-secrets", "", nil)},
 		{"a missing key", "flux-system/harbor-robot-token", "token", change("flux-system/harbor-robot-token", "token", nil)},
 		{"an empty value", "catalyst-system/catalyst-handover-jwt-public", "public.jwk", change("catalyst-system/catalyst-handover-jwt-public", "public.jwk", &empty)},
-		{"an empty value under stringData", "flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", change("flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", &empty)},
-		{"a stringData value that is not base64 text", "flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", change("flux-system/sovereign-tls-secrets", "POWERDNS_API_KEY", &notBase64)},
 		{"a missing Secret ghcr-pull", "flux-system/ghcr-pull", ".dockerconfigjson", change("flux-system/ghcr-pull", "", nil)},
 		{"a missing key of object-storage", "flux-system/object-storage", "s3-secret-key", change("flux-system/object-storage", "s3-secret-key", nil)},
 		{"an empty value of object-storage", "flux-system/object-storage", "s3-bucket", change("flux-system/object-storage", "s3-bucket", &empty)},
@@ -1029,14 +1050,17 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 		t.Errorf("rendered from the built seed: %s", d)
 	}
 	// Against the Secrets as first boot wrote them, the differences are the
-	// pool-domain manager's login, no longer rendered (SOV-331), the
-	// annotations gained by flux-system/object-storage and the one new Secret,
+	// pool-domain manager's login (SOV-331) and the key of the parent's
+	// PowerDNS (SOV-311), no longer rendered, the annotations gained by
+	// flux-system/object-storage and the one new Secret,
 	// flux-system/model-upstream-key (AIP-321): no other value is lost and no
-	// other Secret changes.
-	if d := compareWithOld(old, rendered); len(d) != 2 ||
-		d[0] != poolLoginID+" is not rendered" ||
-		!strings.HasPrefix(d[1], "flux-system/object-storage reflector annotations ") {
-		t.Errorf("against the Secrets first boot wrote, want only %s not rendered and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, d)
+	// other Secret changes. Two gone and one new make one Secret fewer.
+	if d := compareWithOld(old, rendered); len(d) != 4 ||
+		d[0] != fmt.Sprintf("%d Secrets rendered, want %d", len(old)-1, len(old)) ||
+		d[1] != poolLoginID+" is not rendered" ||
+		d[2] != formerDNSKeyID+" is not rendered" ||
+		!strings.HasPrefix(d[3], "flux-system/object-storage reflector annotations ") {
+		t.Errorf("against the Secrets first boot wrote, want one Secret fewer, only %s and %s not rendered and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, formerDNSKeyID, d)
 	}
 	oldIDs := map[string]bool{}
 	for _, o := range old {
@@ -1111,13 +1135,16 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 
 // sec153Seed is the seed of a Sovereign installed between SEC-153 and
 // SEC-154: the five values of SEC-153, as first boot wrote them, the
-// pool-domain manager's login among them.
+// pool-domain manager's login and the key of the parent's PowerDNS among them.
 func sec153Seed(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := poolLoginSeed()
+	for k, v := range formerDNSKeySeed() {
+		out[k] = v
+	}
 	for k, v := range builtSeed(t, root) {
 		switch k {
-		case "HARBOR_ROBOT_TOKEN", "POWERDNS_API_KEY", "HANDOVER_JWT_PUBLIC_KEY":
+		case "HARBOR_ROBOT_TOKEN", "HANDOVER_JWT_PUBLIC_KEY":
 			out[k] = v
 		}
 	}
@@ -1148,8 +1175,9 @@ func TestBootstrapSeedUpgradeAddsWhatTheSeedLacks(t *testing.T) {
 		t.Errorf("want one patch of the seed and no create, calls:\n%s", calls)
 	}
 	seed, _ := f.get(t, seedNamespace, seedSecret)
-	// The completed seed is the seed built from the Secrets, and the two values
-	// of the pool-domain manager's login it held stay (SOV-331).
+	// The completed seed is the seed built from the Secrets with the two values
+	// of the pool-domain manager's login (SOV-331) it held; the key of the
+	// parent's PowerDNS it held is removed by the same patch (SOV-311).
 	want := builtSeed(t, root)
 	for k, v := range poolLoginSeed() {
 		want[k] = v
@@ -1244,22 +1272,29 @@ const formerLoginEntries = "PDM_BASIC_AUTH_USER flux-system pdm-basicauth userna
 var poolLogin = regexp.MustCompile(`(?i)pdm[-_]basic`)
 
 // loginPlanted lists where the kit plants or reads the pool-domain manager's
-// login: a builder entry, a rendered Secret, or a seed key that first boot
-// writes or a manifest reads.
+// login.
 func loginPlanted(entries string, rendered []renderedSecret, keys map[string][]string) []string {
+	return planted(poolLogin, poolLoginID, "the login", entries, rendered, keys)
+}
+
+// planted lists where the kit plants or reads what pattern names: a builder
+// entry, a rendered Secret (id, or a name pattern matches), or one of keys (a
+// seed key that first boot writes or a manifest reads, a Secret the builder's
+// Role grants, a provider variable).
+func planted(pattern *regexp.Regexp, id, what, entries string, rendered []renderedSecret, keys map[string][]string) []string {
 	var out []string
-	if poolLogin.MatchString(entries) {
-		out = append(out, "the builder's SEED_ENTRIES read the login")
+	if pattern.MatchString(entries) {
+		out = append(out, "the builder's SEED_ENTRIES read "+what)
 	}
 	for _, r := range rendered {
-		if r.id() == poolLoginID || poolLogin.MatchString(r.name) {
+		if r.id() == id || pattern.MatchString(r.name) {
 			out = append(out, "the manifests render "+r.id())
 		}
 	}
-	for what, l := range keys {
+	for where, l := range keys {
 		for _, k := range l {
-			if poolLogin.MatchString(k) {
-				out = append(out, what+" "+k)
+			if pattern.MatchString(k) {
+				out = append(out, where+" "+k)
 			}
 		}
 	}
@@ -1440,6 +1475,114 @@ func TestBootstrapSeedUpgradeDropsThePoolDomainManagersLogin(t *testing.T) {
 	g.put(t, seedNamespace, seedSecret, seed)
 	if rc, out := g.build(t); rc != 1 || !strings.Contains(out, "Secret "+poolLoginID+" key username: ") {
 		t.Errorf("the builder of a revert on a seed without the login exits %d and says %q; want 1, naming %s", rc, out, poolLoginID)
+	}
+}
+
+// formerDNSKeyEntry is the SEED_ENTRIES line of the key of the parent's
+// PowerDNS before SOV-311. A builder with it is not a revert of SOV-311, which
+// also removed the decode of a text entry from the seed Job.
+const formerDNSKeyEntry = "POWERDNS_API_KEY flux-system sovereign-tls-secrets POWERDNS_API_KEY text\n"
+
+// parentDNS names the key of the parent's PowerDNS (seed key, provider
+// variable, Secret) and the provider variable of the parent's endpoint.
+var parentDNS = regexp.MustCompile(`(?i)powerdns[-_]api[-_]key|pdns[-_]api[-_]host|sovereign-tls-secrets`)
+
+// (f) SOV-311: the kit plants no key of the parent's PowerDNS on a Sovereign:
+// first boot writes none into the seed, the builder reads no
+// sovereign-tls-secrets and its Roles grant no read of it, no manifest renders
+// it or reads the key, and no provider module or its contract has a variable
+// of the key or of the parent's endpoint. Once prune has deleted
+// sovereign-tls-secrets the builder still succeeds without it, and on a region
+// whose seed holds the key this builder and a builder with the former entry
+// add nothing and keep it.
+func TestBootstrapSeedUpgradeDropsTheParentsDNSKey(t *testing.T) {
+	root := repoRoot(t)
+	_, entries := seedBuilderScript(t, root)
+	seed := builtSeed(t, root)
+	keys := map[string][]string{
+		"first boot writes the seed key":   firstBootSeedKeys(t, root),
+		"the builder writes the seed key":  sortedKeys(seed),
+		"a manifest reads the seed key":    manifestReferences(t, root),
+		"the builder's Role grants get on": seedGrants(t, root),
+		"the provider variable":            moduleVariables(t, root),
+	}
+	rendered := renderBootstrapSecrets(t, root, seed)
+	found := func(entries string, rendered []renderedSecret, keys map[string][]string) []string {
+		return planted(parentDNS, formerDNSKeyID, "the key of the parent's PowerDNS", entries, rendered, keys)
+	}
+	for _, p := range found(entries, rendered, keys) {
+		t.Error(p)
+	}
+	// The check can fail: the former entry, a rendered sovereign-tls-secrets,
+	// a seed key and a provider variable of the endpoint are each found.
+	if len(found(entries+formerDNSKeyEntry, rendered, keys)) == 0 {
+		t.Error("the builder's former entry is not found: the check cannot fail")
+	}
+	again := append(append([]renderedSecret(nil), rendered...), renderedSecret{liveSecret: liveSecret{ns: "flux-system", name: "sovereign-tls-secrets"}})
+	if len(found(entries, again, keys)) == 0 {
+		t.Error("a rendered sovereign-tls-secrets is not found: the check cannot fail")
+	}
+	for _, k := range []string{"POWERDNS_API_KEY", "huawei: pdns_api_host", "contract: powerdns_api_key"} {
+		if len(found(entries, rendered, map[string][]string{"a planted": {k}})) == 0 {
+			t.Errorf("%s is not found: the check cannot fail", k)
+		}
+	}
+
+	// On a region that still holds sovereign-tls-secrets, the builder never
+	// reads it ...
+	f := newSeedFixture(t, root)
+	f.putAll(t, oldBootstrapSecrets())
+	if rc, out := f.build(t); rc != 0 || strings.Contains(f.calls(t), "secret sovereign-tls-secrets") {
+		t.Errorf("on the Secrets first boot wrote, build-seed.sh exits %d (%q) and reads sovereign-tls-secrets: %v", rc, out, strings.Contains(f.calls(t), "secret sovereign-tls-secrets"))
+	}
+	// ... which a builder with the former entry does.
+	f = newSeedFixture(t, root)
+	f.entries += formerDNSKeyEntry
+	f.putAll(t, oldBootstrapSecrets())
+	f.build(t)
+	if !strings.Contains(f.calls(t), "secret sovereign-tls-secrets") {
+		t.Error("a builder with the former entry does not read sovereign-tls-secrets: the check cannot fail")
+	}
+
+	// After the prune, no seed: the builder builds it from the other Secrets
+	// and reads no sovereign-tls-secrets.
+	f = newSeedFixture(t, root)
+	f.putAll(t, upgradedBootstrapSecrets())
+	if rc, out := f.build(t); rc != 0 {
+		t.Errorf("after the prune of sovereign-tls-secrets, build-seed.sh exits %d: %s", rc, out)
+	} else if got, _ := f.get(t, seedNamespace, seedSecret); !reflect.DeepEqual(got, seed) || strings.Contains(f.calls(t), "secret sovereign-tls-secrets") {
+		t.Errorf("after the prune of sovereign-tls-secrets, the built seed holds %v (want %v), or the builder read the deleted Secret", sortedKeys(got), sortedKeys(seed))
+	}
+
+	// After the prune, with a seed that holds the key: the builder removes the
+	// key, keeps every other value, and reads no sovereign-tls-secrets.
+	held := map[string]string{}
+	for k, v := range seed {
+		held[k] = v
+	}
+	for k, v := range formerDNSKeySeed() {
+		held[k] = v
+	}
+	if len(held) == len(seed) {
+		t.Fatal("the former seed holds no POWERDNS_API_KEY: the check cannot fail")
+	}
+	g := newSeedFixture(t, root)
+	g.putAll(t, upgradedBootstrapSecrets())
+	g.put(t, seedNamespace, seedSecret, held)
+	if rc, out := g.build(t); rc != 0 || !strings.Contains(out, "POWERDNS_API_KEY is not held") {
+		t.Errorf("after the prune with a seed that holds the key, build-seed.sh exits %d and says %q; want 0, the key no longer held", rc, out)
+	}
+	if got, _ := g.get(t, seedNamespace, seedSecret); !reflect.DeepEqual(got, seed) || strings.Contains(g.calls(t), "secret sovereign-tls-secrets") {
+		t.Errorf("after the prune with a seed that holds the key, the seed holds %v (want %v: the parent's DNS key removed), or the builder read sovereign-tls-secrets", sortedKeys(got), sortedKeys(seed))
+	}
+	// The check can fail: a builder with the former entry on a seed without
+	// the key stops, naming sovereign-tls-secrets.
+	g = newSeedFixture(t, root)
+	g.entries += formerDNSKeyEntry
+	g.putAll(t, upgradedBootstrapSecrets())
+	g.put(t, seedNamespace, seedSecret, seed)
+	if rc, out := g.build(t); rc != 1 || !strings.Contains(out, "Secret "+formerDNSKeyID+" key POWERDNS_API_KEY: ") {
+		t.Errorf("a builder with the former entry on a seed without the key exits %d and says %q; want 1, naming %s", rc, out, formerDNSKeyID)
 	}
 }
 

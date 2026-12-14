@@ -386,33 +386,9 @@ keycloakHostBridge:
   bitnamiSecretNamespace: keycloak
   bitnamiSecretName: keycloak
   masterAdminUser: admin
-# ─── Pool-domain PowerDNS credential bridge (#4218) ────────────────────
-# The org-tenant DNS provisioner writes the per-Org pool subdomain A-record
-# (console.<slug>.<omani-pool>) on the CENTRAL authoritative PowerDNS
-# (pdns.openova.io), NOT the Sovereign-LOCAL one. It needs the CENTRAL pool
-# key in `catalyst-system` (catalyst-api's namespace). That key lives on every
-# Sovereign as `cert-manager/powerdns-api-credentials` (the ${POWERDNS_API_KEY}
-# central key) but is NOT present in catalyst-system. This bridge ships a
-# reflector PULL-stub that renames + mirrors it as
-# `catalyst-system/pool-powerdns-api-credentials`, which the catalyst-api
-# Deployment consumes via CATALYST_POOL_POWERDNS_API_KEY (optional secretKeyRef).
-# See templates/pool-powerdns-credentials-host-bridge.yaml for the full rationale.
-poolPowerdnsBridge:
-  # Master gate. true on a franchised Sovereign (the omani.* funnel runs
-  # there). Flip false on Catalyst-Zero / contabo (no separate central pool
-  # key to pull; no pool funnel).
-  enabled: true
-  # Source — the CENTRAL pdns.openova.io key, seeded into cert-manager by the
-  # sovereign-tls Kustomization (clusters/_template/sovereign-tls/
-  # powerdns-api-credentials.yaml). That source carries the matching
-  # reflection-allowed opt-in for catalyst-system.
-  sourceNamespace: cert-manager
-  sourceSecretName: powerdns-api-credentials
-  # Destination — catalyst-api's namespace + a NAME distinct from the
-  # Sovereign-LOCAL `powerdns-api-credentials` so the local-vs-central write
-  # targets stay unambiguous.
-  destNamespace: catalyst-system
-  destSecretName: pool-powerdns-api-credentials
+# (No poolPowerdnsBridge: SOV-311 removed the copy of the parent's PowerDNS
+# key into a Sovereign; every Organization name is written into the
+# Sovereign's own PowerDNS, global.orgDNS: local.)
 # (No giteaAdminBridge: gitea/gitea-admin-secret is written by the
 # ExternalSecret of bp-gitea alone, SEC-233; this chart only reads it, in
 # templates/catalyst-gitea-token-secret.yaml. The #3811 bridge hook that
@@ -425,7 +401,7 @@ poolPowerdnsBridge:
 # via the admin console (#829). The wildcard Certificate template
 # (templates/sovereign-wildcard-certs.yaml) renders ONE Certificate
 # resource per entry below, each requesting `*.<zone>` + apex from the
-# `letsencrypt-dns01-prod-powerdns` ClusterIssuer (shipped by
+# `letsencrypt-dns01-prod-own-zone` ClusterIssuer (shipped by
 # bp-cert-manager-powerdns-webhook). Each cert renews independently;
 # a stalled DNS-01 challenge on `omani.trade` does not block the
 # `omani.works` cert from rolling.
@@ -454,7 +430,7 @@ parentZones: []
 # Rendered into templates/sovereign-wildcard-certs.yaml. One Certificate
 # per entry in `parentZones` (or single fallback from
 # global.sovereignFQDN). Each Certificate uses the
-# `letsencrypt-dns01-prod-powerdns` ClusterIssuer shipped by
+# `letsencrypt-dns01-prod-own-zone` ClusterIssuer shipped by
 # bp-cert-manager-powerdns-webhook (bootstrap-kit slot 49).
 wildcardCert:
   # Toggle the entire render. Default true so a Sovereign install
@@ -467,16 +443,19 @@ wildcardCert:
   # by the Gateway's listener. kube-system is the canonical home of
   # cilium-gateway (clusters/_template/sovereign-tls/cilium-gateway.yaml).
   namespace: kube-system
-  # ClusterIssuer to request from. `letsencrypt-dns01-prod-powerdns`
-  # is shipped by bp-cert-manager-powerdns-webhook. Operators may
-  # override to a per-cluster issuer (e.g. a private ACME) via
-  # cluster overlay.
-  issuerName: letsencrypt-dns01-prod-powerdns
+  # ClusterIssuer to request from. `letsencrypt-dns01-prod-own-zone`
+  # is shipped by bp-cert-manager-powerdns-webhook: it answers DNS-01 in
+  # the Sovereign's own PowerDNS, for the Sovereign's zone and every
+  # Organization pool domain (SOV-330). The parent's issuer pair is not
+  # rendered on a Sovereign (SOV-311: the parent's DNS key never reaches
+  # one). A cluster overlay may name a per-cluster issuer (e.g. a
+  # private ACME).
+  issuerName: letsencrypt-dns01-prod-own-zone
   # ─── Let's Encrypt staging fallback (Fix #123) ─────────────────────
   # When `useStaging: true`, the rendered Certificate(s) reference the
   # staging issuer (`issuerNameStaging`, default
-  # `letsencrypt-dns01-staging-powerdns` shipped by
-  # bp-cert-manager-powerdns-webhook 1.1.0+) instead of `issuerName`.
+  # `letsencrypt-dns01-staging-own-zone` shipped by
+  # bp-cert-manager-powerdns-webhook) instead of `issuerName`.
   # The staging issuer hits Let's Encrypt's staging ACME directory
   # (https://acme-staging-v02.api.letsencrypt.org/directory), which
   # has separate, generous rate limits — the production 5-certs/168h
@@ -495,12 +474,12 @@ wildcardCert:
   # docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every Sovereign
   # may flip this independently from a per-cluster overlay.
   useStaging: false
-  # Name of the staging ClusterIssuer. Defaults to the canonical name
-  # shipped by bp-cert-manager-powerdns-webhook 1.1.0+. Operators that
-  # wire a private staging ACME (e.g. internal Smallstep CA) override
-  # both this and the bp-cert-manager-powerdns-webhook staging block
-  # via the per-cluster overlay.
-  issuerNameStaging: letsencrypt-dns01-staging-powerdns
+  # Name of the staging ClusterIssuer: the staging half of the own-zone
+  # pair shipped by bp-cert-manager-powerdns-webhook. A private staging
+  # ACME (e.g. internal Smallstep CA) overrides both this and the
+  # bp-cert-manager-powerdns-webhook staging block via the per-cluster
+  # overlay.
+  issuerNameStaging: letsencrypt-dns01-staging-own-zone
   # Cert renew window. cert-manager defaults are conservative; we
   # match the per-Sovereign cilium-gateway-cert.yaml legacy values.
   duration: ""        # empty = cert-manager default (90d for LE)
@@ -873,17 +852,6 @@ controllers:
     # controller's TestOrgKeycloakVersionHasOneSource fails when this default
     # is not empty.
     keycloakChartVersion: ""
-    # #4236 (the #4179 final layer) — per-Org pool-DNS A-record write.
-    # poolPowerdnsURL: the CENTRAL pdns.openova.io endpoint the controller PATCHes
-    # `console.<slug>.<parentDomain>` + the per-Org wildcard into, so a fresh
-    # MARKETPLACE-funnel signup's console host resolves (#4222 wired this only into
-    # the catalyst-api BSS pipeline; the org-controller covers both doors).
-    # poolPowerdnsSecretName: the catalyst-system Secret holding the central pool
-    # key (api-key), mirrored by the #4218 reflector PULL-stub
-    # (pool-powerdns-credentials-host-bridge.yaml) — the same secret catalyst-api
-    # reads. Per docs/INVIOLABLE-PRINCIPLES.md #4, both runtime-configurable.
-    poolPowerdnsURL: "https://pdns.openova.io"
-    poolPowerdnsSecretName: "pool-powerdns-api-credentials"
     # CTL-130 — the input of openova.generatedSecrets of platform/secrets-lib
     # (rendered by templates/controllers/organization-controller-webhook-token.yaml
     # into namespace flux-system). gitea-webhook-token is the token of the Flux

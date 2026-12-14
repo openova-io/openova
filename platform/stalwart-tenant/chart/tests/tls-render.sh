@@ -4,7 +4,9 @@
 #   T1  With a tenant domain and no cert-manager API visible to the render, the
 #       chart renders exactly one Certificate, stalwart-tenant-bp-stalwart-tenant-tls,
 #       into Secret stalwart-tls, for mail.<domain> and <domain>, signed by
-#       ClusterIssuer letsencrypt-dns01-prod-powerdns, and no Secret stalwart-tls
+#       ClusterIssuer letsencrypt-dns01-prod-own-zone (the issuer the
+#       Sovereign's own PowerDNS answers for; the parent's -powerdns pair is
+#       not rendered on a Sovereign, SOV-311), and no Secret stalwart-tls
 #       and no Secret of type kubernetes.io/tls of its own.
 #   T2  The render with the cert-manager API visible is byte for byte the render
 #       without it, the Certificate included: what the chart renders does not
@@ -46,8 +48,8 @@ render --set stalwart.tls.certificate.enabled=false > "$TMP/t4.yaml"
 
 echo "[bp-stalwart-tenant] T1: one Certificate, no Secret of the chart's own"
 got="$(q "$CERT | .metadata.name + \" \" + .spec.secretName + \" \" + .spec.issuerRef.kind + \"/\" + .spec.issuerRef.name" "$TMP/t1.yaml")"
-[ "$got" = "stalwart-tenant-bp-stalwart-tenant-tls stalwart-tls ClusterIssuer/letsencrypt-dns01-prod-powerdns" ] \
-  && pass "T1 Certificate stalwart-tenant-bp-stalwart-tenant-tls writes Secret stalwart-tls, issuer ClusterIssuer/letsencrypt-dns01-prod-powerdns" \
+[ "$got" = "stalwart-tenant-bp-stalwart-tenant-tls stalwart-tls ClusterIssuer/letsencrypt-dns01-prod-own-zone" ] \
+  && pass "T1 Certificate stalwart-tenant-bp-stalwart-tenant-tls writes Secret stalwart-tls, issuer ClusterIssuer/letsencrypt-dns01-prod-own-zone" \
   || fail "T1 Certificate: '$got'"
 got="$(q "$CERT | .spec.dnsNames | length" "$TMP/t1.yaml") $(q "$CERT | .spec.dnsNames[0] + \" \" + .spec.dnsNames[1]" "$TMP/t1.yaml")"
 [ "$got" = "2 mail.acme.example.test acme.example.test" ] && pass "T1 the Certificate names mail.acme.example.test and acme.example.test" || fail "T1 dnsNames: '$got'"

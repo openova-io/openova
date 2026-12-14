@@ -6,8 +6,9 @@
 # key of the Secret, and the form (below). It reads no other Secret.
 # Then it creates the seed (a Sovereign installed before SEC-153) or adds the
 # lacking keys to it (a Sovereign installed before a Secret joined it, as
-# ghcr-pull and object-storage did with SEC-154). It never
-# changes or removes a key the seed holds, so a value first boot wrote stays.
+# ghcr-pull and object-storage did with SEC-154). It never changes a key the
+# seed holds, so a value first boot wrote stays; the one key it removes is the
+# parent's DNS key (SOV-311, below).
 # It exits 0 when the seed holds every value or when it has written them; it
 # exits 1, naming the Secret and the key, when a Secret, a key or a value of
 # SEED_ENTRIES is missing or empty, or a value is not base64 text, and then
@@ -27,12 +28,16 @@
 # The seed holds one key per value, the form first boot writes into
 # bootstrap-seed.env (infra/providers/_shared/cloudinit-control-plane.tftpl):
 # the base64 text that the manifests under clusters/_template/bootstrap-secrets
-# put under data (the stored value of the Secret's key, form data), and for
-# sovereign-tls-secrets, whose manifest puts the value under stringData, the
-# value of the key itself (a base64 text too, form text). The values pass
-# through files in memory (emptyDir medium Memory), into kubectl create
-# --from-env-file or a merge patch read from a file (stringData, so the seed
-# stores each value as that text), never through a command line.
+# put under data (the stored value of the Secret's key, form data, the one
+# form of every entry since SOV-311). The values pass through files in memory
+# (emptyDir medium Memory), into kubectl create --from-env-file or a merge
+# patch read from a file (stringData, so the seed stores each value as that
+# text), never through a command line.
+#
+# SOV-311: the key of the parent's PowerDNS (POWERDNS_API_KEY, the Secret
+# sovereign-tls-secrets) has no line: a Sovereign holds no key to the parent's
+# PowerDNS. On a seed that holds it, the merge patch sets it to null, which
+# removes it; the parent rotates that key once its Sovereigns have taken this.
 #
 # MODEL_UPSTREAM_KEY (the Secret model-upstream-key) has no line in
 # SEED_ENTRIES: its value is empty on every Sovereign that does not use its
@@ -57,12 +62,12 @@ data:
     clean() { rm -f "$env_file" "$have" "$patch"; }
     clean
     seed=$(kubectl -n flux-system get secret bootstrap-seed --ignore-not-found -o name </dev/null)
-    : >"$have"
+    : >"$have" && : >"$env_file"
     if [ -n "$seed" ]; then
       kubectl -n flux-system get secret bootstrap-seed -o 'go-template={{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}' </dev/null >"$have"
     fi
     missing=0
-    while read -r var ns name key form; do
+    while read -r var ns name key _; do
       [ -n "$var" ] || continue
       if grep -qx "$var" "$have"; then
         continue
@@ -72,9 +77,6 @@ data:
         echo "bootstrap-seed: Secret $ns/$name key $key: cannot be read; nothing is written" >&2
         missing=1
         continue
-      fi
-      if [ "$form" = text ] && [ -n "$value" ]; then
-        value=$(printf '%s' "$value" | base64 -d) || value=""
       fi
       case "$value" in
         "")
@@ -94,7 +96,7 @@ data:
       clean
       exit 1
     fi
-    if [ ! -s "$env_file" ]; then
+    if [ ! -s "$env_file" ] && ! grep -qx POWERDNS_API_KEY "$have"; then
       clean
       echo "bootstrap-seed: flux-system/bootstrap-seed holds every value, nothing to add"
       exit 0
@@ -106,7 +108,7 @@ data:
     else
       sep=""
       {
-        printf '{"stringData":{'
+        printf '{"data":{"POWERDNS_API_KEY":null},"stringData":{'
         while IFS= read -r line; do
           printf '%s"%s":"%s"' "$sep" "$(printf '%s' "$line" | cut -d= -f1)" "$(printf '%s' "$line" | cut -d= -f2-)"
           sep=","
@@ -114,7 +116,7 @@ data:
         printf '}}\n'
       } >"$patch"
       kubectl -n flux-system patch secret bootstrap-seed --type=merge --patch-file="$patch" --field-manager=catalyst-bootstrap-seed
-      echo "bootstrap-seed: added to flux-system/bootstrap-seed from the bootstrap Secrets: $added"
+      echo "bootstrap-seed: added to flux-system/bootstrap-seed from the bootstrap Secrets: $added; the parent's DNS key POWERDNS_API_KEY is not held"
     fi
     clean
 ---
@@ -155,7 +157,6 @@ spec:
             - name: SEED_ENTRIES
               value: |
                 HARBOR_ROBOT_TOKEN flux-system harbor-robot-token token data
-                POWERDNS_API_KEY flux-system sovereign-tls-secrets POWERDNS_API_KEY text
                 HANDOVER_JWT_PUBLIC_KEY catalyst-system catalyst-handover-jwt-public public.jwk data
                 GHCR_PULL_DOCKERCONFIGJSON flux-system ghcr-pull .dockerconfigjson data
                 OBJECT_STORAGE_ENDPOINT flux-system object-storage s3-endpoint data

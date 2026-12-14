@@ -3,34 +3,23 @@
 # this Phase-2 webhook lands at slot 49 — first free slot after the W2.K4
 # forward declarations end at 48. Source of truth: scripts/expected-
 # bootstrap-deps.yaml.)
-# DNS-01 ACME solver against contabo's central PowerDNS (authoritative for
-# omani.works) for wildcard TLS on *.${SOVEREIGN_FQDN}. Supersedes
-# bp-cert-manager-dynadot-webhook (slot 49b, dropped in this PR).
-# Closes openova#373.
+# DNS-01 ACME solver against the Sovereign's OWN PowerDNS (kit slot 11) for
+# wildcard TLS on *.${SOVEREIGN_FQDN}. Supersedes
+# bp-cert-manager-dynadot-webhook (slot 49b). Closes openova#373.
 #
 # ──────────────────────────────────────────────────────────────────────────
 # Why this slot exists
 # ──────────────────────────────────────────────────────────────────────────
 # The per-Sovereign Gateway in 01-cilium.yaml requests a wildcard
-# Certificate covering `*.${SOVEREIGN_FQDN}` — e.g. `*.otechN.omani.works`.
-# omani.works itself is registered at Dynadot but is delegated to
-# ns1/2/3.openova.io which run on contabo's PowerDNS in the
-# openova-system namespace. Dynadot is NOT the API-level authority for
-# omani.works subdomains; contabo PowerDNS is.
+# Certificate covering `*.${SOVEREIGN_FQDN}`. The parent delegates the zone
+# ${SOVEREIGN_FQDN} to the Sovereign's own PowerDNS in every region (NET-200),
+# so Let's Encrypt's resolvers walk the public chain to that PowerDNS and the
+# challenge TXT record is written there.
 #
-# When Let's Encrypt validates a DNS-01 challenge for `*.otechN.omani.works`,
-# its resolvers walk the public DNS chain: Dynadot → ns1/2/3.openova.io
-# (contabo PowerDNS). Until pool-domain-manager has committed the per-
-# Sovereign NS delegation into contabo PowerDNS (and that delegation has
-# propagated), the Sovereign's own PowerDNS is INVISIBLE on the public
-# chain — LE queries contabo, gets NXDOMAIN, and the cert never issues.
-#
-# Caught live on otech43–46: manual workaround was to seed the challenge
-# TXT record directly in contabo PowerDNS. This blueprint automates that
-# write path: every Sovereign's cert-manager webhook calls contabo's
-# PowerDNS API at https://pdns.openova.io to PATCH the challenge TXT
-# record, regardless of whether the Sovereign's own DNS delegation has
-# sealed yet.
+# SOV-311: there is no central path any more. The Sovereign holds no key to
+# the parent's PowerDNS and writes no record into it: the central pair of
+# issuers (letsencrypt-dns01-{prod,staging}-powerdns) is not rendered, since
+# powerdns.host below is empty.
 #
 # ──────────────────────────────────────────────────────────────────────────
 # Wiring
@@ -54,21 +43,17 @@
 # writes the challenges of ${SOVEREIGN_FQDN} into the Sovereign's OWN
 # PowerDNS (kit slot 11, in the cluster) with the key bp-powerdns generates
 # there, copied into cert-manager as `powerdns-webhook-api-key`
-# (platform/powerdns/chart/values.yaml generatedSecrets). Only a Sovereign
-# whose zone the parent delegates to it (its kept decision, one region only)
-# names that pair in its kit key WILDCARD_CERT_ISSUER, fixed at its first
-# boot by the provider module from that decision. Every other Sovereign keeps
-# the two issuers below and the central path. SOV-330: the pair has one more
-# solver per Organization pool domain (ownZone.parentDomains); the
-# per-Organization certificates use the pair only on a Sovereign whose
-# Organization names are local (kit key ORG_DNS), else the central issuers.
+# (platform/powerdns/chart/values.yaml generatedSecrets). Every Sovereign
+# provisioned since SOV-311 names that pair in its kit key
+# WILDCARD_CERT_ISSUER, set at its first boot by the provider module.
+# SOV-330: the pair has one more solver per Organization pool domain
+# (ownZone.parentDomains), for the per-Organization
+# certificates of a Sovereign whose Organization names are local (kit key
+# ORG_DNS).
 #
-# Credentials: the chart's apiKeySecretRef points at a Secret named
-# `powerdns-api-credentials` in the cert-manager namespace. That Secret's
-# `api-key` value MUST match the API key configured on contabo's central
-# PowerDNS. It is provisioned onto every Sovereign by cloud-init at
-# control-plane boot time (mirrors the dynadot-api-credentials seeding
-# pattern; see infra/hetzner/cloudinit-control-plane.tftpl).
+# Credentials: only `powerdns-webhook-api-key`, the key of the Sovereign's own
+# PowerDNS. SOV-311 removed the Secret `powerdns-api-credentials` (the key of
+# the parent's PowerDNS) from the kit and from cloud-init.
 #
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 ("never hardcode") every URL/zone
 # is operator-overridable. ${SOVEREIGN_FQDN} is substituted by Flux
@@ -141,31 +126,19 @@ spec:
   values:
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
-    # ─── PowerDNS API endpoint ──────────────────────────────────────────
-    # The chart's default value (https://pdns.openova.io — contabo's
-    # central PowerDNS, authoritative for omani.works) is correct for
-    # every Sovereign in the omani.works pool, so no override is needed
-    # here. Operators provisioning a Sovereign in a non-omani.works pool
-    # add a `powerdns: { host: "https://pdns.<other-pool>" }` override
-    # in their per-cluster overlay.
-    #
-    # Wave 5.111 (#2462): on Huawei provs, the host is substituted from
-    # cloudinit's bootstrap-kit Kustomization variable ${PDNS_API_HOST}.
-    # Huawei NAT egress can't reach Contabo (45.151.123.50:443 i/o
-    # timeout — same blocklist that motivated Wave 5.93 EIP rotation +
-    # Wave 5.106 docker.io bastion proxy). The bastion-openova
-    # (212.72.24.20) CAN reach pdns.openova.io directly + runs an nginx
-    # HTTPS reverse-proxy on :8443 that forwards to pdns.openova.io. On
-    # Hetzner provs the var is empty/missing, the chart default
-    # (https://pdns.openova.io) wins.
+    # ─── The central PowerDNS endpoint: none (SOV-311) ──────────────────
+    # Empty on purpose. The chart's default names the parent's PowerDNS and
+    # would render the central pair of issuers; a Sovereign has no key to
+    # that PowerDNS and no route to it, so the pair is not rendered.
     powerdns:
-      host: "${PDNS_API_HOST:=https://pdns.openova.io}"
+      host: ""
     # ─── The Sovereign's own zone (SOV-310) ─────────────────────────────
     # The pair of ClusterIssuers letsencrypt-dns01-{prod,staging}-own-zone:
     # challenges of ${SOVEREIGN_FQDN} go to the Sovereign's OWN PowerDNS
     # (the Service powerdns of kit slot 11, API port 8081) with the key
-    # Secret powerdns-webhook-api-key (the chart's default). A Sovereign
-    # names them only when its zone is delegated to it (see the header).
+    # Secret powerdns-webhook-api-key (the chart's default). Every Sovereign
+    # provisioned since SOV-311 names one of them in WILDCARD_CERT_ISSUER
+    # (see the header).
     ownZone:
       zone: "${SOVEREIGN_FQDN}"
       host: "http://powerdns.powerdns.svc.cluster.local:8081"
@@ -175,10 +148,13 @@ spec:
       parentDomains: ${PARENT_DOMAINS_YAML:=[]}
 
     # ─── Paired ClusterIssuer ───────────────────────────────────────────
-    # Operator opts in here; the chart's default render skips this
-    # resource (skip-render pattern, lesson from #387 follow-up #402).
+    # The sovereign-admin opts in here; the chart's default render skips
+    # this resource (skip-render pattern, lesson from #387 follow-up #402).
+    # No name is set: the name key is that of the central issuer, which
+    # the empty powerdns.host above keeps from rendering (SOV-311). The
+    # chart reads enabled, email and acmeServer for the pair of the own
+    # zone, whose names are ownZone.name and ownZone.stagingName.
     clusterIssuer:
       enabled: true
-      name: letsencrypt-dns01-prod-powerdns
       email: "ops@${SOVEREIGN_FQDN}"
       acmeServer: "https://acme-v02.api.letsencrypt.org/directory"

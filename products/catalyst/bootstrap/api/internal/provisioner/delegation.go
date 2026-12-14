@@ -24,24 +24,25 @@ import (
 // The parent decides it once, when the deployment is created
 // (DecideZoneDelegation, kept in Request.ZoneDelegation, so a retry keeps
 // the decision of the first provisioning): the zone is delegated when the
-// variables document's DNS_MODE is delegated (contract C5: upstream-managed
-// keeps the central path), whatever the number of regions. On a Sovereign of
-// two or more regions every region's PowerDNS serves the same zone: the first
-// region's is the writer and the others are secondaries that transfer the zone
-// from it (NOTIFY and AXFR over port 53, signed with a TSIG key) and forward
-// the signed dynamic updates written into them to it (the zone-bootstrap Job
-// of bp-powerdns, NET-200). A deployment decided before NET-200 keeps the
-// decision it was given: a Sovereign of two regions stays on the central
-// path. The child does not decide
-// again: the provider modules get the kept decision as the input
-// zone_delegated (writeTfvars) and pass it to the kit as the value of the kit
-// key WILDCARD_CERT_ISSUER (the issuer pair of the own zone exactly when it is
-// delegated), which kit slot 11 reads to create the zone. A deployment created
-// before the decision existed has none and stays on the central path on both
-// sides. The decision also keeps the zone the delegation was written into
-// (WrittenInto): at its start the parent takes up every delegation decided
-// and not completed (DelegationOwed), and the wipe deletes what was written
-// (RemoveDelegation).
+// variables document's DNS_MODE is delegated (contract C5), whatever the
+// number of regions; with upstream-managed the parent writes no delegation.
+// On a Sovereign of two or more regions every region's PowerDNS serves the
+// same zone: the first region's is the writer and the others are secondaries
+// that transfer the zone from it (NOTIFY and AXFR over port 53, signed with a
+// TSIG key) and forward the signed dynamic updates written into them to it
+// (the zone-bootstrap Job of bp-powerdns, NET-200). A deployment decided
+// before NET-200 keeps the decision it was given: a Sovereign of two regions
+// decided then is not delegated. The child does not decide at all (SOV-311):
+// it holds no key to the parent's PowerDNS, the provider modules get no input
+// for the decision, and the kit key WILDCARD_CERT_ISSUER is always the issuer
+// pair of the Sovereign's own zone, which kit slot 11 creates. A deployment
+// created before the decision existed has none, and the parent writes no
+// delegation for it. Without a delegation no referral comes and that issuer
+// never gets a certificate, so StartDelegation reports every decision that is
+// not to delegate as an error. The decision also keeps the zone the
+// delegation was written into (WrittenInto): at its start the parent takes up
+// every delegation decided and not completed (DelegationOwed), and the wipe
+// deletes what was written (RemoveDelegation).
 //
 // The zone's name servers are ns<i>.<fqdn>, one per region in the order of the
 // regions, each at the public address of the region's primary control-plane
@@ -66,9 +67,9 @@ import (
 // ZoneDelegation is the parent's kept decision on the zone of a Sovereign,
 // made once when the deployment is created, and the zone the delegation was
 // written into once it is completed. The zero value is a deployment created
-// before SOV-310: no decision, never delegated, the central path on both sides.
+// before SOV-310: no decision, never delegated, so no certificate (SOV-311).
 type ZoneDelegation struct {
-	// Decision is ZoneDelegated, or why the zone stays on the central path.
+	// Decision is ZoneDelegated, or why the zone is not delegated.
 	Decision string `json:"decision,omitempty"`
 	// WrittenInto is the zone of the parent's PowerDNS that holds the NS set
 	// and the glue the parent wrote; empty until the delegation is completed.
@@ -526,10 +527,13 @@ var (
 // Every wait, write and failure is an Event of phase dns-delegation given to
 // emit (nil: discarded). A parent that hosts no enclosing zone writes nothing
 // and warns with the name servers and addresses its owner must delegate to.
-// Otherwise it says why it does not delegate: info for the central path,
-// error for no result or no name server (the child's install then waits for a
-// delegation that never comes), and warn without a client of the parent's
-// PowerDNS (zones nil): that start is parked until WireDelegationZones.
+// Otherwise it says why it does not delegate: error for a decision that is not
+// to delegate (none, as for a deployment created before the decision existed,
+// or one kept for two regions before NET-200), for no result and for no name
+// server: no referral will come, so the child's install waits for a
+// delegation that never comes and the Sovereign gets no certificate; and warn
+// without a client of the parent's PowerDNS (zones nil): that start is parked
+// until WireDelegationZones.
 func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Result, emit func(Event), written func(zone string)) {
 	if emit == nil {
 		emit = func(Event) {} // the events are discarded; the delegation still runs
@@ -544,10 +548,10 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 	fqdn, servers := result.SovereignFQDN, append([]NameServer(nil), result.NameServers...)
 	switch {
 	case decision.Decision == "":
-		say("info", "the zone of "+fqdn+" stays on the central path: the deployment was created before the parent delegated zones")
+		say("error", "the zone of "+fqdn+" is not delegated: the deployment was created before the parent delegated zones, so no referral will come and the Sovereign gets no certificate")
 		return
 	case !decision.Delegated():
-		say("info", "the zone of "+fqdn+" stays on the central path: "+decision.Decision)
+		say("error", "the zone of "+fqdn+" is not delegated: "+decision.Decision+"; no referral will come and the Sovereign gets no certificate")
 		return
 	case len(servers) == 0:
 		say("error", "the delegation of "+fqdn+" is not written: the provisioning result names no name server")

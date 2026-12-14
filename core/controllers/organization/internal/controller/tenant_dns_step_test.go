@@ -67,25 +67,25 @@ func (s *countingPDNS) requests() int {
 
 // TestDNSReady_EveryCombination runs the DNS step for every combination of
 // its inputs: the Organization has names of its own or not; the one switch is
-// local or central; the key of the PowerDNS it names is readable or not; a
-// central PowerDNS is configured or not; a console address is configured or
-// not; the PowerDNS answers the write 204, 404 or 500. Each cell is checked
-// against the rule below, which decides every cell (none is left to refuse):
+// local or not; the key of the Sovereign's own PowerDNS is readable or not; a
+// console address is configured or not; the PowerDNS answers the write 204,
+// 404 or 500. Each cell is checked against the rule below, which decides every
+// cell (none is left to refuse):
 //
 //  1. no names: Unknown NotAttempted, no request, no retry;
-//  2. local, key not readable: False KeyNotReadable, retry;
-//  3. central, no central PowerDNS: False PowerDNSNotConfigured, no retry;
-//  4. central, key not readable: False KeyNotReadable, retry;
-//  5. no console address: False NoConsoleAddress, no retry;
-//  6. the write answered 204: True RecordsWritten; 404: False ZoneNotServed,
+//  2. not local: False PowerDNSNotConfigured, no retry, also when the key of
+//     the Sovereign's own PowerDNS is readable (the Sovereign holds no key to
+//     the parent's PowerDNS, so there is no other one to write to);
+//  3. local, key not readable: False KeyNotReadable, retry;
+//  4. no console address: False NoConsoleAddress, no retry;
+//  5. the write answered 204: True RecordsWritten; 404: False ZoneNotServed,
 //     retry; 500: False PowerDNSError, retry.
 //
-// A refused cell sends no request; a local cell never sends one to the
-// central PowerDNS; a central cell never sends one to the local PowerDNS.
+// A refused cell sends no request; a written cell sends exactly one.
 func TestDNSReady_EveryCombination(t *testing.T) {
 	type cell struct {
-		names, local, key, central, address bool
-		answer                              int
+		names, local, key, address bool
+		answer                     int
 	}
 	type want struct {
 		status, reason string
@@ -95,11 +95,9 @@ func TestDNSReady_EveryCombination(t *testing.T) {
 		switch {
 		case !c.names:
 			return want{"Unknown", "NotAttempted", false, false}
-		case c.local && !c.key:
-			return want{"False", "KeyNotReadable", true, false}
-		case !c.local && !c.central:
+		case !c.local:
 			return want{"False", "PowerDNSNotConfigured", false, false}
-		case !c.local && !c.key:
+		case !c.key:
 			return want{"False", "KeyNotReadable", true, false}
 		case !c.address:
 			return want{"False", "NoConsoleAddress", false, false}
@@ -115,59 +113,45 @@ func TestDNSReady_EveryCombination(t *testing.T) {
 	for _, names := range []bool{true, false} {
 		for _, local := range []bool{true, false} {
 			for _, key := range []bool{true, false} {
-				for _, central := range []bool{true, false} {
-					for _, address := range []bool{true, false} {
-						for _, answer := range []int{http.StatusNoContent, http.StatusNotFound, http.StatusInternalServerError} {
-							c := cell{names, local, key, central, address, answer}
-							cells++
-							name := fmt.Sprintf("names=%v/local=%v/key=%v/central=%v/address=%v/answer=%d", names, local, key, central, address, answer)
-							t.Run(name, func(t *testing.T) {
-								localPDNS, centralPDNS := &countingPDNS{code: answer}, &countingPDNS{code: answer}
-								localURL, centralURL := localPDNS.start(t).URL, centralPDNS.start(t).URL
-								r := &Reconciler{Log: logr.Discard()}
-								if central {
-									r.PoolPowerDNSURL = centralURL
-								}
-								if address {
-									r.TenantConsoleLBIPv4 = "198.51.100.7"
-								}
-								if local {
-									k := ""
-									if key {
-										k = "k-local"
-									}
-									localSwitch(t, localURL, k)
-								} else {
-									t.Setenv("CATALYST_ORG_DNS", "central")
-									if key {
-										r.PoolPowerDNSAPIKey = "k-central"
-									}
-								}
-								org := customerOrg()
-								if !names {
-									org.Spec.TenantPublic.ParentDomain = ""
-								}
-								cond, retry := r.dnsStep(context.Background(), org)
-								w := rule(c)
-								if cond.Type != "DNSReady" || cond.Status != w.status || cond.Reason != w.reason || retry != w.retry || cond.Message == "" {
-									t.Fatalf("got %s=%s %s retry=%v (%q), want %s %s retry=%v", cond.Type, cond.Status, cond.Reason, retry, cond.Message, w.status, w.reason, w.retry)
-								}
-								wrote, other := localPDNS.requests(), centralPDNS.requests()
-								if !local {
-									wrote, other = other, wrote
-								}
-								if other != 0 || (wrote == 1) != w.write || wrote > 1 {
-									t.Fatalf("requests to the PowerDNS the switch names: %d, to the other: %d; want one write: %v and none to the other", wrote, other, w.write)
-								}
-							})
-						}
+				for _, address := range []bool{true, false} {
+					for _, answer := range []int{http.StatusNoContent, http.StatusNotFound, http.StatusInternalServerError} {
+						c := cell{names, local, key, address, answer}
+						cells++
+						name := fmt.Sprintf("names=%v/local=%v/key=%v/address=%v/answer=%d", names, local, key, address, answer)
+						t.Run(name, func(t *testing.T) {
+							pdns := &countingPDNS{code: answer}
+							r := &Reconciler{Log: logr.Discard()}
+							if address {
+								r.TenantConsoleLBIPv4 = "198.51.100.7"
+							}
+							k := ""
+							if key {
+								k = "k-local"
+							}
+							localSwitch(t, pdns.start(t).URL, k)
+							if !local {
+								t.Setenv("CATALYST_ORG_DNS", "central")
+							}
+							org := customerOrg()
+							if !names {
+								org.Spec.TenantPublic.ParentDomain = ""
+							}
+							cond, retry := r.dnsStep(context.Background(), org)
+							w := rule(c)
+							if cond.Type != "DNSReady" || cond.Status != w.status || cond.Reason != w.reason || retry != w.retry || cond.Message == "" {
+								t.Fatalf("got %s=%s %s retry=%v (%q), want %s %s retry=%v", cond.Type, cond.Status, cond.Reason, retry, cond.Message, w.status, w.reason, w.retry)
+							}
+							if wrote := pdns.requests(); (wrote == 1) != w.write || wrote > 1 {
+								t.Fatalf("requests to the PowerDNS: %d; want one write: %v", wrote, w.write)
+							}
+						})
 					}
 				}
 			}
 		}
 	}
-	if cells != 96 {
-		t.Fatalf("%d cells, want 96", cells)
+	if cells != 48 {
+		t.Fatalf("%d cells, want 48", cells)
 	}
 }
 
@@ -192,12 +176,11 @@ func dnsReadyOf(o *orgapi.Organization) *orgapi.Condition {
 }
 
 func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
-	t.Setenv("CATALYST_ORG_DNS", "central")
 	var mu sync.Mutex
 	var written []string
 	pdns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		written = append(written, r.Method+" "+r.URL.Path)
+		written = append(written, r.Method+" "+r.URL.Path+" key="+r.Header.Get("X-API-Key"))
 		mu.Unlock()
 		if strings.HasSuffix(r.URL.Path, "/omani.trade.") {
 			w.WriteHeader(http.StatusNotFound)
@@ -243,8 +226,7 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 		stopped.DeepCopyObject().(client.Object), beta.DeepCopyObject().(client.Object))
 	cl := r.Client
 	r.Keycloak = failingGroupKeycloak{kc}
-	r.PoolPowerDNSURL = pdns.URL
-	r.PoolPowerDNSAPIKey = "k-central"
+	localSwitch(t, pdns.URL, "k-local")
 	r.TenantConsoleLBIPv4 = "198.51.100.7"
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)
@@ -306,8 +288,8 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 		t.Fatalf("the PowerDNS received no request")
 	}
 	for _, w := range written {
-		if w != "PATCH /api/v1/servers/localhost/zones/omani.homes." && w != "PATCH /api/v1/servers/localhost/zones/omani.trade." {
-			t.Fatalf("request %q, want only the PATCH of the zones of acme and beta (none for stopped)", w)
+		if w != "PATCH /api/v1/servers/localhost/zones/omani.homes. key=k-local" && w != "PATCH /api/v1/servers/localhost/zones/omani.trade. key=k-local" {
+			t.Fatalf("request %q, want only the PATCH of the zones of acme and beta with the key of the Sovereign's own PowerDNS (none for stopped)", w)
 		}
 	}
 }
