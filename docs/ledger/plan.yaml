@@ -48698,12 +48698,17 @@ packages:
   - core/cmd/access-session-agent/internal/config/config_test.go
   - core/cmd/access-session-agent/internal/handshake/handshake_test.go
   - core/cmd/access-session-agent/internal/handshake/params.go
+  - core/cmd/access-session-agent/main.go
+  - core/cmd/access-session-agent/main_test.go
+  - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/access_kinds_test.go
   - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/session_pods_test.go
   - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/testdata/session-pod-web.json
   - core/controllers/access/api/v1alpha1/crd_test.go
   - core/controllers/access/api/v1alpha1/types.go
   - core/controllers/access/api/v1alpha1/types_test.go
   - core/controllers/access/cmd/main.go
+  - core/controllers/access/cmd/main_test.go
+  - core/controllers/access/internal/controller/session_controller_test.go
   - core/controllers/access/internal/controller/target_controller.go
   - core/controllers/access/internal/controller/target_controller_test.go
   - core/controllers/access/internal/kinds/admitted_shape_test.go
@@ -48714,7 +48719,10 @@ packages:
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/ACC-211.yaml
   - docs/ledger/plan/found/ACC-211.md
+  - platform/guacamole/README.md
+  - platform/guacamole/chart/crds/accesssession.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
+  - platform/guacamole/chart/templates/admission-kinds.yaml
   - platform/guacamole/chart/templates/admission-session-pods.yaml
   - platform/guacamole/chart/templates/controller-deployment.yaml
   - platform/guacamole/chart/tests/render.sh
@@ -48751,7 +48759,7 @@ packages:
     files: 40
     lines: 2500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'An AccessTarget of kind web names an https address and the hosts it may reach. A session of the target runs, in its session pod, a container browser: Chromium in kiosk mode on the display of Xvnc, which listens on 127.0.0.1:5900 alone; guacd reads the display over VNC and records it like every session. The pod''s network policy allows the allowed hosts on 443 alone, by toFQDNs. The image access-browser is built, run, pushed and signed by the workflow of the session agent, the admission policy of session pods admits the shape, and the check ACC-G11 is built and stays expected-fail.'
 - id: ACC-212
