@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T13:15:04Z` |
+| Last refreshed | `2026-12-14T13:30:10Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10093](https://github.com/openova-io/openova/issues/10093) | PRD-504 Registrar | Other |
 | [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
 | [#10101](https://github.com/openova-io/openova/issues/10101) | CTL-207 Delete the legacy overlay, the pipeline state and the second client | Other |
 | [#10104](https://github.com/openova-io/openova/issues/10104) | AIP-226 bp-ops-records: chart, Blueprint file, slot 83, caller entry and check | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
 | [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
 | [#10576](https://github.com/openova-io/openova/issues/10576) | BSS-303 The standalone installation option is proven in CI | Other |
+| [#10580](https://github.com/openova-io/openova/issues/10580) | CTL-610 Rebuild-from-Git drill | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T13:27 | [#10579](https://github.com/openova-io/openova/pull/10579) | #7087 | docs(ledger): plan update |
 | 2026-12-14T13:11 | [#10578](https://github.com/openova-io/openova/pull/10578) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:51 | [#10575](https://github.com/openova-io/openova/pull/10575) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
@@ -326,6 +327,7 @@ flowchart LR
 | 2026-12-14T10:31 | [#10553](https://github.com/openova-io/openova/pull/10553) | #10552 | feat(console): show the firewall state of each Gateway and c |
 | 2026-12-14T07:56 | [#10551](https://github.com/openova-io/openova/pull/10551) | #7087 | docs(ledger): plan update |
 | 2026-12-14T06:06 | [#10549](https://github.com/openova-io/openova/pull/10549) | #7087 | docs(ledger): plan update |
+| 2026-12-14T13:18 | [#10548](https://github.com/openova-io/openova/pull/10548) | #10550 | feat(access): act on review findings by ending or holding th |
 | 2026-12-14T05:52 | [#10547](https://github.com/openova-io/openova/pull/10547) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:26 | [#10546](https://github.com/openova-io/openova/pull/10546) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:25 | [#10545](https://github.com/openova-io/openova/pull/10545) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T06:54 | [#10541](https://github.com/openova-io/openova/pull/10541) | fix(console): the virtual-machine picker test waits for the  |  |
 | 2026-12-14T04:31 | [#10540](https://github.com/openova-io/openova/pull/10540) | #7087 | docs(ledger): plan update |
 | 2026-12-14T04:00 | [#10539](https://github.com/openova-io/openova/pull/10539) | #7087 | docs(ledger): plan update |
-| 2026-12-14T06:28 | [#10538](https://github.com/openova-io/openova/pull/10538) | #10412 | fix(chargeback): the plans-book test reads the offer, not th |
-| 2026-12-14T03:44 | [#10537](https://github.com/openova-io/openova/pull/10537) | #7087 | docs(ledger): plan update |
 
 ---
 
