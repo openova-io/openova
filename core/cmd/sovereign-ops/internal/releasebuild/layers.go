@@ -70,6 +70,11 @@ var runtimeLayers = map[string]string{
 		"(Project, ContextsConfigMap of sharedInstance bp-object-bucket in platform/_capabilities/object-storage.yaml), committed into the " +
 		"module of every region's folder of the fleet repository and read by slot 63 through an optional valuesFrom: organizationContexts, " +
 		"the Organizations' Contexts, each a Job of seaweedfs.image, which the kit's own buckets already render, so it turns no image on the build misses",
+	// Written at run time by the sovereign-admin; no file of the tree writes it, and a fresh Sovereign has none.
+	"ConfigMap flux-system/bp-guacamole-rdp-accounts": "the sovereign-admin at run time (platform/guacamole/chart/README.md, access.rdp.accounts), " +
+		"read by slot 52 through an optional valuesFrom: access.rdp.accounts, the names of the directory accounts each namespace may lend to its " +
+		"targets of kind rdp, which the chart writes into its ConfigMap access-rdp-accounts and no template reads for an image, so it turns no image on; " +
+		"absent, the list is empty and fails closed",
 }
 
 // layerKey is the key of the kit's documents of a ConfigMap.
