@@ -48412,6 +48412,7 @@ packages:
   - platform/guacamole/chart/README.md
   - platform/guacamole/chart/crds/accesstarget.yaml
   - platform/guacamole/chart/templates/controller-deployment.yaml
+  - platform/guacamole/chart/templates/controller-rbac.yaml
   - platform/guacamole/chart/templates/rdp-accounts-configmap.yaml
   - platform/guacamole/chart/tests/crossregion-render.sh
   - platform/guacamole/chart/tests/render.sh
@@ -48451,7 +48452,7 @@ packages:
     files: 30
     lines: 2300
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: A target of kind rdp opens a Windows machine through guacd as a directory account that the OpenBao LDAP engine checks out of the target's library for one session alone, the user name and the password of the same account, and checks back in, its password changed, when the session's OpenBao login is revoked at the close. The access controller writes and removes the library set of each target under a finalizer, the OpenBao chart grants its lines only when the ldap engine is enabled, and the check ACC-G12 is built and expected to fail until its images are published.
 - id: ACC-230
