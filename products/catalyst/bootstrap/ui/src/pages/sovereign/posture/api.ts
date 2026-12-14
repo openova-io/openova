@@ -530,6 +530,22 @@ export interface ClusterRow extends RegionAnswer {
   exemptions: Array<{ namespace: string; checks: string[]; reason: string; owner: string }> | null
   /** The uses of the console's break-glass write in this region (CMP-152); never scored. Absent from an API older than it. */
   breakGlass?: BreakGlassAnswer
+  /** The access signals of this region (CMP-155); shown, never scored. Absent from an API older than it. */
+  access?: AccessAnswer
+}
+
+/** One access signal: a count; or none, because the region serves no such kind or because it cannot be read, with the reason. */
+export interface AccessCount {
+  state: 'counted' | 'not-installed' | 'not-known'
+  count: number | null
+  reason: string
+}
+
+/** The grants active now, the targets whose policy requires no approval, and the session findings without a disposition. */
+export interface AccessAnswer {
+  grantsActive: AccessCount
+  targetsNoApproval: AccessCount
+  findingsUndisposed: AccessCount
 }
 
 /** A number of break-glass uses: null when not known, with the reason. */
@@ -548,12 +564,26 @@ export interface ClustersAnswer {
 /** The workloads of the producers on the state stream, by their label app.kubernetes.io/name; bp-machine-operations is the machine controller's (CMP-156). */
 const PRODUCER_LABELS: ReadonlySet<string> = new Set(['kyverno-admission-controller', 'trivy-operator', 'falco', 'velero', 'bp-machine-operations'])
 
-/** The kinds of the state stream route R18 reads: the producers' workloads and the runs of the backup tool. */
-export const PRODUCER_KINDS = ['deployment', 'daemonset', 'velerobackup'] as const
+/** The access kinds route R18 counts (CMP-155). */
+const ACCESS_KINDS: ReadonlySet<string> = new Set(['accessgrant', 'accesstarget', 'accesssession'])
 
-/** An event of the state stream concerns route R18 when it is a run of the backup tool or of a producer's workload; any other leaves it alone. */
+/** The group of the access kinds: a definition of it decides whether a region serves them. */
+const ACCESS_GROUP = '.access.openova.io'
+
+/** The kinds of the state stream route R18 reads: the producers' workloads, the runs of the backup tool, the access kinds and their definitions. */
+export const PRODUCER_KINDS = ['deployment', 'daemonset', 'velerobackup', 'accessgrant', 'accesstarget', 'accesssession', 'customresourcedefinition'] as const
+
+/**
+ * An event of the state stream concerns route R18 when it is a run of the
+ * backup tool, an access object, a definition of an access kind (a region that
+ * loses it answers "Not installed in this region") or a producer's workload;
+ * any other leaves it alone.
+ */
 export function producerEvent(_: ClustersAnswer | undefined, ev: K8sStreamEvent): typeof UNCHANGED | undefined {
-  if (ev.kind === 'velerobackup') return undefined
+  if (ev.kind === 'velerobackup' || ACCESS_KINDS.has(ev.kind)) return undefined
+  if (ev.kind === 'customresourcedefinition') {
+    return (ev.object?.metadata as { name?: string } | undefined)?.name?.endsWith(ACCESS_GROUP) ? undefined : UNCHANGED
+  }
   const labels = (ev.object?.metadata as { labels?: Record<string, string> } | undefined)?.labels
   return PRODUCER_LABELS.has(labels?.['app.kubernetes.io/name'] ?? '') ? undefined : UNCHANGED
 }

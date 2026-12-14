@@ -1080,3 +1080,145 @@ func (p Posture) Numbers() (num, den int) {
 	}
 	return num, den
 }
+
+// The states of an access signal of route R18 (CMP-155). The signals are
+// counted from the access kinds of bp-guacamole in the cache of the region and
+// are shown beside it, never scored: no check, finding or axis reads them.
+const (
+	AccessCounted      = "counted"       // the cache holds the kind; the count is the number
+	AccessNotInstalled = "not-installed" // the region serves no such kind; there is nothing to count
+	AccessNotKnown     = "not-known"     // the count cannot be read; the reason says why
+)
+
+// ReasonAccessNotHeld is the reason of a signal whose kind the region serves
+// while the cache does not hold it yet; it ends with the kind.
+const ReasonAccessNotHeld = "The region serves the kind and the cache does not hold it yet"
+
+// AccessCount is one access signal of a region: a number when it is counted,
+// null with the reason otherwise.
+type AccessCount struct {
+	State  string `json:"state"`
+	Count  *int   `json:"count"`
+	Reason string `json:"reason"`
+}
+
+// AccessAnswer is the access signals of one region: the grants active now,
+// the targets whose policy requires no approval, and the findings of session
+// reviews that carry no disposition.
+type AccessAnswer struct {
+	GrantsActive       AccessCount `json:"grantsActive"`
+	TargetsNoApproval  AccessCount `json:"targetsNoApproval"`
+	FindingsUndisposed AccessCount `json:"findingsUndisposed"`
+}
+
+// access answers the access signals of the cluster at now; sync and held are
+// those of rm.sync.
+func (rm *ReadModel) access(cluster string, sync map[string]bool, held bool, now time.Time) AccessAnswer {
+	one := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	return AccessAnswer{
+		GrantsActive: rm.accessCount(cluster, k8scache.KindAccessGrant, sync, held, func(o *unstructured.Unstructured) int {
+			return one(grantActive(o, now))
+		}),
+		TargetsNoApproval: rm.accessCount(cluster, k8scache.KindAccessTarget, sync, held, func(o *unstructured.Unstructured) int {
+			required, found, err := unstructured.NestedBool(o.Object, "spec", "policy", "approval", "required")
+			return one(found && err == nil && !required) // absent, approval is required: the default of the kind
+		}),
+		FindingsUndisposed: rm.accessCount(cluster, k8scache.KindAccessSession, sync, held, func(o *unstructured.Unstructured) int {
+			findings, _, _ := unstructured.NestedSlice(o.Object, "status", "review", "findings")
+			n := 0
+			for _, f := range findings {
+				if m, ok := f.(map[string]any); ok && m["disposition"] == nil {
+					n++
+				}
+			}
+			return n
+		}),
+	}
+}
+
+// grantActive reports whether grant o is active at now: its controller marks
+// it Active, it is not suspended, and now lies in its window.
+func grantActive(o *unstructured.Unstructured, now time.Time) bool {
+	phase, _, _ := unstructured.NestedString(o.Object, "status", "phase")
+	suspended, _, _ := unstructured.NestedBool(o.Object, "spec", "suspended")
+	from, _, _ := unstructured.NestedString(o.Object, "spec", "window", "notBefore")
+	to, _, _ := unstructured.NestedString(o.Object, "spec", "window", "notAfter")
+	start, errStart := time.Parse(time.RFC3339, from)
+	end, errEnd := time.Parse(time.RFC3339, to)
+	return phase == "Active" && !suspended && errStart == nil && errEnd == nil && !now.Before(start) && now.Before(end)
+}
+
+// accessCount sums per over the objects of kind in the cache of the cluster.
+// The definitions of the region decide first. k8scache.Factory stops no
+// informer and clears no listed mark when a definition is deleted (the
+// Blueprint uninstalled): its cache goes on answering the kind, marked listed,
+// with what the informer last held, until the API restarts. So a kind that no
+// definition in the region serves is not installed, whatever the cache holds.
+// A kind a definition serves is counted when the cache lists it and, in a
+// cache that reports its lists, has marked it listed: such a cache answers the
+// objects of a kind before its first list ends and marks it only then. It is
+// not known when the definitions are not read, when the cache does not hold
+// the kind or has not listed it, and in a region whose cache is not read.
+func (rm *ReadModel) accessCount(cluster, kind string, sync map[string]bool, held bool, per func(*unstructured.Unstructured) int) AccessCount {
+	unknown := func(reason string) AccessCount { return AccessCount{State: AccessNotKnown, Reason: reason} }
+	switch {
+	case rm.store == nil:
+		return unknown(ReasonNoStore)
+	case !held:
+		return unknown(ReasonRegionNoCache)
+	case sync != nil && !sync[k8scache.KindCustomResourceDefinition]:
+		return unknown(ReasonRegionNotListed + ": " + k8scache.KindCustomResourceDefinition)
+	}
+	served, err := rm.serves(cluster, kind)
+	switch {
+	case err != nil:
+		return unknown(k8scache.KindCustomResourceDefinition + ": " + err.Error())
+	case !served:
+		return AccessCount{State: AccessNotInstalled, Reason: kind + " " + ReasonProducerAbsent}
+	}
+	objs, _, err := rm.store.List(cluster, kind, labels.Everything())
+	listed, started := sync[kind]
+	switch {
+	case err != nil && started:
+		return unknown(kind + ": " + err.Error())
+	case err != nil:
+		return unknown(ReasonAccessNotHeld + ": " + kind)
+	case sync != nil && !listed:
+		return unknown(ReasonRegionNotListed + ": " + kind)
+	}
+	n := 0
+	for _, o := range objs {
+		n += per(o)
+	}
+	return AccessCount{State: AccessCounted, Count: &n}
+}
+
+// serves reports whether a definition in the cache of the cluster serves kind
+// at the group, resource and version the API reads it by.
+func (rm *ReadModel) serves(cluster, kind string) (bool, error) {
+	i := slices.IndexFunc(k8scache.DefaultKinds, func(k k8scache.Kind) bool { return k.Name == kind })
+	if i < 0 {
+		return false, errors.New("the API registers no kind " + kind)
+	}
+	gvr := k8scache.DefaultKinds[i].GVR
+	defs, _, err := rm.store.List(cluster, k8scache.KindCustomResourceDefinition, labels.Everything())
+	if err != nil {
+		return false, err
+	}
+	for _, d := range defs {
+		group, _, _ := unstructured.NestedString(d.Object, "spec", "group")
+		plural, _, _ := unstructured.NestedString(d.Object, "spec", "names", "plural")
+		versions, _, _ := unstructured.NestedSlice(d.Object, "spec", "versions")
+		for _, v := range versions {
+			if m, ok := v.(map[string]any); ok && group == gvr.Group && plural == gvr.Resource && m["name"] == gvr.Version && m["served"] == true {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

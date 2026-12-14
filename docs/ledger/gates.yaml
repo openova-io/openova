@@ -1172,12 +1172,13 @@ checks:
 - id: CMP-G31
   title: The access counts equal the grant, target and session objects
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The access counts equal the grant, target and session objects
+  implementation: tests/acceptance/sovereign/internal/suite/check_access_counts.go
   delivered_by: CMP-155
 - id: CTL-G01
   title: Push apply

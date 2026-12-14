@@ -21,11 +21,16 @@
  * the reason. One sentence says what is counted and what is not. No tile,
  * tone, score or order reads them.
  *
+ * Access (CMP-155): per region, the grants active now, the targets whose
+ * policy requires no approval and the session findings without a
+ * disposition; a number, Not installed in this region, or not known with the
+ * reason. Shown, never scored: no tile, tone or order reads them.
+ *
  * Tiles: producers reporting (a filter: the others), intent-lock violations,
  * conformance failing.
  */
 import { colsOf, toggleTile } from './state'
-import { errorSentence, useClusters, type BreakGlassAnswer, type ClusterRow, type ProducerRow } from './api'
+import { errorSentence, useClusters, type AccessAnswer, type AccessCount, type BreakGlassAnswer, type ClusterRow, type ProducerRow } from './api'
 import type { Hub } from './PostureLayout'
 import { DataTable } from './kit/DataTable'
 import { Tile, Tiles } from './kit/Tile'
@@ -72,6 +77,23 @@ function usesText(a: BreakGlassAnswer = NOT_ANSWERED): string {
   if (a.uses === null) return `Not known: ${a.reason}.`
   if (a.uses === 0) return 'None'
   return a.uses === 1 ? '1 use' : `${a.uses} uses`
+}
+
+/** The access signals of a region, in their order, with their names. */
+const ACCESS_SIGNALS: Array<[keyof AccessAnswer, string]> = [
+  ['grantsActive', 'Grants active now'],
+  ['targetsNoApproval', 'Targets without approval'],
+  ['findingsUndisposed', 'Session findings without a disposition'],
+]
+
+/** The answer of an API that does not count the access signals (older than CMP-155). */
+const ACCESS_NOT_ANSWERED: AccessCount = { state: 'not-known', count: null, reason: 'This API does not answer the access signals' }
+
+/** An access signal as a sentence: the number, not installed, or not known with the reason. */
+function accessText(a: AccessCount = ACCESS_NOT_ANSWERED): string {
+  if (a.state === 'counted' && a.count !== null) return String(a.count)
+  if (a.state === 'not-installed') return 'Not installed in this region'
+  return `Not known: ${a.reason || 'the API gives no reason'}.`
 }
 
 /** What the break-glass uses count, and what they do not, in one sentence. */
@@ -195,6 +217,19 @@ export function ClustersTab({ hub }: { hub: Hub }) {
           )}
         </ul>
       </section>
+      <h2 className="mb-2 mt-4 text-sm font-semibold">Access</h2>
+      {items.map((i) => (
+        <section key={i.cluster} data-testid="posture-clusters-access" className="mb-3 text-xs">
+          <h3 className="font-medium">{i.cluster}</h3>
+          <ul>
+            {ACCESS_SIGNALS.map(([k, label]) => (
+              <li key={k} data-testid={`posture-clusters-access-${k}`}>
+                {label}: {accessText(i.access?.[k])}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   )
 }
