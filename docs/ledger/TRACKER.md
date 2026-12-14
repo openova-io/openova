@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T06:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-14T07:00:12Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -314,6 +314,7 @@ flowchart LR
 | 2026-12-14T05:20 | [#10544](https://github.com/openova-io/openova/pull/10544) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:08 | [#10543](https://github.com/openova-io/openova/pull/10543) | #7087 | docs(ledger): plan update |
 | 2026-12-14T04:35 | [#10542](https://github.com/openova-io/openova/pull/10542) | #7087 | docs(ledger): plan update |
+| 2026-12-14T06:54 | [#10541](https://github.com/openova-io/openova/pull/10541) | fix(console): the virtual-machine picker test waits for the  |  |
 | 2026-12-14T04:31 | [#10540](https://github.com/openova-io/openova/pull/10540) | #7087 | docs(ledger): plan update |
 | 2026-12-14T04:00 | [#10539](https://github.com/openova-io/openova/pull/10539) | #7087 | docs(ledger): plan update |
 | 2026-12-14T06:28 | [#10538](https://github.com/openova-io/openova/pull/10538) | #10412 | fix(chargeback): the plans-book test reads the offer, not th |
@@ -328,6 +329,7 @@ flowchart LR
 | 2026-12-14T02:13 | [#10523](https://github.com/openova-io/openova/pull/10523) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:07 | [#10522](https://github.com/openova-io/openova/pull/10522) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:00 | [#10521](https://github.com/openova-io/openova/pull/10521) | #7087 | docs(ledger): plan update |
+| 2026-12-14T06:48 | [#10520](https://github.com/openova-io/openova/pull/10520) | #10517 | feat(vm-migration): the worker image and vmcopy convert make |
 | 2026-12-14T01:54 | [#10519](https://github.com/openova-io/openova/pull/10519) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:49 | [#10518](https://github.com/openova-io/openova/pull/10518) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:49 | [#10516](https://github.com/openova-io/openova/pull/10516) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T01:09 | [#10510](https://github.com/openova-io/openova/pull/10510) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:37 | [#10509](https://github.com/openova-io/openova/pull/10509) | #10504 | chore: delete the legacy promoter and failback templates (CT |
 | 2026-12-14T00:56 | [#10508](https://github.com/openova-io/openova/pull/10508) | #7087 | docs(ledger): plan update |
-| 2026-12-14T00:48 | [#10505](https://github.com/openova-io/openova/pull/10505) | #7087 | docs(ledger): plan update |
-| 2026-12-14T00:31 | [#10503](https://github.com/openova-io/openova/pull/10503) | #7087 | docs(ledger): plan update |
 
 ---
 
