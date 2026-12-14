@@ -45998,6 +45998,11 @@ packages:
   - docs/ledger/plan/done/MIG-121.yaml
   - docs/ledger/plan/found/MIG-121.md
   - products/vm-migration/Containerfile.controller
+  - products/vm-migration/api/v1alpha1/examples_test.go
+  - products/vm-migration/api/v1alpha1/networkcidrs.go
+  - products/vm-migration/api/v1alpha1/networkcidrs_test.go
+  - products/vm-migration/api/v1alpha1/sourceprovider_types.go
+  - products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml
   - products/vm-migration/chart/templates/admission-landing.yaml
   - products/vm-migration/chart/templates/deployment.yaml
   - products/vm-migration/chart/templates/networkpolicy.yaml
@@ -46052,9 +46057,9 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 6700
+    lines: 7000
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The controller runs with no credential and makes a source provider Ready through a helper Job that holds the source login, and the chart ships its workload, service accounts, policies and the admission rule for landing Workspaces.
 - id: MIG-122
