@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T06:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-14T06:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10036](https://github.com/openova-io/openova/issues/10036) | INF-230 VirtualMachine definition, two Compositions, catalogue format | Other |
 | [#10057](https://github.com/openova-io/openova/issues/10057) | ACC-122 Console: targets, requests, approvals, sessions | Other |
 | [#10058](https://github.com/openova-io/openova/issues/10058) | CMP-125 OSCAL export | Other |
 | [#10064](https://github.com/openova-io/openova/issues/10064) | ACC-112 Playback, the player page and the integrity checks | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10526](https://github.com/openova-io/openova/issues/10526) | BSS-302 An instance reports its usage (child side) | Other |
 | [#10529](https://github.com/openova-io/openova/issues/10529) | INF-430 Scans over SSH; flip INF-G05 | Other |
 | [#10533](https://github.com/openova-io/openova/issues/10533) | AIP-245 Fixer; tool propose_change; change-proposal route; change_links | Other |
+| [#10550](https://github.com/openova-io/openova/issues/10550) | ACC-204 End and hold; dispositions; review screen | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T06:06 | [#10549](https://github.com/openova-io/openova/pull/10549) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:52 | [#10547](https://github.com/openova-io/openova/pull/10547) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:26 | [#10546](https://github.com/openova-io/openova/pull/10546) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:25 | [#10545](https://github.com/openova-io/openova/pull/10545) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T00:48 | [#10505](https://github.com/openova-io/openova/pull/10505) | #7087 | docs(ledger): plan update |
 | 2026-12-14T00:31 | [#10503](https://github.com/openova-io/openova/pull/10503) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:42 | [#10502](https://github.com/openova-io/openova/pull/10502) | #7087 | docs(ledger): plan update |
-| 2026-12-13T23:21 | [#10501](https://github.com/openova-io/openova/pull/10501) | #7087 | docs(ledger): plan update |
 
 ---
 
