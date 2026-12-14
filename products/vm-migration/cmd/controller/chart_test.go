@@ -1,0 +1,720 @@
+package main
+
+// The chart tests render chart/ with helm and hold the rendered objects to
+// what this program and its Jobs rely on: the environment loadConfig reads,
+// the ports main serves, the service accounts the Job pods name, the API calls
+// the reconciler makes, and the landing rule, whose CEL is evaluated here over
+// a table of Workspaces. CHART_TOOLS_REQUIRED makes a missing helm a failure;
+// CI sets it.
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/cel-go/cel"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
+)
+
+const (
+	chartNamespace = "vm-migration-system"
+	// ciImage is every image chart/ci/test-values.yaml sets.
+	ciImage = "registry.example.test/x@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	// landingModule has the characters helm's toJson escapes for HTML.
+	landingModule = "git::https://git.example.test/landing.git?ref=v1&depth=1"
+)
+
+// The chart, its default values and the CI values, relative to this package.
+const (
+	chartDir    = "../../chart"
+	chartValues = "../../chart/values.yaml"
+	ciValues    = "../../chart/ci/test-values.yaml"
+)
+
+// rendered maps "Kind/name" to the document helm wrote for it.
+type rendered map[string][]byte
+
+// helmTemplate renders chartDir with valuesFile and, on top of it, the values
+// in extra, which helm reads from standard input.
+func helmTemplate(t *testing.T, valuesFile, extra string) (rendered, error) {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		if os.Getenv("CHART_TOOLS_REQUIRED") != "" {
+			t.Fatalf("helm is not on PATH: %v", err)
+		}
+		t.Skip("helm is not on PATH; CHART_TOOLS_REQUIRED makes this a failure")
+	}
+	if extra == "" {
+		extra = "{}"
+	}
+	home := t.TempDir()
+	cmd := exec.Command("helm", "template", "vm-migration", chartDir, "--namespace", chartNamespace, "-f", valuesFile, "-f", "-")
+	cmd.Stdin = strings.NewReader(extra)
+	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+filepath.Join(home, "cache"), "HELM_CONFIG_HOME="+filepath.Join(home, "config"),
+		"HELM_DATA_HOME="+filepath.Join(home, "data"), "KUBECONFIG="+filepath.Join(home, "none"))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, &renderError{err: err, stderr: stderr.String()}
+	}
+	docs := rendered{}
+	for _, doc := range regexp.MustCompile(`(?m)^---\s*$`).Split(string(out), -1) {
+		var head struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &head); err != nil {
+			t.Fatalf("a rendered document is not YAML: %v\n%s", err, doc)
+		}
+		if head.Kind == "" {
+			continue
+		}
+		key := head.Kind + "/" + head.Metadata.Name
+		if _, dup := docs[key]; dup {
+			t.Fatalf("the render has two %s", key)
+		}
+		docs[key] = []byte(doc)
+	}
+	return docs, nil
+}
+
+type renderError struct {
+	err    error
+	stderr string
+}
+
+func (e *renderError) Error() string { return e.err.Error() + ": " + e.stderr }
+
+// renderChart renders with the CI values and the values in extra on top of
+// them.
+func renderChart(t *testing.T, extra string) (rendered, error) {
+	t.Helper()
+	return helmTemplate(t, ciValues, extra)
+}
+
+func mustRender(t *testing.T, extra string) rendered {
+	t.Helper()
+	docs, err := renderChart(t, extra)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	return docs
+}
+
+func (r rendered) decode(t *testing.T, key string, into any) {
+	t.Helper()
+	doc, ok := r[key]
+	if !ok {
+		t.Fatalf("the render has no %s; it has %v", key, r.keys())
+	}
+	if err := yaml.UnmarshalStrict(doc, into); err != nil {
+		t.Fatalf("%s: %v", key, err)
+	}
+}
+
+func (r rendered) keys() []string {
+	keys := make([]string, 0, len(r))
+	for k := range r {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func TestChartRendersNothingWithoutImages(t *testing.T) {
+	docs, err := helmTemplate(t, chartValues, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 0 {
+		t.Fatalf("the default render has %v, want nothing", docs.keys())
+	}
+}
+
+// TestChartRendersNothingWithoutTheControllerImage renders the CI values, which
+// set every other image and value, with images.controller emptied: each of the
+// six templates is gated on images.controller alone, so none of them writes a
+// document.
+func TestChartRendersNothingWithoutTheControllerImage(t *testing.T) {
+	docs := mustRender(t, "images:\n  controller: \"\"\n")
+	if len(docs) != 0 {
+		t.Fatalf("the render without images.controller has %v, want nothing", docs.keys())
+	}
+}
+
+func TestChartObjects(t *testing.T) {
+	docs := mustRender(t, "")
+	want := []string{
+		"CiliumNetworkPolicy/controller",
+		"ClusterRole/vm-migration-controller",
+		"ClusterRoleBinding/vm-migration-controller",
+		"Deployment/vm-migration-controller",
+		"Role/vm-migration-controller",
+		"RoleBinding/vm-migration-controller",
+		"Service/vm-migration-controller",
+		"ServiceAccount/vm-migration-controller",
+		"ServiceAccount/vm-migration-hook",
+		"ServiceAccount/vm-migration-worker",
+		"ValidatingAdmissionPolicy/vm-migration-landing-module",
+		"ValidatingAdmissionPolicyBinding/vm-migration-landing-module",
+	}
+	if got := docs.keys(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("objects =\n%v\nwant\n%v", got, want)
+	}
+	clusterWide := map[string]bool{"ClusterRole": true, "ClusterRoleBinding": true, "ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true}
+	for key, doc := range docs {
+		var meta struct {
+			Metadata struct {
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+		}
+		if err := yaml.Unmarshal(doc, &meta); err != nil {
+			t.Fatal(err)
+		}
+		wantNS := chartNamespace
+		if clusterWide[strings.Split(key, "/")[0]] {
+			wantNS = ""
+		}
+		if meta.Metadata.Namespace != wantNS {
+			t.Errorf("%s namespace = %q, want %q", key, meta.Metadata.Namespace, wantNS)
+		}
+	}
+}
+
+func controllerDeployment(t *testing.T, docs rendered) appsv1.Deployment {
+	t.Helper()
+	var d appsv1.Deployment
+	docs.decode(t, "Deployment/vm-migration-controller", &d)
+	if len(d.Spec.Template.Spec.Containers) != 1 {
+		t.Fatalf("containers = %d, want 1", len(d.Spec.Template.Spec.Containers))
+	}
+	return d
+}
+
+func TestChartDeploymentIsWhatTheControllerReads(t *testing.T) {
+	d := controllerDeployment(t, mustRender(t, ""))
+	pod := d.Spec.Template.Spec
+	c := pod.Containers[0]
+	if pod.ServiceAccountName != "vm-migration-controller" {
+		t.Errorf("service account = %q", pod.ServiceAccountName)
+	}
+	if len(pod.Volumes) != 0 || len(c.VolumeMounts) != 0 || len(c.EnvFrom) != 0 {
+		t.Errorf("the controller mounts %v / %v / %v; it holds no credential and mounts nothing", pod.Volumes, c.VolumeMounts, c.EnvFrom)
+	}
+	if c.Image != ciImage {
+		t.Errorf("image = %q, want %q", c.Image, ciImage)
+	}
+	env := map[string]string{}
+	for _, e := range c.Env {
+		switch {
+		case e.ValueFrom == nil:
+			env[e.Name] = e.Value
+		case e.Name == "POD_NAMESPACE" && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.namespace":
+			env[e.Name] = chartNamespace
+		default:
+			t.Errorf("%s comes from %+v; only POD_NAMESPACE comes from the pod's own namespace", e.Name, e.ValueFrom)
+		}
+	}
+	if env["LANDING_JSON"] != chartLanding {
+		t.Errorf("LANDING_JSON =\n%s\nwant\n%s", env["LANDING_JSON"], chartLanding)
+	}
+	cfg, err := loadConfig(getenv(env))
+	if err != nil {
+		t.Fatalf("the rendered environment is refused: %v", err)
+	}
+	want := config{Namespace: chartNamespace, WriterRegion: "region-a", RegistryHost: "registry.example.test", WorkerImage: ciImage,
+		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200"}
+	got := cfg
+	got.Landing = landing{}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("config =\n%+v\nwant\n%+v", got, want)
+	}
+
+	ports := map[string]int32{}
+	for _, p := range c.Ports {
+		ports[p.Name] = p.ContainerPort
+	}
+	wantPorts := map[string]int32{"internal": port(t, internalAddress), "metrics": port(t, metricsAddress), "probes": port(t, probeAddress)}
+	if !reflect.DeepEqual(ports, wantPorts) {
+		t.Errorf("ports = %v, want %v", ports, wantPorts)
+	}
+	for name, probe := range map[string]*corev1.Probe{"/healthz": c.LivenessProbe, "/readyz": c.ReadinessProbe} {
+		if probe == nil || probe.HTTPGet == nil || probe.HTTPGet.Path != name || probe.HTTPGet.Port.String() != "probes" {
+			t.Errorf("the probe of %s is %+v", name, probe)
+		}
+	}
+	for k, v := range d.Spec.Selector.MatchLabels {
+		if d.Spec.Template.Labels[k] != v {
+			t.Errorf("the selector's %s=%s is not on the pod", k, v)
+		}
+	}
+	if d.Spec.Replicas == nil || *d.Spec.Replicas != 1 {
+		t.Errorf("replicas = %v; one controller runs, a second would race it", d.Spec.Replicas)
+	}
+	sc := c.SecurityContext
+	if pod.SecurityContext == nil || pod.SecurityContext.RunAsNonRoot == nil || !*pod.SecurityContext.RunAsNonRoot ||
+		sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation || (sc.Privileged != nil && *sc.Privileged) ||
+		sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
+		sc.Capabilities == nil || !reflect.DeepEqual(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(sc.Capabilities.Add) != 0 {
+		t.Errorf("security context = %+v / %+v", pod.SecurityContext, sc)
+	}
+	if psc := pod.SecurityContext; psc == nil || psc.RunAsUser == nil || *psc.RunAsUser != 65532 ||
+		psc.RunAsGroup == nil || *psc.RunAsGroup != 65532 ||
+		psc.SeccompProfile == nil || psc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("pod security context = %+v; want user and group 65532 and the RuntimeDefault seccomp profile", psc)
+	}
+}
+
+func port(t *testing.T, address string) int32 {
+	t.Helper()
+	n, err := strconv.ParseInt(strings.TrimPrefix(address, ":"), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int32(n)
+}
+
+func TestChartServiceAccounts(t *testing.T) {
+	docs := mustRender(t, "")
+	for name, automount := range map[string]*bool{"vm-migration-controller": nil, jobs.ServiceAccountWorker: ptr(false), jobs.ServiceAccountHook: ptr(false)} {
+		var sa corev1.ServiceAccount
+		docs.decode(t, "ServiceAccount/"+name, &sa)
+		if !reflect.DeepEqual(sa.AutomountServiceAccountToken, automount) {
+			t.Errorf("%s automount = %v, want %v", name, show(sa.AutomountServiceAccountToken), show(automount))
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func show(b *bool) string {
+	if b == nil {
+		return "unset"
+	}
+	return strconv.FormatBool(*b)
+}
+
+func allows(rules []rbacv1.PolicyRule, group, resource, verb string) bool {
+	for _, r := range rules {
+		if slices.Contains(r.APIGroups, group) && slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, verb) {
+			return true
+		}
+	}
+	return false
+}
+
+var writeVerbs = []string{"create", "update", "patch", "delete", "deletecollection"}
+
+// grants flattens rules to group/resource and the sorted verbs, comma joined.
+func grants(rules []rbacv1.PolicyRule) map[string]string {
+	sets := map[string][]string{}
+	for _, r := range rules {
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				k := g + "/" + res
+				for _, v := range r.Verbs {
+					if !slices.Contains(sets[k], v) {
+						sets[k] = append(sets[k], v)
+					}
+				}
+			}
+		}
+	}
+	out := make(map[string]string, len(sets))
+	for k, vs := range sets {
+		slices.Sort(vs)
+		out[k] = strings.Join(vs, ",")
+	}
+	return out
+}
+
+func TestChartRBAC(t *testing.T) {
+	docs := mustRender(t, "")
+	var role rbacv1.Role
+	var cluster rbacv1.ClusterRole
+	docs.decode(t, "Role/vm-migration-controller", &role)
+	docs.decode(t, "ClusterRole/vm-migration-controller", &cluster)
+	for _, r := range append(slices.Clone(role.Rules), cluster.Rules...) {
+		for _, list := range [][]string{r.APIGroups, r.Resources, r.Verbs} {
+			if slices.Contains(list, "*") {
+				t.Errorf("rule %+v names a wildcard", r)
+			}
+		}
+		for _, res := range r.Resources {
+			if res == "secrets" || strings.HasPrefix(res, "secrets/") {
+				t.Errorf("rule %+v reaches Secrets", r)
+			}
+		}
+	}
+	// What the manager and the source provider reconciler call.
+	for _, need := range [][3]string{
+		{"migration.openova.io", "sourceproviders", "get"}, {"migration.openova.io", "sourceproviders", "list"},
+		{"migration.openova.io", "sourceproviders", "watch"}, {"migration.openova.io", "sourceproviders/status", "update"},
+		{"migration.openova.io", "sourceproviders/finalizers", "update"},
+		{"batch", "jobs", "get"}, {"batch", "jobs", "list"}, {"batch", "jobs", "watch"}, {"batch", "jobs", "create"},
+		{"", "pods", "list"}, {"", "pods", "watch"},
+		{"secrets-store.csi.x-k8s.io", "secretproviderclasses", "get"}, {"secrets-store.csi.x-k8s.io", "secretproviderclasses", "create"},
+		{"secrets-store.csi.x-k8s.io", "secretproviderclasses", "update"},
+		{"cilium.io", "ciliumnetworkpolicies", "get"}, {"cilium.io", "ciliumnetworkpolicies", "create"}, {"cilium.io", "ciliumnetworkpolicies", "update"},
+		{"coordination.k8s.io", "leases", "get"}, {"coordination.k8s.io", "leases", "create"}, {"coordination.k8s.io", "leases", "update"},
+		{"", "events", "create"},
+	} {
+		if !allows(role.Rules, need[0], need[1], need[2]) {
+			t.Errorf("the Role does not allow %s on %s of group %q", need[2], need[1], need[0])
+		}
+	}
+	for _, kind := range []string{"sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations", "migrationwaves"} {
+		for _, verb := range writeVerbs {
+			if allows(role.Rules, "migration.openova.io", kind, verb) {
+				t.Errorf("the Role allows %s on %s; the controller writes only their status", verb, kind)
+			}
+		}
+		if !allows(role.Rules, "migration.openova.io", kind+"/status", "patch") {
+			t.Errorf("the Role does not allow patch on %s/status", kind)
+		}
+	}
+	// Every namespaced grant, written out by hand: a verb added to or dropped
+	// from any rule of the Role is a change to this table.
+	all := "create,delete,get,list,patch,update,watch"
+	wantRole := map[string]string{
+		"batch/jobs": all, "/pods": "get,list,watch", "/pods/log": "get",
+		"/persistentvolumeclaims": all, "/configmaps": all,
+		"secrets-store.csi.x-k8s.io/secretproviderclasses": all, "cilium.io/ciliumnetworkpolicies": all,
+		"coordination.k8s.io/leases": all, "/events": "create,patch", "events.k8s.io/events": "create,patch",
+		"opentofu.m.upbound.io/workspaces": "create,delete,get,list,patch,watch",
+	}
+	for _, kind := range []string{"sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations", "migrationwaves"} {
+		wantRole["migration.openova.io/"+kind] = "get,list,watch"
+		wantRole["migration.openova.io/"+kind+"/status"] = "get,patch,update"
+		wantRole["migration.openova.io/"+kind+"/finalizers"] = "update"
+	}
+	if got := grants(role.Rules); !reflect.DeepEqual(got, wantRole) {
+		t.Errorf("the Role grants %v, want %v", got, wantRole)
+	}
+	var clusterWrites []string
+	for _, r := range cluster.Rules {
+		for _, res := range r.Resources {
+			for _, v := range r.Verbs {
+				if slices.Contains(writeVerbs, v) {
+					clusterWrites = append(clusterWrites, res+":"+v)
+				}
+			}
+		}
+	}
+	sort.Strings(clusterWrites)
+	if want := []string{"persistentvolumes:delete", "persistentvolumes:patch", "tokenreviews:create"}; !reflect.DeepEqual(clusterWrites, want) {
+		t.Errorf("cluster-wide writes = %v, want %v", clusterWrites, want)
+	}
+	subject := []rbacv1.Subject{{Kind: "ServiceAccount", Name: "vm-migration-controller", Namespace: chartNamespace}}
+	var rb rbacv1.RoleBinding
+	var crb rbacv1.ClusterRoleBinding
+	docs.decode(t, "RoleBinding/vm-migration-controller", &rb)
+	docs.decode(t, "ClusterRoleBinding/vm-migration-controller", &crb)
+	if !reflect.DeepEqual(rb.Subjects, subject) || rb.RoleRef != (rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role.Name}) {
+		t.Errorf("RoleBinding = %+v / %+v", rb.Subjects, rb.RoleRef)
+	}
+	if !reflect.DeepEqual(crb.Subjects, subject) || crb.RoleRef != (rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: cluster.Name}) {
+		t.Errorf("ClusterRoleBinding = %+v / %+v", crb.Subjects, crb.RoleRef)
+	}
+}
+
+func TestChartService(t *testing.T) {
+	docs := mustRender(t, "")
+	var s corev1.Service
+	docs.decode(t, "Service/vm-migration-controller", &s)
+	want := []corev1.ServicePort{{Name: "internal", Port: port(t, internalAddress), TargetPort: s.Spec.Ports[0].TargetPort, Protocol: corev1.ProtocolTCP}}
+	if s.Spec.Type != corev1.ServiceTypeClusterIP || !reflect.DeepEqual(s.Spec.Ports, want) || s.Spec.Ports[0].TargetPort.String() != "internal" {
+		t.Errorf("service = %s %+v", s.Spec.Type, s.Spec.Ports)
+	}
+	labels := controllerDeployment(t, docs).Spec.Template.Labels
+	if s.Spec.Selector["app.kubernetes.io/component"] != "controller" {
+		t.Errorf("the selector %v does not name the controller", s.Spec.Selector)
+	}
+	for k, v := range s.Spec.Selector {
+		if labels[k] != v {
+			t.Errorf("the selector's %s=%s is not on the controller's pod", k, v)
+		}
+	}
+}
+
+// summarise writes a policy rule as "peers -> ports", so a whole rule list
+// compares as a list of strings.
+func summarise(rule map[string]any) string {
+	var peers []string
+	for key, value := range rule {
+		if key == "toPorts" {
+			continue
+		}
+		var parts []string
+		for _, item := range value.([]any) {
+			switch v := item.(type) {
+			case string:
+				parts = append(parts, v)
+			case map[string]any:
+				if labels, ok := v["matchLabels"].(map[string]any); ok && len(v) == 1 {
+					var kv []string
+					for k, l := range labels {
+						kv = append(kv, k+"="+l.(string))
+					}
+					sort.Strings(kv)
+					parts = append(parts, strings.Join(kv, ","))
+				} else {
+					b, _ := json.Marshal(v)
+					parts = append(parts, string(b))
+				}
+			}
+		}
+		peers = append(peers, key+":"+strings.Join(parts, ","))
+	}
+	sort.Strings(peers)
+	var ports []string
+	for _, tp := range asList(rule["toPorts"]) {
+		m := tp.(map[string]any)
+		for _, p := range asList(m["ports"]) {
+			pm := p.(map[string]any)
+			ports = append(ports, pm["port"].(string)+"/"+pm["protocol"].(string))
+		}
+		if rules, ok := m["rules"]; ok {
+			b, _ := json.Marshal(rules)
+			ports = append(ports, string(b))
+		}
+	}
+	return strings.Join(peers, " ") + " -> " + strings.Join(ports, ",")
+}
+
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
+}
+
+func TestChartControllerPolicy(t *testing.T) {
+	for _, tc := range []struct{ url, natsPort string }{
+		{"nats://nats.example.test:4333", "4333"},
+		{"nats://nats-jetstream.nats-system.svc", "4222"},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			docs := mustRender(t, "events:\n  natsURL: "+tc.url+"\n")
+			var cnp struct {
+				APIVersion string         `json:"apiVersion"`
+				Kind       string         `json:"kind"`
+				Metadata   map[string]any `json:"metadata"`
+				Spec       struct {
+					EndpointSelector struct {
+						MatchLabels map[string]string `json:"matchLabels"`
+					} `json:"endpointSelector"`
+					Ingress []map[string]any `json:"ingress"`
+					Egress  []map[string]any `json:"egress"`
+				} `json:"spec"`
+			}
+			docs.decode(t, "CiliumNetworkPolicy/controller", &cnp)
+			var ingress, egress []string
+			for _, r := range cnp.Spec.Ingress {
+				ingress = append(ingress, summarise(r))
+			}
+			for _, r := range cnp.Spec.Egress {
+				egress = append(egress, summarise(r))
+			}
+			wantIngress := []string{
+				"fromEndpoints:k8s:app.kubernetes.io/name=catalyst-api,k8s:io.kubernetes.pod.namespace=catalyst-system -> 8080/TCP",
+				"fromEntities:host -> 8082/TCP",
+			}
+			wantEgress := []string{
+				"toEntities:kube-apiserver -> 443/TCP,6443/TCP",
+				`toEndpoints:k8s:io.kubernetes.pod.namespace=kube-system,k8s:k8s-app=kube-dns -> 53/UDP,53/TCP,{"dns":[{"matchPattern":"*"}]}`,
+				"toEndpoints:k8s:io.kubernetes.pod.namespace=nats-system -> " + tc.natsPort + "/TCP",
+				`toFQDNs:{"matchName":"registry.example.test"} -> 443/TCP`,
+				"toEntities:ingress,host,remote-node -> 443/TCP",
+				"toEntities:world -> 8443/TCP",
+			}
+			if !reflect.DeepEqual(ingress, wantIngress) {
+				t.Errorf("ingress =\n%s\nwant\n%s", strings.Join(ingress, "\n"), strings.Join(wantIngress, "\n"))
+			}
+			if !reflect.DeepEqual(egress, wantEgress) {
+				t.Errorf("egress =\n%s\nwant\n%s", strings.Join(egress, "\n"), strings.Join(wantEgress, "\n"))
+			}
+			labels := controllerDeployment(t, docs).Spec.Template.Labels
+			if cnp.Spec.EndpointSelector.MatchLabels["app.kubernetes.io/component"] != "controller" {
+				t.Errorf("the policy selects %v, not the controller", cnp.Spec.EndpointSelector.MatchLabels)
+			}
+			for k, v := range cnp.Spec.EndpointSelector.MatchLabels {
+				if labels[k] != v {
+					t.Errorf("the policy's %s=%s is not on the controller's pod", k, v)
+				}
+			}
+		})
+	}
+}
+
+func TestChartRefuses(t *testing.T) {
+	for name, tc := range map[string]struct{ values, want string }{
+		"landing without a module":  {"landing:\n  enabled: true\n  moduleSource: \" \"\n", "landing.moduleSource is required when landing.enabled is true"},
+		"event stream without host": {"events:\n  natsURL: nats:///stream\n", `events.natsURL "nats:///stream" names no host`},
+		"no registry host":          {"registryHost: \"\"\n", "registryHost is required"},
+		"no writer region":          {"writerRegion: \"\"\n", "writerRegion is required"},
+		"no sovereign name":         {"sovereignFQDN: \"\"\n", "sovereignFQDN is required"},
+		"no event stream":           {"events:\n  natsURL: \"\"\n", "events.natsURL is required"},
+		"no worker image":           {"images:\n  worker: \"\"\n", "images.worker is required"},
+		"no relay image":            {"images:\n  relay: \"\"\n", "images.relay is required"},
+		"worker image by tag":       {"images:\n  worker: registry.example.test/vmcopy:1.0\n", "images.worker must name its image by digest"},
+		"controller image by tag":   {"images:\n  controller: registry.example.test/controller:1.0\n", "images.controller must name its image by digest"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := renderChart(t, tc.values)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("render error = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// workspace is a Workspace whose spec.forProvider holds the given fields;
+// spec nil leaves spec out.
+func workspace(spec map[string]any, annotations map[string]any) map[string]any {
+	ws := map[string]any{
+		"apiVersion": "opentofu.m.upbound.io/v1beta1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": "landing-1", "namespace": chartNamespace, "annotations": annotations},
+	}
+	if spec != nil {
+		ws["spec"] = spec
+	}
+	return ws
+}
+
+func forProvider(fields map[string]any) map[string]any {
+	return map[string]any{"forProvider": fields}
+}
+
+// admits evaluates the policy's variables in order, then its one validation.
+func admits(t *testing.T, policy admissionv1.ValidatingAdmissionPolicy, operation string, object, oldObject map[string]any) bool {
+	t.Helper()
+	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType),
+		cel.Variable("request", cel.DynType), cel.Variable("variables", cel.MapType(cel.StringType, cel.DynType)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables := map[string]any{}
+	var old any // null on CREATE, as the API server passes it
+	if oldObject != nil {
+		old = oldObject
+	}
+	activation := map[string]any{"object": object, "oldObject": old, "request": map[string]any{"operation": operation}, "variables": variables}
+	eval := func(expression string) any {
+		ast, iss := env.Compile(expression)
+		if iss.Err() != nil {
+			t.Fatalf("%s: %v", expression, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := prg.Eval(activation)
+		if err != nil {
+			t.Fatalf("%s: %v", expression, err)
+		}
+		return out.Value()
+	}
+	for _, v := range policy.Spec.Variables {
+		variables[v.Name] = eval(v.Expression)
+	}
+	if len(policy.Spec.Validations) != 1 {
+		t.Fatalf("validations = %d, want 1", len(policy.Spec.Validations))
+	}
+	allowed, ok := eval(policy.Spec.Validations[0].Expression).(bool)
+	if !ok {
+		t.Fatal("the validation is not a bool")
+	}
+	return allowed
+}
+
+func TestChartLandingRule(t *testing.T) {
+	remote := func(module string) map[string]any {
+		return forProvider(map[string]any{"source": "Remote", "module": module})
+	}
+	other := "git::https://git.example.test/other.git"
+	note := map[string]any{"crossplane.io/external-name": "landing-1"}
+	type request struct {
+		name       string
+		operation  string
+		object     map[string]any
+		old        map[string]any
+		wantAdmits bool
+	}
+	enabled := []request{
+		{"create of the landing module", "CREATE", workspace(remote(landingModule), nil), nil, true},
+		{"create of another module", "CREATE", workspace(remote(other), nil), nil, false},
+		{"create of a module whose address begins with the landing module's", "CREATE", workspace(remote(landingModule+"-other"), nil), nil, false},
+		{"create of the module text inline", "CREATE", workspace(forProvider(map[string]any{"source": "Inline", "module": landingModule}), nil), nil, false},
+		{"create without a module", "CREATE", workspace(forProvider(map[string]any{"source": "Remote"}), nil), nil, false},
+		{"create without a source", "CREATE", workspace(forProvider(map[string]any{"module": landingModule}), nil), nil, false},
+		{"create without forProvider", "CREATE", workspace(map[string]any{}, nil), nil, false},
+		{"create without spec", "CREATE", workspace(nil, nil), nil, false},
+		{"update that leaves spec as it was", "UPDATE", workspace(remote(other), note), workspace(remote(other), nil), true},
+		{"update to another module", "UPDATE", workspace(remote(other), nil), workspace(remote(landingModule), nil), false},
+		{"update to the landing module", "UPDATE", workspace(remote(landingModule), nil), workspace(remote(other), nil), true},
+		{"update that removes spec", "UPDATE", workspace(nil, nil), workspace(remote(landingModule), nil), false},
+	}
+	disabled := []request{
+		{"create naming the empty module", "CREATE", workspace(remote(""), nil), nil, false},
+		{"create of the landing module", "CREATE", workspace(remote(landingModule), nil), nil, false},
+		{"update that leaves spec as it was", "UPDATE", workspace(remote(landingModule), note), workspace(remote(landingModule), nil), true},
+		{"update of spec", "UPDATE", workspace(remote(other), nil), workspace(remote(landingModule), nil), false},
+		{"update that removes spec", "UPDATE", workspace(nil, nil), workspace(remote(landingModule), nil), false},
+	}
+	for _, set := range []struct {
+		name     string
+		values   string
+		requests []request
+	}{
+		{"enabled", "landing:\n  enabled: true\n  moduleSource: \"" + landingModule + "\"\n", enabled},
+		{"disabled", "", disabled},
+		{"disabled with a module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", disabled[1:2]},
+	} {
+		docs := mustRender(t, set.values)
+		var policy admissionv1.ValidatingAdmissionPolicy
+		var binding admissionv1.ValidatingAdmissionPolicyBinding
+		docs.decode(t, "ValidatingAdmissionPolicy/vm-migration-landing-module", &policy)
+		docs.decode(t, "ValidatingAdmissionPolicyBinding/vm-migration-landing-module", &binding)
+		wantRules := []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+			Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
+			Rule:       admissionv1.Rule{APIGroups: []string{"opentofu.m.upbound.io"}, APIVersions: []string{"*"}, Resources: []string{"workspaces"}},
+		}}}
+		if policy.Spec.FailurePolicy == nil || *policy.Spec.FailurePolicy != admissionv1.Fail || policy.Spec.MatchConstraints == nil ||
+			!reflect.DeepEqual(policy.Spec.MatchConstraints.ResourceRules, wantRules) {
+			t.Errorf("%s: the policy matches %+v", set.name, policy.Spec.MatchConstraints)
+		}
+		if v := policy.Spec.Validations; len(v) != 1 || v[0].Message != "module address not allowed in "+chartNamespace || v[0].Reason == nil || *v[0].Reason != "Forbidden" {
+			t.Errorf("%s: validations = %+v", set.name, v)
+		}
+		if binding.Spec.PolicyName != policy.Name || !reflect.DeepEqual(binding.Spec.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) ||
+			binding.Spec.MatchResources == nil || binding.Spec.MatchResources.NamespaceSelector == nil ||
+			!reflect.DeepEqual(binding.Spec.MatchResources.NamespaceSelector.MatchLabels, map[string]string{"kubernetes.io/metadata.name": chartNamespace}) {
+			t.Errorf("%s: binding = %+v", set.name, binding.Spec)
+		}
+		for _, r := range set.requests {
+			t.Run(set.name+"/"+r.name, func(t *testing.T) {
+				if got := admits(t, policy, r.operation, r.object, r.old); got != r.wantAdmits {
+					t.Errorf("admits = %v, want %v", got, r.wantAdmits)
+				}
+			})
+		}
+	}
+}

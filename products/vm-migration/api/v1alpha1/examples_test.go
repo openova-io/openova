@@ -39,7 +39,7 @@ const crdDir = "../../chart/crds"
 
 // ruleCount is the number of x-kubernetes-validations rules in the five
 // definitions. A new rule changes it and needs its own cases below.
-const ruleCount = 26
+const ruleCount = 27
 
 // admission holds what the API server builds from one definition.
 type admission struct {
@@ -356,7 +356,7 @@ func ruleCases() []ruleCase {
 
 func sourceProviderCases() []ruleCase {
 	const sp = "SourceProvider"
-	return []ruleCase{
+	return append([]ruleCase{
 		{name: "vsphere with every field", kind: sp},
 		{name: "vsphere without readPath, which means vddk, with diskLibrary", kind: sp, edits: []edit{del("spec.readPath")}},
 		{name: "image with no vsphere field", kind: sp, edits: asImage},
@@ -391,7 +391,7 @@ func sourceProviderCases() []ruleCase {
 		{name: "machinesInFlight 51", kind: sp, edits: []edit{set("spec.limits.machinesInFlight", int64(51))}, refuse: "spec.limits.machinesInFlight"},
 		{name: "networkCIDRs empty", kind: sp, edits: []edit{set("spec.networkCIDRs", []interface{}{})}, refuse: "spec.networkCIDRs"},
 		{name: "networkCIDRs not a range", kind: sp, edits: []edit{set("spec.networkCIDRs", strs("192.0.2.300/32"))}, refuse: "spec.networkCIDRs"},
-	}
+	}, networkCIDRCases()...)
 }
 
 func mapCases() []ruleCase {

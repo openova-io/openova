@@ -1,0 +1,64 @@
+{{- /*
+The landing rule. In this chart's namespace a Workspace, the object that runs
+an OpenTofu module, may be created or have its spec changed only when landing
+is enabled and the Workspace runs the one landing module this chart names:
+source Remote and module equal to landing.moduleSource. Any other module
+address, and every Workspace while landing is disabled, is refused. An update
+that leaves spec as it was is admitted, so the provider can still write its
+annotations and finalizers on a Workspace created before landing was switched
+off, and the Workspace can be deleted. The binding limits the rule to this
+chart's namespace; Workspaces elsewhere are not matched.
+*/ -}}
+{{- if .Values.images.controller }}
+{{- include "vm-migration.required" . }}
+{{- if and .Values.landing.enabled (not (trim (toString .Values.landing.moduleSource))) }}
+{{- fail "landing.moduleSource is required when landing.enabled is true" }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vm-migration-landing-module
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opentofu.m.upbound.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["workspaces"]
+  variables:
+    - name: landingEnabled
+      expression: {{ toJson (eq (toString .Values.landing.enabled) "true") | quote }}
+    - name: moduleSource
+      expression: {{ toJson (toString .Values.landing.moduleSource) | quote }}
+    - name: specUnchanged
+      expression: >-
+        request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) &&
+        (!has(object.spec) || object.spec == oldObject.spec)
+    - name: landingModule
+      expression: >-
+        has(object.spec) && has(object.spec.forProvider) &&
+        has(object.spec.forProvider.source) && object.spec.forProvider.source == 'Remote' &&
+        has(object.spec.forProvider.module) && object.spec.forProvider.module == variables.moduleSource
+  validations:
+    - expression: >-
+        variables.specUnchanged || (variables.landingEnabled && variables.landingModule)
+      message: module address not allowed in {{ .Release.Namespace }}
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: vm-migration-landing-module
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  policyName: vm-migration-landing-module
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}

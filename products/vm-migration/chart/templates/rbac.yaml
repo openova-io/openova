@@ -1,0 +1,113 @@
+{{- /*
+What the controller may do. Every migration object lives in the release
+namespace, so the migration kinds, the Jobs and pods it starts, their claims,
+configuration, login classes, network policies and landing Workspaces are
+granted by a Role there. The ClusterRole holds only what is cluster-wide by
+nature: volumes and attachments, storage classes, nodes, the network
+extensions it reads, and the token reviews of the internal endpoint.
+The controller writes the migration kinds' status only, never their spec.
+No rule names Secrets: the controller holds no credential.
+*/ -}}
+{{- if .Values.images.controller }}
+{{- include "vm-migration.required" . }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vm-migration-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: ["migration.openova.io"]
+    resources: ["sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations", "migrationwaves"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["migration.openova.io"]
+    resources: ["sourceproviders/status", "networkmaps/status", "storagemaps/status", "migrationplans/status", "migrations/status", "migrationwaves/status"]
+    verbs: ["get", "update", "patch"]
+  # An owner reference that blocks its owner's deletion needs update on the
+  # owner's finalizers where the API server enforces owner permissions.
+  - apiGroups: ["migration.openova.io"]
+    resources: ["sourceproviders/finalizers", "networkmaps/finalizers", "storagemaps/finalizers", "migrationplans/finalizers", "migrations/finalizers", "migrationwaves/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["secrets-store.csi.x-k8s.io"]
+    resources: ["secretproviderclasses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["opentofu.m.upbound.io"]
+    resources: ["workspaces"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vm-migration-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: vm-migration-controller
+subjects:
+  - kind: ServiceAccount
+    name: vm-migration-controller
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vm-migration-controller
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "patch", "delete"]
+  - apiGroups: ["compose.openova.io"]
+    resources: ["networkextensions"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "volumeattachments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vm-migration-controller
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: vm-migration-controller
+subjects:
+  - kind: ServiceAccount
+    name: vm-migration-controller
+    namespace: {{ .Release.Namespace }}
+{{- end }}
