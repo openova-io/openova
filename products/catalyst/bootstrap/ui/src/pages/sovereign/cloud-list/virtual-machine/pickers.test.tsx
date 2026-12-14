@@ -11,7 +11,7 @@
  *     and renders both pickers, so it registers both widgets.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { WidgetProps } from '@rjsf/utils'
 
 import { EMPTY_FLAVORS, EMPTY_IMAGES, MachineFlavorWidget, MachineImageWidget } from './pickers'
@@ -73,8 +73,10 @@ describe('install dialog pickers of bp-virtual-machine', () => {
     const onChange = vi.fn()
     render(<MachineImageWidget {...props(onChange)} />)
     render(<MachineFlavorWidget {...props(vi.fn())} />)
-    expect((await screen.findByTestId('install-form-machine-image-status')).textContent).toBe(EMPTY_IMAGES)
-    expect((await screen.findByTestId('install-form-machine-flavor-status')).textContent).toBe(EMPTY_FLAVORS)
+    // The status line is there from the first render ('Reading the list…'), so
+    // finding it does not wait for the read: wait for the text the read leads to.
+    await waitFor(() => expect(screen.getByTestId('install-form-machine-image-status').textContent).toBe(EMPTY_IMAGES))
+    await waitFor(() => expect(screen.getByTestId('install-form-machine-flavor-status').textContent).toBe(EMPTY_FLAVORS))
     expect(screen.queryByTestId('install-form-machine-image-select')).toBeNull()
     expect(screen.queryByTestId('install-form-machine-flavor-select')).toBeNull()
     fireEvent.change(screen.getByTestId('install-form-machine-image-input'), { target: { value: 'my-image' } })
