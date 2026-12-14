@@ -220,6 +220,108 @@ change adding this ClusterRole (plus the
 roll) is the follow-up chart release — until it lands, the adapter decides
 itself off in-cluster because the API calls are forbidden, and logs why.
 
+## Standalone installation
+
+The chart installs on a Kubernetes cluster that runs no Catalyst: the installation option `operator-central`
+with the OpenOva adapter off. The engine then owns its customers, sources, price books, statements and account
+credit, and talks to nothing of a Sovereign. Every value of the option is in one committed file,
+[`chart/values-standalone.yaml`](chart/values-standalone.yaml); install with that file alone, after you have
+replaced the values it marks "yours":
+
+```bash
+helm install chargeback products/chargeback/chart --namespace chargeback --create-namespace \
+  -f products/chargeback/chart/values-standalone.yaml
+```
+
+**The engine cannot run without a secret store of the OpenBao kind.** Its master key is born in the store and
+mounted from it, and its database users are issued by the store's database engine; no setting replaces either.
+"No trace of the platform" therefore means that you bring your own OpenBao, at the address the file names.
+
+**Prerequisites.** The names below are those of the release `chargeback` in the namespace `chargeback`, as
+in the command above.
+
+- OpenBao at `openova.secrets.openbaoAddress`, its server pods in the namespace
+  `openova.secrets.openbaoNamespace` with the labels `app.kubernetes.io/name: openbao` and
+  `component: server`, and in it:
+  - Kubernetes auth at `auth/kubernetes`, accepting service-account tokens of the audience `openbao`, with
+    three roles: `workload` bound to the ServiceAccount `chargeback` (read on
+    `mounted/data/chargeback/sa/chargeback/app-encryption-key/*` and on
+    `db/creds/chargeback.chargeback.chargeback.rw`), `secrets-birth` bound to `chargeback-secrets-birth`
+    (create on `mounted/data/chargeback/*`, read on `mounted/metadata/chargeback/*`) and `db-binder` bound
+    to `chargeback-openbao-db-binder` (create and update on `db/config/chargeback.chargeback-pg` and on
+    `db/roles/chargeback.chargeback.chargeback.rw`);
+  - a KV version 2 mount at `mounted` and the database secrets engine at `db`, which reaches the database
+    on port 5432 (the chart's policy admits the OpenBao server pods there).
+- The Secrets Store CSI driver with the OpenBao provider (the master key is mounted through a
+  `SecretProviderClass` of provider `openbao`, role `workload`).
+- CloudNativePG (`postgresql.cnpg.io/v1`) for the engine's private database (`cnpg.enabled` must stay `true`;
+  there is no other way to the database), and a durable default StorageClass (never `local-path`), or
+  `cnpg.cluster.storageClassName` naming one.
+- Cilium for the network policies (`cilium.io/v2`) and the Gateway API with a Gateway of your own for the
+  route, or `httpRoute.enabled=false` and a door of your own. The Gateway must be one Cilium serves: the
+  ingress policy admits only Cilium's Gateway proxy, the reserved `ingress` entity, so a Gateway of another
+  implementation is refused at the API port.
+- A docker-registry Secret named `registry-credentials` in the release namespace, with credentials that can
+  read `ghcr.io/openova-io/chargeback`: the image is not public. The database and Job images are public.
+- A mail relay: a Secret whose keys are `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM`.
+  Without it the sign-in PIN and the invitations are only logged.
+
+**The values in `chart/values-standalone.yaml`.** "yours" marks an example under `example.test` to replace.
+
+| Value | Set to | Why |
+|---|---|---|
+| `config.profile` | `operator-central` | the option; the adapter never runs under it |
+| `config.defaultOffer` | `false` | the chart's default is `true` (a Sovereign's storefront); off, nothing is published until a sovereign-admin enters an offer |
+| `config.publicUrl` | yours: `https://<your hostname>` | invitation links and the Secure cookie |
+| `config.operatorEmails` | yours: the sovereign-admins' addresses | who signs in as a sovereign-admin |
+| `config.cloudApiEndpointTemplate` | yours: your cloud's endpoint pattern | required; the engine refuses to start without it |
+| `sovereignFqdn` | empty | no Sovereign: no derived host, no storefront origin |
+| `imagePullSecrets` | `registry-credentials` | yours: the Secret above; the image is not public |
+| `cnpg.cluster.imageName` | `ghcr.io/cloudnative-pg/postgresql:16.4` | the public upstream image, for the database and the init container that waits for it |
+| `cnpg.cluster.storageClassName` | empty | the default StorageClass; or name a durable one |
+| `openova.secrets.openbaoAddress` | `http://openbao.openbao.svc.cluster.local:8200` | where the engine, the birth Job and the binder Job reach OpenBao |
+| `openova.secrets.openbaoNamespace` | `openbao` | the namespace of the OpenBao server pods; the egress policy opens port 8200 to them |
+| `openova.secrets.birthImage` | `docker.io/curlimages/curl:8.10.1` | the birth Job of the master key, from the public registry |
+| `openova.secrets.dbBinderImage` | `docker.io/alpine/k8s:1.31.4` | the binder Job of the database users, from the public registry |
+| `generatedSecrets.app-encryption-key.sharedAcrossRegions` | `false` | peer trust off: the key is born in this store only |
+| `httpRoute.enabled` | `true` | the public route through your Gateway |
+| `httpRoute.hostnames` | yours: your hostname | with no hostname the route renders nothing |
+| `httpRoute.parentRef.name` | yours: your Gateway's name | the default `cilium-gateway` exists only on a Sovereign; without your Gateway the route is never accepted |
+| `httpRoute.parentRef.namespace` | yours: your Gateway's namespace | the default `kube-system` is the Sovereign's |
+| `networkPolicy.ingress.allowClusterEntity` | `false` | only the Gateway (the reserved `ingress` entity) reaches the API port; the default `true` admits every pod of the cluster for the platform console, which this cluster does not run. No other pod reaches port 8080, an in-cluster Prometheus included |
+| `networkPolicy.ingress.publicReaders` | empty | the default admits the platform marketplace's billing service, which this cluster does not run |
+| `forwardAuth.header` | empty | sign-in by the one-time PIN mailed through `smtp.existingSecret` |
+| `forwardAuth.fromEndpointSelector.app.kubernetes.io/name` | yours: your gate's pods | read only with OIDC: set `forwardAuth.header` to the header your gate passes the verified address in, and `httpRoute.enabled=false` (the chart refuses the two together) |
+| `forwardAuth.fromNamespace` | yours: your gate's namespace | read only with OIDC, as above |
+| `smtp.existingSecret` | yours: the mail relay Secret | PIN and invitation mail |
+| `adapter.enabled` | `false` | no ClusterRole, no Kubernetes API token in the pod, no Organizations |
+| `adapter.billingHook.walletProvider` | `internal` | the engine's own account credit pays an issued statement |
+| `adapter.billingHook.url` | empty | the debit at the platform's billing service needs the adapter |
+| `enforcement.transport` | `none` | an entitlement decision changes only the engine's state (below) |
+| `nats.url` | empty | no bus |
+| `nats.credsSecret` | empty | no bus |
+| `otel.instrumentation` | empty | no OpenTelemetry Operator: no injection annotation (the Prometheus scrape annotations stay) |
+
+**What it excludes.** The storefront (no package is published by default, and the public routes answer only
+the installation's own origin), the debit port (`WALLET_PROVIDER=commerce` needs the adapter), the Git
+projection and the model usage intake (the consumer of `catalyst.usage.recorded.v1` is part of the adapter).
+An entitlement decision (a suspension by collections, a prepaid balance at zero, a sovereign-admin's decision)
+changes the customer's status in the engine and writes the engine's audit log; it is NOT recorded in
+`entitlement_decisions` (only the bus transport writes that table) and reaches nothing outside the engine.
+Usage arrives from the engine's cloud collector, signed usage statements of a `bss-instance` source and
+imported bill files. The render keeps label and annotation keys under `catalyst.openova.io` and
+`secrets.openova.io` (the chart's and its secrets library's own names): they name no object and no API group,
+and nothing on a cluster without the platform reads them.
+
+**The checks.** `.github/workflows/build-chargeback.yaml` runs on every pull request that changes a file under
+`products/chargeback/` or the workflow itself, and on `main` only when a change can change the image (not the
+chart's templates, documents or `docrender/`). It runs `chart/tests/standalone-profile.sh`, which renders the
+chart with `chart/values-standalone.yaml` alone, fails on any trace of the platform in the render, fails when
+the ingress policy admits more than the Gateway at the API port, and fails when this table and the file name
+different keys; and `TestStandalone`
+(`internal/federation/standalone_integration_test.go`), which bills one customer against PostgreSQL with the
+engine configured as this file configures it.
+
 ## Architecture pointers (one line each; the tables live in ADR-0014)
 
 | Concern | Where it is decided |

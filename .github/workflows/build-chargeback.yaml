@@ -134,6 +134,48 @@ jobs:
           # Enforced repo-wide by scripts/check-go-test-count1.sh.
           go test -count=1 -p 1 ./...
 
+      # The standalone installation option: chargeback on a plain Kubernetes
+      # cluster with no Catalyst platform beside it (profile operator-central,
+      # adapter off, no message bus, the internal wallet). TestStandalone ran in
+      # the step above; this step names it, so a rename, a skip or a -run filter
+      # that matches nothing turns the job red instead of passing in silence.
+      - name: Prove the standalone installation option
+        env:
+          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
+          NO_COLOR: "1"
+        run: |
+          set -euo pipefail
+          cd products/chargeback
+          out="$RUNNER_TEMP/standalone-test.txt"
+          rc=0
+          go test -count=1 -v -run '^TestStandalone$' ./internal/federation/ > "$out" 2>&1 || rc=$?
+          cat "$out"
+          [ "$rc" -eq 0 ] || { echo "TestStandalone failed (exit $rc)"; exit 1; }
+          grep -qE '^--- PASS: TestStandalone \(' "$out" || { echo "TestStandalone did not run and pass"; exit 1; }
+          if grep -q -- '--- SKIP' "$out"; then echo "TestStandalone skipped a part"; exit 1; fi
+
+      - name: Set up Helm for the chart tests
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      # The pinned yq release, refused unless its checksum matches (the same
+      # sum build-organization-controller.yaml verifies for this release).
+      - name: Set up yq for the chart tests
+        env:
+          YQ_SHA256: a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          echo "${YQ_SHA256}  $RUNNER_TEMP/yq" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/yq" /usr/local/bin/yq
+          yq --version | grep -F 'version v4.44.3'
+
+      # The chart rendered with chart/values-standalone.yaml alone carries no
+      # trace of the platform, and the README's table names the file's keys.
+      - name: Prove the chart installs as the standalone option
+        run: bash products/chargeback/chart/tests/standalone-profile.sh products/chargeback/chart
+
       - name: Set short SHA + chart appVersion
         id: vars
         run: |
