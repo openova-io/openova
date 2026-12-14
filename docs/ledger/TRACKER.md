@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T03:00:04Z` |
+| Last refreshed | `2026-12-14T03:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T03:00 | [#10532](https://github.com/openova-io/openova/pull/10532) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:51 | [#10531](https://github.com/openova-io/openova/pull/10531) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:46 | [#10528](https://github.com/openova-io/openova/pull/10528) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:33 | [#10525](https://github.com/openova-io/openova/pull/10525) | #7087 | docs(ledger): plan update |
@@ -328,6 +329,7 @@ flowchart LR
 | 2026-12-13T23:15 | [#10500](https://github.com/openova-io/openova/pull/10500) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:07 | [#10499](https://github.com/openova-io/openova/pull/10499) | #7087 | docs(ledger): plan update |
 | 2026-12-13T22:53 | [#10498](https://github.com/openova-io/openova/pull/10498) | #7087 | docs(ledger): plan update |
+| 2026-12-14T03:10 | [#10496](https://github.com/openova-io/openova/pull/10496) | #10495 | feat(access): serve five read-and-report review tools on por |
 | 2026-12-13T21:45 | [#10494](https://github.com/openova-io/openova/pull/10494) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:28 | [#10493](https://github.com/openova-io/openova/pull/10493) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:11 | [#10492](https://github.com/openova-io/openova/pull/10492) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T20:55 | [#10490](https://github.com/openova-io/openova/pull/10490) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:50 | [#10489](https://github.com/openova-io/openova/pull/10489) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:45 | [#10487](https://github.com/openova-io/openova/pull/10487) | #7087 | docs(ledger): plan update |
-| 2026-12-13T20:31 | [#10486](https://github.com/openova-io/openova/pull/10486) | #7087 | docs(ledger): plan update |
-| 2026-12-13T20:09 | [#10485](https://github.com/openova-io/openova/pull/10485) | #7087 | docs(ledger): plan update |
 
 ---
 
