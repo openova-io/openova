@@ -677,6 +677,10 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// the federation migration: migrations are positional. Located by content
 	// as MigrationDecisionNotice.
 	decisionNoticeMigrationSQL,
+	// BSS-302 — where this instance reports its usage and the days it
+	// reported (federation.go). Appended at the very END: migrations are
+	// positional. Located by content as MigrationUplink.
+	uplinkMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,16 @@ import (
 type Exporter interface {
 	DeliverDocument(ctx context.Context, env Envelope) (externalRef string, err error)
 }
+
+// ErrPermanent marks a delivery error the far end will answer the same way
+// however often the document is sent again: the delivery loop takes the
+// document off the lane with the far end's answer instead of retrying it.
+var ErrPermanent = errors.New("the far end refused the document for good")
+
+// ErrSuperseded marks a document the far end does not take because it holds
+// a newer revision of it. Nothing is wrong and nothing is refused: the
+// delivery loop closes the document as superseded, never as failed.
+var ErrSuperseded = errors.New("a newer revision replaces this document")
 
 // ---------------------------------------------------------------------------
 // csvfile

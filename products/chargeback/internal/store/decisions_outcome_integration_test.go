@@ -280,12 +280,16 @@ func TestIntegrationDecisionsOfCustomer(t *testing.T) {
 
 // The migrations list is positional: a database records each migration by its
 // place, so the decision-notice migration comes after the federation
-// migration already shipped, and it is the last of the list. MigrateUpTo
-// refuses a version past the list before it touches the database, so one
-// past the decision-notice migration is refused here without one.
+// migration already shipped, and the uplink migration (BSS-302) after it is
+// the last of the list. MigrateUpTo refuses a version past the list before it
+// touches the database, so one past the uplink migration is refused here
+// without one.
 func TestDecisionNoticeMigrationIsTheLast(t *testing.T) {
 	if store.MigrationDecisionNotice <= store.MigrationFederation {
 		t.Fatalf("the decision-notice migration is number %d, the federation migration %d; want it after", store.MigrationDecisionNotice, store.MigrationFederation)
+	}
+	if store.MigrationUplink != store.MigrationDecisionNotice+1 {
+		t.Fatalf("the uplink migration is number %d, the decision-notice migration %d; want it right after", store.MigrationUplink, store.MigrationDecisionNotice)
 	}
 	db, err := sql.Open("postgres", "")
 	if err != nil {
@@ -294,9 +298,9 @@ func TestDecisionNoticeMigrationIsTheLast(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	err = store.New(db).MigrateUpTo(context.Background(), store.MigrationDecisionNotice+1)
+	err = store.New(db).MigrateUpTo(context.Background(), store.MigrationUplink+1)
 	if err == nil || !strings.Contains(err.Error(), "out of range") {
-		t.Fatalf("MigrateUpTo(%d) = %v; want it out of range (a migration follows the decision-notice one)", store.MigrationDecisionNotice+1, err)
+		t.Fatalf("MigrateUpTo(%d) = %v; want it out of range (a migration follows the uplink one)", store.MigrationUplink+1, err)
 	}
 }
 
@@ -321,9 +325,10 @@ func TestDecisionAnswerCarriesNoAlertTime(t *testing.T) {
 	}
 }
 
-// On a migrated database the last version recorded is the decision-notice
-// migration, and the columns it adds are there (its number is found by its
-// content, so this also proves the migration is in the list).
+// On a migrated database the last version recorded is the uplink migration
+// that follows the decision-notice one, and the columns the decision-notice
+// migration adds are there (its number is found by its content, so this also
+// proves the migration is in the list).
 func TestIntegrationDecisionNoticeMigrationIsTheLastApplied(t *testing.T) {
 	st := testdb.Open(t)
 	ctx := context.Background()
@@ -331,8 +336,8 @@ func TestIntegrationDecisionNoticeMigrationIsTheLastApplied(t *testing.T) {
 	if err := st.DB().QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&last); err != nil {
 		t.Fatal(err)
 	}
-	if last != store.MigrationDecisionNotice {
-		t.Fatalf("the last migration applied = %d; want the decision-notice migration %d", last, store.MigrationDecisionNotice)
+	if last != store.MigrationUplink || store.MigrationUplink != store.MigrationDecisionNotice+1 {
+		t.Fatalf("the last migration applied = %d; want the uplink migration %d right after the decision-notice migration %d", last, store.MigrationUplink, store.MigrationDecisionNotice)
 	}
 	var cols int
 	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM information_schema.columns

@@ -201,7 +201,17 @@ version: 0.1.93
 # test cross-checks the four package prices against the default commerce
 # offer, not the catalog service's deleted plan seed. No engine code and no
 # chart template changed.
-appVersion: 0.1.88
+# 0.1.89 (BSS-302): a Sovereign reports its usage to its parent. The uplink
+# settings (GET/PUT /api/v1/billing-settings/uplink) name the parent's
+# address and the link secret, stored encrypted and never answered; each day
+# after midnight the engine builds yesterday's statement, a total per SKU, and
+# queues it in the commercial outbox under a revision that rises only when the
+# totals change (POST /api/v1/billing-settings/uplink/run builds a day on
+# request). The outbox delivers it signed over https; a day the parent closed
+# is never sent again, and a stale revision is queued again above the
+# parent's. Migration: uplink and
+# uplink_statements. No chart template changed.
+appVersion: 0.1.89
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

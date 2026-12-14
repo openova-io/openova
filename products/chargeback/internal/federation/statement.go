@@ -183,3 +183,39 @@ func BodyHash(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
 }
+
+// Encode is the body a child sends: the same statement always encodes to the
+// same bytes, so a statement sent again verifies and hashes as it did the
+// first time.
+func Encode(st Statement) ([]byte, error) {
+	if st.Lines == nil {
+		st.Lines = []Line{}
+	}
+	return json.Marshal(st)
+}
+
+// IntakePath is the path, on the parent, a child instance sends its
+// statements to.
+func IntakePath(instanceID string) string {
+	return "/api/v1/instances/" + instanceID + "/usage-statements"
+}
+
+// The codes of the parent's refusals the child acts on; any other refusal
+// is retried.
+const (
+	// RefusalStaleRevision: the parent holds the day at revision Current,
+	// and takes only a revision above it.
+	RefusalStaleRevision = "stale-revision"
+	// RefusalPeriodClosed: the parent billed the day, or closed its month,
+	// and takes no more usage for it.
+	RefusalPeriodClosed = "period-closed"
+)
+
+// Refusal is the body of a statement the parent refused.
+type Refusal struct {
+	Error         string `json:"error"`
+	Code          string `json:"code"`
+	Current       int    `json:"current,omitempty"`
+	IssuedThrough string `json:"issuedThrough,omitempty"`
+	ClosedMonth   string `json:"closedMonth,omitempty"`
+}

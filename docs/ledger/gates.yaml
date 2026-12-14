@@ -621,12 +621,13 @@ checks:
 - id: BSS-G13
   title: Instance reports upward
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Instance reports upward
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_uplink.go
   delivered_by: BSS-302
 - id: BSS-G14
   title: A credited wallet settles an open invoice

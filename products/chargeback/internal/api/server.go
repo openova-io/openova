@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/crypto"
 	"github.com/openova-io/openova/products/chargeback/internal/docs"
 	"github.com/openova-io/openova/products/chargeback/internal/einvoice"
+	"github.com/openova-io/openova/products/chargeback/internal/federation"
 	"github.com/openova-io/openova/products/chargeback/internal/mail"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/notify"
@@ -115,6 +116,11 @@ type Deps struct {
 	// Modules reads the provider-module setting (BSS-150, modules.go); nil
 	// reads it from Store. Without either, every module is refused.
 	Modules ModuleSource
+
+	// Uplink reports this instance's usage to its parent (BSS-302,
+	// uplink.go); nil = the run route answers 503, the settings still read
+	// and write.
+	Uplink *federation.Uplink
 }
 
 // OfferPublisher is offerpub.Publisher as the handler uses it.
@@ -387,6 +393,10 @@ func build(d Deps) (http.Handler, *routeTable) {
 
 	mux.HandleFunc("GET /api/v1/billing-settings", h.getBillingSettings)
 	mux.HandleFunc("PUT /api/v1/billing-settings", h.putBillingSettings)
+	// BSS-302 — where this instance reports its usage, and a day reported now.
+	mux.HandleFunc("GET /api/v1/billing-settings/uplink", h.getUplink)
+	mux.HandleFunc("PUT /api/v1/billing-settings/uplink", h.putUplink)
+	mux.HandleFunc("POST /api/v1/billing-settings/uplink/run", h.runUplink)
 	mux.HandleFunc("POST /api/v1/customers/{id}/sources", h.createSource)
 	// DESIGN.md §2 — a price book is assigned PER SOURCE: GET/PATCH a source
 	// under its customer (price_book_id, scope-checked against the source's

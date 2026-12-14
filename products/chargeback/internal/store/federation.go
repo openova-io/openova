@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -386,4 +387,338 @@ func validInstanceStatement(in InstanceStatement) error {
 		seen[l.SKU] = true
 	}
 	return nil
+}
+
+// The child side. An instance that runs on another one reports its usage
+// to that parent: the uplink row says whether it does and where to, each
+// day it reported keeps its revision and the hash of its lines in
+// uplink_statements, and the statement itself leaves through the commercial
+// outbox, so it is retried and shown like every other document.
+
+// OutboxUsageStatement is the outbox document type of one day of this
+// instance's usage sent to its parent.
+const OutboxUsageStatement = "usage-statement"
+
+// MigrationUplink is the schema version that adds the uplink and the days
+// it reported. Located by content, like the others.
+var MigrationUplink = func() int {
+	for i, m := range migrations {
+		if m == uplinkMigrationSQL {
+			return i + 1
+		}
+	}
+	return len(migrations)
+}()
+
+// uplinkMigrationSQL writes the one uplink row, mode none, keyed by a
+// constant so running the migration again keeps it. lines_hash is the hash
+// of the day's lines without the revision, which is what decides whether
+// the day changed since it was last queued.
+const uplinkMigrationSQL = `
+CREATE TABLE IF NOT EXISTS uplink (
+	id SMALLINT PRIMARY KEY CHECK (id = 1),
+	mode TEXT NOT NULL DEFAULT 'none' CHECK (mode IN ('none', 'push')),
+	url TEXT NOT NULL DEFAULT '',
+	secret_enc BYTEA,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO uplink (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS uplink_statements (
+	day DATE PRIMARY KEY,
+	revision INT NOT NULL CHECK (revision > 0),
+	lines_hash TEXT NOT NULL,
+	queued_at TIMESTAMPTZ NOT NULL,
+	accepted_at TIMESTAMPTZ,
+	closed BOOLEAN NOT NULL DEFAULT false
+);
+`
+
+// Uplink is where this instance reports its usage. SecretEnc is the sealed
+// link secret its parent issued, nil when none was given.
+type Uplink struct {
+	Mode      string
+	URL       string
+	SecretEnc []byte
+	UpdatedAt time.Time
+}
+
+// UplinkDay is the state of one day this instance reported.
+type UplinkDay struct {
+	Day        string     `json:"day"`
+	Revision   int        `json:"revision"`
+	QueuedAt   time.Time  `json:"queued_at"`
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	Closed     bool       `json:"closed"`
+}
+
+// UplinkQueued is what queuing a day did: Queued is false when the day's
+// lines are the ones of the revision already queued, and nothing was
+// written.
+type UplinkQueued struct {
+	Revision int
+	Queued   bool
+}
+
+// GetUplink returns the uplink row.
+func (s *Store) GetUplink(ctx context.Context) (Uplink, error) {
+	var u Uplink
+	err := s.db.QueryRowContext(ctx, `SELECT mode, url, secret_enc, updated_at FROM uplink WHERE id = 1`).Scan(&u.Mode, &u.URL, &u.SecretEnc, &u.UpdatedAt)
+	return u, mapErr(err)
+}
+
+// ValidUplinkURL refuses a parent address the statements cannot be posted
+// to safely: it must be an https URL with a host and nothing after the path.
+func ValidUplinkURL(raw string) error {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "":
+		return fmt.Errorf("%w: the parent address must be an https URL", ErrInvalid)
+	case u.User != nil || strings.ContainsAny(raw, "?#"):
+		return fmt.Errorf("%w: the parent address takes no user, query or fragment", ErrInvalid)
+	}
+	return nil
+}
+
+// SetUplink writes the uplink. A nil secretEnc keeps the secret stored. Mode
+// push needs a parent address and a secret, given or stored. The address is
+// the one given, empty included; the secret is kept, so turning the uplink
+// back on needs only the address.
+func (s *Store) SetUplink(ctx context.Context, mode, rawURL string, secretEnc []byte) (Uplink, error) {
+	rawURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if !ValidLinkMode(mode) {
+		return Uplink{}, fmt.Errorf("%w: the mode must be push or none", ErrInvalid)
+	}
+	if rawURL != "" {
+		if err := ValidUplinkURL(rawURL); err != nil {
+			return Uplink{}, err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Uplink{}, mapErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var stored []byte
+	if err := tx.QueryRowContext(ctx, `SELECT secret_enc FROM uplink WHERE id = 1 FOR UPDATE`).Scan(&stored); err != nil {
+		return Uplink{}, mapErr(err)
+	}
+	if secretEnc == nil {
+		secretEnc = stored
+	}
+	if mode == LinkModePush && (rawURL == "" || len(secretEnc) == 0) {
+		return Uplink{}, fmt.Errorf("%w: reporting to a parent needs its address and the link secret it issued", ErrInvalid)
+	}
+	var u Uplink
+	if err := tx.QueryRowContext(ctx, `UPDATE uplink SET mode = $1, url = $2, secret_enc = $3, updated_at = now() WHERE id = 1
+		RETURNING mode, url, secret_enc, updated_at`, mode, rawURL, secretEnc).Scan(&u.Mode, &u.URL, &u.SecretEnc, &u.UpdatedAt); err != nil {
+		return Uplink{}, mapErr(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Uplink{}, mapErr(err)
+	}
+	return u, nil
+}
+
+// UplinkLines returns, per UTC day of [from, to) ("YYYY-MM-DD"), this
+// instance's total of each platform SKU: every customer and every charge
+// class, because the parent bills what the instance ran, not what it
+// charged. The usage a child of this instance reported is left out; it was
+// that child's, and its own parent is this instance. A SKU measured in two
+// units, or a total below zero, is an error: the day cannot be stated.
+func (s *Store) UplinkLines(ctx context.Context, from, to time.Time) (map[string][]InstanceStatementLine, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT to_char(u.window_start AT TIME ZONE 'UTC', 'YYYY-MM-DD'), u.sku, u.unit, trim_scale(sum(u.quantity))::text, sum(u.quantity) < 0
+		FROM usage_records u JOIN cost_sources s ON s.id = u.source_id
+		WHERE u.window_start >= $1 AND u.window_start < $2 AND s.kind <> $3
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, from.UTC(), to.UTC(), SourceKindBSSInstance)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]InstanceStatementLine{}
+	for rows.Next() {
+		var day string
+		var l InstanceStatementLine
+		var negative bool
+		if err := rows.Scan(&day, &l.SKU, &l.Unit, &l.Quantity, &negative); err != nil {
+			return nil, mapErr(err)
+		}
+		if PlatformMeterClass(l.SKU) == "" {
+			continue
+		}
+		if negative {
+			return nil, fmt.Errorf("%w: the total of %s on %s is below zero", ErrInvalid, l.SKU, day)
+		}
+		if n := len(out[day]); n > 0 && out[day][n-1].SKU == l.SKU {
+			return nil, fmt.Errorf("%w: %s on %s is measured in %s and in %s", ErrInvalid, l.SKU, day, out[day][n-1].Unit, l.Unit)
+		}
+		out[day] = append(out[day], l)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// QueueUplinkStatement queues the day's statement for the parent, in one
+// transaction: a day the parent closed is refused with ErrConflict; lines
+// hashing to the revision already queued write nothing; anything else takes
+// the next revision, asks build for the document of that revision and adds
+// it to the outbox under the key "YYYY-MM-DD/<revision>". Queues are
+// serialised on the uplink row, so two cannot take the same revision.
+func (s *Store) QueueUplinkStatement(ctx context.Context, day time.Time, linesHash string, build func(revision int) ([]byte, error)) (UplinkQueued, error) {
+	day = day.UTC()
+	if day.IsZero() || !day.Truncate(24*time.Hour).Equal(day) || linesHash == "" {
+		return UplinkQueued{}, fmt.Errorf("%w: a day is queued at a UTC midnight with the hash of its lines", ErrInvalid)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return UplinkQueued{}, mapErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM uplink WHERE id = 1 FOR UPDATE`); err != nil {
+		return UplinkQueued{}, mapErr(err)
+	}
+	held, heldHash, closed := 0, "", false
+	err = tx.QueryRowContext(ctx, `SELECT revision, lines_hash, closed FROM uplink_statements WHERE day = $1 FOR UPDATE`, day).Scan(&held, &heldHash, &closed)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return UplinkQueued{}, mapErr(err)
+	}
+	if closed {
+		return UplinkQueued{Revision: held}, fmt.Errorf("%w: the parent takes no more usage for %s", ErrConflict, day.Format(time.DateOnly))
+	}
+	if held > 0 && heldHash == linesHash {
+		return UplinkQueued{Revision: held}, nil
+	}
+	rev := held + 1
+	doc, err := build(rev)
+	if err != nil {
+		return UplinkQueued{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO uplink_statements (day, revision, lines_hash, queued_at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (day) DO UPDATE SET revision = EXCLUDED.revision, lines_hash = EXCLUDED.lines_hash, queued_at = EXCLUDED.queued_at, accepted_at = NULL`,
+		day, rev, linesHash, s.now()); err != nil {
+		return UplinkQueued{}, mapErr(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO commercial_outbox (doc_type, idempotency_key, document) VALUES ($1, $2, $3::jsonb)
+		ON CONFLICT (doc_type, idempotency_key) DO NOTHING`, OutboxUsageStatement, fmt.Sprintf("%s/%d", day.Format(time.DateOnly), rev), string(doc)); err != nil {
+		return UplinkQueued{}, mapErr(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return UplinkQueued{}, mapErr(err)
+	}
+	return UplinkQueued{Revision: rev, Queued: true}, nil
+}
+
+// UplinkAccepted records that the parent took the day's revision; an older
+// revision taken after a newer one was queued records nothing.
+func (s *Store) UplinkAccepted(ctx context.Context, day time.Time, revision int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE uplink_statements SET accepted_at = $3 WHERE day = $1 AND revision = $2`, day.UTC(), revision, s.now())
+	return mapErr(err)
+}
+
+// UplinkClosed records that the parent takes no more usage for the day;
+// flipped is false when it was already recorded.
+func (s *Store) UplinkClosed(ctx context.Context, day time.Time) (flipped bool, err error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE uplink_statements SET closed = true WHERE day = $1 AND NOT closed`, day.UTC())
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, mapErr(err)
+}
+
+// UplinkStale records that the parent holds revision current of the day
+// and refused the revision sent: the day takes current as its revision and
+// forgets its hash, so the next queue sends current+1. A refusal of an
+// older revision than the one queued since changes nothing; changed says
+// which happened.
+func (s *Store) UplinkStale(ctx context.Context, day time.Time, sent, current int) (changed bool, err error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE uplink_statements SET revision = GREATEST(revision, $3), lines_hash = '', accepted_at = NULL
+		WHERE day = $1 AND revision <= $2 AND NOT closed`, day.UTC(), sent, current)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, mapErr(err)
+}
+
+// ListUplinkDays returns the days this instance reported, the latest first.
+func (s *Store) ListUplinkDays(ctx context.Context, limit int) ([]UplinkDay, error) {
+	if limit < 1 || limit > 400 {
+		limit = 40
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT to_char(day, 'YYYY-MM-DD'), revision, queued_at, accepted_at, closed FROM uplink_statements ORDER BY day DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []UplinkDay{}
+	for rows.Next() {
+		var d UplinkDay
+		if err := rows.Scan(&d.Day, &d.Revision, &d.QueuedAt, &d.AcceptedAt, &d.Closed); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, d)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// DueUplinkOutbox is DueOutbox for the usage statements only: the lane an
+// instance with no billing-system exporter still delivers, without touching
+// the documents that wait for one.
+func (s *Store) DueUplinkOutbox(ctx context.Context, now time.Time, limit int) ([]OutboxEntry, error) {
+	if limit < 1 || limit > 200 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+outboxColumns+`, o.document
+		FROM commercial_outbox o LEFT JOIN customers c ON c.id = o.customer_id
+		WHERE o.delivered_at IS NULL AND o.doc_type = $3 AND o.next_attempt_at <= $1
+		ORDER BY o.next_attempt_at, o.id LIMIT $2`, now.UTC(), limit, OutboxUsageStatement)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []OutboxEntry{}
+	for rows.Next() {
+		var doc []byte
+		e, err := scanOutbox(rows, true, &doc)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// OutboxNeverDue is the next attempt of a document the far end refused for
+// good: no delivery pass reaches it, and only a Retry makes it due again.
+var OutboxNeverDue = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+// OutboxSuperseded starts the external reference of a document the far end
+// did not take because it holds a newer revision of it; the reason follows.
+const OutboxSuperseded = "superseded: "
+
+// CloseOutboxEntry takes a document the far end refused for good off the
+// lane without delivering it: lastError keeps the refusal in the far end's
+// words and the next attempt moves to OutboxNeverDue, so the row stays
+// undelivered, counts as failed and shows on the outbox until a Retry sends
+// it again. A row already delivered or already refused is left as it is.
+func (s *Store) CloseOutboxEntry(ctx context.Context, id int64, refusal string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE commercial_outbox SET last_error = $2, external_ref = '', attempts = attempts + 1, next_attempt_at = $3, updated_at = now()
+		WHERE id = $1 AND delivered_at IS NULL AND next_attempt_at < $3`, id, cutReason(refusal), OutboxNeverDue)
+	return mapErr(err)
+}
+
+// SupersedeOutboxEntry closes a document the far end holds a newer revision
+// of: it is done, not refused and not failed, and its external reference
+// says so with the far end's reason. A row already delivered is left as it is.
+func (s *Store) SupersedeOutboxEntry(ctx context.Context, id int64, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE commercial_outbox SET delivered_at = now(), last_error = '', external_ref = $2, attempts = attempts + 1, updated_at = now()
+		WHERE id = $1 AND delivered_at IS NULL`, id, cutReason(OutboxSuperseded+reason))
+	return mapErr(err)
+}
+
+// cutReason keeps a far end's sentence to 2000 bytes, cut on a character.
+func cutReason(s string) string {
+	if len(s) > 2000 {
+		return strings.ToValidUTF8(s[:2000], "")
+	}
+	return s
 }
