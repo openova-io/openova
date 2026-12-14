@@ -89,7 +89,6 @@ KNOWN_TRAPPED = {
     "core/controllers/organization/config/manager/deployment.yaml",
     "core/controllers/useraccess/deploy/deployment.yaml",
     "platform/cnpg-pair/chart/templates/failover-readiness.yaml",
-    "platform/postgres/chart/templates/failover-readiness.yaml",
     "products/agenity/chart/templates/oidc-gate.yaml",
     "products/catalyst/chart/templates/org-services/admin.yaml",
     "products/catalyst/chart/templates/org-services/auth.yaml",

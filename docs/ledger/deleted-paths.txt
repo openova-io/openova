@@ -459,3 +459,8 @@ core/services/catalog/handlers/seed_addons_free_test.go
 core/services/catalog/store/plan_price_test.go
 core/services/provisioning/handlers/resolve_plan_slug_4293_test.go
 core/services/provisioning/handlers/resolve_plan_slug_4473_test.go
+platform/cnpg-pair/chart/templates/dr-promoter.yaml
+platform/cnpg-pair/chart/templates/dr-failback.yaml
+platform/postgres/chart/templates/dr-promoter.yaml
+platform/postgres/chart/templates/dr-failback.yaml
+platform/postgres/chart/templates/failover-readiness.yaml

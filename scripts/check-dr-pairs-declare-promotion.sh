@@ -38,20 +38,15 @@
 #      `grep -q 'name: PRIMARY_LIVENESS_ENABLED'` passes on an EMPTY value —
 #      that is #5639, where a guard read the key and missed a broken value for
 #      two months. Every positive case below pins the rendered VALUE.
-#   2. NEVER accept a promoter that would promote unsafely. #5178: a promoter
-#      that fires without a positive proof the primary region is gone
-#      false-promoted a healthy replica and ran the region-B timeline away
-#      (hw266, TL2→TL25). #5220: one that fires before it has ever observed
-#      steady-state streaming cements a convergence-time transient. So
-#      "declares dr-promoter" is only satisfied by a promoter that carries the
-#      positive-liveness gate AND the steady-state arm gate AND drives the
-#      HelmRelease desired state rather than patching a live Cluster CR
-#      (#5125-D1: a live patch is reverted by flux drift-correction mid-outage).
-#   3. Every dr-promoter case has a NEGATIVE twin that must NOT render the
-#      promoter (async replication — no synchronous data fence, so automatic
-#      promotion could fork committed data). A guard observed only passing is
-#      not yet known to be a guard, and a blanket "everything renders" cannot
-#      satisfy this gate.
+#   2. NEVER accept a chart-side actor. #5178: a region-local promoter
+#      false-promoted a healthy replica (hw266, TL2→TL25); #5220: one cemented
+#      a convergence-time transient; #6149: promoters without failbacks left
+#      two writable primaries. ADR-0027 R5 moved every group to the Continuum
+#      as desired state and CTL-810 deleted the dr-promoter / dr-failback
+#      Deployments, so every case asserts NO such actor renders, under the
+#      exact input that rendered one before.
+#   3. Every "renders no actor" case also requires the render to carry its
+#      CNPG Cluster, so an empty or failed render can never read as a pass.
 #
 # WHAT IT CHECKS
 # --------------
@@ -70,7 +65,7 @@
 #                         directions. See each case for its specific claim.
 #
 # Usage: bash scripts/check-dr-pairs-declare-promotion.sh
-# Refs #5623 #5178 #5220 #5133 #5157 #5125 #5639
+# Refs #5623 #5178 #5220 #5133 #5157 #5125 #5639 #6149, ADR-0027
 
 set -uo pipefail
 
@@ -110,19 +105,14 @@ ensure_deps() {
   fi
 }
 
-# env_value <file> <ENV_NAME> — the rendered VALUE of a container env var.
-# Reads the `value:` line that FOLLOWS `- name: <ENV_NAME>`, so an empty or
-# missing value is distinguishable from a present key (#5639).
-env_value() {
-  grep -A1 -E "^[[:space:]]*-[[:space:]]*name:[[:space:]]*$2[[:space:]]*$" "$1" \
-    | grep -E "^[[:space:]]*value:" | head -1 \
-    | sed -E 's/^[[:space:]]*value:[[:space:]]*//; s/^"//; s/"$//'
-}
-
-# promoter_deployments <file> — names of rendered Deployments whose name marks
-# them a DR promoter. Parsed as YAML, not grepped, so a comment mentioning
-# "dr-promoter" can never satisfy the assertion.
-promoter_deployments() {
+# dr_actors <file> — first line `__CLUSTERS__ <n>` (CNPG Cluster CRs rendered),
+# then the name of every rendered object, of ANY kind, that is a chart-side DR
+# actor: its name or its catalyst.openova.io/role label says dr-promoter or
+# dr-failback. Not only Deployments: the deleted actors also rendered their
+# ServiceAccount, Role, RoleBinding, egress policy and write-guard ConfigMap,
+# and an actor re-added as a StatefulSet, Job or CronJob must be seen too.
+# Parsed as YAML, not grepped, so a comment can never satisfy the assertion.
+dr_actors() {
   python3 - "$1" <<'PYEOF'
 import sys, yaml
 try:
@@ -130,11 +120,12 @@ try:
 except Exception as e:
     print(f"__PARSE_ERROR__ {e}")
     sys.exit(0)
+print("__CLUSTERS__", sum(1 for d in docs if d.get('kind') == 'Cluster' and str(d.get('apiVersion', '')).startswith('postgresql.cnpg.io/')))
 for d in docs:
-    if d.get('kind') == 'Deployment':
-        n = (d.get('metadata') or {}).get('name', '')
-        if 'dr-promoter' in n:
-            print(n)
+    md = d.get('metadata') or {}
+    tag = md.get('name', '') + ' ' + str((md.get('labels') or {}).get('catalyst.openova.io/role', ''))
+    if 'dr-promoter' in tag or 'dr-failback' in tag:
+        print(md.get('name', ''))
 PYEOF
 }
 
@@ -144,15 +135,16 @@ PYEOF
 #
 # Format: <template path>|<chart dir>|<mechanism>
 #
-# Mechanisms:
-#   dr-promoter — a region-local Deployment in the SURVIVING region that
-#                 promotes automatically. The only mechanism that works on an
-#                 UNPLANNED region kill, because it is the only one that does
-#                 not depend on anything in the region that died.
-#   manual      — nothing region-local acts; promotion is the sovereign-admin's
-#                 RUNBOOKS §6.1 action. Honest, and the RTO is human response
-#                 time. Must be DECLARED by the chart so the gap is visible on
-#                 the live object, never inferred from an absent promoter.
+# Mechanisms (the registry accepts ONLY `continuum`; Phase 1 fails any other):
+#   dr-promoter — RETIRED (ADR-0027 R5, deleted by CTL-810): a region-local
+#                 Deployment that promoted on its own. No chart may declare it;
+#                 an auto-promoter races the Continuum's desired state.
+#   manual     — not a registry value: ADR-0027 R5 gives every group to the
+#                 Continuum. It survives only as a per-release value of
+#                 bp-wordpress-tenant's database.topology.promotion.mechanism
+#                 (the sovereign-admin commits the move, RUNBOOKS §6.1), which
+#                 the chart stamps on the live object; the registry row of that
+#                 chart still declares continuum.
 #   continuum   — ADR-0015 D8. The Continuum delivered from Git in EVERY
 #                 region's file of the Application (bp-continuum, slot 62,
 #                 `region-role: every-region`, never suspended in a follower)
@@ -171,10 +163,10 @@ PYEOF
 # this gate rather than silently making the declaration a lie again.
 # ─────────────────────────────────────────────────────────────────────────────
 REGISTRY="
-platform/cnpg-pair/chart/templates/replica-cluster.yaml|platform/cnpg-pair/chart|dr-promoter
-platform/cnpg-pair/chart/templates/primary-cluster.yaml|platform/cnpg-pair/chart|dr-promoter
-platform/postgres/chart/templates/replica-cluster.yaml|platform/postgres/chart|dr-promoter
-platform/postgres/chart/templates/cluster.yaml|platform/postgres/chart|dr-promoter
+platform/cnpg-pair/chart/templates/replica-cluster.yaml|platform/cnpg-pair/chart|continuum
+platform/cnpg-pair/chart/templates/primary-cluster.yaml|platform/cnpg-pair/chart|continuum
+platform/postgres/chart/templates/replica-cluster.yaml|platform/postgres/chart|continuum
+platform/postgres/chart/templates/cluster.yaml|platform/postgres/chart|continuum
 platform/wordpress-tenant/chart/templates/cnpg-cluster.yaml|platform/wordpress-tenant/chart|continuum
 "
 # platform/postgres/chart/templates/cluster.yaml joined the registry with #6149:
@@ -215,6 +207,12 @@ done
 for line in $REGISTRY; do
   [ -z "$line" ] && continue
   path="${line%%|*}"
+  mech="${line##*|}"
+  if [ "$mech" != "continuum" ]; then
+    fail "REGISTERED mechanism of $path is '$mech', want 'continuum'.
+        ADR-0027 R5: the Continuum moves every group as desired state; the
+        dr-promoter is deleted (CTL-810) and nothing else may promote a standby."
+  fi
   if [ ! -f "$path" ]; then
     fail "REGISTERED path does not exist: $path (registry rot — remove or fix it)"
   elif ! grep -qE '^[[:space:]]*pg_basebackup:' "$path"; then
@@ -244,109 +242,72 @@ done
 echo
 echo "══ Phase 2 — behavior ══"
 
-# assert_promoter_case <label> <render file> — the dr-promoter contract.
-# A promoter only counts if it is SAFE: #5178 positive-liveness gate, #5220
-# steady-state arm gate, #5125-D1 HelmRelease desired-state seam.
-assert_promoter_case() {
-  local label="$1" f="$2"
-  local deploys
-  deploys="$(promoter_deployments "$f")"
-  case "$deploys" in
-    __PARSE_ERROR__*) fail "$label: render did not parse as YAML — $deploys"; return ;;
-  esac
-  if [ -z "$deploys" ]; then
-    fail "$label: NO dr-promoter Deployment in the standby-side render.
-        This is the #5623 defect exactly: a standby that nothing region-local
-        will ever promote. Region-B held one DR actor for four pairs on hw292."
-    return
-  fi
-  pass "$label: renders a dr-promoter Deployment ($(echo "$deploys" | tr '\n' ' '))"
-
-  # #5178 — POSITIVE proof region-A is gone, not merely unreachable-from-
-  # replication. Asserted on the VALUE: the key renders either way (#5639).
-  local live; live="$(env_value "$f" PRIMARY_LIVENESS_ENABLED)"
-  if [ "$live" = "true" ]; then
-    pass "$label: #5178 positive region-A liveness gate ARMED (PRIMARY_LIVENESS_ENABLED=true)"
-  else
-    fail "$label: #5178 liveness gate not armed — PRIMARY_LIVENESS_ENABLED=${live:-<empty/absent>}, want \"true\".
-        With peer ClusterMesh names wired the promoter MUST positively probe the
-        primary before promoting; without it a link flap reads as a region death
-        and the promoter false-promotes (hw266 TL2→TL25, hw273)."
-  fi
-
-  # #5220 — ineligible to promote until continuous streaming has been OBSERVED.
-  local arm; arm="$(env_value "$f" STEADY_STATE_ARM_SECONDS)"
-  if [ -n "$arm" ] && [ "$arm" -gt 0 ] 2>/dev/null; then
-    pass "$label: #5220 steady-state arm gate set (STEADY_STATE_ARM_SECONDS=$arm)"
-  else
-    fail "$label: #5220 arm gate missing/zero — STEADY_STATE_ARM_SECONDS=${arm:-<empty/absent>}, want a positive integer.
-        A never-converged pair must never be promotable, else a convergence-time
-        transient is cemented by the suspend latch (hw273)."
-  fi
-
-  # #5125-D1 — the promote must ride the HelmRelease DESIRED state. A live
-  # Cluster-CR patch is reverted by flux drift-correction mid-outage (hw256).
-  local hr; hr="$(env_value "$f" HR_NAME)"
-  if [ -n "$hr" ]; then
-    pass "$label: #5125-D1 HelmRelease desired-state promote seam wired (HR_NAME=$hr)"
-  else
-    fail "$label: no HR_NAME — the promoter has no HelmRelease desired-state seam.
-        Promoting by patching the live Cluster CR is reverted by flux drift
-        correction mid-outage (#5125-D1, hw256 G12)."
-  fi
-}
-
-# assert_no_promoter <label> <render file> <why>
-assert_no_promoter() {
+# assert_no_actor <label> <render file> <why> — the render carries its CNPG
+# Cluster (an empty or failed render must not pass) and NO chart-side DR actor.
+assert_no_actor() {
   local label="$1" f="$2" why="$3"
-  local deploys; deploys="$(promoter_deployments "$f")"
-  if [ -z "$deploys" ]; then
-    pass "$label: no promoter rendered ($why)"
+  local out clusters actors
+  out="$(dr_actors "$f")"
+  case "$out" in
+    __PARSE_ERROR__*) fail "$label: render did not parse as YAML — $out"; return ;;
+  esac
+  clusters="$(echo "$out" | sed -n 's/^__CLUSTERS__ //p')"
+  actors="$(echo "$out" | grep -v '^__CLUSTERS__')"
+  if [ "${clusters:-0}" -eq 0 ]; then
+    fail "$label: the render carries NO CNPG Cluster — the absence of an actor proves nothing"
+  elif [ -z "$actors" ]; then
+    pass "$label: CNPG Cluster rendered, no chart-side DR actor ($why)"
   else
-    fail "$label: promoter rendered where it MUST NOT be ($why) — got: $(echo "$deploys" | tr '\n' ' ')"
+    fail "$label: chart-side DR actor rendered where it MUST NOT be ($why) — got: $(echo "$actors" | tr '\n' ' ')"
   fi
 }
 
-# ── bp-cnpg-pair — mechanism: dr-promoter ────────────────────────────────────
-# The reference implementation, green on hw292. This case is the VACUITY
-# CONTROL: it passes on the pre-#5675 tree AND on today's tree, so a blanket
-# failure (bad helm, bad detector, empty renders) cannot satisfy this gate.
+# ── bp-cnpg-pair + bp-postgres — mechanism: continuum (ADR-0027 R5) ──────────
+# The dr-promoter (region-B) and dr-failback (region-A) Deployments these two
+# charts once shipped are deleted (CTL-810). Both halves are rendered under the
+# FULL DR shape the deleted actors needed (synchronous replication, ClusterMesh
+# peer names wired) — the exact input that rendered both actors before CTL-810.
 ensure_deps platform/cnpg-pair/chart
-if helm template dr platform/cnpg-pair/chart \
-  --set cnpgPair.enabled=true \
-  --set cnpgPair.side=replica \
-  --set cnpgPair.primary.region="$A" \
-  --set cnpgPair.replica.region="$B" \
-  --set cnpgPair.image.tag=16.3-23 \
-  --set 'cnpgPair.networkPolicy.crossRegionPeerClusters={peer-mesh}' \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/cnpg-pair-replica.yaml" 2>"$TMP/cnpg-pair-replica.err"; then
-  assert_promoter_case "bp-cnpg-pair side=replica" "$TMP/cnpg-pair-replica.yaml"
-else
-  fail "bp-cnpg-pair side=replica render errored: $(tail -2 "$TMP/cnpg-pair-replica.err")"
-fi
+for side in primary replica; do
+  if helm template dr platform/cnpg-pair/chart \
+    --set cnpgPair.enabled=true \
+    --set cnpgPair.side="$side" \
+    --set cnpgPair.primary.region="$A" \
+    --set cnpgPair.replica.region="$B" \
+    --set cnpgPair.image.tag=16.3-23 \
+    --set 'cnpgPair.networkPolicy.crossRegionPeerClusters={peer-mesh}' \
+    --api-versions postgresql.cnpg.io/v1 > "$TMP/cnpg-pair-$side.yaml" 2>"$TMP/cnpg-pair-$side.err"; then
+    assert_no_actor "bp-cnpg-pair side=$side" "$TMP/cnpg-pair-$side.yaml" \
+      "ADR-0027 R5: the Continuum moves the group as desired state"
+  else
+    fail "bp-cnpg-pair side=$side render errored: $(tail -2 "$TMP/cnpg-pair-$side.err")"
+  fi
+done
+# The production shape: slots 16a-16d merge the region file's openova.topology
+# contract (ADR-0015 D8) through valuesFrom; each region renders its own half.
+for self in "$A" "$B"; do
+  peer="$A"; [ "$self" = "$A" ] && peer="$B"
+  if helm template dr platform/cnpg-pair/chart \
+    --set cnpgPair.enabled=true \
+    --set cnpgPair.primary.region="$A" \
+    --set cnpgPair.replica.region="$B" \
+    --set cnpgPair.image.tag=16.3-23 \
+    --set 'cnpgPair.networkPolicy.crossRegionPeerClusters={peer-mesh}' \
+    --set openova.topology.mode=active-hot-standby \
+    --set openova.topology.self="$self" \
+    --set openova.topology.primary="$A" \
+    --set "openova.topology.peers={$peer}" \
+    --api-versions postgresql.cnpg.io/v1 > "$TMP/cnpg-pair-c-$self.yaml" 2>"$TMP/cnpg-pair-c-$self.err"; then
+    assert_no_actor "bp-cnpg-pair openova.topology self=$self" "$TMP/cnpg-pair-c-$self.yaml" \
+      "ADR-0027 R5: the Continuum moves the group as desired state"
+  else
+    fail "bp-cnpg-pair openova.topology self=$self render errored: $(tail -2 "$TMP/cnpg-pair-c-$self.err")"
+  fi
+done
 
-# Negative twin — async has NO synchronous data fence, so an automatic promote
-# could fork committed data. The promoter must NOT render.
-if helm template dr platform/cnpg-pair/chart \
-  --set cnpgPair.enabled=true \
-  --set cnpgPair.side=replica \
-  --set cnpgPair.primary.region="$A" \
-  --set cnpgPair.replica.region="$B" \
-  --set cnpgPair.image.tag=16.3-23 \
-  --set cnpgPair.replication.mode=async \
-  --set 'cnpgPair.networkPolicy.crossRegionPeerClusters={peer-mesh}' \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/cnpg-pair-async.yaml" 2>/dev/null; then
-  assert_no_promoter "bp-cnpg-pair side=replica replication=async" "$TMP/cnpg-pair-async.yaml" \
-    "async has no synchronous fence — automatic promotion could fork committed data"
-else
-  fail "bp-cnpg-pair async render errored (expected a successful render with no promoter)"
-fi
-
-# ── bp-postgres — mechanism: dr-promoter (the three shared-pg pairs) ──────────
-# This case FAILS on the pre-#5675 tree (bp-postgres ≤0.2.17 shipped no
-# promoter) and PASSES from 0.2.18. It is the #5623 regression lock.
+# The three shared-pg pairs; shared-pg carries keycloak.
 ensure_deps platform/postgres/chart
-cat > "$TMP/pg-replica.values.yaml" <<YAML
+cat > "$TMP/pg.values.yaml" <<YAML
 enabled: true
 instance: { name: shared-pg, namespace: shared-data }
 topology:
@@ -362,24 +323,32 @@ databases:
     owner: keycloak
     reflect: { secretName: keycloak-database-secret, namespaces: [keycloak] }
 YAML
-if helm template shared-pg platform/postgres/chart -f "$TMP/pg-replica.values.yaml" \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
-  > "$TMP/pg-replica.yaml" 2>"$TMP/pg-replica.err"; then
-  assert_promoter_case "bp-postgres side=replica (shared-pg)" "$TMP/pg-replica.yaml"
-else
-  fail "bp-postgres side=replica render errored: $(tail -2 "$TMP/pg-replica.err")"
-fi
-
-# Negative twin — async, same reasoning as bp-cnpg-pair.
-if helm template shared-pg platform/postgres/chart -f "$TMP/pg-replica.values.yaml" \
-  --set topology.replication.mode=async \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
-  > "$TMP/pg-async.yaml" 2>/dev/null; then
-  assert_no_promoter "bp-postgres side=replica replication=async" "$TMP/pg-async.yaml" \
-    "async has no synchronous fence — automatic promotion could fork committed data"
-else
-  fail "bp-postgres async render errored (expected a successful render with no promoter)"
-fi
+for side in primary replica; do
+  if helm template shared-pg platform/postgres/chart -f "$TMP/pg.values.yaml" \
+    --set topology.side="$side" \
+    --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
+    > "$TMP/pg-$side.yaml" 2>"$TMP/pg-$side.err"; then
+    assert_no_actor "bp-postgres side=$side (shared-pg)" "$TMP/pg-$side.yaml" \
+      "ADR-0027 R5: the Continuum moves the group as desired state"
+  else
+    fail "bp-postgres side=$side render errored: $(tail -2 "$TMP/pg-$side.err")"
+  fi
+done
+for self in "$A" "$B"; do
+  peer="$A"; [ "$self" = "$A" ] && peer="$B"
+  if helm template shared-pg platform/postgres/chart -f "$TMP/pg.values.yaml" \
+    --set openova.topology.mode=active-hot-standby \
+    --set openova.topology.self="$self" \
+    --set openova.topology.primary="$A" \
+    --set "openova.topology.peers={$peer}" \
+    --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
+    > "$TMP/pg-c-$self.yaml" 2>"$TMP/pg-c-$self.err"; then
+    assert_no_actor "bp-postgres openova.topology self=$self (shared-pg)" "$TMP/pg-c-$self.yaml" \
+      "ADR-0027 R5: the Continuum moves the group as desired state"
+  else
+    fail "bp-postgres openova.topology self=$self render errored: $(tail -2 "$TMP/pg-c-$self.err")"
+  fi
+done
 
 # ── bp-wordpress-tenant — mechanism: continuum (ADR-0015 D8) ─────────────────
 # This chart renders a cross-region standby (the non-primary region's release)
@@ -467,7 +436,7 @@ for mech in continuum manual; do
         The declaration must be answerable from the live object; a values-file-only
         claim is invisible to the operator during an outage."
     fi
-    assert_no_promoter "bp-wordpress-tenant mechanism=$mech" "$TMP/wp-$mech.yaml" \
+    assert_no_actor "bp-wordpress-tenant mechanism=$mech" "$TMP/wp-$mech.yaml" \
       "the commit is made by $mech, never by a chart-side promoter"
   else
     fail "bp-wordpress-tenant mechanism=$mech render errored: $(tail -2 "$TMP/wp-$mech.err")"
@@ -603,131 +572,9 @@ else
   fail "bp-wordpress-tenant singleton render errored — the #5623 declaration must not affect non-DR installs"
 fi
 
-# ─────────────────────────────────────────────────────────────────────────────
-echo
-echo "══ Phase 3 — the PAIRING INVARIANT (#6149) ══"
-#
-# This phase exists because Phase 2 was GREEN on the tree that produced hw293.
-# It proved every pair can PROMOTE and said nothing about coming back, so
-# `bp-postgres` shipped four promoters against one failback and the G12 walk of
-# 2026-08-11 left `shared-pg` (keycloak's database) and `shared-pg-b`
-# permanently DUAL-WRITABLE on divergent timelines — both sides
-# pg_is_in_recovery()=false, different row counts of the same table, nothing
-# scheduled to reconcile them. A promoter without a failback is not a partial
-# feature; it is a data-integrity hazard, and #5623 made the failure mode worse
-# rather than better by shipping one alone.
-#
-# So the assertion is on the PAIR COUNT — promoters == failbacks — never on
-# either alone. The two halves render in SEPARATE helm invocations
-# (side=primary on cluster-A, side=replica on cluster-B), so both are rendered
-# here and the census is taken across the catalog exactly as it was taken live.
-#
-# The exhaustive form of this check (per-pair census, the operator-gate
-# symmetry, the vacuity control, the registry-rot detector) is
-# tests/e2e/bootstrap-kit/dr_pair_symmetry_6149_test.go. This phase is the
-# same claim in the gate whose promoter-only framing let the defect through.
-
-# failback_deployments <file> — rendered Deployments carrying the
-# `catalyst.openova.io/role: dr-failback` LABEL VALUE. Parsed as YAML, so a
-# comment or a name substring can never satisfy it (#5639).
-failback_deployments() {
-  python3 - "$1" <<'PYEOF'
-import sys, yaml
-try:
-    docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-except Exception as e:
-    print(f"__PARSE_ERROR__ {e}")
-    sys.exit(0)
-for d in docs:
-    if d.get('kind') == 'Deployment':
-        md = d.get('metadata') or {}
-        if (md.get('labels') or {}).get('catalyst.openova.io/role') == 'dr-failback':
-            print(md.get('name', ''))
-PYEOF
-}
-
-total_promoters=0
-total_failbacks=0
-
-# count_pair <label> <promoter-side render> <failback-side render>
-count_pair() {
-  local label="$1" pfile="$2" ffile="$3"
-  local p f np nf
-  p="$(promoter_deployments "$pfile")"
-  f="$(failback_deployments "$ffile")"
-  np=$([ -n "$p" ] && echo "$p" | wc -l || echo 0)
-  nf=$([ -n "$f" ] && echo "$f" | wc -l || echo 0)
-  total_promoters=$((total_promoters + np))
-  total_failbacks=$((total_failbacks + nf))
-  if [ "$np" -eq "$nf" ] && [ "$np" -gt 0 ]; then
-    pass "$label: promoters=$np failbacks=$nf — a pair that can be promoted can fail back"
-  else
-    fail "$label: PAIR ASYMMETRY — promoters=$np failbacks=$nf.
-        This is the #6149 geometry: region B promotes on a region kill and
-        region A returns as a SECOND writable primary on a divergent timeline
-        with nothing scheduled to reconcile them. Measured live on hw293
-        2026-08-11 — shared-pg and shared-pg-b, both left dual-writable."
-  fi
-}
-
-# bp-cnpg-pair — THE CONTROL. It shares the suspect property (a CNPG DR pair
-# rendering a region-B promoter) and already carried a failback before #6149, so
-# it must stay green and unchanged. A red control means this phase cannot tell a
-# real green from a vacuous one.
-if helm template dr platform/cnpg-pair/chart \
-  --set cnpgPair.enabled=true \
-  --set cnpgPair.side=primary \
-  --set cnpgPair.primary.region="$A" \
-  --set cnpgPair.replica.region="$B" \
-  --set cnpgPair.image.tag=16.3-23 \
-  --set 'cnpgPair.networkPolicy.crossRegionPeerClusters={peer-mesh}' \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/cnpg-pair-primary.yaml" 2>"$TMP/cnpg-pair-primary.err"; then
-  count_pair "bp-cnpg-pair (CONTROL)" "$TMP/cnpg-pair-replica.yaml" "$TMP/cnpg-pair-primary.yaml"
-else
-  fail "bp-cnpg-pair side=primary render errored: $(tail -2 "$TMP/cnpg-pair-primary.err")"
-fi
-
-# bp-postgres — the three shared-pg instances. shared-pg carries keycloak.
-if helm template shared-pg platform/postgres/chart -f "$TMP/pg-replica.values.yaml" \
-  --set topology.side=primary \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
-  > "$TMP/pg-primary.yaml" 2>"$TMP/pg-primary.err"; then
-  count_pair "bp-postgres (shared-pg)" "$TMP/pg-replica.yaml" "$TMP/pg-primary.yaml"
-else
-  fail "bp-postgres side=primary render errored: $(tail -2 "$TMP/pg-primary.err")"
-fi
-
-# The aggregate census — the exact number the hw293 walk produced (4 vs 1).
-if [ "$total_promoters" -eq "$total_failbacks" ] && [ "$total_promoters" -gt 0 ]; then
-  pass "catalog census: dr-promoter=$total_promoters dr-failback=$total_failbacks"
-else
-  fail "CATALOG CENSUS ASYMMETRY — dr-promoter=$total_promoters dr-failback=$total_failbacks.
-        hw293 measured 4 and 1, and that asymmetry IS the whole explanation of
-        its two permanently dual-writable databases."
-fi
-
-# Operator-gate symmetry: disabling exactly ONE half must FAIL THE RENDER. The
-# structural preconditions are shared (bp-postgres.drPairCapable), so this is
-# the only remaining way to express the hazard by hand — in both directions.
-for pair in "topology.failback.enabled|promoter without a failback (the #6149 hazard)" \
-            "topology.autoPromote.enabled|failback without a promoter (the inverse trap)"; do
-  key="${pair%%|*}"; why="${pair#*|}"
-  if helm template shared-pg platform/postgres/chart -f "$TMP/pg-replica.values.yaml" \
-    --set "${key}=false" \
-    --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
-    > /dev/null 2>"$TMP/pg-asym.err"; then
-    fail "bp-postgres accepted ${key}=false — $why. The chart must fail closed."
-  elif grep -q 'DR PAIRING INVARIANT VIOLATED' "$TMP/pg-asym.err"; then
-    pass "bp-postgres: ${key}=false fails closed naming both keys ($why)"
-  else
-    fail "bp-postgres: ${key}=false failed, but not with the pairing-invariant error —
-        got: $(tail -2 "$TMP/pg-asym.err")"
-  fi
-done
-
 echo
 if [ "$fails" -ne 0 ]; then
-  echo "══ $fails failure(s) — a DR pair in this catalog cannot promote its standby, or cannot come back ══"
+  echo "══ $fails failure(s) — a DR pair in this catalog has no declared promotion mechanism, or renders an actor of its own ══"
   exit 1
 fi
-echo "══ OK — every DR pair declares a promotion mechanism, renders it, and can fail back ══"
+echo "══ OK — every DR pair declares a promotion mechanism, and no chart renders an actor that races it ══"

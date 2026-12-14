@@ -1,60 +1,52 @@
-// #6149 — THE DR PAIRING INVARIANT: a pair that can be PROMOTED must be able to
-// FAIL BACK, and neither half may render without the other.
+// ADR-0027 R5 — NO DR PAIR RENDERS AN ACTOR OF ITS OWN. The Continuum moves
+// every group as desired state; a chart-side promoter or failback races it.
 //
-// THE DEFECT THIS EXISTS TO PREVENT
-// ---------------------------------
-// hw293 G12 region-kill, 2026-08-11, dep a0077ba47e3720e5. The deployment census
-// taken after region A returned and cnpg-pair had fully converged:
+// WHAT THIS REPLACES
+// ------------------
+// #6149 (hw293 G12 region-kill, 2026-08-11) measured four region-B dr-promoter
+// Deployments against one region-A dr-failback, and two databases left
+// permanently dual-writable on divergent timelines. The first answer was a
+// pairing invariant: promoters == failbacks, per pair and in aggregate.
 //
-//	dr-promoter deployments in region B : 4   <- all four pairs
-//	dr-failback deployments in region A : 1   <- bp-cnpg-pair ONLY
-//
-// The single failback belonged to the single pair that converged. `shared-pg` and
-// `shared-pg-b` were left permanently DUAL-WRITABLE on divergent timelines — both
-// sides pg_is_in_recovery()=false, different row counts of the SAME table, neither
-// following the other, and nothing anywhere scheduled to reconcile them.
-// `shared-pg` carries keycloak, the authoritative identity store.
-//
-// #5623 added the promoter to bp-postgres and thereby converted "does not fail
-// over" into "fails over and never comes back" — strictly worse, because a
-// split-brain accepting writes on both sides silently diverges rather than simply
-// being unavailable. A promoter without a failback is not a partial feature; it is
-// a data-integrity hazard.
+// ADR-0027 retired both actors instead. R5: the Continuum moves every group of
+// a region as desired state, so an automatic promoter in a chart is a second
+// writer of the same decision, and 61(c) rejects keeping it as a fallback.
+// CTL-810 deleted the four templates (bp-cnpg-pair and bp-postgres, dr-promoter
+// and dr-failback) and the values only they read. The symmetric census is now
+// 0 and 0, and this file holds that.
 //
 // WHY THE ASSERTIONS LOOK LIKE THIS
 // ---------------------------------
-//  1. The assertion is on the PAIR COUNT — promoters == failbacks — never on
-//     either alone. An assertion that only checks "the failback renders" passes on
-//     a tree where the promoter quietly stopped rendering, and an assertion that
-//     only checks the promoter is exactly the guard that was green for every one
-//     of the months bp-postgres had no failback. The ASYMMETRY is the defect, so
-//     the asymmetry is what has to go red.
-//  2. Both sides are rendered. The two halves render in SEPARATE helm invocations
-//     (side=primary on cluster-A, side=replica on cluster-B), so a test that
-//     renders one side cannot see the census that mattered live.
-//  3. Deployments are identified by their rendered `catalyst.openova.io/role`
-//     LABEL VALUE, parsed as YAML — not by grepping the name, which passes on a
-//     comment (#5639: assert on the value, never on the key).
-//  4. bp-cnpg-pair is the CONTROL: it shares the suspect property (it is a CNPG DR
-//     pair rendering a promoter) and it already carried a failback before this
-//     change. It must stay green, unchanged. If the whole suite could pass on an
-//     empty render, the control would go red too.
-//  5. Vacuity: TestDRPairSymmetry_ComparatorGoesRedOnAsymmetry feeds the SAME
-//     comparator a deliberately asymmetric census and requires it to report a
-//     violation. A comparator observed only passing is not yet known to be a
-//     comparator.
-//  6. The registry cannot rot: every chart template in the catalog that emits a
+//  1. Every pair renders BOTH sides (side=primary on cluster-A, side=replica on
+//     cluster-B) under the exact value set that rendered the actors before
+//     CTL-810: the promoter lived on the replica half, the failback on the
+//     primary half, so a test that renders one side sees half of the census.
+//     The two shapes a pair is delivered in are both rendered: the legacy
+//     side/region values, and the openova.topology contract (ADR-0015 D8) that
+//     slots 16a-16d merge from the region file — the production shape.
+//  2. An actor is recognised by its rendered `catalyst.openova.io/role` LABEL
+//     VALUE or by its NAME, on an object of ANY kind (Deployment, StatefulSet,
+//     Job, CronJob, and the ServiceAccount, RBAC and policy objects an actor
+//     brings), parsed as YAML off the object — never a grep of the text, which a
+//     comment satisfies (#5639).
+//  3. Absence proves nothing on an empty render. Each side must also render its
+//     CNPG `Cluster` (postgresql.cnpg.io), or the case fails as vacuous.
+//  4. The detector is itself tested: TestDRPairSymmetry_DetectorSeesAnActor feeds
+//     it hand-built actors (each actor by label and by name, on several kinds)
+//     and requires it to report them. A detector observed only passing is not
+//     yet known to be a detector.
+//  5. The registry cannot rot: every chart template in the catalog that emits a
 //     CNPG `bootstrap.pg_basebackup` stanza (the structural signature of a standby
-//     half) must be covered by a case here or declared promoter-less.
+//     half) must be registered with mechanism `continuum` in the REGISTRY of
+//     scripts/check-dr-pairs-declare-promotion.sh, read from that file.
 //
 // Run: go test ./tests/e2e/bootstrap-kit/ -run 'DRPair' -count=1 -v
 // (-count=1 always: a cached green is indistinguishable from a real one.)
 //
-// Refs #6149 #5623 #5245 #6148
+// Refs #6149 #5623 #5639, ADR-0027, CTL-810
 package bootstrapkit
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,50 +67,6 @@ const (
 	drRegionB = "hz-hel-rtz-prod"
 )
 
-// drCensus is the rendered-actor tally for ONE DR pair — the exact shape of the
-// live census taken on hw293.
-type drCensus struct {
-	pair      string
-	promoters []string // Deployment names carrying role=dr-promoter (region-B side)
-	failbacks []string // Deployment names carrying role=dr-failback (region-A side)
-}
-
-func (c drCensus) symmetric() bool { return len(c.promoters) == len(c.failbacks) }
-
-func (c drCensus) String() string {
-	return fmt.Sprintf("%s: promoters=%d %v failbacks=%d %v",
-		c.pair, len(c.promoters), c.promoters, len(c.failbacks), c.failbacks)
-}
-
-// violations returns a human-readable reason per asymmetric pair, plus the
-// aggregate census line. THIS is the comparator under test — the vacuity case
-// feeds it a hand-built asymmetric census and requires a non-empty result.
-func drViolations(census []drCensus) []string {
-	var out []string
-	totalP, totalF := 0, 0
-	for _, c := range census {
-		totalP += len(c.promoters)
-		totalF += len(c.failbacks)
-		if !c.symmetric() {
-			out = append(out, fmt.Sprintf(
-				"PAIR ASYMMETRY — %s. A pair that can be PROMOTED must be able to FAIL BACK; "+
-					"this is the #6149 geometry, in which region B promotes on a kill and region A "+
-					"returns as a second writable primary on a divergent timeline with nothing "+
-					"scheduled to reconcile them.", c))
-		}
-	}
-	if totalP != totalF {
-		out = append(out, fmt.Sprintf(
-			"CATALOG CENSUS ASYMMETRY — dr-promoter deployments=%d, dr-failback deployments=%d. "+
-				"hw293 measured 4 and 1; the whole explanation of that walk's permanently "+
-				"dual-writable shared-pg/shared-pg-b was that promote was implemented for four "+
-				"pairs and failback for one.", totalP, totalF))
-	}
-	return out
-}
-
-// drHelm renders a chart and returns the parsed docs. A render ERROR is returned,
-// not fataled, so the negative cases can assert on it.
 // ensureChartDeps runs `helm dependency build` once per chart that declares
 // dependencies: bp-postgres and bp-cnpg-pair consume platform/topology-lib via
 // file://, and charts/ is gitignored, so an unbuilt render fails "missing in
@@ -143,6 +91,8 @@ func ensureChartDeps(t *testing.T, helmBin, dir string) {
 	}
 }
 
+// drHelm renders a chart and returns the parsed docs. A render ERROR is returned,
+// not fataled, so the caller names the case that failed.
 func drHelm(t *testing.T, chartDir string, args ...string) ([]map[string]any, string, error) {
 	t.Helper()
 
@@ -179,45 +129,58 @@ func drHelm(t *testing.T, chartDir string, args ...string) ([]map[string]any, st
 	return docs, string(out), nil
 }
 
-// drActors returns the names of Deployments whose rendered
-// `catalyst.openova.io/role` label VALUE equals want. Parsed as YAML off the
-// object, so a comment or a name substring can never satisfy it.
-func drActors(docs []map[string]any, want string) []string {
+// drActors returns `<kind>/<name>` of every rendered object, of ANY kind, that
+// is a chart-side DR actor: the rendered `catalyst.openova.io/role` label VALUE
+// is dr-promoter or dr-failback, or the object name carries either. Not only
+// Deployments: an actor re-added as a StatefulSet, Job or CronJob, or the
+// ServiceAccount, Role or policy it brings, is an actor too. Parsed off the
+// object, so a comment can never satisfy it, and a renamed label cannot hide an
+// actor that kept its name.
+func drActors(docs []map[string]any) []string {
 	var names []string
 	for _, d := range docs {
-		if k, _ := d["kind"].(string); k != "Deployment" {
-			continue
-		}
 		md, _ := d["metadata"].(map[string]any)
 		if md == nil {
 			continue
 		}
+		k, _ := d["kind"].(string)
+		n, _ := md["name"].(string)
 		labels, _ := md["labels"].(map[string]any)
-		if labels == nil {
-			continue
-		}
-		if v, _ := labels[drRoleLabel].(string); v == want {
-			n, _ := md["name"].(string)
-			names = append(names, n)
+		role, _ := labels[drRoleLabel].(string)
+		for _, actor := range []string{drRolePromoter, drRoleFailback} {
+			if role == actor || strings.Contains(n, actor) {
+				names = append(names, k+"/"+n)
+				break
+			}
 		}
 	}
 	sort.Strings(names)
 	return names
 }
 
-// drPairCase is one DR pair and the two per-side renders that make up its census.
+// cnpgClusters counts the rendered CNPG Cluster objects — the non-vacuity
+// witness: a side that rendered no Cluster proves nothing by rendering no actor.
+func cnpgClusters(docs []map[string]any) int {
+	n := 0
+	for _, d := range docs {
+		k, _ := d["kind"].(string)
+		av, _ := d["apiVersion"].(string)
+		if k == "Cluster" && strings.HasPrefix(av, "postgresql.cnpg.io/") {
+			n++
+		}
+	}
+	return n
+}
+
+// drPairCase is one DR pair and the two per-side renders that make it up.
 type drPairCase struct {
 	pair string
 	// chart dir, relative to the repo root
 	chart string
-	// helm args for the REGION-A (primary) half — where a failback belongs
+	// helm args for the REGION-A (primary) half — where the failback lived
 	primaryArgs []string
-	// helm args for the REGION-B (replica) half — where a promoter belongs
+	// helm args for the REGION-B (replica) half — where the promoter lived
 	replicaArgs []string
-	// control marks the pair that already carried a failback before #6149. It
-	// must stay green and unchanged; if it goes red the suite is broken, not the
-	// tree under test.
-	control bool
 }
 
 // bpPostgresArgs builds the shared-pg value set for one instance name + side.
@@ -250,233 +213,169 @@ func cnpgPairArgs(side string, extra ...string) []string {
 	return append(a, extra...)
 }
 
-// drPairs is the catalog of DR pairs whose census this guard takes. Kept honest
-// by TestDRPairSymmetry_RegistryCoversEveryStandbyHalf below.
+// topologyContract is the openova.topology contract (ADR-0015 D8) a region file
+// carries and slots 16a-16d merge through valuesFrom: the region renders its own
+// half (self), region-A holds the primary, the peer is the other region.
+func topologyContract(self string) []string {
+	peer := drRegionA
+	if self == drRegionA {
+		peer = drRegionB
+	}
+	return []string{
+		"--set", "openova.topology.mode=active-hot-standby",
+		"--set", "openova.topology.self=" + self,
+		"--set", "openova.topology.primary=" + drRegionA,
+		"--set", "openova.topology.peers={" + peer + "}",
+	}
+}
+
+// drPairs is the catalog of DR pairs this guard renders. Kept honest by
+// TestDRPairSymmetry_RegistryCoversEveryStandbyHalf below. Each value set is the
+// one that rendered both actors before CTL-810; the `(openova.topology)` cases
+// add the contract on top, as the slots deliver it in production.
 func drPairs() []drPairCase {
 	return []drPairCase{
 		{
-			// THE CONTROL. Shares the suspect property (a CNPG DR pair that
-			// renders a region-B promoter) and already shipped the failback
-			// before #6149. Untouched by this change; it must stay green.
 			pair:        "bp-cnpg-pair",
 			chart:       "platform/cnpg-pair/chart",
 			primaryArgs: cnpgPairArgs("primary"),
 			replicaArgs: cnpgPairArgs("replica"),
-			control:     true,
 		},
 		{
-			// hw293: promoted, then returned WRITABLE on TL=3 alongside a
-			// WRITABLE region B on TL=3 with different row counts. Carries
-			// keycloak.
+			pair:        "bp-cnpg-pair (openova.topology)",
+			chart:       "platform/cnpg-pair/chart",
+			primaryArgs: cnpgPairArgs("primary", topologyContract(drRegionA)...),
+			replicaArgs: cnpgPairArgs("replica", topologyContract(drRegionB)...),
+		},
+		{
+			pair:        "bp-postgres/shared-pg (openova.topology)",
+			chart:       "platform/postgres/chart",
+			primaryArgs: bpPostgresArgs("shared-pg", "primary", topologyContract(drRegionA)...),
+			replicaArgs: bpPostgresArgs("shared-pg", "replica", topologyContract(drRegionB)...),
+		},
+		{
+			// Carries keycloak, the authoritative identity store.
 			pair:        "bp-postgres/shared-pg",
 			chart:       "platform/postgres/chart",
 			primaryArgs: bpPostgresArgs("shared-pg", "primary"),
 			replicaArgs: bpPostgresArgs("shared-pg", "replica"),
 		},
 		{
-			// hw293: promoted, then returned WRITABLE on TL=2 against a WRITABLE
-			// region B on TL=3. The `secondary` side alias is exercised here
-			// because that is the literal value cloud-init stamps.
-			pair:  "bp-postgres/shared-pg-b",
-			chart: "platform/postgres/chart",
-			primaryArgs: bpPostgresArgs("shared-pg-b", "primary",
-				"--set", "topology.failback.hr.name=bp-postgres-shared-b",
-				"--set", "topology.failback.demotedSubstituteKey=SOVEREIGN_SHARED_PG_B_DEMOTED"),
-			replicaArgs: bpPostgresArgs("shared-pg-b", "secondary",
-				"--set", "topology.autoPromote.hr.name=bp-postgres-shared-b"),
+			// The `secondary` side alias is exercised here because that is the
+			// literal value cloud-init stamps.
+			pair:        "bp-postgres/shared-pg-b",
+			chart:       "platform/postgres/chart",
+			primaryArgs: bpPostgresArgs("shared-pg-b", "primary"),
+			replicaArgs: bpPostgresArgs("shared-pg-b", "secondary"),
 		},
 		{
-			// hw293: did NOT promote (its promoter correctly refused — #5220,
-			// unarmed at T0), so there was never a second timeline. Included so
-			// the census covers the pair that looked healthy for the wrong
-			// reason.
-			pair:  "bp-postgres/shared-pg-c",
-			chart: "platform/postgres/chart",
-			primaryArgs: bpPostgresArgs("shared-pg-c", "primary",
-				"--set", "topology.failback.hr.name=bp-postgres-shared-c",
-				"--set", "topology.failback.demotedSubstituteKey=SOVEREIGN_SHARED_PG_C_DEMOTED"),
-			replicaArgs: bpPostgresArgs("shared-pg-c", "secondary",
-				"--set", "topology.autoPromote.hr.name=bp-postgres-shared-c"),
+			pair:        "bp-postgres/shared-pg-c",
+			chart:       "platform/postgres/chart",
+			primaryArgs: bpPostgresArgs("shared-pg-c", "primary"),
+			replicaArgs: bpPostgresArgs("shared-pg-c", "secondary"),
 		},
 	}
 }
 
-// TestDRPairSymmetry_EveryPromotablePairCanFailBack is the primary assertion:
-// the rendered PAIR COUNT, per pair AND in aggregate.
+// TestDRPairSymmetry_NoPairRendersAnActorOfItsOwn is the primary assertion:
+// both halves of every pair render their CNPG Cluster and ZERO chart-side DR
+// actors (ADR-0027 R5).
 //
-// BEFORE this fix it reports exactly the hw293 census — 4 promoters, 1 failback —
-// and fails on three pairs. AFTER, 4 and 4.
-func TestDRPairSymmetry_EveryPromotablePairCanFailBack(t *testing.T) {
-	var census []drCensus
-
+// BEFORE CTL-810 the four legacy-values pairs report the 4-and-4 census of the
+// #6149 invariant and fail on all eight halves (the contract already switched
+// the actors off, so the two contract pairs rendered none). AFTER, 0 and 0.
+func TestDRPairSymmetry_NoPairRendersAnActorOfItsOwn(t *testing.T) {
+	halves := 0
 	for _, c := range drPairs() {
-		primaryDocs, primaryOut, err := drHelm(t, c.chart, c.primaryArgs...)
-		if err != nil {
-			t.Fatalf("%s: region-A (primary) render failed: %v\n%s", c.pair, err, tailLines(primaryOut, 6))
-		}
-		replicaDocs, replicaOut, err := drHelm(t, c.chart, c.replicaArgs...)
-		if err != nil {
-			t.Fatalf("%s: region-B (replica) render failed: %v\n%s", c.pair, err, tailLines(replicaOut, 6))
-		}
-
-		cc := drCensus{
-			pair: c.pair,
-			// The promoter is a region-B actor and the failback a region-A one,
-			// so each is counted on the side that would actually run it. Counting
-			// both sides for both roles would let a misplaced actor pass.
-			promoters: drActors(replicaDocs, drRolePromoter),
-			failbacks: drActors(primaryDocs, drRoleFailback),
-		}
-		census = append(census, cc)
-		t.Logf("census %s", cc)
-
-		if c.control {
-			// The control must keep BOTH actors. It shares the suspect property,
-			// so if this pair ever goes red the suite itself is broken (bad helm,
-			// bad label, empty render) and no green elsewhere can be trusted.
-			if len(cc.failbacks) == 0 {
-				t.Errorf("CONTROL %s lost its dr-failback — this pair carried one before #6149 and "+
-					"must be unchanged by it. A red control means the guard cannot distinguish a "+
-					"real green from a vacuous one.", c.pair)
+		for _, half := range []struct {
+			side string
+			args []string
+		}{
+			{"region-A (primary)", c.primaryArgs},
+			{"region-B (replica)", c.replicaArgs},
+		} {
+			docs, out, err := drHelm(t, c.chart, half.args...)
+			if err != nil {
+				t.Fatalf("%s: %s render failed: %v\n%s", c.pair, half.side, err, tailLines(out, 6))
 			}
-			if len(cc.promoters) == 0 {
-				t.Errorf("CONTROL %s lost its dr-promoter — see above.", c.pair)
+			if n := cnpgClusters(docs); n == 0 {
+				t.Errorf("%s: %s rendered NO postgresql.cnpg.io Cluster — the absence of an actor "+
+					"on an empty render proves nothing", c.pair, half.side)
+				continue
+			}
+			halves++
+			if got := drActors(docs); len(got) != 0 {
+				t.Errorf("%s: %s renders a DR actor of its own %v. ADR-0027 R5: the Continuum moves "+
+					"the group as desired state, and a chart-side promoter or failback races it "+
+					"(the #6149 dual-writable geometry). CTL-810 deleted these templates.",
+					c.pair, half.side, got)
 			}
 		}
 	}
-
-	if len(census) == 0 {
-		t.Fatal("ZERO pairs rendered — the guard is vacuous. Fix the case table before trusting a green run.")
-	}
-
-	for _, v := range drViolations(census) {
-		t.Error(v)
+	if halves == 0 {
+		t.Fatal("ZERO halves rendered a Cluster — the guard is vacuous. Fix the case table before trusting a green run.")
 	}
 }
 
-// TestDRPairSymmetry_ComparatorGoesRedOnAsymmetry — THE VACUITY CHECK.
-//
-// Feed the comparator a deliberately asymmetric census (the literal hw293 shape:
-// four promoters, one failback) and require it to report violations. Without this,
-// a comparator that returned nil unconditionally would make every other assertion
-// in this file pass forever.
-func TestDRPairSymmetry_ComparatorGoesRedOnAsymmetry(t *testing.T) {
-	hw293 := []drCensus{
-		{pair: "bp-cnpg-pair", promoters: []string{"cnpg-pair-dr-promoter"}, failbacks: []string{"cnpg-pair-dr-failback"}},
-		{pair: "shared-pg", promoters: []string{"shared-pg-dr-promoter"}},
-		{pair: "shared-pg-b", promoters: []string{"shared-pg-b-dr-promoter"}},
-		{pair: "shared-pg-c", promoters: []string{"shared-pg-c-dr-promoter"}},
+// TestDRPairSymmetry_DetectorSeesAnActor — THE VACUITY CHECK. A detector that
+// returned nil unconditionally would make the primary assertion pass forever.
+// Feed it every shape an actor could take — each of the two actors by role
+// label alone and by name alone, on each kind an actor could be rendered as —
+// and require each is seen on its own; then a clean set must report nothing.
+func TestDRPairSymmetry_DetectorSeesAnActor(t *testing.T) {
+	kinds := []string{"Deployment", "StatefulSet", "Job", "CronJob", "ServiceAccount", "NetworkPolicy"}
+	seen := 0
+	for _, kind := range kinds {
+		for _, actor := range []string{drRolePromoter, drRoleFailback} {
+			for _, shape := range []struct {
+				by  string
+				doc map[string]any
+			}{
+				// The label alone: a name that says nothing about the role.
+				{"label", map[string]any{"kind": kind, "metadata": map[string]any{
+					"name":   "shared-pg-relabelled",
+					"labels": map[string]any{drRoleLabel: actor},
+				}}},
+				// The name alone: no role label at all.
+				{"name", map[string]any{"kind": kind, "metadata": map[string]any{
+					"name": "cnpg-pair-" + actor,
+				}}},
+			} {
+				md, _ := shape.doc["metadata"].(map[string]any)
+				name, _ := md["name"].(string)
+				want := kind + "/" + name
+				got := drActors([]map[string]any{shape.doc})
+				if len(got) != 1 || got[0] != want {
+					t.Errorf("VACUOUS DETECTOR: a %s %s by %s only was not seen: want [%s], got %v — every "+
+						"other assertion in this file is worthless until this is fixed", kind, actor, shape.by, want, got)
+					continue
+				}
+				seen++
+			}
+		}
 	}
-	v := drViolations(hw293)
-	if len(v) == 0 {
-		t.Fatal("VACUOUS COMPARATOR: the literal hw293 census (4 promoters, 1 failback — the census that " +
-			"accompanied two permanently dual-writable databases) was reported as SYMMETRIC. Every other " +
-			"assertion in this file is worthless until this is fixed.")
-	}
-	if len(v) != 4 { // three asymmetric pairs + the aggregate line
-		t.Errorf("expected 3 per-pair violations + 1 aggregate, got %d:\n%s", len(v), strings.Join(v, "\n"))
+	if want := len(kinds) * 2 * 2; seen != want {
+		t.Errorf("detector saw %d of the %d hand-built actors", seen, want)
 	}
 
-	// And the inverse: a symmetric census must produce NO violations, so the
-	// comparator is not simply always-red.
-	balanced := []drCensus{
-		{pair: "a", promoters: []string{"p"}, failbacks: []string{"f"}},
-		{pair: "b", promoters: []string{"p"}, failbacks: []string{"f"}},
+	clean := []map[string]any{
+		{"kind": "Deployment", "metadata": map[string]any{"name": "shared-pg-hub-sentinel"}},
+		{"kind": "Deployment", "metadata": map[string]any{
+			"name":   "shared-pg-failover-readiness",
+			"labels": map[string]any{drRoleLabel: "failover-readiness-probe"},
+		}},
+		{"kind": "Service", "metadata": map[string]any{
+			"name":   "shared-pg-replica-mesh",
+			"labels": map[string]any{drRoleLabel: "failback-source"},
+		}},
+		{"kind": "Cluster", "apiVersion": "postgresql.cnpg.io/v1", "metadata": map[string]any{"name": "shared-pg"}},
+		{"kind": "Cluster", "apiVersion": "example.io/v1", "metadata": map[string]any{"name": "not-cnpg"}},
 	}
-	if v := drViolations(balanced); len(v) != 0 {
-		t.Errorf("comparator is always-red: a balanced census produced %v", v)
+	if n := cnpgClusters(clean); n != 1 {
+		t.Errorf("the Cluster witness counted %d CNPG Clusters, want 1 (a non-CNPG Cluster must not count)", n)
 	}
-}
-
-// TestDRPairSymmetry_OperatorCannotDisableOneHalf — the producer-side invariant.
-//
-// drPairCapable makes the STRUCTURAL preconditions common to both actors, so the
-// only remaining way to express the hw293 geometry is to switch exactly one of the
-// two `enabled` gates off by hand. That must FAIL THE RENDER, naming both keys —
-// in BOTH directions.
-func TestDRPairSymmetry_OperatorCannotDisableOneHalf(t *testing.T) {
-	cases := []struct {
-		name string
-		args []string
-	}{
-		{
-			// The #6149 hazard itself: promote on, fail back off.
-			name: "failback disabled while the promoter still renders",
-			args: bpPostgresArgs("shared-pg", "replica", "--set", "topology.failback.enabled=false"),
-		},
-		{
-			// The inverse trap: an actor armed to demote and re-clone region A on
-			// a peer-ahead proof that only a hand-promotion could ever produce.
-			name: "promoter disabled while the failback still renders",
-			args: bpPostgresArgs("shared-pg", "primary", "--set", "topology.autoPromote.enabled=false"),
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, out, err := drHelm(t, "platform/postgres/chart", tc.args...)
-			if err == nil {
-				t.Fatalf("render SUCCEEDED with one DR half disabled. The chart must fail closed: "+
-					"this is the configuration that produced hw293's permanently dual-writable "+
-					"shared-pg.\nrendered:\n%s", tailLines(out, 10))
-			}
-			if !strings.Contains(out, "DR PAIRING INVARIANT VIOLATED") {
-				t.Fatalf("render failed, but not with the pairing-invariant error — the operator gets "+
-					"no idea which two keys disagree.\ngot:\n%s", tailLines(out, 10))
-			}
-			for _, key := range []string{"topology.autoPromote.enabled", "topology.failback.enabled"} {
-				if !strings.Contains(out, key) {
-					t.Errorf("the failure message does not name %q; an invariant the operator cannot "+
-						"locate is not enforceable", key)
-				}
-			}
-		})
-	}
-}
-
-// TestDRPairSymmetry_NoDRChainRendersNeitherHalf — the negative twin.
-//
-// Every configuration that is NOT DR-capable must render ZERO of BOTH actors. A
-// blanket "everything renders" cannot satisfy the symmetry assertion above, and a
-// promoter that renders where it can never promote is the silently-inert shape
-// #6149 replaced with an honestly-absent one.
-func TestDRPairSymmetry_NoDRChainRendersNeitherHalf(t *testing.T) {
-	cases := []struct {
-		name string
-		why  string
-		args []string
-	}{
-		{
-			name: "async replication",
-			why:  "async has no synchronous data fence — an automatic promote could fork committed data, and the failback's 'region-B's line contains every acked commit' premise does not hold",
-			args: []string{"--set", "topology.replication.mode=async"},
-		},
-		{
-			name: "no peer ClusterMesh names",
-			why:  "with no peer identity there is no cross-region probe path: the promoter could never positively prove region A is gone (#5178) and the failback could not observe the peer at all",
-			args: []string{"--set", "topology.networkPolicy.crossRegionPeerClusters=null"},
-		},
-		{
-			name: "clusterMesh disabled",
-			why:  "same as above — the mesh IS the probe path",
-			args: []string{"--set", "topology.clusterMesh.enabled=false"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, side := range []string{"primary", "replica"} {
-				docs, out, err := drHelm(t, "platform/postgres/chart", bpPostgresArgs("shared-pg", side, tc.args...)...)
-				if err != nil {
-					t.Fatalf("side=%s render errored (expected a clean render with no DR actors): %v\n%s",
-						side, err, tailLines(out, 6))
-				}
-				if got := drActors(docs, drRolePromoter); len(got) != 0 {
-					t.Errorf("side=%s rendered a dr-promoter under %q — %s; got %v", side, tc.name, tc.why, got)
-				}
-				if got := drActors(docs, drRoleFailback); len(got) != 0 {
-					t.Errorf("side=%s rendered a dr-failback under %q — %s; got %v", side, tc.name, tc.why, got)
-				}
-			}
-		})
+	if got := drActors(clean); len(got) != 0 {
+		t.Errorf("detector is always-red: a set with no actor reported %v", got)
 	}
 }
 
@@ -492,14 +391,13 @@ func TestDRPairSymmetry_SingletonRendersNoDRActors(t *testing.T) {
 		"--set", "databases[0].owner=keycloak",
 	)
 	if err != nil {
-		t.Fatalf("singleton render errored — the #6149 invariant must not affect non-DR installs: %v\n%s",
-			err, tailLines(out, 6))
+		t.Fatalf("singleton render errored: %v\n%s", err, tailLines(out, 6))
 	}
-	if got := drActors(docs, drRolePromoter); len(got) != 0 {
-		t.Errorf("singleton rendered a dr-promoter: %v", got)
+	if n := cnpgClusters(docs); n == 0 {
+		t.Fatalf("singleton rendered NO postgresql.cnpg.io Cluster — the checks below would be vacuous")
 	}
-	if got := drActors(docs, drRoleFailback); len(got) != 0 {
-		t.Errorf("singleton rendered a dr-failback: %v", got)
+	if got := drActors(docs); len(got) != 0 {
+		t.Errorf("singleton rendered a DR actor: %v", got)
 	}
 	if strings.Contains(out, "-replica-mesh") {
 		t.Errorf("singleton leaked the reverse-direction `-replica-mesh` alias — a single-region " +
@@ -507,74 +405,72 @@ func TestDRPairSymmetry_SingletonRendersNoDRActors(t *testing.T) {
 	}
 }
 
-// TestDRPairSymmetry_FailbackDrivesTheDurableSeam — the failback is only worth
-// counting if it can actually act. Assert on the rendered VALUES that make it
-// able to demote, not on the Deployment's existence (#5639).
-func TestDRPairSymmetry_FailbackDrivesTheDurableSeam(t *testing.T) {
-	// Per-instance demotion substitute keys. Three bp-postgres installs share ONE
-	// bootstrap-kit Kustomization, so a SHARED key would demote and re-clone all
-	// three the moment any single one of them failed back.
-	seen := map[string]string{}
-
-	for _, c := range drPairs() {
-		if !strings.HasPrefix(c.pair, "bp-postgres/") {
+// drGuardRegistry reads the REGISTRY of scripts/check-dr-pairs-declare-promotion.sh
+// — the lines between `REGISTRY="` and the closing `"`, each
+// `<template path>|<chart dir>|<mechanism>` — keyed by template path. Read from
+// the guard itself, so this test and the guard cannot hold two registries.
+func drGuardRegistry(t *testing.T, root string) map[string][2]string {
+	t.Helper()
+	guard := filepath.Join("scripts", "check-dr-pairs-declare-promotion.sh")
+	raw, err := os.ReadFile(filepath.Join(root, guard)) //nolint:gosec // G304: a fixed file of the tree
+	if err != nil {
+		t.Fatalf("read %s: %v", guard, err)
+	}
+	reg := map[string][2]string{}
+	in, closed := false, false
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !in {
+			in = line == `REGISTRY="`
 			continue
 		}
-		docs, out, err := drHelm(t, c.chart, c.primaryArgs...)
-		if err != nil {
-			t.Fatalf("%s: primary render failed: %v\n%s", c.pair, err, tailLines(out, 6))
+		if line == `"` {
+			closed = true
+			break
 		}
-		env := drActorEnv(docs, drRoleFailback, "actor")
-		if len(env) == 0 {
-			t.Fatalf("%s: no dr-failback actor container env rendered", c.pair)
+		if strings.TrimSpace(line) == "" {
+			continue
 		}
-
-		// #5125-D1 — the demote must ride a DURABLE source seam. A live Cluster-CR
-		// patch is reverted by flux drift-correction mid-outage (hw256 G12).
-		for _, k := range []string{"KS_NAME", "KS_NAMESPACE", "HR_NAME", "DEMOTED_SUB_KEY"} {
-			if strings.TrimSpace(env[k]) == "" {
-				t.Errorf("%s: dr-failback actor has no %s — it has no durable demote seam", c.pair, k)
-			}
+		f := strings.Split(line, "|")
+		if len(f) != 3 {
+			t.Fatalf("%s REGISTRY line %q is not <template path>|<chart dir>|<mechanism>", guard, line)
 		}
-		key := env["DEMOTED_SUB_KEY"]
-		if prev, dup := seen[key]; dup {
-			t.Errorf("%s and %s SHARE the demotion substitute key %q. They are installed against the "+
-				"SAME bootstrap-kit Kustomization, so one pair failing back would demote and re-clone "+
-				"the other(s) too.", prev, c.pair, key)
-		}
-		seen[key] = c.pair
-
-		// #5245 — the peer-ahead hold must be a positive number of seconds; a zero
-		// hold demotes on the first flap.
-		if h := strings.TrimSpace(env["HOLD_SECONDS"]); h == "" || h == "0" {
-			t.Errorf("%s: dr-failback HOLD_SECONDS=%q — a zero/absent peer-ahead hold demotes region A "+
-				"on a transient mesh blip", c.pair, h)
-		}
+		reg[f[0]] = [2]string{f[1], f[2]}
 	}
-	if len(seen) < 3 {
-		t.Errorf("expected 3 distinct bp-postgres demotion substitute keys, got %d: %v", len(seen), seen)
+	if !closed || len(reg) == 0 {
+		t.Fatalf("%s: no REGISTRY block (`REGISTRY=\"` ... `\"`) with an entry — this registry "+
+			"check would be vacuous", guard)
 	}
+	return reg
 }
 
-// TestDRPairSymmetry_RegistryCoversEveryStandbyHalf keeps drPairs() honest: any
-// chart template in the catalog that emits a CNPG `bootstrap.pg_basebackup`
-// stanza renders one half of a pair, and the other half is somewhere it can be
-// lost. A new one must be either covered here or explicitly declared
-// promoter-less.
+// TestDRPairSymmetry_RegistryCoversEveryStandbyHalf keeps the registry honest:
+// any chart template in the catalog that emits a CNPG `bootstrap.pg_basebackup`
+// stanza renders one half of a pair. Each must be registered in the guard's
+// REGISTRY with mechanism `continuum` (ADR-0027 R5), and every pair rendered
+// here must be a registered chart. A chart this file does not render
+// (bp-wordpress-tenant) is proven by the guard's own Phase-2 case.
 func TestDRPairSymmetry_RegistryCoversEveryStandbyHalf(t *testing.T) {
 	root := repoRoot(t)
+	reg := drGuardRegistry(t, root)
 
-	// Charts that render a CNPG standby half but ship NO promoter at all, and
-	// therefore have nothing to be symmetric WITH. bp-wordpress-tenant declares
-	// `manual` promotion and fails closed without that declaration
-	// (scripts/check-dr-pairs-declare-promotion.sh owns that contract).
-	promoterless := map[string]string{
-		"platform/wordpress-tenant/chart": "declares promotion.mechanism=manual and renders no DR actor",
+	registeredCharts := map[string]bool{}
+	for path, e := range reg {
+		registeredCharts[e[0]] = true
+		if e[1] != "continuum" {
+			t.Errorf("guard REGISTRY declares mechanism %q for %s, want continuum: ADR-0027 R5 gives every "+
+				"group to the Continuum, and the dr-promoter is deleted (CTL-810)", e[1], path)
+		}
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			t.Errorf("guard REGISTRY path does not exist: %s (registry rot)", path)
+		}
 	}
 
 	covered := map[string]bool{}
 	for _, c := range drPairs() {
 		covered[c.chart] = true
+		if !registeredCharts[c.chart] {
+			t.Errorf("%s: chart %s is rendered here as a DR pair but is not in the guard's REGISTRY", c.pair, c.chart)
+		}
 	}
 
 	var found []string
@@ -616,53 +512,21 @@ func TestDRPairSymmetry_RegistryCoversEveryStandbyHalf(t *testing.T) {
 		if i := strings.Index(f, "/templates/"); i > 0 {
 			chart = f[:i]
 		}
-		if covered[chart] || promoterless[chart] != "" {
+		e, ok := reg[f]
+		if !ok {
+			t.Errorf("UNREGISTERED DR pair: %s (chart %s). It renders a CNPG standby half, so the Continuum "+
+				"moves it on a region kill — register it (mechanism continuum) in the REGISTRY of "+
+				"scripts/check-dr-pairs-declare-promotion.sh and assert its halves render no actor of "+
+				"their own (ADR-0027 R5).", f, chart)
 			continue
 		}
-		t.Errorf("UNCOVERED DR pair: %s (chart %s). It renders a CNPG standby half, so something "+
-			"promotes it on a region kill — and whatever promotes it must also be able to bring the "+
-			"other side back (#6149). Add a drPairCase, or declare it promoter-less.", f, chart)
-	}
-}
-
-// drActorEnv returns the rendered env map of the named container inside the
-// Deployment carrying role=want. Values only — a `valueFrom` entry is skipped so
-// a present-but-empty key can never read as satisfied (#5639).
-func drActorEnv(docs []map[string]any, wantRole, container string) map[string]string {
-	out := map[string]string{}
-	for _, d := range docs {
-		if k, _ := d["kind"].(string); k != "Deployment" {
-			continue
+		if e[0] != chart {
+			t.Errorf("guard REGISTRY files %s under chart %s, but it lives in %s", f, e[0], chart)
 		}
-		md, _ := d["metadata"].(map[string]any)
-		labels, _ := md["labels"].(map[string]any)
-		if labels == nil {
-			continue
-		}
-		if v, _ := labels[drRoleLabel].(string); v != wantRole {
-			continue
-		}
-		spec, _ := d["spec"].(map[string]any)
-		tmpl, _ := spec["template"].(map[string]any)
-		pspec, _ := tmpl["spec"].(map[string]any)
-		ctrs, _ := pspec["containers"].([]any)
-		for _, ci := range ctrs {
-			c, _ := ci.(map[string]any)
-			if n, _ := c["name"].(string); n != container {
-				continue
-			}
-			envs, _ := c["env"].([]any)
-			for _, ei := range envs {
-				e, _ := ei.(map[string]any)
-				n, _ := e["name"].(string)
-				v, ok := e["value"].(string)
-				if n != "" && ok {
-					out[n] = v
-				}
-			}
+		if !covered[chart] {
+			t.Logf("%s: not rendered here; the guard's Phase-2 case for %s proves it renders no actor", f, chart)
 		}
 	}
-	return out
 }
 
 func tailLines(s string, n int) string {
