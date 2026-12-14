@@ -61,7 +61,7 @@ func (g *sessRig) print(t *testing.T, offset time.Duration, seq int, body string
 
 // historyWiped is the finding of "$ history -c" printed two minutes in.
 var historyWiped = accessv1.ReviewFinding{ID: "history-wiped-120", RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 120,
-	Evidence: "terminal", Source: "rule", Excerpt: "$ history -c", Action: "none"}
+	Clock: accessv1.ClockSession, Evidence: "terminal", Source: "rule", Excerpt: "$ history -c", Action: "none"}
 
 // findingData is the data of the session_finding of the finding f, written out.
 func findingData(id, rule, severity string, offset int, excerpt string) string {
@@ -93,8 +93,8 @@ func TestSessionReview_Recorded(t *testing.T) {
 	rig.reconcile(t)
 	want := &accessv1.ReviewStatus{State: "pending", Verdict: "high", Findings: []accessv1.ReviewFinding{
 		historyWiped,
-		{ID: "root-shell-180", RuleID: "root-shell", Severity: "high", OffsetSeconds: 180, Evidence: "terminal", Source: "rule", Excerpt: "$ sudo -i", Action: "none"},
-		{ID: "history-wiped-240", RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 240, Evidence: "terminal", Source: "rule", Excerpt: "# history -c", Action: "none"},
+		{ID: "root-shell-180", RuleID: "root-shell", Severity: "high", OffsetSeconds: 180, Clock: accessv1.ClockSession, Evidence: "terminal", Source: "rule", Excerpt: "$ sudo -i", Action: "none"},
+		{ID: "history-wiped-240", RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 240, Clock: accessv1.ClockSession, Evidence: "terminal", Source: "rule", Excerpt: "# history -c", Action: "none"},
 	}}
 	sent := []string{sessUID + "/finding/history-wiped-120", sessUID + "/finding/root-shell-180", sessUID + "/finding/history-wiped-240"}
 	data := []string{findingData("history-wiped-120", "history-wiped", "medium", 120, "$ history -c"),
@@ -188,6 +188,48 @@ func TestSessionReview_Full(t *testing.T) {
 		}
 		if s := rig.session(t).Status; !reflect.DeepEqual(s.Review, want) || !slices.Equal(ids(rig.ev.got), sent) {
 			t.Fatalf("%d held: %d findings, verdict %q, sent %v", held, len(s.Review.Findings), s.Review.Verdict, ids(rig.ev.got))
+		}
+	}
+}
+
+// TestSessionReview_FullOfModel: at the cap a rule's finding takes the place
+// of the OLDEST finding a model added, is sent, and the verdict is computed
+// again over what is held (the dropped high model finding no longer counts);
+// once no model finding is held the next rule finding is not recorded and not
+// sent, as with a status full of rule findings.
+func TestSessionReview_FullOfModel(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		models map[int]string // the index of each model finding and its severity
+		lines  int
+	}{
+		{"two model findings", map[int]string{7: "high", 30: "low"}, 1},
+		{"one model finding, two rule findings", map[int]string{7: "low"}, 2},
+	} {
+		rig := reviewRig(t)
+		full := &accessv1.ReviewStatus{State: "pending", Verdict: "high"}
+		for i := range accessv1.MaxFindings {
+			f := accessv1.ReviewFinding{ID: fmt.Sprintf("old-%d", i), RuleID: "old", Severity: "low", OffsetSeconds: int64(i), Clock: accessv1.ClockSession,
+				Evidence: "terminal", Source: "rule", Action: "none"}
+			if sev, ok := c.models[i]; ok {
+				f = accessv1.ReviewFinding{ID: fmt.Sprintf("model-%d", i), RuleID: broker.ModelRuleID, Severity: sev, OffsetSeconds: int64(i),
+					Clock: accessv1.ClockRecording, Evidence: "terminal", Source: "model", Action: "none"}
+			}
+			full.Findings = append(full.Findings, f)
+		}
+		kept := (&accessv1.AccessSession{Status: accessv1.AccessSessionStatus{Review: full}}).DeepCopy().Status.Review
+		rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) { o.(*accessv1.AccessSession).Status.Review = kept })
+		rig.print(t, 2*time.Minute, 1, "$ history -c\r\n")
+		if c.lines > 1 {
+			rig.print(t, 3*time.Minute, 2, "$ sudo -i\r\n")
+		}
+		rig.reconcile(t)
+		want := (&accessv1.AccessSession{Status: accessv1.AccessSessionStatus{Review: full}}).DeepCopy().Status.Review
+		want.Verdict, want.Findings = "medium", append(slices.Delete(want.Findings, 7, 8), historyWiped)
+		if s := rig.session(t).Status; !reflect.DeepEqual(s.Review, want) || !slices.Equal(ids(rig.ev.got), []string{sessUID + "/finding/history-wiped-120"}) {
+			t.Fatalf("%s: %d findings, verdict %q, model-7 held %v, model-30 held %v, sent %v", c.name, len(s.Review.Findings), s.Review.Verdict,
+				slices.ContainsFunc(s.Review.Findings, func(f accessv1.ReviewFinding) bool { return f.ID == "model-7" }),
+				slices.ContainsFunc(s.Review.Findings, func(f accessv1.ReviewFinding) bool { return f.ID == "model-30" }), ids(rig.ev.got))
 		}
 	}
 }

@@ -142,6 +142,20 @@ access:
     openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
     openbaoRole: access-binder
     transitKey: access-recordings
+  # The review tools (ACC-203): five tools on port 8082 with which the review
+  # agent reads a session and reports a finding and a verdict; none acts on a
+  # session. Only agent.serviceAccount in agent.namespace calls them, with a
+  # token of audience access-review; empty: no account does. No tool runs
+  # unless modelAlias names a model of the model gateway (an
+  # AgentgatewayModel in modelNamespace) whose back end keeps data inside
+  # the Sovereign (docs/contracts/model-contract.md); empty: every tool is
+  # refused.
+  review:
+    modelAlias: ""
+    modelNamespace: model-gateway
+    agent:
+      namespace: ""
+      serviceAccount: ""
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips
 # bootstrapOwned.enabled=true so templates/application-cr.yaml renders the

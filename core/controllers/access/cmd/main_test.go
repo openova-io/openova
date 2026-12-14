@@ -84,6 +84,11 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	}
 	internal := ln.Addr().String()
 	_ = ln.Close()
+	if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	reviewAddr := ln.Addr().String()
+	_ = ln.Close()
 	mgr, err := newManager(&rest.Config{Host: api.URL}, false, "guacamole")
 	if err != nil {
 		t.Fatal(err)
@@ -135,15 +140,32 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	tok := func(keys string) *broker.Tokens {
 		return &broker.Tokens{Issuer: "https://auth.t1.omani.works/realms/sovereign", Audience: "guacamole-gate", KeysURL: keys}
 	}
-	if _, err := setupBroker(mgr, r, o, g, 2, 15, tok("")); err == nil || !strings.Contains(err.Error(), "--token-keys-url \"\" are each needed") {
+	// The review flags as the chart sets them (ACC-203): the port, the alias
+	// and the agent's account; the models' namespace by its default.
+	rf, rfs := &reviewFlags{}, flag.NewFlagSet("r", flag.ContinueOnError)
+	rf.bind(rfs)
+	if err := rfs.Parse([]string{"--review-address", reviewAddr, "--review-model-alias", "review", "--review-agent-namespace", "agenity", "--review-agent-service-account", "access-review"}); err != nil {
+		t.Fatal(err)
+	}
+	if *rf != (reviewFlags{addr: reviewAddr, alias: "review", modelNamespace: "model-gateway", agentNamespace: "agenity", agentServiceAccount: "access-review"}) {
+		t.Fatalf("the review flags: %+v", *rf)
+	}
+	keys := tok("https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs")
+	if _, err := setupBroker(mgr, r, o, g, 2, 15, tok(""), rf); err == nil || !strings.Contains(err.Error(), "--token-keys-url \"\" are each needed") {
 		t.Errorf("setupBroker without the key document: %v", err)
 	}
 	for _, bad := range [][4]any{{o, g, 0, 15}, {o, g, 6, 15}, {o, g, 2, 4}, {o, g, 2, 61}, {o, "", 2, 15}, {"https://guacamole.", g, 2, 15}} {
-		if _, err := setupBroker(mgr, r, bad[0].(string), bad[1].(string), bad[2].(int), bad[3].(int), tok(o)); err == nil {
+		if _, err := setupBroker(mgr, r, bad[0].(string), bad[1].(string), bad[2].(int), bad[3].(int), tok(o), rf); err == nil {
 			t.Errorf("setupBroker took %v", bad)
 		}
 	}
-	h, err := setupBroker(mgr, r, o, g, 2, 15, tok("https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs"))
+	for want, bad := range map[string]*reviewFlags{"--review-address is needed": nil, "--review-address is needed: ": {modelNamespace: "model-gateway"},
+		"the review tools need the namespace of the model gateway": {addr: reviewAddr}} {
+		if _, err := setupBroker(mgr, r, o, g, 2, 15, keys, bad); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("setupBroker with the review flags %+v: %v", bad, err)
+		}
+	}
+	h, err := setupBroker(mgr, r, o, g, 2, 15, keys, rf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +175,17 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 		return ok && b.Store != nil && reflect.DeepEqual(b.Store, r.Store) && b.Verifier != nil && reflect.DeepEqual(b.Verifier, r.Signer)
 	}() {
 		t.Fatalf("the recordings are replayed by %#v, not from the reconciler's bucket %v with its key", hb, r.Store)
+	}
+	// The four review values reach the Review each in its own field: they
+	// differ from each other, so a swap of any two is seen.
+	hb, _ := h.(*http.ServeMux).Handler(httptest.NewRequest(http.MethodGet, "/connect", nil))
+	b, _ := hb.(*broker.Broker)
+	rv, err := newReview(b, r, &reviewFlags{addr: reviewAddr, alias: "the-alias", modelNamespace: "the-models", agentNamespace: "the-agents", agentServiceAccount: "the-account"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rv.B != b || rv.Alias != "the-alias" || rv.ModelNamespace != "the-models" || rv.AgentNamespace != "the-agents" || rv.AgentServiceAccount != "the-account" {
+		t.Fatalf("the review tools of the flags: alias %q, models %q, agent %q/%q", rv.Alias, rv.ModelNamespace, rv.AgentNamespace, rv.AgentServiceAccount)
 	}
 	for path, want := range map[string]int{"/healthz": 200, "/readyz": 503, "/connect": 401, "/api/v1/sessions/acme/s-1/events": 401} {
 		w := httptest.NewRecorder()
@@ -182,13 +215,27 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 		c, err := net.DialTimeout("tcp", internal, time.Second)
 		if err == nil {
 			_ = c.Close()
+			if c, err = net.DialTimeout("tcp", reviewAddr, time.Second); err == nil {
+				_ = c.Close()
+			}
 		}
 		if err == nil && started() {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the manager did not start the session reconciler (%v), or the internal port %s refused: %v", started(), internal, err)
+			t.Fatalf("the manager did not start the session reconciler (%v), or the internal port %s or the review port %s refused: %v", started(), internal, reviewAddr, err)
 		}
+	}
+	// The review port has the review tools: a call without the agent's bearer
+	// token is refused before its body is read.
+	rresp, err := (&http.Client{Timeout: 10 * time.Second}).Post("http://"+reviewAddr+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbody, _ := io.ReadAll(rresp.Body)
+	_ = rresp.Body.Close()
+	if rresp.StatusCode != http.StatusUnauthorized || rresp.Header.Get("WWW-Authenticate") != `Bearer realm="access-review"` || !strings.Contains(string(rbody), `"error":"unauthenticated"`) {
+		t.Fatalf("a review call without a token: %d %q %s", rresp.StatusCode, rresp.Header.Get("WWW-Authenticate"), rbody)
 	}
 	// The internal port has the ingest: a chunk of a session it does not know
 	// is refused by the session's UID, not for want of a store.

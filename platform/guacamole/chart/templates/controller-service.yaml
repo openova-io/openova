@@ -1,6 +1,6 @@
 {{- /*
-The Service access-controller, port 8080 named http and port 8081 named
-internal (ACC-104), in every region with
+The Service access-controller, port 8080 named http, port 8081 named
+internal (ACC-104) and port 8082 named review (ACC-203), in every region with
 access.enabled (decision A21). With access.crossRegion on it is a ClusterMesh
 global Service of which only the primary exports backends (shared "true"); the
 secondary runs no controller and reaches the primary's.
@@ -34,5 +34,11 @@ spec:
     - name: internal
       port: 8081
       targetPort: internal
+      protocol: TCP
+    # ACC-203: the review tools, which only the review agent's account calls,
+    # with a token of the audience access-review. Inside the cluster only.
+    - name: review
+      port: 8082
+      targetPort: review
       protocol: TCP
 {{- end }}

@@ -97,7 +97,7 @@ const sessionCRD = "../../../../../platform/guacamole/chart/crds/accesssession.y
 
 // finding is a finding the review rules write; mut changes it.
 func finding(id string, mut func(f *accessv1.ReviewFinding)) accessv1.ReviewFinding {
-	f := accessv1.ReviewFinding{ID: id, RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 12,
+	f := accessv1.ReviewFinding{ID: id, RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 12, Clock: accessv1.ClockSession,
 		Evidence: "keys", Source: "rule", Excerpt: "history -c", Action: "none"}
 	if mut != nil {
 		mut(&f)
@@ -149,6 +149,9 @@ func TestSessionReviewSchema(t *testing.T) {
 				f.RuleID, f.Severity, f.Excerpt = "reverse-shell", "critical", strings.Repeat("é", 200)
 			})),
 		"a summary of 2000, reviewed": {State: accessv1.ReviewStateReviewed, Verdict: "none", Summary: strings.Repeat("s", 2000)},
+		"a model's finding on the recording clock": pending(finding("model-42", func(f *accessv1.ReviewFinding) {
+			f.RuleID, f.Source, f.Clock, f.OffsetSeconds = "model", "model", accessv1.ClockRecording, 42
+		})),
 	}
 	for name, r := range accepted {
 		if errs := k.check(object(r)); len(errs) != 0 {
@@ -166,6 +169,8 @@ func TestSessionReviewSchema(t *testing.T) {
 		"an unknown severity":      {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.Severity = "severe" })), at0 + "severity"},
 		"an unknown evidence":      {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.Evidence = "screen" })), at0 + "evidence"},
 		"an unknown source":        {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.Source = "human" })), at0 + "source"},
+		"an unknown clock":         {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.Clock = "wall" })), at0 + "clock"},
+		"an empty clock":           {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.Clock = "" })), at0 + "clock"},
 		"an unknown action":        {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.Action = "kill" })), at0 + "action"},
 		"an id without an offset":  {pending(finding("history-wiped", nil)), at0 + "id"},
 		"a negative offset":        {pending(finding("history-wiped-12", func(f *accessv1.ReviewFinding) { f.OffsetSeconds = -1 })), at0 + "offsetSeconds"},
@@ -186,6 +191,14 @@ func TestSessionReviewSchema(t *testing.T) {
 		if got := errs.ToAggregate().Error(); !strings.Contains(got, c.want) {
 			t.Errorf("%s: refused for another reason, want %q in: %s", name, c.want, got)
 		}
+	}
+	// A finding written without the key at all: the clock is required, so no
+	// reader meets an offset whose start it cannot tell.
+	obj := object(pending(finding("history-wiped-12", nil)))
+	f0 := obj["status"].(map[string]any)["review"].(map[string]any)["findings"].([]any)[0].(map[string]any)
+	delete(f0, "clock")
+	if errs := k.check(obj); len(errs) == 0 || !strings.Contains(errs.ToAggregate().Error(), at0+"clock: Required value") {
+		t.Errorf("a finding without its clock: %v", errs)
 	}
 }
 

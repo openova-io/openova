@@ -21,11 +21,16 @@
 #      the recordings (ACC-111): the binding's files and the OpenBao token;
 #      the review rules (ACC-202): files/review-rules.yaml as it is in the
 #      ConfigMap the flag's file is mounted from, and its checksum on the pod;
+#      the review tools (ACC-203): their flags, port 8082 on the pod and on
+#      the ClusterIP Service, and a Role on the one model alias only once set;
+#      no fallback for their values: an empty model namespace renders empty,
+#      and the render fails without access.review in the values;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
 #   5. the ClusterRole reads the targets and grants, writes their status, the
 #      targets alone (their finalizer, ACC-131) and the sessions, reads pods and
 #      namespaces, and creates and deletes a session's pod, mount class and
-#      policy in any namespace (a session of kind ssh runs beside its target);
+#      policy in any namespace (a session of kind ssh runs beside its target),
+#      and creates token reviews (the callers of the review tools, ACC-203);
 #      the namespaced Role holds the lease and the events alone;
 #   6. the writer lock names Flux and the controller, and its binding denies;
 #   7. access.enabled=false renders only the Application;
@@ -137,7 +142,35 @@ same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address
   '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true",' \
   '"--recording-binding-dir=/bindings/recordings","--openbao-address=http://openbao.openbao.svc.cluster.local:8200",' \
   '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings",' \
-  '"--review-rules-file=/etc/access/review/rules.yaml"]')"
+  '"--review-rules-file=/etc/access/review/rules.yaml","--review-address=:8082","--review-model-alias=",' \
+  '"--review-model-namespace=model-gateway","--review-agent-namespace=","--review-agent-service-account="]')"
+# The review tools (ACC-203): with no model alias and no agent every call is
+# refused and no Role reads a model; set, the flags carry them and a Role gets
+# that one alias alone, by name, in the namespace of the model gateway.
+render "$TMP/review.yaml" --set access.review.modelAlias=review-small --set access.review.modelNamespace=models-b \
+  --set access.review.agent.namespace=agenity --set access.review.agent.serviceAccount=access-review
+same "the review flags" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--review-(address|model|agent)"))' "$TMP/review.yaml")" \
+  "$(printf '%s\n' --review-address=:8082 --review-model-alias=review-small --review-model-namespace=models-b \
+    --review-agent-namespace=agenity --review-agent-service-account=access-review)"
+same "the objects a model alias adds" "$(diff <(objects "$TMP/slot-render.yaml") <(objects "$TMP/review.yaml") | { grep '^[<>]' || true; })" \
+  "$(printf '%s\n' "> Role models-b/access-controller-review-model" "> RoleBinding models-b/access-controller-review-model")"
+same "the rules of the model Role" "$(yq -N -o=json -I=0 'select(.kind == "Role" and .metadata.name == "access-controller-review-model") | .rules' "$TMP/review.yaml")" \
+  '[{"apiGroups":["agentgateway.dev"],"resources":["agentgatewaymodels"],"resourceNames":["review-small"],"verbs":["get"]}]'
+yq 'select(.kind == "RoleBinding" and .metadata.name == "access-controller-review-model")' "$TMP/review.yaml" > "$TMP/review-binding.yaml"
+same "the role of the model binding" "$(yq -N -o=json -I=0 '.roleRef' "$TMP/review-binding.yaml")" \
+  '{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"access-controller-review-model"}'
+same "the subjects of the model binding" "$(yq -N -o=json -I=0 '.subjects' "$TMP/review-binding.yaml")" \
+  '[{"kind":"ServiceAccount","name":"access-controller","namespace":"guacamole"}]'
+# No fallback in the templates for a value values.yaml sets: an empty model
+# namespace renders empty (the controller then refuses to start), and the
+# render fails when access.review is removed from the values.
+render "$TMP/review-empty.yaml" --set access.review.modelNamespace=
+same "the model namespace flag set empty" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--review-model-namespace"))' "$TMP/review-empty.yaml")" \
+  "--review-model-namespace="
+if render "$TMP/no-review.yaml" --set access.review=null 2> "$TMP/no-review.err"; then
+  fail "the values without access.review rendered"
+fi
+grep -qF 'nil pointer evaluating interface {}.modelAlias' "$TMP/no-review.err" || fail "the values without access.review failed for another reason: $(cat "$TMP/no-review.err")"
 render "$TMP/recording.yaml" --set access.recording.openbaoAddress=https://bao.example:8200 --set access.recording.openbaoRole=binder-b \
   --set access.recording.transitKey=key-b
 same "the recording flags" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(openbao-address|openbao-role|transit-key)"))' "$TMP/recording.yaml")" \
@@ -176,9 +209,13 @@ same "the container security context" "$(pod '.containers[0].securityContext')" 
   '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}'
 same "the probes" "$(pod '.containers[0] | [.livenessProbe.httpGet, .readinessProbe.httpGet]')" \
   '[{"path":"/healthz","port":"http"},{"path":"/readyz","port":"http"}]'
-same "the ports" "$(pod '.containers[0].ports')" '[{"name":"http","containerPort":8080,"protocol":"TCP"},{"name":"internal","containerPort":8081,"protocol":"TCP"}]'
+same "the ports" "$(pod '.containers[0].ports')" \
+  '[{"name":"http","containerPort":8080,"protocol":"TCP"},{"name":"internal","containerPort":8081,"protocol":"TCP"},{"name":"review","containerPort":8082,"protocol":"TCP"}]'
 same "the ports of the Service" "$(yq -N -o=json -I=0 'select(.kind == "Service") | .spec.ports' "$TMP/slot-render.yaml")" \
-  '[{"name":"http","port":8080,"targetPort":"http","protocol":"TCP"},{"name":"internal","port":8081,"targetPort":"internal","protocol":"TCP"}]'
+  "$(printf '%s' '[{"name":"http","port":8080,"targetPort":"http","protocol":"TCP"},{"name":"internal","port":8081,"targetPort":"internal","protocol":"TCP"},' \
+    '{"name":"review","port":8082,"targetPort":"review","protocol":"TCP"}]')"
+# Inside the cluster only: a ClusterIP Service, never a node port.
+same "the type of the Service" "$(yq -N 'select(.kind == "Service") | .spec.type' "$TMP/slot-render.yaml")" "ClusterIP"
 same "the selector of the Service" "$(yq -N -o=json -I=0 'select(.kind == "Service") | .spec.selector' "$TMP/slot-render.yaml")" \
   "$(yq -N -o=json -I=0 '.spec.selector.matchLabels' "$TMP/deploy.yaml")"
 render "$TMP/pivot.yaml" --set global.imageRegistry=registry.t1.omani.works
@@ -257,7 +294,7 @@ same "the rules of the ClusterRole" "$(yq -N 'select(.kind == "ClusterRole") | .
     "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "access.openova.io|accesstargets|patch" \
     "|serviceaccounts|get,create" "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch" \
     "|pods|create,delete" "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" \
-    "cilium.io|ciliumnetworkpolicies|get,create,delete" "|namespaces|get")"
+    "cilium.io|ciliumnetworkpolicies|get,create,delete" "|namespaces|get" "authentication.k8s.io|tokenreviews|create")"
 same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
   "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch" "|events|create,patch")"
 

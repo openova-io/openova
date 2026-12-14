@@ -1,7 +1,8 @@
 {{- /*
 The access controller (ADR-0033), one replica, in the region that
 bp-guacamole.controllerRendered names (decision A21). Port 8080 serves /healthz and
-/metrics (and /readyz and the broker's routes, ACC-107), port 8081 the internal routes of the session agents (ACC-104); the
+/metrics (and /readyz and the broker's routes, ACC-107), port 8081 the internal routes of the session agents (ACC-104),
+port 8082 the review tools of the review agent (ACC-203); the
 image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT name the
 images of the session pods it builds, and ACCESS_IMAGE_DB_PROXY and
 ACCESS_IMAGE_TOOL_PSQL the two more of a session of kind database (ACC-132),
@@ -82,6 +83,16 @@ spec:
             - {{ printf "--transit-key=%s" $a.recording.transitKey | quote }}
             # The review rules (ACC-202): findings of a session, no action taken.
             - --review-rules-file=/etc/access/review/rules.yaml
+            # The review tools (ACC-203): refused while the alias is empty or
+            # its model sends data out of the Sovereign, and to every account
+            # but the review agent's. The values are read as values.yaml sets
+            # them: an empty model namespace renders empty and the controller
+            # refuses to start.
+            - --review-address=:8082
+            - {{ printf "--review-model-alias=%s" $a.review.modelAlias | quote }}
+            - {{ printf "--review-model-namespace=%s" $a.review.modelNamespace | quote }}
+            - {{ printf "--review-agent-namespace=%s" $a.review.agent.namespace | quote }}
+            - {{ printf "--review-agent-service-account=%s" $a.review.agent.serviceAccount | quote }}
           {{- $vars := dict "guacd" "ACCESS_IMAGE_GUACD" "agent" "ACCESS_IMAGE_AGENT" "dbProxy" "ACCESS_IMAGE_DB_PROXY" "toolPsql" "ACCESS_IMAGE_TOOL_PSQL" }}
           {{- $set := list }}
           {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" }}
@@ -103,6 +114,10 @@ spec:
             # session agents, taken only from the session's own pod address.
             - name: internal
               containerPort: 8081
+              protocol: TCP
+            # The review tools (ACC-203), served by the copy that holds the lease.
+            - name: review
+              containerPort: 8082
               protocol: TCP
           livenessProbe:
             httpGet:

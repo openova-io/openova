@@ -81,6 +81,9 @@ func New(rules *Rules, now func() time.Time) *Matcher {
 	return &Matcher{rules: rules, now: now, m: map[types.UID]*state{}}
 }
 
+// Rules is the rule file the matcher reads with.
+func (m *Matcher) Rules() *Rules { return m.rules }
+
 // Begin starts the review of a session; a session already begun keeps its
 // state.
 func (m *Matcher) Begin(uid types.UID, s Session) {
