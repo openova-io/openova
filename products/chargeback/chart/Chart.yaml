@@ -214,7 +214,12 @@ version: 0.1.95
 # 0.1.90 (BSS-303): the standalone installation option is proven on every pull
 # request that touches products/chargeback by a chart test and an integration
 # test. Tests and documents only.
-appVersion: 0.1.90
+# 0.1.91 (BSS-125): a credited wallet settles open invoices at once. The
+# engine consumes catalyst.wallet.credited.v1 from billing (durable
+# chargeback-wallet), finds the Organizations the credited orders bought, and
+# asks one collection per open invoice, oldest first, through the wallet path.
+# Only when it runs in a cluster. No migration and no chart template changed.
+appVersion: 0.1.91
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

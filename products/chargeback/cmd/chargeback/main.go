@@ -341,7 +341,10 @@ func main() {
 	// starts. A bus that is down fails no request: the events wait.
 	// BSS-131 — the model usage consumer rides the same condition: the
 	// durable consumer of the usage subject books each event once.
-	stopBus := startBus(ctx, cfg, adapterOn, st, modelUsageConsumer(st))
+	// BSS-125 — a credited wallet settles the open invoices of the
+	// Organizations its orders bought, through the collection path.
+	consumers := busConsumers(adapterOn, st, settlement, deps.Commercial, func() (dynamic.Interface, error) { return dynamic.NewForConfig(restCfg) })
+	stopBus := startBus(ctx, cfg, adapterOn, st, consumers...)
 	defer stopBus()
 
 	srv := &http.Server{
@@ -375,6 +378,40 @@ type consumer struct {
 // modelUsageConsumer books the model usage events (BSS-131).
 func modelUsageConsumer(st *store.Store) consumer {
 	return consumer{subject: openova.ModelUsageSubject, durable: openova.ModelUsageDurable, handle: openova.ModelUsageHandler(st)}
+}
+
+// busConsumers is the list of durable consumers startBus runs: the model
+// usage consumer always, the wallet credit consumer only with the adapter on
+// (newDyn is called only then).
+func busConsumers(adapterOn bool, st *store.Store, settlement *settle.Registry, sel *commercial.Selector, newDyn func() (dynamic.Interface, error)) []consumer {
+	consumers := []consumer{modelUsageConsumer(st)}
+	if adapterOn {
+		consumers = append(consumers, walletCreditConsumer(walletCredit(st, settlement, sel, newDyn)))
+	}
+	return consumers
+}
+
+// walletCredit wires the settlement of the open invoices a wallet credit
+// reaches (BSS-125), each through the one wallet attempt of the collection
+// path. A Kubernetes client that cannot be built leaves the Organizations
+// unknown: every credit is then left unacknowledged and waits on the bus.
+func walletCredit(st *store.Store, settlement *settle.Registry, sel *commercial.Selector, newDyn func() (dynamic.Interface, error)) *openova.WalletCredit {
+	dyn, err := newDyn()
+	if err != nil {
+		slog.Error("wallet credited: build Kubernetes client; credits wait on the bus", "error", err)
+		dyn = nil
+	}
+	return &openova.WalletCredit{
+		Organizations: openova.OrganizationsByOrder{Dyn: dyn},
+		Book:          st,
+		Route:         settlement,
+		Collector:     &commercial.Intents{Store: st, Commercial: sel, Settlement: settlement},
+	}
+}
+
+// walletCreditConsumer is the durable consumer of the wallet credited subject.
+func walletCreditConsumer(w *openova.WalletCredit) consumer {
+	return consumer{subject: openova.WalletCreditedSubject, durable: openova.WalletCreditedDurable, handle: openova.WalletCreditedHandler(w)}
 }
 
 // startBus connects the bus and starts the relay of the event outbox when

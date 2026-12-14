@@ -84,6 +84,15 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-acme", int64(-13990000), "order-payment", "order-acme-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	// 4. The voucher's credit writes the wallet-credited event in the same
+	//    transaction, naming the new order, before the COMMIT.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM orders WHERE customer_id = $1 AND status = 'completed'")).
+		WithArgs("cust-acme", 50).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("order-acme-1"))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO event_outbox (id, subject, payload)")).
+		WithArgs(sqlmock.AnyArg(), "catalyst.wallet.credited.v1",
+			[]byte(`{"orderIds":["order-acme-1"],"amountMicro":14000000,"balanceAfterMicro":10000,"cause":"voucher"}`)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	body, _ := json.Marshal(checkoutRequest{
