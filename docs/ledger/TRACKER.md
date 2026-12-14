@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T00:45:05Z` |
+| Last refreshed | `2026-12-14T01:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9994](https://github.com/openova-io/openova/issues/9994) | BSS-202 Bill file collector (FOCUS) | Other |
 | [#9997](https://github.com/openova-io/openova/issues/9997) | PRD-511 Keycloak chart option and its kit key | Other |
 | [#10012](https://github.com/openova-io/openova/issues/10012) | SOV-182 The API takes its company-host fallbacks from the Sovereign's variables | Other |
 | [#10014](https://github.com/openova-io/openova/issues/10014) | AIP-203 Chart platform/kagent, Blueprint file, conformance agent and check | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
 | [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
 | [#10504](https://github.com/openova-io/openova/issues/10504) | CTL-810 Delete the legacy promoter and failback templates | Other |
+| [#10506](https://github.com/openova-io/openova/issues/10506) | PRD-702 Bank-admin screens: approvals, pins, delivery replay | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T00:56 | [#10508](https://github.com/openova-io/openova/pull/10508) | #7087 | docs(ledger): plan update |
+| 2026-12-14T00:48 | [#10505](https://github.com/openova-io/openova/pull/10505) | #7087 | docs(ledger): plan update |
 | 2026-12-14T00:31 | [#10503](https://github.com/openova-io/openova/pull/10503) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:42 | [#10502](https://github.com/openova-io/openova/pull/10502) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:21 | [#10501](https://github.com/openova-io/openova/pull/10501) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T18:14 | [#10471](https://github.com/openova-io/openova/pull/10471) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:49 | [#10470](https://github.com/openova-io/openova/pull/10470) | #7087 | docs(ledger): plan update |
 | 2026-12-13T21:20 | [#10469](https://github.com/openova-io/openova/pull/10469) | #10468 | feat(fingate): partner portal with catalogue, application fo |
-| 2026-12-13T17:27 | [#10467](https://github.com/openova-io/openova/pull/10467) | #7087 | docs(ledger): plan update |
-| 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
 
 ---
 
