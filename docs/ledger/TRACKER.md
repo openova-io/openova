@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T22:45:08Z` |
+| Last refreshed | `2026-12-14T23:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T22:52 | [#10627](https://github.com/openova-io/openova/pull/10627) | #7087 | docs(ledger): plan update |
 | 2026-12-14T22:18 | [#10623](https://github.com/openova-io/openova/pull/10623) | #7087 | docs(ledger): plan update |
 | 2026-12-14T22:04 | [#10622](https://github.com/openova-io/openova/pull/10622) | #7087 | docs(ledger): plan update |
 | 2026-12-14T21:41 | [#10621](https://github.com/openova-io/openova/pull/10621) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T14:47 | [#10590](https://github.com/openova-io/openova/pull/10590) | #7087 | docs(ledger): plan update |
 | 2026-12-14T20:02 | [#10589](https://github.com/openova-io/openova/pull/10589) | #10588 | feat(vm-migration): controller manager, source provider reco |
 | 2026-12-14T14:43 | [#10587](https://github.com/openova-io/openova/pull/10587) | #7087 | docs(ledger): plan update |
-| 2026-12-14T14:37 | [#10586](https://github.com/openova-io/openova/pull/10586) | #7087 | docs(ledger): plan update |
 
 ---
 
