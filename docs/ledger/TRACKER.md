@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T20:00:06Z` |
+| Last refreshed | `2026-12-14T20:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -325,6 +325,7 @@ flowchart LR
 | 2026-12-14T15:34 | [#10593](https://github.com/openova-io/openova/pull/10593) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:03 | [#10592](https://github.com/openova-io/openova/pull/10592) | #10591 | feat(fingate): domestic payments with detached signatures an |
 | 2026-12-14T14:47 | [#10590](https://github.com/openova-io/openova/pull/10590) | #7087 | docs(ledger): plan update |
+| 2026-12-14T20:02 | [#10589](https://github.com/openova-io/openova/pull/10589) | #10588 | feat(vm-migration): controller manager, source provider reco |
 | 2026-12-14T14:43 | [#10587](https://github.com/openova-io/openova/pull/10587) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:37 | [#10586](https://github.com/openova-io/openova/pull/10586) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:23 | [#10585](https://github.com/openova-io/openova/pull/10585) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T16:36 | [#10577](https://github.com/openova-io/openova/pull/10577) | #10576 | test(chargeback): the standalone installation option is prov |
 | 2026-12-14T12:51 | [#10575](https://github.com/openova-io/openova/pull/10575) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
-| 2026-12-14T12:20 | [#10573](https://github.com/openova-io/openova/pull/10573) | #7087 | docs(ledger): plan update |
 
 ---
 
