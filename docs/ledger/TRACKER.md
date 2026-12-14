@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T07:45:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-14T08:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10057](https://github.com/openova-io/openova/issues/10057) | ACC-122 Console: targets, requests, approvals, sessions | Other |
 | [#10058](https://github.com/openova-io/openova/issues/10058) | CMP-125 OSCAL export | Other |
 | [#10064](https://github.com/openova-io/openova/issues/10064) | ACC-112 Playback, the player page and the integrity checks | Other |
 | [#10067](https://github.com/openova-io/openova/issues/10067) | CMP-141 Organization view | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10529](https://github.com/openova-io/openova/issues/10529) | INF-430 Scans over SSH; flip INF-G05 | Other |
 | [#10533](https://github.com/openova-io/openova/issues/10533) | AIP-245 Fixer; tool propose_change; change-proposal route; change_links | Other |
 | [#10550](https://github.com/openova-io/openova/issues/10550) | ACC-204 End and hold; dispositions; review screen | Other |
+| [#10552](https://github.com/openova-io/openova/issues/10552) | NET-259 The console shows each Gateway's firewall state and commits the sovereig | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T07:56 | [#10551](https://github.com/openova-io/openova/pull/10551) | #7087 | docs(ledger): plan update |
 | 2026-12-14T06:06 | [#10549](https://github.com/openova-io/openova/pull/10549) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:52 | [#10547](https://github.com/openova-io/openova/pull/10547) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:26 | [#10546](https://github.com/openova-io/openova/pull/10546) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T01:49 | [#10516](https://github.com/openova-io/openova/pull/10516) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:19 | [#10514](https://github.com/openova-io/openova/pull/10514) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:09 | [#10510](https://github.com/openova-io/openova/pull/10510) | #7087 | docs(ledger): plan update |
-| 2026-12-14T02:37 | [#10509](https://github.com/openova-io/openova/pull/10509) | #10504 | chore: delete the legacy promoter and failback templates (CT |
 
 ---
 
