@@ -44272,12 +44272,18 @@ packages:
   touches:
   - docs/ledger/plan/done/INF-430.yaml
   - docs/ledger/plan/found/INF-430.md
+  - platform/machine-operations/chart/crds/machines.yaml
   - platform/machine-operations/chart/crds/scanpolicies.yaml
   - platform/machine-operations/chart/templates/defaults.yaml
   - platform/machine-operations/chart/tests/render.sh
   - products/catalyst/bootstrap/api/cmd/machine-controller/main.go
   - products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1/scan_types.go
+  - products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1/types.go
+  - products/catalyst/bootstrap/api/internal/machines/inventory/os_test.go
+  - products/catalyst/bootstrap/api/internal/machines/inventory/reconciler.go
+  - products/catalyst/bootstrap/api/internal/machines/operations/identity.go
   - products/catalyst/bootstrap/api/internal/machines/operations/job.go
+  - products/catalyst/bootstrap/api/internal/machines/operations/os_test.go
   - products/catalyst/bootstrap/api/internal/machines/operations/runs.go
   - products/catalyst/bootstrap/api/internal/machines/operations/scheduler.go
   - products/catalyst/bootstrap/api/internal/machines/operations/trigger.go
@@ -44312,9 +44318,11 @@ packages:
   - id: A2
     run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestPerRunCertificateCheck$' ./internal/suite)\" && printf '%s\\n' \"$out\" | grep -q -E '^--- PASS: TestPerRunCertificateCheck ' && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- PASS: TestPerRunCertificateCheck/the_(scan_run_never_ends|scan_run_fails|scan_does_not_reach_the_machine|hardening_report_is_missing|vulnerability_report_is_of_another_run) ')\" = 5 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A3
-    run: "out=\"$(bash platform/machine-operations/chart/tests/render.sh --self-test)\" && bash platform/machine-operations/chart/tests/render.sh && printf '%s\\n' \"$out\" | grep -q -x -F 'ok   R14: fails when the virtual machines are not scanned when created'"
+    run: "out=\"$(bash platform/machine-operations/chart/tests/render.sh --self-test)\" && bash platform/machine-operations/chart/tests/render.sh && printf '%s\\n' \"$out\" | grep -q -x -F 'ok   R18: fails when the virtual machines are not scanned when created'"
   - id: A4
     run: "out=\"$(python3 scripts/check-machine-plane.py)\" && printf '%s\\n' \"$out\" | grep -q -x 'host-key-check-disabled=0' && grep -q -x -F '              - --offline-scan' products/machine-runner/content/playbooks/inventory.yml && grep -q -F 'failed_when: oscap_plain.rc not in [0, 2]' products/machine-runner/content/playbooks/hardening.yml"
+  - id: A5
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^Test(FactsRunWritesTheOSAndTheScanCarriesIt|FactsRunLeavesTheOSOfASourceThatReportsIt|ScanWaitsWithOSUnknownUntilTheFactsRunWroteTheOS|ScanIsRefusedWhenTheOSIsNeverKnown|ScanOfAnIdentityQuarantinedMachineIsRefused|ReconcileKeepsTheOSWhenTheSourceGivesNone)$' ./internal/machines/operations ./internal/machines/inventory)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(FactsRunWritesTheOSAndTheScanCarriesIt|FactsRunLeavesTheOSOfASourceThatReportsIt|ScanWaitsWithOSUnknownUntilTheFactsRunWroteTheOS|ScanIsRefusedWhenTheOSIsNeverKnown|ScanOfAnIdentityQuarantinedMachineIsRefused|ReconcileKeepsTheOSWhenTheSourceGivesNone) ')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -44322,7 +44330,7 @@ packages:
     files: 36
     lines: 3900
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A virtual machine reached over SSH gets its software inventory and its hardening evaluation from the runner, the first scan starts by itself when the machine is enrolled, and the chart ships the default scan policy of the virtual machines.
 - id: INF-440
