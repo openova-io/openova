@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T19:45:04Z` |
+| Last refreshed | `2026-12-14T20:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T19:55 | [#10615](https://github.com/openova-io/openova/pull/10615) | #7087 | docs(ledger): plan update |
+| 2026-12-14T19:50 | [#10614](https://github.com/openova-io/openova/pull/10614) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:09 | [#10613](https://github.com/openova-io/openova/pull/10613) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:04 | [#10612](https://github.com/openova-io/openova/pull/10612) | #7087 | docs(ledger): plan update |
 | 2026-12-14T18:53 | [#10611](https://github.com/openova-io/openova/pull/10611) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T12:51 | [#10575](https://github.com/openova-io/openova/pull/10575) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:20 | [#10573](https://github.com/openova-io/openova/pull/10573) | #7087 | docs(ledger): plan update |
-| 2026-12-14T12:16 | [#10572](https://github.com/openova-io/openova/pull/10572) | #7087 | docs(ledger): plan update |
-| 2026-12-14T13:04 | [#10571](https://github.com/openova-io/openova/pull/10571) | #10497 | fix(release-build): the allow list of remote-desktop account |
 
 ---
 
