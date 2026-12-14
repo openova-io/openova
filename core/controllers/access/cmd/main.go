@@ -29,6 +29,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -169,6 +170,8 @@ func fatal(err error, msg string, code int) {
 
 // newManager makes the manager. Of all pods its cache holds only the session
 // pods (the label access.openova.io/session); a target's pods are read past it.
+// Of all ConfigMaps it lists and watches only the list of accounts, by name in
+// sessionNS, so the Role binds get, list and watch to that one name.
 func newManager(cfg *rest.Config, leaderElect bool, sessionNS string) (ctrl.Manager, error) {
 	return ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                        scheme,
@@ -178,7 +181,8 @@ func newManager(cfg *rest.Config, leaderElect bool, sessionNS string) (ctrl.Mana
 		LeaderElectionID:              "access-controller.access.openova.io",
 		LeaderElectionNamespace:       sessionNS,
 		LeaderElectionReleaseOnCancel: true,
-		Cache:                         cache.Options{ByObject: map[client.Object]cache.ByObject{&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{kinds.LabelSession: "true"})}}},
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{kinds.LabelSession: "true"})},
+			&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{sessionNS: {}}, Field: fields.OneTermEqualSelector("metadata.name", controller.AccountsConfigMap)}}},
 	})
 }
 

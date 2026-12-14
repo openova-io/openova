@@ -6,7 +6,8 @@ read pods everywhere; create and delete the pod, mount class and policy of each
 session, in the namespace its pod runs in (the controller's own for kind pod,
 the target's for kind ssh); get and create service accounts (the session's,
 read past the cache); get namespaces (the Organization a recording is kept
-under, ACC-111); in its own namespace alone, the lease of its leader election.
+under, ACC-111); in its own namespace alone, the lease of its leader election
+and the one ConfigMap of the accounts a namespace may lend (ACC-222).
 The review tools on port 8082 (ACC-203) add two rights: create a token review,
 to learn who calls them, and get the one model alias they are set to use, in
 the namespace of the model gateway, to see that it is served in the Sovereign;
@@ -107,6 +108,12 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # ACC-222: the list of accounts, by name; the cache lists and watches it with
+  # the field selector metadata.name, so list and watch are bound to it as well.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [access-rdp-accounts]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

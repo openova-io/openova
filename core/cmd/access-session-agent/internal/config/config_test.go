@@ -93,6 +93,22 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
+// TestParseRDP: a session of kind rdp (ACC-222) speaks protocol rdp and takes
+// its user name and password from the files its pod mounts.
+func TestParseRDP(t *testing.T) {
+	c, err := Parse(edit(t, func(m map[string]any) {
+		m["kind"], m["protocol"], m["terminal"] = "rdp", "rdp", false
+		m["params"] = map[string]any{"hostname": "192.0.2.20", "port": "3389", "domain": "ACME", "security": "nla"}
+		m["paramFiles"] = map[string]any{"username": "rdp-username", "password": "rdp-password"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != "rdp" || c.Protocol != "rdp" || c.Params["domain"] != "ACME" || c.ParamFiles["password"] != "rdp-password" {
+		t.Fatalf("parsed %+v", c)
+	}
+}
+
 func TestRecordingOff(t *testing.T) {
 	c, err := Parse(edit(t, func(m map[string]any) { m["chunkBytes"], m["chunkSeconds"] = 0, 0 }))
 	if err != nil {

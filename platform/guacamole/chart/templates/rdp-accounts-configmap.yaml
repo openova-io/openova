@@ -1,0 +1,31 @@
+{{- /* access.rdp.accounts (ACC-222): the empty list fails closed; an account listed for two namespaces fails. */ -}}
+{{- $acc := .Values.access.rdp.accounts | default dict }}
+{{- if not (kindIs "map" $acc) }}
+{{- fail "access.rdp.accounts: a map of namespace to account names" }}
+{{- end }}
+{{- $owner := dict }}
+{{- range $ns := keys $acc | sortAlpha }}
+{{- $names := get $acc $ns | default list }}
+{{- if not (kindIs "slice" $names) }}
+{{- fail (printf "access.rdp.accounts.%s: a list of account names" $ns) }}
+{{- end }}
+{{- range $name := $names }}
+{{- $n := lower (toString $name) }}
+{{- $o := get $owner $n }}
+{{- if and $o (ne $o $ns) }}
+{{- fail (printf "access.rdp.accounts: the account %s is listed for namespace %s and namespace %s; an account may be lent by one namespace only" $name $o $ns) }}
+{{- end }}
+{{- $_ := set $owner $n $ns }}
+{{- end }}
+{{- end }}
+{{- if include "bp-guacamole.controllerRendered" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: access-rdp-accounts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+data:
+  accounts.yaml: {{ toYaml $acc | quote }}
+{{- end }}
