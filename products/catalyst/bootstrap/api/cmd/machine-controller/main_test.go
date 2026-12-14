@@ -2,19 +2,34 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"gopkg.in/yaml.v3"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/operations"
@@ -238,5 +253,133 @@ func TestKitSlotSettingsAreAccepted(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^ghcr\.io/openova-io/openova/machine-runner:[0-9a-f]{7}@sha256:[0-9a-f]{64}$`).MatchString(v.Runner.Image) {
 		t.Errorf("%s gives runner.image %q, not the machine-runner image of a commit by its tag and digest", kitSlot, v.Runner.Image)
+	}
+}
+
+// watchedKinds is a fake informer cache that records the kind of every informer a
+// controller's watch asks for. The fake itself is not safe for concurrent use, and the
+// watches of a controller start at once, so every call is serialized.
+type watchedKinds struct {
+	*informertest.FakeInformers
+	mu    sync.Mutex
+	kinds map[string]bool
+}
+
+func (w *watchedKinds) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if gvks, _, err := w.Scheme.ObjectKinds(obj); err == nil && len(gvks) > 0 {
+		w.kinds[gvks[0].GroupKind().String()] = true
+	}
+	return w.FakeInformers.GetInformer(ctx, obj, opts...)
+}
+
+// take returns the kinds watched since the last call, sorted, and forgets them.
+func (w *watchedKinds) take() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	kinds := make([]string, 0, len(w.kinds))
+	for kind := range w.kinds {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	w.kinds = map[string]bool{}
+	return kinds
+}
+
+// recordingManager keeps every runnable added to the manager, the controllers among them.
+type recordingManager struct {
+	manager.Manager
+	added []manager.Runnable
+}
+
+func (m *recordingManager) Add(r manager.Runnable) error {
+	m.added = append(m.added, r)
+	return m.Manager.Add(r)
+}
+
+// TestOperationsRegistersThePatchControllers sets up the controllers of "operations" on a
+// manager whose cache is a fake, so no cluster is reached: the PatchPolicy, MaintenanceWindow
+// and patch run controllers must be registered, each with the client it reads and writes
+// through, and each must watch the kinds its reconcile depends on. A controller's watches are
+// started by its warm-up, which returns once every watch holds its informer.
+func TestOperationsRegistersThePatchControllers(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	informers := &watchedKinds{FakeInformers: &informertest.FakeInformers{Scheme: scheme}, kinds: map[string]bool{}}
+	skipNameValidation, warmup := true, true
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme:                 scheme,
+		Logger:                 logr.Discard(),
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, EnableWarmup: &warmup},
+		NewCache:               func(*rest.Config, cache.Options) (cache.Cache, error) { return informers, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingManager{Manager: mgr}
+	s := operations.Settings{JobNamespace: "machine-ops", RunnerImage: "registry.example/machine-runner@sha256:0", EvidenceEndpoint: "https://s3.example",
+		EvidenceRegion: "region-1", EvidenceBucket: "machine-evidence", Retention: 720 * time.Hour}
+	rematch, err := operations.ParseSchedule(operations.DefaultRematchSchedule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setupOperations(rec, s, rematch, operations.DefaultRematchSchedule); err != nil {
+		t.Fatalf("setupOperations: %v", err)
+	}
+
+	controllers := map[string]controller.Controller{}
+	for _, r := range rec.added {
+		if c, ok := r.(controller.Controller); ok {
+			controllers[reflect.ValueOf(c).Elem().FieldByName("Name").String()] = c
+		}
+	}
+	reconciler := func(name string) interface{} {
+		c, ok := controllers[name]
+		if !ok {
+			t.Fatalf("the controller %q is not registered with the manager", name)
+		}
+		return reflect.ValueOf(c).Elem().FieldByName("Do").Interface()
+	}
+	if r, ok := reconciler("patch-policy").(*operations.PatchPolicyReconciler); !ok || r.Client == nil {
+		t.Errorf("the controller patch-policy reconciles with %#v, not a PatchPolicyReconciler with a client", reconciler("patch-policy"))
+	}
+	if r, ok := reconciler("maintenance-window").(*operations.MaintenanceWindowReconciler); !ok || r.Client == nil {
+		t.Errorf("the controller maintenance-window reconciles with %#v, not a MaintenanceWindowReconciler with a client", reconciler("maintenance-window"))
+	}
+	store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
+	switch r, ok := reconciler("machine-patch-run").(*operations.PatchRunReconciler); {
+	case !ok || r.RunReconciler == nil:
+		t.Errorf("the controller machine-patch-run reconciles with %#v, not a PatchRunReconciler over a run reconciler", reconciler("machine-patch-run"))
+	case r.Client == nil || r.Reader == nil:
+		t.Errorf("the patch run reconciler has the client %v and the reader %v; it needs both", r.Client, r.Reader)
+	case r.Store != store || !reflect.DeepEqual(r.Settings, s):
+		t.Errorf("the patch run reconciler has the store %#v and the settings %#v, not %#v and %#v", r.Store, r.Settings, store, s)
+	}
+
+	runs, windows, policies := v1alpha1.MachineRunKind.GroupKind().String(), v1alpha1.MaintenanceWindowKind.GroupKind().String(), v1alpha1.PatchPolicyKind.GroupKind().String()
+	for name, want := range map[string][]string{
+		"patch-policy":       {runs, windows, policies},
+		"maintenance-window": {windows},
+		"machine-patch-run":  {"Job.batch", runs, windows},
+	} {
+		informers.take()
+		warm, ok := controllers[name].(interface{ Warmup(context.Context) error })
+		if !ok {
+			t.Fatalf("the controller %q cannot start its watches before the manager starts", name)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		err := warm.Warmup(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("starting the watches of %q: %v", name, err)
+		}
+		if got := informers.take(); !reflect.DeepEqual(got, want) {
+			t.Errorf("the controller %q watches %v, not %v", name, got, want)
+		}
 	}
 }

@@ -2,7 +2,8 @@
 One VirtualMachine, named as the Application, in the Application's namespace. The definition's
 default Composition chooses the pack of the region's cloud; this chart names no provider, no ring
 and no endpoint. deletionProtection true is the annotation helm.sh/resource-policy keep: removing
-the Application leaves the VirtualMachine, and so the machine, in place.
+the Application leaves the VirtualMachine, and so the machine, in place. The value ring, when set,
+is the one label machines.openova.io/ring: the patch ring of a PatchPolicy the machine is in.
 */ -}}
 {{- with (include "virtualMachine.machine" .) }}
 {{- $m := fromJson . }}
@@ -13,6 +14,9 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "virtualMachine.labels" $ | nindent 4 }}
+    {{- with $.Values.ring }}
+    machines.openova.io/ring: {{ . | quote }}
+    {{- end }}
   {{- if $m.keep }}
   annotations:
     helm.sh/resource-policy: keep

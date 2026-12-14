@@ -1,0 +1,248 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: patchpolicies.machines.openova.io
+  labels:
+    app.kubernetes.io/name: bp-machine-operations
+spec:
+  group: machines.openova.io
+  scope: Namespaced
+  names:
+    kind: PatchPolicy
+    listKind: PatchPolicyList
+    singular: patchpolicy
+    plural: patchpolicies
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Window
+          type: string
+          jsonPath: .spec.windowRef.name
+        - name: Ring
+          type: string
+          jsonPath: .status.currentRing
+        - name: Last run
+          type: string
+          jsonPath: .status.lastRunName
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: |
+            PatchPolicy says which virtual machines and hosts are patched, in which
+            rings and inside which MaintenanceWindow. It is desired state. The operations
+            controller rolls each cycle out ring by ring: one MachineRun of kind patch per
+            ring, the next ring only after the soak of the last one has passed and its
+            share of successful targets reached successPercent. Machines of class node
+            are never selected: their updates come with the image of the cluster. Fields
+            that are not listed here are dropped.
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [machineSelector, windowRef, rings]
+              properties:
+                suspended:
+                  type: boolean
+                  default: false
+                  description: true means no cycle starts, a run of this policy that has not started a target is refused, and the running cycle stops before its next ring.
+                namespaces:
+                  type: array
+                  default: []
+                  maxItems: 100
+                  x-kubernetes-list-type: set
+                  description: The namespaces whose Machines the policy may select. Empty means the namespace of the policy. A list is honoured only on a policy in the namespace catalyst-infra.
+                  items: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                machineSelector:
+                  type: object
+                  description: A label selector over the labels of Machines, with at least one matchLabels or matchExpressions entry; to select every machine of the namespace on purpose, name the label every machine carries (machines.openova.io/class with the operator Exists). It may not name the class node in matchLabels.
+                  x-kubernetes-validations:
+                    - rule: "!has(self.matchLabels) || !('machines.openova.io/class' in self.matchLabels) || self.matchLabels['machines.openova.io/class'] != 'node'"
+                      message: a PatchPolicy cannot select machines of class node
+                    - rule: "(has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)"
+                      message: an empty machineSelector is refused; a PatchPolicy states what it selects
+                  properties:
+                    matchLabels:
+                      type: object
+                      maxProperties: 20
+                      additionalProperties: {type: string, maxLength: 63}
+                    matchExpressions:
+                      type: array
+                      maxItems: 20
+                      items:
+                        type: object
+                        required: [key, operator]
+                        properties:
+                          key: {type: string, maxLength: 317}
+                          operator: {type: string, enum: [In, NotIn, Exists, DoesNotExist]}
+                          values:
+                            type: array
+                            maxItems: 50
+                            items: {type: string, maxLength: 63}
+                windowRef:
+                  type: object
+                  description: The MaintenanceWindow, in the namespace of this policy, inside whose open spans targets start.
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 253}
+                classifications:
+                  type: array
+                  default: [security]
+                  minItems: 1
+                  maxItems: 2
+                  x-kubernetes-list-type: set
+                  x-kubernetes-validations:
+                    - rule: "!self.exists(c, c == 'all') || self.size() == 1"
+                      message: all stands alone
+                  description: The updates a run installs. security is the security updates, bugfix the bug fixes and all every update.
+                  items: {type: string, enum: [security, bugfix, all]}
+                maxAgeDays:
+                  type: integer
+                  minimum: 1
+                  maximum: 3650
+                  default: 30
+                  description: A machine whose last successful patch is older than this many days fails the patch report.
+                rings:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  x-kubernetes-validations:
+                    - rule: self.all(r, self.exists_one(s, s.name == r.name))
+                      message: ring names are unique
+                  description: The rings of a cycle, in order. A selected machine belongs to the first ring whose labels it carries; a selected machine in no ring is reported skip with the reason no-ring.
+                  items:
+                    type: object
+                    required: [name, matchLabels]
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      matchLabels:
+                        type: object
+                        maxProperties: 20
+                        description: The labels a machine of the ring carries.
+                        additionalProperties: {type: string, maxLength: 63}
+                      soak:
+                        type: string
+                        default: 24h
+                        maxLength: 16
+                        pattern: '^([0-9]+(h|m|s))+$'
+                        description: How long the cycle waits after the run of this ring has ended before the next ring starts.
+                      successPercent:
+                        type: integer
+                        minimum: 0
+                        maximum: 100
+                        default: 100
+                        description: The share of the ring's targets that must succeed. Below it the cycle stops and the policy is Stalled.
+                serialBy:
+                  type: string
+                  default: ""
+                  maxLength: 317
+                  description: A Machine label key. Machines with the same value are patched one at a time. Empty means no grouping.
+                maxParallel:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                  default: 5
+                  description: The largest number of targets of one run that are patched at the same time.
+                reboot:
+                  type: string
+                  enum: [IfRequired, Never]
+                  default: IfRequired
+                  description: IfRequired reboots a machine whose updates need it. Never leaves the reboot to someone else and marks the machine rebootPending.
+                healthChecks:
+                  type: array
+                  default: []
+                  maxItems: 10
+                  description: Checks the runner makes after patching and after a reboot. All must pass, or the target fails.
+                  items:
+                    type: object
+                    required: [type, port]
+                    x-kubernetes-validations:
+                      - rule: self.type == 'http' || (!has(self.path) && !has(self.expectStatus))
+                        message: path and expectStatus are for a check of type http only
+                    properties:
+                      type: {type: string, enum: [tcp, http]}
+                      port: {type: integer, minimum: 1, maximum: 65535}
+                      path:
+                        type: string
+                        maxLength: 1024
+                        pattern: '^/'
+                        description: The path an http check asks for. Absent means /.
+                      expectStatus:
+                        type: integer
+                        minimum: 100
+                        maximum: 599
+                        description: The status an http check expects. Absent means 200.
+                      timeout:
+                        type: string
+                        default: 5m
+                        maxLength: 16
+                        pattern: '^([0-9]+(h|m|s))+$'
+                        description: How long the check is retried before it fails.
+                approval:
+                  type: object
+                  description: Whether a run of this policy waits for approval before it starts a target.
+                  x-kubernetes-validations:
+                    - rule: "!self.required || (has(self.approvers) && self.approvers.size() > 0)"
+                      message: approvers is required when approval is required
+                  properties:
+                    required:
+                      type: boolean
+                      default: false
+                      description: true means a run stays AwaitingApproval until an approver other than its requester approves it.
+                    approvers:
+                      type: array
+                      maxItems: 50
+                      x-kubernetes-list-type: set
+                      description: The e-mail addresses of the sovereign-admin users who may approve a run.
+                      items: {type: string, minLength: 3, maxLength: 320}
+            status:
+              type: object
+              properties:
+                cycle:
+                  type: string
+                  maxLength: 26
+                  description: The ULID of the current roll-out. A cycle starts when the window opens and no earlier cycle is unfinished.
+                currentRing:
+                  type: string
+                  description: The ring the current cycle has reached.
+                lastRunName:
+                  type: string
+                  description: The newest MachineRun the controller created for the policy.
+                ringFinishedAt:
+                  type: string
+                  format: date-time
+                  description: When the run of the current ring finished. The soak of the ring counts from here; absent while the run is not finished.
+                conditions:
+                  type: array
+                  description: >-
+                    Ready says whether the policy rolls out. Its reason is Valid, Suspended or
+                    InvalidSpec. Stalled is True when a ring fell below its successPercent, its
+                    run was cancelled or removed, or its run was refused before it started a
+                    target, with the reason BelowSuccessPercent, RunCancelled or RunRefused (a
+                    refused ring runs again once the policy is valid); it is False with the
+                    reason RingPassed when a ring passed.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type: {type: string, enum: [Ready, Stalled]}
+                      status: {type: string, enum: ["True", "False", Unknown]}
+                      observedGeneration: {type: integer, format: int64, minimum: 0}
+                      lastTransitionTime: {type: string, format: date-time}
+                      reason: {type: string}
+                      message: {type: string}

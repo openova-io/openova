@@ -184,6 +184,21 @@ spec:
                     collectedAt:
                       type: string
                       format: date-time
+                patch:
+                  type: object
+                  description: The newest patch run of the machine, written by the operations controller.
+                  properties:
+                    lastSuccessAt:
+                      type: string
+                      format: date-time
+                      description: When a patch run last finished on the machine with no update left pending. The patch report fails a machine whose time is older than maxAgeDays of its PatchPolicy.
+                    rebootPending:
+                      type: boolean
+                      description: The last patch run left updates that take effect only after a reboot it did not do.
+                    lastRunName:
+                      type: string
+                      maxLength: 253
+                      description: The newest patch MachineRun that ended on the machine.
                 powerState:
                   type: string
                   enum: [Running, Stopped, Unknown]

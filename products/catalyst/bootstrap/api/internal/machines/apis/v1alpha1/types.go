@@ -172,6 +172,9 @@ type MachineStatus struct {
 	LastEnumerationID string       `json:"lastEnumerationId,omitempty"`
 	StaleSince        *metav1.Time `json:"staleSince,omitempty"`
 	Sbom              *SBOM        `json:"sbom,omitempty"`
+	// Patch is the patch state the operations controller writes when a patch run
+	// has finished on the machine.
+	Patch *PatchStatus `json:"patch,omitempty"`
 	// PowerState is Running, Stopped or Unknown, as the source reports it.
 	PowerState string `json:"powerState,omitempty"`
 	// Shape is the size the source reports; nil when it reports none.

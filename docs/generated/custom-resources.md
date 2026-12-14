@@ -42,6 +42,8 @@ This file says what the tree defines. It does not say what a cluster has install
 | Machine | machines.openova.io | v1alpha1 | Namespaced | machines | platform/machine-operations/chart/crds/machines.yaml | yes |
 | MachineRun | machines.openova.io | v1alpha1 | Namespaced | machineruns | platform/machine-operations/chart/crds/machineruns.yaml | yes |
 | MachineSource | machines.openova.io | v1alpha1 | Namespaced | machinesources | platform/machine-operations/chart/crds/machinesources.yaml | yes |
+| MaintenanceWindow | machines.openova.io | v1alpha1 | Namespaced | maintenancewindows | platform/machine-operations/chart/crds/maintenancewindows.yaml | yes |
+| PatchPolicy | machines.openova.io | v1alpha1 | Namespaced | patchpolicies | platform/machine-operations/chart/crds/patchpolicies.yaml | yes |
 | ScanPolicy | machines.openova.io | v1alpha1 | Namespaced | scanpolicies | platform/machine-operations/chart/crds/scanpolicies.yaml | yes |
 | Migration | migration.openova.io | v1alpha1 | Namespaced | migrations | products/vm-migration/chart/crds/migration.openova.io_migrations.yaml | yes |
 | MigrationPlan | migration.openova.io | v1alpha1 | Namespaced | migrationplans | products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml | no |

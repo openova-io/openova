@@ -118,6 +118,32 @@ the Deployment `machine-controller-operations`.
   `vulnerability`. It matches the newest stored bill of materials of every
   selected machine again and touches no machine.
 
+## How patching runs
+
+- A PatchPolicy states what it selects. Its `machineSelector` must hold at
+  least one label or one expression: an empty selector is refused by the
+  definition's rule and by the controller (`Ready=False`, `InvalidSpec`), and no
+  run starts. To patch every machine of a namespace on purpose, select the label
+  every machine carries, `machines.openova.io/class`:
+  `machineSelector: {matchExpressions: [{key: machines.openova.io/class, operator: Exists}]}`.
+- A policy reaches the machines of its own namespace only. `spec.namespaces` is
+  honoured for a policy in `catalyst-infra`, the platform's namespace; a policy
+  in any other namespace that names another namespace is refused
+  (`InvalidSpec`), never narrowed.
+- A machine is patched by one run at a time. Its patch Job is named from the
+  machine alone (`mp-` and a hash of namespace and name), so a second run of any
+  policy, ring or manual run meets `already exists`; its target waits with
+  `machine-busy: patched by the run <namespace/name>` and retries each minute.
+- A ring run refused before it patched anything (policy suspended or invalid)
+  ends `Failed` with the reason in `status.message`. The policy does not count
+  it as the ring done, starts no soak and no next ring, reports
+  `Stalled=True` with `RunRefused`, and runs the same ring again once the cause
+  is gone. A ring that selects no machine passes at once, with no soak.
+- A window that closes during a ring lets the running machines finish and
+  starts no other: the rest end `WindowClosed` and count against the ring's
+  success percent. A ring cut below it is not continued: the next opening
+  starts a new cycle at ring 1.
+
 ## Configuration
 
 | Value | Default | Meaning |

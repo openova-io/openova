@@ -66,6 +66,13 @@ check "R2 and the same spec" test "$(q '.spec | to_json(0)' "$TMP/open.yaml")" =
 render "$TMP/unset.yaml" --set-json "$APP" --set-json 'deletionProtection=null'
 check "R2 deletionProtection removed from the values still protects the machine" \
   test "$(q '.metadata.annotations | to_json(0)' "$TMP/unset.yaml")" = '{"helm.sh/resource-policy":"keep"}'
+render "$TMP/ring.yaml" --set-json "$APP" --set-json 'ring="canary"'
+check "R2 ring canary adds the one label machines.openova.io/ring: canary" \
+  test "$(q '.metadata.labels | to_entries | map(select(.key | test("ring"))) | from_entries | to_json(0)' "$TMP/ring.yaml")" = '{"machines.openova.io/ring":"canary"}'
+check "R2 and the same spec and annotations" \
+  test "$(q '[.spec, .metadata.annotations] | to_json(0)' "$TMP/ring.yaml")" = "$(q '[.spec, .metadata.annotations] | to_json(0)' "$TMP/one.yaml")"
+check "R2 a ring that is no label value is refused by the values schema" \
+  bash -c '! helm template rel "$0" --set-json "flavor=\"s6.large.2\"" --set-json "image=\"ubuntu-24.04\"" --set-json "ring=\"-canary\"" >/dev/null 2>&1' "$CHART"
 
 render "$TMP/full.yaml" --set-json "$APP" --set-json 'stateless=true' --set-json 'powerState="Stopped"' \
   --set-json 'zone="me-east-215a"' --set-json 'rootDiskGiB=100.0' --set-json 'privateAddress="10.1.2.3"' \

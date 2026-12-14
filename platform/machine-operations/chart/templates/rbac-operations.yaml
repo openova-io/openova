@@ -1,7 +1,8 @@
 {{- if .Values.enabled }}
-# Access of the operations controller. It reads Machines, ScanPolicies and
-# HardeningBaselines, writes MachineRuns, the status of Machines and
-# ScanPolicies, and the hardening PolicyReports. It reads a MachineSource by
+# Access of the operations controller. It reads Machines, ScanPolicies,
+# HardeningBaselines, PatchPolicies and MaintenanceWindows, writes MachineRuns,
+# the status of Machines and of the three kinds of policy and window, and the
+# hardening and patch PolicyReports. It reads a MachineSource by
 # name, to see whether a complete enumeration followed a quarantine for a
 # changed identity. Jobs, Pods, the service accounts mr-<namespace> of the runs
 # over SSH and their egress policies it reaches only in the release namespace,
@@ -56,13 +57,13 @@ rules:
     resources: [machineruns/status]
     verbs: [get, update, patch]
   - apiGroups: [machines.openova.io]
-    resources: [scanpolicies, hardeningbaselines]
+    resources: [scanpolicies, hardeningbaselines, patchpolicies, maintenancewindows]
     verbs: [get, list, watch]
   - apiGroups: [machines.openova.io]
     resources: [machinesources]
     verbs: [get]
   - apiGroups: [machines.openova.io]
-    resources: [scanpolicies/status]
+    resources: [scanpolicies/status, patchpolicies/status, maintenancewindows/status]
     verbs: [update, patch]
   - apiGroups: [wgpolicyk8s.io]
     resources: [policyreports]
