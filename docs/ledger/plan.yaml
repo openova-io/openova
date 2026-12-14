@@ -44553,7 +44553,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 34
+    lines: 3500
   repeatable: false
   ticket_rev: 1
   dropped: false
