@@ -1,0 +1,86 @@
+# The task inventory of the machine runner, in SSH mode: a CycloneDX bill of
+# materials of the whole root file system of a machine, made by Trivy on the
+# machine itself, from its own copy, offline. The runner makes the same steps
+# over its own SSH session (runner/inventory_ssh.go of the bootstrap API); a
+# test of that package holds the Trivy command line, its environment and its
+# time budget in step with this playbook.
+#
+# Nothing is left on the machine: the work folder is removed whatever happened,
+# its absence is checked, and only then is the completion marker written on the
+# controller. Ansible's own module files go to /tmp and are removed per task.
+#
+# Variables: trivy_program, the Trivy program on the controller; evidence_dir,
+# the folder on the controller that receives sbom.cdx.json and the marker.
+- name: inventory
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_remote_tmp: /tmp
+    scan_budget: "1200"
+    trivy_environment:
+      TRIVY_DISABLE_TELEMETRY: "true"
+      TRIVY_SKIP_VERSION_CHECK: "true"
+      TRIVY_NO_PROGRESS: "true"
+  tasks:
+    - name: Make the work folder
+      ansible.builtin.tempfile:
+        state: directory
+        path: "~"
+        prefix: machine-runner.
+        suffix: ""
+      register: scan_dir
+    - name: Scan
+      block:
+        - name: Copy trivy
+          ansible.builtin.copy:
+            src: "{{ trivy_program }}"
+            dest: "{{ scan_dir.path }}/trivy"
+            mode: "0700"
+        - name: Run trivy
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - "{{ scan_budget }}"
+              - "{{ scan_dir.path }}/trivy"
+              - rootfs
+              - --format
+              - cyclonedx
+              - --skip-db-update
+              - --offline-scan
+              - --skip-dirs
+              - "{{ scan_dir.path }}"
+              - --cache-dir
+              - "{{ scan_dir.path }}/cache"
+              - --output
+              - "{{ scan_dir.path }}/sbom.cdx.json"
+              - /
+          environment: "{{ trivy_environment }}"
+          become: true
+          changed_when: false
+        - name: Fetch the bill of materials
+          ansible.builtin.fetch:
+            src: "{{ scan_dir.path }}/sbom.cdx.json"
+            dest: "{{ evidence_dir }}/sbom.cdx.json"
+            flat: true
+          become: true
+      always:
+        - name: Remove the work folder
+          ansible.builtin.file:
+            path: "{{ scan_dir.path }}"
+            state: absent
+          become: true
+    - name: Look for the work folder
+      ansible.builtin.stat:
+        path: "{{ scan_dir.path }}"
+      register: scan_dir_left
+    - name: Verify the bill of materials and the removal
+      ansible.builtin.assert:
+        that:
+          - not scan_dir_left.stat.exists
+          - (lookup('ansible.builtin.file', evidence_dir ~ '/sbom.cdx.json') | from_json).bomFormat == 'CycloneDX'
+    - name: Write the completion marker
+      ansible.builtin.copy:
+        content: "inventory\n"
+        dest: "{{ evidence_dir }}/inventory.completed"
+        mode: "0600"
+      delegate_to: localhost

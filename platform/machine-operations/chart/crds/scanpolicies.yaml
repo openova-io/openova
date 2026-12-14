@@ -108,6 +108,19 @@ spec:
                   maximum: 50
                   default: 5
                   description: The largest number of targets of one run that are scanned at the same time.
+                triggers:
+                  type: array
+                  maxItems: 2
+                  default: [machine-created]
+                  description: >-
+                    The events that start a run outside the schedule. machine-created starts
+                    one run for a selected machine when it first becomes Active and Enrolled;
+                    patch-finished starts one when a patch run on the machine has finished. An
+                    empty list starts runs from the schedule only.
+                  items:
+                    type: string
+                    enum: [machine-created, patch-finished]
+                  x-kubernetes-list-type: set
             status:
               type: object
               properties:

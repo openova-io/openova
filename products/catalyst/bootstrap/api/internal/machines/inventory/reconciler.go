@@ -598,7 +598,11 @@ func observe(ms *v1alpha1.MachineSource, m *machine, sight source.Sighting, enum
 		st.Addresses = append(st.Addresses, v1alpha1.Address{Type: a.Type, IP: a.IP, MAC: a.MAC, Network: a.Network})
 	}
 	st.Fingerprint = &v1alpha1.Fingerprint{FirmwareUUID: sight.Fingerprint.FirmwareUUID, InstanceUUID: sight.Fingerprint.InstanceUUID, Serial: sight.Fingerprint.Serial, MachineID: sight.Fingerprint.MachineID}
-	st.OS = &v1alpha1.OS{Family: sight.OSFamily, Version: sight.OSVersion, Arch: sight.Arch, Kernel: sight.Kernel}
+	// A source that gives an OS is its writer; one that gives none keeps the OS the
+	// operations controller's facts run wrote (see MachineStatus.OS).
+	if sight.OSFamily != "" || sight.OSVersion != "" || sight.Arch != "" || sight.Kernel != "" {
+		st.OS = &v1alpha1.OS{Family: sight.OSFamily, Version: sight.OSVersion, Arch: sight.Arch, Kernel: sight.Kernel}
+	}
 	st.Shape = nil
 	if sight.Flavor != "" || sight.VCPU != 0 || sight.MemoryMiB != 0 {
 		st.Shape = &v1alpha1.Shape{Flavor: sight.Flavor, VCPU: int32(sight.VCPU), MemoryMiB: int32(sight.MemoryMiB)} // #nosec G115 -- a machine's vCPUs and MiB of memory

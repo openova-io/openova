@@ -10,9 +10,12 @@
 // profile against the target address and ports only, in the Job shape of SSH mode with no
 // SSH session. Task facts, in SSH mode, signs a certificate of its own at OpenBao, opens
 // an SSH session to the target that trusts only the pinned host keys, and reads the
-// target's identity and operating system. Every task writes a
-// completion marker as its last step; the document says completed only when the marker
-// exists, and a run whose collector did not finish stores nothing.
+// target's identity and operating system. Tasks inventory and hardening also run in SSH
+// mode: the session trusts only the pinned host keys, a machine whose identity is not the
+// one of the inventory gives IdentityMismatch and nothing is collected, the scanner runs
+// in a work folder on the machine and the folder is removed before the marker is written.
+// Every task writes a completion marker as its last step; the document says completed
+// only when the marker exists, and a run whose collector did not finish stores nothing.
 package runner
 
 import (
@@ -39,8 +42,8 @@ type Env struct {
 	OscapChroot string // the oscap-chroot program
 	Nuclei      string // the nuclei program
 	Templates   string // the signed Nuclei templates of the image
-	TokenFile   string // facts: the projected service-account token OpenBao logs in with
-	SSHPort     int    // facts: the SSH port of the target; 0 is 22
+	TokenFile   string // SSH mode: the projected service-account token OpenBao logs in with
+	SSHPort     int    // SSH mode: the SSH port of the target; 0 is 22
 }
 
 // The projected service-account token of an SSH-mode Job: the folder the Job mounts it
@@ -123,6 +126,10 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 		t = test(ctx, cfg, env)
 	case cfg.Task == TaskFacts && cfg.Mode == ModeSSH:
 		t = facts(ctx, cfg, env)
+	case cfg.Task == TaskInventory && cfg.Mode == ModeSSH:
+		t = inventorySSH(ctx, cfg, env)
+	case cfg.Task == TaskHardening && cfg.Mode == ModeSSH:
+		t = hardeningSSH(ctx, cfg, env)
 	case cfg.Mode != ModeNode, cfg.Task == TaskTest:
 		t = refused(messageNotSupported + "mode " + cfg.Mode)
 	case cfg.Task == TaskInventory:

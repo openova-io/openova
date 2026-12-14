@@ -72,6 +72,14 @@ const (
 	SourceTypeCloudAccount = "cloud-account"
 )
 
+// SourceReportsOS reports whether a source of type t reports the operating system
+// of its machines, so that its inventory is the writer of a Machine's status.os.
+// Only the Nodes of the cluster do; for the machines of every other source the
+// operations controller's facts run writes it.
+func SourceReportsOS(t string) bool {
+	return t == SourceTypeNodes
+}
+
 // Condition types of a MachineSource.
 const (
 	ConditionReady     = "Ready"
@@ -142,14 +150,22 @@ type SourceRef struct {
 
 // MachineStatus is what the source last reported.
 type MachineStatus struct {
-	Phase             string       `json:"phase,omitempty"`
-	Ownership         string       `json:"ownership,omitempty"`
-	OwnerRef          *OwnerRef    `json:"ownerRef,omitempty"`
-	ProviderID        string       `json:"providerId,omitempty"`
-	DisplayName       string       `json:"displayName,omitempty"`
-	PrimaryAddress    string       `json:"primaryAddress,omitempty"`
-	Addresses         []Address    `json:"addresses,omitempty"`
-	Fingerprint       *Fingerprint `json:"fingerprint,omitempty"`
+	Phase          string       `json:"phase,omitempty"`
+	Ownership      string       `json:"ownership,omitempty"`
+	OwnerRef       *OwnerRef    `json:"ownerRef,omitempty"`
+	ProviderID     string       `json:"providerId,omitempty"`
+	DisplayName    string       `json:"displayName,omitempty"`
+	PrimaryAddress string       `json:"primaryAddress,omitempty"`
+	Addresses      []Address    `json:"addresses,omitempty"`
+	Fingerprint    *Fingerprint `json:"fingerprint,omitempty"`
+	// OS is the operating system of the machine. Its writer depends on the
+	// source (see SourceReportsOS). For a source that reports one (nodes) the
+	// inventory's enumeration writes it. For a source that reports none
+	// (declared, cloud-account) the operations controller writes it from the
+	// os-release its facts run reads, in the same status write and under the
+	// same rules as PinnedFingerprint. The inventory never overwrites or clears
+	// it when its source gives no OS. A scan over SSH does not start while it
+	// is not known: the run waits with the reason OSUnknown.
 	OS                *OS          `json:"os,omitempty"`
 	FirstSeen         *metav1.Time `json:"firstSeen,omitempty"`
 	LastSeen          *metav1.Time `json:"lastSeen,omitempty"`

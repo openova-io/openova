@@ -48,6 +48,24 @@ const (
 	maxMessage              = 1024
 )
 
+// ReasonOSUnknown names why a scan target waits: the operating system of its machine is
+// not known yet. A scan passes the family and the version to the runner, so it does not
+// start with them empty; it waits until the facts run has written status.os (see
+// MachineStatus.OS). The wait is bounded by OSWaitLimit after the run's start, because
+// the scheduler creates the next run whether or not this one is open.
+const (
+	ReasonOSUnknown     = "OSUnknown"
+	MessageOSUnknown    = ReasonOSUnknown + ": the operating system of the machine is not known yet; the scan waits until the facts run has written it"
+	MessageOSNeverKnown = ReasonOSUnknown + ": the operating system of the machine was not known within an hour of the run's start; the scan did not start"
+	OSWaitInterval      = time.Minute
+	OSWaitLimit         = time.Hour
+)
+
+// OSKnown reports whether the Machine's status.os carries both a family and a version.
+func OSKnown(m *v1alpha1.Machine) bool {
+	return m.Status.OS != nil && m.Status.OS.Family != "" && m.Status.OS.Version != ""
+}
+
 // RunReconciler brings one MachineRun to its end. It starts one runner Job per target,
 // at most spec.maxParallel of the policy at a time, reads the result document of every
 // finished Job, writes the hardening report and Machine.status.sbom, and deletes the run
@@ -122,8 +140,11 @@ func SSHEligible(u *unstructured.Unstructured, m *v1alpha1.Machine, clearable bo
 }
 
 // eligible applies the eligibility of the run's kind: SSHEligible for a facts run,
-// Eligible for every other.
+// Eligible or SSHEligible without clearing for a scan run, Eligible for every other.
 func (r *RunReconciler) eligible(ctx context.Context, kind string, u *unstructured.Unstructured, m *v1alpha1.Machine) (bool, error) {
+	if kind == v1alpha1.RunKindScan {
+		return Eligible(u, m) || SSHEligible(u, m, false), nil
+	}
 	if kind != v1alpha1.RunKindFacts {
 		return Eligible(u, m), nil
 	}
@@ -262,6 +283,13 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	for _, t := range run.Status.Targets {
 		if t.Outcome == "" {
 			open++
+		}
+		// A target waiting for its machine's OS is looked at again after OSWaitInterval:
+		// no event of this run's objects tells when the facts run writes it.
+		if t.Outcome == "" && t.JobName == "" && t.Message == MessageOSUnknown {
+			if at := now.Add(OSWaitInterval); wake.IsZero() || at.Before(wake) {
+				wake = at
+			}
 		}
 		begun = begun || t.Outcome != "" || t.JobName != ""
 	}
@@ -438,41 +466,28 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 		if err != nil {
 			return false, err
 		}
-		job := r.Settings.SSHJob(run, m, args)
-		egress, err := r.Settings.Egress(job.Name, m.Status.PrimaryAddress)
-		if err != nil && net.ParseIP(m.Status.PrimaryAddress) == nil {
-			return refuse(MessageNotAnAddress)
+		return r.startSSH(ctx, run, m, t, []Task{{Name: runner.TaskFacts, Args: args}}, at)
+	}
+	// A scan of a machine reached over SSH runs its tasks with the arguments of that mode.
+	ssh := m.Spec.Class != v1alpha1.ClassNode
+	if ssh && r.Settings.OpenBaoAddress == "" {
+		return refuse(MessageSSHNotConfigured)
+	}
+	if !OSKnown(m) {
+		if run.Status.StartedAt != nil && !at.Time.Before(run.Status.StartedAt.Add(OSWaitLimit)) {
+			return refuse(MessageOSNeverKnown)
 		}
-		if err != nil {
-			return false, err
+		t.Message = MessageOSUnknown
+		return false, nil
+	}
+	if t.Message == MessageOSUnknown {
+		t.Message = ""
+	}
+	taskArgs := func(task, profile string, baseline *v1alpha1.HardeningBaseline) ([]string, error) {
+		if ssh {
+			return r.Settings.SSHTaskArgs(task, run, m, profile, baseline)
 		}
-		// The service account takes the pull secrets of mr-node, the account of the
-		// other runner Jobs, so the runner image is pulled as theirs is.
-		sa := r.Settings.SSHServiceAccountObject(m.Namespace)
-		node := &corev1.ServiceAccount{}
-		if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: NodeServiceAccount}, node); err == nil {
-			sa.ImagePullSecrets = node.ImagePullSecrets
-		} else if !apierrors.IsNotFound(err) {
-			return false, err
-		}
-		// The service account first, the policy second: the Pod never runs without the
-		// policy that limits where it may connect. A Job that cannot be made takes its
-		// policy with it.
-		for _, o := range []client.Object{sa, egress, job} {
-			if err := r.Client.Create(ctx, o); err != nil && !apierrors.IsAlreadyExists(err) {
-				if o == job {
-					if derr := r.deleteEgress(ctx, job.Name); derr != nil {
-						return false, fmt.Errorf("create Job %s/%s: %w; %w", job.Namespace, job.Name, err, derr)
-					}
-				}
-				return false, fmt.Errorf("create %T %s/%s: %w", o, o.GetNamespace(), o.GetName(), err)
-			}
-		}
-		if err := r.ownEgress(ctx, job); err != nil {
-			return false, err
-		}
-		t.StartedAt, t.JobName = &at, job.Name
-		return true, nil
+		return r.Settings.TaskArgs(task, run, m, profile, baseline), nil
 	}
 	var tasks []Task
 	for _, profile := range []string{v1alpha1.ProfileInventory, v1alpha1.ProfileHardening} {
@@ -480,7 +495,11 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 			continue
 		}
 		if profile == v1alpha1.ProfileInventory {
-			tasks = append(tasks, Task{Name: runner.TaskInventory, Args: r.Settings.TaskArgs(runner.TaskInventory, run, m, "", nil)})
+			args, err := taskArgs(runner.TaskInventory, "", nil)
+			if err != nil {
+				return false, err
+			}
+			tasks = append(tasks, Task{Name: runner.TaskInventory, Args: args})
 			continue
 		}
 		bu := newObject(v1alpha1.HardeningBaselineKind)
@@ -495,7 +514,11 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 			return false, err
 		}
 		if id := ProfileFor(baseline, m); id != "" {
-			tasks = append(tasks, Task{Name: runner.TaskHardening, Args: r.Settings.TaskArgs(runner.TaskHardening, run, m, id, baseline)})
+			args, err := taskArgs(runner.TaskHardening, id, baseline)
+			if err != nil {
+				return false, err
+			}
+			tasks = append(tasks, Task{Name: runner.TaskHardening, Args: args})
 			continue
 		}
 		res := runner.HardeningResults{ContentRelease: baseline.Spec.Content.Release, Reason: runner.MessageNoProfile}
@@ -509,11 +532,55 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 		t.Outcome, t.FinishedAt = string(runresult.Succeeded), &at
 		return false, nil
 	}
+	if ssh {
+		return r.startSSH(ctx, run, m, t, tasks, at)
+	}
 	job := r.Settings.NodeJob(run, m, tasks)
 	if err := r.Client.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
 		return false, fmt.Errorf("create Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 	t.JobName = job.Name
+	return true, nil
+}
+
+// startSSH creates the Job of the tasks on one machine reached over SSH, with its
+// service account and its egress policy, and reports whether the Job now runs.
+func (r *RunReconciler) startSSH(ctx context.Context, run *v1alpha1.MachineRun, m *v1alpha1.Machine, t *v1alpha1.RunTarget, tasks []Task, at metav1.Time) (bool, error) {
+	job := r.Settings.SSHJob(run, m, tasks)
+	egress, err := r.Settings.Egress(job.Name, m.Status.PrimaryAddress)
+	if err != nil && net.ParseIP(m.Status.PrimaryAddress) == nil {
+		t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), MessageNotAnAddress, &at
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// The service account takes the pull secrets of mr-node, the account of the
+	// other runner Jobs, so the runner image is pulled as theirs is.
+	sa := r.Settings.SSHServiceAccountObject(m.Namespace)
+	node := &corev1.ServiceAccount{}
+	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: NodeServiceAccount}, node); err == nil {
+		sa.ImagePullSecrets = node.ImagePullSecrets
+	} else if !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	// The service account first, the policy second: the Pod never runs without the
+	// policy that limits where it may connect. A Job that cannot be made takes its
+	// policy with it.
+	for _, o := range []client.Object{sa, egress, job} {
+		if err := r.Client.Create(ctx, o); err != nil && !apierrors.IsAlreadyExists(err) {
+			if o == job {
+				if derr := r.deleteEgress(ctx, job.Name); derr != nil {
+					return false, fmt.Errorf("create Job %s/%s: %w; %w", job.Namespace, job.Name, err, derr)
+				}
+			}
+			return false, fmt.Errorf("create %T %s/%s: %w", o, o.GetNamespace(), o.GetName(), err)
+		}
+	}
+	if err := r.ownEgress(ctx, job); err != nil {
+		return false, err
+	}
+	t.StartedAt, t.JobName = &at, job.Name
 	return true, nil
 }
 
@@ -597,7 +664,8 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 	if !gone && !ended {
 		return false, nil
 	}
-	if run.Spec.Kind == v1alpha1.RunKindFacts {
+	// Every Job of the SSH mode, facts or scan, has an egress policy of its own.
+	if run.Spec.Kind == v1alpha1.RunKindFacts || job.Labels["machines.openova.io/mode"] == runner.ModeSSH {
 		if err := r.deleteEgress(ctx, t.JobName); err != nil {
 			return false, err
 		}

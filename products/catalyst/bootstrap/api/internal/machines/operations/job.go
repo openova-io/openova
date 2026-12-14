@@ -135,6 +135,26 @@ func (s Settings) FactsArgs(run *v1alpha1.MachineRun, m *v1alpha1.Machine, clear
 		"--evidence-endpoint=" + s.EvidenceEndpoint, "--evidence-region=" + s.EvidenceRegion, "--evidence-bucket=" + s.EvidenceBucket,
 		"--evidence-prefix=" + m.Namespace + "/" + m.Name + "/" + run.Name + "/",
 	}
+	return identityArgs(args, m, clearing)
+}
+
+// SSHTaskArgs are the arguments of the runner for the task inventory or hardening on one
+// machine reached over SSH: those of TaskArgs in the mode ssh, with OpenBao, the host
+// keys pinned on the Machine and the fingerprint the inventory knows. The runner refuses
+// a machine without pinned keys and collects nothing from one whose identifiers differ.
+func (s Settings) SSHTaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Machine, profile string, baseline *v1alpha1.HardeningBaseline) ([]string, error) {
+	args := s.TaskArgs(task, run, m, profile, baseline)
+	for i, a := range args {
+		if a == "--mode="+runner.ModeNode {
+			args[i] = "--mode=" + runner.ModeSSH
+		}
+	}
+	return identityArgs(append(args, "--openbao-address="+s.OpenBaoAddress), m, false)
+}
+
+// identityArgs adds the host keys pinned on the Machine, unless the run is a clearing
+// run, and the fingerprint the inventory knows.
+func identityArgs(args []string, m *v1alpha1.Machine, clearing bool) ([]string, error) {
 	if len(m.Status.HostKeys) > 0 && !clearing {
 		pins := make([]runresult.HostKey, 0, len(m.Status.HostKeys))
 		for _, k := range m.Status.HostKeys {
@@ -170,13 +190,14 @@ func (s Settings) SSHServiceAccountObject(machineNamespace string) *corev1.Servi
 	}
 }
 
-// SSHJob builds the Job of the task facts on one machine reached over SSH: one container
-// as a user other than root with a read-only root file system, under the service account
-// of the machine's namespace, whose projected token (audience openbao) is the runner's
-// only credential for OpenBao. It gets no token of the Kubernetes API, a memory volume of
-// its own as the work folder and the evidence binding as a CSI volume. The policy of
-// Egress lets it reach the machine, OpenBao, the evidence store and DNS only.
-func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, args []string) *batchv1.Job {
+// SSHJob builds the Job of one run on one machine reached over SSH: one container per
+// task, each as a user other than root with a read-only root file system, under the
+// service account of the machine's namespace, whose projected token (audience openbao)
+// is the runner's only credential for OpenBao. It gets no token of the Kubernetes API, a
+// memory volume per task as the work folder and the evidence binding as a CSI volume.
+// The policy of Egress lets it reach the machine, OpenBao, the evidence store and DNS
+// only.
+func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []Task) *batchv1.Job {
 	no, yes, user := false, true, int64(SSHRunAsUser)
 	backoff, deadline, ttl, life := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds), int64(TokenSeconds)
 	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", "machines.openova.io/mode": runner.ModeSSH, LabelManagedBy: ManagedBy}
@@ -189,7 +210,6 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, args []s
 		SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user, FSGroup: &user,
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 		Volumes: []corev1.Volume{
-			{Name: "work-" + runner.TaskFacts, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
 			{Name: "evidence-store", VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
 				Driver: "secrets-store.csi.k8s.io", ReadOnly: &yes,
 				VolumeAttributes: map[string]string{"secretProviderClass": EvidenceProviderClass},
@@ -198,18 +218,21 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, args []s
 				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: TokenAudience, ExpirationSeconds: &life, Path: runner.TokenName},
 			}}}}},
 		},
-		Containers: []corev1.Container{{
-			Name: runner.TaskFacts, Image: s.RunnerImage, Args: args,
+	}
+	for _, t := range tasks {
+		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "work-" + t.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
+		pod.Containers = append(pod.Containers, corev1.Container{
+			Name: t.Name, Image: s.RunnerImage, Args: t.Args,
 			Resources:              requests(NodeTaskCPU, NodeTaskMemory),
 			TerminationMessagePath: corev1.TerminationMessagePathDefault,
 			SecurityContext: &corev1.SecurityContext{ReadOnlyRootFilesystem: &yes, AllowPrivilegeEscalation: &no,
 				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 			VolumeMounts: []corev1.VolumeMount{
-				{Name: "work-" + runner.TaskFacts, MountPath: WorkMountPath},
+				{Name: "work-" + t.Name, MountPath: WorkMountPath},
 				{Name: "evidence-store", MountPath: EvidenceMountPath, ReadOnly: true},
 				{Name: "openbao-token", MountPath: IdentityMountPath, ReadOnly: true},
 			},
-		}},
+		})
 	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: JobName(run.Namespace+"/"+run.Name, m.Namespace+"/"+m.Name), Namespace: s.JobNamespace, Labels: labels, Annotations: annotations},
