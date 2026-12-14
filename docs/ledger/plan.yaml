@@ -41798,6 +41798,7 @@ packages:
   - docs/contracts/C9-mutating-routes.yaml
   - docs/ledger/plan/done/AIP-245.yaml
   - docs/ledger/plan/found/AIP-245.md
+  - products/agenity/chart/Chart.yaml
   - products/agents-service-management/README.md
   - products/agents-service-management/blueprint.yaml
   - products/agents-service-management/chart/Chart.yaml
