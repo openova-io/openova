@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T15:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-14T15:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -326,6 +326,7 @@ flowchart LR
 | 2026-12-14T10:42 | [#10566](https://github.com/openova-io/openova/pull/10566) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:35 | [#10565](https://github.com/openova-io/openova/pull/10565) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:25 | [#10564](https://github.com/openova-io/openova/pull/10564) | #7087 | docs(ledger): plan update |
+| 2026-12-14T15:16 | [#10563](https://github.com/openova-io/openova/pull/10563) | #10560 | feat(access): an SSH target names a Machine by ssh.machineRe |
 | 2026-12-14T10:06 | [#10559](https://github.com/openova-io/openova/pull/10559) | #7087 | docs(ledger): plan update |
 | 2026-12-14T09:13 | [#10558](https://github.com/openova-io/openova/pull/10558) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:15 | [#10557](https://github.com/openova-io/openova/pull/10557) | #10556 | fix(openbao): a workload signs with its own transit keys and |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T06:06 | [#10549](https://github.com/openova-io/openova/pull/10549) | #7087 | docs(ledger): plan update |
 | 2026-12-14T13:18 | [#10548](https://github.com/openova-io/openova/pull/10548) | #10550 | feat(access): act on review findings by ending or holding th |
 | 2026-12-14T05:52 | [#10547](https://github.com/openova-io/openova/pull/10547) | #7087 | docs(ledger): plan update |
-| 2026-12-14T05:26 | [#10546](https://github.com/openova-io/openova/pull/10546) | #7087 | docs(ledger): plan update |
 
 ---
 
