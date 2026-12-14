@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T12:30:08Z` |
+| Last refreshed | `2026-12-14T12:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:20 | [#10573](https://github.com/openova-io/openova/pull/10573) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:16 | [#10572](https://github.com/openova-io/openova/pull/10572) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:25 | [#10570](https://github.com/openova-io/openova/pull/10570) | fix(virtual-machine): a machine accepts a certificate of the |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T03:37 | [#10536](https://github.com/openova-io/openova/pull/10536) | #7087 | docs(ledger): plan update |
 | 2026-12-14T03:22 | [#10535](https://github.com/openova-io/openova/pull/10535) | #7087 | docs(ledger): plan update |
 | 2026-12-14T08:00 | [#10534](https://github.com/openova-io/openova/pull/10534) | #10533 | feat(agents): the fixer proposes a fix as a pull request on  |
-| 2026-12-14T03:00 | [#10532](https://github.com/openova-io/openova/pull/10532) | #7087 | docs(ledger): plan update |
 
 ---
 
