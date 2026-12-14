@@ -13,13 +13,19 @@
 # `{` and `\` out of every value of both). The module names a disk's size
 # size_gib, so the JSON of the data disks has the key sizeGiB replaced; a
 # disk name cannot hold that text. The implementation is native, the key of
-# refs in the image catalogue. The variable files are the module's, in its
-# order: the image catalogue (ConfigMap machine-images of the machine's
-# namespace, schema infra/providers/_contract/machine-images.schema.json),
-# the facts, the bootstrap module's secret inputs (the cloud credential),
-# inputs and the access (ConfigMap machine-access, the public keys of the SSH
-# CA of OpenBao the machine controller publishes, which the first boot
-# trusts for the machine runner). When the machine names spec.userDataSecretRef, the value of that
+# refs in the image catalogue. The image's data comes from the machine
+# alone: the code that writes the machine resolved spec.image against the
+# catalogue (schema infra/providers/_contract/machine-images.schema.json) and
+# wrote the entry in spec.resolvedImage, so machine_images is a one-entry
+# catalogue, spec.image to that entry, as JSON (the definition's patterns keep
+# `"`, `\`, `$`, `{` and `}` out of every value), and nothing is read from a
+# catalogue in the machine's namespace. A machine without resolvedImage
+# composes an empty catalogue: the module refuses its image. The variable
+# files are the module's, in its order: the facts, the bootstrap module's
+# secret inputs (the cloud credential), inputs and the access (ConfigMap
+# machine-access, the public keys of the SSH CA of OpenBao the machine
+# controller publishes, which the first boot trusts for the machine runner).
+# When the machine names spec.userDataSecretRef, the value of that
 # key of that Secret of the machine's own namespace, raw cloud-config, is the
 # one environment variable TF_VAR_user_data of the Workspace (env[0] by
 # secretKeyRef): never an inline variable, never a variable file, so the
@@ -88,12 +94,9 @@ spec:
                       value: "[]"
                     - key: implementation
                       value: native
+                    - key: machine_images
+                      value: "{}"
                   varFiles:
-                    - source: ConfigMapKey
-                      format: JSON
-                      configMapKeyRef:
-                        name: machine-images
-                        key: machine-images.auto.tfvars.json
                     - source: ConfigMapKey
                       format: JSON
                       configMapKeyRef:
@@ -184,6 +187,19 @@ spec:
                     string:
                       type: Convert
                       convert: ToJson
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: spec.image
+                    - fromFieldPath: spec.resolvedImage.refs.native
+                    - fromFieldPath: spec.resolvedImage.osFamily
+                    - fromFieldPath: spec.resolvedImage.osVersion
+                    - fromFieldPath: spec.resolvedImage.arch
+                    - fromFieldPath: spec.resolvedImage.defaultUser
+                  strategy: string
+                  string:
+                    fmt: '{"%s":{"refs":{"native":"%s"},"os_family":"%s","os_version":"%s","arch":"%s","default_user":"%s"}}'
+                toFieldPath: spec.forProvider.vars[12].value
               - type: FromCompositeFieldPath
                 fromFieldPath: spec.userDataSecretRef
                 toFieldPath: spec.forProvider.env[0].secretKeyRef

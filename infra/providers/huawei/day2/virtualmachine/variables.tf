@@ -1,7 +1,8 @@
 # The inputs of the unit module virtualmachine of the Huawei pack, by source:
-# the machine's values (spec.forProvider.vars), the image catalogue (ConfigMap
-# catalyst-infra/machine-images), the facts, and the bootstrap module's secret
-# inputs (the cloud credential) and inputs. The credential and the start-up
+# the machine's values (spec.forProvider.vars, among them the machine's image
+# entry, which the Composition takes from the machine's spec.resolvedImage),
+# the facts, and the bootstrap module's secret inputs (the cloud credential)
+# and inputs. The credential and the start-up
 # data user_data (from the Secret the machine names) are sensitive.
 # A key no variable declares is ignored with a warning. The checks that span
 # variables (the image, the region, the zone) are preconditions of the server.
@@ -150,7 +151,7 @@ variable "implementation" {
   description = "Name of the implementation whose image reference the server boots, the key of refs in the image catalogue: native."
 }
 
-# ── The image catalogue (ConfigMap catalyst-infra/machine-images) ────────────
+# ── The machine's image entry (spec.resolvedImage, as a one-entry catalogue) ──
 
 variable "machine_images" {
   type = map(object({
@@ -160,7 +161,7 @@ variable "machine_images" {
     arch         = string
     default_user = string
   }))
-  description = "The image catalogue: image name to its references by implementation and its description. The server boots machine_images[image].refs[implementation], an image identifier of the cloud."
+  description = "The machine's image entry as a one-entry image catalogue: image name to its references by implementation and its description. The Composition builds it from the machine's spec.image and spec.resolvedImage, the catalogue's entry the code that writes the machine resolved when it wrote it; a machine without that entry composes an empty map. The server boots machine_images[image].refs[implementation], an image identifier of the cloud."
 }
 
 # ── The facts (ConfigMap catalyst-infra/infrastructure-facts) ─────────────────

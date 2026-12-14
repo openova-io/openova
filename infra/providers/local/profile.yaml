@@ -18,8 +18,8 @@ spec:
   compute:
     image: catalyst-local-machine
     flavors:
-      - {name: small, vcpu: 2, memoryGiB: 4, roles: [control-plane, worker]}
-      - {name: medium, vcpu: 4, memoryGiB: 8, roles: [control-plane, worker]}
+      - {name: small, vcpu: 2, memoryGiB: 4, roles: [control-plane, worker, virtual-machine]}
+      - {name: medium, vcpu: 4, memoryGiB: 8, roles: [control-plane, worker, virtual-machine]}
     defaults: {controlPlaneFlavor: medium, workerFlavor: small}
   storage: {defaultClass: local-path, driver: rancher.io/local-path}
   objectStorage: {checksumAlgorithm: ""}

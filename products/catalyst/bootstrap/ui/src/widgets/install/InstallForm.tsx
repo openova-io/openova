@@ -37,6 +37,7 @@ import type {
 
 import type { CatalogItem } from '@/lib/catalog.api'
 import { buildUiSchema, extractConfigSchema } from './installFormSchema'
+import { MachineFlavorWidget, MachineImageWidget } from '@/pages/sovereign/cloud-list/virtual-machine/pickers'
 
 /* ── Custom widgets ──────────────────────────────────────────────── */
 
@@ -148,6 +149,8 @@ const installFormWidgets: RegistryWidgetsType = {
   DomainPickerWidget,
   ApplicationRefWidget,
   SecretRefWidget,
+  MachineImageWidget,
+  MachineFlavorWidget,
 }
 
 /* ── Public component ────────────────────────────────────────────── */

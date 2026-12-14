@@ -51,6 +51,10 @@ type Deps struct {
 	ClusterID string        // the cache's identifier of the cluster that applies the intent
 	FQDN      string        // this Sovereign's FQDN
 	SyncWait  time.Duration // CATALYST_INTENT_SYNC_WAIT, default 15s
+	// MachineFlavors returns the flavors a virtual machine may take (the cloud profile's flavors of role
+	// virtual-machine). Nil refuses the create of a virtual machine and an edit that changes its flavor,
+	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.
+	MachineFlavors func(ctx context.Context) ([]string, error)
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is

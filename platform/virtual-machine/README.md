@@ -37,7 +37,8 @@ without both fails.
 | Value | Default | Meaning |
 |---|---|---|
 | `flavor` | required | Flavor of the machine; a change resizes it |
-| `image` | required | Key of the image catalogue, ConfigMap `machine-images` of the namespace |
+| `image` | required | Name of an image of the Sovereign's image catalogue |
+| `resolvedImage` | `{}` | The catalogue's entry for `image`; the install and edit routes write it and ignore a User's value |
 | `stateless` | `false` | The machine may be destroyed and recreated from a new image |
 | `powerState` | `Running` | `Running` or `Stopped` |
 | `zone` | `""` | Availability zone; empty is the region's. Fixed at creation |
@@ -88,8 +89,15 @@ A change of region is not a value: the edit route refuses it (below).
   machine is made, so the Application's HelmRelease waits for the VirtualMachine within the
   release's timeout and install retries. A machine slower than that timeout is unproven
   ([`docs/ledger/plan/found/INF-240.md`](../../docs/ledger/plan/found/INF-240.md)).
-- **What the namespace must hold.** The pack's Composition reads the image catalogue
-  (`machine-images`), the region's facts (`infrastructure-facts`) and the base inputs
+- **The image.** The install and edit routes resolve `image` against the Sovereign's image catalogue
+  when they write the Application and write the entry as `resolvedImage` beside it: an unknown name
+  answers HTTP 422 and nothing is written, and a machine keeps the image data it was created with.
+  The Composition boots `resolvedImage.refs.native` and reads no catalogue. An Application written
+  before the routes wrote `resolvedImage` holds none, and the definition now requires it, so the
+  definition refuses its next upgrade at admission until the record is edited once: that edit resolves
+  the image the record already names and writes the entry, which the definition admits on a stored
+  machine that had none.
+- **What the namespace must hold.** The pack's Composition reads the region's facts (`infrastructure-facts`) and the base inputs
   (`sovereign-base-inputs`) from ConfigMaps of the machine's own namespace, on Huawei also the Secret
   `sovereign-base-secret-inputs`, and the start-up data from the Secret that `userDataSecretRef` names
   there.

@@ -37,7 +37,10 @@ and a wrong one fails the render (0, false or "" included). The values read: fla
 openova.application, openova.application.name, stateless, deletionProtection, powerState, zone,
 rootDiskGiB, dataDisks, dataDisks[], dataDisks[].name, dataDisks[].sizeGiB, privateAddress, ingress,
 ingress[], ingress[].protocol, ingress[].port, ingress[].from, userDataSecretRef, userDataSecretRef.name,
-userDataSecretRef.key (tests/render.sh F: each with 0, false and ""; R6: a list or a string for a map).
+userDataSecretRef.key, resolvedImage, resolvedImage.refs, resolvedImage.refs.native, resolvedImage.osFamily,
+resolvedImage.osVersion, resolvedImage.arch, resolvedImage.defaultUser (tests/render.sh F: each with 0, false
+and ""; R6: a list or a string for a map). resolvedImage is the image catalogue's entry the install and edit
+routes write beside image; the render passes it on and reads no catalogue.
 */ -}}
 {{- define "virtualMachine.machine" -}}
 {{- $v := .Values }}
@@ -117,6 +120,22 @@ values file (.github/workflows/blueprint-release.yaml lines 651-657); this branc
 {{- $rules = append $rules (dict "protocol" $protocol "port" $port "from" $from) }}
 {{- end }}
 {{- $spec := dict "flavor" $flavor "image" $image "stateless" $stateless "powerState" $power "zone" $zone "rootDisk" (dict "sizeGiB" $root) "dataDisks" $disks "network" (dict "privateAddress" $address "ingress" $rules) }}
+{{- $resolved := dict }}
+{{- if hasKey $v "resolvedImage" }}{{ $resolved = $v.resolvedImage }}{{ end }}
+{{- if not (kindIs "map" $resolved) }}{{ fail "bp-virtual-machine: resolvedImage is not a map" }}{{ end }}
+{{- /* Empty is a machine the install route has not resolved: the definition refuses it at admission, which names the field. */}}
+{{- if $resolved }}
+{{- if not (kindIs "map" $resolved.refs) }}{{ fail "bp-virtual-machine: resolvedImage.refs is not a map" }}{{ end }}
+{{- $native := include "virtualMachine.string" (dict "at" "resolvedImage.refs.native" "v" $resolved.refs.native) }}
+{{- if or (gt (len $native) 255) (not (regexMatch "^[A-Za-z0-9][-A-Za-z0-9._:/@+]*$" $native)) }}{{ fail (printf "bp-virtual-machine: resolvedImage.refs.native %q is not an image reference" $native) }}{{ end }}
+{{- $out := dict "refs" (dict "native" $native) }}
+{{- range $k := list "osFamily" "osVersion" "arch" "defaultUser" }}
+{{- $f := include "virtualMachine.string" (dict "at" (printf "resolvedImage.%s" $k) "v" (index $resolved $k)) }}
+{{- if or (gt (len $f) 63) (not (regexMatch "^[A-Za-z0-9_][-A-Za-z0-9._]*$" $f)) }}{{ fail (printf "bp-virtual-machine: resolvedImage.%s %q is not a name of at most 63 characters" $k $f) }}{{ end }}
+{{- $_ := set $out $k $f }}
+{{- end }}
+{{- $_ := set $spec "resolvedImage" $out }}
+{{- end }}
 {{- $ref := dict }}
 {{- if hasKey $v "userDataSecretRef" }}{{ $ref = $v.userDataSecretRef }}{{ end }}
 {{- if not (kindIs "map" $ref) }}{{ fail "bp-virtual-machine: userDataSecretRef is not a map" }}{{ end }}

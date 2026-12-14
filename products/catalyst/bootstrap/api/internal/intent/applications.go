@@ -256,8 +256,9 @@ func stamped(obj *unstructured.Unstructured, changeID string) *unstructured.Unst
 // gave it, and the instance id the create mints (spec.instanceId, wherever obj carries it) the one of stored; the
 // caller sets neither. Both records are then stamped as one change stamps a file (stamped) and put in the canonical
 // form of a file (Serialize). The whole record is compared, every field, so a field the record gains later is
-// compared without a list that names it.
-func SameRecord(stored, obj *unstructured.Unstructured) bool {
+// compared without a list that names it. A virtual machine (d's cache tells one) takes the resolved image stored holds,
+// as the writer keeps it.
+func SameRecord(d Deps, stored, obj *unstructured.Unstructured) bool {
 	if stored == nil || obj == nil {
 		return false
 	}
@@ -269,6 +270,9 @@ func SameRecord(stored, obj *unstructured.Unstructured) bool {
 	resolved, ok := asStored(obj.Object, stored.Object, given).(map[string]interface{})
 	if !ok {
 		return false
+	}
+	if isVirtualMachine(d, obj) {
+		sameResolvedImage(resolved, stored.Object)
 	}
 	a, err := Serialize(stamped(stored, ""))
 	if err != nil {
@@ -352,6 +356,9 @@ func createFiles(ctx context.Context, d Deps, ep *epochs, objs []*unstructured.U
 			}
 		}
 		o = &unstructured.Unstructured{Object: ep.assign(o.Object).(map[string]interface{})}
+		if err := resolveMachine(ctx, d, o, nil); err != nil {
+			return nil, nil, err
+		}
 		if err := check(d, o); err != nil {
 			return nil, nil, err
 		}
@@ -492,7 +499,11 @@ func editFile(ctx context.Context, d Deps, org, name string, mutate func(*unstru
 	if !ok {
 		return nil, "", fmt.Errorf("intent: %s of %s/%s holds no object", path, repo.Owner, repo.Name)
 	}
+	old := obj.DeepCopy()
 	if err := mutate(obj); err != nil {
+		return nil, "", err
+	}
+	if err := resolveMachine(ctx, d, obj, old); err != nil {
 		return nil, "", err
 	}
 	if err := check(d, obj); err != nil {
@@ -696,6 +707,10 @@ func Refusal(err error) (int, map[string]any) {
 		status, code = http.StatusServiceUnavailable, "git-unavailable"
 	case errors.Is(err, ErrBlueprintSchema):
 		status, code = http.StatusBadGateway, "blueprint-schema-malformed"
+	case errors.Is(err, ErrMachineImages):
+		status, code = http.StatusServiceUnavailable, "machine-images-unusable"
+	case errors.Is(err, ErrCloudProfile):
+		status, code = http.StatusServiceUnavailable, "cloud-profile-unreadable"
 	}
 	body["error"] = code
 	return status, body

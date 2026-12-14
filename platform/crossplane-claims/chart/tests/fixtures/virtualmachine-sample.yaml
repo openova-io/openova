@@ -1,7 +1,8 @@
 # VirtualMachine sample fixture (contract C6, INF-230): one stateful machine
 # with a data disk, a fixed address and one inbound rule, as the chart of
 # bp-virtual-machine renders it in its Application's namespace. The image is a
-# key of the image catalogue, ConfigMap machine-images of that namespace.
+# name of the image catalogue and resolvedImage its entry, which the install
+# route writes beside the name; the machine boots resolvedImage.refs.native.
 apiVersion: compose.openova.io/v1alpha1
 kind: VirtualMachine
 metadata:
@@ -14,6 +15,13 @@ metadata:
 spec:
   flavor: s6.large.2
   image: ubuntu-24.04
+  resolvedImage:
+    refs:
+      native: img-ubuntu-2404
+    osFamily: linux
+    osVersion: "24.04"
+    arch: x86_64
+    defaultUser: ubuntu
   zone: ""
   rootDisk:
     sizeGiB: 40

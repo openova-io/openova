@@ -1010,14 +1010,14 @@ func TestINFG03Image(t *testing.T) {
 // TestINFG03Composition holds what the walk does not read of the two
 // Compositions virtualmachine-native: the Workspace each makes of a
 // VirtualMachine, its variable files, that every field of the machine reaches
-// the module variable of its name, that every variable the module requires
-// has a value, that the fields of a data disk and of an ingress rule are the
-// attributes of the module's objects, and that the start-up data reaches the
-// module's sensitive user_data only from the Secret the machine names, as a
-// variable file: never inline, and no file without a reference. It holds the
-// two templates too.
+// the module variable of its name, that the image's entry reaches the module's
+// machine_images from the machine's resolvedImage alone, that every variable
+// the module requires has a value, that the fields of a data disk and of an
+// ingress rule are the attributes of the module's objects, and that the
+// start-up data reaches the module's sensitive user_data only from the Secret
+// the machine names, as a variable file: never inline, and no file without a
+// reference. It holds the two templates too.
 func TestINFG03Composition(t *testing.T) {
-	images := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "machine-images", "key": "machine-images.auto.tfvars.json"}}
 	facts := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "infrastructure-facts", "key": "facts.auto.tfvars.json"}}
 	secret := map[string]any{"source": "SecretKey", "format": "JSON", "secretKeyRef": map[string]any{"name": "sovereign-base-secret-inputs", "key": "secret.auto.tfvars.json"}}
 	inputs := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "sovereign-base-inputs", "key": "inputs.auto.tfvars.json"}}
@@ -1025,11 +1025,27 @@ func TestINFG03Composition(t *testing.T) {
 	toJSON := []any{map[string]any{"type": "string", "string": map[string]any{"type": "Convert", "convert": "ToJson"}}}
 	toString := []any{map[string]any{"type": "convert", "convert": map[string]any{"toType": "string"}}}
 	disks := []any{toJSON[0], map[string]any{"type": "string", "string": map[string]any{"type": "Replace", "replace": map[string]any{"search": `"sizeGiB":`, "replace": `"size_gib":`}}}}
-	// The field of the machine each module variable takes, its value before
-	// the patch, and the transform of the patch; no field: no patch.
+	// The machine's image entry as a one-entry catalogue, of the image's name
+	// and its resolvedImage.
+	fromField := func(paths ...string) []any {
+		out := []any{}
+		for _, p := range paths {
+			out = append(out, map[string]any{"fromFieldPath": p})
+		}
+		return out
+	}
+	imageEntry := map[string]any{
+		"variables": fromField("spec.image", "spec.resolvedImage.refs.native", "spec.resolvedImage.osFamily", "spec.resolvedImage.osVersion", "spec.resolvedImage.arch", "spec.resolvedImage.defaultUser"),
+		"strategy":  "string",
+		"string":    map[string]any{"fmt": `{"%s":{"refs":{"native":"%s"},"os_family":"%s","os_version":"%s","arch":"%s","default_user":"%s"}}`},
+	}
+	// The field of the machine each module variable takes (or the fields it
+	// combines), its value before the patch, and the transform of the patch;
+	// no field: no patch.
 	fields := map[string]struct {
 		from, initial string
 		transforms    []any
+		combine       map[string]any
 	}{
 		"machine_name":      {from: "metadata.name"},
 		"machine_namespace": {from: "metadata.namespace"},
@@ -1043,12 +1059,13 @@ func TestINFG03Composition(t *testing.T) {
 		"private_address":   {from: "spec.network.privateAddress"},
 		"ingress":           {from: "spec.network.ingress", initial: "[]", transforms: toJSON},
 		"implementation":    {initial: "native"},
+		"machine_images":    {initial: "{}", combine: imageEntry},
 	}
 	outputs := map[string]string{"cloud_id": "status.cloudId", "provider_id": "status.providerId", "private_address": "status.privateAddress", "power_state": "status.powerState"}
 	// The variables the variable files give, by pack.
 	fromFiles := map[string][]string{
-		"local":  {"machine_images", "region_code", "network_ids_json", "name_prefix", "ssh_ca_public_keys"},
-		"huawei": {"machine_images", "region_code", "subnet_ids_json", "security_group_ids_json", "name_prefix", "regions", "huawei_access_key", "huawei_secret_key", "huawei_project_id", "ssh_ca_public_keys"},
+		"local":  {"region_code", "network_ids_json", "name_prefix", "ssh_ca_public_keys"},
+		"huawei": {"region_code", "subnet_ids_json", "security_group_ids_json", "name_prefix", "regions", "huawei_access_key", "huawei_secret_key", "huawei_project_id", "ssh_ca_public_keys"},
 	}
 	same := func(a, b any) bool { return string(g04JSON(t, a)) == string(g04JSON(t, b)) }
 	variableRE := regexp.MustCompile(`(?m)^variable "([a-z0-9_]+)" \{\n((?:.*\n)*?)\}\n`)
@@ -1087,7 +1104,7 @@ func TestINFG03Composition(t *testing.T) {
 	if !same(lists, map[string][]string{"data_disks": {"name", "size_gib"}, "ingress": {"from", "port", "protocol"}}) {
 		t.Errorf("the items of the definition's lists are %v", lists)
 	}
-	for pack, files := range map[string][]any{"local": {images, facts, inputs, access}, "huawei": {images, facts, secret, inputs, access}} {
+	for pack, files := range map[string][]any{"local": {facts, inputs, access}, "huawei": {facts, secret, inputs, access}} {
 		t.Run(pack, func(t *testing.T) {
 			file := filepath.Join(cldG04Repo, "clusters", "_template", "providers", pack, "compositions", "virtualmachine-native.yaml")
 			b, err := os.ReadFile(filepath.Clean(file))
@@ -1259,6 +1276,17 @@ func TestINFG03Composition(t *testing.T) {
 						t.Errorf("patch %d writes %s, the variable %q, from %s with transforms %s; want from %q with %s", i, to, key, from, g04JSON(t, p.Get("transforms")), f.from, g04JSON(t, f.transforms))
 					}
 					seen[key]++
+				case p.Str("type") == "CombineFromComposite" && m != nil:
+					n, _ := strconv.Atoi(m[1])
+					key := ""
+					if n < len(vars) {
+						key = vars[n].Str("key")
+					}
+					f, ok := fields[key]
+					if !ok || f.combine == nil || !same(p.Get("combine"), f.combine) || p.Get("transforms") != nil {
+						t.Errorf("patch %d writes %s, the variable %q, from %s; want the combine %s", i, to, key, g04JSON(t, p.Get("combine")), g04JSON(t, f.combine))
+					}
+					seen[key]++
 				case p.Str("type") == "FromCompositeFieldPath" && from == "metadata.name" && to == "metadata.name" && p.Get("transforms") == nil:
 					seen["name"]++
 				case p.Str("type") == "CombineFromComposite" && to == "metadata.annotations[crossplane.io/external-name]" &&
@@ -1273,7 +1301,7 @@ func TestINFG03Composition(t *testing.T) {
 			}
 			want := []string{"name", "external-name", "user-data secretKeyRef", "user-data env name"}
 			for k, f := range fields {
-				if f.from != "" {
+				if f.from != "" || f.combine != nil {
 					want = append(want, k)
 				}
 			}
@@ -1293,15 +1321,125 @@ func TestINFG03Composition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			filled := strings.NewReplacer("__NAME__", "m", "__FLAVOR__", "f", "__IMAGE__", "i", "__ZONE__", "").Replace(string(tb))
+			filled := strings.NewReplacer("__NAME__", "m", "__FLAVOR__", "f", "__IMAGE__", "i", "__ZONE__", "", "__IMAGE_REF__", "r",
+				"__OS_FAMILY__", "o", "__OS_VERSION__", "v", "__ARCH__", "a", "__DEFAULT_USER__", "u").Replace(string(tb))
 			machine, err := bornLocalYAML([]byte(filled))
 			if err != nil {
 				t.Fatalf("the %s template: %v", pack, err)
 			}
 			wantVM := map[string]any{"apiVersion": "compose.openova.io/v1alpha1", "kind": "VirtualMachine", "metadata": map[string]any{"name": "m", "namespace": "catalyst-infra"},
-				"spec": map[string]any{"flavor": "f", "image": "i", "zone": "", "rootDisk": map[string]any{"sizeGiB": "40"}, "dataDisks": []any{}, "network": map[string]any{"privateAddress": "", "ingress": []any{}}}}
+				"spec": map[string]any{"flavor": "f", "image": "i", "zone": "", "rootDisk": map[string]any{"sizeGiB": "40"}, "dataDisks": []any{}, "network": map[string]any{"privateAddress": "", "ingress": []any{}},
+					"resolvedImage": map[string]any{"refs": map[string]any{"native": "r"}, "osFamily": "o", "osVersion": "v", "arch": "a", "defaultUser": "u"}}}
 			if !same(machine, wantVM) {
 				t.Errorf("the %s template fills to %s; want %s", pack, g04JSON(t, machine), g04JSON(t, wantVM))
+			}
+		})
+	}
+}
+
+// TestINFG03ImageFromSpec renders, for each pack, the module's machine_images
+// of a machine in a namespace other than catalyst-infra: the image's entry
+// comes from the machine's spec (its image name and resolvedImage), so the
+// module finds the name and the reference of its implementation, and the
+// Composition reads no image catalogue: no variable file and no patch names
+// the ConfigMap machine-images. A machine without resolvedImage (the
+// definition refuses one) leaves the base value, an empty catalogue, which the
+// module refuses as an unknown image.
+func TestINFG03ImageFromSpec(t *testing.T) {
+	machine := func(resolved bool) kube.Object {
+		spec := map[string]any{"flavor": "f", "image": "ubuntu-24", "rootDisk": map[string]any{"sizeGiB": 40}}
+		if resolved {
+			spec["resolvedImage"] = map[string]any{"refs": map[string]any{"native": "img-0001"}, "osFamily": "ubuntu", "osVersion": "24.04", "arch": "x86_64", "defaultUser": "cloud-admin"}
+		}
+		return kube.Object{"apiVersion": "compose.openova.io/v1alpha1", "kind": "VirtualMachine", "metadata": map[string]any{"name": "m", "namespace": "shop"}, "spec": spec}
+	}
+	for _, pack := range []string{"huawei", "local"} {
+		t.Run(pack, func(t *testing.T) {
+			file := filepath.Join(cldG04Repo, "clusters", "_template", "providers", pack, "compositions", "virtualmachine-native.yaml")
+			b, err := os.ReadFile(filepath.Clean(file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The schema of the catalogue's entries may be named; the
+			// ConfigMap may not.
+			if strings.Contains(strings.ReplaceAll(string(b), "machine-images.schema.json", ""), "machine-images") {
+				t.Errorf("%s names the ConfigMap machine-images", file)
+			}
+			tree, err := bornLocalYAML(b)
+			if err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			steps := kube.Object(tree.(map[string]any)).Objects("spec", "pipeline")
+			if len(steps) != 1 {
+				t.Fatalf("%d pipeline steps; want 1", len(steps))
+			}
+			resources := steps[0].Objects("input", "resources")
+			if len(resources) != 1 {
+				t.Fatalf("%d resources; want 1", len(resources))
+			}
+			base := kube.Object(resources[0].Get("base").(map[string]any))
+			for _, f := range base.Objects("spec", "forProvider", "varFiles") {
+				if f.Str("configMapKeyRef", "name") == "machine-images" || f.Str("secretKeyRef", "name") == "machine-images" {
+					t.Errorf("a variable file reads the image catalogue: %s", g04JSON(t, f))
+				}
+			}
+			vars := base.Objects("spec", "forProvider", "vars")
+			at, implementation := -1, ""
+			for i, v := range vars {
+				switch v.Str("key") {
+				case "machine_images":
+					at = i
+				case "implementation":
+					implementation = v.Str("value")
+				}
+			}
+			if at < 0 || implementation == "" {
+				t.Fatalf("the Workspace has no variable machine_images or implementation: %s", g04JSON(t, vars))
+			}
+			// render is the value of machine_images the Composition gives the
+			// machine m: the base value, then each patch that writes it, a
+			// combine skipped when a variable is absent.
+			render := func(m kube.Object) string {
+				value := vars[at].Str("value")
+				for _, p := range resources[0].Objects("patches") {
+					if p.Str("toFieldPath") != fmt.Sprintf("spec.forProvider.vars[%d].value", at) {
+						continue
+					}
+					if p.Str("type") != "CombineFromComposite" || p.Str("combine", "strategy") != "string" || p.Get("transforms") != nil {
+						t.Fatalf("machine_images is written by a patch other than a string combine: %s", g04JSON(t, p))
+					}
+					args := []any{}
+					for _, v := range p.Objects("combine", "variables") {
+						got := m.Get(strings.Split(v.Str("fromFieldPath"), ".")...)
+						if got == nil {
+							args = nil
+							break
+						}
+						args = append(args, got)
+					}
+					if args != nil {
+						value = fmt.Sprintf(p.Str("combine", "string", "fmt"), args...)
+					}
+				}
+				return value
+			}
+			var catalogue map[string]struct {
+				Refs        map[string]string `json:"refs"`
+				OSFamily    string            `json:"os_family"`
+				OSVersion   string            `json:"os_version"`
+				Arch        string            `json:"arch"`
+				DefaultUser string            `json:"default_user"`
+			}
+			got := render(machine(true))
+			if err := json.Unmarshal([]byte(got), &catalogue); err != nil {
+				t.Fatalf("machine_images %q is not JSON: %v", got, err)
+			}
+			entry, known := catalogue["ubuntu-24"]
+			if len(catalogue) != 1 || !known || entry.Refs[implementation] != "img-0001" || entry.OSFamily != "ubuntu" || entry.OSVersion != "24.04" || entry.Arch != "x86_64" || entry.DefaultUser != "cloud-admin" {
+				t.Errorf("machine_images of a machine in shop is %s; want the one entry ubuntu-24 of the machine's resolvedImage, the reference of %s img-0001", got, implementation)
+			}
+			if got := render(machine(false)); got != "{}" {
+				t.Errorf("machine_images of a machine without resolvedImage is %s; want {}", got)
 			}
 		})
 	}

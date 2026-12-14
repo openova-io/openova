@@ -15,8 +15,11 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 )
 
 // intentWatchUser is the subject under which the watches of package intent
@@ -177,6 +180,8 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 		ClusterID: clusterID,
 		FQDN:      strings.TrimSpace(getenv("SOVEREIGN_FQDN")),
 		SyncWait:  wait,
+		// The flavors a virtual machine may take are the cloud profile's of role virtual-machine.
+		MachineFlavors: providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster)).MachineFlavors,
 	}, nil
 }
 

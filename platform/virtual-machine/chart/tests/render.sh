@@ -76,6 +76,12 @@ check "R3 every value lands in its place of the definition's shape" \
   test "$(q '.spec | to_json(0)' "$TMP/full.yaml")" = '{"dataDisks":[{"name":"data","sizeGiB":10},{"name":"logs-2","sizeGiB":32768}],"flavor":"s6.large.2","image":"ubuntu-24.04","network":{"ingress":[{"from":"10.0.0.0/8","port":22,"protocol":"tcp"},{"from":"0.0.0.0/0","port":65535,"protocol":"udp"}],"privateAddress":"10.1.2.3"},"powerState":"Stopped","rootDisk":{"sizeGiB":100},"stateless":true,"userDataSecretRef":{"key":"cloud-config.yaml","name":"boot.config"},"zone":"me-east-215a"}'
 check "R3 sizes and ports are integers, a whole 100.0 too" \
   test "$(q '[.spec.rootDisk.sizeGiB, .spec.dataDisks[0].sizeGiB, .spec.dataDisks[1].sizeGiB, .spec.network.ingress[0].port, .spec.network.ingress[1].port] | .[] | tag' "$TMP/full.yaml" | sort -u)" = '!!int'
+RI='{"refs":{"native":"img-0123/ubuntu:24.04@x"},"osFamily":"linux","osVersion":"24.04","arch":"x86_64","defaultUser":"ubuntu"}'
+render "$TMP/resolved.yaml" --set-json "$APP" --set-json "resolvedImage=$RI"
+check "R3 the image's catalogue entry, resolvedImage, lands beside the image as written" \
+  test "$(q '.spec.resolvedImage | to_json(0)' "$TMP/resolved.yaml")" = '{"arch":"x86_64","defaultUser":"ubuntu","osFamily":"linux","osVersion":"24.04","refs":{"native":"img-0123/ubuntu:24.04@x"}}'
+check "R3 and nothing else of the spec changes" \
+  test "$(q '.spec | del(.resolvedImage) | to_json(0)' "$TMP/resolved.yaml")" = "$(q '.spec | to_json(0)' "$TMP/one.yaml")"
 render "$TMP/edge.yaml" --set-json 'rootDiskGiB=1' --set-json "dataDisks=$(many 23 '{"name":"d%d","sizeGiB":1%d}')" \
   --set-json "ingress=$(many 64 '{"protocol":"tcp","port":%d,"from":"10.0.0.%d/32"}' | sed 's/"port":0,/"port":65535,/')" \
   --set-json "zone=\"${LONG:1}\"" --set-json "userDataSecretRef={\"name\":\"${LONGER:1}\",\"key\":\"${LONGER:1}\"}"
@@ -175,6 +181,15 @@ check "R6 refuses a Secret name longer than 253 characters" refused "userDataSec
   --set-json "userDataSecretRef={\"name\":\"$LONGER\",\"key\":\"k\"}"
 check "R6 refuses a Secret key longer than 253 characters" refused "userDataSecretRef.key \"$LONGER\" is not a Secret key" \
   --set-json "userDataSecretRef={\"name\":\"boot\",\"key\":\"$LONGER\"}"
+check "R6 refuses a catalogue entry with no image reference" refused 'resolvedImage.refs is not a map' --set-json 'resolvedImage={"osFamily":"linux"}'
+check "R6 refuses an image reference with a blank" refused 'resolvedImage.refs.native "img 1" is not an image reference' \
+  --set-json 'resolvedImage={"refs":{"native":"img 1"},"osFamily":"linux","osVersion":"24.04","arch":"x86_64","defaultUser":"ubuntu"}'
+check "R6 refuses an image reference longer than 255 characters" refused "resolvedImage.refs.native \"aa$LONGER\" is not an image reference" \
+  --set-json "resolvedImage={\"refs\":{\"native\":\"aa$LONGER\"},\"osFamily\":\"linux\",\"osVersion\":\"24.04\",\"arch\":\"x86_64\",\"defaultUser\":\"ubuntu\"}"
+check "R6 refuses a catalogue entry with no default user" refused 'resolvedImage.defaultUser "" is not a name of at most 63 characters' \
+  --set-json 'resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":"24.04","arch":"x86_64"}'
+check "R6 refuses an operating system family longer than 63 characters" refused "resolvedImage.osFamily \"$LONG\" is not a name of at most 63 characters" \
+  --set-json "resolvedImage={\"refs\":{\"native\":\"img-1\"},\"osFamily\":\"$LONG\",\"osVersion\":\"24.04\",\"arch\":\"x86_64\",\"defaultUser\":\"ubuntu\"}"
 
 # F  Every value the helper reads, each set to a falsy value of each kind (0, false, ""): a value that is
 #    present is checked for its type and its rule; only an absent key takes the default. A row's message
@@ -216,6 +231,13 @@ ingress[].from|ingress=[{"protocol":"tcp","port":22,"from":%s}]|ingress[0].from 
 userDataSecretRef|userDataSecretRef=%s|userDataSecretRef is not a map|userDataSecretRef is not a map|userDataSecretRef is not a map
 userDataSecretRef.name|userDataSecretRef={"name":%s,"key":"k"}|userDataSecretRef.name 0 is not a string|userDataSecretRef.name false is not a string|userDataSecretRef.name "" is not a Secret name
 userDataSecretRef.key|userDataSecretRef={"name":"boot","key":%s}|userDataSecretRef.key 0 is not a string|userDataSecretRef.key false is not a string|userDataSecretRef.key "" is not a Secret key
+resolvedImage|resolvedImage=%s|resolvedImage is not a map|resolvedImage is not a map|resolvedImage is not a map
+resolvedImage.refs|resolvedImage={"refs":%s}|resolvedImage.refs is not a map|resolvedImage.refs is not a map|resolvedImage.refs is not a map
+resolvedImage.refs.native|resolvedImage={"refs":{"native":%s}}|resolvedImage.refs.native 0 is not a string|resolvedImage.refs.native false is not a string|resolvedImage.refs.native "" is not an image reference
+resolvedImage.osFamily|resolvedImage={"refs":{"native":"img-1"},"osFamily":%s}|resolvedImage.osFamily 0 is not a string|resolvedImage.osFamily false is not a string|resolvedImage.osFamily "" is not a name of at most 63 characters
+resolvedImage.osVersion|resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":%s}|resolvedImage.osVersion 0 is not a string|resolvedImage.osVersion false is not a string|resolvedImage.osVersion "" is not a name of at most 63 characters
+resolvedImage.arch|resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":"24","arch":%s}|resolvedImage.arch 0 is not a string|resolvedImage.arch false is not a string|resolvedImage.arch "" is not a name of at most 63 characters
+resolvedImage.defaultUser|resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":"24","arch":"x86_64","defaultUser":%s}|resolvedImage.defaultUser 0 is not a string|resolvedImage.defaultUser false is not a string|resolvedImage.defaultUser "" is not a name of at most 63 characters
 ROWS
 
 # The values the NodePort guard renders the chart with, as it renders it: no --namespace, so default.
@@ -264,18 +286,28 @@ done
 #    an unknown field, the configSchema refuses it) are not compared.
 sed -e '/^{{/d' -e 's/{{[^}]*}}/x/g' "$CHART/../../crossplane-claims/chart/templates/xrds/virtualmachine.yaml" >"$TMP/xrd.yaml"
 DEF='.spec.versions[0].schema.openAPIV3Schema.properties.spec'
-NORM='del(.. | .description?) | del(.. | ."x-kubernetes-validations"?) | del(.. | ."x-kubernetes-list-type"?) | del(.. | ."x-kubernetes-list-map-keys"?) | del(.. | .additionalProperties?) | del(.. | .dependentRequired?) | del(.. | .uniqueItems?) | sort_keys(..) | to_json(0)'
-PAIRS="flavor:flavor image:image stateless:stateless powerState:powerState zone:zone rootDiskGiB:rootDisk.properties.sizeGiB dataDisks:dataDisks privateAddress:network.properties.privateAddress ingress:network.properties.ingress userDataSecretRef:userDataSecretRef"
+NORM='del(.. | .description?) | del(.. | ."x-kubernetes-validations"?) | del(.. | ."x-kubernetes-list-type"?) | del(.. | ."x-kubernetes-list-map-keys"?) | del(.. | .additionalProperties?) | del(.. | .dependentRequired?) | del(.. | .uniqueItems?) | del(.. | ."x-catalyst-ui-hint"?) | sort_keys(..) | to_json(0)'
+PAIRS="flavor:flavor image:image resolvedImage:resolvedImage stateless:stateless powerState:powerState zone:zone rootDiskGiB:rootDisk.properties.sizeGiB dataDisks:dataDisks privateAddress:network.properties.privateAddress ingress:network.properties.ingress userDataSecretRef:userDataSecretRef"
 for pair in $PAIRS; do
   key=${pair%%:*} path=${pair#*:} drop=.
-  case $key in rootDiskGiB) drop='del(.default)' ;; userDataSecretRef) drop='del(.default) | del(.required)' ;; esac
+  case $key in rootDiskGiB) drop='del(.default)' ;; resolvedImage | userDataSecretRef) drop='del(.default) | del(.required)' ;; esac
   check "B4 $key has the rules of the definition's $path" \
     test "$(yq ".spec.configSchema.properties.$key | $drop | $NORM" "$BLUEPRINT")" = "$(yq "$DEF.properties.$path | $drop | $NORM" "$TMP/xrd.yaml")"
 done
 check "B4 every field of the definition is one of a value of the configSchema" \
   test "$(for pair in $PAIRS; do p=${pair#*:}; echo "${p%%.*}"; done | sort -u | tr '\n' ' ')" = "$(yq "$DEF.properties | keys | .[]" "$TMP/xrd.yaml" | sort | tr '\n' ' ')"
-check "B4 the configSchema requires what the definition requires, rootDisk filled by rootDiskGiB's default" \
-  test "$(yq '.spec.configSchema.required | sort | to_json(0)' "$BLUEPRINT")" = "$(yq "[$DEF.required[] | select(. != \"rootDisk\")] | sort | to_json(0)" "$TMP/xrd.yaml")"
+# resolvedImage is required by the definition and not by the configSchema: a User names the image and the
+# install and edit routes write its catalogue entry (products/catalyst/bootstrap/api/internal/intent/machineimages.go).
+check "B4 the configSchema requires what the definition requires, rootDisk filled by rootDiskGiB's default and resolvedImage by the routes" \
+  test "$(yq '.spec.configSchema.required | sort | to_json(0)' "$BLUEPRINT")" = "$(yq "[$DEF.required[] | select(. != \"rootDisk\" and . != \"resolvedImage\")] | sort | to_json(0)" "$TMP/xrd.yaml")"
+check "B4 resolvedImage is required by the definition, and {} in the values renders no resolvedImage" \
+  test "$(yq "$DEF.required | contains([\"resolvedImage\"])" "$TMP/xrd.yaml") $(q '.spec | has("resolvedImage")' "$TMP/one.yaml")" = "true false"
+# The install dialog validates the configSchema in the browser: a resolvedImage that required its fields
+# would refuse its own default {} and block every install. The definition requires them, the routes fill them.
+check "B4 the configSchema's resolvedImage requires no field, the definition's requires all five" \
+  test "$(yq '.spec.configSchema.properties.resolvedImage | has("required")' "$BLUEPRINT") $(yq "$DEF.properties.resolvedImage.required | sort | to_json(0)" "$TMP/xrd.yaml")" = 'false ["arch","defaultUser","osFamily","osVersion","refs"]'
+check "B4 the install dialog picks flavor and image from the profile and the catalogue and hides resolvedImage" \
+  test "$(yq '[.spec.configSchema.properties.flavor, .spec.configSchema.properties.image, .spec.configSchema.properties.resolvedImage] | map(."x-catalyst-ui-hint") | to_json(0)' "$BLUEPRINT")" = '["machine-flavor","machine-image","hidden"]'
 check "B4 rootDisk is required by the definition and rootDiskGiB has the default 40" \
   test "$(yq "$DEF.required | contains([\"rootDisk\"])" "$TMP/xrd.yaml") $(yq '.spec.configSchema.properties.rootDiskGiB.default' "$BLUEPRINT")" = "true 40"
 REQ=$(yq "$DEF.properties.userDataSecretRef.required | sort | .[]" "$TMP/xrd.yaml")

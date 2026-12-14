@@ -6,9 +6,14 @@
 
 # Flavor of the machine, one the pack's module accepts. A change resizes it.
 flavor: ""
-# Key of the image catalogue, ConfigMap machine-images of the Application's
-# namespace. Changes only when stateless is true before and after.
+# Name of an image of the Sovereign's image catalogue. Changes only when
+# stateless is true before and after.
 image: ""
+# The catalogue's entry for image ({refs: {native}, osFamily, osVersion, arch,
+# defaultUser}): the install and edit routes write it from the image catalogue
+# when they write the Application, and the machine boots refs.native. A machine
+# needs it; the definition VirtualMachine refuses one without it.
+resolvedImage: {}
 # Whether the machine may be destroyed and recreated from a new image.
 stateless: false
 # Running or Stopped.

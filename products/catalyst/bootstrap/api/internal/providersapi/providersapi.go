@@ -168,7 +168,22 @@ func (rt *Routes) Profile(w http.ResponseWriter, r *http.Request) {
 
 // Sovereign serves GET /api/v1/sovereign/cloud-profile: cloudprofile.ForSovereign.
 func (rt *Routes) Sovereign(w http.ResponseWriter, r *http.Request) {
-	p, err := cloudprofile.ForSovereign(r.Context(), rt.dir, func(ctx context.Context, name string) ([]byte, error) {
+	p, err := rt.SovereignProfile(r.Context())
+	var fe *cloudprofile.FieldError
+	switch {
+	case errors.As(err, &fe) && fe.Path == cloudprofile.ProviderEnv:
+		write(w, http.StatusServiceUnavailable, map[string]string{"error": "cloud-profile-missing"})
+	case err != nil:
+		write(w, http.StatusInternalServerError, invalid(strings.TrimSpace(os.Getenv(cloudprofile.ProviderEnv)), err))
+	default:
+		write(w, http.StatusOK, p.Spec)
+	}
+}
+
+// SovereignProfile is this Sovereign's effective profile (cloudprofile.ForSovereign) over the installation
+// documents the routes list.
+func (rt *Routes) SovereignProfile(ctx context.Context) (*cloudprofile.Profile, error) {
+	return cloudprofile.ForSovereign(ctx, rt.dir, func(ctx context.Context, name string) ([]byte, error) {
 		docs, err := rt.list(ctx)
 		for _, data := range docs {
 			if doc, perr := cloudprofile.Parse(data); perr == nil && doc.Metadata.Name == name {
@@ -180,15 +195,16 @@ func (rt *Routes) Sovereign(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil, err
 	})
-	var fe *cloudprofile.FieldError
-	switch {
-	case errors.As(err, &fe) && fe.Path == cloudprofile.ProviderEnv:
-		write(w, http.StatusServiceUnavailable, map[string]string{"error": "cloud-profile-missing"})
-	case err != nil:
-		write(w, http.StatusInternalServerError, invalid(strings.TrimSpace(os.Getenv(cloudprofile.ProviderEnv)), err))
-	default:
-		write(w, http.StatusOK, p.Spec)
+}
+
+// MachineFlavors returns the flavors of this Sovereign's profile a virtual machine may take: those of role
+// cloudprofile.RoleVirtualMachine.
+func (rt *Routes) MachineFlavors(ctx context.Context) ([]string, error) {
+	p, err := rt.SovereignProfile(ctx)
+	if err != nil {
+		return nil, err
 	}
+	return p.FlavorsWithRole(cloudprofile.RoleVirtualMachine), nil
 }
 
 func write(w http.ResponseWriter, status int, v any) {

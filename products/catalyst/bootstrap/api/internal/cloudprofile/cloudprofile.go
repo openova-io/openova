@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -237,6 +238,22 @@ type Flavor struct {
 	Roles     []string `json:"roles"`
 	Regions   []string `json:"regions,omitempty"`
 	Price     *Price   `json:"price,omitempty"`
+}
+
+// RoleVirtualMachine is the flavor role of the sizes a virtual machine of an
+// Organization may take: the console's flavor picker offers only these and the
+// install route refuses any other.
+const RoleVirtualMachine = "virtual-machine"
+
+// FlavorsWithRole returns the names of the profile's flavors that carry role.
+func (p *Profile) FlavorsWithRole(role string) []string {
+	var names []string
+	for _, f := range p.Spec.Compute.Flavors {
+		if slices.Contains(f.Roles, role) {
+			names = append(names, f.Name)
+		}
+	}
+	return names
 }
 
 // Price is a display price; the price book stays with the billing engine.
