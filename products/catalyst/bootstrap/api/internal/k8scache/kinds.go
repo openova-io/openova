@@ -150,12 +150,18 @@ const KindWebApplicationFirewall = "webapplicationfirewall"
 
 // The registry names of the access kinds of bp-guacamole: the access routes
 // (internal/accessintent, ACC-121) read targets and grants from the cache, the
-// Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession.
+// Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession,
+// and the Clusters view of the posture hub (CMP-155) counts all three per region.
 const (
 	KindAccessTarget  = "accesstarget"
 	KindAccessGrant   = "accessgrant"
 	KindAccessSession = "accesssession"
 )
+
+// KindCustomResourceDefinition is the registry name of the definitions of the
+// custom kinds: a reader tells by it whether a region serves an optional kind
+// the cache does not hold.
+const KindCustomResourceDefinition = "customresourcedefinition"
 
 // The fields of one entry of report.vulnerabilities that
 // TrimVulnerabilityReport keeps, and of one entry of report.secrets that
@@ -568,7 +574,7 @@ var DefaultKinds = []Kind{
 	// verbs only — the Sovereign Console renders CRD inventory; CRD
 	// install/uninstall happens through Flux + the blueprint catalog,
 	// not direct apiextensions writes.
-	{Name: "customresourcedefinition", GVR: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, Namespaced: false},
+	{Name: KindCustomResourceDefinition, GVR: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, Namespaced: false},
 
 	// QA-loop iter-11 Fix #48 — Networking GVRs surfaced through the
 	// generic /k8s/{kind} endpoint AND the new networking aggregator

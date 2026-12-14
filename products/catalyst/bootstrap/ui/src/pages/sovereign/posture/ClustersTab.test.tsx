@@ -6,7 +6,9 @@
  * filter, a read that fails or is pending, the header of every screen, and
  * the push: frames and events of the producers read the regions again, time
  * alone never does. The break-glass uses (CMP-152): a number, None, and not
- * known with the reason, by their text; never scored; pushed.
+ * known with the reason, by their text; never scored; pushed. The access
+ * signals (CMP-155): a number, Not installed in this region, and not known
+ * with the reason, by their text; never scored; pushed by the access kinds.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -14,7 +16,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { PostureLayout } from './PostureLayout'
 import { installFetch } from './fixture'
-import type { BreakGlassAnswer, ClusterRow, ClustersAnswer, ProducerRow } from './api'
+import type { AccessAnswer, AccessCount, BreakGlassAnswer, ClusterRow, ClustersAnswer, ProducerRow } from './api'
 import { FakeEventSource } from '@/test/fakeEventSource'
 import { resetLiveStreams } from '@/lib/liveStream'
 
@@ -66,6 +68,18 @@ function withUses(c1: BreakGlassAnswer, c2: BreakGlassAnswer, regionNotKnown: Br
 const n = (uses: number): BreakGlassAnswer => ({ uses, reason: '' })
 const notKnown = (reason: string): BreakGlassAnswer => ({ uses: null, reason })
 
+const NOT_LISTED = 'The cache of this region has not listed: accesssession'
+const counted = (count: number): AccessCount => ({ state: 'counted', count, reason: '' })
+const absent = (kind: string): AccessCount => ({ state: 'not-installed', count: null, reason: `${kind} is not installed in this region` })
+const accessNotKnown = (reason: string): AccessCount => ({ state: 'not-known', count: null, reason })
+const ACCESS_C1: AccessAnswer = { grantsActive: counted(2), targetsNoApproval: counted(0), findingsUndisposed: counted(5) }
+const ACCESS_C2: AccessAnswer = { grantsActive: absent('accessgrant'), targetsNoApproval: accessNotKnown(NO_CACHE), findingsUndisposed: accessNotKnown(NOT_LISTED) }
+
+/** Route R18 with the access signals of c1 and c2; undefined is an API that does not answer them. */
+function withAccess(c1: AccessAnswer | undefined, c2: AccessAnswer | undefined): ClustersAnswer {
+  return { ...withUses(n(2), n(0), n(1), SINCE), items: [{ ...C1, access: c1 }, { ...C2, access: c2 }] }
+}
+
 let reads: number
 let answer: { status: number; body: unknown } | 'pending'
 beforeEach(() => {
@@ -110,6 +124,8 @@ const texts = (id: string) => screen.queryAllByTestId(id).map((e) => e.textConte
 const value = (tile: string) => text(`posture-tile-${tile}-value`)
 const keys = () => screen.queryAllByTestId('posture-clusters-producers-row').map((r) => r.getAttribute('data-key'))
 const cells = (key: string) => Array.from(screen.getAllByTestId('posture-clusters-producers-row').find((r) => r.getAttribute('data-key') === key)?.children ?? []).map((c) => c.textContent)
+const signal = (k: keyof AccessAnswer) => texts(`posture-clusters-access-${k}`)
+const accessRegions = () => screen.queryAllByTestId('posture-clusters-access').map((s) => s.querySelector('h3')?.textContent)
 
 describe('posture hub — Clusters (S12)', () => {
   it('lists every producer of every region with its answer, names the region left out, and never counts what is not known', async () => {
@@ -244,6 +260,58 @@ describe('posture hub — Clusters (S12)', () => {
     expect(none).toEqual(many)
     expect(unknown).toEqual(many)
   })
+
+  it('access signals: each region its own numbers, Not installed in this region, and not known with the reason, never 0', async () => {
+    answer = { status: 200, body: withAccess(ACCESS_C1, ACCESS_C2) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(accessRegions()).toEqual(['c1', 'c2']))
+    expect(signal('grantsActive')).toEqual(['Grants active now: 2', 'Grants active now: Not installed in this region'])
+    expect(signal('targetsNoApproval')).toEqual(['Targets without approval: 0', `Targets without approval: Not known: ${NO_CACHE}.`])
+    expect(signal('findingsUndisposed')).toEqual(['Session findings without a disposition: 5', `Session findings without a disposition: Not known: ${NOT_LISTED}.`])
+    cleanup()
+    renderHub('/posture/clusters?region=c2')
+    await waitFor(() => expect(accessRegions()).toEqual(['c2']))
+    expect(signal('grantsActive')).toEqual(['Grants active now: Not installed in this region'])
+  })
+
+  it('an API that does not answer the access signals, gives no reason, a number beside a signal not counted, or a signal counted without a number, says so', async () => {
+    const notListed = 'The cache of this region has not listed: accesstarget'
+    const numbered: AccessCount = { state: 'not-known', count: 4, reason: notListed }
+    const noNumber: AccessCount = { state: 'counted', count: null, reason: '' }
+    answer = { status: 200, body: withAccess(undefined, { grantsActive: noNumber, targetsNoApproval: numbered, findingsUndisposed: accessNotKnown('') }) }
+    renderHub('/posture/clusters')
+    const older = 'Not known: This API does not answer the access signals.'
+    await waitFor(() => expect(signal('grantsActive')).toEqual([`Grants active now: ${older}`, 'Grants active now: Not known: the API gives no reason.']))
+    expect(signal('targetsNoApproval')).toEqual([`Targets without approval: ${older}`, `Targets without approval: Not known: ${notListed}.`])
+    expect(signal('findingsUndisposed')).toEqual([`Session findings without a disposition: ${older}`, 'Session findings without a disposition: Not known: the API gives no reason.'])
+  })
+
+  it('access signals are never scored: no tile, tone, order or other text of the view changes with them', async () => {
+    const seen = async (body: ClustersAnswer) => {
+      answer = { status: 200, body }
+      renderHub('/posture/clusters')
+      await waitFor(() => expect(keys()).toHaveLength(8))
+      const access = screen.getAllByTestId('posture-clusters-access')
+      const rest = screen.getByTestId('posture-clusters').cloneNode(true) as HTMLElement
+      rest.querySelectorAll('[data-testid="posture-clusters-access"]').forEach((e) => e.remove())
+      const out = {
+        tiles: ['clusters-reporting', 'clusters-lock', 'clusters-conformance'].map((id) => screen.getByTestId(`posture-tile-${id}`).outerHTML),
+        keys: keys(),
+        header: [text('posture-oldest-input'), ...texts('posture-stale'), ...texts('posture-region-left-out')],
+        rest: rest.outerHTML,
+        regions: accessRegions(),
+        tone: access.flatMap((s) => Array.from(s.querySelectorAll('*')).map((e) => `${e.tagName}.${e.className}`)),
+      }
+      cleanup()
+      return out
+    }
+    const many = await seen(withAccess({ grantsActive: counted(7), targetsNoApproval: counted(3), findingsUndisposed: counted(12) }, ACCESS_C1))
+    const none = await seen(withAccess({ grantsActive: counted(0), targetsNoApproval: counted(0), findingsUndisposed: counted(0) }, ACCESS_C1))
+    const other = await seen(withAccess(ACCESS_C2, ACCESS_C2))
+    expect(many.regions).toEqual(['c1', 'c2'])
+    expect(none).toEqual(many)
+    expect(other).toEqual(many)
+  })
 })
 
 describe('posture hub — Clusters, pushed', () => {
@@ -273,7 +341,7 @@ describe('posture hub — Clusters, pushed', () => {
     await waitFor(() => expect(keys()).toHaveLength(8))
     const comp = await stream('/sovereigns/d1/compliance/stream')
     const k8s = await stream('/sovereigns/d1/k8s/stream')
-    expect((new URL(k8s.url, 'http://x').searchParams.get('kinds') ?? '').split(',').sort()).toEqual(['daemonset', 'deployment', 'velerobackup'])
+    expect((new URL(k8s.url, 'http://x').searchParams.get('kinds') ?? '').split(',').sort()).toEqual(['accessgrant', 'accesssession', 'accesstarget', 'customresourcedefinition', 'daemonset', 'deployment', 'velerobackup'])
     await advance(1000)
     const settled = reads
     await advance(180_000) // three minutes with both streams open: no timed read
@@ -318,5 +386,42 @@ describe('posture hub — Clusters, pushed', () => {
     answer = { status: 200, body: withUses(n(4), n(0), n(1), SINCE) }
     await advance(61_000)
     await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual(['c1: 4 uses', 'c2: None']))
+  })
+
+  it('an event of an access grant, target or session reads the regions again and shows the new count', async () => {
+    answer = { status: 200, body: withAccess(ACCESS_C1, ACCESS_C2) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(signal('grantsActive')).toEqual(['Grants active now: 2', 'Grants active now: Not installed in this region']))
+    const k8s = await stream('/sovereigns/d1/k8s/stream')
+    await stream('/sovereigns/d1/compliance/stream')
+    await advance(1000)
+    const settled = reads
+    const accessEvent = (kind: string, name: string) => ({ cluster: 'c1', kind, type: 'ADDED', at: '2026-12-04T12:00:00Z', object: { metadata: { namespace: 'access', name } } })
+    answer = { status: 200, body: withAccess({ ...ACCESS_C1, grantsActive: counted(3) }, ACCESS_C2) }
+    act(() => k8s.emit('message', accessEvent('accessgrant', 'grant-3')))
+    await waitFor(() => expect(signal('grantsActive')).toEqual(['Grants active now: 3', 'Grants active now: Not installed in this region']))
+    expect(reads).toBe(settled + 1)
+    act(() => k8s.emit('message', accessEvent('accesstarget', 'db-prod')))
+    await waitFor(() => expect(reads).toBe(settled + 2))
+    act(() => k8s.emit('message', accessEvent('accesssession', 'session-9')))
+    await waitFor(() => expect(reads).toBe(settled + 3))
+  })
+
+  it('the delete of an access kind\x27s definition reads the regions again and shows Not installed; a definition of another group does not', async () => {
+    answer = { status: 200, body: withAccess(ACCESS_C1, ACCESS_C2) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(signal('grantsActive')).toEqual(['Grants active now: 2', 'Grants active now: Not installed in this region']))
+    const k8s = await stream('/sovereigns/d1/k8s/stream')
+    await stream('/sovereigns/d1/compliance/stream')
+    await advance(1000)
+    const settled = reads
+    const definitionDeleted = (name: string) => ({ cluster: 'c1', kind: 'customresourcedefinition', type: 'DELETED', at: '2026-12-04T12:00:00Z', object: { metadata: { name } } })
+    answer = { status: 200, body: withAccess({ ...ACCESS_C1, grantsActive: absent('accessgrant') }, ACCESS_C2) }
+    act(() => k8s.emit('message', definitionDeleted('widgets.example.com')))
+    await advance(1000)
+    expect(reads).toBe(settled)
+    act(() => k8s.emit('message', definitionDeleted('accessgrants.access.openova.io')))
+    await waitFor(() => expect(signal('grantsActive')).toEqual(['Grants active now: Not installed in this region', 'Grants active now: Not installed in this region']))
+    expect(reads).toBe(settled + 1)
   })
 })
