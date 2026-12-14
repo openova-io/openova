@@ -278,12 +278,13 @@ checks:
 - id: ACC-G26
   title: Machine session by certificate
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A session to a machine the platform built, named by ssh.machineRef, opens with a certificate and no stored key.
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access-machine
   delivered_by: ACC-245
 - id: AIP-G01
   title: Security check AIP-G01

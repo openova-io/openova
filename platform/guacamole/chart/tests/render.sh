@@ -321,7 +321,8 @@ same "the rules of the ClusterRole" "$(yq -N 'select(.kind == "ClusterRole") | .
     "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "access.openova.io|accesstargets|patch" \
     "|serviceaccounts|get,create" "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch" \
     "|pods|create,delete" "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" \
-    "cilium.io|ciliumnetworkpolicies|get,create,delete" "|namespaces|get" "authentication.k8s.io|tokenreviews|create")"
+    "cilium.io|ciliumnetworkpolicies|get,create,delete" "|namespaces|get" "authentication.k8s.io|tokenreviews|create" \
+    "machines.openova.io|machines|get")"
 same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(",")) + "|" + ((.resourceNames // []) | join(","))' "$TMP/slot-render.yaml")" \
   "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch|" "|events|create,patch|" "|configmaps|get,list,watch|access-rdp-accounts")"
 

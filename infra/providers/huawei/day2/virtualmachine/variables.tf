@@ -146,6 +146,34 @@ variable "ssh_ca_public_keys" {
   }
 }
 
+variable "access_logins" {
+  type        = list(string)
+  description = "The logins an access session may use on the machine: the principals of the AccessTarget that names it (ssh.machineRef). With ssh_ca_public_keys not empty, the first boot adds each as a user without a password or sudo, signed in only by a certificate of the CA naming the principal acc.<machine_namespace>.<login>, which the login's principals file holds (access.tf), so only a target of the machine's own namespace obtains it; with no CA key, nothing. Like user_data, a change after creation is not applied."
+  default     = []
+  nullable    = false
+  validation {
+    condition     = length(var.access_logins) <= 16 && length(distinct(var.access_logins)) == length(var.access_logins)
+    error_message = "access_logins holds at most 16 logins, each once."
+  }
+  validation {
+    condition     = alltrue([for l in var.access_logins : can(regex("^[a-z_][a-z0-9_-]{0,31}$", l))])
+    error_message = "Every entry of access_logins must be a login of up to 32 lowercase letters, digits, _ and -, not starting with a digit or -."
+  }
+  # The accounts the image or the system already has: root, the machine
+  # runner's catalyst-ops, the well-known image accounts and the system
+  # accounts the images of both packs ship. The AccessTarget's definition and
+  # the access controller (kinds.ReservedLogins) refuse the same list.
+  validation {
+    condition = length(setintersection(var.access_logins, [
+      "root", "catalyst-ops",
+      "ubuntu", "debian", "admin", "ec2-user", "centos", "rocky", "almalinux", "fedora", "cloud-user", "opc", "core", "default",
+      "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "www-data", "backup", "list", "irc", "nobody",
+      "systemd-network", "systemd-resolve", "messagebus", "sshd", "syslog", "_apt", "tss", "uuidd", "tcpdump", "landscape", "pollinate", "lxd", "usbmux",
+    ])) == 0
+    error_message = "No entry of access_logins may be an account the image or the system already has: root, catalyst-ops, an image's account (ubuntu, debian, admin, ec2-user, ...) or a system account (daemon, sshd, nobody, ...)."
+  }
+}
+
 variable "implementation" {
   type        = string
   description = "Name of the implementation whose image reference the server boots, the key of refs in the image catalogue: native."

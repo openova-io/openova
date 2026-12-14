@@ -125,6 +125,8 @@ func TestTargetSSHRules(t *testing.T) {
 		"a pod target, no machine":         {"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}},
 		"port 65535 and a hyphenated name": {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["port"] = int64(65535); m["principals"] = []any{"git-deploy"} })},
 		"port 1 and a host of one label":   {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["port"] = int64(1); m["host"] = "db" })},
+		"a Machine instead of a host":      {"kind": "ssh", "ssh": machine(func(m map[string]any) { delete(m, "host"); m["machineRef"] = map[string]any{"name": "vm-1"} })},
+		"a host and its image's accounts":  {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["principals"] = []any{"ubuntu", "sshd", "root"} })},
 	}
 	for name, spec := range accepted {
 		if errs := k.check(target(spec)); len(errs) != 0 {
@@ -132,14 +134,30 @@ func TestTargetSSHRules(t *testing.T) {
 		}
 	}
 	both := "spec.ssh is required when spec.kind is ssh, and forbidden otherwise"
+	one := "spec.ssh names its machine by exactly one of host and machineRef"
+	named := func(ref map[string]any) func(m map[string]any) {
+		return func(m map[string]any) { delete(m, "host"); m["machineRef"] = ref }
+	}
+	reserved := "spec.ssh.principals of a target with machineRef name no account the machine's image or system already has"
+	logins := func(ps ...any) func(m map[string]any) {
+		return func(m map[string]any) {
+			delete(m, "host")
+			m["machineRef"] = map[string]any{"name": "vm-1"}
+			m["principals"] = ps
+		}
+	}
 	refused := map[string]struct {
 		spec map[string]any
 		want string
 	}{
+		"a host and a Machine":           {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["machineRef"] = map[string]any{"name": "vm-1"} })}, one},
+		"a Machine without a name":       {map[string]any{"kind": "ssh", "ssh": machine(named(map[string]any{}))}, "spec.ssh.machineRef.name"},
+		"a Machine named in upper case":  {map[string]any{"kind": "ssh", "ssh": machine(named(map[string]any{"name": "VM-1"}))}, "spec.ssh.machineRef.name"},
+		"a Machine name of 254":          {map[string]any{"kind": "ssh", "ssh": machine(named(map[string]any{"name": strings.Repeat("a.", 126) + "ab"}))}, "spec.ssh.machineRef.name"},
 		"kind ssh without its machine":   {map[string]any{"kind": "ssh"}, both},
 		"kind pod with a machine":        {map[string]any{"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}, "ssh": machine(nil)}, both},
 		"an unknown kind":                {map[string]any{"kind": "vnc"}, "spec.kind"},
-		"no host":                        {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { delete(m, "host") })}, "spec.ssh.host"},
+		"no host and no Machine":         {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { delete(m, "host") })}, one},
 		"a host in upper case":           {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["host"] = "DB-1.acme.internal" })}, "spec.ssh.host"},
 		"a host with a port":             {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["host"] = "db-1:22" })}, "spec.ssh.host"},
 		"a host of 254 characters":       {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["host"] = strings.Repeat("a.", 126) + "ab" })}, "spec.ssh.host"},
@@ -155,6 +173,15 @@ func TestTargetSSHRules(t *testing.T) {
 		"a host key of two lines":        {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["hostKey"] = "db-1 ssh-ed25519 AAAA\nevil ssh-ed25519 BBBB" })}, "spec.ssh.hostKey"},
 		"a host key with a return":       {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["hostKey"] = "db-1 ssh-ed25519 AAAA\r" })}, "spec.ssh.hostKey"},
 		"a host key of 8193 characters":  {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { m["hostKey"] = strings.Repeat("a", 8193) })}, "spec.ssh.hostKey"},
+		"a Machine and an image's login": {map[string]any{"kind": "ssh", "ssh": machine(logins("ops", "ubuntu"))}, reserved},
+		"a Machine and a system login":   {map[string]any{"kind": "ssh", "ssh": machine(logins("sshd"))}, reserved},
+		"a Machine and root":             {map[string]any{"kind": "ssh", "ssh": machine(logins("root"))}, reserved},
+		"a Machine and catalyst-ops":     {map[string]any{"kind": "ssh", "ssh": machine(logins("catalyst-ops"))}, reserved},
+		"a Machine and a login with -":   {map[string]any{"kind": "ssh", "ssh": machine(logins("-ops"))}, "spec.ssh.principals[0]"},
+		"a Machine and a login with ,":   {map[string]any{"kind": "ssh", "ssh": machine(logins("ops,root"))}, "spec.ssh.principals[0]"},
+		// The pattern holds no dot, so no target lists a principal of the
+		// scoped form acc.<namespace>.<account> as its own account.
+		"a Machine and a scoped login": {map[string]any{"kind": "ssh", "ssh": machine(logins("acc.acme.ops"))}, "spec.ssh.principals[0]"},
 	}
 	for name, c := range refused {
 		errs := k.check(target(c.spec))
