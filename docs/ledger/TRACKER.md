@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T13:00:07Z` |
+| Last refreshed | `2026-12-14T13:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T13:11 | [#10578](https://github.com/openova-io/openova/pull/10578) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:51 | [#10575](https://github.com/openova-io/openova/pull/10575) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:20 | [#10573](https://github.com/openova-io/openova/pull/10573) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:16 | [#10572](https://github.com/openova-io/openova/pull/10572) | #7087 | docs(ledger): plan update |
+| 2026-12-14T13:04 | [#10571](https://github.com/openova-io/openova/pull/10571) | #10497 | fix(release-build): the allow list of remote-desktop account |
 | 2026-12-14T12:25 | [#10570](https://github.com/openova-io/openova/pull/10570) | fix(virtual-machine): a machine accepts a certificate of the |  |
 | 2026-12-14T10:43 | [#10568](https://github.com/openova-io/openova/pull/10568) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:42 | [#10566](https://github.com/openova-io/openova/pull/10566) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T04:00 | [#10539](https://github.com/openova-io/openova/pull/10539) | #7087 | docs(ledger): plan update |
 | 2026-12-14T06:28 | [#10538](https://github.com/openova-io/openova/pull/10538) | #10412 | fix(chargeback): the plans-book test reads the offer, not th |
 | 2026-12-14T03:44 | [#10537](https://github.com/openova-io/openova/pull/10537) | #7087 | docs(ledger): plan update |
-| 2026-12-14T03:37 | [#10536](https://github.com/openova-io/openova/pull/10536) | #7087 | docs(ledger): plan update |
-| 2026-12-14T03:22 | [#10535](https://github.com/openova-io/openova/pull/10535) | #7087 | docs(ledger): plan update |
 
 ---
 
