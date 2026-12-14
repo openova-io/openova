@@ -44504,9 +44504,11 @@ packages:
   depends_on: [INF-430]
   after: [FND-011]
   touches:
+  - core/controllers/access/api/v1alpha1/patchpolicy_crd_test.go
   - docs/generated/custom-resources.md
   - docs/ledger/plan/done/INF-450.yaml
   - docs/ledger/plan/found/INF-450.md
+  - platform/machine-operations/README.md
   - platform/machine-operations/chart/crds/machineruns.yaml
   - platform/machine-operations/chart/crds/machines.yaml
   - platform/machine-operations/chart/crds/maintenancewindows.yaml
