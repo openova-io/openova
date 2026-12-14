@@ -59,3 +59,10 @@ every change under this folder.
 
 None yet: the product is not built. Backups, scaling and multi-region behaviour
 are written here when the controller and the chart exist.
+
+`vmcopy sync` against vSphere (`--provider-url`) cannot read a disk yet: the
+reader that uses the vendor's disk library comes with its own story. Until then
+every vSphere run without `--powered-off` still takes the cycle's snapshot (and,
+on a machine without change tracking, the snapshot that turns it on), which
+stuns the machine for a moment, then ends `LibraryLoadFailed` and removes the
+snapshot. Do not point it at a machine that cannot take a stun.
