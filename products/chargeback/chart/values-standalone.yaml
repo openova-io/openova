@@ -1,0 +1,154 @@
+# bp-chargeback — the stand-alone profile: the billing engine on a Kubernetes
+# cluster that runs no Catalyst platform (README "Standalone installation").
+#
+#   helm install chargeback products/chargeback/chart --namespace chargeback \
+#     -f products/chargeback/chart/values-standalone.yaml
+#
+# This file is the one source of the profile: the README's table is written
+# from it, and chart/tests/standalone-profile.sh renders the chart with this
+# file alone and fails on any trace of the platform in the result, and when the
+# README's table and this file name different keys.
+#
+# The engine CANNOT run without a secret store of the OpenBao kind. Its master
+# key is born in the store and mounted from it, and its database users are
+# issued by the store's database engine; there is no setting that replaces
+# either. A cluster without the platform therefore brings its own OpenBao, at
+# the address below, with what the README's prerequisites list.
+#
+# Values marked "yours" are examples under example.test: replace each one with
+# your own before installing. Every other value is the profile itself.
+
+# ── The profile ─────────────────────────────────────────────────────────────
+config:
+  # operator-central: the engine owns its customers, sources, price books,
+  # statements and account credit; the OpenOva adapter never runs under it.
+  profile: operator-central
+  # The engine writes no offer of its own at start: nothing is published
+  # until a sovereign-admin enters one (the chart's default, true, is for a
+  # Sovereign's storefront).
+  defaultOffer: false
+  # yours: the address the engine is reached at; used in invitation links and
+  # for the Secure cookie.
+  publicUrl: https://billing.example.test
+  # yours: comma-separated addresses that sign in as a sovereign-admin.
+  operatorEmails: admin@example.test
+  # yours: your cloud's endpoint pattern, an https URL of a host alone with two
+  # %s (service, region). Required: the engine refuses to start without it.
+  cloudApiEndpointTemplate: https://%s.%s.cloud.example.test
+
+# No Sovereign: no derived host, no storefront origin, no event source.
+sovereignFqdn: ""
+
+# ── The image ───────────────────────────────────────────────────────────────
+# ghcr.io/openova-io/chargeback is not public (an anonymous pull is refused).
+# yours: create, in the release namespace, a docker-registry Secret of this
+# name with credentials that can read it; the pod references it.
+imagePullSecrets:
+  - name: registry-credentials
+
+# ── The database ────────────────────────────────────────────────────────────
+cnpg:
+  cluster:
+    # The PostgreSQL image of the engine's private CloudNativePG Cluster, also
+    # the image of the init container that waits for the database: the public
+    # upstream image, not a mirror of the platform.
+    imageName: ghcr.io/cloudnative-pg/postgresql:16.4
+    # Empty = the cluster's default StorageClass, which must be durable (never
+    # local-path); or name one.
+    storageClassName: ""
+
+# ── The secret store ────────────────────────────────────────────────────────
+# Where the engine, the birth Job of its master key and the binder Job of its
+# database users expect OpenBao. The store must have Kubernetes auth at
+# auth/kubernetes with the roles workload (the engine's pod: the master-key
+# mount and its database user; fixed in templates/generated-secrets.yaml and
+# internal/baocreds, no value changes it), secrets-birth (the birth Job) and
+# db-binder (the binder Job), the KV v2 mount `mounted` and the database engine
+# at `db`.
+openova:
+  secrets:
+    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+    # The namespace of the OpenBao server pods (labels app.kubernetes.io/name:
+    # openbao, component: server); the egress policy opens port 8200 to them.
+    openbaoNamespace: openbao
+    # The two Jobs' images, from the public registry instead of the
+    # platform's mirror.
+    birthImage: docker.io/curlimages/curl:8.10.1
+    dbBinderImage: docker.io/alpine/k8s:1.31.4
+
+generatedSecrets:
+  app-encryption-key:
+    # Peer trust off: one cluster, one store. The key is born in this store
+    # only and no other region's store is expected to trust this namespace.
+    sharedAcrossRegions: false
+
+# ── The door ────────────────────────────────────────────────────────────────
+httpRoute:
+  enabled: true
+  # yours: the hostname, the same host as config.publicUrl. With no hostname
+  # the route renders nothing.
+  hostnames:
+    - billing.example.test
+  # yours: the Gateway the HTTPRoute attaches to. The chart's default,
+  # kube-system/cilium-gateway, exists only on a Sovereign: without your own
+  # Gateway here the route is never accepted and the engine cannot be reached.
+  parentRef:
+    name: gateway
+    namespace: gateway-system
+
+networkPolicy:
+  ingress:
+    # Only the Gateway reaches the API port: Cilium's Gateway proxy, the
+    # reserved `ingress` entity (allowGatewayEntity, the chart's default). The
+    # chart's default here, true, also admits every pod of the cluster (the
+    # `cluster` entity) for the platform console, which this cluster does not run.
+    allowClusterEntity: false
+    # No in-cluster reader of the public document: the chart's default admits
+    # the platform marketplace's billing service, which this cluster does not
+    # run.
+    publicReaders: []
+
+# ── Sign-in ─────────────────────────────────────────────────────────────────
+# The default: a one-time PIN mailed through smtp.existingSecret, behind the
+# public route above. The other option: OIDC through a gate of your own that
+# owns the hostname and passes the verified address in a header. Then set
+# header to that header's name and httpRoute.enabled to false (the chart
+# refuses the two together); only the gate's pods below may reach the engine.
+forwardAuth:
+  header: ""
+  # yours, used only when header is set: the gate's pods.
+  fromEndpointSelector:
+    app.kubernetes.io/name: sign-in-gate
+  fromNamespace: sign-in-gate
+
+# yours: a Secret whose keys are SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and
+# SMTP_FROM. Without it the PIN and the invitations are only logged.
+smtp:
+  existingSecret: chargeback-smtp
+
+# ── No platform ─────────────────────────────────────────────────────────────
+adapter:
+  # No ClusterRole, no Kubernetes API token in the pod, no Organizations.
+  enabled: false
+  billingHook:
+    # The engine's own account credit pays an issued statement; the debit at
+    # the platform's billing service (commerce) needs the adapter.
+    walletProvider: internal
+    url: ""
+
+enforcement:
+  # none: an entitlement decision (a suspension by collections, a prepaid
+  # balance at zero, a sovereign-admin's decision) changes the customer's
+  # status in the engine and its audit log only. It is NOT recorded in
+  # entitlement_decisions and reaches nothing outside the engine.
+  transport: none
+
+# No bus: no NATS_URL, no connection, no egress to a bus.
+nats:
+  url: ""
+  credsSecret: ""
+
+# No OpenTelemetry Operator: no injection annotation. The Prometheus scrape
+# annotations stay (GET /metrics on the http port).
+otel:
+  instrumentation: ""
