@@ -1,0 +1,115 @@
+# vm-migration-worker: the image of the copy and conversion Jobs of bp-vm-migration.
+#
+# Build context: the repository root.
+#   docker build -f products/vm-migration/Containerfile.worker .
+#
+# Published as ghcr.io/openova-io/vm-migration-worker by .github/workflows/build-vm-migration.yaml.
+#
+# The image holds vmcopy (built from this module), nbdkit at a pinned version built from its
+# release tarball, libnbd's nbdcopy and nbdinfo, qemu, libguestfs, virt-v2v and the virtio-win
+# driver ISO for Windows guests. It does NOT hold the vendor disk library: the vddk plug-in of
+# nbdkit loads that library at run time from a path the Job is given, and the image scan of
+# scripts/check-no-vendor-disk-library.sh fails the build when the library is inside.
+#
+# nbdkit is built here, not taken from Debian, so its version is the one this file names. It is
+# packed as a local Debian package called nbdkit, so virt-v2v's dependency on nbdkit is met by it
+# and Debian's own nbdkit is never installed. Only the plug-ins and filters the Jobs use are
+# packed. The package also states that it provides nbdkit-plugin-python: virt-v2v depends on that
+# plug-in only for outputs this image does not use, and without the statement the dependency
+# would install a Python runtime. The last stage checks that no Python library (libpython) is
+# installed.
+#
+# Base images are named by digest; every download is checked against its SHA-256. The default
+# user is not root.
+
+# ---------- Stage 1: the vmcopy program ----------
+FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS vmcopy
+WORKDIR /src
+COPY products/vm-migration/go.mod products/vm-migration/go.sum ./
+RUN go mod download
+COPY products/vm-migration/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/vmcopy ./cmd/vmcopy
+
+# ---------- Stage 2: nbdkit at the pinned version, and the virtio-win ISO ----------
+FROM docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS nbdkit
+ARG NBDKIT_VERSION=1.48.0
+ARG NBDKIT_SHA256=5b90ed8277c514889e54e2b703ccf85086015d7174bbf10dd16e16f5e35d9cef
+ARG VIRTIO_WIN_VERSION=0.1.302
+ARG VIRTIO_WIN_SHA256=303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config libcurl4-openssl-dev libnbd-dev curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+# The nbd plug-in needs libnbd and the curl plug-in needs libcurl; the vddk plug-in needs neither
+# the vendor library nor its headers to build. Language plug-ins and plug-ins this image does not
+# pack are switched off.
+RUN set -eu; \
+    curl -fsSL --retry 3 -o /nbdkit.tar.gz "https://download.libguestfs.org/nbdkit/${NBDKIT_VERSION%.*}-stable/nbdkit-${NBDKIT_VERSION}.tar.gz"; \
+    echo "$NBDKIT_SHA256  /nbdkit.tar.gz" | sha256sum -c -; \
+    mkdir /build; \
+    tar -xzf /nbdkit.tar.gz -C /build --strip-components=1; \
+    cd /build; \
+    ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --enable-vddk \
+      --without-manpages --without-bash-completions --disable-perl --disable-python --disable-ocaml \
+      --disable-rust --disable-tcl --disable-lua --disable-golang --disable-torrent --disable-linuxdisk \
+      --without-gnutls --without-libguestfs --without-libvirt --without-ssh --without-nfs --without-selinux \
+      --without-iso --without-ext2; \
+    make -j"$(nproc)"; \
+    make install DESTDIR=/stage
+# The package: the server, the plug-ins vddk, file, curl, nbd and null (virt-v2v probes filters
+# with the null plug-in), and the filters readahead, retry, cow and cacheextents.
+RUN set -eu; \
+    lib=usr/lib/x86_64-linux-gnu/nbdkit; \
+    mkdir -p /pkg/DEBIAN /pkg/usr/sbin "/pkg/$lib/plugins" "/pkg/$lib/filters"; \
+    cp /stage/usr/sbin/nbdkit /pkg/usr/sbin/nbdkit; \
+    for p in vddk file curl nbd null; do cp "/stage/$lib/plugins/nbdkit-$p-plugin.so" "/pkg/$lib/plugins/"; done; \
+    for f in readahead retry cow cacheextents; do cp "/stage/$lib/filters/nbdkit-$f-filter.so" "/pkg/$lib/filters/"; done; \
+    strip --strip-unneeded /pkg/usr/sbin/nbdkit "/pkg/$lib"/plugins/*.so "/pkg/$lib"/filters/*.so; \
+    printf '%s\n' \
+      'Package: nbdkit' \
+      "Version: ${NBDKIT_VERSION}-0openova1" \
+      'Architecture: amd64' \
+      'Maintainer: OpenOva <noreply@openova.io>' \
+      'Depends: libc6, libcurl4t64, libnbd0' \
+      'Provides: nbdkit-plugin-python' \
+      'Section: utils' \
+      'Priority: optional' \
+      'Description: nbdkit server with the plug-ins and filters of the vm-migration worker' \
+      > /pkg/DEBIAN/control; \
+    mkdir /out; \
+    dpkg-deb --build --root-owner-group /pkg /out/nbdkit.deb; \
+    curl -fsSL --retry 3 -o /out/virtio-win.iso "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-${VIRTIO_WIN_VERSION}-1/virtio-win-${VIRTIO_WIN_VERSION}.iso"; \
+    echo "$VIRTIO_WIN_SHA256  /out/virtio-win.iso" | sha256sum -c -
+
+# ---------- Stage 3: the worker ----------
+FROM docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+ARG NBDKIT_VERSION=1.48.0
+COPY --from=nbdkit /out/nbdkit.deb /tmp/nbdkit.deb
+# The local nbdkit goes in first and is held, so the next install keeps it. libguestfs needs a
+# kernel in /boot for its appliance. passt is not installed: libguestfs uses it for the
+# appliance network when present, and it fails there. rhsrvany is only suggested by virt-v2v,
+# but virt-v2v installs every Windows first-boot script (the guest agent, the removal of the
+# vendor tools, the address of the new interface) through its rhsrvany.exe.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends /tmp/nbdkit.deb; \
+    apt-mark hold nbdkit; \
+    apt-get install -y --no-install-recommends ca-certificates libnbd-bin qemu-utils qemu-system-x86 libguestfs-tools virt-v2v rhsrvany linux-image-amd64; \
+    rm -rf /var/lib/apt/lists/* /tmp/nbdkit.deb; \
+    test -f /usr/share/virt-tools/rhsrvany.exe; \
+    test "$(dpkg-query -W -f '${Version}' nbdkit)" = "${NBDKIT_VERSION}-0openova1"; \
+    nbdkit --version; \
+    nbdkit vddk --dump-plugin | grep -q '^name=vddk'; \
+    if ldd /usr/sbin/nbdkit /usr/lib/x86_64-linux-gnu/nbdkit/plugins/*.so /usr/lib/x86_64-linux-gnu/nbdkit/filters/*.so | grep 'not found'; then echo "a library of nbdkit is missing" >&2; exit 1; fi; \
+    if dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'libpython*' 2>/dev/null | grep -q '^ii'; then echo "a Python runtime was installed" >&2; exit 1; fi; \
+    if dpkg-query -W -f '${db:Status-Abbrev}\n' passt 2>/dev/null | grep -q '^ii'; then echo "passt was installed" >&2; exit 1; fi; \
+    chmod 0644 /boot/vmlinuz-*; \
+    mkdir -p /work; \
+    chmod 1777 /work
+COPY --from=nbdkit /out/virtio-win.iso /usr/share/virtio-win/virtio-win.iso
+COPY --from=vmcopy /out/vmcopy /usr/local/bin/vmcopy
+# The libguestfs appliance is built and run in /work, which a Job mounts as scratch space.
+ENV LIBGUESTFS_BACKEND=direct TMPDIR=/work HOME=/work
+WORKDIR /work
+LABEL org.opencontainers.image.source=https://github.com/openova-io/openova
+USER 65532:65532
+CMD ["/usr/local/bin/vmcopy", "help"]

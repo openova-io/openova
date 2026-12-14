@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/products/vm-migration/internal/convert"
 	"github.com/openova-io/openova/products/vm-migration/internal/result"
 )
 
@@ -37,11 +38,13 @@ const (
 )
 
 type app struct {
-	nbdkit string
+	nbdkit  string
+	workDir string
+	runner  convert.Runner // the conversion tools run as processes when nil
 }
 
 func newApp() *app {
-	return &app{nbdkit: "nbdkit"}
+	return &app{nbdkit: "nbdkit", workDir: convert.DefaultWorkDir}
 }
 
 // command is a command whose flags were read and checked.
@@ -55,7 +58,7 @@ func (a *app) commands() map[string]declare {
 	return map[string]declare{
 		"sync":    a.syncFlags,
 		"fetch":   notBuiltIn(result.ReadFailed, "the fetch command is not built into this vmcopy"),
-		"convert": notBuiltIn(result.ConversionFailed, "the convert command is not built into this vmcopy"),
+		"convert": a.convertFlags,
 	}
 }
 
