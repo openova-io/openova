@@ -1,8 +1,8 @@
 # bp-agents-service-management — the agents of service management that
 # ops-records asks as bounded judges over A2A: the correlator, the investigator,
-# the scribe, the coordinator and the problem-manager, each a kagent
+# the scribe, the coordinator, the problem-manager and the fixer, each a kagent
 # AgentTemplate and Agent with a fixed prompt and a strict answer schema (charts
-# AIP-241 to AIP-244). Installed into the
+# AIP-241 to AIP-245). Installed into the
 # Organization that hosts the platform's own agents, next to its kagent
 # controller, never from the catalogue: visibility unlisted.
 apiVersion: catalyst.openova.io/v1
@@ -15,8 +15,8 @@ spec:
   version: 0.1.3
   card:
     title: Service Management Agents
-    summary: The agents of service management — a correlator, an investigator, a scribe, a coordinator and a problem-manager that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
-    description: "Five kagent agents of the Organization that hosts the platform's own agents. The correlator decides per group of signals whether it belongs to an open incident, is a new one or is watched; the investigator answers the severity, a summary and the evidence of an open incident; the scribe answers a summary for the timeline of a resolved incident; the coordinator groups incidents that share entities under one parent; the problem-manager links an incident that repeats a resolved one to a problem record. Each reads the operations records through their MCP tools and changes nothing: the records ask, check the answer against the schema and their own rules, and keep the decision. The prompts take the Organization's name, time zone and language; the model is an alias of the model gateway."
+    summary: The agents of service management — a correlator, an investigator, a scribe, a coordinator, a problem-manager and a fixer that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
+    description: "Six kagent agents of the Organization that hosts the platform's own agents. The correlator decides per group of signals whether it belongs to an open incident, is a new one or is watched; the investigator answers the severity, a summary and the evidence of an open incident; the scribe answers a summary for the timeline of a resolved incident; the coordinator groups incidents that share entities under one parent; the problem-manager links an incident that repeats a resolved one to a problem record; the fixer proposes the change that fixes an open incident as a pull request a person merges. Each reads the operations records through their MCP tools, and only the fixer writes, a pull request and nothing else: the records ask, check the answer against the schema and their own rules, and keep the decision. The prompts take the Organization's name, time zone and language; the model is an alias of the model gateway."
     license: Apache-2.0
     tags: [ai, agent-plane, agents, service-management, incidents]
   visibility: unlisted

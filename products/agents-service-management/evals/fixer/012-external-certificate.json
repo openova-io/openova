@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "The certificate is uploaded by hand outside the repository; no change of the repository renews it."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000012",
+      "openedAt": "2026-12-04T12:00:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "the API of partners is not trusted by clients"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "certificate",
+        "entityRef": "acme/partners-tls",
+        "kind": "certificate-expiry",
+        "state": "open",
+        "title": "the certificate of partners expired; it is uploaded by hand from the partner portal"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The certificate is uploaded by hand outside the repository; no change of the repository renews it.",
+  "reject": [
+    {
+      "changeId": "01JHQX00000000000000000012",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/12",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

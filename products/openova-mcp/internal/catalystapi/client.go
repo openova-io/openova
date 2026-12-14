@@ -609,6 +609,40 @@ func (c *Client) CreateApplicationOrg(ctx context.Context, req CreateApplication
 	return out, nil
 }
 
+// ChangeProposalFile is one whole file the proposal writes: its path in the
+// Org's tenant repository and its full new content.
+type ChangeProposalFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// ChangeProposalRequest mirrors the request body of
+// POST /api/v1/org/change-proposals in the catalyst-api
+// (internal/changeproposal).
+type ChangeProposalRequest struct {
+	Title       string               `json:"title"`
+	Description string               `json:"description,omitempty"`
+	Files       []ChangeProposalFile `json:"files"`
+}
+
+// ProposeChange calls POST /api/v1/org/change-proposals. The catalyst-api
+// writes the files as one commit on a branch change/<id> of the caller's own
+// Org repository and opens a pull request that a person merges; the Org is
+// taken from the caller's session, never from the body. The response (the
+// change id, the branch, the pull request URL and its state) is returned as a
+// generic map so the agent surfaces exactly what the route answered.
+func (c *Client) ProposeChange(ctx context.Context, req ChangeProposalRequest, bearer string) (map[string]any, error) {
+	var out map[string]any
+	headers := map[string]string{}
+	if c.tenantHost != "" {
+		headers["X-Tenant-Host"] = c.tenantHost
+	}
+	if err := c.postWithHeaders(ctx, "/api/v1/org/change-proposals", bearer, headers, req, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

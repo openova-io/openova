@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000002",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/2",
+      "reason": "Catalog is killed at its memory limit of 256Mi; the change raises the limit of the Application to 512Mi."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000002",
+      "openedAt": "2026-12-03T02:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "catalog restarts every few minutes"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/catalog",
+        "kind": "crash-loop",
+        "state": "open",
+        "title": "catalog restarted 6 times in 15 minutes, killed for memory at its limit of 256Mi"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/catalog",
+        "kind": "replicas-ready",
+        "state": "open",
+        "title": "catalog has 1 of 2 replicas ready"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "Catalog is killed at its memory limit of 256Mi; the change raises the limit of the Application to 512Mi.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

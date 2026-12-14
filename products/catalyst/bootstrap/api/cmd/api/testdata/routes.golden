@@ -228,6 +228,7 @@ POST /api/v1/org/applications/{name}/upgrade/preview Confine.(closure) 2
 POST /api/v1/org/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 2
 POST /api/v1/org/billing/vouchers/issue handler.(*Handler).HandleIssueOrgBillingVoucher-fm 2
 POST /api/v1/org/billing/vouchers/revoke/{code} handler.(*Handler).HandleRevokeOrgBillingVoucher-fm 2
+POST /api/v1/org/change-proposals changeproposal.(*Route).HandleCreate-fm 2
 POST /api/v1/org/commerce/{kind} handler.(*Handler).HandleOrgCommerceCreate-fm 2
 POST /api/v1/org/compliance/decisions RegisterOrg.(closure) 2
 POST /api/v1/org/compliance/decisions/{name}/revocation RegisterOrg.(closure) 2

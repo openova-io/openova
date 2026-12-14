@@ -1,6 +1,7 @@
 // agent_token_test.go — what an agent token (typ agent) sees at the tool
-// server (AIP-150): the six read tools and never create_application, because
-// its tier is capped at developer and create_application needs admin; and the
+// server (AIP-150): the six read tools, propose_change from tier developer up
+// (AIP-245), and never create_application, because its tier is capped at
+// developer and create_application needs admin; and the
 // answer it reads is fitted, redacted and inert (AIP-151).
 package tools
 
@@ -50,21 +51,32 @@ func resolveAgent(t *testing.T, tier string, pin identity.Context) (*identity.Id
 	return identity.NewRS256Resolver(&k.PublicKey, pin).Resolve(signed)
 }
 
-// An agent token sees exactly the six read tools, whatever tier it claims.
-func TestAgentTokenSeesTheReadToolsOnly(t *testing.T) {
-	want := []string{"get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "whoami"}
+// An agent token sees the six read tools, plus propose_change from tier
+// developer up, and never create_application: whatever tier it claims, it is
+// capped at developer.
+func TestAgentTokenSeesTheReadToolsAndProposeChange(t *testing.T) {
+	reads := []string{"get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "whoami"}
+	withPropose := []string{"get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "propose_change", "whoami"}
 	reg := NewRegistry(nil)
-	for _, tier := range []string{"viewer", "developer", "admin", "owner"} {
-		id, err := resolveAgent(t, tier, "")
+	for _, tc := range []struct {
+		tier string
+		want []string
+	}{
+		{"viewer", reads},
+		{"developer", withPropose},
+		{"admin", withPropose},
+		{"owner", withPropose},
+	} {
+		id, err := resolveAgent(t, tc.tier, "")
 		if err != nil {
-			t.Fatalf("tier %q: refused: %v", tier, err)
+			t.Fatalf("tier %q: refused: %v", tc.tier, err)
 		}
 		var got []string
 		for _, tl := range reg.List(id) {
 			got = append(got, tl.Name)
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("tier %q: tools/list = %v, want %v", tier, got, want)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("tier %q: tools/list = %v, want %v", tc.tier, got, tc.want)
 		}
 	}
 }
@@ -193,7 +205,7 @@ func TestAgentTokenActingForAnAdminCallsCreateApplication(t *testing.T) {
 		return jsonResp(201, `{"kind":"Application","name":"blog","namespace":"acme","httpStatus":"201","applied":true}`), nil
 	})
 	reg := NewRegistry(catalystapi.New("https://console.acme.omani.homes").WithTenantHost("console.acme.omani.homes").WithHTTPClient(&http.Client{Transport: rt}))
-	want := []string{"create_application", "get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "whoami"}
+	want := []string{"create_application", "get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "propose_change", "whoami"}
 	var got []string
 	for _, tl := range reg.List(id) {
 		got = append(got, tl.Name)

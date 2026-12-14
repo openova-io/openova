@@ -346,8 +346,8 @@ func restricted(claims *auth.Claims, method, path string) (int, bool) {
 // nothing; a token without the audience is refused; sessions and requests
 // without claims pass.
 func TestRestrict(t *testing.T) {
-	if len(MutationsAllowed) != 1 || !MutationsAllowed[0].Acting {
-		t.Fatalf("MutationsAllowed = %+v; it has one entry, for a token that acts for a person", MutationsAllowed)
+	if len(MutationsAllowed) != 2 || !MutationsAllowed[0].Acting || MutationsAllowed[1].Acting || MutationsAllowed[1].MinTier != "developer" {
+		t.Fatalf("MutationsAllowed = %+v; it has two entries: the install of a token that acts for a person, and the change proposal of a developer token", MutationsAllowed)
 	}
 	agent := &auth.Claims{Typ: "agent", Tier: "viewer", Org: "acme", Audience: []string{AudienceGateway, AudienceTools, AudienceAPI}}
 	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
@@ -381,6 +381,45 @@ func TestRestrict(t *testing.T) {
 	}
 	if code, _ := restricted(developer, http.MethodPost, "/api/v1/org/applications/x"); code != 403 {
 		t.Errorf("another path: %d", code)
+	}
+}
+
+// TestRestrictChangeProposal: the shipped list lets an agent token of tier
+// developer propose a change, and refuses a viewer token, every other method
+// on that path and a longer path; a developer token that acts for no person
+// still installs nothing; a developer token that acts for a person, of tier
+// admin or any other, proposes nothing (field 3 item 4 row 2).
+func TestRestrictChangeProposal(t *testing.T) {
+	const route = "/api/v1/org/change-proposals"
+	viewer := &auth.Claims{Typ: "agent", Tier: "viewer", Org: "acme", Audience: []string{AudienceAPI}}
+	developer := &auth.Claims{Typ: "agent", Tier: "developer", Org: "acme", Audience: []string{AudienceAPI}}
+	unknown := &auth.Claims{Typ: "agent", Tier: "owner", Org: "acme", Audience: []string{AudienceAPI}}
+	actingAdmin := &auth.Claims{Typ: "agent", Tier: "developer", Org: "acme", Audience: []string{AudienceAPI}, ActingPerson: &auth.ActingPerson{Email: "ana@acme.example", Tier: "admin"}}
+	actingDeveloper := &auth.Claims{Typ: "agent", Tier: "developer", Org: "acme", Audience: []string{AudienceAPI}, ActingPerson: &auth.ActingPerson{Email: "ana@acme.example", Tier: "developer"}}
+	actingBlank := &auth.Claims{Typ: "agent", Tier: "developer", Org: "acme", Audience: []string{AudienceAPI}, ActingPerson: &auth.ActingPerson{}}
+	for _, c := range []struct {
+		name         string
+		claims       *auth.Claims
+		method, path string
+		status       int
+	}{
+		{"developer proposes", developer, http.MethodPost, route, 200},
+		{"viewer proposes", viewer, http.MethodPost, route, 403},
+		{"a tier no agent token carries", unknown, http.MethodPost, route, 403},
+		{"developer puts", developer, http.MethodPut, route, 403},
+		{"developer deletes", developer, http.MethodDelete, route, 403},
+		{"developer on a longer path", developer, http.MethodPost, route + "/x", 403},
+		{"developer on a prefix", developer, http.MethodPost, "/api/v1/org/change-proposal", 403},
+		{"developer installs without an acting person", developer, http.MethodPost, "/api/v1/org/applications", 403},
+		{"developer acting for an admin proposes", actingAdmin, http.MethodPost, route, 403},
+		{"developer acting for a developer proposes", actingDeveloper, http.MethodPost, route, 403},
+		{"developer with an empty acting person proposes", actingBlank, http.MethodPost, route, 403},
+		{"developer acting for an admin still installs", actingAdmin, http.MethodPost, "/api/v1/org/applications", 200},
+	} {
+		code, reached := restricted(c.claims, c.method, c.path)
+		if code != c.status || reached != (c.status == 200) {
+			t.Errorf("%s: %d reached=%v, want %d", c.name, code, reached, c.status)
+		}
 	}
 }
 
@@ -634,9 +673,9 @@ func TestShippedCallersDefault(t *testing.T) {
 
 // TestKitCallers: the value of agentTokens.callers that bootstrap-kit slot 13
 // ships (AIP-226) is shippedDefault plus the judge of bp-ops-records (slot
-// 83), which may ask for its agent correlator in the one Organization that
-// hosts the platform's own agents, operations, never the wildcard; and
-// ParseCallers accepts it, so the issue route serves.
+// 83), which may ask for its agents correlator and fixer (AIP-245) in the one
+// Organization that hosts the platform's own agents, operations, never the
+// wildcard; and ParseCallers accepts it, so the issue route serves.
 func TestKitCallers(t *testing.T) {
 	b, err := os.ReadFile("../../../../../../clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml")
 	if err != nil {
@@ -652,7 +691,7 @@ func TestKitCallers(t *testing.T) {
 			err = yaml.Unmarshal([]byte(strings.TrimSpace(lines[i])), &values)
 		}
 	}
-	const judge = `{"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator"]}`
+	const judge = `{"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator", "fixer"]}`
 	if want := shippedDefault[:len(shippedDefault)-1] + ", " + judge + "]"; found != 1 || err != nil || values.Callers != want {
 		t.Fatalf("slot 13 agentTokens.callers (%d lines) = %q, %v; want %q", found, values.Callers, err, want)
 	}

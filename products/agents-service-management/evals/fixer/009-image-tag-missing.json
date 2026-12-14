@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000009",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/9",
+      "reason": "The Application names the image tag 2.4.l, which does not exist; the change sets it to the released tag 2.4.1."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000009",
+      "openedAt": "2026-12-01T09:00:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "billing does not start after the release"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/billing",
+        "kind": "image-pull",
+        "state": "open",
+        "title": "billing cannot pull its image: tag 2.4.l does not exist, the released tag is 2.4.1"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The Application names the image tag 2.4.l, which does not exist; the change sets it to the released tag 2.4.1.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

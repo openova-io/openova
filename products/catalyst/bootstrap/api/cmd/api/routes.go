@@ -162,6 +162,7 @@ func buildRouter(d routeDeps) chi.Router {
 		registerSessionBilling(rg, d)
 		registerSessionSovereign(rg, d)
 		registerSessionOps(rg, d)
+		registerSessionChangeProposals(rg, d)
 	})
 	return r
 }
