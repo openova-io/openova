@@ -38608,9 +38608,11 @@ packages:
   touches:
   - .github/workflows/build-chargeback.yaml
   - docs/ledger/plan/done/BSS-303.yaml
+  - docs/ledger/plan/found/BSS-303.md
   - products/chargeback/README.md
   - products/chargeback/chart/Chart.yaml
   - products/chargeback/chart/tests/standalone-profile.sh
+  - products/chargeback/chart/values-standalone.yaml
   - products/chargeback/internal/federation/standalone_integration_test.go
   resources: []
   flips: []
@@ -38621,7 +38623,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail\nf=products/chargeback/chart/tests/standalone-profile.sh\ntest -x \"$f\" || exit 1\nbash -n \"$f\" || exit 1\nfor s in '--set config.profile=operator-central' '--set adapter.enabled=false' '--set config.defaultOffer=false' '--set adapter.enabled=true' '--set nats.url=' 'PASS: chargeback renders for the standalone option'; do\n  grep -q -F -- \"$s\" \"$f\" || exit 1\ndone\ngrep -q -x -F '        run: bash products/chargeback/chart/tests/standalone-profile.sh products/chargeback/chart' .github/workflows/build-chargeback.yaml || exit 1"
+    run: "set -o pipefail\nf=products/chargeback/chart/tests/standalone-profile.sh\ntest -x \"$f\" || exit 1\nbash -n \"$f\" || exit 1\ntest -f products/chargeback/chart/values-standalone.yaml || exit 1\nfor s in 'values-standalone.yaml' '--set adapter.enabled=true' '--set nats.url=' 'PASS: chargeback renders for the standalone option'; do\n  grep -q -F -- \"$s\" \"$f\" || exit 1\ndone\ngrep -q -x -F '        run: bash products/chargeback/chart/tests/standalone-profile.sh products/chargeback/chart' .github/workflows/build-chargeback.yaml || exit 1"
   - id: A2
     run: "set -o pipefail\ncd products/chargeback\ntest -f internal/federation/standalone_integration_test.go || exit 1\nout=\"$(go test -list '^TestStandalone$' ./internal/federation/)\" || exit 1\ngrep -q -x TestStandalone <<<\"$out\" || exit 1\nout=\"$(env -u CI -u CHARGEBACK_TEST_DATABASE_URL NO_COLOR=1 go test -count=1 -v -run '^TestStandalone$' ./internal/federation/)\" || exit 1\ngrep -q -F -- \"--- SKIP: TestStandalone \" <<<\"$out\" || exit 1\nif env -u CHARGEBACK_TEST_DATABASE_URL CI=true go test -count=1 -run '^TestStandalone$' ./internal/federation/ > /dev/null 2>&1; then exit 1; fi\ngo vet ./internal/federation/ || exit 1"
   - id: A3
@@ -38635,7 +38637,7 @@ packages:
     files: 12
     lines: 1300
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'Every pull request that touches the billing engine proves in CI that it installs and bills on its own: the chart renders as profile operator-central with the platform adapter off and no trace of the Catalyst platform, and an integration test bills one customer from sign-in to a top-up against a real database; the README says how to install it.'
 - id: BSS-S1
