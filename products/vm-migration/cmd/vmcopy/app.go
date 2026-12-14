@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/vm-migration/internal/convert"
+	"github.com/openova-io/openova/products/vm-migration/internal/reader"
 	"github.com/openova-io/openova/products/vm-migration/internal/result"
 )
 
@@ -41,6 +42,10 @@ type app struct {
 	nbdkit  string
 	workDir string
 	runner  convert.Runner // the conversion tools run as processes when nil
+	// vddk reads the disks of a VM through the vendor's disk library. No
+	// vmcopy is built with it yet: it is nil, and --reader=vddk fails
+	// LibraryLoadFailed.
+	vddk reader.Reader
 }
 
 func newApp() *app {

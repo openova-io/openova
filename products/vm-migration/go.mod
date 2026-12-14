@@ -3,6 +3,7 @@ module github.com/openova-io/openova/products/vm-migration
 go 1.26.0
 
 require (
+	github.com/vmware/govmomi v0.56.2
 	golang.org/x/tools v0.53.0
 	k8s.io/apiextensions-apiserver v0.31.2
 	k8s.io/apimachinery v0.31.2

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenc="http://schemas.xmlsoap.org/soap/encoding/" xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>
+<RetrievePropertiesExResponse xmlns="urn:vim25">
+<returnval>
+<objects>
+<obj type="SessionManager">SessionManager</obj>
+<propSet>
+<name>currentSession</name>
+<val xsi:type="UserSession">
+<key>52f0c7a1-3d4e-4b8a-9f61-0c2d5e7a9b13</key>
+<userName>VSPHERE.LOCAL\migration</userName>
+<fullName>migration</fullName>
+<loginTime>2026-12-01T08:00:00.000Z</loginTime>
+<lastActiveTime>2026-12-01T08:00:05.000Z</lastActiveTime>
+<locale>en</locale>
+<messageLocale>en</messageLocale>
+<extensionSession>false</extensionSession>
+<ipAddress>10.20.0.15</ipAddress>
+<userAgent>govmomi</userAgent>
+<callCount>3</callCount>
+</val>
+</propSet>
+</objects>
+</returnval>
+</RetrievePropertiesExResponse>
+</soapenv:Body>
+</soapenv:Envelope>
