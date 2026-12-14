@@ -81,9 +81,16 @@ func TestPostgresPassesThePortTests(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, now func() time.Time) store.Store { return openPostgres(t, now) })
 }
 
-// The migrations create the two consent tables and the record of migrations, nothing else, and
-// a second start applies nothing again.
-func TestPostgresMigrationsCreateOnlyTheConsentTables(t *testing.T) {
+func TestPostgresPassesThePaymentsPortTests(t *testing.T) {
+	if os.Getenv(DatabaseEnv) == "" {
+		t.Skipf("%s is not set: this test needs a PostgreSQL database", DatabaseEnv)
+	}
+	storetest.RunPayments(t, func(t *testing.T, now func() time.Time) storetest.PaymentStore { return openPostgres(t, now) })
+}
+
+// The migrations create the two consent tables, the idempotency keys, the payments and the record
+// of migrations, nothing else, and a second start applies nothing again.
+func TestPostgresMigrationsCreateOnlyTheirTables(t *testing.T) {
 	u := schemaURL(t)
 	ctx := context.Background()
 	for range 2 {
@@ -104,7 +111,7 @@ func TestPostgresMigrationsCreateOnlyTheConsentTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"consent", "consent_history", "schema_migrations"}; !slices.Equal(tables, want) {
+	if want := []string{"consent", "consent_history", "idempotency", "payment", "schema_migrations"}; !slices.Equal(tables, want) {
 		t.Fatalf("tables %v, want %v", tables, want)
 	}
 	rows, _ = conn.Query(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
@@ -116,8 +123,8 @@ func TestPostgresMigrationsCreateOnlyTheConsentTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(applied, want) || !slices.Equal(want, []int{1}) {
-		t.Fatalf("applied %v, the package holds %v, want [1]", applied, want)
+	if !slices.Equal(applied, want) || !slices.Equal(want, []int{1, 2}) {
+		t.Fatalf("applied %v, the package holds %v, want [1 2]", applied, want)
 	}
 }
 

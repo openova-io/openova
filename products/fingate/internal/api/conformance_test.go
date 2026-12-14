@@ -36,6 +36,13 @@ func loadDocument(t *testing.T, file string) *documentCheck {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The pattern of the idempotency key uses a lookahead, which Go's regexp has not; it is
+	// checked in the equal form without one: no white space first or last, no line terminator.
+	for _, p := range doc.Components.Parameters {
+		if p.Value != nil && p.Value.Schema != nil && p.Value.Schema.Value != nil && p.Value.Schema.Value.Pattern == `^(?!\s)(.*)(\S)$` {
+			p.Value.Schema.Value.Pattern = `^\S(?:.*\S)?$`
+		}
+	}
 	return &documentCheck{t: t, doc: doc}
 }
 
@@ -159,7 +166,7 @@ func TestDocumentConformance(t *testing.T) {
 		}
 	}
 	pending, _ := parseUnimplemented(unimplementedList)
-	if implemented != total-len(pending) || implemented != 29 {
+	if implemented != total-len(pending) || implemented != 35 {
 		t.Fatalf("%d operations are served, the profile serves %d and unimplemented.txt lists %d", implemented, total, len(pending))
 	}
 	t.Logf("C1: %d/%d", implemented, total)

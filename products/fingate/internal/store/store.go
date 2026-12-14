@@ -61,8 +61,10 @@ type Store interface {
 type Memory struct {
 	now func() time.Time
 
-	mu   sync.Mutex
-	rows map[string]Consent
+	mu       sync.Mutex
+	rows     map[string]Consent
+	keys     map[keyID]Idempotency
+	payments map[string]Payment
 }
 
 // NewMemory returns an empty Memory store. now may be nil: time.Now.
@@ -70,7 +72,7 @@ func NewMemory(now func() time.Time) *Memory {
 	if now == nil {
 		now = time.Now
 	}
-	return &Memory{now: now, rows: map[string]Consent{}}
+	return &Memory{now: now, rows: map[string]Consent{}, keys: map[keyID]Idempotency{}, payments: map[string]Payment{}}
 }
 
 // Create implements Store.
