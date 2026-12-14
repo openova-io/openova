@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T18:15:03Z` |
+| Last refreshed | `2026-12-14T18:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10120](https://github.com/openova-io/openova/issues/10120) | CLD-221 Object storage, native side: unit module day2/objectbucket and Compositi | Other |
 | [#10122](https://github.com/openova-io/openova/issues/10122) | AIP-280 Traces from gateway and agent runtime to the cluster collector | Other |
 | [#10128](https://github.com/openova-io/openova/issues/10128) | NET-182 Gateway listeners bind on edge nodes only | Other |
 | [#10131](https://github.com/openova-io/openova/issues/10131) | BSS-104 Order capture prices from the committed offer | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10591](https://github.com/openova-io/openova/issues/10591) | PRD-601 Domestic payments with detached signatures and idempotency | Other |
 | [#10597](https://github.com/openova-io/openova/issues/10597) | CMP-155 Access signals on the posture hub | Other |
 | [#10599](https://github.com/openova-io/openova/issues/10599) | INF-450 MaintenanceWindow, PatchPolicy and the roll-out logic | Other |
+| [#10608](https://github.com/openova-io/openova/issues/10608) | BSS-125 A credited wallet settles open invoices at once | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T18:26 | [#10610](https://github.com/openova-io/openova/pull/10610) | #7087 | docs(ledger): plan update |
+| 2026-12-14T18:18 | [#10607](https://github.com/openova-io/openova/pull/10607) | #7087 | docs(ledger): plan update |
 | 2026-12-14T17:15 | [#10606](https://github.com/openova-io/openova/pull/10606) | #7087 | docs(ledger): plan update |
 | 2026-12-14T17:01 | [#10605](https://github.com/openova-io/openova/pull/10605) | #7087 | docs(ledger): plan update |
 | 2026-12-14T16:38 | [#10603](https://github.com/openova-io/openova/pull/10603) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T10:43 | [#10568](https://github.com/openova-io/openova/pull/10568) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:42 | [#10566](https://github.com/openova-io/openova/pull/10566) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:35 | [#10565](https://github.com/openova-io/openova/pull/10565) | #7087 | docs(ledger): plan update |
-| 2026-12-14T10:25 | [#10564](https://github.com/openova-io/openova/pull/10564) | #7087 | docs(ledger): plan update |
-| 2026-12-14T15:16 | [#10563](https://github.com/openova-io/openova/pull/10563) | #10560 | feat(access): an SSH target names a Machine by ssh.machineRe |
 
 ---
 
