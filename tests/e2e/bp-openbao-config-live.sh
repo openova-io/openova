@@ -104,10 +104,22 @@
 #       cannot read it back, reads its metadata; a pod of that namespace reads
 #       the binding; the delete of the metadata removes the binding, every
 #       version; the producer is refused every path outside its pattern.
+#   L14 PRD-607, on A and B, after L10 (before L11): the listed key a.x.sig
+#       exists in both regions, each its own; workload a/x signs with it and
+#       reads its public key, a/y and b/x are refused the signing, a/x is
+#       refused the export, the rotation, the listing and a/y's key; a/x mints
+#       openbao-peer-transit-keys at A, logs in to B at jwt-peer-<A> and reads
+#       B's public key only; a/y's peer token cannot read a/x's key, a token of
+#       another audience or minted by B itself is refused; a signature that
+#       a/x makes in B verifies against the set of public keys of A and B and
+#       not against A's key alone. The store's own verify of a.x.sig says
+#       valid true for a/x's signature over the record and valid false over
+#       another input; b/x's peer token, of another namespace, logs in to B
+#       and is refused a/x's public key.
 #
-# The ONLY stand-ins (L1 to L10, L12, L13): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12 to L14): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
-# apiserver here; the login request shape is identical). For L8, L9 and L13 a
+# apiserver here; the login request shape is identical). For L8, L9, L13 and L14 a
 # stand-in role per generic role carries the same policies and maps the token's
 # kubernetes.io claim to the alias metadata service_account_namespace and
 # service_account_name, which Kubernetes auth sets; the policies of SEC-190
@@ -183,7 +195,7 @@ REG="$(python3 -c 'import json,sys; print(json.dumps([{"cloudRegion": a} for a i
 for r in A B; do
   self="$A"; [ "$r" = B ] && self="$B"
   python3 -c 'import json,sys; print(json.dumps({"baoAddress":"http://x","peerTrust":{"selfRegion":sys.argv[1],"regions":sys.argv[2]}}))' "$self" "$REG" > "$TMP/v$r.json"
-  helm template openbao "$CHART" --namespace openbao -f "$TMP/v$r.json" > "$TMP/render-$r.yaml"
+  helm template openbao "$CHART" --namespace openbao -f "$TMP/v$r.json" --set 'transitKeys[0]=a/x/sig' > "$TMP/render-$r.yaml"
 done
 printf 'seal "static" {\n  current_key_id = "k1"\n}\n' > "$TMP/stanza.hcl"
 helm template openbao "$CHART" --namespace openbao --set-file seal.stanza="$TMP/stanza.hcl" > "$TMP/render-single.yaml"
@@ -601,6 +613,55 @@ CT2="$("${CURL[@]}" "${O[@]}" -X POST -d '{}' "$BAO_ADDR/v1/transit/datakey/plai
 [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 204 ] && [ "$(code "${RT[@]}" "$AR")" = 404 ] \
   && pass "L10 sovereign-ops deletes the hand-over archive, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
 
+# ── L14 PRD-607: a workload signs with its own transit keys and reads their
+# public keys in every region (on A and B, before L11 rewrites the accessor) ──
+TA="http://127.0.0.1:$PA/v1"; TB="http://127.0.0.1:$PB/v1"
+"${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"role_type":"jwt","user_claim":"sub","bound_audiences":["openbao-live"],"claim_mappings":{"/kubernetes.io/namespace":"service_account_namespace","/kubernetes.io/sa":"service_account_name"},"token_policies":["workload"],"token_ttl":"15m"}' "$TB/auth/login-jwt/role/sim-workload"
+BAO_ADDR="http://127.0.0.1:$PB"; WXB="$(login_as workload a x)"
+BAO_ADDR="http://127.0.0.1:$PA"; WXA="$(login_as workload a x)"; WYA="$(login_as workload a y)"; WBX="$(login_as workload b x)"
+printf 'record 1' > "$TMP/rec"; IN="{\"input\":\"$(base64 -w0 < "$TMP/rec")\"}"
+[ -n "$WXA" ] && [ "$(code -H "X-Vault-Token: $WXA" -X POST -d "$IN" "$TA/transit/sign/a.x.sig")" = 200 ] \
+  && pass "L14 workload a/x signs with its listed key a.x.sig" || fail "L14 workload a/x could not sign with a.x.sig"
+SIG_A="$("${CURL[@]}" -H "X-Vault-Token: $WXA" -X POST -d "$IN" "$TA/transit/sign/a.x.sig" | jq -r '.data.signature // empty')" || true
+IN2="$(printf 'record 2' | base64 -w0)"
+[ -n "$SIG_A" ] && "${CURL[@]}" "${RT[@]}" -X POST -d "{\"input\":\"$(base64 -w0 < "$TMP/rec")\",\"signature\":\"$SIG_A\"}" "$TA/transit/verify/a.x.sig" | jq -e '.data.valid == true' >/dev/null \
+  && "${CURL[@]}" "${RT[@]}" -X POST -d "{\"input\":\"$IN2\",\"signature\":\"$SIG_A\"}" "$TA/transit/verify/a.x.sig" | jq -e '.data.valid == false' >/dev/null \
+  && pass "L14 the store's verify of a.x.sig says valid true for a/x's signature over the record and valid false over another input" || fail "L14 a/x's signature did not verify against a.x.sig, or verified over another input"
+[ -n "$WYA" ] && [ -n "$WBX" ] && [ "$(code -H "X-Vault-Token: $WYA" -X POST -d "$IN" "$TA/transit/sign/a.x.sig")" = 403 ] \
+  && [ "$(code -H "X-Vault-Token: $WBX" -X POST -d "$IN" "$TA/transit/sign/a.x.sig")" = 403 ] \
+  && pass "L14 workloads a/y and b/x are refused the signing with a/x's key" || fail "L14 another service account signed with a/x's key"
+"${CURL[@]}" -H "X-Vault-Token: $WXA" "$TA/transit/keys/a.x.sig" > "$TMP/key-A.json"
+jq -e '.data.type == "rsa-3072" and .data.exportable == false' "$TMP/key-A.json" >/dev/null && jq -r '.data.keys["1"].public_key' "$TMP/key-A.json" > "$TMP/pub-A.pem" \
+  && grep -q 'BEGIN PUBLIC KEY' "$TMP/pub-A.pem" && pass "L14 workload a/x reads the public key of a.x.sig (rsa-3072, not exportable)" || fail "L14 workload a/x could not read its public key"
+[ "$(code -H "X-Vault-Token: $WXA" "$TA/transit/export/signing-key/a.x.sig")" = 403 ] && [ "$(code -H "X-Vault-Token: $WXA" -X POST -d '{}' "$TA/transit/keys/a.x.sig/rotate")" = 403 ] \
+  && [ "$(code -H "X-Vault-Token: $WXA" -X POST -d '{"exportable":true}' "$TA/transit/keys/a.x.sig/config")" = 403 ] && [ "$(code -H "X-Vault-Token: $WXA" -X LIST "$TA/transit/keys")" = 403 ] \
+  && [ "$(code -H "X-Vault-Token: $WXA" "$TA/transit/keys/a.y.sig")" = 403 ] \
+  && pass "L14 workload a/x is refused the export, the rotation, the config, the listing and a/y's key" || fail "L14 workload a/x reached past its own public keys"
+peer_tok() {  # $1 client token at A -> client token at B through jwt-peer-<A>
+  local j; j="$("${CURL[@]}" -H "X-Vault-Token: $1" "$TA/identity/oidc/token/openbao-peer-transit-keys" | jq -r '.data.token // empty')"
+  [ -n "$j" ] && "${CURL[@]}" -X POST -d "{\"role\":\"transit-keys\",\"jwt\":\"$j\"}" "$TB/auth/jwt-peer-$A/login" | jq -r '.auth.client_token // empty'
+}
+PX="$(peer_tok "$WXA")" || true; PY="$(peer_tok "$WYA")" || true
+"${CURL[@]}" -H "X-Vault-Token: $PX" "$TB/transit/keys/a.x.sig" > "$TMP/key-B.json"
+[ -n "$PX" ] && jq -r '.data.keys["1"].public_key // empty' "$TMP/key-B.json" > "$TMP/pub-B.pem" && grep -q 'BEGIN PUBLIC KEY' "$TMP/pub-B.pem" && ! cmp -s "$TMP/pub-A.pem" "$TMP/pub-B.pem" \
+  && pass "L14 a/x's token of A logs in to B at jwt-peer-$A and reads B's own public key of a.x.sig" || fail "L14 a/x could not read B's public key through the peer login"
+[ "$(code -H "X-Vault-Token: $PX" -X POST -d "$IN" "$TB/transit/sign/a.x.sig")" = 403 ] && [ "$(code -H "X-Vault-Token: $PX" "$TB/transit/keys/a.y.sig")" = 403 ] \
+  && [ "$(code -H "X-Vault-Token: $PX" "$TB/transit/export/signing-key/a.x.sig")" = 403 ] && [ -n "$PY" ] && [ "$(code -H "X-Vault-Token: $PY" "$TB/transit/keys/a.x.sig")" = 403 ] \
+  && pass "L14 the peer token signs nothing in B and reads only its own keys; a/y's peer token cannot read a/x's key" || fail "L14 a peer token reached past its own public keys in B"
+PBX="$(peer_tok "$WBX")" || true
+[ -n "$PBX" ] && [ "$(code -H "X-Vault-Token: $PBX" "$TB/transit/keys/a.x.sig")" = 403 ] \
+  && pass "L14 b/x's peer token of another namespace logs in to B and is refused a/x's public key" || fail "L14 b/x's peer token got no login in B, or read a/x's public key"
+OWN_B="$("${CURL[@]}" -H "X-Vault-Token: $WXB" "$TB/identity/oidc/token/openbao-peer-transit-keys" | jq -r '.data.token // empty')" || true
+[ -n "$OWN_B" ] && [ "$(code -X POST -d "{\"role\":\"transit-keys\",\"jwt\":\"$OWN_B\"}" "$TB/auth/jwt-peer-$A/login")" = 400 ] \
+  && [ "$(code -X POST -d "{\"role\":\"transit-keys\",\"jwt\":\"$SELF_JWT\"}" "$TB/auth/jwt-peer-$A/login")" = 400 ] \
+  && pass "L14 B refuses at jwt-peer-$A a transit-keys token minted by B itself and A's token of another audience" || fail "L14 B accepted a token that is not A's transit-keys token"
+"${CURL[@]}" -H "X-Vault-Token: $WXB" -X POST -d "$IN" "$TB/transit/sign/a.x.sig" | jq -r '.data.signature // empty' | sed 's/^[a-z]*:v[0-9]*://' | base64 -d > "$TMP/sig-B" 2>/dev/null || true
+vfy() { openssl dgst -sha256 -verify "$1" -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:auto -signature "$TMP/sig-B" "$TMP/rec" >/dev/null 2>&1; }
+SET=0; for k in "$TMP/pub-A.pem" "$TMP/pub-B.pem"; do vfy "$k" && SET=1; done
+[ -s "$TMP/sig-B" ] && [ "$SET" = 1 ] && ! vfy "$TMP/pub-A.pem" \
+  && pass "L14 a signature a/x makes in B verifies against the set of public keys of A and B, not against A's key alone" || fail "L14 B's signature did not verify against the set alone"
+export BAO_ADDR="http://127.0.0.1:$PA" BAO_TOKEN=root
+
 # ══ L12 PRD-512: partner client certificates and the listed signing keys, on
 # a third dev server C (before L11: it needs no Kubernetes API) ══
 # Every role, policy and key below is written by the reconciler from the
@@ -894,4 +955,4 @@ SELF_PJ="$(BAO_TOKEN="$SAA" timeout 20 bao read -field=token identity/oidc/token
   && pass "L11 a token that A minted itself is refused at jwt-peer-$B" || fail "L11 A's own org-birth token was accepted as B's"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao live config / peer trust"; exit 1; fi
-echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key, the producer identities, the hand-over identity, the Organization namespaces by label on Kubernetes $ENVTEST_K8S, and the partner client certificate by namespace and service account with no other name, and the listed signing key"
+echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key, the producer identities, the hand-over identity, the Organization namespaces by label on Kubernetes $ENVTEST_K8S, and the partner client certificate by namespace and service account with no other name, and the listed signing key, signed with by its own service account only, its public keys read in every region"

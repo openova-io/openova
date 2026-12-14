@@ -19,6 +19,9 @@
 #       eso-ns may create below mounted/ but never read a value there, and
 #       writes the metadata of a push to its own namespace of the apps prefix;
 #       no policy of these has sudo except sovereign-admin on lease lookup;
+#       workload (PRD-607) updates transit/sign/<ns>.<sa>.* and reads
+#       transit/keys/<ns>.<sa>.* of the caller, also with engines.db null,
+#       and neither line with engines.transit null;
 #   T3  auth roles workload (any service account, audience openbao), eso-ns,
 #       tofu-state-mint and tofu-state (stateKey.jobIdentities, audience
 #       openbao), 15m / 1h; tofu-state-backup only when
@@ -48,7 +51,8 @@
 #       1h); policy workload reads the caller's own db/creds/<ns>.<sa>.* and
 #       db/static-creds/<ns>.<sa>.* and (SEC-291) the copies of a static
 #       role at secret/data/openova/apps/+/db.static/<ns>/<sa>/; with engines.db null no db/ mount, no
-#       policy or role db-binder, and workload is the two mounted/ lines.
+#       policy or role db-binder, and workload is the two mounted/ lines and
+#       the transit lines.
 #   T9  the client certificate a product's process presents to a partner
 #       (PRD-512): with the PKI on, in the primary and the secondary region,
 #       one role pki/roles/partner-client for every namespace (client only,
@@ -68,7 +72,9 @@
 #       transit/keys/<ns>.<sa>.<name>, RSA 3072, not exportable, after key
 #       access-recordings and in the order of the list; T1 to T4 stay as
 #       they are; no policy but the reconciler's own names transit/keys/ or
-#       pki/roles/. The failure table: not a list (a string, a map, false,
+#       pki/roles/, save the read of the caller's own keys (PRD-607), in
+#       workload and transit-keys-peer-<peer>, each its exact text. The
+#       failure table: not a list (a string, a map, false,
 #       0, an empty string), an entry of another form (a trailing hyphen, an
 #       empty segment among them), one listed twice, one on the state key or
 #       its config, a list without engines.transit; each fails the render and
@@ -79,10 +85,30 @@
 #       (no read of a value); role postgres-binding (service accounts
 #       postgres-binding and *-postgres-binding of any namespace, audience
 #       openbao, 15m / 1h); both also with engines.db null.
+#   T12 the public keys of a workload's transit keys in every region
+#       (PRD-607): in region A of the peers A and B, workload also mints
+#       identity/oidc/token/openbao-peer-transit-keys (no other policy but
+#       the reconciler's may), whose identity role names the caller's
+#       namespace, service account and A, the last client of the identity
+#       key; for peer B, policy transit-keys-peer-<B> reads only
+#       transit/keys/<ns>.<sa>.* of the namespace and service account the
+#       token of B names (alias metadata of mount jwt-peer-<B>), and role
+#       transit-keys of jwt-peer-<B> binds audience openbao-peer-transit-keys
+#       and region B, maps both claims and gives that policy alone; policy
+#       before role, both waiting on B's discovery. With engines.transit
+#       null none of it renders. The key a service account signs with is
+#       <ns>.<sa>.<name> (T10): each part has no dot, so the glob of one
+#       service account never reaches another's key.
+#   T13 the signers of a listed transit key (PRD-607): with the key a/x/sig
+#       listed, in A of the peers A and B and in one region, no policy but
+#       workload may update transit/sign/a.x.sig, and none but workload,
+#       transit-keys-peer-<B> and the reconciler's may read
+#       transit/keys/a.x.sig.
 #
 # Vacuity: the checker must fail on a render whose eso-ns policy may read
 # below mounted/, and on one whose workload role lost its audience; the
-# checkers of T9 and T10 on copies with one fault each.
+# checkers of T9, T10 and T12 on copies with one fault each.
+# The checker of T13 too.
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -115,10 +141,15 @@ NS='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_
 SA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}'
 want_policy() {  # $1 name $2 key name -> the exact text the chart must render
   case "$1" in
-    workload) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/+/db.static/%s/%s/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" "$NS" "$SA" ;;
-    workload-pki) want_policy workload "$2"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
-    workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" ;;
-    workload-nodb-pki) want_policy workload-nodb "$2"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
+    workload-notransit) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/+/db.static/%s/%s/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" "$NS" "$SA" ;;
+    transit-lines) printf 'path "transit/sign/%s.%s.*" {\n  capabilities = ["update"]\n}\n' "$NS" "$SA"; want_policy transit-read "${2-}" ;;
+    transit-read) printf 'path "transit/keys/%s.%s.*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" ;;
+    transit-keys-peer) printf 'path "transit/keys/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_namespace}}.{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_service_account}}.*" {\n  capabilities = ["read"]\n}\n' "$2" "$2" ;;
+    workload) want_policy workload-notransit "${2-}"; want_policy transit-lines "${2-}" ;;
+    workload-peers) want_policy workload "${2-}"; printf 'path "identity/oidc/token/openbao-peer-transit-keys" {\n  capabilities = ["read"]\n}\n' ;;
+    workload-pki) want_policy workload "${2-}"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
+    workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS"; want_policy transit-lines "${2-}" ;;
+    workload-nodb-pki) want_policy workload-nodb "${2-}"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
     postgres-binding) printf 'path "mounted/data/%s/shared/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/shared/binding-*" {\n  capabilities = ["read", "delete"]\n}\n' "$NS" "$NS" ;;
     eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
@@ -219,8 +250,9 @@ else fail "T5 sign-on reconciler: admin text $(tr '\n' ' ' < "$TMP/sso-admin.hcl
 # T6
 render "$TMP/notransit.yaml" --set engines.transit=null; extract "$TMP/notransit.yaml" "$TMP/nt"
 if [ ! -e "$TMP/nt/transit.keys.tofu-state.json" ] && ! grep -q 'transit' "$TMP/nt/manifest" \
-  && ! policy "$TMP/nt" openbao-config-admin | grep -q -F 'sys/mounts/transit' && policy "$TMP/nt" openbao-config-admin | grep -q -F 'sys/mounts/mounted'; then
-  pass "T6 engines without transit: no transit mount, no state-key op, no grant on sys/mounts/transit"
+  && ! policy "$TMP/nt" openbao-config-admin | grep -q -F 'sys/mounts/transit' && policy "$TMP/nt" openbao-config-admin | grep -q -F 'sys/mounts/mounted' \
+  && [ "$(policy "$TMP/nt" workload)" = "$(want_policy workload-notransit)" ]; then
+  pass "T6 engines without transit: no transit mount, no state-key op, no grant on sys/mounts/transit, no transit line in workload"
 else fail "T6 engines without transit"; fi
 
 # T7: the OIDC baseline, as the sign-on Deployment writes it
@@ -275,7 +307,7 @@ line_no() { { grep -n -x -F "$2" "$1" || true; } | cut -d: -f1 | head -1; }  # $
 
 # partner <directory>: one line per fault of T9 on a render with the PKI on.
 partner() {
-  local r=$1 n m f pn line re t
+  local r=$1 n m
   { value "$r" manifest | grep . || true; } > "$TMP/pm"
   want_policy workload-pki tofu-state > "$TMP/want-pki.hcl"
   policy "$r" workload > "$TMP/got-pki.hcl"
@@ -285,20 +317,25 @@ partner() {
   [ "$(grep -c -x -F 'write pki/roles/partner-client' "$TMP/pm" || true)" = 1 ] && [ -n "$n" ] && [ "$n" -lt "$m" ] \
     || echo "T9 role partner-client is not written once after the pki/ mount (mount at ${n:-none}, role at ${m:-none})"
   grep -q -x -F 'path "pki/roles/*" { capabilities = ["create", "update", "read"] }' <<<"$(policy "$r" openbao-config-admin)" || echo "T9 the reconciler's grant lacks pki/roles/*"
-  # No policy but workload may write the role's sign or issue path: each
-  # path of each other policy that holds create, update, patch or sudo, its
-  # glob (+, a trailing *, a template) read as OpenBao reads it.
+  # No policy but workload may write the role's sign or issue path.
+  may "$r" workload 'create|update|patch|sudo' pki/sign/partner-client pki/issue/partner-client | sed 's/^/T9 /'
+}
+# may <directory> <policies to skip> <capabilities> <path>...: one line per
+# path of each other policy that holds one of the capabilities on one of the
+# paths, its glob (+, a trailing *, a template) read as OpenBao reads it.
+may() {
+  local r=$1 skip=$2 caps=$3 f pn line re t; shift 3
   for f in "$r"/sys.policies.acl.*.json; do
     pn="${f##*/sys.policies.acl.}"; pn="${pn%.json}"
-    [ "$pn" != workload ] || continue
+    case " $skip " in *" $pn "*) continue ;; esac
     jq -j .policy "$f" | tr '\n' ' ' | { grep -o -E 'path "[^"]*" *\{ *capabilities *= *\[[^]]*\]' || true; } > "$TMP/pp.txt"
     while IFS= read -r line; do
-      grep -q -E '"(create|update|patch|sudo)"' <<<"$line" || continue
+      grep -q -E "\"($caps)\"" <<<"$line" || continue
       # shellcheck disable=SC2016  # $ is a regex character to escape, not a shell expansion
       re="$(sed -E -e 's/^path "([^"]*)".*/\1/' -e 's/\{\{[^}]*\}\}/\x01/g' -e 's/[][\.^$(){}|?]/\\&/g' -e 's/\+/\x01/g' \
         -e 's/\*$/\x02/' -e 's/\*/\\*/g' -e 's|\x01|[^/]+|g' -e 's|\x02|.*|' <<<"$line")"
-      for t in pki/sign/partner-client pki/issue/partner-client; do
-        if [[ "$t" =~ ^${re}$ ]]; then echo "T9 policy $pn may $t"; fi
+      for t in "$@"; do
+        if [[ "$t" =~ ^${re}$ ]]; then echo "policy $pn may $t"; fi
       done
     done < "$TMP/pp.txt"
   done
@@ -354,7 +391,7 @@ EOF
 }
 # keys <directory> <dotted key names of transitKeys, in order>: one line per fault of T10.
 keys() {
-  local r=$1 k want got p; shift
+  local r=$1 k want got p n txt; shift
   want="write transit/keys/tofu-state;write transit/keys/tofu-state/config;write transit/keys/access-recordings;"
   for k in "$@"; do want="${want}write transit/keys/$k;"; done
   got="$(value "$r" manifest | grep -F 'transit/keys/' | tr '\n' ';' || true)"
@@ -362,7 +399,12 @@ keys() {
   for k in "$@"; do [ "$(payload "$r" "transit.keys.$k.json")" = "$K_SIGN" ] || echo "T10 key $k $(payload "$r" "transit.keys.$k.json")"; done
   for p in "$r"/sys.policies.acl.*.json; do
     [ "$p" != "$r/sys.policies.acl.openbao-config-admin.json" ] || continue
-    if grep -q -E 'transit/keys/|pki/roles/' <<<"$(jq -j .policy "$p")"; then echo "T10 policy ${p##*/sys.policies.acl.} names transit/keys/ or pki/roles/"; fi
+    # PRD-607: the one read of the caller's own keys, in workload and in
+    # transit-keys-peer-<peer>, each as its exact text, is the only exception.
+    n="${p##*/sys.policies.acl.}"; n="${n%.json}"; txt="$(jq -j .policy "$p")"
+    if [ "$n" = workload ]; then txt="${txt//"$(want_policy transit-read)"/}"; fi
+    if [ "${n#transit-keys-peer-}" != "$n" ]; then txt="${txt//"$(want_policy transit-keys-peer "${n#transit-keys-peer-}")"/}"; fi
+    if grep -q -E 'transit/keys/|pki/roles/' <<<"$txt"; then echo "T10 policy $n.json names transit/keys/ or pki/roles/"; fi
   done
 }
 # refused <message> <helm flags>...: one line if the render does not fail with that message.
@@ -494,6 +536,79 @@ partner "$TMP/m12" > "$TMP/v12.txt"; caught "another policy that may sign with a
 cp -r "$TMP/pki-primary" "$TMP/m13"
 jq -c '.policy += "path \"pki/issue/partner*\" { capabilities = [\"create\"] }\n"' "$TMP/pki-primary/sys.policies.acl.access-session.json" > "$TMP/m13/sys.policies.acl.access-session.json" 2>/dev/null || true
 partner "$TMP/m13" > "$TMP/v13.txt"; caught "another policy that may issue with the role" "T9 policy access-session may pki/issue/partner-client" "$TMP/v13.txt"
+
+# T12 (PRD-607): region A of the peers A and B
+PA=hw-me-east-215-a-rtz-prod; PB=hw-me-east-215-b-rtz-prod
+peers() {  # $1 out, rest: more helm flags
+  local out=$1; shift
+  jq -n --arg s "$PA" --arg b "$PB" '{peerTrust: {selfRegion: $s, regions: ([$s, $b] | map({cloudRegion: ., provider: "huawei"}) | tojson)}}' > "$out.values.json"
+  render "$out" --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 -f "$out.values.json" "$@"
+}
+# transit <directory>: one line per fault of T12.
+transit() {
+  local r=$1 probe pl pr
+  value "$r" manifest | grep . > "$TMP/t12-manifest"
+  [ "$(policy "$r" workload)" = "$(want_policy workload-peers)" ] || echo "T12 policy workload: $(policy "$r" workload | tr '\n' ' ')"
+  [ "$(policy "$r" "transit-keys-peer-$PB")" = "$(want_policy transit-keys-peer "$PB")" ] || echo "T12 policy transit-keys-peer-$PB: $(policy "$r" "transit-keys-peer-$PB" | tr '\n' ' ')"
+  [ "$(payload "$r" "auth.jwt-peer-$PB.role.transit-keys.json")" = "$(jq -c -S -n --arg p "$PB" '{role_type: "jwt", bound_audiences: ["openbao-peer-transit-keys"], user_claim: "sub", bound_claims: {openova_region: $p}, claim_mappings: {openova_namespace: "openova_namespace", openova_service_account: "openova_service_account"}, token_policies: ["transit-keys-peer-" + $p], token_ttl: "15m", token_max_ttl: "1h"}')" ] \
+    || echo "T12 role transit-keys of jwt-peer-$PB: $(payload "$r" "auth.jwt-peer-$PB.role.transit-keys.json")"
+  [ "$(payload "$r" identity.oidc.role.openbao-peer-transit-keys.json)" = "$(jq -c -S -n --arg t "{\"openova_namespace\":$NS,\"openova_service_account\":$SA,\"openova_region\":\"$PA\"}" '{client_id: "openbao-peer-transit-keys", key: "openbao-peer-push", template: $t, ttl: "15m"}')" ] \
+    || echo "T12 identity role openbao-peer-transit-keys: $(payload "$r" identity.oidc.role.openbao-peer-transit-keys.json)"
+  [ "$(value "$r" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids[-1]')" = openbao-peer-transit-keys ] || echo "T12 the identity key does not allow client openbao-peer-transit-keys"
+  probe="$({ grep -x -E "mount sys/auth/jwt-peer-$PB [^ ]+" "$TMP/t12-manifest" || true; } | cut -d' ' -f3)"
+  pl="$(line_no "$TMP/t12-manifest" "write sys/policies/acl/transit-keys-peer-$PB $probe")"
+  pr="$(line_no "$TMP/t12-manifest" "write auth/jwt-peer-$PB/role/transit-keys $probe")"
+  [ -n "$probe" ] && [ -n "$pl" ] && [ -n "$pr" ] && [ "$pl" -lt "$pr" ] || echo "T12 the peer's policy and role are not written in that order on its discovery: ${pl:-none} ${pr:-none} ${probe:-none}"
+  ! grep -q -E "jwt-peer-$PA|transit-keys-peer-$PA" "$TMP/t12-manifest" || echo "T12 region A trusts itself"
+  may "$r" 'workload openbao-config-admin' 'read|create|update|patch|sudo' identity/oidc/token/openbao-peer-transit-keys | sed 's/^/T12 /'
+}
+peers "$TMP/peers.yaml"; extract "$TMP/peers.yaml" "$TMP/pr"
+{ transit "$TMP/pr"; keys "$TMP/pr"; } > "$TMP/t.txt"
+if [ ! -s "$TMP/t.txt" ]; then pass "T12 peers A and B, in A: workload signs with and reads its own keys and mints the transit-keys token; B's workload reads its own keys here, by a role bound to region B; no other policy mints the token or names transit/keys/"
+else fail "T12 peers $(tr '\n' ';' < "$TMP/t.txt")"; fi
+peers "$TMP/peers-nt.yaml" --set engines.transit=null; extract "$TMP/peers-nt.yaml" "$TMP/pnt"
+if [ -s "$TMP/pnt/manifest" ] && grep -q -F "mount sys/auth/jwt-peer-$PB" "$TMP/pnt/manifest" && ! grep -r -q -F transit-keys "$TMP/pnt" \
+  && [ "$(policy "$TMP/pnt" workload)" = "$(want_policy workload-notransit)" ]; then
+  pass "T12 peers with engines.transit null: no transit line, no transit-keys policy, role or client"
+else fail "T12 peers with engines.transit null: workload $(policy "$TMP/pnt" workload | tr '\n' ' ') $(grep -r -l -F transit-keys "$TMP/pnt" | tr '\n' ' ')"; fi
+cp -r "$TMP/pr" "$TMP/m14"
+jq -c 'del(.bound_claims)' "$TMP/pr/auth.jwt-peer-$PB.role.transit-keys.json" > "$TMP/m14/auth.jwt-peer-$PB.role.transit-keys.json" 2>/dev/null || true
+transit "$TMP/m14" > "$TMP/v14.txt"; caught "a peer role transit-keys bound to no region" "T12 role transit-keys of jwt-peer-$PB" "$TMP/v14.txt"
+cp -r "$TMP/pr" "$TMP/m15"
+jq -c '.policy |= sub("\\.\\{\\{[^}]*openova_service_account\\}\\}"; "")' "$TMP/pr/sys.policies.acl.transit-keys-peer-$PB.json" > "$TMP/m15/sys.policies.acl.transit-keys-peer-$PB.json" 2>/dev/null || true
+{ transit "$TMP/m15"; keys "$TMP/m15"; } > "$TMP/v15.txt"; caught "a peer read of every key of the namespace" "T10 policy transit-keys-peer-$PB.json names transit/keys/" "$TMP/v15.txt"
+cp -r "$TMP/pr" "$TMP/m16"
+jq -c '.policy += "path \"transit/keys/*\" {\n  capabilities = [\"read\"]\n}\n"' "$TMP/pr/sys.policies.acl.workload.json" > "$TMP/m16/sys.policies.acl.workload.json" 2>/dev/null || true
+keys "$TMP/m16" > "$TMP/v16.txt"; caught "a workload read of every key" "T10 policy workload.json names transit/keys/" "$TMP/v16.txt"
+cp -r "$TMP/pr" "$TMP/m17"
+jq -c '.allowed_client_ids -= ["openbao-peer-transit-keys"]' "$TMP/pr/identity.oidc.key.openbao-peer-push.json" > "$TMP/m17/identity.oidc.key.openbao-peer-push.json" 2>/dev/null || true
+transit "$TMP/m17" > "$TMP/v17.txt"; caught "an identity key without the client" "T12 the identity key does not allow" "$TMP/v17.txt"
+cp -r "$TMP/pr" "$TMP/m18"
+jq -c '.policy += "path \"identity/oidc/token/+\" {\n  capabilities = [\"read\"]\n}\n"' "$TMP/pr/sys.policies.acl.access-binder.json" > "$TMP/m18/sys.policies.acl.access-binder.json" 2>/dev/null || true
+transit "$TMP/m18" > "$TMP/v18.txt"; caught "another policy that may mint the token" "T12 policy access-binder may identity/oidc/token/openbao-peer-transit-keys" "$TMP/v18.txt"
+cp -r "$TMP/pr" "$TMP/m19"
+jq -c '.template |= sub(",\"openova_service_account\":[^,]*"; "")' "$TMP/pr/identity.oidc.role.openbao-peer-transit-keys.json" > "$TMP/m19/identity.oidc.role.openbao-peer-transit-keys.json" 2>/dev/null || true
+transit "$TMP/m19" > "$TMP/v19.txt"; caught "a token that names no service account" "T12 identity role openbao-peer-transit-keys" "$TMP/v19.txt"
+# signers <directory>: one line per fault of T13: per policy but workload that
+# may sign with the listed key a.x.sig, and per policy but workload, the
+# peer's and the reconciler's that may read its public key.
+signers() {
+  may "$1" workload 'create|update|patch|sudo' transit/sign/a.x.sig | sed 's/^/T13 /'
+  may "$1" "workload transit-keys-peer-$PB openbao-config-admin" 'read|create|update|patch|sudo' transit/keys/a.x.sig | sed 's/^/T13 /'
+}
+peers "$TMP/peers-k.yaml" --set 'transitKeys[0]=a/x/sig'; extract "$TMP/peers-k.yaml" "$TMP/pk"
+{ signers "$TMP/pk"; signers "$TMP/k"; } > "$TMP/t13.txt"
+if [ -s "$TMP/pk/sys.policies.acl.transit-keys-peer-$PB.json" ] && [ ! -s "$TMP/t13.txt" ]; then pass "T13 key a/x/sig listed, in A and in one region: only workload may sign with it; only workload, transit-keys-peer-$PB and the reconciler may read its public key"
+else fail "T13 key a/x/sig listed: $(tr '\n' ';' < "$TMP/t13.txt")"; fi
+cp -r "$TMP/pk" "$TMP/m20"
+jq -c '.policy += "path \"transit/sign/*\" {\n  capabilities = [\"update\"]\n}\n"' "$TMP/pk/sys.policies.acl.transit-keys-peer-$PB.json" > "$TMP/m20/sys.policies.acl.transit-keys-peer-$PB.json" 2>/dev/null || true
+signers "$TMP/m20" > "$TMP/v20.txt"; caught "a peer token that may sign" "T13 policy transit-keys-peer-$PB may transit/sign/a.x.sig" "$TMP/v20.txt"
+cp -r "$TMP/pk" "$TMP/m21"
+jq -c '.policy += "path \"transit/sign/+\" {\n  capabilities = [\"update\"]\n}\n"' "$TMP/pk/sys.policies.acl.access-binder.json" > "$TMP/m21/sys.policies.acl.access-binder.json" 2>/dev/null || true
+signers "$TMP/m21" > "$TMP/v21.txt"; caught "another policy that may sign with the key" "T13 policy access-binder may transit/sign/a.x.sig" "$TMP/v21.txt"
+cp -r "$TMP/pk" "$TMP/m22"
+jq -c '.policy += "path \"transit/keys/+\" {\n  capabilities = [\"read\"]\n}\n"' "$TMP/pk/sys.policies.acl.access-binder.json" > "$TMP/m22/sys.policies.acl.access-binder.json" 2>/dev/null || true
+signers "$TMP/m22" > "$TMP/v22.txt"; caught "another policy that may read the public key" "T13 policy access-binder may transit/keys/a.x.sig" "$TMP/v22.txt"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao mounts, templated policies and generic roles"; exit 1; fi
 echo "PASS: bp-openbao mounts, templated policies and generic roles"
