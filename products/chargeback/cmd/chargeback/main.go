@@ -32,6 +32,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/commercial/external"
 	"github.com/openova-io/openova/products/chargeback/internal/config"
 	"github.com/openova-io/openova/products/chargeback/internal/crypto"
+	"github.com/openova-io/openova/products/chargeback/internal/federation"
 	"github.com/openova-io/openova/products/chargeback/internal/mail"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/notify"
@@ -199,8 +200,18 @@ func main() {
 		slog.Info("commercial export enabled", "dir", cfg.CommercialExportDir)
 	}
 	deps.Commercial = commercial.NewSelector(st, exporter)
-	deliverer := &commercial.Deliverer{Store: st, Exporter: exporter}
+	// BSS-302 — this instance reports its usage to its parent, when an
+	// operator sets the uplink to push: a daily statement queued in the same
+	// outbox, delivered by the same deliverer over https.
+	uplink := &federation.Uplink{Store: st, Keys: keys, Notify: func(ctx context.Context, day, detail string) {
+		slog.Warn("uplink: the parent closed a day", "day", day, "detail", detail)
+		if err := st.Audit(ctx, nil, "system", "billing.uplink.period_closed", map[string]any{"day": day, "detail": detail}); err != nil {
+			slog.Warn("audit write failed", "action", "billing.uplink.period_closed", "error", err)
+		}
+	}}
+	deliverer := &commercial.Deliverer{Store: st, Exporter: exporter, Uplink: uplink}
 	deps.Deliverer = deliverer
+	deps.Uplink = uplink
 	// DESIGN.md §9.6 — the platform seam enforcement runs through. Every
 	// suspension is recorded and audited whether or not a platform is wired.
 	// ENFORCEMENT_TRANSPORT (default events) chooses the client: events
@@ -260,6 +271,9 @@ func main() {
 	// every rated bill queued for the operator's billing system, with backoff.
 	// A no-op when the Sovereign invoices internally.
 	go deliverer.Run(ctx)
+	// BSS-302 — the daily build of the statements to the parent; a no-op
+	// while the uplink is off.
+	go uplink.Run(ctx)
 	// DESIGN.md §9.6 — the daily collections evaluator: reminders on the
 	// schedule, the escalation at its age, resumption once settled. A no-op
 	// when the external billing system owns collections.

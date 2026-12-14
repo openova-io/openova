@@ -20,6 +20,10 @@ import (
 type Deliverer struct {
 	Store    *store.Store
 	Exporter Exporter
+	// Uplink delivers this instance's usage statements to its parent. It is
+	// a lane of its own: an instance with no billing-system exporter still
+	// reports its usage, and the statements never reach that exporter.
+	Uplink external.Exporter
 	// Interval is how often the loop looks for due rows (default 30s).
 	Interval time.Duration
 	// Batch is how many rows one pass takes (default 20).
@@ -56,9 +60,12 @@ func (d *Deliverer) Run(ctx context.Context) {
 	if d == nil || d.Store == nil {
 		return
 	}
-	if d.Exporter == nil {
+	if d.Exporter == nil && d.Uplink == nil {
 		slog.Info("commercial outbox: no exporter configured; queued documents wait until one is")
 		return
+	}
+	if d.Exporter == nil {
+		slog.Info("commercial outbox: no exporter configured; only the usage statements to the parent instance are delivered")
 	}
 	first := time.NewTimer(5 * time.Second)
 	defer first.Stop()
@@ -85,7 +92,7 @@ func (d *Deliverer) Run(ctx context.Context) {
 
 // DeliverDue makes one pass and returns how many documents were delivered.
 func (d *Deliverer) DeliverDue(ctx context.Context) (int, error) {
-	due, err := d.Store.DueOutbox(ctx, d.now(), d.batch())
+	due, err := d.due(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -99,6 +106,15 @@ func (d *Deliverer) DeliverDue(ctx context.Context) (int, error) {
 	return delivered, nil
 }
 
+// due is every due row when a billing-system exporter is wired, and only the
+// usage statements when it is not: the rest wait for one, untouched.
+func (d *Deliverer) due(ctx context.Context) ([]store.OutboxEntry, error) {
+	if d.Exporter == nil {
+		return d.Store.DueUplinkOutbox(ctx, d.now(), d.batch())
+	}
+	return d.Store.DueOutbox(ctx, d.now(), d.batch())
+}
+
 // DeliverOne pushes a single entry now, which is what the operator's Retry
 // does. It reports the entry as it stands afterwards.
 func (d *Deliverer) DeliverOne(ctx context.Context, id int64) (store.OutboxEntry, error) {
@@ -109,7 +125,7 @@ func (d *Deliverer) DeliverOne(ctx context.Context, id int64) (store.OutboxEntry
 	if e.DeliveredAt != nil {
 		return e, nil
 	}
-	if d.Exporter == nil {
+	if d.Exporter == nil && (e.DocType != store.OutboxUsageStatement || d.Uplink == nil) {
 		return e, errors.New("no exporter is configured for this Sovereign")
 	}
 	if err := d.deliver(ctx, e); err != nil {
@@ -124,11 +140,38 @@ func (d *Deliverer) DeliverOne(ctx context.Context, id int64) (store.OutboxEntry
 // goes through Exporter.Deliver as lane 1 wired it; every other document
 // type (DESIGN.md §9.1) goes through the SAME exporter's DeliverDocument —
 // one transport, and an exporter that has none for a type fails the row
-// with a message the operator can read rather than dropping it.
+// with a message the operator can read rather than dropping it. A usage
+// statement goes to the parent instance through Uplink instead: a refusal
+// the parent will repeat (external.ErrPermanent) parks it as refused with the
+// parent's answer rather than retrying it, and a newer revision at the parent
+// (external.ErrSuperseded) closes it as superseded.
 func (d *Deliverer) deliver(ctx context.Context, e store.OutboxEntry) error {
 	var ref string
 	var err error
-	if e.DocType == "" || e.DocType == store.OutboxInvoice {
+	switch {
+	case e.DocType == store.OutboxUsageStatement:
+		if d.Uplink == nil {
+			err = errors.New("this instance has no uplink to deliver its usage statements")
+		} else {
+			ref, err = d.Uplink.DeliverDocument(ctx, external.Envelope{Type: e.DocType, IdempotencyKey: e.IdempotencyKey, Document: e.Document})
+		}
+		if errors.Is(err, external.ErrSuperseded) {
+			slog.Info("commercial outbox: the parent holds a newer revision of the usage statement; it is closed as superseded", "entry", e.ID, "reason", err)
+			if cerr := d.Store.SupersedeOutboxEntry(ctx, e.ID, err.Error()); cerr != nil {
+				slog.Error("commercial outbox: recording the superseded statement failed", "entry", e.ID, "error", cerr)
+			}
+			return err
+		}
+		if errors.Is(err, external.ErrPermanent) {
+			slog.Warn("commercial outbox: the parent refused the usage statement for good; it is not sent again unless retried", "entry", e.ID, "error", err)
+			if cerr := d.Store.CloseOutboxEntry(ctx, e.ID, err.Error()); cerr != nil {
+				slog.Error("commercial outbox: recording the refusal failed", "entry", e.ID, "error", cerr)
+			}
+			return err
+		}
+	case d.Exporter == nil:
+		err = errors.New("no exporter is configured for this Sovereign")
+	case e.DocType == "" || e.DocType == store.OutboxInvoice:
 		var doc InvoiceDocument
 		if uerr := json.Unmarshal(e.Document, &doc); uerr != nil {
 			// A document that cannot be read will never deliver; record it
@@ -140,7 +183,7 @@ func (d *Deliverer) deliver(ctx context.Context, e store.OutboxEntry) error {
 			doc.IdempotencyKey = e.IdempotencyKey
 		}
 		ref, err = d.Exporter.Deliver(ctx, doc)
-	} else {
+	default:
 		de, ok := d.Exporter.(external.Exporter)
 		if !ok {
 			err = errors.New("the configured exporter delivers invoices only; it has no transport for " + e.DocType + " documents")

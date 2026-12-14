@@ -33,16 +33,44 @@ const DOC_LABEL: Record<string, string> = {
   payment: 'Payment',
   journal: 'Journal',
   enforcement: 'Enforcement',
+  'usage-statement': 'Usage statement',
 }
 
 function docLabel(kind: string): string {
   return DOC_LABEL[kind] ?? kind
 }
 
-/** delivered · failed (a recorded error, waiting for its next attempt) · queued (never refused yet). */
-function rowState(e: OutboxEntry): 'delivered' | 'failed' | 'queued' {
-  if (e.delivered_at) return 'delivered'
-  return e.last_error ? 'failed' : 'queued'
+/** The far end's reason a superseded row carries in external_ref, after this mark. */
+const SUPERSEDED = 'superseded: '
+
+/**
+ * delivered · superseded (closed because the far end holds a newer revision:
+ * nothing failed, nothing was refused) · refused (the far end said no for good:
+ * never delivered, its reason in last_error and no attempt due — the store
+ * parks it at 9999-12-31 — so it counts as failed; no Retry is offered, because
+ * the far end refuses it again)
+ * · failed (a recorded error, waiting for its next attempt) · queued (no error
+ * yet).
+ */
+function rowState(e: OutboxEntry): 'delivered' | 'superseded' | 'refused' | 'failed' | 'queued' {
+  if (e.delivered_at) return e.external_ref?.startsWith(SUPERSEDED) ? 'superseded' : 'delivered'
+  if (!e.last_error) return 'queued'
+  return new Date(e.next_attempt_at).getUTCFullYear() >= 9999 ? 'refused' : 'failed'
+}
+
+const STATE_KIND = { delivered: 'ok', superseded: 'info', refused: 'bad', failed: 'bad', queued: 'warn' } as const
+
+function stateNote(e: OutboxEntry, st: ReturnType<typeof rowState>): string {
+  switch (st) {
+    case 'delivered':
+      return `delivered ${when(e.delivered_at)}${e.external_ref ? ` · ref ${e.external_ref}` : ''}`
+    case 'superseded':
+      return `superseded ${when(e.delivered_at)} · ${(e.external_ref ?? '').slice(SUPERSEDED.length)}`
+    case 'refused':
+      return 'refused for good; not sent again'
+    default:
+      return `next attempt ${when(e.next_attempt_at)}`
+  }
 }
 
 export function CommercialOutbox() {
@@ -90,8 +118,8 @@ export function CommercialOutbox() {
         const st = rowState(e)
         return (
           <>
-            <Badge status={st} kind={st === 'delivered' ? 'ok' : st === 'failed' ? 'bad' : 'warn'} />
-            <span className="sub">{st === 'delivered' ? `delivered ${when(e.delivered_at)}${e.external_ref ? ` · ref ${e.external_ref}` : ''}` : `next attempt ${when(e.next_attempt_at)}`}</span>
+            <Badge status={st} kind={STATE_KIND[st]} />
+            <span className="sub">{stateNote(e, st)}</span>
           </>
         )
       },
@@ -112,7 +140,7 @@ export function CommercialOutbox() {
       sortable: false,
       className: 'nowrap actions',
       render: (e) =>
-        canRetry && !e.delivered_at ? (
+        canRetry && !e.delivered_at && rowState(e) !== 'refused' ? (
           <button className="small" disabled={act.busy} title="Make this document due now and push it at once; the outcome lands on the row" onClick={() => setRetrying(e)}>
             Retry
           </button>

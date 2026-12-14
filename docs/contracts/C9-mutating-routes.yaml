@@ -163,6 +163,8 @@ routes:
   - {component: chargeback, method: POST, path: "/api/v1/auth/pin/request", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/auth/pin/verify", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: PUT, path: "/api/v1/billing-settings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: chargeback, method: PUT, path: "/api/v1/billing-settings/uplink", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: chargeback, method: POST, path: "/api/v1/billing-settings/uplink/run", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/budgets", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/budgets/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: PUT, path: "/api/v1/budgets/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}

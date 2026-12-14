@@ -9,6 +9,7 @@ import { when } from '../lib/format'
 import { hasErrors, type Errors } from '../lib/forms'
 import { useAction } from '../lib/useAction'
 import { useQuery } from '../lib/useQuery'
+import { BillingUplink } from './BillingUplink'
 
 /** The provider modules the engine knows (store.Modules); a stored list naming another is malformed. */
 const KNOWN_MODULES: readonly string[] = ['partners', 'capacity', 'contracts', 'finance', 'einvoice', 'external-billing']
@@ -201,6 +202,9 @@ export function Billing() {
           </span>
         </div>
       </form>
+
+      {/* BSS-302: its own document and its own save, outside the form above. */}
+      <BillingUplink />
     </div>
   )
 }
