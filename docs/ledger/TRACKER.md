@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T01:45:05Z` |
+| Last refreshed | `2026-12-14T02:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10014](https://github.com/openova-io/openova/issues/10014) | AIP-203 Chart platform/kagent, Blueprint file, conformance agent and check | Other |
 | [#10015](https://github.com/openova-io/openova/issues/10015) | BSS-107 An engine without packages adopts the committed offer; publication outco | Other |
 | [#10017](https://github.com/openova-io/openova/issues/10017) | ACC-111 Recording store: bucket, ingest, chain, manifest, signature | Other |
 | [#10018](https://github.com/openova-io/openova/issues/10018) | AIP-321 A Sovereign without a model sign-in reaches its parent's gateway | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10506](https://github.com/openova-io/openova/issues/10506) | PRD-702 Bank-admin screens: approvals, pins, delivery replay | Other |
 | [#10511](https://github.com/openova-io/openova/issues/10511) | MIG-113 vSphere control and change tracking | Other |
 | [#10512](https://github.com/openova-io/openova/issues/10512) | NET-140 Delete mesh establishment from the API | Other |
+| [#10517](https://github.com/openova-io/openova/issues/10517) | MIG-112 Worker image and conversion | Other |
 
 ---
 
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T02:00 | [#10521](https://github.com/openova-io/openova/pull/10521) | #7087 | docs(ledger): plan update |
+| 2026-12-14T01:54 | [#10519](https://github.com/openova-io/openova/pull/10519) | #7087 | docs(ledger): plan update |
+| 2026-12-14T01:49 | [#10518](https://github.com/openova-io/openova/pull/10518) | #7087 | docs(ledger): plan update |
+| 2026-12-14T01:49 | [#10516](https://github.com/openova-io/openova/pull/10516) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:19 | [#10514](https://github.com/openova-io/openova/pull/10514) | #7087 | docs(ledger): plan update |
 | 2026-12-14T01:09 | [#10510](https://github.com/openova-io/openova/pull/10510) | #7087 | docs(ledger): plan update |
 | 2026-12-14T00:56 | [#10508](https://github.com/openova-io/openova/pull/10508) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-13T19:13 | [#10479](https://github.com/openova-io/openova/pull/10479) | #7087 | docs(ledger): plan update |
 | 2026-12-13T22:36 | [#10478](https://github.com/openova-io/openova/pull/10478) | #10477 | feat(ops-records): the coordinator and the problem-manager,  |
 | 2026-12-13T18:46 | [#10476](https://github.com/openova-io/openova/pull/10476) | #7087 | docs(ledger): plan update |
-| 2026-12-13T21:06 | [#10475](https://github.com/openova-io/openova/pull/10475) | #10474 | feat(vm-migration): vmcopy copy loop, result format and file |
-| 2026-12-13T18:37 | [#10473](https://github.com/openova-io/openova/pull/10473) | #7087 | docs(ledger): plan update |
-| 2026-12-13T18:31 | [#10472](https://github.com/openova-io/openova/pull/10472) | #7087 | docs(ledger): plan update |
-| 2026-12-13T18:14 | [#10471](https://github.com/openova-io/openova/pull/10471) | #7087 | docs(ledger): plan update |
 
 ---
 
