@@ -93,18 +93,9 @@ func runSelect(args []string) error {
 	if err != nil {
 		return err
 	}
-	host := map[string]bool{}
-	if *hostFile != "" {
-		lines, err := readLines(*hostFile)
-		if err != nil {
-			return err
-		}
-		for _, l := range lines {
-			f := strings.Fields(l)
-			if len(f) >= 2 {
-				host[f[0]+" "+f[1]] = true
-			}
-		}
+	host, err := readHostJobs(*hostFile)
+	if err != nil {
+		return err
 	}
 	notRun := map[string]string{}
 	if *skipFile != "" {
@@ -151,6 +142,22 @@ func runSelect(args []string) error {
 		}
 	}
 	return nil
+}
+
+// readHostJobs reads host-jobs.txt ("<workflow file> <job id> [install|bind|hand]" lines, # comments)
+// into the set of "<workflow file> <job id>" that run on the machine itself; none without a file.
+func readHostJobs(path string) (map[string]bool, error) {
+	host := map[string]bool{}
+	lines, err := readLines(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) >= 2 {
+			host[f[0]+" "+f[1]] = true
+		}
+	}
+	return host, nil
 }
 
 func readLines(path string) ([]string, error) {

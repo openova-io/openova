@@ -24,8 +24,14 @@ room() {
     if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
       return 1
     fi
+    # The host lock, held from here for the whole run (its children inherit the descriptor). When
+    # it is not this workflow's turn the descriptor is closed again: a ticket that waits holds no
+    # descriptor of the host lock, so the sweep (sweep.sh) never takes it for a run in progress.
     exec 6> "$HOST_LOCK"
-    flock -n 6 || return 1
+    flock -n 6 || {
+      exec 6>&-
+      return 1
+    }
     return 0
   fi
   # While an install check runs (it holds host.lock), the light workflows leave it room: on
@@ -80,8 +86,9 @@ room() {
     max_light=$((cap + 1))
   fi
   # A release (push mode, run-push.sh) runs one workflow at a time on the machine: it is not
-  # counted against the light places, only against the load and the memory.
-  if [ "$EVENT" = pull_request ]; then
+  # counted against the light places, only against the load and the memory. A start by hand
+  # (OWNCI_HAND=1, dispatch.sh) is a check, counted as a pull request's workflow is.
+  if [ "$EVENT" = pull_request ] || [ "${OWNCI_HAND:-}" = 1 ]; then
     [ "$running" -lt "$max_light" ] || return 1
   fi
   # The gap: from the start recorded last (milliseconds), under the lock of admit.
