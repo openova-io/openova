@@ -9,10 +9,11 @@
  * never the person whose session it is, so no link is offered on one's own.
  */
 
+import { useNavigate } from '@tanstack/react-router'
 import { useSession } from '@/shared/lib/useSession'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { useAccessSessionList, watchURL, when, type AccessSessionObject } from './access.api'
-import { Loading, ReadFailed, Table, cell, primaryClass, rowClass } from './parts'
+import { Loading, ReadFailed, Table, buttonClass, cell, primaryClass, rowClass } from './parts'
 
 const startOf = (s: AccessSessionObject) => s.status?.startedAt || s.metadata.creationTimestamp || ''
 
@@ -33,7 +34,18 @@ function watchable(s: AccessSessionObject, me: string): boolean {
   return s.status?.phase === 'Active' && s.status?.recording?.state === 'streaming' && (s.spec?.subject?.email ?? '').toLowerCase() !== me
 }
 
+/** A session its target reviews: the review page lists its findings (ACC-204). */
+function reviewed(s: AccessSessionObject): boolean {
+  const state = s.status?.review?.state
+  return state === 'pending' || state === 'reviewed'
+}
+
+function reviewPath(s: AccessSessionObject): string {
+  return `/access/sessions/${encodeURIComponent(s.metadata.namespace ?? '')}/${encodeURIComponent(s.metadata.name)}`
+}
+
 export function AccessSessionListPage({ id }: { id: string }) {
+  const navigate = useNavigate()
   const q = useAccessSessionList(id)
   const session = useSession()
   const me = (session.email ?? '').toLowerCase()
@@ -72,6 +84,16 @@ export function AccessSessionListPage({ id }: { id: string }) {
                 <a data-testid="access-session-watch" className={primaryClass} href={watchURL(fqdn, s.metadata.uid)} target="_blank" rel="noopener noreferrer">
                   Watch
                 </a>
+              ) : null}
+              {reviewed(s) ? (
+                <button
+                  type="button"
+                  data-testid="access-session-review"
+                  className={`${buttonClass} ml-2`}
+                  onClick={() => void navigate({ to: reviewPath(s) })}
+                >
+                  Review
+                </button>
               ) : null}
             </td>
           </tr>

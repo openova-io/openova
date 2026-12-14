@@ -9,6 +9,7 @@
 // attaches no keyboard and no mouse, and its tunnel sends nothing, so a watcher's input reaches no target.
 // ?stream=<name> names the screen stream to observe; when absent, screen-1, the screen of the session's first
 // connection (the session agent numbers its connections from 1).
+// ?t=<seconds> seeks the loaded recording to that moment on the recording's clock (ACC-204).
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
@@ -73,6 +74,9 @@
         $('play').disabled = $('seek').disabled = $('stream').disabled = false;
         at(0);
         show('ready');
+        // ?t=<seconds> opens the recording at a moment on its own clock (ACC-204: the review page's finding).
+        var t = Number(query.get('t'));
+        if (t > 0) r.seek(Math.min(t * 1000, r.getDuration()));
       };
       r.onerror = function (message) { if (current()) refused('the recording could not be played (' + message + ')'); };
       r.onplay = function () { if (current()) { $('play').textContent = 'Pause'; show('playing'); } };

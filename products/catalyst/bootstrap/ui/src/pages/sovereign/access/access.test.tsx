@@ -16,6 +16,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { AccessLayout } from './AccessLayout'
+import { OWN_SESSION, SessionReviewPage } from './SessionReviewPage'
 import { AccessError, CHANGED, NOT_ALLOWED, deleteTarget, type AccessGrantRow, type AccessSessionObject, type AccessTargetRow } from './access.api'
 
 const who = vi.hoisted(() => ({ email: 'ana@example.org', tier: 'admin', roles: [] as string[], orgScoped: false }))
@@ -137,6 +138,7 @@ function renderAt(entry: string) {
     createRoute({ getParentRoute: () => root, path: '/access/requests', component: () => <AccessLayout tab="requests" /> }),
     createRoute({ getParentRoute: () => root, path: '/access/mine', component: () => <AccessLayout tab="mine" /> }),
     createRoute({ getParentRoute: () => root, path: '/access/sessions', component: () => <AccessLayout tab="sessions" /> }),
+    createRoute({ getParentRoute: () => root, path: '/access/sessions/shop/s1', component: () => <SessionReviewPage namespace="shop" name="s1" /> }),
   ]
   const router = createRouter({ routeTree: root.addChildren(children), history: createMemoryHistory({ initialEntries: [entry] }) })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
@@ -735,5 +737,94 @@ describe('Sessions', () => {
     expect(watch.map((a) => [a.closest('tr')?.getAttribute('data-key'), a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')])).toEqual([
       ['shop/new', 'https://guacamole.x.example/replay/6f1c2a90-3b4d-4e5f-8a7b-9c0d1e2f3a4b?follow=true', '_blank', 'noopener noreferrer'],
     ])
+  })
+})
+
+describe('Session review', () => {
+  // A session its target reviews, as the access-controller leaves it: a rule finding on the session's clock that
+  // held the subject's grants, a model finding on the recording's clock, and a rule finding already disposed.
+  const reviewed = (findings: NonNullable<NonNullable<AccessSessionObject['status']>['review']>['findings']): AccessSessionObject => ({
+    metadata: { namespace: 'shop', name: 's1', uid: 'uid-s1' },
+    spec: { targetRef: { name: 'db' }, grantRef: { name: 'g1' }, subject: { email: 'bo@example.org' }, controls: { keystrokes: true } },
+    status: { phase: 'Closed', startedAt: '2026-12-09T09:00:00Z', endReason: 'review', recording: { state: 'sealed' }, review: { state: 'reviewed', findings } },
+  })
+  const MODEL = { id: 'f-model', ruleId: 'model', severity: 'medium' as const, offsetSeconds: 5, clock: 'recording' as const, source: 'model', evidence: 'reads a key file' }
+  const HOLD = { id: 'f-hold', ruleId: 'drop-table', severity: 'critical' as const, offsetSeconds: 83, clock: 'session' as const, source: 'rule', evidence: 'DROP TABLE', action: 'hold' as const }
+  const DONE = {
+    id: 'f-done',
+    ruleId: 'rm-rf',
+    severity: 'high' as const,
+    offsetSeconds: 3725,
+    clock: 'session' as const,
+    source: 'rule',
+    action: 'end-session' as const,
+    disposition: { by: 'cy@example.org', decision: 'confirmed' as const, comment: 'seen' },
+  }
+
+  it('lists the rule findings before the model finding, each with its source and its clock, and opens only the recording clock at its moment', async () => {
+    routes['GET /k8s/accesssession'] = ok({ items: [reviewed([MODEL, DONE, HOLD])], continue: '' })
+    renderAt('/access/sessions/shop/s1')
+    const rows = await screen.findAllByTestId('access-review-finding')
+    expect(rows.map((r) => [r.getAttribute('data-key'), r.getAttribute('data-clock'), r.getAttribute('data-state')])).toEqual([
+      ['f-hold', 'session', 'pending'],
+      ['f-done', 'session', 'reviewed'],
+      ['f-model', 'recording', 'pending'],
+    ])
+    expect(rows.map((r) => within(r).getByTestId('access-review-source').textContent)).toEqual(['rule', 'rule', 'model'])
+    expect(rows.map((r) => within(r).getByTestId('access-review-moment').textContent)).toEqual([
+      "1:23 on the session's clock",
+      "1:02:05 on the session's clock",
+      "0:05 on the recording's clockOpen the recording",
+    ])
+    expect(rows.map((r) => within(r).getByTestId('access-review-action').textContent)).toEqual([
+      "held: the subject's grants are suspended",
+      'ended the session',
+      '',
+    ])
+    // The one jump: the player of bp-guacamole at the model finding's moment on the recording's clock.
+    expect(screen.getAllByTestId('access-review-jump').map((a) => a.getAttribute('href'))).toEqual(['https://guacamole.x.example/replay/uid-s1?t=5'])
+    expect(within(rows[1]).getByTestId('access-review-disposition').textContent).toBe('confirmed by cy@example.orgseen')
+    expect(within(rows[1]).queryByTestId('access-review-confirm')).toBeNull()
+  })
+
+  it('sends a disposition through catalyst-api and shows it committed until the controller writes it', async () => {
+    routes['GET /k8s/accesssession'] = ok({ items: [reviewed([HOLD])], continue: '' })
+    routes['POST /access/sessions/shop/s1/findings/f-hold/disposition'] = ok({ disposition: { by: 'ana@example.org', decision: 'confirmed', comment: 'a real drop' } })
+    renderAt('/access/sessions/shop/s1')
+    const row = await screen.findByTestId('access-review-finding')
+    expect(within(row).getByTestId('access-review-comment').getAttribute('maxlength')).toBe('300')
+    fireEvent.change(within(row).getByTestId('access-review-comment'), { target: { value: 'a real drop' } })
+    fireEvent.click(within(row).getByTestId('access-review-confirm'))
+    await waitFor(() => expect(screen.getByTestId('access-review-finding').getAttribute('data-state')).toBe('committed'))
+    expect(screen.getByTestId('access-review-finding-state').textContent).toBe('committed, not yet applied')
+    expect(writes()).toEqual([{ method: 'POST', path: '/access/sessions/shop/s1/findings/f-hold/disposition', body: { decision: 'confirmed', comment: 'a real drop' } }])
+    // A committed finding offers no second disposition.
+    expect(screen.queryByTestId('access-review-comment')).toBeNull()
+    expect(screen.queryByTestId('access-review-confirm')).toBeNull()
+  })
+
+  it("says the subject never reviews their own session, and offers them no disposition", async () => {
+    who.email = 'Bo@example.org'
+    routes['GET /k8s/accesssession'] = ok({ items: [reviewed([HOLD])], continue: '' })
+    renderAt('/access/sessions/shop/s1')
+    expect((await screen.findByTestId('access-review-own')).textContent).toBe(OWN_SESSION)
+    expect(screen.queryByTestId('access-review-confirm')).toBeNull()
+  })
+
+  it('shows the 403 own-session refusal in its own sentence', async () => {
+    routes['GET /k8s/accesssession'] = ok({ items: [reviewed([HOLD])], continue: '' })
+    routes['POST /access/sessions/shop/s1/findings/f-hold/disposition'] = { status: 403, body: { error: 'own-session', message: 'the subject of a session does not review it' } }
+    renderAt('/access/sessions/shop/s1')
+    fireEvent.click(await screen.findByTestId('access-review-dismiss'))
+    expect((await screen.findByTestId('access-review-error')).textContent).toBe(OWN_SESSION)
+    expect(screen.getByTestId('access-review-finding').getAttribute('data-state')).toBe('pending')
+  })
+
+  it('opens the review from the session list of a reviewed session', async () => {
+    routes['GET /k8s/accesssession'] = ok({ items: [reviewed([HOLD])], continue: '' })
+    const router = renderAt('/access/sessions')
+    fireEvent.click(await screen.findByTestId('access-session-review'))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/access/sessions/shop/s1'))
+    expect(await screen.findByTestId('access-review-finding')).toBeTruthy()
   })
 })

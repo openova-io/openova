@@ -91,6 +91,7 @@ import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/Cura
 import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { AccessLayout } from '@/pages/sovereign/access/AccessLayout'
+import { SessionReviewPage } from '@/pages/sovereign/access/SessionReviewPage'
 import { IncidentListPage } from '@/pages/sovereign/ops/IncidentListPage'
 import { IncidentRoute } from '@/pages/sovereign/ops/IncidentPage'
 import { JudgementsPage } from '@/pages/sovereign/ops/JudgementsPage'
@@ -1766,6 +1767,16 @@ const consoleAccessSessionListRoute = createRoute({
   path: '/access/sessions',
   component: () => <AccessLayout tab="sessions" />,
 })
+// ACC-204 — the review of one recorded session: its findings, each with its
+// source and its clock, and the reviewer's confirm or dismiss.
+const consoleAccessSessionReviewRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/sessions/$namespace/$name',
+  component: function ConsoleAccessSessionReview() {
+    const { namespace, name } = consoleAccessSessionReviewRoute.useParams() as { namespace: string; name: string }
+    return <SessionReviewPage namespace={namespace} name={name} />
+  },
+})
 // AIP-228 — Operations: the incidents of ops-records, one incident with its
 // timeline, its signals and the actions on it, and the judgements.
 const consoleOpsIncidentsRoute = createRoute({
@@ -2478,6 +2489,7 @@ const routeTree = rootRoute.addChildren([
     consoleAccessRequestsRoute,
     consoleAccessMineRoute,
     consoleAccessSessionListRoute,
+    consoleAccessSessionReviewRoute,
     consoleOpsIncidentsRoute,
     consoleOpsIncidentRoute,
     consoleOpsJudgementsRoute,

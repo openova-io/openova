@@ -75,7 +75,47 @@ export interface AccessSessionObject {
     controls?: { keystrokes?: boolean }
     notAfter?: string
   }
-  status?: { phase?: string; startedAt?: string; endedAt?: string; endReason?: string; recording?: { state?: string } }
+  status?: {
+    phase?: string
+    startedAt?: string
+    endedAt?: string
+    endReason?: string
+    recording?: { state?: string }
+    review?: SessionReview
+  }
+}
+
+/**
+ * The review of a recorded session (ACC-204), as the access-controller writes
+ * it on status.review. A finding counts its offset on one of two clocks:
+ * `session` from status.startedAt (a rule of the target), `recording` from the
+ * first byte of the typescript (the model reviewer).
+ */
+export interface SessionReview {
+  state?: 'off' | 'pending' | 'reviewed'
+  verdict?: string
+  summary?: string
+  findings?: SessionFinding[]
+}
+
+export interface SessionFinding {
+  id: string
+  ruleId?: string
+  severity?: 'low' | 'medium' | 'high' | 'critical'
+  offsetSeconds: number
+  clock: 'session' | 'recording'
+  evidence?: string
+  source?: string
+  excerpt?: string
+  action?: '' | 'none' | 'end-session' | 'hold'
+  disposition?: FindingDisposition
+}
+
+export interface FindingDisposition {
+  by: string
+  at?: string
+  decision: 'confirmed' | 'dismissed'
+  comment?: string
 }
 
 export interface AccessTargetSpec {
@@ -150,8 +190,10 @@ function named(ns: string, name: string): string {
  * route's own sentence for the person, so the page shows it as it is.
  */
 const OWN_MISTAKES: Record<number, readonly string[]> = {
-  409: ['target-not-in-git', 'grant-not-in-git', 'target-in-use', 'grant-suspended', 'not-pending', 'already-approved', 'not-suspendable', 'not-suspended'],
+  409: ['target-not-in-git', 'grant-not-in-git', 'target-in-use', 'grant-suspended', 'not-pending', 'already-approved', 'not-suspendable', 'not-suspended', 'disposed'],
   422: [
+    'decision-invalid',
+    'comment-invalid',
     'schema-invalid',
     'account-not-allowed',
     'email-invalid',
@@ -260,6 +302,22 @@ export function deleteGrant(id: string, ns: string, name: string): Promise<unkno
   return send(`${base(id)}/access/grants/${named(ns, name)}`, 'DELETE')
 }
 
+/**
+ * A reviewer's disposition of one finding (ACC-204). catalyst-api checks the
+ * reviewer and forwards it to the access-controller, which commits it on the
+ * session; the page never calls the broker itself.
+ */
+export function disposeFinding(
+  id: string,
+  ns: string,
+  name: string,
+  finding: string,
+  decision: 'confirmed' | 'dismissed',
+  comment: string,
+): Promise<{ disposition?: FindingDisposition }> {
+  return send(`${base(id)}/access/sessions/${named(ns, name)}/findings/${encodeURIComponent(finding)}/disposition`, 'POST', { decision, comment })
+}
+
 /** The address of the access client of bp-guacamole for a grant. */
 export function clientURL(fqdn: string, ns: string, grant: string): string {
   return `https://guacamole.${fqdn}/connect?${new URLSearchParams({ namespace: ns, grant }).toString()}`
@@ -268,6 +326,49 @@ export function clientURL(fqdn: string, ns: string, grant: string): string {
 /** The address of the player of bp-guacamole that observes a session still recording, by its UID. */
 export function watchURL(fqdn: string, uid: string): string {
   return `https://guacamole.${fqdn}/replay/${encodeURIComponent(uid)}?follow=true`
+}
+
+/** The recording player, opened at a moment on the recording's clock (ACC-204). */
+export function replayAt(fqdn: string, uid: string, seconds: number): string {
+  const t = String(Math.max(0, Math.floor(seconds)))
+  return `https://guacamole.${fqdn}/replay/${encodeURIComponent(uid)}?${new URLSearchParams({ t }).toString()}`
+}
+
+/** m:ss, or h:mm:ss from one hour. */
+export function offsetText(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+/** The moment of a finding, with its clock named. */
+export function momentOf(f: SessionFinding): string {
+  return f.clock === 'recording'
+    ? `${offsetText(f.offsetSeconds)} on the recording's clock`
+    : `${offsetText(f.offsetSeconds)} on the session's clock`
+}
+
+/** Rule findings (session clock) first, then model findings (recording clock); each by its offset. */
+export function orderedFindings(findings: SessionFinding[]): SessionFinding[] {
+  const rank = (f: SessionFinding) => (f.clock === 'session' ? 0 : 1)
+  return [...findings].sort((a, b) => rank(a) - rank(b) || a.offsetSeconds - b.offsetSeconds)
+}
+
+export type FindingState = 'pending' | 'committed' | 'reviewed'
+
+/** The state of a finding: reviewed once the controller wrote its disposition, committed once the route answered. */
+export function findingState(f: SessionFinding, committed: boolean): FindingState {
+  if (f.disposition) return 'reviewed'
+  return committed ? 'committed' : 'pending'
+}
+
+/** What the controller did on the finding: ended the session, held the subject's grants, or nothing. */
+export function actionText(f: SessionFinding): string {
+  if (f.action === 'end-session') return 'ended the session'
+  if (f.action === 'hold') return "held: the subject's grants are suspended"
+  return ''
 }
 
 /** Whether a grant waits for approvals: fewer than it needs, not suspended, not ended. */

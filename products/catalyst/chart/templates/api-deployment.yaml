@@ -589,6 +589,20 @@ spec:
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
               # and the host's `nats-system` namespace no longer exists.
               value: '{{ .Values.catalystApi.natsURL | default "nats://nats-jetstream.nats-system.svc.cluster.local:4222" }}'
+            # CATALYST_ACCESS_BROKER_URL (ACC-204) — the internal listener of
+            # the access broker (bp-guacamole's access-controller, port 8081)
+            # that the finding disposition route forwards to
+            # (internal/accessintent/dispositions.go, Forward). The broker
+            # accepts the forward only with this Pod's token of audience
+            # access-disposition (the access-disposition volume below).
+            # Empty in values = the broker of this cluster's guacamole
+            # namespace. The egress is rule 3e of
+            # network-policies/baseline-catalyst-system.yaml, and the
+            # catalyst-api pods rule of bp-network-policies'
+            # allow/catalyst-system.yaml once that namespace is enforced.
+            # The Kustomize twin sets it by the same expression.
+            - name: CATALYST_ACCESS_BROKER_URL
+              value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CLOUD_PROVIDER / CLOUD_INSTALLATION — the provider pack and the
             # installation document of the Sovereign this API runs on
             # (contract C2), read by cloudprofile.ForSovereign. From
@@ -1898,6 +1912,16 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            # access-disposition (ACC-204) — this Pod's own service-account
+            # token of audience access-disposition, at
+            # /var/run/secrets/access-disposition/token
+            # (DispositionTokenFile in internal/accessintent/dispositions.go):
+            # the Bearer of the finding disposition forward. The broker checks
+            # it by a TokenReview of that audience and accepts only the account
+            # of its flag --disposition-account.
+            - name: access-disposition
+              mountPath: /var/run/secrets/access-disposition
+              readOnly: true
             # cloud-credentials (CLD-106) — the operator's own cloud
             # credentials as files cloud-credential.<provider>.<key>, mounted
             # by the Secrets Store CSI driver from OpenBao at the default of
@@ -1958,6 +1982,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: openbao
+                  expirationSeconds: 3600
+                  path: token
+        # access-disposition (ACC-204) — see its volumeMount above.
+        - name: access-disposition
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: access-disposition
                   expirationSeconds: 3600
                   path: token
         {{- if $cloudCredentials }}

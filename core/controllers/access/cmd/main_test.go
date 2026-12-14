@@ -147,7 +147,8 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	if err := rfs.Parse([]string{"--review-address", reviewAddr, "--review-model-alias", "review", "--review-agent-namespace", "agenity", "--review-agent-service-account", "access-review"}); err != nil {
 		t.Fatal(err)
 	}
-	if *rf != (reviewFlags{addr: reviewAddr, alias: "review", modelNamespace: "model-gateway", agentNamespace: "agenity", agentServiceAccount: "access-review"}) {
+	if *rf != (reviewFlags{addr: reviewAddr, alias: "review", modelNamespace: "model-gateway", agentNamespace: "agenity", agentServiceAccount: "access-review",
+		disposer: "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver"}) {
 		t.Fatalf("the review flags: %+v", *rf)
 	}
 	keys := tok("https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs")
@@ -168,6 +169,10 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	h, err := setupBroker(mgr, r, o, g, 2, 15, keys, rf)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// the internal port serves the dispositions on this broker, for catalyst-api's account alone (ACC-204)
+	if r.Internal == nil || r.Internal.Broker == nil || r.Internal.Disposer != rf.disposer {
+		t.Errorf("the internal port's dispositions: %+v", r.Internal)
 	}
 	// the broker reads the recordings from the reconciler's bucket and verifies them with its key (ACC-112)
 	if hb, _ := h.(*http.ServeMux).Handler(httptest.NewRequest(http.MethodGet, "/api/v1/recordings/u", nil)); !func() bool {

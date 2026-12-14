@@ -195,12 +195,13 @@ checks:
 - id: ACC-G18
   title: Review action is gated; dispositions
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Review action is gated; dispositions
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-204
 - id: ACC-G19
   title: Review tools are fenced

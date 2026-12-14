@@ -318,14 +318,15 @@ func TestNoClusterWriter(t *testing.T) {
 			return true
 		})
 	}
-	if submits != 5 { // putTarget, deleteTarget, request, decide (approve, suspend, resume), remove
-		t.Errorf("intent.Submit is called at %d places, want 5", submits)
+	if submits != 6 { // putTarget, deleteTarget, request, decide (approve, suspend, resume), remove, hold
+		t.Errorf("intent.Submit is called at %d places, want 6", submits)
 	}
 }
 
 // TestRouteTable: the table of doc.go names every registered route once,
 // each place it cites holds the function it names, and every refusal it
-// names is a row of TestRoutes.
+// names is a row of TestRoutes (or, for the disposition route, of
+// TestDispose_Refused).
 func TestRouteTable(t *testing.T) {
 	registered, inTable := map[string]bool{}, map[string]bool{}
 	router := chi.NewRouter()
@@ -336,9 +337,11 @@ func TestRouteTable(t *testing.T) {
 	})
 	doc, err1 := os.ReadFile("doc.go")
 	tests, err2 := os.ReadFile("routes_test.go")
-	if err1 != nil || err2 != nil {
-		t.Fatal(err1, err2)
+	dispositions, err3 := os.ReadFile("dispositions_test.go") // the rows of the disposition route
+	if err1 != nil || err2 != nil || err3 != nil {
+		t.Fatal(err1, err2, err3)
 	}
+	tests = append(tests, dispositions...)
 	cites, codes := 0, 0
 	for _, line := range strings.Split(string(doc), "\n") {
 		if cells := strings.Split(line, "|"); len(cells) >= 5 {

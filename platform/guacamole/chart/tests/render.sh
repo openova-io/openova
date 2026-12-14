@@ -56,6 +56,13 @@
 #      six keys of the binding slot 63 writes for namespace guacamole, through
 #      role workload, with no Secret; a binding of another form, or no OpenBao
 #      address, fails the render.
+#  13. the disposition of a finding (ACC-204): the flag --disposition-account
+#      names catalyst-api's account in the namespace of slot 13, and the value
+#      access.review.dispositionAccount moves it; allow-guacamole of
+#      platform/network-policies admits on the controller's port 8081 the
+#      session pods and catalyst-api alone (catalyst-api's own egress is rule
+#      3e of bp-catalyst-platform's baseline-default-deny and the catalyst-api
+#      pods rule of allow-catalyst-system).
 # Usage: bash tests/render.sh. Needs helm, yq and kubectl (CI: the versions of
 # .github/workflows/blueprint-release.yaml).
 
@@ -146,7 +153,8 @@ same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address
   '"--recording-binding-dir=/bindings/recordings","--openbao-address=http://openbao.openbao.svc.cluster.local:8200",' \
   '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings",' \
   '"--review-rules-file=/etc/access/review/rules.yaml","--review-address=:8082","--review-model-alias=",' \
-  '"--review-model-namespace=model-gateway","--review-agent-namespace=","--review-agent-service-account="]')"
+  '"--review-model-namespace=model-gateway","--review-agent-namespace=","--review-agent-service-account=",' \
+  '"--disposition-account=system:serviceaccount:catalyst-system:catalyst-api-cutover-driver"]')"
 # The review tools (ACC-203): with no model alias and no agent every call is
 # refused and no Role reads a model; set, the flags carry them and a Role gets
 # that one alias alone, by name, in the namespace of the model gateway.
@@ -469,5 +477,35 @@ if render "$TMP/no-bao.yaml" --set access.recording.openbaoAddress= 2> "$TMP/no-
 fi
 grep -qF 'access.recording.openbaoAddress is empty' "$TMP/no-bao.err" || fail "no OpenBao address failed for another reason: $(cat "$TMP/no-bao.err")"
 echo "PASS: no OpenBao address fails the render"
+
+# 13. The disposition of a finding (ACC-204): the broker takes it from the one
+# account catalyst-api runs as, in the namespace slot 13 installs it to, and
+# allow-guacamole of platform/network-policies lets catalyst-api reach the
+# controller's internal port 8081.
+sed -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' -e 's/\${[A-Za-z_][A-Za-z0-9_]*}/x/g' \
+  "$repo_root/clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml" > "$TMP/slot13.yaml"
+api_ns="$(yq -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-catalyst-platform") | .spec.targetNamespace' "$TMP/slot13.yaml")"
+api_sa="$(sed -n 's/^ *serviceAccountName: *//p' "$repo_root/products/catalyst/chart/templates/api-deployment.yaml")"
+same "the namespace of catalyst-api in slot 13" "$api_ns" "catalyst-system"
+same "the account of catalyst-api" "$api_sa" "catalyst-api-cutover-driver"
+disposer() { yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--disposition-account="))' "$1"; }
+same "the account the broker takes a disposition from" "$(disposer "$TMP/slot-render.yaml")" "--disposition-account=system:serviceaccount:$api_ns:$api_sa"
+render "$TMP/disposer.yaml" --set access.review.dispositionAccount=system:serviceaccount:review-b:disposer
+same "the disposition account with access.review.dispositionAccount set" "$(disposer "$TMP/disposer.yaml")" "--disposition-account=system:serviceaccount:review-b:disposer"
+same "the label of the controller's pod" "$(yq -N '.spec.template.metadata.labels["app.kubernetes.io/name"]' "$TMP/deploy.yaml")" "access-controller"
+helm template t "$repo_root/platform/network-policies/chart" --skip-tests --set "enforcedNamespaces={guacamole}" > "$TMP/allow.yaml" \
+  || fail "the network policies did not render for guacamole"
+same "who reaches the controller on 8081" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
+  select(.endpointSelector.matchLabels["app.kubernetes.io/name"] == "access-controller") | .ingress[] | select(.toPorts[0].ports[0].port == "8081") | .fromEndpoints' "$TMP/allow.yaml")" \
+  "$(printf '%s\n' '[{"matchLabels":{"access.openova.io/session":"true"}}]' \
+    "[{\"matchLabels\":{\"app.kubernetes.io/name\":\"catalyst-api\",\"io.kubernetes.pod.namespace\":\"$api_ns\"}}]")"
+# The other side: once catalyst-api's namespace is enforced, allow-catalyst-system
+# lets catalyst-api alone reach the controller's pods on 8081.
+helm template t "$repo_root/platform/network-policies/chart" --skip-tests --set "enforcedNamespaces={guacamole,$api_ns}" > "$TMP/allow-both.yaml" \
+  || fail "the network policies did not render for guacamole and $api_ns"
+same "where catalyst-api reaches the controller" "$(yq -N -o=json -I=0 "select(.metadata.name == \"allow-$api_ns\") | .specs[] |
+  select(.endpointSelector.matchLabels[\"app.kubernetes.io/name\"] == \"catalyst-api\") | .egress[] |
+  select(.toEndpoints[0].matchLabels[\"io.kubernetes.pod.namespace\"] == \"guacamole\")" "$TMP/allow-both.yaml")" \
+  '{"toEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}}],"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]}'
 
 echo "All render tests passed."

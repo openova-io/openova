@@ -205,14 +205,15 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 	}
 	signals := broker.NewSignals()
 	ingest := &broker.Ingest{Store: store, Wake: signals.Wake, Every: 5 * time.Second, Now: time.Now, Review: review.New(rules, time.Now)}
-	if err := mgr.Add(broker.Server{Addr: internalAddr, Handler: &broker.Internal{Reader: mgr.GetClient(), Signals: signals, Wait: 10 * time.Second, Ingest: ingest}}); err != nil {
+	internal := &broker.Internal{Reader: mgr.GetClient(), Signals: signals, Wait: 10 * time.Second, Ingest: ingest}
+	if err := mgr.Add(broker.Server{Addr: internalAddr, Handler: internal}); err != nil {
 		return nil, err
 	}
 	env := kinds.Env{AccessNamespace: sessionNS, ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: limit,
 		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT"),
 			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL")},
 		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
-	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals,
+	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals, Internal: internal,
 		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
 	return r, r.SetupWithManager(mgr)
 }
@@ -425,9 +426,12 @@ func (r *ready) Start(ctx context.Context) error {
 // agent's account, the only one that calls the tools.
 type reviewFlags struct {
 	addr, alias, modelNamespace, agentNamespace, agentServiceAccount string
+	disposer                                                         string
 }
 
 func (c *reviewFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&c.disposer, "disposition-account", "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver",
+		"User name of catalyst-api's account, the only one that sends a reviewer's disposition of a finding on the internal port (ACC-204); empty: none does.")
 	fs.StringVar(&c.addr, "review-address", ":8082", "Address of the review tools, which the review agent calls (chart value access.review).")
 	fs.StringVar(&c.alias, "review-model-alias", "", "The review agent's model alias (access.review.modelAlias); unless the model gateway's model of that name keeps data inside the Sovereign, every tool is refused, and so while it is empty.")
 	fs.StringVar(&c.modelNamespace, "review-model-namespace", "model-gateway", "Namespace of the model gateway's models (access.review.modelNamespace).")
@@ -475,6 +479,9 @@ func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, grou
 		Store: r.Store, Verifier: r.Signer, Live: r.Ingest}
 	if err := setupReview(mgr, b, r, rf); err != nil {
 		return nil, err
+	}
+	if r.Internal != nil { // set before the manager starts the internal port
+		r.Internal.Broker, r.Internal.Disposer = b, rf.disposer
 	}
 	rd := &ready{cache: mgr.GetCache(), changed: b.Changed}
 	if err := mgr.Add(rd); err != nil {

@@ -169,24 +169,45 @@ type RecordingReplayed struct {
 // session's UID and the finding's id, so a retry sends the same id.
 const SubjectSessionFinding = "catalyst.access.session_finding.v1"
 
-// SessionFinding is the data of SubjectSessionFinding: the session and the
-// finding as its status records it.
+// SessionFinding is the data of SubjectSessionFinding: the session, its
+// subject and the finding as its status records it. A finding whose action is
+// hold asks catalyst-api to suspend the subject's grants in the namespace
+// (ACC-204).
 type SessionFinding struct {
 	SessionUID string  `json:"sessionUID"`
 	Namespace  string  `json:"namespace"`
 	Session    string  `json:"session"`
+	Subject    string  `json:"subject"`
 	Finding    Finding `json:"finding"`
 }
 
-// Finding is one finding of SessionFinding. Excerpt is the matched line with
-// every redaction of the rule file applied.
+// Finding is one finding of SessionFinding. Clock names the start its offset
+// counts from (session or recording); Excerpt is the matched line with every
+// redaction of the rule file applied.
 type Finding struct {
 	ID            string `json:"id"`
 	RuleID        string `json:"ruleId"`
 	Severity      string `json:"severity"`
 	OffsetSeconds int64  `json:"offsetSeconds"`
+	Clock         string `json:"clock"`
 	Evidence      string `json:"evidence"`
 	Source        string `json:"source"`
 	Action        string `json:"action"`
 	Excerpt       string `json:"excerpt"`
+}
+
+// SubjectFindingDisposed: a reviewer confirmed or dismissed a finding
+// (ACC-204). The broker sends it, acknowledged, before it records the
+// disposition in the session's status.
+const SubjectFindingDisposed = "catalyst.access.finding_disposed.v1"
+
+// FindingDisposed is the data of SubjectFindingDisposed: the finding, who
+// disposed of it and the decision, confirmed or dismissed.
+type FindingDisposed struct {
+	SessionUID string `json:"sessionUID"`
+	Namespace  string `json:"namespace"`
+	Session    string `json:"session"`
+	FindingID  string `json:"findingId"`
+	By         string `json:"by"`
+	Decision   string `json:"decision"`
 }

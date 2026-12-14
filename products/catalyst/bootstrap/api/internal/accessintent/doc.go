@@ -15,7 +15,7 @@
 //
 // # The routes
 //
-// Every route first runs the checks of begin (routes.go:100), in this order,
+// Every route first runs the checks of begin (routes.go:103), in this order,
 // and answers the first that fails:
 //
 //   - the session, by callerOf (caller.go:37): 401 unauthorized; 403
@@ -23,7 +23,7 @@
 //     names no Organization); the dependencies: only an installation whose
 //     dependencies name intent.ErrNotConfigured (the mothership, no
 //     SOVEREIGN_FQDN) has no access plane, 404 access-not-installed
-//     (notConfigured, routes.go:147); a wiring not ready yet is 503
+//     (notConfigured, routes.go:150); a wiring not ready yet is 503
 //     intent-not-ready, and every other error, one that may pass or that
 //     nothing names, is 503 access-state-unknown; both access kinds served by the
 //     primary region: 404 access-not-installed, and listed once: 503
@@ -50,4 +50,5 @@
 //	| DELETE /grants/{namespace}/{name} | the subject withdraws (any session); else Sovereign, tier at approvers.minTier, rejects or revokes (grants.go:344); to an Organization session another person's grant does not exist | the file; not suspended; the commit at the file's blob | 404 grant-not-found, 409 grant-not-in-git, 403 tier-too-low, 409 grant-suspended, 409 conflict |
 //	| POST /grants/{namespace}/{name}/suspend | Sovereign, tier at approvers.minTier, the subject included (grants.go:344) | reason 10..300; not suspended; not ended; does not wait for an earlier change; removes the approvals and marks the approval forced | 403 organization-session, 403 tier-too-low, 400 invalid-body, 422 reason-invalid, 404 grant-not-found, 409 grant-not-in-git, 409 not-suspendable, 409 conflict |
 //	| POST /grants/{namespace}/{name}/resume | Sovereign, never the subject, tier at approvers.minTier (grants.go:344) | suspended; not ended; the target exists; the suspension applied; the resume is the grant's one approval, the forced mark stays | 403 organization-session, 403 self-approval, 403 tier-too-low, 404 grant-not-found, 409 grant-not-in-git, 409 not-suspended, 409 not-pending, 503 intent-not-ready, 409 conflict |
+//	| POST /sessions/{namespace}/{name}/findings/{findingId}/disposition | a session that sees the session's namespace, never the session's subject, a member of the session's reviewer groups (dispositions.go:110) | the finding id; the body {decision, comment} strictly; decision confirmed or dismissed; comment up to 300 characters; the session exists and is seen; the finding exists and is not disposed; the broker records it (dispositions.go:124) | 400 invalid-body, 422 decision-invalid, 422 comment-invalid, 404 access-not-installed, 404 session-not-found, 403 own-session, 403 not-reviewer, 404 finding-not-found, 409 disposed, 503 broker-unavailable |
 package accessintent
