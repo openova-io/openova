@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T15:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-14T16:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T15:53 | [#10595](https://github.com/openova-io/openova/pull/10595) | #7087 | docs(ledger): plan update |
+| 2026-12-14T15:47 | [#10594](https://github.com/openova-io/openova/pull/10594) | #7087 | docs(ledger): plan update |
 | 2026-12-14T15:34 | [#10593](https://github.com/openova-io/openova/pull/10593) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:47 | [#10590](https://github.com/openova-io/openova/pull/10590) | #7087 | docs(ledger): plan update |
 | 2026-12-14T14:43 | [#10587](https://github.com/openova-io/openova/pull/10587) | #7087 | docs(ledger): plan update |
@@ -328,15 +330,13 @@ flowchart LR
 | 2026-12-14T10:35 | [#10565](https://github.com/openova-io/openova/pull/10565) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:25 | [#10564](https://github.com/openova-io/openova/pull/10564) | #7087 | docs(ledger): plan update |
 | 2026-12-14T15:16 | [#10563](https://github.com/openova-io/openova/pull/10563) | #10560 | feat(access): an SSH target names a Machine by ssh.machineRe |
+| 2026-12-14T15:57 | [#10562](https://github.com/openova-io/openova/pull/10562) | #10561 | feat(machine-runner): patch task over SSH with apt and dnf p |
 | 2026-12-14T10:06 | [#10559](https://github.com/openova-io/openova/pull/10559) | #7087 | docs(ledger): plan update |
 | 2026-12-14T09:13 | [#10558](https://github.com/openova-io/openova/pull/10558) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:15 | [#10557](https://github.com/openova-io/openova/pull/10557) | #10556 | fix(openbao): a workload signs with its own transit keys and |
 | 2026-12-14T08:54 | [#10555](https://github.com/openova-io/openova/pull/10555) | #7087 | docs(ledger): plan update |
 | 2026-12-14T08:21 | [#10554](https://github.com/openova-io/openova/pull/10554) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:31 | [#10553](https://github.com/openova-io/openova/pull/10553) | #10552 | feat(console): show the firewall state of each Gateway and c |
-| 2026-12-14T07:56 | [#10551](https://github.com/openova-io/openova/pull/10551) | #7087 | docs(ledger): plan update |
-| 2026-12-14T06:06 | [#10549](https://github.com/openova-io/openova/pull/10549) | #7087 | docs(ledger): plan update |
-| 2026-12-14T13:18 | [#10548](https://github.com/openova-io/openova/pull/10548) | #10550 | feat(access): act on review findings by ending or holding th |
 
 ---
 
