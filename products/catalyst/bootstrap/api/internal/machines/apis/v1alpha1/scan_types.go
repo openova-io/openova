@@ -153,13 +153,18 @@ type MachineRun struct {
 	Status            MachineRunStatus `json:"status,omitempty"`
 }
 
-// MachineRunSpec says what runs. It is immutable.
+// MachineRunSpec says what runs. Every field but two is immutable: Approvals of a patch
+// run only grows, and CancelRequested, once true, stays true. Ring and Approvals are for
+// a run of kind patch only.
 type MachineRunSpec struct {
-	Kind        string    `json:"kind"`
-	PolicyRef   PolicyRef `json:"policyRef"`
-	Targets     []string  `json:"targets,omitempty"`
-	RequestedBy string    `json:"requestedBy"`
-	Reason      string    `json:"reason,omitempty"`
+	Kind            string     `json:"kind"`
+	PolicyRef       PolicyRef  `json:"policyRef"`
+	Targets         []string   `json:"targets,omitempty"`
+	RequestedBy     string     `json:"requestedBy"`
+	Reason          string     `json:"reason,omitempty"`
+	Ring            string     `json:"ring,omitempty"`
+	Approvals       []Approval `json:"approvals,omitempty"`
+	CancelRequested bool       `json:"cancelRequested,omitempty"`
 }
 
 // PolicyRef names the policy of a run, in the namespace of the run.
@@ -170,12 +175,14 @@ type PolicyRef struct {
 
 // MachineRunStatus is the progress and the result of a run.
 type MachineRunStatus struct {
-	Phase      string           `json:"phase,omitempty"`
-	StartedAt  *metav1.Time     `json:"startedAt,omitempty"`
-	FinishedAt *metav1.Time     `json:"finishedAt,omitempty"`
-	Counts     map[string]int32 `json:"counts,omitempty"`
-	Targets    []RunTarget      `json:"targets,omitempty"`
-	Match      *RunMatch        `json:"match,omitempty"`
+	Phase      string       `json:"phase,omitempty"`
+	StartedAt  *metav1.Time `json:"startedAt,omitempty"`
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Message says why a run ended Failed before it started a target.
+	Message string           `json:"message,omitempty"`
+	Counts  map[string]int32 `json:"counts,omitempty"`
+	Targets []RunTarget      `json:"targets,omitempty"`
+	Match   *RunMatch        `json:"match,omitempty"`
 }
 
 // RunMatch is the one match Job of a run: it matches the bills of materials of the run's

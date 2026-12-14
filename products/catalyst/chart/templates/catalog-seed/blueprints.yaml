@@ -4736,6 +4736,12 @@ spec:
         pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
         description: Name of an image of the Sovereign's image catalogue. Changes only when stateless is true before and after.
         x-catalyst-ui-hint: machine-image
+      ring:
+        type: string
+        default: ""
+        maxLength: 63
+        pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+        description: The patch ring of the machine, the label machines.openova.io/ring a PatchPolicy's ring matches. Empty sets no label.
       resolvedImage:
         type: object
         additionalProperties: false

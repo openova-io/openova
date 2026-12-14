@@ -179,20 +179,8 @@ func run(args []string) error {
 				return fmt.Errorf("set up the SSH access publisher: %w", err)
 			}
 		case "operations":
-			scheduler := &operations.Scheduler{Client: mgr.GetClient()}
-			if err := scheduler.SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("set up the scan schedule controller: %w", err)
-			}
-			if err := (&operations.Trigger{Client: mgr.GetClient(), Retention: s.Retention}).SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("set up the machine-created trigger: %w", err)
-			}
-			store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
-			runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s}
-			if err := runs.SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("set up the machine run controller: %w", err)
-			}
-			if err := mgr.Add(&operations.Rematcher{Client: mgr.GetClient(), Schedule: rematch, Text: *rematchText}); err != nil {
-				return fmt.Errorf("set up the rematch timer: %w", err)
+			if err := setupOperations(mgr, s, rematch, *rematchText); err != nil {
+				return err
 			}
 		}
 	}
@@ -203,6 +191,37 @@ func run(args []string) error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// setupOperations registers the controllers of "operations" with the manager: the scan
+// schedule, the machine-created trigger, the run controllers of scans and patches, the
+// PatchPolicy and MaintenanceWindow controllers, and the rematch timer.
+func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations.Schedule, rematchText string) error {
+	scheduler := &operations.Scheduler{Client: mgr.GetClient()}
+	if err := scheduler.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the scan schedule controller: %w", err)
+	}
+	if err := (&operations.Trigger{Client: mgr.GetClient(), Retention: s.Retention}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the machine-created trigger: %w", err)
+	}
+	store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
+	runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s}
+	if err := runs.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the machine run controller: %w", err)
+	}
+	if err := (&operations.PatchRunReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the patch run controller: %w", err)
+	}
+	if err := (&operations.PatchPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the patch policy controller: %w", err)
+	}
+	if err := (&operations.MaintenanceWindowReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the maintenance window controller: %w", err)
+	}
+	if err := mgr.Add(&operations.Rematcher{Client: mgr.GetClient(), Schedule: rematch, Text: rematchText}); err != nil {
+		return fmt.Errorf("set up the rematch timer: %w", err)
+	}
+	return nil
 }
 
 func main() {

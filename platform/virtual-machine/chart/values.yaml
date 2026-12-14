@@ -37,3 +37,6 @@ userDataSecretRef: {}
 # true keeps the VirtualMachine, and so the machine, when the Application is
 # removed: Helm leaves an object annotated helm.sh/resource-policy keep.
 deletionProtection: true
+# The patch ring of the machine: the label machines.openova.io/ring a PatchPolicy's ring
+# matches. Empty sets no label, and a policy whose rings all name the label patches it in none.
+ring: ""

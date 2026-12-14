@@ -276,8 +276,8 @@ OPS_CLUSTER_RULES = {
     (M, "machines/status", "patch", ""),
     (M, "machineruns/status", "get", ""), (M, "machineruns/status", "update", ""),
     (M, "machineruns/status", "patch", ""),
-    (M, "scanpolicies/status", "update", ""), (M, "scanpolicies/status", "patch", ""),
-} | {(M, res, v, "") for res in ("scanpolicies", "hardeningbaselines") for v in ("get", "list", "watch")} \
+} | {(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows") for v in ("update", "patch")} \
+  | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows") for v in ("get", "list", "watch")} \
   | {(g, res, v, "") for g, res in ((M, "machineruns"), ("wgpolicyk8s.io", "policyreports"))
      for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
 OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "watch", "delete")} | {

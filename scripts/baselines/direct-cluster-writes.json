@@ -33,7 +33,21 @@
       "metric": "K",
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/operations/runs.go",
-      "reason": "the operations controller writes what a run did: the status of a MachineRun and its deletion after the retention time, the runner Job of a target with the service account and egress policy of an SSH run (the policy owned by its Job, so it goes with the Job, and deleted when the Job cannot be made or has ended), the hardening PolicyReport and Machine.status.sbom; all are operation records and observations, never intent, and never go to Git"
+      "reason": "the operations controller writes what a run did: the status of a MachineRun and its deletion after the retention time, the runner Job of a target with the service account and egress policy of an SSH run (the policy owned by its Job, so it goes with the Job, and deleted when the Job cannot be made or has ended; the ended patch Job of a machine is deleted with its policy once its run collected it, so the next patch run of the machine can make its Job of that name), the hardening PolicyReport and Machine.status.sbom; all are operation records and observations, never intent, and never go to Git"
+    },
+    {
+      "count": 4,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/patch.go",
+      "reason": "the operations controller writes what a patch run and its policy did: the status of a patch MachineRun and its deletion after the retention time, the status of a PatchPolicy (cycle, current ring, ring finish) and Machine.status.patch; all are operation records and observations, never intent, and never go to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/window.go",
+      "reason": "the operations controller writes the status of a MaintenanceWindow (open, next opening, next closing, Ready), an observation of the clock, never intent, and never goes to Git"
     },
     {
       "count": 1,

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -196,6 +197,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	run, err := v1alpha1.MachineRunFromUnstructured(u)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if run.Spec.Kind == v1alpha1.RunKindPatch {
+		return ctrl.Result{}, nil // PatchRunReconciler carries patch runs
 	}
 	now := r.now()
 	if final(run.Status.Phase) {
@@ -547,13 +551,25 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 // service account and its egress policy, and reports whether the Job now runs.
 func (r *RunReconciler) startSSH(ctx context.Context, run *v1alpha1.MachineRun, m *v1alpha1.Machine, t *v1alpha1.RunTarget, tasks []Task, at metav1.Time) (bool, error) {
 	job := r.Settings.SSHJob(run, m, tasks)
+	started, holder, err := r.startSSHJob(ctx, m, t, job, at)
+	if err == nil && holder != nil {
+		return false, fmt.Errorf("create Job %s/%s: it belongs to the run %s", job.Namespace, job.Name, holder.Annotations[AnnotationRun])
+	}
+	return started, err
+}
+
+// startSSHJob creates job, the Job of tasks on one machine reached over SSH, with its
+// service account and its egress policy, and reports whether the Job now runs. A Job of
+// that name this run made before is taken as its own; one another run made is left alone
+// and returned as the holder, with nothing started and no policy of the holder's touched.
+func (r *RunReconciler) startSSHJob(ctx context.Context, m *v1alpha1.Machine, t *v1alpha1.RunTarget, job *batchv1.Job, at metav1.Time) (bool, *batchv1.Job, error) {
 	egress, err := r.Settings.Egress(job.Name, m.Status.PrimaryAddress)
 	if err != nil && net.ParseIP(m.Status.PrimaryAddress) == nil {
 		t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), MessageNotAnAddress, &at
-		return false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	// The service account takes the pull secrets of mr-node, the account of the
 	// other runner Jobs, so the runner image is pulled as theirs is.
@@ -562,26 +578,44 @@ func (r *RunReconciler) startSSH(ctx context.Context, run *v1alpha1.MachineRun, 
 	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: NodeServiceAccount}, node); err == nil {
 		sa.ImagePullSecrets = node.ImagePullSecrets
 	} else if !apierrors.IsNotFound(err) {
-		return false, err
+		return false, nil, err
 	}
 	// The service account first, the policy second: the Pod never runs without the
-	// policy that limits where it may connect. A Job that cannot be made takes its
-	// policy with it.
+	// policy that limits where it may connect. A Job that cannot be made takes the
+	// policy this call made with it. The three go through the one create of the runner.
+	made := true
+	drop := func(cause error) error {
+		if !made {
+			return cause
+		}
+		return errors.Join(cause, r.deleteEgress(ctx, job.Name))
+	}
 	for _, o := range []client.Object{sa, egress, job} {
-		if err := r.Client.Create(ctx, o); err != nil && !apierrors.IsAlreadyExists(err) {
-			if o == job {
-				if derr := r.deleteEgress(ctx, job.Name); derr != nil {
-					return false, fmt.Errorf("create Job %s/%s: %w; %w", job.Namespace, job.Name, err, derr)
-				}
+		err := r.Client.Create(ctx, o)
+		switch {
+		case err == nil:
+		case !apierrors.IsAlreadyExists(err) && o == job:
+			return false, nil, drop(fmt.Errorf("create Job %s/%s: %w", job.Namespace, job.Name, err))
+		case !apierrors.IsAlreadyExists(err):
+			return false, nil, fmt.Errorf("create %T %s/%s: %w", o, o.GetNamespace(), o.GetName(), err)
+		case o == egress:
+			made = false
+		case o == job:
+			got := &batchv1.Job{}
+			if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: job.Name}, got); err != nil {
+				return false, nil, drop(fmt.Errorf("read Job %s/%s: %w", job.Namespace, job.Name, err))
 			}
-			return false, fmt.Errorf("create %T %s/%s: %w", o, o.GetNamespace(), o.GetName(), err)
+			if got.Annotations[AnnotationRun] != job.Annotations[AnnotationRun] {
+				return false, got, drop(nil)
+			}
+			job = got
 		}
 	}
 	if err := r.ownEgress(ctx, job); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	t.StartedAt, t.JobName = &at, job.Name
-	return true, nil
+	return true, nil, nil
 }
 
 // deleteEgress removes the egress policy of an SSH-mode Job; a policy already gone is no
@@ -590,10 +624,17 @@ func (r *RunReconciler) deleteEgress(ctx context.Context, name string) error {
 	egress := newObject(CiliumNetworkPolicyKind)
 	egress.SetNamespace(r.Settings.JobNamespace)
 	egress.SetName(name)
-	if err := r.Client.Delete(ctx, egress); client.IgnoreNotFound(err) != nil {
+	if err := r.remove(ctx, egress); err != nil {
 		return fmt.Errorf("delete the egress policy %s/%s: %w", r.Settings.JobNamespace, name, err)
 	}
 	return nil
+}
+
+// remove deletes an object the runner of a target made: the egress policy of an SSH-mode
+// Job, or the ended patch Job of a machine with the policy it owns. One already gone is
+// no error.
+func (r *RunReconciler) remove(ctx context.Context, o client.Object, opts ...client.DeleteOption) error {
+	return client.IgnoreNotFound(r.Client.Delete(ctx, o, opts...))
 }
 
 // ownEgress makes the Job the owner of its egress policy, so the policy goes with the Job
@@ -660,6 +701,12 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 		}
 		gone = true
 	}
+	// A Job of that name another run made (the patch Job of a machine is named after the
+	// machine alone) is not this target's: this target's Job is gone, and the policy of the
+	// name is the other Job's.
+	if !gone && job.Annotations[AnnotationRun] != run.Namespace+"/"+run.Name {
+		return finish(runresult.Failed, []string{runresult.MessageNoResult})
+	}
 	ended, deadline := jobEnded(job)
 	if !gone && !ended {
 		return false, nil
@@ -716,6 +763,11 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 		}
 		if err != nil {
 			return false, err
+		}
+		if c.Name == runner.TaskPatch {
+			if err = r.writePatch(ctx, run, m, t, &doc, at); err != nil {
+				return false, err
+			}
 		}
 		if succeeded(doc.Outcome) {
 			for _, e := range doc.Evidence {
