@@ -562,9 +562,8 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_6443" {
 # by k3s' own embedded etcd — so peers dialing <EIP>:2379 hit k3s etcd, never
 # the Cilium clustermesh-apiserver (proven live hw225, #4784). The bp-cilium
 # clustermesh-proxy DaemonSet binds a hostNetwork socket on this dedicated
-# non-2379 port and TCP-passthroughs to the clustermesh-apiserver etcd;
-# catalyst-api points peers here via CLUSTERMESH_APISERVER_DIAL_PORT. This is
-# a hostNetwork bind, NOT a NodePort (the port is well outside the forbidden
+# non-2379 port and TCP-passthroughs to the clustermesh-apiserver etcd; the
+# mesh layer points every peer region here. This is a hostNetwork bind, NOT a NodePort (the port is well outside the forbidden
 # 30000-32767 range). etcd mTLS remains the security boundary.
 #
 # Sources: the Sovereign's own public addresses (local.sovereign_public_sources)
@@ -1424,9 +1423,8 @@ locals {
       provider_overlay_path       = "./clusters/_template/providers/huawei"
 
       # CLD-131 — the Flux substitutes of this pack, from its own file.
-      # clustermesh_proxy_port (#4784) drives CILIUM_CLUSTERMESH_PROXY_PORT and
-      # CLUSTERMESH_APISERVER_DIAL_PORT; pdns_api_host is the per-Sovereign
-      # PDNS endpoint override (#2940).
+      # clustermesh_proxy_port (#4784) drives CILIUM_CLUSTERMESH_PROXY_PORT;
+      # pdns_api_host is the per-Sovereign PDNS endpoint override (#2940).
       provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                 = r.code
         default_storage_class  = var.default_storage_class

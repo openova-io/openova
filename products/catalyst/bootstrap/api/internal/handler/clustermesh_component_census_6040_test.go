@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -135,17 +133,17 @@ func TestClusterMeshLoopMayContinue6040(t *testing.T) {
 // that harness passes whether or not the loop's status check was widened, and
 // would have shipped gate 3 untested (verified by reverting
 // clusterMeshLoopMayContinue to ready-only: the single-attempt test still
-// passed). This variant starts region 0 with NO clustermesh-apiserver LB IP, so
-// attempt 1 MUST fail; the loop then hits the status check with status="failed"
-// and, pre-#6040, returned there and abandoned the mesh forever. The LB IP is
-// stamped only after the first retry event, exactly as LB-IPAM does in
-// production.
+// passed). This variant starts region 0 with NO peer declared in its
+// cilium-clustermesh Secret, so attempt 1 MUST fail; the loop then hits the
+// status check with status="failed" and, pre-#6040, returned there and
+// abandoned the mesh forever. The peer is declared only after the first retry
+// event, as the Cilium chart does once its values land in production.
 //
 // The wipe invariant is exercised in the same run: watchAndStopSteadyStateOnConverged
 // flips the record to "wiped" at convergence, and the loop must then terminate —
 // so a fix that simply removed the status check would hang this test.
 func TestRunAutoEstablishClusterMesh_CensusFailedRecordSurvivesRetry6040(t *testing.T) {
-	fx := newTestFixture(t, []string{"", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{false, true})
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
 	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
@@ -158,7 +156,6 @@ func TestRunAutoEstablishClusterMesh_CensusFailedRecordSurvivesRetry6040(t *test
 	fx.dep.Result.Phase1Outcome = helmwatch.OutcomeFailed
 	fx.dep.mu.Unlock()
 
-	setClusterMeshLBOverrides(t, 150*time.Millisecond, 25*time.Millisecond)
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	fx.handler.clusterMeshRetryBudget = 20 * time.Second
@@ -173,15 +170,7 @@ func TestRunAutoEstablishClusterMesh_CensusFailedRecordSurvivesRetry6040(t *test
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			if hasClusterMeshEvent(fx.dep, "warn", "retrying in") {
-				cs := fx.clients[fx.primaryKubeconfigPath]
-				svc, err := cs.CoreV1().Services(clusterMeshNamespace).Get(context.Background(), clusterMeshApiserverService, metav1.GetOptions{})
-				if err != nil {
-					flipDone <- err
-					return
-				}
-				svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "203.0.113.10"}}
-				_, err = cs.CoreV1().Services(clusterMeshNamespace).Update(context.Background(), svc, metav1.UpdateOptions{})
-				flipDone <- err
+				flipDone <- declareMeshPeers(context.Background(), fx.clients[fx.primaryKubeconfigPath], 0, 2)
 				return
 			}
 			time.Sleep(5 * time.Millisecond)
@@ -200,7 +189,7 @@ func TestRunAutoEstablishClusterMesh_CensusFailedRecordSurvivesRetry6040(t *test
 		t.Fatalf("reconcile loop did not terminate; events:\n%s", dumpClusterMeshEvents(fx.dep))
 	}
 	if err := <-flipDone; err != nil {
-		t.Fatalf("LB flip goroutine: %v", err)
+		t.Fatalf("peer flip goroutine: %v", err)
 	}
 
 	// Attempt 1 failed and the loop RETRIED rather than abandoning the record.
@@ -255,25 +244,23 @@ func watchAndStopSteadyStateOnConvergedFrom6040(fx *testFixture) func() {
 // kubeconfig on the PVC) must reach FULL MESH on the startup reconcile.
 //
 // It exercises all three gates at once — the entry gate, the convergence
-// loop's status check, and the establish itself — and asserts the real
-// artifact (the cilium-clustermesh Secret written into BOTH fake regions),
-// not merely that a code path was entered.
+// loop's status check, and the observation itself — and asserts the real
+// artifact (the cnpg-pair flip written into BOTH fake regions), not merely
+// that a code path was entered.
 func TestRestoreFromStore_KicksClusterMeshOnComponentCensusFailure6040(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
 	dir := t.TempDir()
-	caCert, caKey := genCAForTest(t, "test-mesh-ca-6040")
 
 	depID := "dep6040census"
 	regions := []provisioner.RegionSpec{
 		{Provider: "huawei", CloudRegion: "me-east-215-a"},
 		{Provider: "huawei", CloudRegion: "me-east-215-b"},
 	}
-	lbIPs := []string{"203.0.113.60", "203.0.113.70"}
 	clients := map[string]kubernetes.Interface{}
 	for i := range regions {
 		key := regionKeyFromSpec(regions[i], i)
 		kcPath := writeFakeKubeconfig(t, dir, depID, key)
-		cs := buildFakeClusterMeshCluster(t, lbIPs[i], caCert, caKey)
+		cs := buildFakeClusterMeshCluster(t, i, len(regions), true)
 		if i == 0 {
 			seedCNPGPairSourceSecrets(t, cs)
 		} else {
@@ -344,15 +331,6 @@ func TestRestoreFromStore_KicksClusterMeshOnComponentCensusFailure6040(t *testin
 
 	waitForClusterMeshEvent(t, dep, 10*time.Second, "info", "fully meshed (2/2 regions)", "reconcile loop complete")
 
-	for kcPath, client := range clients {
-		secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(context.Background(), clusterMeshSecretName, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("Get cilium-clustermesh in %q: %v — a component-census failure must not leave the regions unmeshed", kcPath, err)
-		}
-		if len(secret.Data) != 4 {
-			t.Errorf("Secret in %q has %d entries, want 4 (keys %v)", kcPath, len(secret.Data), secretKeys(secret))
-		}
-	}
 	for kcPath, dyn := range dynClients {
 		ks := getBootstrapKitKustomization(t, dyn)
 		substitute, _, _ := unstructured.NestedStringMap(ks.Object, "spec", "postBuild", "substitute")

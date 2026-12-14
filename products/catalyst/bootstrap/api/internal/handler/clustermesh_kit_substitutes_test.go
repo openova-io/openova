@@ -86,7 +86,7 @@ func useVariablesConfigMapInFixture(t *testing.T, fx *testFixture, extra map[str
 // must land in both regions. Before the repair the orchestrator refused it
 // ("carries no postBuild.substitute map") on every attempt.
 func TestAutoEstablishClusterMesh_FlipsCNPGPairGateFromVariablesConfigMap(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	useVariablesConfigMapInFixture(t, fx, nil)
 	restore := installClusterMeshClientFactory(fx.clients)
 	defer restore()
@@ -124,7 +124,7 @@ func TestAutoEstablishClusterMesh_FlipsCNPGPairGateFromVariablesConfigMap(t *tes
 // from the inline map alone it was never true, so the follower's replicas
 // stayed on "missing specified client CA secret".
 func TestAutoEstablishClusterMesh_SharedPGReadFromVariablesConfigMap(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	useVariablesConfigMapInFixture(t, fx, map[string]string{clusterMeshSharedPGSubstituteKey: "true"})
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
 	replicaCS := fx.clients[fx.secondaryKubeconfigPath]
@@ -155,7 +155,7 @@ func TestAutoEstablishClusterMesh_SharedPGReadFromVariablesConfigMap(t *testing.
 // value is wrong: here the two Harbor store keys, not the three database
 // hosts the boot template already set.
 func TestPatchSecondaryCrossRegionHosts_ReadsVariablesConfigMap(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	useVariablesConfigMapInFixture(t, fx, map[string]string{
 		clusterMeshSharedPGSubstituteKey:       "true",
 		clusterMeshKeycloakPGHostSubstituteKey: clusterMeshSharedPGMeshRWHost,
