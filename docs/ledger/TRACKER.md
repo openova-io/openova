@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T21:00:04Z` |
+| Last refreshed | `2026-12-14T21:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -314,6 +314,7 @@ flowchart LR
 | 2026-12-14T19:04 | [#10612](https://github.com/openova-io/openova/pull/10612) | #7087 | docs(ledger): plan update |
 | 2026-12-14T18:53 | [#10611](https://github.com/openova-io/openova/pull/10611) | #7087 | docs(ledger): plan update |
 | 2026-12-14T18:26 | [#10610](https://github.com/openova-io/openova/pull/10610) | #7087 | docs(ledger): plan update |
+| 2026-12-14T21:04 | [#10609](https://github.com/openova-io/openova/pull/10609) | #10608 | feat(billing): a credited wallet settles open invoices at on |
 | 2026-12-14T18:18 | [#10607](https://github.com/openova-io/openova/pull/10607) | #7087 | docs(ledger): plan update |
 | 2026-12-14T17:15 | [#10606](https://github.com/openova-io/openova/pull/10606) | #7087 | docs(ledger): plan update |
 | 2026-12-14T17:01 | [#10605](https://github.com/openova-io/openova/pull/10605) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T13:41 | [#10582](https://github.com/openova-io/openova/pull/10582) | #7087 | docs(ledger): plan update |
 | 2026-12-14T13:27 | [#10579](https://github.com/openova-io/openova/pull/10579) | #7087 | docs(ledger): plan update |
 | 2026-12-14T13:11 | [#10578](https://github.com/openova-io/openova/pull/10578) | #7087 | docs(ledger): plan update |
-| 2026-12-14T16:36 | [#10577](https://github.com/openova-io/openova/pull/10577) | #10576 | test(chargeback): the standalone installation option is prov |
 
 ---
 
