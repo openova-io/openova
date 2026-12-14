@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T10:30:08Z` |
+| Last refreshed | `2026-12-14T10:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10070](https://github.com/openova-io/openova/issues/10070) | SVC-320 The postgres contract, in-cluster | Other |
 | [#10089](https://github.com/openova-io/openova/issues/10089) | NET-181 Edge node pool, added beside the current entry | Other |
 | [#10093](https://github.com/openova-io/openova/issues/10093) | PRD-504 Registrar | Other |
 | [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10556](https://github.com/openova-io/openova/issues/10556) | PRD-607 OpenBao: transit signing lines for an Application | Other |
 | [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
 | [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
+| [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
 
 ---
 
@@ -307,12 +307,16 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T10:43 | [#10568](https://github.com/openova-io/openova/pull/10568) | #7087 | docs(ledger): plan update |
+| 2026-12-14T10:42 | [#10566](https://github.com/openova-io/openova/pull/10566) | #7087 | docs(ledger): plan update |
+| 2026-12-14T10:35 | [#10565](https://github.com/openova-io/openova/pull/10565) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:25 | [#10564](https://github.com/openova-io/openova/pull/10564) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:06 | [#10559](https://github.com/openova-io/openova/pull/10559) | #7087 | docs(ledger): plan update |
 | 2026-12-14T09:13 | [#10558](https://github.com/openova-io/openova/pull/10558) | #7087 | docs(ledger): plan update |
 | 2026-12-14T10:15 | [#10557](https://github.com/openova-io/openova/pull/10557) | #10556 | fix(openbao): a workload signs with its own transit keys and |
 | 2026-12-14T08:54 | [#10555](https://github.com/openova-io/openova/pull/10555) | #7087 | docs(ledger): plan update |
 | 2026-12-14T08:21 | [#10554](https://github.com/openova-io/openova/pull/10554) | #7087 | docs(ledger): plan update |
+| 2026-12-14T10:31 | [#10553](https://github.com/openova-io/openova/pull/10553) | #10552 | feat(console): show the firewall state of each Gateway and c |
 | 2026-12-14T07:56 | [#10551](https://github.com/openova-io/openova/pull/10551) | #7087 | docs(ledger): plan update |
 | 2026-12-14T06:06 | [#10549](https://github.com/openova-io/openova/pull/10549) | #7087 | docs(ledger): plan update |
 | 2026-12-14T05:52 | [#10547](https://github.com/openova-io/openova/pull/10547) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-14T02:51 | [#10531](https://github.com/openova-io/openova/pull/10531) | #7087 | docs(ledger): plan update |
 | 2026-12-14T07:23 | [#10530](https://github.com/openova-io/openova/pull/10530) | #10529 | feat(machines): scans over SSH, a machine-created trigger an |
 | 2026-12-14T02:46 | [#10528](https://github.com/openova-io/openova/pull/10528) | #7087 | docs(ledger): plan update |
-| 2026-12-14T08:38 | [#10527](https://github.com/openova-io/openova/pull/10527) | #10526 | feat(chargeback): an instance reports its usage to its paren |
-| 2026-12-14T02:33 | [#10525](https://github.com/openova-io/openova/pull/10525) | #7087 | docs(ledger): plan update |
-| 2026-12-14T02:22 | [#10524](https://github.com/openova-io/openova/pull/10524) | #7087 | docs(ledger): plan update |
-| 2026-12-14T02:13 | [#10523](https://github.com/openova-io/openova/pull/10523) | #7087 | docs(ledger): plan update |
 
 ---
 
