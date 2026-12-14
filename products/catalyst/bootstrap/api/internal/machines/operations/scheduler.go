@@ -188,15 +188,21 @@ func (s *Scheduler) createRun(ctx context.Context, p *v1alpha1.ScanPolicy, slot 
 			Reason:      "schedule " + p.Spec.Schedule,
 		},
 	}
+	return run.Name, createPolicyRun(ctx, s.Client, run)
+}
+
+// createPolicyRun creates a MachineRun a controller started for a policy, without a
+// status. A run that exists already is that run and is left as it is.
+func createPolicyRun(ctx context.Context, c client.Client, run *v1alpha1.MachineRun) error {
 	obj, err := v1alpha1.MachineRunToUnstructured(run)
 	if err != nil {
-		return "", err
+		return err
 	}
 	unstructured.RemoveNestedField(obj.Object, "status")
-	if err := s.Client.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
-		return "", fmt.Errorf("create MachineRun %s/%s: %w", run.Namespace, run.Name, err)
+	if err := c.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create MachineRun %s/%s: %w", run.Namespace, run.Name, err)
 	}
-	return run.Name, nil
+	return nil
 }
 
 // write sets the condition Ready and status.nextScheduleAt, and sends the status only

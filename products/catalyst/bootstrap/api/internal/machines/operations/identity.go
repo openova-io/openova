@@ -202,6 +202,41 @@ func (r *RunReconciler) clearable(ctx context.Context, m *v1alpha1.Machine) (boo
 		e.FinishedAt.After(c.LastTransitionTime.Time), nil
 }
 
+// RecordOS records on st the operating system a facts run read, under the rules of the
+// identity: only from a run ApplyIdentity accepted (it succeeded and gave no reason: the
+// run that pinned, or a later run that matched the pinned identity), and only when the
+// run read both a family and a version. It reports whether st changed.
+func RecordOS(st *v1alpha1.MachineStatus, doc *runresult.Document, reason string) bool {
+	if reason != "" || doc.Outcome != runresult.Succeeded || doc.OS == nil || doc.OS.Family == "" || doc.OS.Version == "" {
+		return false
+	}
+	seen := v1alpha1.OS{Family: doc.OS.Family, Version: doc.OS.Version, Arch: doc.OS.Arch, Kernel: doc.OS.Kernel}
+	if st.OS != nil && *st.OS == seen {
+		return false
+	}
+	st.OS = &seen
+	return true
+}
+
+// sourceReportsOS reports whether the machine's source reports an operating system
+// itself (see v1alpha1.SourceReportsOS). Such a source's inventory writes the machine's
+// OS, so a facts run does not. A machine whose source is gone has no such writer.
+func (r *RunReconciler) sourceReportsOS(ctx context.Context, m *v1alpha1.Machine) (bool, error) {
+	if m.Spec.SourceRef.Name == "" {
+		return false, nil
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(v1alpha1.MachineSourceKind)
+	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: m.Namespace, Name: m.Spec.SourceRef.Name}, u); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	src, err := v1alpha1.MachineSourceFromUnstructured(u)
+	if err != nil {
+		return false, err
+	}
+	return v1alpha1.SourceReportsOS(src.Spec.Type), nil
+}
+
 // clearing reports whether a facts run started at startedAt may clear the machine's
 // identity quarantine: the run started after the quarantine began and the machine is
 // clearable. ApplyIdentity decides whether it does.
@@ -227,12 +262,25 @@ func (r *RunReconciler) writeIdentity(ctx context.Context, run *v1alpha1.Machine
 	st := m.Status
 	st.Conditions = append([]metav1.Condition(nil), m.Status.Conditions...)
 	changed, reason := ApplyIdentity(&st, doc, Clearing{Allowed: allowed, Named: Named(run, m)}, r.now())
+	if reason == "" && doc.Outcome == runresult.Succeeded {
+		reports, err := r.sourceReportsOS(ctx, m)
+		if err != nil {
+			return "", err
+		}
+		if !reports && RecordOS(&st, doc, reason) {
+			changed = true
+		}
+	}
 	if !changed {
 		return reason, nil
 	}
+	status := map[string]interface{}{"hostKeys": st.HostKeys, "pinnedFingerprint": st.PinnedFingerprint, "conditions": st.Conditions}
+	if st.OS != nil {
+		status["os"] = st.OS
+	}
 	patch, err := json.Marshal(map[string]interface{}{
 		"metadata": map[string]interface{}{"resourceVersion": m.ResourceVersion},
-		"status":   map[string]interface{}{"hostKeys": st.HostKeys, "pinnedFingerprint": st.PinnedFingerprint, "conditions": st.Conditions},
+		"status":   status,
 	})
 	if err != nil {
 		return "", err

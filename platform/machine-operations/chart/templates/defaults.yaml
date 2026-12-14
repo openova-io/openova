@@ -39,3 +39,52 @@ spec:
   schedule: "0 2 * * *"
   jitter: 2h
 {{- end }}
+{{- if and .Values.enabled (dig "vmScan" "enabled" true .Values.defaults) }}
+---
+# The default scan of the virtual machines: every Machine of class
+# virtual-machine in catalyst-infra is scanned over SSH once when it first
+# becomes Active and Enrolled (trigger machine-created), then each night
+# between 03:00 and 05:00 UTC. The baseline covers the Debian and RHEL families.
+apiVersion: machines.openova.io/v1alpha1
+kind: HardeningBaseline
+metadata:
+  name: virtual-machines
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+spec:
+  content:
+    source: complianceascode
+    release: "0.1.82"
+  profiles:
+    - osFamily: ubuntu
+      osVersion: "22.04"
+      profileId: xccdf_org.ssgproject.content_profile_cis_level1_server
+    - osFamily: ubuntu
+      osVersion: "24.04"
+      profileId: xccdf_org.ssgproject.content_profile_cis_level1_server
+    - osFamily: rhel
+      osVersion: "9"
+      profileId: xccdf_org.ssgproject.content_profile_cis_server_l1
+    - osFamily: almalinux
+      osVersion: "9"
+      profileId: xccdf_org.ssgproject.content_profile_cis_server_l1
+---
+apiVersion: machines.openova.io/v1alpha1
+kind: ScanPolicy
+metadata:
+  name: virtual-machines
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+spec:
+  machineSelector:
+    matchLabels:
+      machines.openova.io/class: virtual-machine
+  profiles: [inventory, hardening, vulnerability]
+  hardeningBaselineRef:
+    name: virtual-machines
+  schedule: "0 3 * * *"
+  jitter: 2h
+  triggers: [machine-created]
+{{- end }}

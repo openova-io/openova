@@ -1,0 +1,104 @@
+---
+# Starts a throw-away container with an SSH server for a playbook test and adds it as
+# the only host of the run. The host key is made here and written to a known-hosts
+# file of the test, so the playbook connects with strict host-key checking.
+#
+# Imported by the tests next to this file; run a test without an inventory, so the
+# group all holds only the container:
+#   ansible-playbook content/tests/inventory.yml -e trivy_program=/path/to/trivy
+#
+# target_image picks the family: the default is a Debian image; a RHEL-family image
+# is given with -e target_image=<image>@sha256:<digest>.
+- name: Start the target
+  hosts: localhost
+  gather_facts: false
+  vars:
+    container_engine: podman
+    target_image: docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+    target_user: catalyst-ops
+    # Installs the SSH server, sudo and Python, trusts the client key of the test and
+    # starts the server with the host key of the test.
+    target_setup: >-
+      if command -v apt-get >/dev/null; then
+      apt-get update -q && apt-get install -y -q --no-install-recommends openssh-server sudo python3;
+      else dnf install -y -q openssh-server sudo python3; fi &&
+      useradd -m {{ target_user }} &&
+      install -d -m 0700 -o {{ target_user }} /home/{{ target_user }}/.ssh &&
+      install -m 0600 -o {{ target_user }} /seed/client.pub /home/{{ target_user }}/.ssh/authorized_keys &&
+      install -m 0600 /seed/host /etc/ssh/ssh_host_ed25519_key &&
+      echo '{{ target_user }} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/{{ target_user }} &&
+      install -d /run/sshd &&
+      exec /usr/sbin/sshd -D -e -h /etc/ssh/ssh_host_ed25519_key
+  tasks:
+    - name: Make the folder of the test
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: machine-runner-test.
+      register: test_dir
+
+    - name: Make the client key and the host key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ item }}", -f, "{{ test_dir.path }}/{{ item }}"]
+        creates: "{{ test_dir.path }}/{{ item }}"
+      loop: [client, host]
+
+    - name: Start the container
+      ansible.builtin.command:
+        argv:
+          - "{{ container_engine }}"
+          - run
+          - --detach
+          - --replace
+          - --name
+          - "{{ test_name }}"
+          - --publish
+          - "127.0.0.1::22"
+          - --volume
+          - "{{ test_dir.path }}:/seed:ro"
+          - "{{ target_image }}"
+          - sh
+          - -c
+          - "{{ target_setup }}"
+      changed_when: true
+
+    - name: Read the published port
+      ansible.builtin.command:
+        argv: ["{{ container_engine }}", port, "{{ test_name }}", "22/tcp"]
+      register: published
+      changed_when: false
+
+    - name: Wait for the SSH server
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ published.stdout_lines[0] | split(':') | last }}"
+        search_regex: OpenSSH
+        timeout: 600
+
+    - name: Trust the host key of the test
+      ansible.builtin.copy:
+        dest: "{{ test_dir.path }}/known_hosts"
+        content: "[127.0.0.1]:{{ published.stdout_lines[0] | split(':') | last }} {{ lookup('file', test_dir.path + '/host.pub') }}\n"
+        mode: "0600"
+
+    - name: Add the container as the target
+      ansible.builtin.add_host:
+        name: target
+        ansible_host: 127.0.0.1
+        ansible_port: "{{ published.stdout_lines[0] | split(':') | last }}"
+        ansible_user: "{{ target_user }}"
+        ansible_ssh_private_key_file: "{{ test_dir.path }}/client"
+        ansible_ssh_common_args: >-
+          -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes
+          -o UserKnownHostsFile={{ test_dir.path }}/known_hosts
+        evidence_dir: "{{ test_dir.path }}/evidence"
+        test_dir: "{{ test_dir.path }}"
+
+    - name: Make the evidence folder
+      ansible.builtin.file:
+        path: "{{ test_dir.path }}/evidence"
+        state: directory
+        mode: "0700"
+
+    - name: Verify the target answers over SSH
+      ansible.builtin.ping:
+      delegate_to: target

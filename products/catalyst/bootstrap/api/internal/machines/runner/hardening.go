@@ -83,61 +83,94 @@ func TailoredProfileID(profileID string) string { return profileID + "_openova_t
 // image does not hold is refused. A target whose release has no data stream succeeds with
 // no rule and the message no-profile-for-release.
 func hardening(ctx context.Context, cfg Config, env Env) taskResult {
-	release := filepath.Join(env.ContentDir, cfg.ContentRelease)
-	if info, err := os.Stat(release); err != nil || !info.IsDir() {
-		return refused("content-release-not-in-image: " + cfg.ContentRelease)
+	p, t := planHardening(cfg, env)
+	if t != nil {
+		return *t
 	}
-	summary := &runresult.Hardening{ProfileID: cfg.ProfileID, ContentRelease: cfg.ContentRelease}
-	results := HardeningResults{Schema: HardeningResultsSchema, ProfileID: cfg.ProfileID,
-		ContentRelease: cfg.ContentRelease, Rules: []RuleResult{}}
-	name, ok := DataStream(cfg.OSFamily, cfg.OSVersion)
-	ds := filepath.Join(release, name)
-	if info, err := os.Stat(ds); !ok || err != nil || !info.Mode().IsRegular() {
-		results.Reason = MessageNoProfile
-		if err := writeJSON(filepath.Join(env.WorkDir, FileHardeningResults), results); err != nil {
-			return failed("%s was not written: %v", FileHardeningResults, err)
-		}
-		if err := writeMarker(env, TaskHardening); err != nil {
-			return failed("the completion marker was not written: %v", err)
-		}
-		return taskResult{outcome: runresult.Succeeded, message: MessageNoProfile, hardening: summary,
-			files: []file{{KindHardeningResults, FileHardeningResults}}}
-	}
-	results.DataStream = name
 	arf := filepath.Join(env.WorkDir, FileHardeningARF)
 	args := []string{env.HostRoot, "xccdf", "eval", "--results-arf", arf}
 	profile := cfg.ProfileID
 	if len(cfg.DisabledRules) > 0 {
-		tailoring := filepath.Join(env.WorkDir, "hardening.tailoring.xml")
-		if err := os.WriteFile(tailoring, Tailoring(ds, cfg.ProfileID, cfg.DisabledRules, time.Now()), 0o600); err != nil {
+		tailoring := filepath.Join(env.WorkDir, fileTailoring)
+		if err := os.WriteFile(tailoring, Tailoring(p.ds, cfg.ProfileID, cfg.DisabledRules, time.Now()), 0o600); err != nil {
 			return failed("the tailoring file was not written: %v", err)
 		}
 		profile = TailoredProfileID(cfg.ProfileID)
 		args = append(args, "--tailoring-file", tailoring)
 	}
-	args = append(args, "--profile", profile, ds)
+	args = append(args, "--profile", profile, p.ds)
 	// oscap exits 0 when every rule passed and 2 when a rule failed; both are results.
-	if r := collect(ctx, nil, []int{0, 2}, env.OscapChroot, args...); r != nil {
+	if r := collect(ctx, nil, oscapResults, env.OscapChroot, args...); r != nil {
 		return *r
 	}
-	rules, err := ReadARF(arf)
+	return p.finish(env)
+}
+
+// oscapResults are the exit codes of an evaluation that gave results: 0 when every rule
+// passed, 2 when a rule failed.
+var oscapResults = []int{0, 2}
+
+// hardeningPlan is an evaluation the image has the content for: the path of the data
+// stream in the image, and the summary and results file the evaluation fills.
+type hardeningPlan struct {
+	ds      string
+	summary *runresult.Hardening
+	results HardeningResults
+}
+
+// planHardening checks the content of the image for one evaluation. A release that the
+// image does not hold is refused. A target whose release has no data stream gets its
+// results file with the reason no-profile-for-release and its completion marker, and
+// the result Succeeded with no rule; the task then evaluates nothing.
+func planHardening(cfg Config, env Env) (hardeningPlan, *taskResult) {
+	release := filepath.Join(env.ContentDir, cfg.ContentRelease)
+	if info, err := os.Stat(release); err != nil || !info.IsDir() {
+		t := refused("content-release-not-in-image: " + cfg.ContentRelease)
+		return hardeningPlan{}, &t
+	}
+	p := hardeningPlan{
+		summary: &runresult.Hardening{ProfileID: cfg.ProfileID, ContentRelease: cfg.ContentRelease},
+		results: HardeningResults{Schema: HardeningResultsSchema, ProfileID: cfg.ProfileID,
+			ContentRelease: cfg.ContentRelease, Rules: []RuleResult{}},
+	}
+	name, ok := DataStream(cfg.OSFamily, cfg.OSVersion)
+	p.ds = filepath.Join(release, name)
+	if info, err := os.Stat(p.ds); !ok || err != nil || !info.Mode().IsRegular() {
+		p.results.Reason = MessageNoProfile
+		t := taskResult{outcome: runresult.Succeeded, message: MessageNoProfile, hardening: p.summary,
+			files: []file{{KindHardeningResults, FileHardeningResults}}}
+		if err := writeJSON(filepath.Join(env.WorkDir, FileHardeningResults), p.results); err != nil {
+			t = failed("%s was not written: %v", FileHardeningResults, err)
+		} else if err := writeMarker(env, TaskHardening); err != nil {
+			t = failed("the completion marker was not written: %v", err)
+		}
+		return hardeningPlan{}, &t
+	}
+	p.results.DataStream = name
+	return p, nil
+}
+
+// finish reads the ARF file the evaluation wrote into the work folder, writes
+// hardening.results.json and the completion marker, and gives the task's result.
+func (p hardeningPlan) finish(env Env) taskResult {
+	rules, err := ReadARF(filepath.Join(env.WorkDir, FileHardeningARF))
 	if err != nil {
 		return failed("%s cannot be read: %v", FileHardeningARF, err)
 	}
 	if len(rules) == 0 {
 		return failed("%s holds no rule result", FileHardeningARF)
 	}
-	results.Rules = rules
-	results.Counts = Count(rules)
-	if err := writeJSON(filepath.Join(env.WorkDir, FileHardeningResults), results); err != nil {
+	p.results.Rules = rules
+	p.results.Counts = Count(rules)
+	if err := writeJSON(filepath.Join(env.WorkDir, FileHardeningResults), p.results); err != nil {
 		return failed("%s was not written: %v", FileHardeningResults, err)
 	}
 	if err := writeMarker(env, TaskHardening); err != nil {
 		return failed("the completion marker was not written: %v", err)
 	}
-	summary.Pass, summary.Fail = results.Counts.Pass, results.Counts.Fail
-	summary.NotApplicable, summary.Error = results.Counts.NotApplicable, results.Counts.Error
-	return taskResult{outcome: runresult.Succeeded, hardening: summary,
+	p.summary.Pass, p.summary.Fail = p.results.Counts.Pass, p.results.Counts.Fail
+	p.summary.NotApplicable, p.summary.Error = p.results.Counts.NotApplicable, p.results.Counts.Error
+	return taskResult{outcome: runresult.Succeeded, hardening: p.summary,
 		files: []file{{KindHardeningARF, FileHardeningARF}, {KindHardeningResults, FileHardeningResults}}}
 }
 

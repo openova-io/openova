@@ -183,6 +183,9 @@ func run(args []string) error {
 			if err := scheduler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("set up the scan schedule controller: %w", err)
 			}
+			if err := (&operations.Trigger{Client: mgr.GetClient(), Retention: s.Retention}).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("set up the machine-created trigger: %w", err)
+			}
 			store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
 			runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s}
 			if err := runs.SetupWithManager(mgr); err != nil {

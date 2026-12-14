@@ -15,9 +15,9 @@ import (
 )
 
 // The tasks and modes the arguments may name. This version runs the tasks inventory and
-// hardening in node mode, the task facts in SSH mode, the task test in the Job shape of
-// SSH mode, and the task match, which has no target and no mode; any other valid task or
-// mode gives outcome Refused.
+// hardening in node mode and in SSH mode, the task facts in SSH mode, the task test in the
+// Job shape of SSH mode, and the task match, which has no target and no mode; any other
+// valid task or mode gives outcome Refused.
 var (
 	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskPatch, TaskTest, TaskMatch}
 	modes = []string{ModeNode, ModeSSH}
@@ -71,9 +71,10 @@ type Config struct {
 	TestProfiles   []string // test: the profiles of the scope, each once
 	Ports          []int    // test: the destination ports of the scope, each once
 	RequestsPerSec int      // test: the rate limit passed to the tool
-	// facts: the address of OpenBao, which signs the run's SSH certificate;
-	// the host keys pinned on the Machine, none at its first run; and the
-	// fingerprint the inventory knows, nil when it knows none.
+	// SSH mode (facts, inventory, hardening): the address of OpenBao, which
+	// signs the run's SSH certificate; the host keys pinned on the Machine,
+	// none at its first facts run; and the fingerprint the inventory knows,
+	// nil when it knows none.
 	OpenBaoAddress      string
 	PinnedHostKeys      []runresult.HostKey
 	ExpectedFingerprint *runresult.Fingerprint
@@ -123,9 +124,9 @@ func ParseArgs(args []string) (Config, error) {
 	var c Config
 	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint string
 	fs.StringVar(&c.Task, "task", "", "the task: facts, inventory, hardening, patch or test")
-	fs.StringVar(&c.OpenBaoAddress, "openbao-address", "", "facts: the address of OpenBao, which signs the SSH certificate")
-	fs.StringVar(&pins, "pinned-host-keys", "", `facts: the pinned host keys, JSON [{"type":"ssh-ed25519","sha256":"SHA256:..."}]; empty: none pinned`)
-	fs.StringVar(&fingerprint, "expected-fingerprint", "", `facts: the fingerprint the inventory knows, JSON {"firmwareUUID":"..."}; empty: none`)
+	fs.StringVar(&c.OpenBaoAddress, "openbao-address", "", "SSH mode: the address of OpenBao, which signs the SSH certificate")
+	fs.StringVar(&pins, "pinned-host-keys", "", `SSH mode: the pinned host keys, JSON [{"type":"ssh-ed25519","sha256":"SHA256:..."}]; empty: none pinned`)
+	fs.StringVar(&fingerprint, "expected-fingerprint", "", `SSH mode: the fingerprint the inventory knows, JSON {"firmwareUUID":"..."}; empty: none`)
 	fs.StringVar(&c.Mode, "mode", "", "the mode: node or ssh")
 	fs.StringVar(&machine, "machine", "", "the Machine, as <namespace>/<name>")
 	fs.StringVar(&run, "run", "", "the MachineRun, as <namespace>/<name>")
@@ -233,10 +234,10 @@ func ParseArgs(args []string) (Config, error) {
 	} else if profiles != "" || ports != "" || rate != "" {
 		bad("--test-profile, --ports and --requests-per-second belong to the task test")
 	}
-	if c.Task == TaskFacts {
+	if c.Task == TaskFacts || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening)) {
 		parseFacts(&c, pins, fingerprint, bad)
 	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {
-		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts")
+		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts and to a scan in SSH mode")
 	}
 	if _, err := CheckEndpoint(c.Evidence.Endpoint); err != nil {
 		bad("--evidence-endpoint %s", err)
@@ -260,14 +261,15 @@ func ParseArgs(args []string) (Config, error) {
 	return c, nil
 }
 
-// parseFacts reads the flags of the task facts. In SSH mode the run needs the
-// target's address and OpenBao's; a pin is a key type and a SHA256
-// fingerprint, and the expected fingerprint a JSON object of the fields of a
-// Machine's fingerprint.
+// parseFacts reads the flags of an SSH session: those of the task facts and of a
+// scan in SSH mode. In SSH mode the run needs the target's address and OpenBao's;
+// a pin is a key type and a SHA256 fingerprint, and the expected fingerprint a
+// JSON object of the fields of a Machine's fingerprint. A scan with no pin is
+// refused when it runs, before any certificate is signed.
 func parseFacts(c *Config, pins, fingerprint string, bad func(string, ...any)) {
 	if c.Mode == ModeSSH {
 		if c.Address == "" {
-			bad("--address is required for the task facts in SSH mode")
+			bad("--address is required for the task %s in SSH mode", c.Task)
 		}
 		if _, err := CheckEndpoint(c.OpenBaoAddress); err != nil {
 			bad("--openbao-address %s", err)

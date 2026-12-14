@@ -83,6 +83,27 @@ type ScanPolicySpec struct {
 	Schedule             string               `json:"schedule,omitempty"`
 	Jitter               string               `json:"jitter,omitempty"`
 	MaxParallel          *int32               `json:"maxParallel,omitempty"`
+	Triggers             []string             `json:"triggers,omitempty"`
+}
+
+// The events that start a scan run outside the schedule. A ScanPolicy without
+// spec.triggers takes TriggerMachineCreated.
+const (
+	TriggerMachineCreated = "machine-created"
+	TriggerPatchFinished  = "patch-finished"
+)
+
+// HasTrigger reports whether the policy starts a run on the event.
+func (s ScanPolicySpec) HasTrigger(event string) bool {
+	if s.Triggers == nil {
+		return event == TriggerMachineCreated
+	}
+	for _, t := range s.Triggers {
+		if t == event {
+			return true
+		}
+	}
+	return false
 }
 
 // ScanPolicyStatus is what the scheduler last did.

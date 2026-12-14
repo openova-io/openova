@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -110,9 +111,21 @@ type fakeMachine struct {
 	ln       net.Listener
 	hostKey  ssh.Signer
 	ca       ssh.PublicKey
-	commands map[string]string // command -> output; any other command exits 1
+	commands map[string]string // command -> output; any other command exits 1, or goes to exec
 	mu       sync.Mutex
 	logins   int
+	exec     func(command string, stdin io.Reader, stdout io.Writer) uint32
+}
+
+// killed is the status an exec returns for a command that the signal KILL stopped.
+const killed = ^uint32(0)
+
+// handle sends every command that is not in commands to exec, which reads the input of
+// the command, writes its output and returns its exit status, or killed.
+func (m *fakeMachine) handle(exec func(command string, stdin io.Reader, stdout io.Writer) uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.exec = exec
 }
 
 func newFakeMachine(t *testing.T, ca ssh.PublicKey) *fakeMachine {
@@ -186,12 +199,29 @@ func (m *fakeMachine) serve(conn net.Conn, cfg *ssh.ServerConfig) {
 					continue
 				}
 				_ = req.Reply(true, nil)
-				out, ok := m.commands[string(req.Payload[4:])]
+				command := string(req.Payload[4:])
+				m.mu.Lock()
+				out, ok := m.commands[command]
+				exec := m.exec
+				m.mu.Unlock()
 				status := uint32(0)
-				if !ok {
+				switch {
+				case ok:
+				case exec != nil:
+					status = exec(command, ch, ch)
+				default:
 					status = 1
 				}
 				_, _ = ch.Write([]byte(out))
+				if status == killed {
+					_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+						Signal     string
+						CoreDumped bool
+						Error      string
+						Lang       string
+					}{Signal: "KILL"}))
+					return
+				}
 				payload := make([]byte, 4)
 				binary.BigEndian.PutUint32(payload, status)
 				_, _ = ch.SendRequest("exit-status", false, payload)

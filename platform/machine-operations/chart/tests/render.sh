@@ -8,7 +8,8 @@
 # defaults; with enabled=true and no image; with enabled=true, an image, a
 # runner image and an evidence endpoint and region ("switched on"); switched
 # on with sources.nodes.enabled=false; switched on with
-# defaults.nodeScan.enabled=false; switched on with each of runner.image,
+# defaults.nodeScan.enabled=false; switched on with
+# defaults.vmScan.enabled=false; switched on with each of runner.image,
 # evidence.endpoint and evidence.region set empty, one at a time; and switched
 # on with vulnerabilityDb.repository set.
 #
@@ -70,6 +71,16 @@
 #       ciliumnetworkpolicies (Role) and get on machinesources (ClusterRole).
 #       R17 then takes these objects, flags and rules out of the renders, and
 #       R3 to R15 judge the rest.
+#   R18 Switched on, judged with yq before R1 to R15: the ScanPolicy and the
+#       HardeningBaseline catalyst-infra/virtual-machines have exactly the
+#       fields of r18 below: the policy selects the class virtual-machine,
+#       runs inventory, hardening and vulnerability on the baseline
+#       virtual-machines daily with two hours of jitter, and fires on
+#       machine-created; the baseline holds Ubuntu 22.04 and 24.04, RHEL 9 and
+#       AlmaLinux 9. With defaults.vmScan.enabled=false neither is rendered and
+#       the two objects catalyst-infra/nodes stay; with
+#       defaults.nodeScan.enabled=false both stay. R18 then takes the two
+#       objects out of the renders, and R3 to R15 judge the rest.
 #
 # Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
@@ -119,6 +130,8 @@ for v in runner.image evidence.endpoint evidence.region; do
 done
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set defaults.nodeScan.enabled=false > "$tmp/nodefaults.yaml"
+helm template mo "$chart" --namespace "$ns" "${on[@]}" \
+  --set defaults.vmScan.enabled=false > "$tmp/novm.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set vulnerabilityDb.repository=registry.example/trivy-db:2 > "$tmp/db.yaml"
 
@@ -175,6 +188,58 @@ for f in on nosource nodefaults db; do
     | del(select(.metadata.name == env(ops)) | .rules[] | select('"$added"'))' "$tmp/$f.yaml"
 done
 echo "R17: the access Role, the OpenBao address and the added operations rules hold"
+
+# R18
+export vm=virtual-machines
+scan='(.kind == "ScanPolicy" or .kind == "HardeningBaseline") and .metadata.namespace == "catalyst-infra"'
+r18() { # $1: a folder with on.yaml, novm.yaml and nodefaults.yaml; prints a line per difference and fails on one
+  local want got b="HardeningBaseline spec" s="ScanPolicy spec" p=xccdf_org.ssgproject.content_profile_cis
+  want="$(printf '%s\n' "$b.content.source=complianceascode" "$b.content.release=0.1.82" \
+    "$b.profiles."{0,1}".osFamily=ubuntu" "$b.profiles.0.osVersion=22.04" "$b.profiles.1.osVersion=24.04" \
+    "$b.profiles."{0,1}".profileId=${p}_level1_server" "$b.profiles.2.osFamily=rhel" \
+    "$b.profiles.3.osFamily=almalinux" "$b.profiles."{2,3}".osVersion=9" "$b.profiles."{2,3}".profileId=${p}_server_l1" \
+    "$s.machineSelector.matchLabels.machines.openova.io/class=virtual-machine" "$s.profiles.0=inventory" \
+    "$s.profiles.1=hardening" "$s.profiles.2=vulnerability" "$s.hardeningBaselineRef.name=$vm" \
+    "$s.schedule=0 3 * * *" "$s.jitter=2h" "$s.triggers.0=machine-created" \
+    "vmScan off: "{ScanPolicy,HardeningBaseline}" nodes" "nodeScan off: "{ScanPolicy,HardeningBaseline}" $vm" \
+    | LC_ALL=C sort)"
+  got="$( { yq -N '(select('"$scan"' and .metadata.name == env(vm)) | . as $d | .spec | ..
+      | select(tag != "!!map" and tag != "!!seq") | $d.kind + " " + (path | map(tostring) | join(".")) + "=" + tostring)' "$1/on.yaml"
+    yq -N 'select('"$scan"') | "vmScan off: " + .kind + " " + .metadata.name' "$1/novm.yaml"
+    yq -N 'select('"$scan"') | "nodeScan off: " + .kind + " " + .metadata.name' "$1/nodefaults.yaml"
+  } | LC_ALL=C sort)"
+  [ "$got" != "$want" ] || return 0
+  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R18: lacks /p; s/^> /FAIL R18: has more: /p'
+  return 1
+}
+r18 "$tmp" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  mkdir "$tmp/case"
+  case18() { # $1: the case; $2: the render it replaces, made with the yq edit $4 of the render $3
+    cp "$tmp"/{on,novm,nodefaults}.yaml "$tmp/case/"
+    yq "$4" "$tmp/$3.yaml" > "$tmp/case/$2.yaml"
+    if r18 "$tmp/case" > /dev/null; then echo "FAIL R18: did not fail when $1"; bad=1
+    else echo "ok   R18: fails when $1"; fi
+  }
+  case18 "the virtual machines are not scanned when created" on on \
+    '(select(.kind == "ScanPolicy" and .metadata.name == env(vm)) | .spec.triggers) = []'
+  case18 "the policy of the virtual machines does not harden" on on \
+    'del(select(.kind == "ScanPolicy" and .metadata.name == env(vm)) | .spec.profiles[1])'
+  case18 "the baseline of the virtual machines lacks a profile" on on \
+    'del(select(.kind == "HardeningBaseline" and .metadata.name == env(vm)) | .spec.profiles[3])'
+  case18 "the policy of the virtual machines is missing" on on \
+    'select(.kind != "ScanPolicy" or .metadata.name != env(vm))'
+  case18 "the switched-off scan of the virtual machines still renders" novm on '.'
+  case18 "the switch of the virtual machines leaves out the nodes" novm novm 'select(.metadata.name != "nodes")'
+  case18 "the switch of the nodes leaves out the virtual machines" nodefaults nodefaults \
+    'select(.metadata.name != env(vm))'
+  [ "$bad" = 0 ] || exit 1
+fi
+for f in on nosource nodefaults db; do
+  yq -i 'select(('"$scan"' and .metadata.name == env(vm)) | not)' "$tmp/$f.yaml"
+done
+echo "R18: the scan of the virtual machines and its switch hold"
 
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys

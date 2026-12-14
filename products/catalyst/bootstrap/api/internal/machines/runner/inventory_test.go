@@ -157,7 +157,7 @@ func TestACancelledRunIsCancelled(t *testing.T) {
 
 func TestOtherModesAndTasksAreRefused(t *testing.T) {
 	env := testEnv(t, nil)
-	ssh := config(TaskInventory, nil)
+	ssh := config(TaskPatch, nil)
 	ssh.Mode = ModeSSH
 	facts := config(TaskFacts, nil)
 	for want, cfg := range map[string]Config{"not-supported: mode ssh": ssh, "not-supported: task facts": facts} {

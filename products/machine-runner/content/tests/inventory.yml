@@ -1,0 +1,39 @@
+---
+# Test of playbooks/inventory.yml: runs it against a container with an SSH server and
+# asserts the bill of materials, the marker and that nothing is left on the target.
+# Run without an inventory, from the content folder:
+#   ansible-playbook tests/inventory.yml -e trivy_program=/path/to/trivy
+- name: Start the target
+  ansible.builtin.import_playbook: start-target.yml
+  vars:
+    test_name: machine-runner-test-inventory
+
+- name: Run the inventory
+  ansible.builtin.import_playbook: ../playbooks/inventory.yml
+
+- name: Check the evidence
+  hosts: localhost
+  gather_facts: false
+  vars:
+    evidence: "{{ hostvars['target'].evidence_dir }}"
+  tasks:
+    - name: Read the bill of materials
+      ansible.builtin.set_fact:
+        sbom: "{{ lookup('file', evidence + '/sbom.cdx.json') | from_json }}"
+
+    - name: Read the marker
+      ansible.builtin.stat:
+        path: "{{ evidence }}/inventory.completed"
+      register: marker
+
+    - name: Verify the bill of materials and the marker
+      ansible.builtin.assert:
+        that:
+          - sbom.bomFormat == 'CycloneDX'
+          - sbom.components | default([]) | length > 0
+          - marker.stat.exists
+
+- name: Check the target
+  ansible.builtin.import_playbook: check-target.yml
+  vars:
+    test_name: machine-runner-test-inventory
