@@ -56,13 +56,14 @@ RUN set -eu; \
     make -j"$(nproc)"; \
     make install DESTDIR=/stage
 # The package: the server, the plug-ins vddk, file, curl, nbd and null (virt-v2v probes filters
-# with the null plug-in), and the filters readahead, retry, cow and cacheextents.
+# with the null plug-in), and the filters readahead, retry and cow. nbdkit 1.46 removed the
+# cacheextents filter, so 1.48 has none to pack.
 RUN set -eu; \
     lib=usr/lib/x86_64-linux-gnu/nbdkit; \
     mkdir -p /pkg/DEBIAN /pkg/usr/sbin "/pkg/$lib/plugins" "/pkg/$lib/filters"; \
     cp /stage/usr/sbin/nbdkit /pkg/usr/sbin/nbdkit; \
     for p in vddk file curl nbd null; do cp "/stage/$lib/plugins/nbdkit-$p-plugin.so" "/pkg/$lib/plugins/"; done; \
-    for f in readahead retry cow cacheextents; do cp "/stage/$lib/filters/nbdkit-$f-filter.so" "/pkg/$lib/filters/"; done; \
+    for f in readahead retry cow; do cp "/stage/$lib/filters/nbdkit-$f-filter.so" "/pkg/$lib/filters/"; done; \
     strip --strip-unneeded /pkg/usr/sbin/nbdkit "/pkg/$lib"/plugins/*.so "/pkg/$lib"/filters/*.so; \
     printf '%s\n' \
       'Package: nbdkit' \
