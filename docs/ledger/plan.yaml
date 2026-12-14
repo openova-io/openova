@@ -45659,7 +45659,8 @@ packages:
   - products/vm-migration/internal/convert/convert.go
   - products/vm-migration/internal/convert/convert_test.go
   - products/vm-migration/internal/convert/hermetic_test.go
-  - scripts/check-no-vendor-disk-library.sh
+  - tools/guards/cmd/check-no-vendor-disk-library/main.go
+  - tools/guards/cmd/check-no-vendor-disk-library/main_test.go
   resources: []
   flips: []
   implements: []
@@ -45669,11 +45670,11 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "a=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v ./internal/convert)\" && b=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(ConvertAWindowsGuest|ConvertALinuxGuestKeepsTheInterfaceName|AFailedConversionGivesItsReason|AMissingDiskIsAConversionFailure|AStoppedConversionIsATimeout|ConvertUsageErrorsWriteNoResult|TheHelpOfConvert|FetchIsNotBuiltIn)$' ./cmd/vmcopy)\" && test \"$(printf '%s\\n' \"$a\" \"$b\" | grep -c -E '^--- PASS: Test')\" = 23 && test \"$(printf '%s\\n' \"$a\" \"$b\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "a=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v ./internal/convert)\" && b=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(ConvertAWindowsGuest|ConvertALinuxGuestKeepsTheInterfaceName|AFailedConversionGivesItsReason|AMissingDiskIsAConversionFailure|AStoppedConversionIsATimeout|ConvertUsageErrorsWriteNoResult|TheHelpOfConvert|FetchIsNotBuiltIn)$' ./cmd/vmcopy)\" && test \"$(printf '%s\\n' \"$a\" \"$b\" | grep -c -E '^--- PASS: Test')\" = 25 && test \"$(printf '%s\\n' \"$a\" \"$b\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
-    run: "out=\"$(bash scripts/check-no-vendor-disk-library.sh --self-test)\" && bash scripts/check-no-vendor-disk-library.sh --repo && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^ok +image: ')\" = 4"
+    run: "out=\"$(cd tools/guards && go test -count=1 -v ./cmd/check-no-vendor-disk-library)\" && bash scripts/check-no-vendor-disk-library.sh --repo && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 11 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A3
-    run: "grep -q -x -F '        run: bash scripts/check-no-vendor-disk-library.sh --image vm-migration-worker:ci' .github/workflows/build-vm-migration.yaml && grep -q -F -- '-tags hermetic' .github/workflows/build-vm-migration.yaml && ! grep -n -F -- '--privileged' .github/workflows/build-vm-migration.yaml && (cd products/vm-migration && go vet -tags hermetic ./internal/convert)"
+    run: "grep -q -x -F '        run: go run ./cmd/check-no-vendor-disk-library --image vm-migration-worker:ci' .github/workflows/build-vm-migration.yaml && grep -q -F -- '-tags hermetic' .github/workflows/build-vm-migration.yaml && ! grep -n -F -- '--privileged' .github/workflows/build-vm-migration.yaml && (cd products/vm-migration && go vet -tags hermetic ./internal/convert)"
   - id: A4
     run: "grep -q -x -F 'ARG NBDKIT_VERSION=1.48.0' products/vm-migration/Containerfile.worker && grep -q -F 'apt-mark hold nbdkit' products/vm-migration/Containerfile.worker"
   rollback: revert
@@ -45683,7 +45684,7 @@ packages:
     files: 22
     lines: 2900
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The public worker image exists with the pinned nbdkit and the conversion tools and without the vendor library, and a standing test proves that a converted disk boots.
 - id: MIG-113
