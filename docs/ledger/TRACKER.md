@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T10:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-14T10:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10064](https://github.com/openova-io/openova/issues/10064) | ACC-112 Playback, the player page and the integrity checks | Other |
-| [#10067](https://github.com/openova-io/openova/issues/10067) | CMP-141 Organization view | Other |
 | [#10070](https://github.com/openova-io/openova/issues/10070) | SVC-320 The postgres contract, in-cluster | Other |
 | [#10089](https://github.com/openova-io/openova/issues/10089) | NET-181 Edge node pool, added beside the current entry | Other |
 | [#10093](https://github.com/openova-io/openova/issues/10093) | PRD-504 Registrar | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10550](https://github.com/openova-io/openova/issues/10550) | ACC-204 End and hold; dispositions; review screen | Other |
 | [#10552](https://github.com/openova-io/openova/issues/10552) | NET-259 The console shows each Gateway's firewall state and commits the sovereig | Other |
 | [#10556](https://github.com/openova-io/openova/issues/10556) | PRD-607 OpenBao: transit signing lines for an Application | Other |
+| [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
+| [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T10:06 | [#10559](https://github.com/openova-io/openova/pull/10559) | #7087 | docs(ledger): plan update |
 | 2026-12-14T09:13 | [#10558](https://github.com/openova-io/openova/pull/10558) | #7087 | docs(ledger): plan update |
 | 2026-12-14T08:54 | [#10555](https://github.com/openova-io/openova/pull/10555) | #7087 | docs(ledger): plan update |
 | 2026-12-14T08:21 | [#10554](https://github.com/openova-io/openova/pull/10554) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T02:13 | [#10523](https://github.com/openova-io/openova/pull/10523) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:07 | [#10522](https://github.com/openova-io/openova/pull/10522) | #7087 | docs(ledger): plan update |
 | 2026-12-14T02:00 | [#10521](https://github.com/openova-io/openova/pull/10521) | #7087 | docs(ledger): plan update |
-| 2026-12-14T06:48 | [#10520](https://github.com/openova-io/openova/pull/10520) | #10517 | feat(vm-migration): the worker image and vmcopy convert make |
 
 ---
 
