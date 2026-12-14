@@ -1263,12 +1263,13 @@ checks:
 - id: CTL-G08
   title: Git survives the cluster
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Git survives the cluster
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_rebuild_from_git.go
   delivered_by: CTL-610
 - id: CTL-G09
   title: Organization from Git
