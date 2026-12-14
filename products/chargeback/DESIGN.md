@@ -275,10 +275,11 @@ currency: allocated cloud cost, rated revenue, margin, margin %. Chart of the sp
 **Plan revenue.** What an Organization actually pays is its catalog plan
 (S 2.490 · M 4.490 · L 7.990 · XL 13.990 OMR/month, Flexi 0 = pay per use —
 the engine's default offer, `internal/offer/default-offer.json` (§22.12), which
-`internal/store/planbook.go` reads; the catalog service seeds the same four in
-`core/services/catalog/handlers/seed.go` `seedPlanRows`, and
-`TestPlanBookItemsAreTheDefaultOffer` holds the two equal, because the engine
-imports nothing from Catalyst).
+`internal/store/planbook.go` reads; the default commerce offer catalyst-api
+serves before one is published, `core/controllers/pkg/offer/default-offer.json`,
+prices the same four packages, and `TestPlanBookItemsAreTheDefaultOffer` reads
+that file and holds the two equal, because the engine imports nothing from
+Catalyst).
 The plans are bundles whose per-resource split is not identifiable (M = 2×S,
 L = 4×S, XL = 8×S), so no per-vCPU rate is invented: the platform collector
 meters the plan itself as one `plan.<slug>` record per hour slice (unit
