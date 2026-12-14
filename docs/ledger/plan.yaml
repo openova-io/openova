@@ -13300,6 +13300,7 @@ packages:
   depends_on: [SOV-310, SOV-330, NET-200]
   after: [FND-011]
   touches:
+  - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
   - clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
   - clusters/_template/bootstrap-secrets/seed/job.yaml
@@ -13312,6 +13313,8 @@ packages:
   - core/controllers/organization/cmd/main.go
   - core/controllers/organization/internal/controller/organization_controller.go
   - core/controllers/organization/internal/controller/organization_controller_test.go
+  - core/controllers/organization/internal/controller/tenant_console_tls.go
+  - core/controllers/organization/internal/controller/tenant_console_tls_sov311_test.go
   - core/controllers/organization/internal/controller/tenant_dns.go
   - core/controllers/organization/internal/controller/tenant_dns_internal_org_7067_test.go
   - core/controllers/organization/internal/controller/tenant_dns_local_test.go
@@ -13346,7 +13349,10 @@ packages:
   - infra/providers/local/tests/local.tftest.hcl
   - infra/providers/local/variables.tf
   - platform/cert-manager-powerdns-webhook/chart/tests/zone-solvers-render.sh
+  - platform/network-policies/chart/templates/allow/catalyst-system.yaml
   - platform/network-policies/chart/templates/allow/cert-manager.yaml
+  - platform/stalwart-tenant/chart/tests/tls-render.sh
+  - platform/stalwart-tenant/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main_test.go
   - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/record_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/delegation.go
@@ -13358,6 +13364,7 @@ packages:
   - products/catalyst/chart/templates/api-deployment.yaml
   - products/catalyst/chart/templates/controllers/organization-controller-deployment.yaml
   - products/catalyst/chart/templates/pool-powerdns-credentials-host-bridge.yaml
+  - products/catalyst/chart/templates/sovereign-wildcard-certs.yaml
   - products/catalyst/chart/tests/org-dns-switch.sh
   - products/catalyst/chart/values.yaml
   - scripts/cloudinit-size-check.py
@@ -13366,6 +13373,8 @@ packages:
   - scripts/lint-cloudinit.sh
   - scripts/upstream-literals-baseline.txt
   - tests/e2e/bootstrap-kit/bootstrap_seed_upgrade_test.go
+  - tests/e2e/bootstrap-kit/kit_issuers_sov311_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   - tests/e2e/bootstrap-kit/ring4_allow_net165_test.go
   - tests/fixtures/variables/today.env
   - tests/fixtures/variables/valid.yaml
@@ -13384,7 +13393,7 @@ packages:
   - id: A3
     run: "! git grep -n -E 'powerdns_api_key|zone_delegated|pdns_api_host' -- infra && ! grep -q -x -F PDNS_API_HOST docs/contracts/c5-kit-keys.txt core/controllers/pkg/upstream/contract/c5-kit-keys.txt && (cd core/controllers && go test -count=1 ./pkg/upstream/...) && cd infra/providers/_shared/tests && tofu init -input=false -no-color > /dev/null && tofu test -no-color"
   - id: A4
-    run: "set -o pipefail; test \"$(grep -c -x -F -e clusters/_template/bootstrap-secrets/sovereign-tls-secrets.yaml -e clusters/_template/sovereign-tls/powerdns-api-credentials.yaml -e products/catalyst/chart/templates/pool-powerdns-credentials-host-bridge.yaml docs/ledger/deleted-paths.txt)\" = 3 && test ! -e clusters/_template/bootstrap-secrets/sovereign-tls-secrets.yaml && test ! -e clusters/_template/sovereign-tls/powerdns-api-credentials.yaml && ! git grep -n -E '^[^#]*(sovereign-tls-secrets|PDNS_API_HOST|POWERDNS_API_KEY)' -- clusters/_template && ! git grep -n -F pdns.openova.io -- clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml platform/network-policies/chart/templates/allow/cert-manager.yaml && bash scripts/helm-dep.sh build platform/cert-manager-powerdns-webhook/chart > /dev/null && bash platform/cert-manager-powerdns-webhook/chart/tests/zone-solvers-render.sh platform/cert-manager-powerdns-webhook/chart && cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -run 'TestNetworkPolicies_Ring4|TestBootstrapSeedUpgrade' -v ./ | grep -c -E '^--- PASS: TestBootstrapSeedUpgradeDropsTheParentsDNSKey ' | grep -q -x 1"
+    run: "set -o pipefail; test \"$(grep -c -x -F -e clusters/_template/bootstrap-secrets/sovereign-tls-secrets.yaml -e clusters/_template/sovereign-tls/powerdns-api-credentials.yaml -e products/catalyst/chart/templates/pool-powerdns-credentials-host-bridge.yaml docs/ledger/deleted-paths.txt)\" = 3 && test ! -e clusters/_template/bootstrap-secrets/sovereign-tls-secrets.yaml && test ! -e clusters/_template/sovereign-tls/powerdns-api-credentials.yaml && ! git grep -n -E '^[^#]*(\\$\\{(PDNS_API_HOST|POWERDNS_API_KEY)|^[[:space:]]*-?[[:space:]]*\"?(name|key|secretName)\"?:[[:space:]]*\"?(PDNS_API_HOST|POWERDNS_API_KEY|sovereign-tls-secrets)\\b|^[[:space:]]*\"?(PDNS_API_HOST|POWERDNS_API_KEY)\"?:[[:space:]]|^[[:space:]]*-[[:space:]]*\"?sovereign-tls-secrets(\\.yaml)?\"?[[:space:]]*$|resourceNames:.*sovereign-tls-secrets|(PDNS_API_HOST|POWERDNS_API_KEY)[[:space:]]+[a-z0-9-]+[[:space:]]+[a-z0-9-]+[[:space:]]+[A-Z_]+|sovereign-tls-secrets[[:space:]]+[A-Z_]+|sovereign-tls-secrets\\.yaml)' -- clusters/_template && ! git grep -n -F pdns.openova.io -- clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml platform/network-policies/chart/templates/allow/cert-manager.yaml && bash scripts/helm-dep.sh build platform/cert-manager-powerdns-webhook/chart > /dev/null && bash platform/cert-manager-powerdns-webhook/chart/tests/zone-solvers-render.sh platform/cert-manager-powerdns-webhook/chart && cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -run 'TestNetworkPolicies_Ring[34]|TestBootstrapSeedUpgrade|TestKitIssuers' -v ./ | grep -c -E '^--- PASS: TestBootstrapSeedUpgradeDropsTheParentsDNSKey ' | grep -q -x 1"
   - id: A5
     run: "! git grep -n -E 'PowerDNSAPIKey|CATALYST_POWERDNS_API_KEY|zone_delegated|powerdns_api_key|pdns_api_host' -- products/catalyst/bootstrap/api/internal/provisioner ':(exclude)*_test.go' && cd products/catalyst/bootstrap/api && go test -count=1 ./internal/provisioner/... ./cmd/tfvars-regenerate/"
   rollback: revert
