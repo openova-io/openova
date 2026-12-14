@@ -60,7 +60,6 @@
   ],
   "parent_domains_yaml": "[{\"name\":\"example.com\",\"role\":\"primary\"},{\"name\":\"orgs.example.net\",\"role\":\"org-pool\"}]",
   "pool_domain": "example.com",
-  "powerdns_api_key": "test-powerdns-api-key",
   "provider": "huawei",
   "provider_api_cidrs": [
     "192.0.2.0/24"
@@ -149,6 +148,5 @@
   },
   "wildcard_cert_use_staging": "true",
   "worker_count": 4,
-  "worker_size": "m7n.xlarge.8",
-  "zone_delegated": false
+  "worker_size": "m7n.xlarge.8"
 }

@@ -239,7 +239,6 @@ var n164Edges = []n164Edge{
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
 	{from: "catalyst-system", to: "entity:ingress", port: 443},
-	{from: "catalyst-system", to: "dns:pdns.openova.io", port: 443},
 	{from: "catalyst-system", to: "dns:pool.openova.io", port: 443},
 	{from: "catalyst-system", to: "dns:mail." + n164FQDN, port: 587},
 	{from: "catalyst-system", to: "platform", port: 587},
@@ -355,6 +354,10 @@ var n164Unconfigured = []n164Edge{
 	{from: "org-services", to: "entity:ingress", port: 443},
 	{from: "org-services", to: "dns:console.acme.omani.homes", port: 443},
 	{from: "org-services", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	// The parent's PowerDNS: no workload of a Sovereign holds its key or
+	// endpoint (SOV-311), so the control plane may not reach it.
+	{from: "catalyst-system", to: "dns:pdns.openova.io", port: 443},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "dns:pdns.openova.io", port: 443},
 }
 
 // n164DefaultDecided are the namespaces of the ring whose main port no policy

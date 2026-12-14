@@ -248,7 +248,6 @@ func (k orderedKeycloak) RegisterOrgConsoleRedirectURI(ctx context.Context, slug
 }
 
 func TestIdentityStep_TheManagerRunsTheStepAfterTheDNSStep(t *testing.T) {
-	t.Setenv("CATALYST_ORG_DNS", "central")
 	calls := &callLog{}
 	pdns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.add(r.Method + " " + r.URL.Path)
@@ -294,8 +293,7 @@ func TestIdentityStep_TheManagerRunsTheStepAfterTheDNSStep(t *testing.T) {
 		beta.DeepCopyObject().(client.Object), gamma.DeepCopyObject().(client.Object))
 	cl := r.Client
 	r.Keycloak = orderedKeycloak{failingGroupKeycloak{kc}, calls}
-	r.PoolPowerDNSURL = pdns.URL
-	r.PoolPowerDNSAPIKey = "k-central"
+	localSwitch(t, pdns.URL, "k-local")
 	r.TenantConsoleLBIPv4 = "198.51.100.7"
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)

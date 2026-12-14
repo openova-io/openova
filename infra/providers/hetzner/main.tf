@@ -306,17 +306,17 @@ locals {
   # PROD rate-limit unblock for clusters/_template/sovereign-tls/cilium-
   # gateway-cert.yaml). The sovereign-tls Kustomization's
   # postBuild.substitute WILDCARD_CERT_ISSUER below resolves to:
-  #   - letsencrypt-dns01-staging-powerdns  when qa_test_session_enabled (or
+  #   - letsencrypt-dns01-staging-own-zone  when qa_test_session_enabled (or
   #     wildcard_cert_use_staging) is "true" → fast iteration, no rate limit
-  #   - letsencrypt-dns01-prod-powerdns     when "false" → real-trusted cert
+  #   - letsencrypt-dns01-prod-own-zone     when "false" → real-trusted cert
   # Both ClusterIssuers are shipped by bp-cert-manager-powerdns-webhook
-  # (bootstrap-kit slot 49). Without this, cilium-gateway-cert.yaml
-  # always hits PROD even on qaTestEnabled Sovereigns, and the 5/168h
-  # rate limit pins the Gateway to a `Ready=False` Certificate.
-  # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
-  # delegates the zone to it: its kept decision, the input zone_delegated, which
-  # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
-  wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
+  # (bootstrap-kit slot 49) and write to the Sovereign's own PowerDNS, which
+  # holds its delegated zone; kit slot 11 reads this key. There is no central
+  # issuer pair: a Sovereign holds no key to the parent's PowerDNS (SOV-311).
+  # Without the staging switch, cilium-gateway-cert.yaml always hits PROD even
+  # on qaTestEnabled Sovereigns, and the 5/168h rate limit pins the Gateway to
+  # a `Ready=False` Certificate.
+  wildcard_cert_issuer = format("letsencrypt-dns01-%s-own-zone", var.wildcard_cert_use_staging == "true" ? "staging" : "prod")
 
   # ── Cilium Gateway listeners per parent zone (issue #831, parent #827) ───
   # The Sovereign supports N parent zones (primary + 0..N org-pool). For
@@ -935,7 +935,6 @@ locals {
     object_storage_secret_key  = var.object_storage_secret_key
     harbor_robot_token         = var.harbor_robot_token
     model_upstream_key         = var.model_upstream_key
-    powerdns_api_key           = var.powerdns_api_key
     handover_jwt_public_key    = var.handover_jwt_public_key
     kubeconfig_bearer_token    = var.kubeconfig_bearer_token
     catalyst_api_url           = var.catalyst_api_url
@@ -1539,7 +1538,6 @@ locals {
       object_storage_secret_key  = var.object_storage_secret_key
       harbor_robot_token         = var.harbor_robot_token
       model_upstream_key         = var.model_upstream_key
-      powerdns_api_key           = var.powerdns_api_key
       handover_jwt_public_key    = var.handover_jwt_public_key
       kubeconfig_bearer_token    = var.kubeconfig_bearer_token
       catalyst_api_url           = var.catalyst_api_url

@@ -795,19 +795,6 @@ type Request struct {
 	// never accepted from the wizard payload.
 	ModelUpstreamKey string `json:"-"`
 
-	// PowerDNSAPIKey — contabo PowerDNS API key (PR #681 followup).
-	// The Sovereign-side bp-cert-manager-powerdns-webhook calls
-	// pdns.openova.io to write DNS-01 challenge TXT records into
-	// contabo's authoritative omani.works zone. The webhook reads its
-	// API key from cert-manager/powerdns-api-credentials Secret on the
-	// Sovereign — that Secret MUST be created by cloud-init at boot
-	// (mirroring the harbor-robot-token pattern from PR #680) because
-	// Reflector cannot bridge across clusters. Caught live on otech47.
-	// Stamped server-side from Provisioner.PowerDNSAPIKey (env
-	// CATALYST_POWERDNS_API_KEY). json:"-" — never accepted from
-	// wizard payload.
-	PowerDNSAPIKey string `json:"-"`
-
 	// DeploymentID — catalyst-api's per-deployment identifier (16-char
 	// hex). Stamped onto the Request by the handler before tfvars are
 	// emitted so the OpenTofu cloud-init template can render the URL
@@ -2019,19 +2006,6 @@ type Provisioner struct {
 	// authenticate either. Stamped onto every Request before tfvars.
 	HarborRobotToken string
 
-	// PowerDNSAPIKey is the contabo PowerDNS API key — the same value
-	// living in the contabo cluster's `openova-system/powerdns-api-
-	// credentials` Secret (key `api-key`). The catalyst-api Pod mounts
-	// it via a Reflector-mirrored copy in the `catalyst` namespace as
-	// env CATALYST_POWERDNS_API_KEY. cloudinit-control-plane.tftpl
-	// interpolates it into the Sovereign's `cert-manager/powerdns-api-
-	// credentials` Secret so bp-cert-manager-powerdns-webhook can write
-	// DNS-01 challenge TXT records to contabo's authoritative omani.works
-	// zone. PR #681 followup — without this the wildcard cert never
-	// issues and the Sovereign Console TLS handshake fails (caught
-	// live on otech47).
-	PowerDNSAPIKey string
-
 	// OperatorCredentials — per provider name, the credentials of the
 	// operator's own cloud account by credential key, read once at New()
 	// (ReadOperatorCredentials). The handler stamps the same values onto
@@ -2102,7 +2076,6 @@ func New() *Provisioner {
 		TofuPluginCacheDir: env("CATALYST_TF_PLUGIN_CACHE_DIR", "/var/lib/catalyst/tofu-plugin-cache"),
 		GHCRPullToken:      os.Getenv("CATALYST_GHCR_PULL_TOKEN"),
 		HarborRobotToken:   os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"),
-		PowerDNSAPIKey:     os.Getenv("CATALYST_POWERDNS_API_KEY"),
 		// #3716 — the operator credentials backstop (see field docs).
 		OperatorCredentials: operatorCredentials(),
 	}
@@ -2279,9 +2252,6 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	}
 	if strings.TrimSpace(req.HarborRobotToken) == "" {
 		req.HarborRobotToken = p.HarborRobotToken
-	}
-	if strings.TrimSpace(req.PowerDNSAPIKey) == "" {
-		req.PowerDNSAPIKey = p.PowerDNSAPIKey
 	}
 	// #3716 — backstop the operator credentials of the request's provider
 	// (loaded once at New()) onto the Request, mirroring the GHCR/Harbor
@@ -2643,9 +2613,6 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 	}
 	if strings.TrimSpace(req.HarborRobotToken) == "" {
 		req.HarborRobotToken = p.HarborRobotToken
-	}
-	if strings.TrimSpace(req.PowerDNSAPIKey) == "" {
-		req.PowerDNSAPIKey = p.PowerDNSAPIKey
 	}
 
 	emit := func(phase, level, msg string) {
@@ -3145,11 +3112,6 @@ func writeTfvars(deployDir string, req Request) error {
 		// qa_fixtures_enabled.
 		"wildcard_cert_use_staging": map[bool]string{true: "true", false: "false"}[req.QATestEnabled],
 
-		// SOV-310: the parent's kept decision to delegate the zone
-		// (Request.ZoneDelegation); the module and the kit read only this,
-		// and a deployment created before the decision existed gets false.
-		"zone_delegated": req.ZoneDelegation.Delegated(),
-
 		// BCP topology threading (Refs #2666 G93.1). Pre-G93.1 the
 		// cloud-init Kustomization substitute SOVEREIGN_ENABLE_HOT_STANDBY
 		// was hardcoded to "" on Hetzner and absent on Huawei → the
@@ -3340,15 +3302,6 @@ func writeTfvars(deployDir string, req Request) error {
 		// ParentDomains → emit "" so the module's single-zone
 		// fallback (derived from sovereign_fqdn) kicks in cleanly.
 		"parent_domains_yaml": parentDomainsYAMLLiteral(req.ParentDomains),
-
-		// Contabo PowerDNS API key — interpolated by
-		// cloudinit-control-plane.tftpl into the Sovereign's
-		// `cert-manager/powerdns-api-credentials` Secret so
-		// bp-cert-manager-powerdns-webhook can write DNS-01 challenge
-		// TXT records to contabo's authoritative omani.works zone.
-		// PR #681 followup. Empty here = wildcard cert never issues
-		// (caught live on otech47).
-		"powerdns_api_key": req.PowerDNSAPIKey,
 
 		// GitOps source — Flux on the new cluster watches this for
 		// clusters/<sovereign-fqdn>/. Defaults to the public OpenOva monorepo;

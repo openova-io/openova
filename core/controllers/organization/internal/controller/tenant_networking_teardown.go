@@ -25,9 +25,11 @@
 //      the teardown deletes it, deleteOrgWildcardTLSSecret) in kube-system;
 //   3. the per-Org console HTTPRoute `catalyst-ui-<host-dashed>` in
 //      catalyst-system (NOT the Org's `<slug>` ns → the ns-prune never reaches it);
-//   4. the central-PowerDNS pool A-records `console.<slug>.<parent>` +
-//      `*.<slug>.<parent>` (off-cluster → no GC at all; a stale record points a
-//      later re-prov of the same slug at a DEAD console-ELB IP).
+//   4. the pool A-records `console.<slug>.<parent>` + `*.<slug>.<parent>` in
+//      the Sovereign's own PowerDNS (off-cluster → no GC at all; a stale record
+//      points a later re-prov of the same slug at a DEAD console-ELB IP). Names
+//      an older controller wrote into the parent's zone are the parent's to
+//      remove (SOV-311).
 //
 // A clean boundary must tear down as cleanly as it stands up: the same producer
 // that materialized these artifacts from the CR (the org-controller) must
@@ -108,7 +110,8 @@ func removeTenantNetworkingFinalizer(org *orgapi.Organization) bool {
 // teardownTenantNetworking removes the per-Org tenant-networking artifacts that
 // live outside the Flux-pruned `<slug>` namespace + carry no GC-followed
 // ownerRef: the shared-Gateway listener pair, the per-Org wildcard Certificate,
-// the per-Org console HTTPRoute, and the central-PowerDNS pool A-records.
+// the per-Org console HTTPRoute, and the pool A-records in the Sovereign's own
+// PowerDNS.
 //
 // Each sub-teardown is best-effort + absent-as-success (a missing artifact is
 // success), so the orchestrator is idempotent — a re-reconcile of an
@@ -136,7 +139,7 @@ func (r *Reconciler) teardownTenantNetworking(ctx context.Context, org *orgapi.O
 		r.Log.Error(err, "tenant-networking teardown: console HTTPRoute", "organization", org.Name)
 		note(err)
 	}
-	// 4. Central-PowerDNS pool A-records.
+	// 4. Pool A-records in the Sovereign's own PowerDNS.
 	if _, err := r.teardownTenantDNS(ctx, org); err != nil {
 		r.Log.Error(err, "tenant-networking teardown: pool DNS", "organization", org.Name)
 		note(err)

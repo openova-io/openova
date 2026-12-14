@@ -108,11 +108,13 @@ var gatewayGVK = schema.GroupVersionKind{
 // Console-TLS defaults (overridable via the Reconciler's env-configured
 // fields). They match the canonical console Gateway placement
 // (clusters/_template/sovereign-tls/cilium-gateway-console.yaml) and the
-// DNS-01 ClusterIssuer every Sovereign installs.
+// own-zone DNS-01 ClusterIssuer, which answers in the Sovereign's own
+// PowerDNS for every Organization pool domain (SOV-330); the parent's
+// issuer pair is not rendered on a Sovereign (SOV-311).
 const (
 	consoleGatewayDefaultName      = "cilium-gateway-console"
 	consoleGatewayDefaultNamespace = "kube-system"
-	consoleTLSDefaultClusterIssuer = "letsencrypt-dns01-prod-powerdns"
+	consoleTLSDefaultClusterIssuer = "letsencrypt-dns01-prod-own-zone"
 	consoleTLSDefaultCertNamespace = "kube-system"
 
 	// Per-Org console HTTPRoute backend defaults (#4186). The route + these

@@ -734,30 +734,16 @@ spec:
               value: {{ join "," .Values.provisioner.egressCIDRs | quote }}
             - name: CATALYST_DEFAULT_ADMIN_CIDRS
               value: {{ join "," .Values.provisioner.defaultAdminCIDRs | quote }}
-            # CATALYST_POWERDNS_API_KEY — contabo PowerDNS API key (PR
-            # #681 followup). The value is interpolated into the new
-            # Sovereign's `cert-manager/powerdns-api-credentials` Secret
-            # at cloud-init time so bp-cert-manager-powerdns-webhook
-            # can write DNS-01 challenge TXT records to contabo's
-            # authoritative omani.works zone.
+            # CATALYST_POWERDNS_API_KEY — the key of the PowerDNS this Pod
+            # runs beside (CATALYST_POWERDNS_API_URL below). On a parent it
+            # is the parent's own key, for its pool zones and the delegation
+            # it writes for each child zone (SetPowerDNSZoneClient). It never
+            # leaves this cluster: SOV-311 removed the path that copied it
+            # into a new Sovereign, so no Sovereign holds a key to its
+            # parent's PowerDNS.
             #
-            # Provisioning seam:
-            #   1. Source: contabo's `openova-system/powerdns-api-
-            #      credentials` Secret (created by bp-powerdns chart).
-            #   2. Reflector mirrors it into every namespace incl.
-            #      catalyst (annotations on the source: reflection-
-            #      auto-enabled: "true", reflection-auto-namespaces: "").
-            #   3. This Pod resolves it via secretKeyRef.
-            #   4. provisioner.New() reads CATALYST_POWERDNS_API_KEY at
-            #      startup, stamps onto every Request.
-            #   5. cloud-init writes the Sovereign-side Secret in
-            #      cert-manager namespace BEFORE Flux reconciles
-            #      bp-cert-manager-powerdns-webhook.
-            #
-            # optional=true: Catalyst-Zero pods on Sovereigns don't have
-            # this Secret reflected (their PowerDNS is local) so the
-            # bootstrap shape stays clean across both contabo+Sovereign
-            # catalyst-api deployments.
+            # optional=true: the Pod schedules before bp-powerdns has
+            # created the Secret; an empty key leaves the zone client unset.
             - name: CATALYST_POWERDNS_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -807,42 +793,6 @@ spec:
             # CATALYST_POWERDNS_API_URL above).
             - name: CATALYST_POWERDNS_SERVER_ID
               value: "localhost"
-            # ── #4218 — CENTRAL pool-domain PowerDNS (pdns.openova.io) ─────────
-            # The org-tenant DNS provisioner writes each new Org's pool
-            # subdomain A-record `console.<slug>.<omani-pool>` so the
-            # fresh-signup redirect lands on a host that RESOLVES (the #4179
-            # funnel landing). That record belongs to the SHARED omani.*
-            # subdomain pool, authoritative on the CENTRAL PowerDNS at
-            # pdns.openova.io — NOT the Sovereign-LOCAL powerdns.powerdns.svc
-            # above (which hosts only the Sovereign's own FQDN zone and 404s a
-            # PATCH against an omani.works zone it doesn't have). These POOL env
-            # vars are INDEPENDENT of the LOCAL CATALYST_POWERDNS_API_* pair —
-            # the provisioner prefers the pool writer for free-subdomain writes
-            # and keeps the local writer for the #827/#829 multi-zone admin
-            # flow. When the pool env is unset (a single-PowerDNS Sovereign
-            # where the pool IS the local zone) the provisioner falls back to
-            # the local writer automatically (main.go org-tenant wiring).
-            #
-            # DUAL-MODE CONTRACT — a literal value (NOT a Helm directive) so the
-            # contabo Kustomize build of this file stays clean; per-Sovereign
-            # override via the HelmRelease overlay env patch (same pattern as
-            # CATALYST_POWERDNS_API_URL above).
-            - name: CATALYST_POOL_POWERDNS_API_URL
-              value: "https://pdns.openova.io"
-            # CATALYST_POOL_POWERDNS_API_KEY — the CENTRAL pdns.openova.io key,
-            # mirrored into catalyst-system as `pool-powerdns-api-credentials`
-            # by the #4218 reflector PULL-stub (templates/pool-powerdns-
-            # credentials-host-bridge.yaml; source cert-manager/powerdns-api-
-            # credentials). optional=true so the Pod schedules pre-reflection;
-            # an empty key degrades the org-tenant write to the no-op DNS
-            # provisioner (logged) until reflector lands the key — self-healing
-            # on the next reconcile, never a wedge.
-            - name: CATALYST_POOL_POWERDNS_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pool-powerdns-api-credentials
-                  key: api-key
-                  optional: true
             # CATALYST_ORG_DNS (SOV-330): the one switch, global.orgDNS; `local` writes every
             # Organization name into the Sovereign's own PowerDNS with the key mounted below.
             - name: CATALYST_ORG_DNS

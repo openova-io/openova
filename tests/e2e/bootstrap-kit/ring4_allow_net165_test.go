@@ -263,6 +263,9 @@ var n165Unconfigured = []n164Edge{
 	{from: "cert-manager", to: "ip:1.1.1.1", port: 53, proto: "UDP"},
 	{from: "cert-manager", to: "dns:pdns.openova.io", port: 443},
 	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "dns:pdns.openova.io", port: 443},
+	// The solver holds no key to the parent's PowerDNS (SOV-311): it writes
+	// only to the Sovereign's own PowerDNS on 8081.
+	{from: n165Solver, to: "dns:pdns.openova.io", port: 443},
 	// PowerDNS on 8081 is the solver's: not cert-manager's webhook, CA
 	// injector or controller.
 	{from: n165Webhook, to: "powerdns", port: 8081},
@@ -586,7 +589,6 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 		}
 	}
 	add(controller, resolvers, 53, "UDP", "TCP")
-	add("cert-manager/app.kubernetes.io/name=bp-cert-manager-powerdns-webhook", re(`\$\{PDNS_API_HOST:=https://([a-z0-9.-]+)\}`, "clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml"), 443)
 	add("crossplane-system/app=crossplane", re(`(?m)^  package: ([a-z0-9.-]+)/`, "clusters/_template/infrastructure/providers/base/provider-opentofu.yaml", "clusters/_template/infrastructure/providers/base/function-patch-and-transform.yaml"), 443)
 	// The OCI mirror every tofu init of the provider pod installs from, and its blob host;
 	// a host written as REGISTRY_HOST with its default is read as the default.

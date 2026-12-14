@@ -59,10 +59,9 @@ the entity remote-node (no value of the kit holds that address); the
 gateway's Service cilium-gateway-<gateway> on 443, which the serving probe of
 the Application controller and of the continuum observer dials
 (core/controllers/pkg/serving/serving.go lines 191 to 206) and which Cilium
-judges as the entity ingress; the central PowerDNS
-pdns.openova.io and the pool-domain manager pool.openova.io on 443
-(CATALYST_POOL_POWERDNS_API_URL, the Organization controller's
-poolPowerdnsURL, POOL_DOMAIN_MANAGER_URL); the Sovereign's mail relay
+judges as the entity ingress; the pool-domain manager pool.openova.io on 443
+(POOL_DOMAIN_MANAGER_URL, which the chart renders on the mothership only);
+the Sovereign's mail relay
 mail.<sovereignFQDN> on 587 (the PIN mail, CATALYST_SMTP_HOST from the Secret
 bp-stalwart-sovereign writes), by its DNS name and as the relay's pods of
 namespace platform; the cloud's own API on 443 at the ranges of
@@ -73,7 +72,9 @@ asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
 chart); catalyst-api alone (its pods entry) to the access controller of
 namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
 disposition of a finding of a recorded access session, ACC-204).
-Left denied: the cloud's API by its DNS name, on a cloud whose API has no
+Left denied: the parent's PowerDNS pdns.openova.io, since no workload of a
+Sovereign holds its key or endpoint any more (SOV-311); the cloud's API by
+its DNS name, on a cloud whose API has no
 fixed range and whose providerAPICIDRs is empty; no kit key carries that
 name and a shared file may not name a cloud (a row of
 audit/intended-denials.yaml and the found file).
@@ -125,7 +126,7 @@ egress:
     toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
   - toEntities: [ingress]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
-  - toFQDNs: [{matchName: "pdns.openova.io"}, {matchName: "pool.openova.io"}]
+  - toFQDNs: [{matchName: "pool.openova.io"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toCIDR: ["8.8.8.8/32", "1.1.1.1/32", "9.9.9.9/32", "208.67.222.222/32", "4.2.2.1/32"]
     toPorts: [{ports: [{port: "53", protocol: UDP}]}]

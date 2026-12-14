@@ -179,7 +179,6 @@ locals {
     harbor_robot_token            = "render-test-harbor-token"
     model_upstream_key            = "render-test-model-key"
     kubeconfig_bearer_token       = "render-test-bearer"
-    powerdns_api_key              = "render-test-pdns-key"
     keycloak_client_secret_salt   = "render-test-keycloak-salt"
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}"
     # Provider-injected runcmd/file blocks: empty on this render branch (the
@@ -208,7 +207,6 @@ locals {
       sovereign_region_role  = "primary"
       node_external_ip_value = "203.0.113.10"
       clustermesh_proxy_port = 12379
-      pdns_api_host          = "powerdns.example.test"
       # CLD-162 — the installation values of the huawei pack (the hetzner
       # template reads none of them): neutral values.
       cloud_api_domain         = "example-cloud.test"

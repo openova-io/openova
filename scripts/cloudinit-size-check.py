@@ -151,7 +151,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
         "RELEASE_CHANNEL": "candidate",
         "ORIGIN_PARENT_FQDN": parent_fqdn,
         "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true",  # models.<parent FQDN>: kit slot 81
-        "DNS_MODE": "upstream-managed",
+        "DNS_MODE": "delegated",  # the only mode the packs accept (SOV-311)
         "MAIL_MODE": "local",
         "K3S_VERSION": "v1.35.10+k3s1",
         "CLOUD_CREDENTIAL_MODE": "supplied",

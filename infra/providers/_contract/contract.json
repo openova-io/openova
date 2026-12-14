@@ -16,7 +16,6 @@
     {"name": "ghcr_pull_token", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "harbor_robot_token", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "model_upstream_key", "type": "string", "required": false, "sensitive": true, "default": ""},
-    {"name": "powerdns_api_key", "type": "string", "required": false, "sensitive": true, "default": ""},
     {"name": "k3s_version", "type": "string", "required": false, "sensitive": false, "default": null},
     {"name": "default_storage_class", "type": "string", "required": true, "sensitive": false, "default": null},
     {"name": "variables", "type": "map(string)", "required": true, "sensitive": false, "default": null},
@@ -32,8 +31,7 @@
     {"name": "enable_shared_pg", "type": "string", "required": false, "sensitive": false, "default": "true"},
     {"name": "marketplace_enabled", "type": "string", "required": false, "sensitive": false, "default": "true"},
     {"name": "qa_fixtures_enabled", "type": "string", "required": false, "sensitive": false, "default": "false"},
-    {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"},
-    {"name": "zone_delegated", "type": "bool", "required": false, "sensitive": false, "default": false}
+    {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"}
   ],
   "outputs": [
     {"name": "contract_version", "type": "string"},

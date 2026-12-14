@@ -1622,6 +1622,9 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 	}
 
 	r, _, _ := makeReconciler(t, org)
+	// The issuer the chart passes (SOV-311): the central pair of the default
+	// is no longer rendered on a Sovereign.
+	r.ConsoleTLSClusterIssuer = "letsencrypt-dns01-prod-own-zone"
 	scheme := r.Scheme()
 	// Register Certificate + Gateway GVKs (+ Lists) so the fake client
 	// can serialise the unstructured objects the reconciler writes.
@@ -1677,8 +1680,8 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 	if secret, _, _ := unstructured.NestedString(cert.Object, "spec", "secretName"); secret != "org-wildcard-tls-acme-omani-homes" {
 		t.Errorf("cert secretName: got %q, want org-wildcard-tls-acme-omani-homes", secret)
 	}
-	if issuer, _, _ := unstructured.NestedString(cert.Object, "spec", "issuerRef", "name"); issuer != "letsencrypt-dns01-prod-powerdns" {
-		t.Errorf("cert issuerRef.name: got %q, want letsencrypt-dns01-prod-powerdns", issuer)
+	if issuer, _, _ := unstructured.NestedString(cert.Object, "spec", "issuerRef", "name"); issuer != "letsencrypt-dns01-prod-own-zone" {
+		t.Errorf("cert issuerRef.name: got %q, want the configured letsencrypt-dns01-prod-own-zone", issuer)
 	}
 
 	// Assert the Gateway listeners: apex preserved + two per-Org listeners.
@@ -1767,12 +1770,13 @@ func keysOf(m map[string]map[string]any) []string {
 //     SHARED console Gateway (without removal these dead listeners ACCUMULATE),
 //  2. the per-Org wildcard Certificate (kube-system),
 //  3. the per-Org console HTTPRoute (catalyst-system),
-//  4. the central-PowerDNS pool A-records (off-cluster),
+//  4. the pool A-records in the Sovereign's own PowerDNS,
 //
 // while leaving the apex listener AND a SECOND Org's listeners byte-for-byte
-// intact (selectivity), and being idempotent on a repeated teardown.
+// intact (selectivity), and being idempotent on a repeated teardown. It sets
+// the one switch to local through the environment, so it does not run in
+// parallel.
 func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
-	t.Parallel()
 	org := sampleOrg() // slug "acme"
 	org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{ParentDomain: "omani.homes"}
 
@@ -1785,12 +1789,11 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
 
-	// Stub the central PowerDNS so the DNS-DELETE is captured.
+	// Stub the Sovereign's own PowerDNS so the DNS-DELETE is captured.
 	var cap capturedPatch
 	pdns := newPDNSStub(t, &cap)
 	defer pdns.Close()
-	r.PoolPowerDNSURL = pdns.URL
-	r.PoolPowerDNSAPIKey = "central-pool-key"
+	localSwitch(t, pdns.URL, "local-key")
 	r.TenantConsoleLBIPv4 = "212.72.24.33"
 
 	ctx := context.Background()

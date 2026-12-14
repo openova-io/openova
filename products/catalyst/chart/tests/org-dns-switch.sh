@@ -2,8 +2,9 @@
 # bp-catalyst-platform (SOV-330): the one switch of the writers of Organization
 # names (global.orgDNS, kit key ORG_DNS), the pool set of the org services and
 # the pool-domain manager only on a parent. Cases:
-#   1. The default render gives both writers exactly CATALYST_ORG_DNS=central,
-#      no key mount, no issuer, and catalyst-api no POOL_DOMAIN_MANAGER_URL.
+#   1. The default render gives both writers exactly CATALYST_ORG_DNS=central
+#      (a mode the controller refuses to write in since SOV-311), no key
+#      mount, no issuer, and catalyst-api no POOL_DOMAIN_MANAGER_URL.
 #   2. orgDNS=local gives both CATALYST_ORG_DNS=local and the optional mount of
 #      powerdns-org-dns-api-key, and the controller the issuer of the own zone.
 #   3. orgDNS=local without global.wildcardCertIssuer fails the render.
@@ -16,6 +17,14 @@
 #      local one "" with the Sovereign's own zone as its TENANT_PARENT_DOMAIN.
 #   6. Kit slot 13 passes the kit keys ORG_DNS, WILDCARD_CERT_ISSUER,
 #      SOVEREIGN_MODE and ORG_POOL_DOMAINS to those values.
+#   7. No render (default, local, mothership) hands a writer the parent's
+#      PowerDNS: no CATALYST_POOL_POWERDNS_* env, no pool-powerdns Secret, no
+#      Secret that mirrors cert-manager/powerdns-api-credentials, and the
+#      parent's host pdns.openova.io nowhere in the render (SOV-311).
+#   8. The org-pool wildcard Certificates name the own-zone issuer pair:
+#      letsencrypt-dns01-prod-own-zone, and -staging-own-zone with
+#      wildcardCert.useStaging; no render names the parent's -powerdns pair,
+#      which a Sovereign does not render (SOV-311).
 # Usage: bash org-dns-switch.sh [CHART_DIR]. Needs helm and yq (v4); plain
 # selections and index access only. Exit 0 pass.
 set -euo pipefail
@@ -62,7 +71,7 @@ API="catalyst-api catalyst-api"
 CTL_NAME="$(yq ea 'select(.kind == "Deployment") | .metadata.name' <(helm template smoke . --set global.sovereignFQDN=t1.omani.works --show-only templates/controllers/organization-controller-deployment.yaml))"
 CTL="$CTL_NAME $(yq ea 'select(.kind == "Deployment") | .spec.template.spec.containers[0].name' <(helm template smoke . --set global.sovereignFQDN=t1.omani.works --show-only templates/controllers/organization-controller-deployment.yaml))"
 
-echo "[org-dns-switch] Case 1: the default render writes centrally and names no pool-domain manager"
+echo "[org-dns-switch] Case 1: the default render names central (refused by the controller) and no pool-domain manager"
 render
 for d in "$API" "$CTL"; do
   # shellcheck disable=SC2086
@@ -142,6 +151,41 @@ echo "[org-dns-switch] Case 6: kit slot 13 passes the kit keys"
 got="$(yq ea 'select(.kind == "HelmRelease") | [.spec.values.global.orgDNS, .spec.values.global.wildcardCertIssuer, .spec.values.global.sovereignMode, .spec.values.global.orgPoolDomains] | join(" ")' "$SLOT")"
 want='${ORG_DNS:=central} ${WILDCARD_CERT_ISSUER:=} ${SOVEREIGN_MODE:=sovereign} ${ORG_POOL_DOMAINS:=}'
 [ "$got" = "$want" ] || fail "slot 13 passes '$got', want '$want'"
+echo "  PASS"
+
+echo "[org-dns-switch] Case 7: no render hands a writer the parent's PowerDNS"
+PARENT_PDNS=pdns.openova.io
+for mode in "" "--set global.orgDNS=local --set global.wildcardCertIssuer=letsencrypt-dns01-prod-own-zone" "--set global.sovereignMode=mothership"; do
+  # shellcheck disable=SC2086
+  render $mode
+  for d in "$API" "$CTL"; do
+    got="$(yq ea "select(.kind == \"Deployment\" and .metadata.name == \"${d%% *}\") | .spec.template.spec.containers[] | select(.name == \"${d##* }\") | .env[] | select((.name | test(\"POOL_POWERDNS\")) or ((.valueFrom.secretKeyRef.name // \"\") | test(\"pool-powerdns\"))) | .name" "$TMP/r.yaml")"
+    [ -z "$got" ] || fail "$d ($mode) reads the parent's PowerDNS: '$got'"
+  done
+  got="$(yq ea 'select(.kind == "Secret" and ((.metadata.name | test("pool-powerdns")) or (.metadata.annotations["reflector.v1.k8s.emberstack.com/reflects"] // "" | test("powerdns-api-credentials")))) | .metadata.namespace + "/" + .metadata.name' "$TMP/r.yaml")"
+  [ -z "$got" ] || fail "the render ($mode) holds a Secret of the parent's PowerDNS key: '$got'"
+  got="$(grep -nF "$PARENT_PDNS" "$TMP/r.yaml" || true)"
+  [ -z "$got" ] || fail "the render ($mode) names the parent's PowerDNS $PARENT_PDNS: '$got'"
+done
+echo "  PASS"
+
+echo "[org-dns-switch] Case 8: the org-pool wildcard Certificates name the own-zone issuer pair"
+POOL="--set parentZones[0].name=omani.homes --set parentZones[0].role=org-pool --set parentZones[1].name=t1.omani.works --set parentZones[1].role=primary"
+issuers() {
+  yq ea 'select(.kind == "Certificate" and (.metadata.name | test("^sovereign-wildcard-tls-"))) | .metadata.name + " " + .spec.issuerRef.kind + "/" + .spec.issuerRef.name' "$TMP/r.yaml"
+}
+# shellcheck disable=SC2086
+render $POOL
+[ "$(issuers)" = "sovereign-wildcard-tls-omani-homes ClusterIssuer/letsencrypt-dns01-prod-own-zone" ] || fail "prod: the org-pool wildcard Certificates are '$(issuers)'"
+# shellcheck disable=SC2086
+render $POOL --set wildcardCert.useStaging=true
+[ "$(issuers)" = "sovereign-wildcard-tls-omani-homes ClusterIssuer/letsencrypt-dns01-staging-own-zone" ] || fail "staging: the org-pool wildcard Certificates are '$(issuers)'"
+for mode in "" "--set wildcardCert.useStaging=true" "--set global.orgDNS=local --set global.wildcardCertIssuer=letsencrypt-dns01-prod-own-zone" "--set global.sovereignMode=mothership"; do
+  # shellcheck disable=SC2086
+  render $POOL $mode
+  got="$(grep -nE 'letsencrypt-dns01-(prod|staging)-powerdns' "$TMP/r.yaml" || true)"
+  [ -z "$got" ] || fail "the render ($mode) names the parent's issuer pair: '$got'"
+done
 echo "  PASS"
 
 echo "[org-dns-switch] all cases passed"

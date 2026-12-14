@@ -236,10 +236,10 @@ locals {
     # the hand-over switch HANDOVER_AUTO from it.
     variables                 = var.variables
     console_isolation_enabled = var.console_isolation_enabled
-    # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
-    # delegates the zone to it: its kept decision, the input zone_delegated, which
-    # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
-    wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
+    # SOV-311: always the pair -own-zone (the Sovereign's own PowerDNS, which
+    # holds its delegated zone); kit slot 11 reads this key. There is no central
+    # issuer pair: a Sovereign holds no key to the parent's PowerDNS.
+    wildcard_cert_issuer = format("letsencrypt-dns01-%s-own-zone", var.wildcard_cert_use_staging == "true" ? "staging" : "prod")
 
     ghcr_pull_username         = local.ghcr_pull_username
     ghcr_pull_token            = var.ghcr_pull_token
@@ -254,7 +254,6 @@ locals {
     catalyst_api_url           = var.catalyst_api_url
     enable_unattended_upgrades = var.enable_unattended_upgrades
     enable_fail2ban            = var.enable_fail2ban
-    powerdns_api_key           = var.powerdns_api_key
     harbor_robot_token         = var.harbor_robot_token
     model_upstream_key         = var.model_upstream_key
 

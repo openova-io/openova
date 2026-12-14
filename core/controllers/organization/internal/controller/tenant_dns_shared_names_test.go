@@ -16,7 +16,6 @@ import (
 // wipe (products/catalyst/bootstrap/api/internal/handler/wipe_org_dns.go)
 // releases them with.
 func TestReconcileTenantDNS_WritesTheSharedNames(t *testing.T) {
-	t.Parallel()
 	org := orgWithTenantPublic("omani.homes", "shop")
 	want := orgdns.RecordSetNames(tenantDNSOrg(org))
 	if len(want) != 6 {
@@ -26,10 +25,9 @@ func TestReconcileTenantDNS_WritesTheSharedNames(t *testing.T) {
 	for _, step := range []string{"write", "teardown"} {
 		var cap capturedPatch
 		srv := newPDNSStub(t, &cap)
+		localSwitch(t, srv.URL, "local-key")
 		r := &Reconciler{
 			Log:                 logr.Discard(),
-			PoolPowerDNSURL:     srv.URL,
-			PoolPowerDNSAPIKey:  "central-pool-key",
 			TenantConsoleLBIPv4: "212.72.24.33",
 		}
 		var err error

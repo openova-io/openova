@@ -224,6 +224,10 @@ variable "variables" {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
     error_message = "variables[\"HANDOVER_AUTO\"] must be the string 'true' or 'false'."
   }
+  validation {
+    condition     = lookup(var.variables, "DNS_MODE", "") == "delegated"
+    error_message = "variables[\"DNS_MODE\"] must be 'delegated' (SOV-311): with any other mode the parent writes no delegation, no referral comes, and the issuer of the Sovereign's own zone, its only issuer, never gets a certificate."
+  }
 }
 
 # Tier-scoped test-session minting endpoint (qa-loop iter-11 Cluster-A).
@@ -249,7 +253,7 @@ variable "qa_test_session_enabled" {
 # Wildcard cert ACME directory selector (Fix #123 — qa-loop iter-1 LE
 # rate-limit unblock). When 'true', bp-catalyst-platform 1.4.136+
 # sovereign-wildcard-tls Certificate(s) reference the staging
-# ClusterIssuer (`letsencrypt-dns01-staging-powerdns`, shipped by
+# ClusterIssuer (`letsencrypt-dns01-staging-own-zone`, shipped by
 # bp-cert-manager-powerdns-webhook 1.1.0+) instead of production. The
 # staging ACME directory has separate, generous rate limits — the
 # production 5-certs/168h ceiling per registered domain is wholly
@@ -272,12 +276,6 @@ variable "wildcard_cert_use_staging" {
     condition     = contains(["true", "false"], var.wildcard_cert_use_staging)
     error_message = "wildcard_cert_use_staging must be the string 'true' or 'false'."
   }
-}
-
-variable "zone_delegated" {
-  type        = bool
-  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
-  default     = false
 }
 
 # qa-fixtures namespace + Organization names. Default to derivation-friendly
@@ -719,13 +717,6 @@ variable "dynadot_managed_domains" {
   type        = string
   description = "Comma-separated list of pool domains the Dynadot webhook is permitted to mutate. Defaults to the parent zone of sovereign_fqdn when blank (e.g. 'omani.works' for 'console.otech22.omani.works')."
   default     = ""
-}
-
-variable "powerdns_api_key" {
-  type        = string
-  description = "Contabo PowerDNS API key. Interpolated by cloudinit-control-plane.tftpl into the Sovereign's cert-manager/powerdns-api-credentials Secret so bp-cert-manager-powerdns-webhook can write DNS-01 challenge TXT records to contabo's authoritative omani.works zone (PR #681 followup). Required when domain_mode=pool."
-  default     = ""
-  sensitive   = true
 }
 
 # ── GHCR pull token ───────────────────────────────────────────────────────

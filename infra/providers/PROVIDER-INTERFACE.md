@@ -8,13 +8,13 @@ Two work packages made it real. CLD-080 published the contract as a machine-read
 
 A module receives three classes of variable.
 
-1. **Contract variables.** The 33 of section 1. Every module declares every one.
+1. **Contract variables.** The 31 of section 1. Every module declares every one.
 2. **Engine extras.** Neutral variables that the provisioning engine writes today and that not every module declares. OpenTofu accepts an undeclared variable in a variables file with a warning, and the engine relies on that. The list is closed: `domain_mode`, `dynadot_key`, `dynadot_secret`, `ha_enabled`, `pool_domain`, `sovereign_subdomain`, `sovereign_deployment_id`, `parent_domains`, `qa_fixtures_namespace`, `qa_organization`, `qa_test_session_enabled`, `provider`, `region`, `control_plane_size`, `worker_size`, `worker_count`, `retry_attempt`, `object_storage_region`, `object_storage_access_key`, `object_storage_secret_key`, `object_storage_bucket_name`. A module may declare any of them. No entry is added without a change of the contract. This class is not a place for new variables.
 3. **Adapter variables.** Variables whose name or meaning belongs to one cloud, such as `hcloud_token` or `huawei_access_key`. The Go adapter of that cloud supplies them.
 
 ### 1. Variables
 
-Every module declares all 33 with exactly this type. "none" in the default column means the variable is required. "module's" means the module chooses its default. Any other default is the same in every module.
+Every module declares all 31 with exactly this type. "none" in the default column means the variable is required. "module's" means the module chooses its default. Any other default is the same in every module.
 
 | Name | Type | Required | Contract default | Sensitive | Meaning |
 |---|---|---|---|---|---|
@@ -32,7 +32,7 @@ Every module declares all 33 with exactly this type. "none" in the default colum
 | `kubeconfig_bearer_token` | string | no | `""` | yes | One-time token for the kubeconfig call-back |
 | `ghcr_pull_token` | string | no | `""` | yes | Registry pull credential |
 | `harbor_robot_token` | string | no | `""` | yes | Registry pull credential |
-| `powerdns_api_key` | string | no | `""` | yes | DNS API key |
+| `model_upstream_key` | string | no | `""` | yes | Key the parent issued for this Sovereign on its own model gateway |
 | `k3s_version` | string | no | module's | no | Version of the Kubernetes distribution |
 | `default_storage_class` | string | yes | none | no | Written from the cloud profile |
 | `variables` | map(string) | yes | none | no | The variables document of the region: every key of contract C5 (`docs/contracts/c5-upstream-variables.schema.json`), and the kit keys that the create request sets in `kitKeys` (SOV-761; the API admits only the keys of `docs/contracts/c5-kit-keys-settable.txt`). Every key is a key name and no value holds a control character; each pair is one line of `variables.env`. Its key `HANDOVER_AUTO` starts the hand-over flip |
@@ -49,7 +49,6 @@ Every module declares all 33 with exactly this type. "none" in the default colum
 | `marketplace_enabled` | string | no | `"true"` | no | Storefront switch |
 | `qa_fixtures_enabled` | string | no | `"false"` | no | Switch for test fixtures |
 | `wildcard_cert_use_staging` | string | no | `"false"` | no | Switch to the staging certificate authority |
-| `zone_delegated` | bool | no | `false` | no | The parent's kept decision to delegate the Sovereign's zone to its own PowerDNS (SOV-310): `true` sets the kit key `WILDCARD_CERT_ISSUER` to the issuer pair of the own zone, which kit slot 11 reads |
 
 The one `regions` type:
 
@@ -206,7 +205,7 @@ Every module renders the control-plane boot data with the one shared template, `
 
 Measured on `main` at commit `1de1896b3`, on 2026-11-13, in `infra/providers/huawei/` and `infra/providers/hetzner/`. Later work packages change these facts; this section is not updated for each of them.
 
-- Both modules declare all 33 contract variables. 32 have the contract type in both. `regions` has it in neither: the Huawei type lacks `cloud_region` and `availability_zone`, and the Hetzner type has the fields `provider`, `cloudRegion`, `controlPlaneSize`, `workerSize` and `workerCount`.
+- Both modules declare all 33 contract variables of that commit (the contract has 31 since SOV-311). 32 have the contract type in both. `regions` has it in neither: the Huawei type lacks `cloud_region` and `availability_zone`, and the Hetzner type has the fields `provider`, `cloudRegion`, `controlPlaneSize`, `workerSize` and `workerCount`.
 - `gitops_repo_url`, `catalyst_api_url` and `default_storage_class` have a default in both modules. The contract gives them none. In the Hetzner module `deployment_id` and `regions` also have a default. In the Huawei module `provider_api_cidrs` has a default that is not empty.
 - Both modules emit four of the five outputs. Neither emits `contract_version`.
 - The Huawei module uses the name prefix of section 3. The Hetzner module names its resources without the part taken from `deployment_id`.

@@ -29,16 +29,6 @@ variable "sovereign_fqdn" {
   }
 }
 
-# #2940 (2026-06-03): per-Sovereign PowerDNS API endpoint override.
-# Default keeps the mothership URL for back-compat with pre-cutover
-# provs. Franchised Sovereigns set this in tofu.auto.tfvars.json to
-# their post-cutover local PDNS hostname.
-variable "pdns_api_host" {
-  type        = string
-  default     = "https://pdns.openova.io"
-  description = "PowerDNS API endpoint URL. Mothership default; franchised Sovereigns override post-cutover."
-}
-
 variable "regions" {
   type = list(object({
     code               = string
@@ -367,7 +357,7 @@ variable "enable_fail2ban" {
 # Mirror Hetzner cloud-init pattern. Provisioner (provisioner.go) writes
 # these into tofu.auto.tfvars.json regardless of provider; without these
 # variable declarations the Huawei cloudinit-control-plane.tftpl could not
-# reference ${powerdns_api_key} et al.
+# reference ${harbor_robot_token} et al.
 
 variable "harbor_robot_token" {
   type        = string
@@ -397,19 +387,6 @@ variable "model_upstream_key" {
     gateway (the variables document then carries
     ORIGIN_PARENT_MODEL_UPSTREAM false).
   EOT
-}
-
-variable "powerdns_api_key" {
-  type        = string
-  sensitive   = true
-  description = <<-EOT
-    Contabo central PowerDNS API key. Seeded into the Sovereign's
-    cert-manager/powerdns-api-credentials Secret so
-    bp-cert-manager-powerdns-webhook can write DNS-01 challenge TXT
-    records to contabo's authoritative omani.works zone. Empty = wildcard
-    cert never issues (HTTPS listener stays Programmed=False).
-  EOT
-  default     = ""
 }
 
 # ── OBS bucket (S3-protocol; mirrors Hetzner object-storage_* triplet) ───
@@ -596,12 +573,6 @@ variable "wildcard_cert_use_staging" {
   EOT
 }
 
-variable "zone_delegated" {
-  type        = bool
-  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
-  default     = false
-}
-
 variable "retry_attempt" {
   type        = number
   default     = 0
@@ -690,6 +661,10 @@ variable "variables" {
   validation {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
     error_message = "variables[\"HANDOVER_AUTO\"] must be the string 'true' or 'false'."
+  }
+  validation {
+    condition     = lookup(var.variables, "DNS_MODE", "") == "delegated"
+    error_message = "variables[\"DNS_MODE\"] must be 'delegated' (SOV-311): with any other mode the parent writes no delegation, no referral comes, and the issuer of the Sovereign's own zone, its only issuer, never gets a certificate."
   }
 }
 

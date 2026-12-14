@@ -14,6 +14,7 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 )
 
 func TestTenantDNSParent(t *testing.T) {
@@ -21,24 +22,24 @@ func TestTenantDNSParent(t *testing.T) {
 		name       string
 		org        orgapi.Organization
 		wantParent string
-		wantZones  []string
 	}{
-		{"customer pool", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "customer", SovereignRef: "hw307.omani.works", TenantPublic: orgapi.OrganizationTenantPublic{ParentDomain: "omani.rest"}}}, "omani.rest", []string{"omani.rest"}},
-		{"internal, no pool", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "internal", SovereignRef: "hw307.omani.works"}}, "hw307.omani.works", []string{"hw307.omani.works", "omani.works"}},
-		{"customer, no pool", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "customer", SovereignRef: "hw307.omani.works"}}, "", nil},
-		{"internal, bad sovereign", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "internal", SovereignRef: "localhost"}}, "", nil},
+		{"customer pool", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "customer", SovereignRef: "hw307.omani.works", TenantPublic: orgapi.OrganizationTenantPublic{ParentDomain: "omani.rest"}}}, "omani.rest"},
+		{"internal, no pool", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "internal", SovereignRef: "hw307.omani.works"}}, "hw307.omani.works"},
+		{"customer, no pool", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "customer", SovereignRef: "hw307.omani.works"}}, ""},
+		{"internal, bad sovereign", orgapi.Organization{Spec: orgapi.OrganizationSpec{Kind: "internal", SovereignRef: "localhost"}}, ""},
 	}
 	for _, c := range cases {
-		p, z := tenantDNSParent(&c.org)
-		if p != c.wantParent || !reflect.DeepEqual(z, c.wantZones) {
-			t.Errorf("%s: parent=%q zones=%q want %q %q", c.name, p, z, c.wantParent, c.wantZones)
+		p, _ := orgdns.Parent(tenantDNSOrg(&c.org))
+		if p != c.wantParent {
+			t.Errorf("%s: parent=%q want %q", c.name, p, c.wantParent)
 		}
 	}
 }
 
 // zoneServer is a PowerDNS stub that holds the zones in held and records every
 // request: a GET of a zone answers 200 when held and 404 otherwise (the answer
-// of the central PowerDNS, measured 2026-11-15 on 5.0.3), a PATCH answers 204.
+// of PowerDNS, measured 2026-11-15 on 5.0.3), a PATCH answers 204. The
+// controller asks for no zone, so every test expects gets to stay empty.
 type zoneServer struct {
 	held map[string]bool
 
@@ -93,14 +94,16 @@ func internalOrg() *orgapi.Organization {
 	return o
 }
 
-// A Sovereign whose name was allocated from a pool has a zone of its own. The
+// A Sovereign has a zone of its own, which its own PowerDNS serves. The
 // Organization's records must go into it: written into the parent, below the
-// delegation, they are never served (live hw307 2026-11-15, J1.6).
+// delegation, they are never served (live hw307 2026-11-15, J1.6). The zone is
+// known, so none is asked for, even where the parent zone is held as well.
 func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) {
 	s := &zoneServer{held: map[string]bool{"hw307.omani.works.": true, "omani.works.": true}}
 	srv := s.start(t)
 	defer srv.Close()
-	r := &Reconciler{Log: logr.Discard(), PoolPowerDNSURL: srv.URL, PoolPowerDNSAPIKey: "k", TenantConsoleLBIPv4: "5.37.79.3"}
+	localSwitch(t, srv.URL, "k")
+	r := &Reconciler{Log: logr.Discard(), TenantConsoleLBIPv4: "5.37.79.3"}
 
 	if _, err := r.reconcileTenantDNS(context.Background(), internalOrg()); err != nil {
 		t.Fatalf("reconcileTenantDNS: %v", err)
@@ -120,24 +123,8 @@ func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) 
 	if want := []string{"hw307.omani.works.", "hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("teardown PATCHed zones %v, want %v", s.patches, want)
 	}
-}
-
-// A Sovereign name given any other way has no zone of its own: the records go
-// into the parent, as before (live hw307 2026-11-11).
-func TestReconcileTenantDNS_InternalOrgFallsBackToTheParentZone(t *testing.T) {
-	s := &zoneServer{held: map[string]bool{"omani.works.": true}}
-	srv := s.start(t)
-	defer srv.Close()
-	r := &Reconciler{Log: logr.Discard(), PoolPowerDNSURL: srv.URL, PoolPowerDNSAPIKey: "k", TenantConsoleLBIPv4: "5.37.79.3"}
-
-	if _, err := r.reconcileTenantDNS(context.Background(), internalOrg()); err != nil {
-		t.Fatalf("reconcileTenantDNS: %v", err)
-	}
-	if want := []string{"hw307.omani.works."}; !reflect.DeepEqual(s.gets, want) {
-		t.Fatalf("GET zones %v, want %v (the parent is the last choice and is not asked)", s.gets, want)
-	}
-	if want := []string{"omani.works."}; !reflect.DeepEqual(s.patches, want) {
-		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)
+	if len(s.gets) != 0 {
+		t.Fatalf("GET zones %v, want none", s.gets)
 	}
 }
 
@@ -146,7 +133,8 @@ func TestReconcileTenantDNS_CustomerOrgAsksNoZone(t *testing.T) {
 	s := &zoneServer{held: map[string]bool{"omani.rest.": true}}
 	srv := s.start(t)
 	defer srv.Close()
-	r := &Reconciler{Log: logr.Discard(), PoolPowerDNSURL: srv.URL, PoolPowerDNSAPIKey: "k", TenantConsoleLBIPv4: "5.37.79.3"}
+	localSwitch(t, srv.URL, "k")
+	r := &Reconciler{Log: logr.Discard(), TenantConsoleLBIPv4: "5.37.79.3"}
 
 	if _, err := r.reconcileTenantDNS(context.Background(), orgWithTenantPublic("omani.rest", "acme")); err != nil {
 		t.Fatalf("reconcileTenantDNS: %v", err)
@@ -156,26 +144,5 @@ func TestReconcileTenantDNS_CustomerOrgAsksNoZone(t *testing.T) {
 	}
 	if want := []string{"omani.rest."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)
-	}
-}
-
-// Any answer but 200 or 404 is an error: nothing is written, the caller
-// requeues.
-func TestReconcileTenantDNS_ZoneLookupErrorWritesNothing(t *testing.T) {
-	var patched bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPatch {
-			patched = true
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-	r := &Reconciler{Log: logr.Discard(), PoolPowerDNSURL: srv.URL, PoolPowerDNSAPIKey: "k", TenantConsoleLBIPv4: "5.37.79.3"}
-
-	if _, err := r.reconcileTenantDNS(context.Background(), internalOrg()); err == nil {
-		t.Fatal("reconcileTenantDNS: want an error when the zone lookup answers 500")
-	}
-	if patched {
-		t.Fatal("a PATCH was sent although the zone lookup failed")
 	}
 }

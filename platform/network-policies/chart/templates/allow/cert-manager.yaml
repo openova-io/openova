@@ -17,15 +17,16 @@ openbao-internal and sovereign-mesh-ca (clusterissuer-openbao-internal.yaml
 line 28 of bp-cert-manager-issuers). The controller (labels
 app.kubernetes.io/name=cert-manager, component controller) reaches the ACME
 servers, production (values.yaml line 46 of bp-cert-manager-issuers, slot 49
-line 184) and staging (values.yaml line 294 of the solver), and the two
+line 158) and staging (values.yaml line 294 of the solver), and the two
 resolvers of its DNS01 self-check on 53 (--dns01-recursive-nameservers,
 values.yaml line 45 of bp-cert-manager); the solver (label
 app.kubernetes.io/name=bp-cert-manager-powerdns-webhook, the pod template of
 templates/deployment.yaml line 21 of bp-cert-manager-powerdns-webhook,
-_helpers.tpl line 30) reaches the mothership's PowerDNS API (PDNS_API_HOST,
-slot 49 line 162) and the PowerDNS API of namespace powerdns on 8081 (the
-webhook config host of the own-zone solvers, templates/clusterissuer.yaml
-line 223, ownZone.host of slot 49 line 171): the controller hands a DNS01
+_helpers.tpl line 30) reaches only the PowerDNS API of namespace powerdns on
+8081 (the webhook config host of the own-zone solvers, templates/
+clusterissuer.yaml line 223, ownZone.host of slot 49 line 142); since SOV-311
+the Sovereign holds no key to the parent's PowerDNS (slot 49 powerdns.host is
+empty), so the solver does not reach it. The controller hands a DNS01
 challenge to the solver through the API server and the solver writes the
 record, so the controller, the CA injector and the webhook of cert-manager
 do not reach PowerDNS.
@@ -50,8 +51,6 @@ pods:
         toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: bp-cert-manager-powerdns-webhook}
     egress:
-      - toFQDNs: [{matchName: "pdns.openova.io"}]
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns}}]
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
 {{- end }}

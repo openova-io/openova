@@ -63,22 +63,6 @@ spec:
       - kind: ConfigMap
         name: sovereign-release
         optional: true
-      # POWERDNS_API_KEY (#3888 / Refs #3847) — the central pdns.openova.io
-      # DNS-01 API key, base64-encoded so it threads into the cert-manager/
-      # powerdns-api-credentials Secret's `data.api-key` cluster-side
-      # (clusters/_template/sovereign-tls/powerdns-api-credentials.yaml).
-      # sovereign-tls is the natural home: it OWNS the wildcard-cert
-      # datapath (the Certificate issued by WILDCARD_CERT_ISSUER =
-      # letsencrypt-dns01-prod-powerdns), and the DNS-01 solver needs this
-      # key to PATCH the challenge TXT record. Carried via this postBuild
-      # channel so the raw key never lands in the reconciled Git tree —
-      # the same way cloud-init used to base64-seed it into the inline
-      # Secret. Evicting it OUT of cloud-init into this Flux-reconciled
-      # resource fixes #3847's prune-orphan (cloud-init applied it
-      # imperatively into the bootstrap-kit-pruned `cert-manager` ns) and
-      # reverts #3884 (whose flux-system+reflector workaround pushed the
-      # 3-region render past the 32256 cap). SOV-130: it is the one key of
-      # the Secret flux-system/sovereign-tls-secrets, never a value of the
-      # ConfigMap sovereign-variables or of this Kustomization's spec.
-      - kind: Secret
-        name: sovereign-tls-secrets
+      # SOV-311: no Secret source. The wildcard Certificate is issued by the
+      # Sovereign's own zone (WILDCARD_CERT_ISSUER, an own-zone issuer of
+      # slot 49), so this Sovereign holds no key to the parent's PowerDNS.
