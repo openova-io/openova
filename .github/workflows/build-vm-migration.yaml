@@ -2,31 +2,41 @@ name: Build vm-migration
 
 # products/vm-migration is the Go module of the optional Blueprint
 # bp-vm-migration (ADR-0032). It holds the API types of the group
-# migration.openova.io and the chart skeleton whose crds/ folder controller-gen
-# writes from those types; there is no image yet. This workflow vets the
-# module and runs its tests (among them the test that every enumerated value
-# of the types names the package that acts on it, and the tests that run the
-# committed definitions through the API server's own validation), proves the
-# committed definitions are what controller-gen writes today, and lints the
-# chart. blueprint-release.yaml packages and publishes the chart.
+# migration.openova.io, the chart skeleton whose crds/ folder controller-gen
+# writes from those types, and vmcopy, the program of the worker image. The
+# job test vets the module and runs its tests (among them the test that every
+# enumerated value of the types names the package that acts on it, and the
+# tests that run the committed definitions through the API server's own
+# validation), proves the committed definitions are what controller-gen writes
+# today, and lints the chart. blueprint-release.yaml packages and publishes the
+# chart.
+#
+# The job worker-image builds the worker image (Containerfile.worker: vmcopy,
+# nbdkit with its VDDK plug-in, virt-v2v and the virtio-win drivers), proves no
+# file of the vendor's disk library is in it (the Go guard
+# tools/guards/cmd/check-no-vendor-disk-library), converts and boots a real Linux
+# guest inside it (the hermetic test of internal/convert), and only then, on a
+# push to main, pushes the image it tested and signs it.
 #
 # The path filter keeps it off a pull request that does not touch the module,
 # so the jobs a pull request starts stay within the limit of
-# scripts/check-pr-jobs.py. Merge groups run it always.
+# scripts/check-pr-jobs.py. Merge groups run the job test always; the image job
+# takes most of an hour and runs on pull requests and pushes only.
 #
-# It reads source only: it builds no image, deploys nothing and reads no
-# cluster.
+# It deploys nothing and reads no cluster.
 
 on:
   pull_request:
     paths:
       - 'products/vm-migration/**'
+      - 'tools/guards/cmd/check-no-vendor-disk-library/**'
       - '.github/workflows/build-vm-migration.yaml'
   merge_group:
   push:
     branches: [main]
     paths:
       - 'products/vm-migration/**'
+      - 'tools/guards/cmd/check-no-vendor-disk-library/**'
       - '.github/workflows/build-vm-migration.yaml'
 
 permissions:
@@ -80,3 +90,104 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: products/vm-migration
         run: helm lint chart -f chart/ci/test-values.yaml
+
+  worker-image:
+    name: build, prove and publish the worker image
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      # id-token write is required by cosign keyless signing (Sigstore).
+      id-token: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE: ghcr.io/openova-io/vm-migration-worker
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up the Go of products/vm-migration
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/vm-migration/go.mod
+          cache: false
+      - name: Set short SHA
+        id: vars
+        run: echo "sha_short=$(echo "$GITHUB_SHA" | head -c 7)" >> "$GITHUB_OUTPUT"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build the image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: products/vm-migration/Containerfile.worker
+          load: true
+          push: false
+          tags: vm-migration-worker:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=vm-migration-worker
+            org.opencontainers.image.description=Copies the disks of a guest and makes the copy ready for KubeVirt
+          # provenance=false: containerd 1.7.x on k3s cannot pull images that carry an attestation
+          # manifest. The bill of materials is attested by the signing action below.
+          provenance: false
+          sbom: false
+      # The guard exports the image's files and reads every one; an export or
+      # a read that fails is a failure of this step, never a pass.
+      - name: no file of the vendor disk library is in the image
+        working-directory: tools/guards
+        run: go run ./cmd/check-no-vendor-disk-library --image vm-migration-worker:ci
+      # The runner's /dev/kvm is open to its group only; the guest boots in
+      # seconds with it and in minutes without it (the test falls back to TCG).
+      - name: Open /dev/kvm to the container
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+      # The test binary is built here and run in the image as the image's own
+      # user, so what converts and boots the guest is the image that is pushed.
+      - name: the image converts and boots a real guest
+        working-directory: products/vm-migration
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -c -count=1 -tags hermetic -o "$RUNNER_TEMP/hermetic.test" ./internal/convert
+          kvm=()
+          if [ -w /dev/kvm ]; then kvm=(--device /dev/kvm); fi
+          id="$(docker create "${kvm[@]}" vm-migration-worker:ci /work/hermetic.test -test.run Hermetic -test.v -test.timeout 50m)"
+          trap 'docker rm -f -v "$id" > /dev/null' EXIT
+          docker cp "$RUNNER_TEMP/hermetic.test" "$id:/work/hermetic.test"
+          docker start -a "$id"
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The image the test ran is pushed as it is, not built a second time, so
+      # the digest signed below is the digest of the image that passed the test.
+      - name: Push the image
+        id: push
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          docker tag vm-migration-worker:ci "$REF"
+          docker push "$REF"
+          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
+          case "$digest" in
+          sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::no digest for $REF: $digest"; exit 1 ;;
+          esac
+      - name: Sign and attest the image
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.push.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}

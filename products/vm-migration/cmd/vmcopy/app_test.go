@@ -180,8 +180,8 @@ func TestParseDiskKeepsCommasInAField(t *testing.T) {
 	}
 }
 
-func TestFetchAndConvertAreNotBuiltIn(t *testing.T) {
-	for name, reason := range map[string]result.Reason{"fetch": result.ReadFailed, "convert": result.ConversionFailed} {
+func TestFetchIsNotBuiltIn(t *testing.T) {
+	for name, reason := range map[string]result.Reason{"fetch": result.ReadFailed} {
 		res := filepath.Join(t.TempDir(), "result")
 		code, _, stderr := vmcopy(t, newApp(), name, "--result-file", res)
 		if code != exitFail {
@@ -200,7 +200,7 @@ func TestFetchAndConvertAreNotBuiltIn(t *testing.T) {
 
 func TestAResultThatCannotBeWritten(t *testing.T) {
 	res := filepath.Join(t.TempDir(), "missing", "result")
-	code, _, stderr := vmcopy(t, newApp(), "convert", "--result-file", res)
+	code, _, stderr := vmcopy(t, newApp(), "fetch", "--result-file", res)
 	if code != exitFail || !strings.Contains(stderr, "result:") {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
