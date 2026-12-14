@@ -45700,6 +45700,8 @@ packages:
   touches:
   - docs/ledger/plan/done/MIG-113.yaml
   - docs/ledger/plan/found/MIG-113.md
+  - products/vm-migration/README.md
+  - products/vm-migration/cmd/vmcopy/app.go
   - products/vm-migration/cmd/vmcopy/sync.go
   - products/vm-migration/cmd/vmcopy/sync_vsphere_test.go
   - products/vm-migration/go.mod
@@ -45739,7 +45741,7 @@ packages:
     files: 24
     lines: 3700
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The worker can describe, fence, unfence, power and snapshot source machines and ask vSphere for changed disk areas, proven against the SDK's simulator and recorded responses.
 - id: MIG-114
