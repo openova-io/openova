@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T12:45:03Z` |
+| Last refreshed | `2026-12-14T13:00:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10089](https://github.com/openova-io/openova/issues/10089) | NET-181 Edge node pool, added beside the current entry | Other |
 | [#10093](https://github.com/openova-io/openova/issues/10093) | PRD-504 Registrar | Other |
 | [#10096](https://github.com/openova-io/openova/issues/10096) | SOV-260 Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the seq | Other |
 | [#10101](https://github.com/openova-io/openova/issues/10101) | CTL-207 Delete the legacy overlay, the pipeline state and the second client | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
 | [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
 | [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
+| [#10576](https://github.com/openova-io/openova/issues/10576) | BSS-303 The standalone installation option is proven in CI | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T12:51 | [#10575](https://github.com/openova-io/openova/pull/10575) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:31 | [#10574](https://github.com/openova-io/openova/pull/10574) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:20 | [#10573](https://github.com/openova-io/openova/pull/10573) | #7087 | docs(ledger): plan update |
 | 2026-12-14T12:16 | [#10572](https://github.com/openova-io/openova/pull/10572) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T03:44 | [#10537](https://github.com/openova-io/openova/pull/10537) | #7087 | docs(ledger): plan update |
 | 2026-12-14T03:37 | [#10536](https://github.com/openova-io/openova/pull/10536) | #7087 | docs(ledger): plan update |
 | 2026-12-14T03:22 | [#10535](https://github.com/openova-io/openova/pull/10535) | #7087 | docs(ledger): plan update |
-| 2026-12-14T08:00 | [#10534](https://github.com/openova-io/openova/pull/10534) | #10533 | feat(agents): the fixer proposes a fix as a pull request on  |
 
 ---
 
