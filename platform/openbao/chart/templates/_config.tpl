@@ -151,7 +151,17 @@ of openova.dbBinder with regions): <kv>/<apps>/<database namespace>/db.static/
 the PKI on (.pki) it may also have role partner-client of pki/ sign a client
 certificate; that role signs only the one URI name that carries the caller's
 own namespace and service account, so the grant is the same text for every
-namespace. */ -}}
+namespace. PRD-607: with the transit engine (.transit) it signs with the keys
+of transitKeys named for its own namespace and service account,
+transit/keys/<ns>.<sa>.<name>, and reads them: the read of an RSA key returns
+its public keys only (export is transit/export/, never granted, and the key is
+not exportable). No part of a key name holds a dot (transitKeys is checked), so
+<ns>.<sa>.* reaches no other service account's key and neither tofu-state nor
+access-recordings. Each region creates its own key under the same name, so
+with peers (.peers) it may also mint the token that lets it read the public
+keys of its namespace and service account in every peer region (role
+transit-keys of jwt-peer-<region>): a verifier is given all of them, and a
+signature of either region verifies after a failover. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
@@ -169,6 +179,19 @@ path "db/static-creds/{{ .ns }}.{{ .sa }}.*" {
 path "{{ .kv }}/data/{{ .apps }}/+/db.static/{{ .ns }}/{{ .sa }}/*" {
   capabilities = ["read"]
 }
+{{- end }}
+{{- if .transit }}
+path "transit/sign/{{ .ns }}.{{ .sa }}.*" {
+  capabilities = ["update"]
+}
+path "transit/keys/{{ .ns }}.{{ .sa }}.*" {
+  capabilities = ["read"]
+}
+{{- if .peers }}
+path "identity/oidc/token/openbao-peer-transit-keys" {
+  capabilities = ["read"]
+}
+{{- end }}
 {{- end }}
 {{- if .pki }}
 path "pki/sign/partner-client" {
@@ -456,6 +479,17 @@ path "mounted/data/{{ $n }}/*" {
 }
 path "{{ .kv }}/data/{{ .apps }}/{{ $n }}/*" {
   capabilities = ["create"]
+}
+{{ end -}}
+
+{{- /* PRD-607 — what a workload of peer region .peer may do here: read the
+public keys of the transit keys of the namespace and service account that its
+token names (alias metadata openova_namespace and openova_service_account of
+mount jwt-peer-<peer>), and nothing else: no signing, no other key. */ -}}
+{{- define "openbao.policy.transit-keys-peer" -}}
+{{- $a := printf "{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata" .peer -}}
+path "transit/keys/{{ $a }}.openova_namespace}}.{{ $a }}.openova_service_account}}.*" {
+  capabilities = ["read"]
 }
 {{ end -}}
 
@@ -807,7 +841,8 @@ openbao.configOps — the ordered desired state as JSON
 {{- $idSa := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}" -}}
 {{- $db := hasKey $engines "db" -}}
 {{- $ldap := hasKey $engines "ldap" -}}
-{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db "ldap" $ldap "pki" $pki.enabled -}}
+{{- $transit := hasKey $engines "transit" -}}
+{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db "ldap" $ldap "pki" $pki.enabled "transit" $transit -}}
 {{- /* SEC-200: the namespaces whose birth Job writes shared values into the
 peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs := list -}}
@@ -1183,6 +1218,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
 {{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
 {{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
+{{- if $transit }}{{ $clients = append $clients "openbao-peer-transit-keys" }}{{ end -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (printf "http://%s:8200" (index $pt.hosts $self)))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
@@ -1196,6 +1232,12 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
+{{- /* PRD-607: the identity role with which a workload reads the public keys
+of its transit keys in the peers; the token names its own namespace and
+service account and this region. Only policy workload reads it. */ -}}
+{{- if $transit -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-transit-keys" "payload" (dict "key" $aud "client_id" "openbao-peer-transit-keys" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_service_account\":%s,\"openova_region\":%s}" $idNs $idSa (toJson $self)))) -}}
+{{- end -}}
 {{- /* SEC-229: the identity role of sovereign-ops; the token names this region,
 and only policy sovereign-ops reads it. */ -}}
 {{- if $hr -}}
@@ -1221,6 +1263,12 @@ token's namespace becomes alias metadata openova_namespace, on which the
 policy's paths are templated. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/org-birth-peer-%s" .) "probe" $probe "payload" (dict "policy" (include "openbao.policy.org-birth-peer" (dict "peer" . "kv" $kv "apps" $apps)))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/org-birth" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-org-birth") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace") "token_policies" (list (printf "org-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- /* PRD-607: a workload of the peer reads the public keys of its own
+transit keys here (alias metadata openova_namespace, openova_service_account). */ -}}
+{{- if $transit -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/transit-keys-peer-%s" .) "probe" $probe "payload" (dict "policy" (include "openbao.policy.transit-keys-peer" (dict "peer" .)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/transit-keys" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-transit-keys") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace" "openova_service_account" "openova_service_account") "token_policies" (list (printf "transit-keys-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
 {{- $peer := . -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/secrets-birth-%s" $m .) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list (printf "openbao-peer-birth-%s" .)) "user_claim" "sub" "bound_claims" (dict "openova_region" $peer "openova_namespace" .) "token_policies" (list (printf "secrets-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
