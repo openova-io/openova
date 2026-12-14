@@ -75,6 +75,9 @@ missing_in_kit() { # missing_in_kit <kit sources> <consumed>: the consumed refs 
   done <"$2"
 }
 FOUR="bp-wordpress-tenant bp-openclaw bp-stalwart-tenant bp-agenity"
+# NAMED: the three of the four that the API still names in an Organization's HelmRelease. The
+# funnel stopped installing bp-openclaw per Organization (AIP-181); the kit still holds its source.
+NAMED="bp-wordpress-tenant bp-stalwart-tenant bp-agenity"
 wrong_form() { # wrong_form <kit sources>: each of the four not in the form step 05 repoints
   local name line
   for name in ${FOUR}; do
@@ -101,7 +104,7 @@ echo "[org-tenants-retired] (c) every chart source an Organization's HelmRelease
 kit_sources "${KIT}" >"${TMP}/kit.txt"
 consumed "${REPO}/products/catalyst/bootstrap/api/internal/handler/organization_gitops.go" \
   "${REPO}/core/controllers/organization/internal/gitops/org_tenant.go" >"${TMP}/consumed.txt"
-for name in ${FOUR}; do
+for name in ${NAMED}; do
   grep -q "^${name} flux-system$" "${TMP}/consumed.txt" || fail "the API no longer names ${name} (this test reads the wrong file)"
 done
 missing_in_kit "${TMP}/kit.txt" "${TMP}/consumed.txt" >"${TMP}/c.out"
