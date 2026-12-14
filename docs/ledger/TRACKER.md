@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-14T00:30:03Z` |
+| Last refreshed | `2026-12-14T00:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
 | [#9994](https://github.com/openova-io/openova/issues/9994) | BSS-202 Bill file collector (FOCUS) | Other |
 | [#9997](https://github.com/openova-io/openova/issues/9997) | PRD-511 Keycloak chart option and its kit key | Other |
 | [#10012](https://github.com/openova-io/openova/issues/10012) | SOV-182 The API takes its company-host fallbacks from the Sovereign's variables | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
 | [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
 | [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
+| [#10504](https://github.com/openova-io/openova/issues/10504) | CTL-810 Delete the legacy promoter and failback templates | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-14T00:31 | [#10503](https://github.com/openova-io/openova/pull/10503) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:42 | [#10502](https://github.com/openova-io/openova/pull/10502) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:21 | [#10501](https://github.com/openova-io/openova/pull/10501) | #7087 | docs(ledger): plan update |
 | 2026-12-13T23:15 | [#10500](https://github.com/openova-io/openova/pull/10500) | #7087 | docs(ledger): plan update |
@@ -321,6 +322,7 @@ flowchart LR
 | 2026-12-13T20:45 | [#10487](https://github.com/openova-io/openova/pull/10487) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:31 | [#10486](https://github.com/openova-io/openova/pull/10486) | #7087 | docs(ledger): plan update |
 | 2026-12-13T20:09 | [#10485](https://github.com/openova-io/openova/pull/10485) | #7087 | docs(ledger): plan update |
+| 2026-12-14T00:34 | [#10484](https://github.com/openova-io/openova/pull/10484) | #10483 | feat(console): Virtual machines page: list, create through t |
 | 2026-12-13T19:46 | [#10482](https://github.com/openova-io/openova/pull/10482) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:31 | [#10481](https://github.com/openova-io/openova/pull/10481) | #7087 | docs(ledger): plan update |
 | 2026-12-13T19:14 | [#10480](https://github.com/openova-io/openova/pull/10480) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-13T21:20 | [#10469](https://github.com/openova-io/openova/pull/10469) | #10468 | feat(fingate): partner portal with catalogue, application fo |
 | 2026-12-13T17:27 | [#10467](https://github.com/openova-io/openova/pull/10467) | #7087 | docs(ledger): plan update |
 | 2026-12-13T17:13 | [#10466](https://github.com/openova-io/openova/pull/10466) | #7087 | docs(ledger): plan update |
-| 2026-12-13T22:32 | [#10465](https://github.com/openova-io/openova/pull/10465) | #10462 | feat(machines): runner SSH mode with per-run certificates, t |
-| 2026-12-13T16:46 | [#10464](https://github.com/openova-io/openova/pull/10464) | #7087 | docs(ledger): plan update |
 
 ---
 
