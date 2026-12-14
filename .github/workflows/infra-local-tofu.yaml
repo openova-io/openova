@@ -114,6 +114,16 @@ jobs:
           tofu validate -no-color
           tofu test -no-color
 
+      # The unit module day2/virtualmachine is its own root module; its tests mock
+      # the container engine and hold the machine's sshd drop-in (the principals
+      # file of the platform's SSH authority is set globally, before the Match block).
+      - name: tofu validate and test of day2/virtualmachine (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/local/day2/virtualmachine
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
+
   kit:
     name: local kit kustomize build
     runs-on: ubuntu-latest

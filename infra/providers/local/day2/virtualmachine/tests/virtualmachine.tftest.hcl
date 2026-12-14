@@ -70,7 +70,10 @@ run "user_data_is_the_seed" {
 
 # The CA keys alone: the seed's user-data is the cloud-config of the access,
 # the user catalyst-ops trusting the CA for the principal of the runner of
-# the machine's namespace.
+# the machine's namespace. The drop-in sets the CA and the principals file
+# globally, before its Match block, so every local account accepts a
+# certificate of the CA only for the principals of its own file; the only
+# file written is catalyst-ops's.
 run "ca_keys_alone" {
   command = plan
   variables {
@@ -81,8 +84,20 @@ run "ca_keys_alone" {
     error_message = "The seed's user-data does not add the user catalyst-ops."
   }
   assert {
-    condition     = [for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "mr-acme\n", "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nMatch User catalyst-ops\n  AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\n  AuthenticationMethods publickey\n"]
+    condition     = [for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "mr-acme\n", "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops\n  AuthenticationMethods publickey\n"]
     error_message = "The seed's user-data does not trust the CA key for the principal mr-acme only."
+  }
+  assert {
+    condition     = contains(split("\n", replace("\n${one([for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"])}", "/(?is)\\n[ \\t]*match\\s.*$/", "")), "AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u") && length(regexall("(?im)^[ \\t]*AuthorizedPrincipalsFile", one([for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"]))) == 1
+    error_message = "The drop-in does not set AuthorizedPrincipalsFile once, globally, before its first Match line: a certificate of the CA naming any account would sign in as it."
+  }
+  assert {
+    condition     = contains(split("\n", replace("\n${one([for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"])}", "/(?is)\\n[ \\t]*match\\s.*$/", "")), "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub")
+    error_message = "The drop-in does not set TrustedUserCAKeys globally, before its first Match line."
+  }
+  assert {
+    condition     = [for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.path if startswith(f.path, "/etc/ssh/auth_principals/")] == ["/etc/ssh/auth_principals/catalyst-ops"]
+    error_message = "The first boot writes a principals file other than catalyst-ops's (for ubuntu, root or default): the CA would sign in that account."
   }
 }
 

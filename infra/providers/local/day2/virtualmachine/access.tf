@@ -1,16 +1,29 @@
 # First-boot trust of the machine's management access. When the cluster
 # publishes the public keys of the SSH CA of OpenBao (ConfigMap
 # machine-access, variable ssh_ca_public_keys), the first boot adds the user
-# catalyst-ops, which the machine runner signs in as. Only a certificate of
-# that CA naming the principal mr-<machine_namespace>, the runner's service
-# account in the machine's namespace, signs it in; it has no password and no
-# authorized key. The sshd drop-in comes first in sshd_config.d, so its
-# TrustedUserCAKeys wins. That setting is global: for every local account,
-# not only catalyst-ops, sshd accepts a certificate of this CA that names the
-# account itself as a principal. The principals file applies to catalyst-ops
-# only; the other accounts of the image stay closed to the CA only while it
-# signs no certificate naming them. cloud-init writes the files before sshd
-# starts.
+# catalyst-ops, which the machine runner signs in as. It has no password and
+# no authorized key: only a certificate of that CA naming the principal
+# mr-<machine_namespace>, the runner's service account in the machine's
+# namespace, signs it in.
+#
+# The sshd drop-in comes first in sshd_config.d, so its settings win. It sets
+# TrustedUserCAKeys and AuthorizedPrincipalsFile together, globally, before
+# its Match block. For every local account, sshd accepts a certificate of
+# this CA only when one of the certificate's principals is listed in that
+# account's own file /etc/ssh/auth_principals/<account>. The first boot
+# writes one such file, for catalyst-ops. The image's own accounts (its
+# default user, root) have none, so no certificate of the CA signs them in,
+# whatever principals it names. This matters because the same CA signs the
+# certificates of access sessions, whose principals the author of an
+# AccessTarget chooses. This concerns certificates of the CA only: the keys
+# and passwords of the image's own accounts are untouched, because sshd reads
+# the principals file only for a CA listed in TrustedUserCAKeys.
+#
+# cloud-init writes the files before sshd starts. write_files creates the
+# missing directory /etc/ssh/auth_principals with os.makedirs as root under
+# the cloud-init service's umask 022, and chowns it to its default owner
+# root:root: mode 0755, owned by root, as sshd's StrictModes requires of the
+# principals file's directories.
 #
 # The machine's own first-boot data stays as given: with no CA key it is
 # user_data unchanged; with no user_data it is this cloud-config alone; with
@@ -29,7 +42,7 @@ locals {
     write_files = [
       { path = "/etc/ssh/catalyst_user_ca.pub", permissions = "0644", content = "${join("\n", var.ssh_ca_public_keys)}\n" },
       { path = "/etc/ssh/auth_principals/catalyst-ops", permissions = "0644", content = "mr-${var.machine_namespace}\n" },
-      { path = "/etc/ssh/sshd_config.d/00-catalyst-ops.conf", permissions = "0644", content = "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nMatch User catalyst-ops\n  AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\n  AuthenticationMethods publickey\n" },
+      { path = "/etc/ssh/sshd_config.d/00-catalyst-ops.conf", permissions = "0644", content = "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops\n  AuthenticationMethods publickey\n" },
     ]
   })}"
 
