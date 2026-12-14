@@ -45,6 +45,14 @@ The inventory task updates no database and fetches nothing. A node whose release
 stream in the image gets outcome `Succeeded` with no rule and the message
 `no-profile-for-release`.
 
+The `patch` task runs over SSH with apt or dnf (`playbooks/patch-debian.yml`,
+`playbooks/patch-rhel.yml` run the same commands; a Go test holds them to the runner). On
+apt an update counts as security only from the distribution's own security archives:
+o=Debian with l=Debian-Security, and o=Ubuntu, UbuntuESM or UbuntuESMApps with the
+release's -security, -infra-security or -apps-security archive. Known limit: a vendor
+repository's own security pocket is not classed as security, so its fixes arrive only with
+the classification `all`. dnf reads the vendor's advisory data through `--security`.
+
 ## Task test (the Job shape of SSH mode, no SSH session)
 
 `--task=test --mode=ssh` runs the passive profiles of a test scope against one declared machine.

@@ -14,6 +14,9 @@
 // mode: the session trusts only the pinned host keys, a machine whose identity is not the
 // one of the inventory gives IdentityMismatch and nothing is collected, the scanner runs
 // in a work folder on the machine and the folder is removed before the marker is written.
+// Task patch, in SSH mode, refreshes the package index, applies the updates of the chosen
+// classifications, reboots when a reboot is required and allowed, proves the reboot by the
+// boot marker and runs the health checks from the runner; it leaves no file on the machine.
 // Every task writes a completion marker as its last step; the document says completed
 // only when the marker exists, and a run whose collector did not finish stores nothing.
 package runner
@@ -31,7 +34,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
-// Env holds the places the runner reads and writes. NodeEnv gives those of the image.
+// Env holds the places the runner reads and writes, and the clock of the waits of a
+// patch. NodeEnv gives those of the image.
 type Env struct {
 	HostRoot    string // the file system of the node, mounted read-only
 	WorkDir     string // the memory volume; task files and markers are written here
@@ -44,6 +48,7 @@ type Env struct {
 	Templates   string // the signed Nuclei templates of the image
 	TokenFile   string // SSH mode: the projected service-account token OpenBao logs in with
 	SSHPort     int    // SSH mode: the SSH port of the target; 0 is 22
+	clock       clock  // the clock of the waits of a patch; nil is the wall clock
 }
 
 // The projected service-account token of an SSH-mode Job: the folder the Job mounts it
@@ -80,6 +85,8 @@ const (
 	KindHardeningResults = "hardening-results"
 	FileTestSARIF        = "test.sarif.json"
 	KindTestSARIF        = "test-sarif"
+	FilePatchLog         = "patch.log"
+	KindPatchLog         = "patch-log"
 )
 
 // Messages the runner writes. Each one starts with a fixed word that a reader can match.
@@ -104,6 +111,10 @@ type taskResult struct {
 	hardening *runresult.Hardening
 	test      *runresult.Test
 	facts     *runresult.Document // facts: the host keys, fingerprint and OS read
+	patch     *runresult.Patch    // patch: the counts, written whatever the outcome
+	// storeOnFailure stores the files of a task that failed: a patch that changed the
+	// machine before it failed keeps its patch.log.
+	storeOnFailure bool
 }
 
 func failed(format string, a ...any) taskResult {
@@ -115,8 +126,10 @@ func refused(message string) taskResult {
 }
 
 // Run runs one task and returns its result document. The document says completed only
-// when the task's completion marker exists. Files are stored only for a task that
-// succeeded and completed; a failed store turns the outcome to Failed.
+// when the task's completion marker exists. Files are stored for a task that succeeded, or
+// changed nothing, and completed; a failed store turns that outcome to Failed. A failed
+// task stores its files only when it asks to, as a patch that changed the machine does;
+// a failed store is then added to its message.
 func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 	var t taskResult
 	switch {
@@ -130,6 +143,8 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 		t = inventorySSH(ctx, cfg, env)
 	case cfg.Task == TaskHardening && cfg.Mode == ModeSSH:
 		t = hardeningSSH(ctx, cfg, env)
+	case cfg.Task == TaskPatch && cfg.Mode == ModeSSH:
+		t = patchSSH(ctx, cfg, env)
 	case cfg.Mode != ModeNode, cfg.Task == TaskTest:
 		t = refused(messageNotSupported + "mode " + cfg.Mode)
 	case cfg.Task == TaskInventory:
@@ -139,18 +154,24 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 	default:
 		t = refused(messageNotSupported + "task " + cfg.Task)
 	}
-	doc := runresult.Document{Outcome: t.outcome, Message: t.message}
+	doc := runresult.Document{Outcome: t.outcome, Message: t.message, Patch: t.patch}
 	doc.Completed = markerExists(env, cfg.Task)
-	if t.outcome == runresult.Succeeded && !doc.Completed {
+	done := t.outcome == runresult.Succeeded || t.outcome == runresult.NoChange
+	if done && !doc.Completed {
 		t = taskResult{outcome: runresult.Incomplete, message: "completion-marker-missing"}
 		doc.Outcome, doc.Message = t.outcome, t.message
 	}
-	if t.outcome != runresult.Succeeded {
+	stored := t.outcome == runresult.Succeeded || t.outcome == runresult.NoChange
+	if !stored && !t.storeOnFailure {
 		return doc
 	}
 	evidence, err := store(ctx, cfg, env, t.files)
-	if err != nil {
+	switch {
+	case err != nil && stored:
 		doc.Outcome, doc.Message = runresult.Failed, messageUploadFailed+err.Error()
+		return doc
+	case err != nil:
+		doc.Message += "; " + messageUploadFailed + err.Error()
 		return doc
 	}
 	doc.Evidence = evidence

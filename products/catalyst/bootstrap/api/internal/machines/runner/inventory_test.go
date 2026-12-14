@@ -157,10 +157,12 @@ func TestACancelledRunIsCancelled(t *testing.T) {
 
 func TestOtherModesAndTasksAreRefused(t *testing.T) {
 	env := testEnv(t, nil)
-	ssh := config(TaskPatch, nil)
-	ssh.Mode = ModeSSH
+	other := config(TaskInventory, nil)
+	other.Mode = "winrm"
 	facts := config(TaskFacts, nil)
-	for want, cfg := range map[string]Config{"not-supported: mode ssh": ssh, "not-supported: task facts": facts} {
+	patch := config(TaskPatch, nil)
+	for want, cfg := range map[string]Config{"not-supported: mode winrm": other, "not-supported: task facts": facts,
+		"not-supported: task patch": patch} {
 		doc := Run(context.Background(), cfg, env)
 		if doc.Outcome != runresult.Refused || doc.Message != want || doc.Completed {
 			t.Errorf("got %+v, want Refused %q", doc, want)
