@@ -15,9 +15,9 @@ import (
 )
 
 // The tasks and modes the arguments may name. This version runs the tasks inventory and
-// hardening in node mode and in SSH mode, the task facts in SSH mode, the task test in the
-// Job shape of SSH mode, and the task match, which has no target and no mode; any other
-// valid task or mode gives outcome Refused.
+// hardening in node mode and in SSH mode, the tasks facts and patch in SSH mode, the task
+// test in the Job shape of SSH mode, and the task match, which has no target and no mode;
+// any other valid task or mode gives outcome Refused.
 var (
 	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskPatch, TaskTest, TaskMatch}
 	modes = []string{ModeNode, ModeSSH}
@@ -71,7 +71,13 @@ type Config struct {
 	TestProfiles   []string // test: the profiles of the scope, each once
 	Ports          []int    // test: the destination ports of the scope, each once
 	RequestsPerSec int      // test: the rate limit passed to the tool
-	// SSH mode (facts, inventory, hardening): the address of OpenBao, which
+	// patch: the classifications of the updates applied, each once; the reboot
+	// policy; and the health checks made from the runner after the patch and
+	// again after a reboot.
+	Classifications []string
+	Reboot          string
+	HealthChecks    []HealthCheck
+	// SSH mode (facts, inventory, hardening, patch): the address of OpenBao, which
 	// signs the run's SSH certificate; the host keys pinned on the Machine,
 	// none at its first facts run; and the fingerprint the inventory knows,
 	// nil when it knows none.
@@ -123,7 +129,11 @@ func ParseArgs(args []string) (Config, error) {
 	fs.SetOutput(io.Discard)
 	var c Config
 	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint string
+	var classes, reboot, checks string
 	fs.StringVar(&c.Task, "task", "", "the task: facts, inventory, hardening, patch or test")
+	fs.StringVar(&classes, "classifications", "", "patch: comma-separated classifications, security, bugfix or all; default security")
+	fs.StringVar(&reboot, "reboot", "", "patch: the reboot policy, IfRequired or Never; default IfRequired")
+	fs.StringVar(&checks, "health-checks", "", `patch: the health checks, JSON [{"type":"tcp","port":22}, {"type":"http","port":80,"path":"/","expectStatus":200,"timeout":"5m"}]`)
 	fs.StringVar(&c.OpenBaoAddress, "openbao-address", "", "SSH mode: the address of OpenBao, which signs the SSH certificate")
 	fs.StringVar(&pins, "pinned-host-keys", "", `SSH mode: the pinned host keys, JSON [{"type":"ssh-ed25519","sha256":"SHA256:..."}]; empty: none pinned`)
 	fs.StringVar(&fingerprint, "expected-fingerprint", "", `SSH mode: the fingerprint the inventory knows, JSON {"firmwareUUID":"..."}; empty: none`)
@@ -234,10 +244,15 @@ func ParseArgs(args []string) (Config, error) {
 	} else if profiles != "" || ports != "" || rate != "" {
 		bad("--test-profile, --ports and --requests-per-second belong to the task test")
 	}
-	if c.Task == TaskFacts || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening)) {
+	if c.Task == TaskPatch {
+		parsePatch(&c, classes, reboot, checks, bad)
+	} else if classes != "" || reboot != "" || checks != "" {
+		bad("--classifications, --reboot and --health-checks belong to the task patch")
+	}
+	if c.Task == TaskFacts || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskPatch)) {
 		parseFacts(&c, pins, fingerprint, bad)
 	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {
-		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts and to a scan in SSH mode")
+		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts and to a scan or a patch in SSH mode")
 	}
 	if _, err := CheckEndpoint(c.Evidence.Endpoint); err != nil {
 		bad("--evidence-endpoint %s", err)
@@ -259,6 +274,29 @@ func ParseArgs(args []string) (Config, error) {
 		return Config{}, errors.New(strings.Join(problems, "; "))
 	}
 	return c, nil
+}
+
+// parsePatch reads the flags of the task patch: the classifications default to security
+// and all stands alone; the reboot policy defaults to IfRequired.
+func parsePatch(c *Config, classes, reboot, checks string, bad func(string, ...any)) {
+	c.Classifications = []string{ClassSecurity}
+	if classes != "" {
+		c.Classifications = splitKeys(classes)
+		if len(c.Classifications) == 0 || !eachOnce(c.Classifications, classifications) ||
+			(contains(c.Classifications, ClassAll) && len(c.Classifications) > 1) {
+			bad("--classifications must name security and bugfix, each once, or all alone")
+		}
+	}
+	c.Reboot = RebootIfRequired
+	if reboot != "" {
+		if c.Reboot = reboot; !contains(rebootPolicies, reboot) {
+			bad("--reboot must be one of %s", strings.Join(rebootPolicies, ", "))
+		}
+	}
+	var err error
+	if c.HealthChecks, err = ParseHealthChecks(checks); err != nil {
+		bad("--health-checks %s", err)
+	}
 }
 
 // parseFacts reads the flags of an SSH session: those of the task facts and of a

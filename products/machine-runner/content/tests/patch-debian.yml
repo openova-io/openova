@@ -1,0 +1,144 @@
+---
+# Test of playbooks/patch-debian.yml: runs it against a container with an SSH server
+# whose only package source is a local repository with one fixture package, and asserts
+# that a held package fails the run, that an index whose signature does not verify fails
+# the run, that the update is applied and evidenced when it is not held, that a machine
+# whose boot marker does not change fails the run, and that nothing is left on the target.
+# Each case is its own run of the playbook, from the controller.
+# Run without an inventory, from the content folder:
+#   ansible-playbook tests/patch-debian.yml
+- name: Start the target
+  ansible.builtin.import_playbook: start-target.yml
+  vars:
+    test_name: machine-runner-test-patch-debian
+
+- name: Make the fixture repository
+  hosts: target
+  gather_facts: false
+  become: true
+  vars:
+    ansible_remote_tmp: /tmp
+  tasks:
+    - name: Install ps, build the fixture package in two versions, install the old one and publish the new one
+      ansible.builtin.shell: |
+        set -eu
+        apt-get install -y -q --no-install-recommends procps
+        install -d /srv/fixture /srv/broken
+        for v in 1.0 2.0; do
+          d=/srv/fixture-build/mr-fixture-$v
+          install -d $d/DEBIAN
+          printf 'Package: mr-fixture\nVersion: %s\nArchitecture: all\nMaintainer: test <test@example.org>\nDescription: fixture of the patch test\n' $v > $d/DEBIAN/control
+          dpkg-deb --build $d /srv/fixture-build/mr-fixture_${v}_all.deb
+        done
+        dpkg -i /srv/fixture-build/mr-fixture_1.0_all.deb
+        cd /srv/fixture
+        cp /srv/fixture-build/mr-fixture_2.0_all.deb .
+        f=mr-fixture_2.0_all.deb
+        { dpkg-deb -f $f; echo "Filename: ./$f"; echo "Size: $(stat -c %s $f)"; echo "SHA256: $(sha256sum $f | cut -d' ' -f1)"; echo; } > Packages
+        printf 'Suite: fixture-security\nCodename: fixture-security\nDate: %s\nSHA256:\n %s %s Packages\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)" > Release
+        printf 'not a signed release\n' > /srv/broken/InRelease
+        mv /etc/apt/sources.list.d/debian.sources /srv/debian.sources.off
+        echo 'deb [trusted=yes] file:/srv/fixture ./' > /etc/apt/sources.list.d/fixture.list
+        apt-mark hold mr-fixture
+      changed_when: true
+
+- name: Run the cases
+  hosts: localhost
+  gather_facts: false
+  vars:
+    ansible_remote_tmp: /tmp
+    target: "{{ hostvars['target'] }}"
+    patch_run:
+      - ansible-playbook
+      - -i
+      - "{{ target.test_dir }}/inventory.yml"
+      - "{{ playbook_dir }}/../playbooks/patch-debian.yml"
+      - -e
+  tasks:
+    - name: Write the inventory of the runs
+      ansible.builtin.copy:
+        content: >-
+          {{ {'all': {'hosts': {'target': {
+                'ansible_host': target.ansible_host, 'ansible_port': target.ansible_port | int,
+                'ansible_user': target.ansible_user,
+                'ansible_ssh_private_key_file': target.ansible_ssh_private_key_file,
+                'ansible_ssh_common_args': target.ansible_ssh_common_args,
+                'evidence_dir': target.evidence_dir}}}} | to_nice_yaml }}
+        dest: "{{ target.test_dir }}/inventory.yml"
+        mode: "0600"
+
+    - name: A held package fails the run
+      ansible.builtin.command:
+        argv: "{{ patch_run + [{'classifications': ['all'], 'reboot_policy': 'Never'} | to_json] }}"
+      register: held_run
+      changed_when: false
+      failed_when: >-
+        held_run.rc == 0 or 'still upgradable after the patch' not in held_run.stdout
+        or 'held: mr-fixture' not in held_run.stdout
+
+    - name: Add a source whose release is not signed
+      ansible.builtin.copy:
+        content: "deb file:/srv/broken ./\n"
+        dest: /etc/apt/sources.list.d/broken.list
+        mode: "0644"
+      become: true
+      delegate_to: target
+    - name: An index whose signature does not verify fails the run
+      ansible.builtin.command:
+        argv: "{{ patch_run + [{'classifications': ['all'], 'reboot_policy': 'Never'} | to_json] }}"
+      register: broken_run
+      changed_when: false
+      failed_when: broken_run.rc == 0 or 'the package index could not be read' not in broken_run.stdout
+    - name: Remove the source whose release is not signed, release the hold and require a reboot
+      ansible.builtin.shell: |
+        set -eu
+        rm -f /etc/apt/sources.list.d/broken.list
+        apt-mark unhold mr-fixture
+        touch /var/run/reboot-required
+      changed_when: true
+      become: true
+      delegate_to: target
+
+    - name: The update is applied and a required reboot is left to the policy Never
+      ansible.builtin.command:
+        argv: >-
+          {{ patch_run + [{'classifications': ['all'], 'reboot_policy': 'Never',
+             'health_checks': [{'type': 'tcp', 'port': target.ansible_port | int, 'timeout': '30s'}]} | to_json] }}
+      register: applied_run
+      changed_when: true
+    - name: Read the installed version
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, -f, "${Version}", mr-fixture]
+      register: version
+      changed_when: false
+      delegate_to: target
+    - name: Verify the update, patch.log and the marker
+      ansible.builtin.assert:
+        that:
+          - version.stdout == '2.0'
+          - "'# changed packages (1): mr-fixture:all' in lookup('file', target.evidence_dir + '/patch.log')"
+          - >-
+            "'systemctl' 'reboot'" not in lookup('file', target.evidence_dir + '/patch.log')
+          - "'# health checks after the patch: 1 passed' in lookup('file', target.evidence_dir + '/patch.log')"
+          - lookup('file', target.evidence_dir + '/patch.completed') == 'patch'
+
+    - name: Put a systemctl that does not reboot first on the path
+      ansible.builtin.copy:
+        content: "#!/bin/sh\nexit 0\n"
+        dest: /usr/local/sbin/systemctl
+        mode: "0755"
+      become: true
+      delegate_to: target
+    - name: A machine whose boot marker does not change fails the run
+      ansible.builtin.command:
+        argv: "{{ patch_run + [{'reboot_timeout': '30'} | to_json] }}"
+      register: unchanged_run
+      changed_when: false
+      failed_when: >-
+        unchanged_run.rc == 0
+        or 'the boot marker of the machine did not change within 30s' not in unchanged_run.stdout
+
+- name: Check the target
+  ansible.builtin.import_playbook: check-target.yml
+  vars:
+    test_name: machine-runner-test-patch-debian

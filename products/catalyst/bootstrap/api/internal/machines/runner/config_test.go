@@ -92,7 +92,7 @@ func TestParseArgsRefusesWhatIsNotWellFormed(t *testing.T) {
 		"a release that is not exact":     {hardening("--content-release=0.1"), "--content-release must be"},
 		"a disabled rule that is no rule": {hardening("--disabled-rules=accounts_tmout"), `"accounts_tmout" is not an XCCDF rule identifier`},
 		"a profile on an inventory run":   {nodeArgs(TaskInventory, "--profile-id=xccdf_org.ssgproject.content_profile_p"), "belong to the task hardening"},
-		"an unknown flag":                 {nodeArgs(TaskInventory, "--reboot=true"), "flag provided but not defined"},
+		"an unknown flag":                 {nodeArgs(TaskInventory, "--reboot-now=true"), "flag provided but not defined"},
 		"a stray argument":                {nodeArgs(TaskInventory, "extra"), `unexpected argument "extra"`},
 	}
 	for name, c := range cases {

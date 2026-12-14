@@ -10,6 +10,7 @@ import (
 )
 
 func full() Document {
+	passed := true
 	return Document{
 		Outcome:     Succeeded,
 		HostKeys:    []HostKey{{Type: "ssh-ed25519", SHA256: strings.Repeat("a", 43)}},
@@ -17,7 +18,7 @@ func full() Document {
 		OS:          &OS{Family: "ubuntu", Version: "24.04", Arch: "x86_64", Kernel: "6.8.0-48-generic"},
 		Evidence:    []Evidence{{Kind: "sbom", Key: "acme/ledger-db-1/scan-1/sbom.cdx.json", SHA256: strings.Repeat("b", 64)}},
 		Hardening:   &Hardening{ProfileID: "p", ContentRelease: "0.1.82", Pass: 3, ResultsKey: "k"},
-		Patch:       &Patch{PackagesChanged: 2, HealthChecksPassed: true},
+		Patch:       &Patch{PackagesChanged: 2, HealthChecksPassed: &passed},
 		Test:        &Test{Findings: 1, ResultsKey: "t"},
 		Completed:   true,
 	}

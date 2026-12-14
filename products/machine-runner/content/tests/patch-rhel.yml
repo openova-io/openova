@@ -1,0 +1,119 @@
+---
+# Test of playbooks/patch-rhel.yml: runs it against a RHEL-family container with an SSH
+# server whose only package source is a local repository with one fixture package, and
+# asserts that an excluded package fails the run, that a source whose metadata cannot
+# be fetched fails the run, that the update is applied and evidenced when it is not
+# excluded, and that nothing is left on the target. Each case is its own run of the
+# playbook, from the controller. The reboot path is tested on Debian (tests/patch-debian.yml):
+# dnf needs-restarting reads the boot time of the core packages, which a container
+# cannot change.
+# Run without an inventory, from the content folder, with a RHEL-family image:
+#   ansible-playbook tests/patch-rhel.yml -e target_image=<image>@sha256:<digest>
+- name: Start the target
+  ansible.builtin.import_playbook: start-target.yml
+  vars:
+    test_name: machine-runner-test-patch-rhel
+
+- name: Make the fixture repository
+  hosts: target
+  gather_facts: false
+  become: true
+  vars:
+    ansible_remote_tmp: /tmp
+  tasks:
+    - name: Install the tools, build the fixture package in two versions, install the old one and publish the new one
+      ansible.builtin.shell: |
+        set -eu
+        dnf install -y -q procps-ng dnf-plugins-core rpm-build createrepo_c
+        install -d /srv/rpmbuild/SPECS /srv/fixture /srv/repos.off
+        printf 'Name: mr-fixture\nVersion: %%{v}\nRelease: 1\nSummary: fixture of the patch test\nLicense: MIT\nBuildArch: noarch\n%%description\nfixture of the patch test\n%%files\n' > /srv/rpmbuild/SPECS/mr-fixture.spec
+        for v in 1.0 2.0; do
+          rpmbuild -bb --quiet --define "_topdir /srv/rpmbuild" --define "v $v" /srv/rpmbuild/SPECS/mr-fixture.spec
+        done
+        rpm -i /srv/rpmbuild/RPMS/noarch/mr-fixture-1.0-1.noarch.rpm
+        cp /srv/rpmbuild/RPMS/noarch/mr-fixture-2.0-1.noarch.rpm /srv/fixture/
+        createrepo_c -q /srv/fixture
+        mv /etc/yum.repos.d/*.repo /srv/repos.off/
+        printf '[fixture]\nname=fixture\nbaseurl=file:///srv/fixture\ngpgcheck=0\nenabled=1\nexclude=mr-fixture\n' > /etc/yum.repos.d/fixture.repo
+      changed_when: true
+
+- name: Run the cases
+  hosts: localhost
+  gather_facts: false
+  vars:
+    ansible_remote_tmp: /tmp
+    target: "{{ hostvars['target'] }}"
+    patch_run:
+      - ansible-playbook
+      - -i
+      - "{{ target.test_dir }}/inventory.yml"
+      - "{{ playbook_dir }}/../playbooks/patch-rhel.yml"
+      - -e
+  tasks:
+    - name: Write the inventory of the runs
+      ansible.builtin.copy:
+        content: >-
+          {{ {'all': {'hosts': {'target': {
+                'ansible_host': target.ansible_host, 'ansible_port': target.ansible_port | int,
+                'ansible_user': target.ansible_user,
+                'ansible_ssh_private_key_file': target.ansible_ssh_private_key_file,
+                'ansible_ssh_common_args': target.ansible_ssh_common_args,
+                'evidence_dir': target.evidence_dir}}}} | to_nice_yaml }}
+        dest: "{{ target.test_dir }}/inventory.yml"
+        mode: "0600"
+
+    - name: An excluded package fails the run
+      ansible.builtin.command:
+        argv: "{{ patch_run + [{'classifications': ['all'], 'reboot_policy': 'Never'} | to_json] }}"
+      register: excluded_run
+      changed_when: false
+      failed_when: >-
+        excluded_run.rc == 0
+        or '1 packages are still upgradable after the patch: mr-fixture.noarch' not in excluded_run.stdout
+
+    - name: Add a source whose metadata cannot be fetched
+      ansible.builtin.copy:
+        content: "[missing]\nname=missing\nbaseurl=file:///srv/missing\ngpgcheck=0\nenabled=1\n"
+        dest: /etc/yum.repos.d/missing.repo
+        mode: "0644"
+      become: true
+      delegate_to: target
+    - name: A source whose metadata cannot be fetched fails the run
+      ansible.builtin.command:
+        argv: "{{ patch_run + [{'classifications': ['all'], 'reboot_policy': 'Never'} | to_json] }}"
+      register: missing_run
+      changed_when: false
+      failed_when: missing_run.rc == 0 or 'the package index could not be read' not in missing_run.stdout
+    - name: Remove the source whose metadata cannot be fetched and the exclusion
+      ansible.builtin.shell: |
+        set -eu
+        rm -f /etc/yum.repos.d/missing.repo
+        sed -i '/^exclude=/d' /etc/yum.repos.d/fixture.repo
+      changed_when: true
+      become: true
+      delegate_to: target
+
+    - name: The update is applied
+      ansible.builtin.command:
+        argv: >-
+          {{ patch_run + [{'classifications': ['all'], 'reboot_policy': 'Never',
+             'health_checks': [{'type': 'tcp', 'port': target.ansible_port | int, 'timeout': '30s'}]} | to_json] }}
+      changed_when: true
+    - name: Read the installed version
+      ansible.builtin.command:
+        argv: [rpm, -q, --qf, "%{VERSION}", mr-fixture]
+      register: version
+      changed_when: false
+      delegate_to: target
+    - name: Verify the update, patch.log and the marker
+      ansible.builtin.assert:
+        that:
+          - version.stdout == '2.0'
+          - "'# changed packages (1): mr-fixture.noarch' in lookup('file', target.evidence_dir + '/patch.log')"
+          - "'# health checks after the patch: 1 passed' in lookup('file', target.evidence_dir + '/patch.log')"
+          - lookup('file', target.evidence_dir + '/patch.completed') == 'patch'
+
+- name: Check the target
+  ansible.builtin.import_playbook: check-target.yml
+  vars:
+    test_name: machine-runner-test-patch-rhel
