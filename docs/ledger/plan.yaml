@@ -32328,7 +32328,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run 'Rebuild' ./internal/suite)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(RebuildCheck_RebuildsTheLiveObjectsFromTheBundles|RebuildCheck_Fails|RebuildSubstitute|RebuildPlace|RebuildRepo|RebuildCheck_Registered) ')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: TestRebuildCheck_Fails/')\" = 43 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run 'Rebuild' ./internal/suite)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(RebuildCheck_RebuildsTheLiveObjectsFromTheBundles|RebuildCheck_Fails|RebuildSubstitute|RebuildPlace|RebuildRepo|RebuildCheck_Registered) ')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: TestRebuildCheck_Fails/')\" = 48 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
     run: "test \"$(yq '.checks[] | select(.id == \"CTL-G08\") | .implementation' docs/ledger/gates.yaml)\" = tests/acceptance/sovereign/internal/suite/check_ctl_rebuild_from_git.go && test \"$(grep -c -x -F '### 2.23 Rebuild-from-Git drill (CTL-610, gate check CTL-G08)' docs/RUNBOOKS.md)\" = 1 && test \"$(grep -c -F '| CTL-G08 Git survives the cluster | `check_ctl_rebuild_from_git.go` |' tests/acceptance/sovereign/README.md)\" = 1"
   rollback: revert
