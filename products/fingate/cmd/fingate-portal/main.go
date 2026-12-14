@@ -43,6 +43,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -56,9 +57,11 @@ import (
 
 const stopGrace = 10 * time.Second
 
-// database is the portal's table.
+// database is the portal's table, and the relay's delivery log the bank-admin screens replay.
 type database interface {
 	portal.Requests
+	portal.Decisions
+	portal.Deliveries
 	Ping(ctx context.Context) error
 	Close()
 }
@@ -109,6 +112,10 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	issuerCAFile := fset.String("issuer-ca-file", "", "the PEM file of the authorities trusted for --jwks-url; default the system's")
 	clientID := fset.String("client-id", "fingate-portal", "the realm's public client the screens sign in with; tokens must name it as audience")
 	trialURL := fset.String("trial-url", "", "the https address the trial console sends requests to; default none")
+	platformURL := fset.String("platform-url", "", "the https address of the platform console, whose Application route the portal passes the bank-admin screens' reads and commits to; default none: the screens are off")
+	sovereign := fset.String("sovereign", "", "the Sovereign of the bp-fingate Application; required with --platform-url")
+	application := fset.String("application", "", "the bp-fingate Application whose parameters hold the partners; required with --platform-url")
+	namespace := fset.String("namespace", "", "the namespace of the bp-fingate Application; required with --platform-url")
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -124,12 +131,19 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 			missing = append(missing, "--"+f.name)
 		}
 	}
+	admin := []string{*platformURL, *sovereign, *application, *namespace}
+	if slices.Contains(admin, "") && slices.ContainsFunc(admin, func(v string) bool { return v != "" }) {
+		missing = append(missing, "--platform-url, --sovereign, --application and --namespace together")
+	}
 	if len(missing) > 0 {
 		return usage(fmt.Errorf("required: %s", strings.Join(missing, ", ")))
 	}
 	checks := []struct{ name, value string }{{"issuer", *issuer}, {"jwks-url", *jwksURL}}
 	if *trialURL != "" {
 		checks = append(checks, struct{ name, value string }{"trial-url", *trialURL})
+	}
+	if *platformURL != "" {
+		checks = append(checks, struct{ name, value string }{"platform-url", *platformURL})
 	}
 	for _, f := range checks {
 		if err := httpsAddress(f.name, f.value); err != nil {
@@ -206,7 +220,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	healthSrv := &http.Server{Handler: health, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog}
 	apiSrv := &http.Server{ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog,
 		Handler: portal.Handler(portal.Config{Catalogue: catalogue, Requests: db, Verifier: checker, Issuer: *issuer,
-			ClientID: *clientID, TrialURL: *trialURL, UI: screens})}
+			ClientID: *clientID, TrialURL: *trialURL, UI: screens,
+			Admin: portal.AdminConfig{PlatformURL: *platformURL, Sovereign: *sovereign, Application: *application,
+				Namespace: *namespace, Decisions: db, Deliveries: db}})}
 	served := make(chan error, 2)
 	go func() { served <- healthSrv.Serve(healthLis) }()
 	go func() { served <- apiSrv.Serve(apiLis) }()

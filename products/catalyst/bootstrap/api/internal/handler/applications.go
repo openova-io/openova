@@ -1393,6 +1393,10 @@ func (h *Handler) HandleApplicationGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	if r.URL.Query().Get("committed") == "true" { // the file in Git, not the cluster; its blob is the ETag (PRD-702)
+		intent.WriteCommitted(r.Context(), w, h.appIntent, ns, name)
+		return
+	}
 	obj, getErr := getApplicationCR(r.Context(), client, name, ns)
 	if getErr != nil {
 		if apierrors.IsNotFound(getErr) {

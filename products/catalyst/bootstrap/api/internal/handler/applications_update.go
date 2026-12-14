@@ -577,25 +577,21 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// CTL-162 — the edit is committed to the Application's file (a live one with
-	// no file is adopted first); Flux applies it.
+	// CTL-162 — the edit is committed to the Application's file (a live one with none is adopted first); Flux applies it.
 	if !intent.PlatformOwned(cur) {
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
 		var out intent.Outcome
+		var committed *unstructured.Unstructured // the file as committed: both answers carry its parameters
 		if err == nil {
 			out, err = intent.UpdateApplication(r.Context(), d, cur.GetNamespace(), cur.GetName(), strings.Trim(r.Header.Get("If-Match"), `" `),
-				func(f *unstructured.Unstructured) error { applicationUpdatePatch(f, body); return nil }, intentAuthor(r.Context()), gitwrite.ViaAPI)
+				func(f *unstructured.Unstructured) error { applicationUpdatePatch(f, body); committed = f; return nil }, intentAuthor(r.Context()), gitwrite.ViaAPI)
 		}
 		if err != nil {
 			h.log.Warn("application update: commit failed", "depId", depID, "name", name, "err", err)
 			intent.WriteRefusal(w, err)
 			return
 		}
-		var answer any // nil: not applied yet, 202
-		if updated := intent.Object(d, out); updated != nil {
-			answer = applicationUpdateAnswer(updated)
-		}
-		intent.Answer(w, out, intent.TenantRepo(cur.GetNamespace()), http.StatusOK, answer)
+		intent.AnswerUpdate(w, d, out, cur.GetNamespace(), committed, applicationUpdateAnswer)
 		return
 	}
 	// The platform's own: a chart-seeded Application commits its placement to Git
