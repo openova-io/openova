@@ -53,7 +53,7 @@ sovereign:
   # listener is now plain :443 (hostNetwork is OFF, so cilium-envoy never does a
   # privileged host bind and the old high-NodePort :30443 workaround is gone).
   # No in-cluster ClusterIP rewrite, no coredns-custom registry-local.server
-  # block, no :30443 append — in a segregated DMZ/RTZ multi-cluster topology an
+  # block, no :30443 append — in a segregated multi-cluster topology an
   # in-cluster ClusterIP does not route across clusters, so the external routable
   # host on :443 is the only correct target for both source-controller and the
   # step-06 Phase-3a probe.
@@ -63,7 +63,7 @@ sovereign:
   giteaPublicURL: "https://gitea.example.local"
 
 # ── plane-isolation carve-out for the cutover Job namespace ───────────
-# (#3821 mgmt-era, Refs #3379 #3642; #4325 de-vcluster update, Refs #4291 #4293)
+# (Refs #4325 #4291 #4293)
 #
 # The cutover step Jobs are stamped by catalyst-api into THIS chart's
 # release namespace (`.Release.Namespace`, the `catalyst` ns). Several
@@ -72,7 +72,7 @@ sovereign:
 #   - step 02/03 (harbor-projects/prewarm) -> harbor-core.harbor.svc
 #   - step 09 (gitea-token-mint)           -> gitea-http.gitea.svc
 #
-# Post-#4325 the platform planes are first-class HOST namespaces
+# The platform planes are first-class HOST namespaces
 # (gitea / harbor / openbao), each carrying a per-component default-deny
 # CiliumNetworkPolicy from bp-plane-isolation (slot 26b). Those allow-lists
 # admit `catalyst-system`, `flux-system`, `cnpg-system`,
@@ -80,36 +80,30 @@ sovereign:
 # dial from the `catalyst` ns into a plane namespace is dropped at the
 # Cilium policy verdict and the cutover wedges at step 01/02/03/09 with
 # `watch Job catalyst/cutover-gitea-mirror-...: context deadline exceeded`.
-# (Pre-#4325 the same wedge had a different owner — bp-mgmt-vcluster's
-# `-isolation` NetworkPolicy on the single `mgmt` mirror namespace, #3821.)
 #
-# These chart-owned NetworkPolicies are PURELY ADDITIVE (Cilium unions
-# every NetworkPolicy + CiliumNetworkPolicy selecting an endpoint — same
-# additive idiom bp-mgmt-vcluster #3817 uses for its gateway-ingress CNP)
-# so they open `catalyst -> <plane>` ingress WITHOUT editing
-# bp-plane-isolation / bp-mgmt-vcluster (owned separately). The canonical
+# These chart-owned CiliumNetworkPolicies are PURELY ADDITIVE (Cilium unions
+# every NetworkPolicy + CiliumNetworkPolicy selecting an endpoint) so they
+# open `catalyst -> <plane>` ingress WITHOUT editing bp-plane-isolation
+# (owned separately). The canonical
 # complement is to add `catalyst` to each plane's bp-plane-isolation
 # allowIngressFrom; carrying the carve-out here makes the cutover
 # self-contained regardless of who owns the plane policy.
 #
 # Disable on a Sovereign with NO plane-isolation NetworkPolicies by setting
 # enabled: false.
-mgmtIsolationCarveOut:
+#
+# The former value name `mgmtIsolationCarveOut` (same fields, plus its single
+# `mgmtNamespace` folded into the set) is still read for one release as an
+# alias; each field an overlay sets under it wins over this block. It has no
+# default here, so only an overlay can set it.
+platformIsolationCarveOut:
   enabled: true
-  # Plane host namespaces the cutover Jobs dial. Post-#4325 the planes are
-  # native host namespaces; gitea/harbor/openbao are the apps steps
-  # 01/02/03/09 reach. A pre-#4325 (mgmt-vCluster) Sovereign overrides this
-  # to `[mgmt]` (the single ExternalName-mirror namespace) — or just sets
-  # the legacy `mgmtNamespace` below, which is folded into this set.
+  # Plane host namespaces the cutover Jobs dial: gitea/harbor/openbao are the
+  # apps steps 01/02/03/09 reach.
   targetNamespaces:
     - gitea
     - harbor
     - openbao
-  # Legacy single mgmt host namespace (pre-#4325 topology). Empty by default
-  # post-de-vcluster (mgmt is no longer a namespace). When non-empty it is
-  # ADDED to targetNamespaces, so an operator overlay that only flips this
-  # value still opens the path. Backward-compatible with #3821 overlays.
-  mgmtNamespace: ""
 
 # Upstream openova-io read-only public clone — the source for cutover
 # step 01. Step-1 calls Gitea's /repos/migrate API with mirror=true so
@@ -199,8 +193,8 @@ gitea:
 # reads `gitea-admin-secret` via a Kubernetes `secretKeyRef`. A secretKeyRef
 # resolves ONLY in the Pod's own namespace — there is no cross-namespace
 # form. bp-gitea creates `gitea-admin-secret` in the `gitea` namespace (and
-# the #3811 bp-catalyst-platform bridge also publishes a plain copy there
-# after #3642 moved gitea into the mgmt vCluster), so on a fresh prov the
+# the #3811 bp-catalyst-platform bridge also publishes a plain copy there),
+# so on a fresh prov the
 # secret is ABSENT from `catalyst` → the first step Job that references it
 # (or its stamping) fails `secret "gitea-admin-secret" not found`. Prior
 # walks hand-bridged a `kubectl apply` copy into `catalyst`; this block makes

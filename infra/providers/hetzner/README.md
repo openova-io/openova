@@ -27,7 +27,7 @@ After Phase 0, the cluster's Flux pulls `clusters/<sovereign_fqdn>/` from the pu
 
 ## Network
 
-**Per [`docs/DOD.md`](../../../docs/DOD.md) A2 (founder ruling 2026-05-15): every region has its OWN `hcloud_network`. Provider private networks NEVER span regions — inter-region traffic flows exclusively over Cilium WireGuard (UDP 51871) on each region's public IP through the DMZ vCluster.**
+**Per [`docs/DOD.md`](../../../docs/DOD.md) A2 (founder ruling 2026-05-15): every region has its OWN `hcloud_network`. Provider private networks NEVER span regions — inter-region traffic flows exclusively over Cilium WireGuard (UDP 51871) on each region's public IP.**
 
 This is the same rule whether the secondary region is Hetzner, AWS, or Huawei (DoD A6). The Hetzner module is provider-mix-friendly: a sister-provider module owns its own regions, and the inter-region link sits ABOVE the provider layer.
 
@@ -43,10 +43,10 @@ Every region's Network carries an identical `/16` and `/24`:
 | `10.0.1.10` .. `10.0.1.<10+worker_count-1>` | Workers in that region. |
 | `10.0.1.254` | LB anchor (pinned via `hcloud_load_balancer_network.ip`). |
 
-### Phase-2 topology (DMZ-WG over public IPs)
+### Phase-2 topology (WireGuard over public IPs)
 
 ```
-                ┌────────────── DMZ WireGuard mesh (UDP 51871, public IPs) ──────────────┐
+                ┌──────────────── WireGuard mesh (UDP 51871, public IPs) ────────────────┐
                 │                                                                         │
    ┌────────────┴────────────┐    ┌─────────────────────────┐    ┌──────────────────────┐
    │ Region: primary (nbg1)  │    │ Region: fsn1-1 (fsn1)   │    │ Region: hel1-2 (hel1)│
@@ -65,7 +65,7 @@ Every region's Network carries an identical `/16` and `/24`:
    │   10.96.0.0/16          │    │   10.97.0.0/16          │    │   10.98.0.0/16       │
    │                         │    │                         │    │                      │
    │     ┌───────────────┐   │    │     ┌───────────────┐   │    │     ┌─────────────┐  │
-   │     │ DMZ vCluster  │◀──┼────┼────▶│ DMZ vCluster  │◀──┼────┼────▶│ DMZ vCluster│  │
+   │     │ Cilium WG     │◀──┼────┼────▶│ Cilium WG     │◀──┼────┼────▶│ Cilium WG   │  │
    │     └───────────────┘   │    │     └───────────────┘   │    │     └─────────────┘  │
    └─────────────────────────┘    └─────────────────────────┘    └──────────────────────┘
        │                              │                              │
@@ -73,7 +73,7 @@ Every region's Network carries an identical `/16` and `/24`:
               public IPs only, never NodePort (DoD A3+A5)
 ```
 
-The arrows between DMZ vClusters are WireGuard tunnels carried over each region's public IPv4 + UDP 51871. The provider's internal cross-region routing fabric is **never** in the path — even when all three regions are Hetzner.
+The arrows between the regions are WireGuard tunnels carried over each region's public IPv4 + UDP 51871. The provider's internal cross-region routing fabric is **never** in the path — even when all three regions are Hetzner.
 
 ### Per-region k3s CIDRs (DoD gate D11)
 
@@ -91,9 +91,9 @@ The flags `--cluster-cidr` and `--service-cidr` are threaded into the k3s instal
 
 ---
 
-## Multi-region wiring (slice G1, EPIC-0 #1095 → DMZ-WG refactor 2026-05-15)
+## Multi-region wiring (slice G1, EPIC-0 #1095 → WireGuard refactor 2026-05-15)
 
-The module accepts a `var.regions[]` list-of-objects payload that captures the wizard's per-region sizing. Slice G1 wires every entry in that list end-to-end; the 2026-05-15 DMZ-WG refactor replaced the shared-network model with one Network per region.
+The module accepts a `var.regions[]` list-of-objects payload that captures the wizard's per-region sizing. Slice G1 wires every entry in that list end-to-end; the 2026-05-15 WireGuard refactor replaced the shared-network model with one Network per region.
 
 | `var.regions[i]` | Realised by | Notes |
 |---|---|---|
@@ -104,7 +104,7 @@ The module accepts a `var.regions[]` list-of-objects payload that captures the w
 
 ### EPIC-6 (#1101) example: 3-region Continuum DR shape
 
-Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EPIC-6 demo brings up one mgmt cluster + two data-plane clusters with Cilium ClusterMesh between them. Slice G1 provisions the cloud substrate; slice G3 wires ClusterMesh.
+Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EPIC-6 demo brings up one management cluster + two data-plane clusters with Cilium ClusterMesh between them. Slice G1 provisions the cloud substrate; slice G3 wires ClusterMesh.
 
 ```jsonc
 {
@@ -124,7 +124,7 @@ Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EP
   "worker_count":       1,
 
   // Per-region payload — slice G1 wires every entry in this list.
-  // regions[0] = mgmt (Nuremberg), regions[1] = fsn data plane (Falkenstein),
+  // regions[0] = management (Nuremberg), regions[1] = fsn data plane (Falkenstein),
   // regions[2] = hel data plane (Helsinki) per the EPIC-6 §3.8 cluster table.
   "regions": [
     { "provider": "hetzner", "cloudRegion": "nbg1", "controlPlaneSize": "cpx32", "workerSize": "cpx32", "workerCount": 1 },
@@ -145,8 +145,8 @@ Outputs after `tofu apply`:
 
 | Output | Shape | EPIC-6 example value |
 |---|---|---|
-| `control_plane_ip` | string | `203.0.113.10` (mgmt CP, Nuremberg) |
-| `load_balancer_ip` | string | `203.0.113.11` (mgmt LB, Nuremberg) |
+| `control_plane_ip` | string | `203.0.113.10` (management CP, Nuremberg) |
+| `load_balancer_ip` | string | `203.0.113.11` (management LB, Nuremberg) |
 | `secondary_region_keys` | `list(string)` | `["fsn1-1", "hel1-2"]` |
 | `control_plane_ips_by_region` | `map(string)` | `{"fsn1-1": "203.0.113.20", "hel1-2": "203.0.113.30"}` |
 | `load_balancer_ips_by_region` | `map(string)` | `{"fsn1-1": "203.0.113.21", "hel1-2": "203.0.113.31"}` |
@@ -161,7 +161,7 @@ The catalyst-api joins `secondary_region_keys` with `Request.Regions[1+]` to pro
 
 ### Resource address contract
 
-The 2026-05-15 DMZ-WG refactor introduced one Network per region (replacing the singleton `hcloud_network.main` and the slice-G1 secondary overlay) — pre-2026-05-15 Sovereigns will recreate the network on the next apply per the DoD cycle protocol.
+The 2026-05-15 WireGuard refactor introduced one Network per region (replacing the singleton `hcloud_network.main` and the slice-G1 secondary overlay) — pre-2026-05-15 Sovereigns will recreate the network on the next apply per the DoD cycle protocol.
 
 Per-region resources (keyed by `for_each` on `toset(local.all_region_keys)`; the primary key is the literal string `"primary"`, secondary keys follow the slice-G1 `{cloudRegion}-{index}` shape):
 
@@ -247,7 +247,7 @@ If Hetzner ever opens cpx21/cpx31 ordering in EU DCs (re-probe with the script a
 
 ## Sizing rationale — why `cpx32 × 3` is the default (issue #733)
 
-`docs/ARCHITECTURE.md` §7.1 sets the RAM budget for a Catalyst-only mgt cluster at **~11.3 GB**, and §7.4 adds **~8.8 GB** for per-host-cluster infrastructure that runs on every host cluster including mgt (Cilium, Flux, Crossplane, cert-manager, ESO, Kyverno, Trivy Operator, Falco, Harbor, SeaweedFS, Velero, plus small operators).
+`docs/ARCHITECTURE.md` §7.1 sets the RAM budget for a Catalyst-only management cluster at **~11.3 GB**, and §7.4 adds **~8.8 GB** for per-host-cluster infrastructure that runs on every host cluster including the management cluster (Cilium, Flux, Crossplane, cert-manager, ESO, Kyverno, Trivy Operator, Falco, Harbor, SeaweedFS, Velero, plus small operators).
 
 The total Sovereign footprint is **~20 GB RAM, ~10 vCPU minimum**. There are two ways to land that:
 

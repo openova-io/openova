@@ -67,8 +67,8 @@ spec:
     ignoreFailures: true
   # G2 (Refs #2574, 2026-05-29): primary-only HR — bp-self-sovereign-
   # cutover installs the per-Sovereign cutover orchestration on the
-  # primary CP only (cutoverComplete state lives on the mothership-side
-  # MGMT vCluster). Secondary CPs MUST NOT run cutover.
+  # primary CP only (cutoverComplete state lives on the mothership side).
+  # Secondary CPs MUST NOT run cutover.
   suspend: ${SECONDARY_HR_SUSPEND:=false}
   interval: 15m
   releaseName: self-sovereign-cutover
@@ -85,7 +85,6 @@ spec:
     # PodSpec ConfigMaps reference real Services. The chart itself is
     # dormant so an early apply is benign — but operator workflow
     # ordering puts cutover after these two come up.
-    # G92.3 #2662 (2026-06-01): both HRs moved to host ns `mgmt`.
     - name: bp-gitea
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
     - name: bp-harbor
@@ -254,7 +253,7 @@ spec:
       #   harbor.openova.io (cloud-init writes those two; harbor.<sov
       #   -fqdn> is a per-Sovereign coordinate that doesn't exist at
       #   bake time). Manually fixed on omantel 2026-05-10 (session
-      #   5c468708) — bp-guacamole / bp-netbird / bp-dmz-vcluster all
+      #   5c468708) — bp-guacamole / bp-netbird all
       #   stuck Reconciling until `kubectl patch secret ghcr-pull` was
       #   run by hand. 0.1.24 codifies that patch as Phase-0 of Step-06
       #   so the next fresh `tofu apply` comes up GREEN with zero
@@ -382,10 +381,10 @@ spec:
       # HelmReleases' `image.repository` from
       # `harbor.openova.io/proxy-ghcr/loft-sh/vcluster` to
       # `harbor.<SOVEREIGN_FQDN>/proxy-ghcr/loft-sh/vcluster` so
-      # MGMT/RTZ/DMZ vCluster control-plane Pods pull from the
+      # the plane vCluster control-plane Pods pull from the
       # Sovereign-local Harbor mirror post-cutover. Without this step
       # the chart's own comment promise at
-      # `platform/bp-mgmt-vcluster/chart/values.yaml:77-79` was unmet
+      # the plane vCluster chart's values.yaml was unmet
       # — vCluster Pods kept pulling from `harbor.openova.io`, a direct
       # violation of Principle #11 (no tether to harbor.openova.io
       # after handover). Step 04 (containerd registries.yaml pivot)
@@ -489,7 +488,7 @@ spec:
       # demands); FIX writes the manifest to a writable /work emptyDir so it is
       # genuinely applied. (6) Step-10 vcluster-registry-pivot residual FATAL —
       # its Phase-1c self-check found the un-pivoted spec.values.global.
-      # registryMirror: harbor.openova.io in 4 HRs (mgmt/rtz/dmz-vcluster +
+      # registryMirror: harbor.openova.io in 4 HRs (the plane vcluster HRs +
       # sso-bridge) → BackoffLimitExceeded; FIX adds Phase-1d (live-patch
       # registryMirror host → harbor.<fqdn>) + Phase-2c (persist to the 4 Gitea
       # overlays). Paired catalyst-api change: operator POST /cutover/start now
@@ -560,22 +559,14 @@ spec:
       # swallows its NotReady as baseline noise — hw150 declared cutoverComplete while the
       # customer path was dead, PRINCIPLES A1/A2); step-09 mint stamps the token-source
       # annotation on the no-op path too. Refs #3689 #3379.
-      # 0.1.76 — #3821 (Refs #3379 #3642): NEW template 00-mgmt-isolation-carveout.yaml
-      # ships an ADDITIVE NetworkPolicy in the `mgmt` namespace allowing ingress from the
-      # cutover Job namespace (`catalyst`). After the #3642 host->mgmt move, gitea/harbor/
-      # openbao live inside the mgmt vCluster behind bp-mgmt-vcluster's default-deny
-      # `-isolation` netpol whose allow-list has `catalyst-system` but NOT `catalyst`, so
-      # every cutover Job's dial timed out and the cutover wedged at step-01 (gitea-mirror)
-      # on hw165. Purely additive (Cilium unions policies) — opens the path without editing
-      # bp-mgmt-vcluster. mgmtIsolationCarveOut.{enabled,mgmtNamespace} (default enabled,mgmt).
       # 0.1.80 (#4325 de-vcluster, Refs #3379 #4291 #4293): the platform planes are no
       # longer vClusters — gitea/harbor/openbao are native HOST namespaces, each behind a
       # per-component bp-plane-isolation default-deny CNP (slot 26b) whose allow-list still
-      # OMITS `catalyst`. The single `catalyst -> mgmt` carve-out went INERT (mgmt ns gone)
+      # OMITS `catalyst`. The single carve-out went INERT
       # → the SAME step-01/02/03/09 wedge regressed, now owned by bp-plane-isolation. The
       # carve-out now emits one additive allow-ingress NetworkPolicy per plane ns it dials
       # (mgmtIsolationCarveOut.targetNamespaces, default [gitea,harbor,openbao]). Step-10's
-      # bp-{mgmt,rtz,dmz}-vcluster HR pivots + slot 54/58/59 git-edits are skip-if-absent so
+      # plane vcluster HR pivots + slot 54/58/59 git-edits are skip-if-absent so
       # the retired plane HRs/slots no-op cleanly (no false residual-tether FATAL).
       # 0.1.77 (#3944, Refs #3379 #3642 #3927): step-03 harbor-prewarm's skopeo
       # copies (Phase A images + Phase A2 charts) gain `--command-timeout`
@@ -594,7 +585,7 @@ spec:
       # was stranded in the legacy else-branch → assertion-only hold).
       # 0.1.80 (#4325 de-vcluster fallout, Refs #3379 #4291 #4293): plane-isolation
       # carve-out emits per-plane-ns allow-ingress NetworkPolicies (gitea/harbor/
-      # openbao) instead of one dead `catalyst -> mgmt` policy — unwedges step-01/
+      # openbao) instead of one dead single-namespace policy — unwedges step-01/
       # 02/03/09 on a de-vclustered Sovereign whose planes are host namespaces.
       # 0.1.81 (#4488): step-11 crossplane-provider-pivot also pivots a Provider
       # already on the mothership proxy-xpkg prefix (harbor.openova.io/proxy-xpkg)
@@ -669,7 +660,7 @@ spec:
       # Gateway LoadBalancer (https://registry.<fqdn>, no port append; #4682).
       # There is NO hostAlias->cilium-gateway-ClusterIP hairpin and NO :30443
       # append any more — with hostNetwork OFF the gateway serves :443 directly on
-      # its LoadBalancer Service, and in a segregated DMZ/RTZ topology the external
+      # its LoadBalancer Service, and in a segregated topology the external
       # host is the ONLY routable path (an in-cluster ClusterIP does not cross
       # clusters). The node->127.0.0.1 dfdaemon path is IDENTICAL on Huawei +
       # Hetzner — zero per-cloud `if` branches. step-04 stays mode=daemonset-wait /
@@ -1144,16 +1135,6 @@ spec:
   values:
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}
-      # #3642/#3926: Harbor runs INSIDE vc-mgmt post-#3642, so harbor-core
-      # syncs to the host ONLY as the mangled
-      # `harbor-core-x-harbor-x-mgmt-vcluster.mgmt.svc` (the host `harbor` ns
-      # holds only the CNPG `harbor-pg-*`). The plain `harbor-core.harbor.svc`
-      # NXDOMAIN'd → step-02 (harbor-projects, runs host-side in catalyst ns)
-      # wedged the cutover on every post-#3642 prov (root-caused live on hw171,
-      # dep 3963e9267c10a90d). bp-mgmt-vcluster (slot 58) now ships a
-      # `harbor-core.harbor` ExternalName alias to the mangled name (the proven
-      # gitea/keycloak/openbao host-service-aliases mechanism, hw164), so this
-      # plain URL resolves again with ZERO change here. Refs #3379 #3926.
       harborInternalURL: http://harbor-core.harbor.svc.cluster.local
       # NB: Harbor HTTPRoute publishes at `registry.<sov>` (see
       # `clusters/_template/bootstrap-kit/19-harbor.yaml` gateway.host),
@@ -1177,8 +1158,8 @@ spec:
       giteaInternalURL: http://gitea-http.gitea.svc.cluster.local:3000
       giteaPublicURL: https://gitea.${SOVEREIGN_FQDN}
     # #4325 de-vcluster re-homed bp-harbor to the native HOST namespace
-    # `harbor`; the mgmt plane vCluster + its syncer-mangled
-    # `harbor-admin-x-harbor-x-mgmt-vcluster` are gone. bp-harbor mints the
+    # `harbor`; the plane vCluster and its syncer-mangled admin
+    # Secret are gone. bp-harbor mints the
     # plain `harbor-admin` Secret in ns `harbor` and reflects it to the HOST
     # `catalyst` ns (reflector `reflectionAllowedNamespaces: catalyst`,
     # admin-secret.yaml) — where step-02 (harbor-projects) runs. Point the Job's

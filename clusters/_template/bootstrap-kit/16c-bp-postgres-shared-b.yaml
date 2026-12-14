@@ -100,7 +100,7 @@ spec:
       # replication/own-cluster/operator carve-outs unchanged. Lockstep 16a/16d.
       # 0.2.4 (#3878, companion to #3876): the grafana binding declares
       # reflect.mangledTarget so grafana-database-env is delivered natively into
-      # vc-mgmt as the syncer-mangled host object (no fromHost mirror → no
+      # the vCluster as the syncer-mangled host object (no fromHost mirror → no
       # vcluster-0.23.0 deadlock, no missing GF_DATABASE_* env). Lockstep with
       # 16a/16d. Refs #3876 #3374 #3737.
       # 0.2.8 (#4460, Refs #4439 #4436 #4275): shared-pg-b's `-mesh`/`-mesh-rw`
@@ -383,9 +383,9 @@ spec:
           # of a region-local literal that NXDOMAIN'd grafana in region-B.
           hostPortKeys: [GF_DATABASE_HOST]
           passwordAliases: [GF_DATABASE_PASSWORD]
-          # #3878 (companion to #3876): grafana runs INSIDE vc-mgmt (#3642).
-          # Deliver grafana-database-env natively into vc-mgmt by reflecting
-          # the vCluster-syncer-mangled host object into ns `mgmt` (the object
+          # #3878 (companion to #3876): grafana runs INSIDE a vCluster (#3642).
+          # Deliver grafana-database-env natively into the vCluster by reflecting
+          # the vCluster-syncer-mangled host object (the object
           # the grafana pod mounts via envFromSecrets). The env Secret is NOT
           # fromHost-imported (#3876 dropped the grafana/* wildcard), so the
           # from-host/to-host syncers never deadlock over it AND the GF_DATABASE_*

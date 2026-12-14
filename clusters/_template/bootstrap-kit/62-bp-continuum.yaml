@@ -13,7 +13,7 @@
 # Pillar-3 of the canonical end-user DoD ("multi-region BCP — region kill
 # zero-data-loss failover") requires THREE pieces:
 #   1. bp-cnpg-pair (C-DB-1) — primary + replica CNPG with ReplicaCluster
-#      sync over Cilium ClusterMesh on the WG-public-IP DMZ data plane.
+#      sync over Cilium ClusterMesh on the WG-public-IP data plane.
 #   2. Continuum CR + the per-app HTTPRoute drain hook.
 #   3. THIS controller — without bp-continuum deployed, every Continuum
 #      CR sits unhandled and the lua-record flip never fires, so a

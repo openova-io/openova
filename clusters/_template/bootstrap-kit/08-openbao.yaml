@@ -3,21 +3,10 @@
 # Wrapper chart: platform/openbao/chart/
 # Catalyst-curated values: platform/openbao/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
-#
-# G92.2 #2661 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt (kubeconfig
-# Secret exported by bp-mgmt-vcluster slot 58). Per docs/SOVEREIGN-
-# MULTI-REGION-DOD.md §A4 the secret backend lives in MGMT so it's
-# co-located with catalyst-api / org-services. The HR CR itself lives
-# in host ns `mgmt` so helm-controller resolves the kubeConfig Secret
-# from the same namespace (Flux v2 SecretReference contract). The
-# bp-cnpg-backed audit/storage adjuncts continue to use the host's
-# CNPG-operator-reconciled Service via cross-vCluster DNS (vCluster
-# CoreDNS forwards unknown queries to host kube-dns).
 
 ---
 # Host namespace for openbao's host-bridge Secret (openbao-sso-oidc-credentials).
-# #3642 re-homed openbao into the mgmt vCluster; its host-MINTED SSO Secret lands
+# openbao's host-MINTED SSO Secret lands
 # in this HOST `openbao` namespace and the raw ExternalSecret (now in the
 # bootstrap-kit-crs tier) targets it. Flux applies Namespace kinds before
 # namespaced resources, so declaring it here guarantees it exists before
@@ -48,13 +37,6 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-openbao
-  # G92.2 #2661: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # exports vc-mgmt Secret). helm-controller authenticates against the
-  # G105-followup #2697 (2026-06-01): metadata.namespace reverted to
-  # flux-system. With G92.x slot-level forcing dropped, the HR no
-  # longer needs to colocate with vc-mgmt. Reverting also restores
-  # the Helm valuesFrom lookup of secrets like 'object-storage'
-  # (cloud-init seeds it in flux-system; lookup is in HR's own ns).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   labels:
     catalyst.openova.io/slot: "08"
@@ -114,7 +96,7 @@ spec:
       # byte-identical. Pin in lockstep.
       # 1.2.42 (#3562 #3373): unwedge the install — snapshot-replication.yaml
       # defaulted the S3-creds Role/RoleBinding namespace to `seaweedfs`, which
-      # #3477 re-homed INTO the rtz vCluster (host ns gone), so `helm install`
+      # #3477 re-homed INTO a vCluster (host ns gone), so `helm install`
       # FAILED `namespaces "seaweedfs" not found` → openbao ✗ → sso-bridge ✗ →
       # gitea hang → catalyst-platform ✗ → console 000 (hw144). $credNs now
       # defaults to the release ns (where the CronJob's secretKeyRef reads the
@@ -208,9 +190,6 @@ spec:
   # initialised — the init hook drives that out-of-band). Replaces
   # PR #221 spec.timeout: 15m.
   install:
-    # G92.2 #2661: createNamespace=true so helm-controller provisions
-    # the inner `openbao` namespace inside the mgmt vCluster on first
-    # install.
     createNamespace: true
     disableWait: true
     timeout: 15m

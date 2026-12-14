@@ -429,7 +429,40 @@ for c29_file in render.yaml render-legacy.yaml; do
     exit 1
   fi
 done
-echo "  PASS (carve-out opens catalyst -> {gitea,harbor,openbao} host namespaces by default; legacy mgmtNamespace=mgmt still works; no dead mgmt policy by default; each carve-out only adds: CiliumNetworkPolicy, enableDefaultDeny false, same pods and peer; no Kubernetes NetworkPolicy left)"
+# The values live under platformIsolationCarveOut; the former name
+# mgmtIsolationCarveOut has no default and, when an overlay sets a field under
+# it, that field wins (an alias kept for one release). Each case: overlay ->
+# the carve-out namespaces it must render, in order ("-" = none).
+if [ "$(yq '.mgmtIsolationCarveOut' values.yaml)" != "null" ]; then
+  echo "FAIL: values.yaml still carries a default under the former name mgmtIsolationCarveOut; only an overlay may set the alias" >&2
+  exit 1
+fi
+for c29_case in \
+  "platformIsolationCarveOut.enabled=false|-" \
+  "platformIsolationCarveOut.targetNamespaces={gitea}|gitea" \
+  "mgmtIsolationCarveOut.enabled=false|-" \
+  "mgmtIsolationCarveOut.targetNamespaces={harbor}|harbor" \
+  "platformIsolationCarveOut.enabled=false,mgmtIsolationCarveOut.enabled=true|gitea,harbor,openbao" \
+  "mgmtIsolationCarveOut.targetNamespaces=null,mgmtIsolationCarveOut.mgmtNamespace=mgmt|mgmt" \
+  "mgmtIsolationCarveOut.mgmtNamespace=gitea|gitea,harbor,openbao"; do
+  c29_set="${c29_case%%|*}"
+  c29_want="${c29_case##*|}"
+  c29_got="$(helm template smoke-c29-key . --namespace catalyst --set "${c29_set}" | sed -n 's/^  name: bp-self-sovereign-cutover-allow-cutover-to-//p' | paste -sd, -)"
+  if [ "${c29_got:--}" != "${c29_want}" ]; then
+    echo "FAIL: --set ${c29_set} renders the carve-out for [${c29_got:--}], want [${c29_want}] (platformIsolationCarveOut is the value name; mgmtIsolationCarveOut is its alias and wins per field)" >&2
+    exit 1
+  fi
+done
+# An overlay that nulls the whole block must fail the render, never drop the carve-out without a word.
+if c29_err="$(helm template smoke-c29-null . --namespace catalyst --set 'platformIsolationCarveOut=null' 2>&1 >/dev/null)"; then
+  echo "FAIL: --set platformIsolationCarveOut=null rendered; it must fail the render (enabled=false is the way to turn the carve-out off)" >&2
+  exit 1
+fi
+case "${c29_err}" in
+  *"platformIsolationCarveOut is required"*) ;;
+  *) echo "FAIL: --set platformIsolationCarveOut=null failed without the required-value message: ${c29_err}" >&2; exit 1 ;;
+esac
+echo "  PASS (carve-out opens catalyst -> {gitea,harbor,openbao} host namespaces by default; legacy mgmtNamespace=mgmt still works, alone when the overlay nulls targetNamespaces, and never twice; no dead mgmt policy by default; each carve-out only adds: CiliumNetworkPolicy, enableDefaultDeny false, same pods and peer; no Kubernetes NetworkPolicy left; platformIsolationCarveOut drives it, a null block fails the render, and the former name is an alias that wins per field)"
 
 echo "[cutover-contract] Case 31: step-04 registry-pivot uses the Dragonfly path — node containerd mirrors through the LOCAL dfdaemon, and dfdaemon upstream flips to the local Harbor EXTERNAL host on :443 (#4639 / #4682, Refs #4637)"
 # The Dragonfly rewrite REPLACES the per-cloud registries.yaml / hosts.toml /

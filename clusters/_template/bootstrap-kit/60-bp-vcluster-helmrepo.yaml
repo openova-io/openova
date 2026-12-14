@@ -27,7 +27,7 @@
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 #
 # Slot 60 chosen as the first free slot after the existing vCluster
-# cohort (54/58/59 — DMZ/MGMT/RTZ Sovereign-tier vClusters). This
+# cohort (54/58/59 — the Sovereign-tier vClusters). This
 # slot is the per-TENANT vCluster source registration (a different
 # layer): the Sovereign-tier slots embed loft-sh/vcluster 0.20.0 as
 # a Helm subchart so they ship a single OCI artifact; this slot

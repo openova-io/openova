@@ -4,17 +4,6 @@
 # directly) so the Sovereign is air-gap-ready by construction.
 #
 # Wrapper chart: platform/gitea/chart/
-#
-# G92.3 #2662 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt. Per docs/
-# SOVEREIGN-MULTI-REGION-DOD.md §A4 gitea is MGMT-tier (intra-cluster
-# HA, primary region only). The chart's CNPG `Cluster` CR
-# (templates/cnpg-cluster.yaml) lands in the vCluster apiserver where
-# the bp-mgmt-vcluster 0.2.1 sync.toHost.customResources policy
-# (PR alongside this commit) mirrors it back to the host k3s for the
-# cnpg-operator (G92.6 substrate) to reconcile. The HR CR itself
-# lives in host ns `mgmt` so helm-controller resolves the kubeConfig
-# Secret from the same namespace (Flux v2 SecretReference contract).
 
 ---
 # Host namespace `gitea`, the release's target namespace. Flux applies Namespace
@@ -43,13 +32,6 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-gitea
-  # G92.3 #2662: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # exports vc-mgmt Secret). helm-controller authenticates against the
-  # G105-followup #2697 (2026-06-01): metadata.namespace reverted to
-  # flux-system. With G92.x slot-level forcing dropped, the HR no
-  # longer needs to colocate with vc-mgmt. Reverting also restores
-  # the Helm valuesFrom lookup of secrets like 'object-storage'
-  # (cloud-init seeds it in flux-system; lookup is in HR's own ns).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   labels:
     catalyst.openova.io/slot: "10"
@@ -72,14 +54,7 @@ spec:
     # bp-cnpg (issue #584): chart ships a CNPG Cluster CR;
     # postgresql.cnpg.io/v1 CRD must be registered before bp-gitea
     # applies so the Capabilities gate in cnpg-cluster.yaml creates
-    # the Cluster rather than skipping it silently. bp-cnpg-operator
-    # is host substrate (G92.6 #2665) and the CRDs are installed at
-    # the HOST k3s apiserver — the vCluster's apiserver inherits the
-    # CRD registration via the syncer's fromHost CRD discovery, so
-    # the Capabilities gate inside the vCluster apiserver evaluates
-    # `true` and the Cluster CR is created (then synced back to host
-    # by the customResources policy declared in bp-mgmt-vcluster 0.2.1
-    # values.yaml).
+    # the Cluster rather than skipping it silently.
     - name: bp-cnpg
       namespace: flux-system
     # ADR-0010: gitea dependsOn bp-postgres-shared (slot 16a)
@@ -133,7 +108,6 @@ spec:
       # + gateway /user/login -> OIDC entry redirect.
       # 1.2.30: explicit port 443 on the SSO redirect (the #3310 class).
       # 1.2.31: LANDING_PAGE=login — anon root funnels into OIDC.
-      # 1.2.35 (#3373 Batch A): objectStorage S3+filer endpoint defaults → rtz-vCluster synced name (seaweedfs moved into rtz).
       # 1.2.36 (#3687, extends #3370): bootstrap self-registration — the
       # chart renders the canonical apps.openova.io/v1 Application CR for
       # this slot's HelmRelease so the console /apps list, per-app Topology
@@ -146,7 +120,7 @@ spec:
       # 1.2.39 (#3934 / Refs #3642, 2026-06-20): split-gate — the in-vCluster
       # sso-configure Deployment now survives the host-bridge suppress (only
       # the chart ExternalSecret is suppressed via sso.externalSecret.enabled,
-      # not sso.enabled), so the login_source row gets seeded in the mgmt
+      # not sso.enabled), so the login_source row gets seeded in the
       # vCluster placement (caught live hw171). Refs #3374 #3642.
       # 1.2.41 — #4212 Seam 3: placementSchema aligned with spec.topology
       #   (modes[] admit active-hot-standby + defaultOnMultiRegion). Chart bumped in lockstep.
@@ -188,9 +162,6 @@ spec:
   # Helm install completes when manifests apply; downstream dependsOn
   # checks Ready=True independently. Replaces PR #221 spec.timeout: 15m.
   install:
-    # G92.3 #2662: createNamespace=true so helm-controller provisions
-    # the inner `gitea` namespace inside the mgmt vCluster on first
-    # install.
     createNamespace: true
     disableWait: true
     # 30m (hw91 2026-06-04): with disableWait the budget binds the

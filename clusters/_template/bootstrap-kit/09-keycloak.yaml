@@ -3,21 +3,10 @@
 # Wrapper chart: platform/keycloak/chart/
 # Catalyst-curated values: platform/keycloak/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
-#
-# G92.2 #2661 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt (kubeconfig
-# Secret exported by bp-mgmt-vcluster slot 58). Per docs/SOVEREIGN-
-# MULTI-REGION-DOD.md §A4 user identity (IdP) lives in MGMT so the
-# Keycloak admin URL is co-located with catalyst-api / openova-flow-
-# server. The Keycloak chart ships its own bundled Bitnami postgresql
-# subchart (NOT a CNPG Cluster CR), so the move is clean — no
-# cross-vCluster CR reconciler is needed. The HR CR itself lives in
-# host ns `mgmt` so helm-controller resolves the kubeConfig Secret
-# from the same namespace (Flux v2 SecretReference contract).
 
 ---
 # Host namespace for keycloak's shared-pg connection Secret (keycloak-database-secret).
-# #3642 re-homed keycloak into the mgmt vCluster, but it consumes shared-pg (host).
+# keycloak consumes shared-pg (host).
 # bp-postgres-shared's connection-secret.yaml has bp-reflector AUTO-PUSH the
 # keycloak-database-secret into the keycloak namespace — but the reflector can only
 # push once that namespace EXISTS. With keycloak in the vCluster, its HOST namespace
@@ -51,13 +40,6 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-keycloak
-  # G92.2 #2661: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # exports vc-mgmt Secret). helm-controller authenticates against the
-  # G105-followup #2697 (2026-06-01): metadata.namespace reverted to
-  # flux-system. With G92.x slot-level forcing dropped, the HR no
-  # longer needs to colocate with vc-mgmt. Reverting also restores
-  # the Helm valuesFrom lookup of secrets like 'object-storage'
-  # (cloud-init seeds it in flux-system; lookup is in HR's own ns).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   labels:
     catalyst.openova.io/slot: "09"
@@ -222,7 +204,7 @@ spec:
       #         (a custom builtIn:false flow) referenced the built-in `forms`
       #         subflow, which keycloak-config-cli resolves ONLY for builtIn:true
       #         flows → import aborted `Non-toplevel flow not found: forms` →
-      #         bp-keycloak post-upgrade hook failed → mgmt-vCluster SSO tier
+      #         bp-keycloak post-upgrade hook failed → SSO tier
       #         wedged Ready=False (live dep 4635277cae4ffed9 region-B). Fix:
       #         declare browser-no-idp its OWN forms + conditional-OTP subflows
       #         (OTP preserved); original `browser` flow untouched.
@@ -319,9 +301,6 @@ spec:
   # retry is sufficient for that. Job-level vs. HR-level retry is the
   # correct separation per the bitnami subchart's design.
   install:
-    # G92.2 #2661: createNamespace=true so helm-controller provisions
-    # the inner `keycloak` namespace inside the mgmt vCluster on first
-    # install.
     createNamespace: true
     disableWait: true
     timeout: 30m

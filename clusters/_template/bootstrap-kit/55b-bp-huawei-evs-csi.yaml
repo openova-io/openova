@@ -9,14 +9,14 @@
 # WHY THIS SLOT EXISTS (the Huawei half of the #3971 P0 blocker)
 # =============================================================
 # #3992 forbade k3s local-path on ALL providers and wired the stateful root
-# slots (bp-cnpg 16 + bp-mgmt-vcluster 58) to `dependsOn: bp-hcloud-csi`. But
+# slots (bp-cnpg 16 + the plane vCluster slots) to `dependsOn: bp-hcloud-csi`. But
 # bp-hcloud-csi renders EMPTY on Huawei (enabled=false) — it installs the
 # Hetzner Cloud CSI, which obviously cannot run on HCS. So a Huawei prov came
 # up with NO StorageClass at all: every stateful PVC (the 3 vCluster
 # data-*-vcluster-0, 3 shared-pg, gitea/harbor/guacamole/flow/powerdns PGs)
 # sat Pending forever → the vCluster StatefulSets never scheduled → the
-# vc-mgmt/rtz/dmz kubeconfig secrets were never created → every in-vCluster
-# app failed `could not get KubeConfig secret 'mgmt/vc-mgmt'` → the whole
+# plane vCluster kubeconfig secrets were never created → every in-vCluster
+# app failed `could not get KubeConfig secret` → the whole
 # bp-catalyst-platform spine froze at ~40/50 HRs. Confirmed live on hw174
 # (ea30d1d816f2eee2): `kubectl get sc` + `get csidrivers` → "No resources
 # found", 12 PVCs Pending. This slot installs the missing CSI so those PVCs
@@ -181,8 +181,8 @@ spec:
   # signed EVS/ECS calls, real project-id f27698137... in the URL, zero
   # APIGW.0101), the evs-ssd default StorageClass + evs.csi.huaweicloud.com
   # CSIDriver registered, and the 12 Pending stateful PVCs (incl.
-  # data-mgmt/rtz/dmz-vcluster-0) BOUND to real EVS disks → the 3 vCluster
-  # StatefulSet pods scheduled → vc-mgmt/rtz/dmz kubeconfig secrets were
+  # the 3 vCluster data PVCs) BOUND to real EVS disks → the 3 vCluster
+  # StatefulSet pods scheduled → the vCluster kubeconfig secrets were
   # created → the spine resumed (HR ready 36 → climbing).
   #
   # The chart is off by default; the overlay is applied on Huawei only, so
