@@ -1,0 +1,32 @@
+schema: openova.io/plan-wrong/v1
+id: INF-450
+ticket_rev: 1
+base_commit: 1006dfccc72b5a2e8bb4b14bd1ca46151c4dc6ba
+stage: check
+ref: regenerate and prove no diff
+command: |
+    python3 scripts/generate-catalog.py --check --gate-record docs/ledger/acceptance/hw307-20261129T043055Z-007a.json
+expected: |
+    the check finishes green
+actual: |
+    generate-catalog: products/catalyst/chart/templates/catalog-seed/blueprints.yaml is stale; run python3 scripts/generate-catalog.py and commit the result
+    --- products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+    +++ products/catalyst/chart/templates/catalog-seed/blueprints.yaml (generated)
+    @@ -4736,6 +4736,12 @@
+             pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+             description: Name of an image of the Sovereign's image catalogue. Changes only when stateless is true before and after.
+             x-catalyst-ui-hint: machine-image
+    +      ring:
+    +        type: string
+    +        default: ""
+    +        maxLength: 63
+    +        pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+    +        description: The patch ring of the machine, the label machines.openova.io/ring a PatchPolicy's ring matches. Empty sets no label.
+           resolvedImage:
+             type: object
+             additionalProperties: false
+    Stop condition 2: the value ring that field 14 adds to platform/virtual-machine/blueprint.yaml changes the generated catalog seed, a file field 14 does not allow.
+    The whole list of files outside field 14 that the fix needs: products/catalyst/chart/templates/catalog-seed/blueprints.yaml (written by python3 scripts/generate-catalog.py).
+    Measured on the head 9364b9932a58b569661c4394530a8e66d195b66b of pull request 10601: every scripts/generators/*.py --check, scripts/check-provider-leaks.py --check, the kit-rings --check and the storefront-list --check pass; on main the catalog check passes.
+    The script node scripts/build-catalog.mjs that the ticket names for a changed blueprint.yaml does not exist in products/catalyst/bootstrap/ui.
+reported_at: 2026-12-14T16:40:31Z
