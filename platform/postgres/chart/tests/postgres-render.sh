@@ -601,14 +601,6 @@ topology:
   replica: { region: hz-hel-rtz-prod }
   networkPolicy:
     crossRegionPeerClusters: [hw228-me-east-b]
-  # Isolate this case to the #4846 crossregion admission. The DR actors are
-  # default-ON and each carries its OWN egress CiliumNetworkPolicy (the #5623
-  # dr-promoter on the replica side, the #6149 dr-failback on this one), which
-  # are asserted separately in Cases 20a-20c / 21a-21h. Both gates must move
-  # TOGETHER: since #6149 the chart FAILS THE RENDER when exactly one of them is
-  # disabled, because a promoter without a failback is the hw293 hazard.
-  autoPromote: { enabled: false }
-  failback: { enabled: false }
 databases:
   - name: registry
     owner: harbor
@@ -648,16 +640,9 @@ topology:
   replica: { region: hz-hel-rtz-prod }
   networkPolicy:
     crossRegionPeerClusters: [hw228-mesh]
-  # Isolate this case to the #4846 crossregion admission — the #5623 dr-promoter
-  # (default-ON) carries its OWN dr-promoter-egress CiliumNetworkPolicy, asserted
-  # separately in Cases 20a-20c below; disabling it here keeps the "exactly 1 CNP"
-  # crossregion-dr assertion focused. Since #6149 the two DR gates must move
-  # TOGETHER — disabling exactly one FAILS the render, because a promoter without
-  # a failback is the hw293 dual-writable hazard.
-  autoPromote: { enabled: false }
-  failback: { enabled: false }
-# Same isolation, same reason (#6114): the replica-hub sentinel is default-ON on
-# the replica side and carries its OWN -egress CiliumNetworkPolicy (it must
+# Isolate this case to the #4846 crossregion admission (#6114): the replica-hub
+# sentinel is default-ON on the replica side and carries its OWN -egress
+# CiliumNetworkPolicy (it must
 # reach the kube-apiserver through the shared-data default-deny). Its CNP is
 # asserted separately in Case 21 below, so it is disabled here to keep the
 # "exactly 1 CNP" crossregion-dr assertion focused rather than loosened.
@@ -1443,16 +1428,17 @@ echo "  PASS (= singleton renders with NO region key and NO region pin)"
 
 rm -f "${neg_vals}" "${neg_replica_vals}" "${singleton_vals}"
 
-# ── Case 20a: #5623 — region-B AUTOMATIC DR promotion (dr-promoter) ───────────
-# The shared-pg pairs render the EXACT bp-cnpg-pair replica shape but shipped NO
-# region-local promoter, so on the hw292 G12 region-kill (2026-08-03) their
-# region-B replicas stayed pg_is_in_recovery()=t for the WHOLE outage (keycloak
-# read-only). This ports the proven bp-cnpg-pair dr-promoter onto the shared-pg
-# replica half: signals/actor split, #5178 liveness gate + startup grace, #5220
-# steady-state arm gate, #5133 failover-readiness Ready gate, #5218 same-tick
-# durable suspend latch, anti-flap, sync-only fence, HR-value promote seam.
-echo "[render] Case 20a: #5623 dr-promoter — side-gating, #5157 Deployment shape, HR-desired-state promotion, guards"
-cat > "$TMP/promoter.values.yaml" <<'YAML'
+# ── Case 20a: CTL-810 — no DR actor renders on either half of a pair ──────────
+# ADR-0027 R5: the Continuum moves every group as desired state. The region-B
+# dr-promoter, its failover-readiness probe and the region-A dr-failback were the
+# legacy in-chart actors, and CTL-810 deleted their templates. This case holds
+# that no render brings one back: not the replica half, not the primary half,
+# not the singleton. Vacuity control: every render must carry a CNPG Cluster, so
+# an empty or errored render cannot pass. The primary-half render also turns the
+# backup schedule on, so the optional ScheduledBackup is scanned too. The
+# replica-half render is also the input of Cases 20d and 20e.
+echo "[render] Case 20a: CTL-810 no DR actor (promoter / failback / readiness probe) on either half or the singleton"
+cat > "$TMP/drpair-replica.values.yaml" <<'YAML'
 instance: { name: shared-pg, namespace: shared-data }
 topology:
   mode: active-hot-standby
@@ -1463,138 +1449,31 @@ topology:
   networkPolicy:
     crossRegionPeerClusters: [peer-mesh-a]
 YAML
-helm template shared-pg . -f "$TMP/promoter.values.yaml" --namespace shared-data \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/promoter.yaml" 2>"$TMP/promoter.err" \
-  || { cat "$TMP/promoter.err" >&2; fail "#5623 dr-promoter render errored"; }
-
-# 1. side=replica renders the promoter + the failover-readiness probe.
-grep -q 'catalyst.openova.io/role: dr-promoter' "$TMP/promoter.yaml" \
-  || fail "#5623 side=replica default render missing the dr-promoter"
-grep -q 'catalyst.openova.io/role: failover-readiness-probe' "$TMP/promoter.yaml" \
-  || fail "#5623 side=replica render missing the failover-readiness probe (the promotability signal)"
-# 2. #5157 Deployment (NOT CronJob) with strategy Recreate (single actor).
-if grep -q '^kind: CronJob$' "$TMP/promoter.yaml"; then
-  fail "#5623 dr-promoter must NOT be a CronJob (#5157: a CronJob scheduler dies with the region)"; fi
-awk '/^kind: Deployment$/{d=1} d&&/name: shared-pg-dr-promoter$/{f=1} f&&/type: Recreate/{print "RECREATE"; exit}' "$TMP/promoter.yaml" | grep -q RECREATE \
-  || fail "#5623 dr-promoter must be a Deployment with strategy Recreate (single actor, #5157 shape)"
-# 3. The promotion is an HR-DESIRED-STATE flip of spec.values.topology.promoted,
-#    NEVER a live Cluster-CR patch (the #5125-D1 seam).
-grep -qF '\"spec\":{\"values\":{\"topology\":{\"promoted\":true}}}' "$TMP/promoter.yaml" \
-  || fail "#5623 actor does not promote via the spec.values.topology.promoted HR-value seam (the #5125-D1 durable path)"
-grep -q '.spec.values.topology.promoted' "$TMP/promoter.yaml" \
-  || fail "#5623 actor does not read HR spec.values.topology.promoted for idempotence"
-if grep -qE 'patch +clusters.postgresql.cnpg.io' "$TMP/promoter.yaml"; then
-  fail "#5623 actor must NEVER patch the live Cluster CR (flux reverts it mid-outage — hw256 G12)"; fi
-# 4. Promotability gate reads the failover-readiness probe's Ready signal.
-grep -q 'catalyst.openova.io/role=failover-readiness-probe' "$TMP/promoter.yaml" \
-  || fail "#5623 actor does not gate on the failover-readiness Ready condition (#5133 promotability signal)"
-# 5. #5178 POSITIVE region-A liveness gate (pg_isready of the -mesh endpoint) + grace.
-grep -q 'pg_isready -h "${PRIMARY_MESH_HOST}"' "$TMP/promoter.yaml" \
-  || fail "#5623 signals container missing the #5178 pg_isready region-A liveness probe"
-grep -q 'startup grace' "$TMP/promoter.yaml" \
-  || fail "#5623 signals container missing the #5178 startup grace"
-# 6. #5220 steady-state ARM gate — and it must PRECEDE the promote merge-patch.
-grep -q '/shared/armed' "$TMP/promoter.yaml" \
-  || fail "#5623 actor missing the #5220 steady-state arm gate (/shared/armed)"
-arm_line=$(grep -n 'never reached streaming steady-state' "$TMP/promoter.yaml" | head -1 | cut -d: -f1)
-promote_line=$(grep -n 'PROMOTING: region-A WAL stream absent' "$TMP/promoter.yaml" | head -1 | cut -d: -f1)
-[ -n "$arm_line" ] && [ -n "$promote_line" ] && [ "$arm_line" -lt "$promote_line" ] \
-  || fail "#5623 the #5220 arm gate (REFUSING while UNARMED) must precede the promote merge-patch"
-# 7. #5218 durable suspend LATCH + self-heal + readback-verify + same-tick.
-grep -qF '\"spec\":{\"suspend\":true}' "$TMP/promoter.yaml" \
-  || fail "#5623 actor missing the durable suspend LATCH (spec.suspend=true) — the HR-value patch alone is reverted by flux"
-grep -q 'suspend_hr()' "$TMP/promoter.yaml" || fail "#5623 actor missing the suspend_hr helper"
-grep -q 'VERIFIED' "$TMP/promoter.yaml" || fail "#5623 suspend_hr must READBACK-VERIFY spec.suspend after patching"
-grep -q 'suspend_hr "post-promote same-tick"' "$TMP/promoter.yaml" \
-  || fail "#5623 actor missing the #5218 same-tick post-promote suspend call"
-grep -q 'suspend_hr "self-heal"' "$TMP/promoter.yaml" \
-  || fail "#5623 actor missing the per-loop self-heal suspend re-assert"
-# 8. Custom field-manager so kustomize managed-fields cleanup cannot strip the latch.
-grep -q 'field-manager=catalyst-dr-promoter' "$TMP/promoter.yaml" \
-  || fail "#5623 actor writes must use --field-manager=catalyst-dr-promoter (kustomize strips kubectl-managed fields)"
-# 9. Anti-flap: never re-promote an already-diverged cluster.
-grep -q 'already diverged' "$TMP/promoter.yaml" \
-  || fail "#5623 actor missing the anti-flap 'already diverged' guard (#5178 — the hw266 TL runaway)"
-# 10. RBAC minimal + resourceNames-pinned: helmreleases get/patch on THIS HR only,
-#     NO kustomizations verbs (the #5245 handoff is not ported).
-grep -q 'resourceNames: \[bp-postgres-shared\]' "$TMP/promoter.yaml" \
-  || fail "#5623 dr-promoter HR Role must be resourceNames-pinned to bp-postgres-shared"
-if grep -q 'kustomizations' "$TMP/promoter.yaml"; then
-  fail "#5623 dr-promoter must NOT grant kustomizations verbs — the durable-substitute seam belongs to the region-A dr-failback (#6149), and the promoter drives promotion through the HR values + suspend latch alone"; fi
-# 11. dr-promoter-egress CNP admits the kube-apiserver entity (kubectl egress).
-grep -q 'kube-apiserver' "$TMP/promoter.yaml" \
-  || fail "#5623 dr-promoter-egress CNP missing the kube-apiserver entity — kubectl egress would be default-denied"
-# 12. The failover-readiness probe egress NetworkPolicy renders.
-grep -q 'shared-pg-probe-egress' "$TMP/promoter.yaml" \
-  || fail "#5623 missing the failover-readiness probe egress NetworkPolicy"
-# 13. NO NodePort — ever.
-if grep -q 'NodePort' "$TMP/promoter.yaml"; then fail "#5623 render leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
-echo "  PASS (dr-promoter Deployment/Recreate; HR-value promote seam; failover-readiness gate; #5178 liveness+grace; #5220 arm-before-promote; #5218 latch+self-heal+verify; anti-flap; pinned RBAC; egress CNP)"
-
-# ── Case 20b: #5623 — negative gates (no promoter off the sync replica path) ──
-echo "[render] Case 20b: #5623 dr-promoter absent for primary / async / autoPromote-off / singleton"
-helm template shared-pg . -f "$TMP/promoter.values.yaml" --set topology.side=primary \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/prom-primary.yaml" 2>&1 || fail "#5623 primary render errored"
-if grep -qE 'role: dr-promoter|role: failover-readiness-probe|shared-pg-probe-egress' "$TMP/prom-primary.yaml"; then
-  fail "#5623 side=primary must render ZERO dr-promoter/probe resources (the actor must survive a region-A kill on cluster-B)"; fi
-helm template shared-pg . -f "$TMP/promoter.values.yaml" --set topology.replication.mode=async \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/prom-async.yaml" 2>&1 || fail "#5623 async render errored"
-if grep -q 'role: dr-promoter' "$TMP/prom-async.yaml"; then
-  fail "#5623 replication.mode=async must render ZERO dr-promoter resources (no sync-rep data fence)"; fi
-# #6149: the two DR gates move TOGETHER. Disabling exactly one FAILS the render
-# (a promoter without a failback is the hw293 dual-writable hazard), so the
-# operator-off case sets both — and Case 21f asserts the one-sided form is
-# refused.
-helm template shared-pg . -f "$TMP/promoter.values.yaml" \
-  --set topology.autoPromote.enabled=false --set topology.failback.enabled=false \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/prom-off.yaml" 2>&1 || fail "#5623 autoPromote-off render errored"
-if grep -qE 'role: dr-promoter|role: failover-readiness-probe|shared-pg-probe-egress' "$TMP/prom-off.yaml"; then
-  fail "#5623 autoPromote.enabled=false must render ZERO dr-promoter/probe resources"; fi
-if grep -qE 'role: dr-promoter|role: failover-readiness-probe|shared-pg-probe-egress' "$TMP/shared.yaml"; then
-  fail "#5623 singleton render leaked dr-promoter/probe resources (active-hot-standby replica only)"; fi
-echo "  PASS (no promoter/probe on primary / async / autoPromote-off / singleton)"
-
-# ── Case 20c: #6149 — NO cross-region probe path => NEITHER DR actor renders ──
-# SUPERSEDES the 0.2.18 shape of this case, which asserted the promoter still
-# rendered without peers as an "observe-only fail-safe" that would auto-arm once
-# the mesh was wired. That promoter could never promote: #5178's
-# PRIMARY_LIVENESS_ENABLED is exactly `clusterMesh AND peers`, so with no peers it
-# was a Deployment that consumed a Pod slot, reported Ready, and was structurally
-# incapable of the one thing it existed to do — indistinguishable from a working
-# one until a region was killed.
-#
-# #6149 makes the promoter and the failback ride ONE side-independent gate
-# (bp-postgres.drPairCapable) so the pair cannot be half-rendered. The failback
-# has ALWAYS required a peer — without a positive peer-writable proof it has no
-# safe action at all — so sharing the gate means the promoter requires one too.
-# An actor that cannot act is now honestly ABSENT rather than silently inert.
-echo "[render] Case 20c: #6149 no peer clusters => ZERO DR actors on BOTH sides (the gate is shared)"
-cat > "$TMP/promoter-nopeer.values.yaml" <<'YAML'
-instance: { name: shared-pg, namespace: shared-data }
-topology:
-  mode: active-hot-standby
-  side: secondary
-  instances: 1
-  primary: { region: hz-fsn-rtz-prod }
-  replica: { region: hz-hel-rtz-prod }
-YAML
-helm template shared-pg . -f "$TMP/promoter-nopeer.values.yaml" --namespace shared-data \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/promoter-nopeer.yaml" 2>&1 || fail "#6149 no-peer replica render errored"
-if grep -q 'role: dr-promoter' "$TMP/promoter-nopeer.yaml"; then
-  fail "#6149 no-peer replica render still emits a dr-promoter — with no peer identity it can never positively prove region-A is gone (#5178), so it is inert, and its failback counterpart cannot render at all"; fi
-if grep -q 'io.cilium.k8s.policy.cluster' "$TMP/promoter-nopeer.yaml"; then
-  fail "#6149 no-peer render must NOT emit the region-A liveness egress rule (nothing proves region-A gone)"; fi
-helm template shared-pg . -f "$TMP/promoter-nopeer.values.yaml" --set topology.side=primary \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/failback-nopeer.yaml" 2>&1 || fail "#6149 no-peer primary render errored"
-if grep -q 'role: dr-failback' "$TMP/failback-nopeer.yaml"; then
-  fail "#6149 no-peer primary render still emits a dr-failback — without a peer probe it has no safe action"; fi
-echo "  PASS (no peers => no dr-promoter on the replica side AND no dr-failback on the primary side)"
+helm template shared-pg . -f "$TMP/drpair-replica.values.yaml" --namespace shared-data \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/drpair-replica.yaml" 2>"$TMP/drpair-replica.err" \
+  || { cat "$TMP/drpair-replica.err" >&2; fail "CTL-810 replica-half render errored"; }
+helm template shared-pg . -f "$TMP/drpair-replica.values.yaml" --set topology.side=primary \
+  --set backup.region=region-a --set backup.objectStore.bucket=sov-bucket --set backup.objectStore.endpoint=https://s3.example.test \
+  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/drpair-primary.yaml" 2>"$TMP/drpair-primary.err" \
+  || { cat "$TMP/drpair-primary.err" >&2; fail "CTL-810 primary-half render errored"; }
+grep -q '^kind: ScheduledBackup$' "$TMP/drpair-primary.yaml" \
+  || fail "CTL-810 primary-half render with a bucket has no ScheduledBackup — the backup template would go unscanned"
+for r in drpair-replica drpair-primary shared; do
+  grep -q '^kind: Cluster$' "$TMP/$r.yaml" \
+    || fail "CTL-810 $r render has no CNPG Cluster — the absence checks below would prove nothing"
+  if grep -qE 'catalyst\.openova\.io/role: "?(dr-promoter|dr-failback|failover-readiness-probe)' "$TMP/$r.yaml"; then
+    fail "CTL-810 $r render emits a legacy DR actor by role label — ADR-0027 R5 gives the move to the Continuum"; fi
+  if grep -qE '^[[:space:]-]*name: .*-(dr-promoter|dr-failback|probe-egress|failover-readiness)' "$TMP/$r.yaml"; then
+    fail "CTL-810 $r render emits a legacy DR actor object by name"; fi
+  if grep -q 'NodePort' "$TMP/$r.yaml"; then fail "CTL-810 $r render leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
+done
+echo "  PASS (3 renders: a Cluster each, no promoter / failback / readiness probe by role label or by name, no NodePort)"
 
 # ── Case 20d: #5623 — the promoted VALUE drives replica.enabled (both directions) ─
 echo "[render] Case 20d: #5623 replica.enabled follows topology.promoted (default replica, promoted->primary)"
-awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/promoter.yaml" | grep -q 'enabled: true' \
+awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/drpair-replica.yaml" | grep -q 'enabled: true' \
   || fail "#5623 default (promoted absent/false) replica half must render replica.enabled: true"
-helm template shared-pg . -f "$TMP/promoter.values.yaml" --set topology.promoted=true \
+helm template shared-pg . -f "$TMP/drpair-replica.values.yaml" --set topology.promoted=true \
   --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/prom-promoted.yaml" 2>&1 || fail "#5623 promoted render errored"
 awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/prom-promoted.yaml" | grep -q 'enabled: false' \
   || fail "#5623 topology.promoted=true must render replica.enabled: false (CNPG promotes the survivor)"
@@ -1736,8 +1615,9 @@ helm template shared-pg . -f "$TMP/sentinel.values.yaml" --set replicaHubSentine
 if grep -q 'replica-hub-sentinel' "$TMP/sentinel-off.yaml"; then
   fail "#6114 replicaHubSentinel.enabled=false still rendered the sentinel (sprig 'default' swallowing boolean false?)"
 fi
-# 21h — RUNTIME-SHAPE assertions, each copied from dr-promoter's `actor`
-# container, which runs the SAME alpine/k8s image in THIS chart. Every one of
+# 21h — RUNTIME-SHAPE assertions, each copied from the dr-promoter's `actor`
+# container (deleted by CTL-810), which ran the SAME alpine/k8s image in THIS
+# chart. Every one of
 # these was initially written wrong from memory and corrected only by reading
 # the proven template, so they are pinned rather than trusted:
 #   * kyverno cilium-l7-mtls (Enforce) DENIES a Pod template without the
@@ -1749,17 +1629,17 @@ fi
 grep -q 'policy.cilium.io/enforced: "true"' "$TMP/sentinel-replica.yaml" \
   || fail "#6114 sentinel Pod template lacks policy.cilium.io/enforced — kyverno cilium-l7-mtls (Enforce) DENIES it at admission (#3238)"
 grep -q 'runAsUser: 65534' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 sentinel must run as 65534, the UID dr-promoter's actor uses for this same image"
+  || fail "#6114 sentinel must run as 65534, the non-root UID of this alpine/k8s image"
 awk '/name: HOME/{getline; print; exit}' "$TMP/sentinel-replica.yaml" | grep -q '/tmp' \
   || fail "#6114 sentinel needs HOME=/tmp — kubectl writes its cache under \$HOME and the rootfs is read-only"
 grep -q '"/bin/bash"' "$TMP/sentinel-replica.yaml" \
-  && fail "#6114 sentinel invokes /bin/bash, but alpine/k8s is Alpine — dr-promoter uses /bin/sh"
+  && fail "#6114 sentinel invokes /bin/bash, but alpine/k8s is Alpine — use /bin/sh"
 # #6079: a single-replica Deployment on the DEFAULT RollingUpdate can never roll
 # on a full node — maxSurge 25% ceils to 1 but maxUnavailable 25% floors to 0, so
 # the old Pod may never be evicted to make room for the new one. A reconciler
 # that cannot be rolled out is stuck on whatever image it first got, which for
-# THIS workload means the repair silently stops updating. dr-promoter uses
-# Recreate for the same reason. (scripts/check-single-replica-rollout.py is the
+# THIS workload means the repair silently stops updating.
+# (scripts/check-single-replica-rollout.py is the
 # repo-wide gate; this pins it at the point of use.)
 awk '/^kind: Deployment$/{d=1} d&&/replica-hub-sentinel/{n=1} n&&/type: Recreate/{f=1} END{exit f?0:1}' "$TMP/sentinel-replica.yaml" \
   || fail "#6114/#6079 sentinel Deployment has no strategy.type: Recreate — a single-replica default RollingUpdate can NEVER roll (maxUnavailable floors to 0)"
@@ -1781,24 +1661,12 @@ sh -n "$TMP/sentinel-script.sh" \
   || fail "#6114 the sentinel loop is not valid POSIX sh — it would CrashLoopBackOff on the Alpine-based image"
 
 echo "  PASS (sentinel on replica + pre-flip; reap guards completed/age/positive-evidence; watch-list names hub AND role Secrets; readiness cannot wedge Helm wait; absent on primary CONTROL; opt-out clean; admission label + UID + HOME + POSIX-sh parse pinned)"
-# ─────────────────────────────────────────────────────────────────────────────
-# Cases 21a-21f: #6149 — the region-A dr-failback and the PAIRING INVARIANT.
-#
-# hw293 G12 (2026-08-11, dep a0077ba47e3720e5): all four DR pairs promoted and
-# exactly ONE could come back. Census after region A returned — 4 dr-promoters in
-# region B, 1 dr-failback in region A (bp-cnpg-pair's). `shared-pg` (keycloak's
-# database) and `shared-pg-b` were left DUAL-WRITABLE on divergent timelines,
-# both sides pg_is_in_recovery()=false with different row counts of the same
-# table and nothing scheduled to reconcile them.
-#
-# The catalog-wide census assertion (promoters == failbacks across every pair,
-# both sides, with a vacuity control) is
-# tests/e2e/bootstrap-kit/dr_pair_symmetry_6149_test.go and
-# scripts/check-dr-pairs-declare-promotion.sh Phase 3. What follows is this
-# chart's own contract: the actor renders where it must, is able to act when it
-# does, and renders nowhere else.
-# ─────────────────────────────────────────────────────────────────────────────
-echo "[render] Case 21a: #6149 dr-failback — side=primary, #5157 Deployment shape, durable demote seam"
+# ── Case 21a: the primary half of a pair with a reflected keycloak database ───
+# This render is the input of Cases 21b, 21c, 21j, 21k, 4i and 22a; it keeps its
+# historical file name. CTL-810 deleted the region-A dr-failback (ADR-0027 R5:
+# the Continuum moves the group), so the primary half renders its named Cluster
+# and no failback.
+echo "[render] Case 21a: primary half of a pair — the shared-pg Cluster renders, no dr-failback (CTL-810)"
 cat > "$TMP/failback.values.yaml" <<'YAML'
 instance: { name: shared-pg, namespace: shared-data }
 topology:
@@ -1815,45 +1683,17 @@ databases:
     reflect: { secretName: keycloak-database-secret, namespaces: [keycloak] }
 YAML
 helm template shared-pg . -f "$TMP/failback.values.yaml" --namespace shared-data \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/failback.yaml" 2>&1 || fail "#6149 failback render errored"
-# 1. It is a Deployment, not a CronJob (#5157 — a CronJob's scheduler is the
-#    regional control plane and does not reliably resume after recovery), and a
-#    SINGLE actor (Recreate; never two failback loops at once).
-awk '/^kind: Deployment$/{d=1} d&&/^  name: shared-pg-dr-failback$/{f=1} END{exit f?0:1}' "$TMP/failback.yaml" \
-  || fail "#6149 no shared-pg-dr-failback Deployment on the primary side"
-if grep -q 'kind: CronJob' "$TMP/failback.yaml"; then fail "#6149 the failback must be a Deployment, not a CronJob (#5157)"; fi
-grep -q 'type: Recreate' "$TMP/failback.yaml" || fail "#6149 failback Deployment must use strategy Recreate (single actor)"
-# 2. It runs in REGION A — the half being rejoined.
-grep -q 'values: \["hz-fsn-rtz-prod"\]' "$TMP/failback.yaml" \
-  || fail "#6149 failback must pin nodeAffinity to the PRIMARY region (it acts on cluster-A)"
-# 3. #5125-D1 — the demote rides the DURABLE source seam (Kustomization
-#    substitute -> HR values), never a live Cluster-CR patch, which flux
-#    drift-correction reverts mid-outage (hw256 G12). Assert on the VALUES.
-for env_pair in "KS_NAME|bootstrap-kit" "KS_NAMESPACE|flux-system" "HR_NAME|bp-postgres-shared" "DEMOTED_SUB_KEY|SOVEREIGN_SHARED_PG_DEMOTED"; do
-  k="${env_pair%%|*}"; v="${env_pair#*|}"
-  awk -v k="$k" -v v="$v" '$0 ~ ("name: " k "$"){getline; if ($0 ~ ("\"" v "\"")) f=1} END{exit f?0:1}' "$TMP/failback.yaml" \
-    || fail "#6149 failback actor env $k != \"$v\" — without it there is no durable demote seam"
-done
-# 4. RBAC is resourceNames-pinned and carries NO blanket verbs. The one
-#    destructive verb it holds is `delete` on exactly this instance's Cluster CR.
-grep -q 'resourceNames: \[shared-pg\]' "$TMP/failback.yaml" \
-  || fail "#6149 failback Cluster Role must be resourceNames-pinned to shared-pg"
-grep -q 'verbs: \[get, delete\]' "$TMP/failback.yaml" \
-  || fail "#6149 failback Cluster Role must hold get+delete only (no patch — live-CR patches are the #5125-D1 anti-pattern)"
-if grep -qE 'resources: \[persistentvolumeclaims\]' "$TMP/failback.yaml"; then
-  fail "#6149 failback must NOT hold PVC verbs — storage is reclaimed by CNPG owner-GC"; fi
-# 5. Egress CNP: apiserver + kube-dns + the LOCAL cluster + the PEER cluster by
-#    ClusterMesh identity (a plain toEndpoints is implicitly local-only, #4846).
-grep -q 'shared-pg-dr-failback-egress' "$TMP/failback.yaml" || fail "#6149 missing the dr-failback egress CiliumNetworkPolicy"
-grep -q 'kube-apiserver' "$TMP/failback.yaml" || fail "#6149 failback egress CNP missing the kube-apiserver entity"
-grep -q '"hw228-me-east-b"' "$TMP/failback.yaml" || fail "#6149 failback egress CNP missing the peer cluster identity (the peer probe would be denied)"
-# 6. NO NodePort — ever.
-if grep -q 'NodePort' "$TMP/failback.yaml"; then fail "#6149 render leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
-echo "  PASS (dr-failback Deployment/Recreate on region A; durable Kustomization+HR demote seam; pinned RBAC, get+delete only, no PVC verbs; peer-identity egress CNP)"
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/failback.yaml" 2>&1 || fail "CTL-810 primary-half render errored"
+awk '/^---/{k=""} /^kind: /{k=$2} k=="Cluster"&&/^  name: shared-pg$/{f=1} END{exit f?0:1}' "$TMP/failback.yaml" \
+  || fail "CTL-810 primary-half render has no Cluster named shared-pg — the absence check below would prove nothing"
+if grep -qE 'catalyst\.openova\.io/role: "?dr-failback|^[[:space:]-]*name: shared-pg-dr-failback' "$TMP/failback.yaml"; then
+  fail "CTL-810 the primary half still renders a dr-failback — ADR-0027 R5 gives the move to the Continuum"; fi
+if grep -q 'NodePort' "$TMP/failback.yaml"; then fail "CTL-810 render leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
+echo "  PASS (shared-pg Cluster on the primary half; no dr-failback; no NodePort)"
 
 echo "[render] Case 21b: #6149 the reverse-direction -replica-mesh alias exists on BOTH sides"
 # Cilium merges global services BY NAME+NAMESPACE. Without a same-named object on
-# cluster-A the failback's peer probe and the rejoin stream both NXDOMAIN — the
+# cluster-A the rejoin stream NXDOMAINs — the
 # probe ladder reports that case by name precisely because it is the structural
 # way this breaks.
 grep -q 'name: shared-pg-replica-mesh' "$TMP/failback.yaml" \
@@ -2139,253 +1979,6 @@ print("  PASS (pre-flip / slot / slot-demoted / ahs / ahs-demoted hubs -> shared
       "plain singleton + mesh opt-out -> shared-pg-rw with no -mesh-rw object; demoted stub selects shared-pg-replica)")
 PY
 
-echo "[render] Case 21d: #6149 dr-failback absent for replica / async / singleton"
-if grep -q 'role: dr-failback' "$TMP/failback-replica.yaml"; then
-  fail "#6149 side=replica must render ZERO dr-failback resources (the actor belongs on cluster-A, the half being rejoined)"; fi
-helm template shared-pg . -f "$TMP/failback.values.yaml" --set topology.replication.mode=async \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/failback-async.yaml" 2>&1 || fail "#6149 async render errored"
-if grep -q 'role: dr-failback' "$TMP/failback-async.yaml"; then
-  fail "#6149 replication.mode=async must render ZERO dr-failback resources — without the sync fence, 'region-B's line contains every acknowledged commit' is not true, so an automatic re-clone could DISCARD acked data"; fi
-helm template shared-pg . --set instance.name=shared-pg --namespace shared-data \
-  --api-versions postgresql.cnpg.io/v1 > "$TMP/failback-singleton.yaml" 2>&1 || fail "#6149 singleton render errored"
-if grep -qE 'role: dr-failback|shared-pg-replica-mesh' "$TMP/failback-singleton.yaml"; then
-  fail "#6149 a single-region singleton must be byte-identical — no failback, no reverse-direction alias"; fi
-echo "  PASS (no failback on replica / async / singleton; singleton leaks no -replica-mesh)"
-
-echo "[render] Case 21e: #6149 both DR actors render TOGETHER on their own sides"
-grep -q 'role: dr-failback' "$TMP/failback.yaml" || fail "#6149 primary side must render the dr-failback"
-grep -q 'role: dr-promoter' "$TMP/failback-replica.yaml" || fail "#6149 replica side must render the dr-promoter"
-if grep -q 'role: dr-promoter' "$TMP/failback.yaml"; then fail "#6149 the promoter must NOT render on the primary side"; fi
-echo "  PASS (exactly one dr-failback on side=primary, exactly one dr-promoter on side=replica — 1:1)"
-
-echo "[render] Case 21f: #6149 THE PAIRING INVARIANT — disabling exactly one half FAILS the render"
-# The structural preconditions are shared (bp-postgres.drPairCapable), so the only
-# remaining way to express the hw293 geometry by hand is a one-sided operator
-# gate. Both directions are refused: promoter-without-failback is the hazard
-# itself; failback-without-promoter is an actor armed to demote and re-clone
-# region A on a peer-ahead proof only a hand-promotion could produce.
-for one_sided in topology.failback.enabled topology.autoPromote.enabled; do
-  if helm template shared-pg . -f "$TMP/failback.values.yaml" --set "${one_sided}=false" \
-    --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/failback-asym.yaml" 2>&1; then
-    fail "#6149 the chart ACCEPTED ${one_sided}=false — a pair that can be promoted must be able to fail back; this configuration is what left hw293's shared-pg dual-writable"
-  fi
-  grep -q 'DR PAIRING INVARIANT VIOLATED' "$TMP/failback-asym.yaml" \
-    || fail "#6149 ${one_sided}=false failed, but not with the pairing-invariant error — the operator cannot tell which two keys disagree"
-  grep -q 'topology.autoPromote.enabled' "$TMP/failback-asym.yaml" \
-    || fail "#6149 the invariant error must name topology.autoPromote.enabled"
-  grep -q 'topology.failback.enabled' "$TMP/failback-asym.yaml" \
-    || fail "#6149 the invariant error must name topology.failback.enabled"
-done
-# Both off together is a legitimate (if unusual) operator choice: no DR chain at
-# all, symmetric. It must render cleanly with ZERO actors — otherwise the guard
-# is just "always red", which proves nothing.
-helm template shared-pg . -f "$TMP/failback.values.yaml" \
-  --set topology.failback.enabled=false --set topology.autoPromote.enabled=false \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/failback-bothoff.yaml" 2>&1 \
-  || fail "#6149 both-off render errored — symmetric OFF is a valid configuration, the invariant is about ASYMMETRY"
-if grep -qE 'role: dr-failback|role: dr-promoter' "$TMP/failback-bothoff.yaml"; then
-  fail "#6149 both-off render still emitted a DR actor"; fi
-echo "  PASS (one-sided gate REFUSED in both directions naming both keys; symmetric OFF renders cleanly with zero actors)"
-
-# ── Case 21g: #6148 peer-ahead write-guard ───────────────────────────────────
-#
-# region-A returns from a region-kill as a writable primary on a timeline the
-# peer has already overtaken, and stays writable for the WHOLE peer-ahead hold.
-# Every commit it accepts in that window is acknowledged to a consumer and then
-# discarded by the re-clone — and on THIS chart the consumers are keycloak,
-# gitea, harbor, grafana, powerdns and the Organization mesh, not a dedicated DR
-# pair with no clients. bp-cnpg-pair closed that window in #6148 (PR #6219); the
-# #6149 port must not re-open it here.
-#
-# These assertions pin the FOUR properties that make it a real guard rather than
-# an object that merely exists. Each one has a specific way of being wrong that
-# renders cleanly and reads correct, which is why each is asserted on the parsed
-# object rather than by grepping for a token.
-echo "[render] Case 21g: #6148 peer-ahead write-guard (deny is real · decider stays reachable · unwinds on every abort)"
-python3 - "$TMP/failback.yaml" <<'PYEOF' || { echo "FAIL: #6148 write-guard assertions failed." >&2; exit 1; }
-import sys, yaml
-docs=[d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-
-dep=[d for d in docs if d.get('kind')=='Deployment' and 'dr-failback' in d['metadata']['name']][0]
-act=[c for c in dep['spec']['template']['spec']['containers'] if c['name']=='actor'][0]['args'][0]
-
-cms=[d for d in docs if d.get('kind')=='ConfigMap' and d['metadata']['name'].endswith('-write-guard')]
-assert len(cms)==1, f"#6148: exactly one write-guard ConfigMap expected, got {len(cms)}"
-guard=yaml.safe_load(cms[0]['data']['guard.yaml'])
-
-# (a) The guard must DENY. A k8s NetworkPolicy cannot express deny — policies
-#     selecting the same Pods are additive allow-lists — so a guard authored as
-#     a NetworkPolicy would be created, logged, and permit every write it
-#     claimed to stop. That failure mode is REACHABLE here: this chart's own
-#     networkpolicy.yaml grants `- from: [{namespaceSelector: {}}]` on 5432
-#     (#3577), and nothing a NetworkPolicy can say subtracts it.
-assert guard['kind']=='CiliumNetworkPolicy', \
-    f"#6148: the guard must be a CiliumNetworkPolicy — a k8s NetworkPolicy cannot deny, got {guard['kind']}"
-deny=guard['spec'].get('ingressDeny')
-assert deny, "#6148: the guard must carry ingressDeny — an allow-only policy subtracts nothing"
-ports=[p['port'] for r in deny for tp in r.get('toPorts',[]) for p in tp.get('ports',[])]
-assert '5432' in ports, f"#6148: the guard must deny the postgres port, got {ports}"
-
-# (b) It must be purely SUBTRACTIVE. A CNP selecting an endpoint normally flips
-#     it to default-deny for that direction, which would take out the
-#     replication and CNPG-operator-status carve-outs in networkpolicy.yaml.
-edd=guard['spec'].get('enableDefaultDeny')
-assert edd=={'ingress': False, 'egress': False}, \
-    f"#6148: the guard must not flip the primary to default-deny, got {edd}"
-
-# (c) The DECIDER must stay reachable. The signals loop reads the local timeline
-#     over 5432; if that read fails, clear_hold "local timeline unreadable"
-#     aborts the failback outright. A guard that blinds the decider is worse
-#     than no guard — this is exactly what ruled out CNPG instance fencing.
-exempt=set()
-ns_scope=[]
-for r in deny:
-    for fe in r.get('fromEndpoints',[]):
-        for me in fe.get('matchExpressions',[]):
-            if me['key']=='k8s:io.kubernetes.pod.namespace':
-                ns_scope.append(me); continue
-            assert me['operator']=='NotIn', f"#6148: exemptions must be NotIn, got {me['operator']}"
-            exempt.add(me['key'])
-            exempt.update(me['values'])
-# (c0) The deny must reach consumers in EVERY namespace (0.2.31). A namespaced
-#      CNP's fromEndpoints is implicitly ANDed with the policy's own namespace
-#      unless the selector names the namespace key (the #4854 measurement the
-#      allow rules already rely on) — and keycloak / gitea / harbor / grafana /
-#      powerdns all live outside shared-data, so without the Exists term the
-#      guard fenced nothing it was built for.
-assert len(ns_scope)==1 and ns_scope[0]['operator']=='Exists' and not ns_scope[0].get('values'), \
-    f"#6148: the deny selector must carry `k8s:io.kubernetes.pod.namespace Exists` (any namespace) exactly once, got {ns_scope} — otherwise the implicit same-namespace AND limits the guard to shared-data Pods and every real consumer keeps writing through the hold"
-assert 'dr-failback' in exempt, \
-    "#6148: the failback Pod must be exempt or its own timeline probe trips clear_hold and aborts the failback"
-assert 'cnpg.io/cluster' in exempt, \
-    "#6148: the pair's own Pods must be exempt or the re-clone cannot stream from the peer"
-# fromEndpoints, never ipBlock: an ipBlock never matches a ClusterMesh remote
-# Pod identity, so an ipBlock guard silently misses the peer traffic it reasons about.
-assert not any(r.get('fromCIDR') or r.get('fromCIDRSet') for r in deny), \
-    "#6148: the guard must select by endpoint identity, not CIDR (ipBlock never matches a ClusterMesh remote Pod)"
-
-# (d) It must go UP at detection and come DOWN on every abort. The guard is
-#     keyed to /shared/peer-ahead-since, the same file every fail-safe path in
-#     the signals loop already clears, so no new control flow can forget it.
-k=act.find('peer-ahead-since ] || exit 0')
-assert k!=-1, "#6148: the D0 peer-ahead early-exit must still exist"
-assert 'guard_on' in act[k:k+400], \
-    "#6148: guard_on must fire at DETECTION (right after the D0 early-exit), not at demote time"
-assert '[ -f /shared/peer-ahead-since ] || guard_off' in act, \
-    "#6148: guard_off must run unconditionally per tick whenever the hold is not active"
-assert act.find('[ -f /shared/peer-ahead-since ] || guard_off') < act.find('while true') + 400, \
-    "#6148: the guard_off sweep must sit in the outer loop, not inside one geometry branch"
-
-# (e) It must be NON-FATAL. Converging region-A is what ends the exposure, so a
-#     guard that cannot be applied must report loudly and let the failback run.
-i=act.find('guard_on() {'); j=act.find('guard_off() {')
-assert i!=-1 and j!=-1 and i<j, "#6148: both guard helpers must be defined, guard_on first"
-body=act[i:j]
-assert 'exit 1' not in body and 'return 1' not in body, \
-    "#6148: guard_on must never fail the tick — stalling the failback prolongs the very window the guard exists to shorten"
-assert 'WARN' in body, "#6148: a guard that could not be applied must say so loudly"
-
-# (f) The actor must be able to take its own guard DOWN, and must not be able to
-#     create anything else. `create` cannot be resourceNames-pinned (k8s RBAC has
-#     no name to match before the object exists), so it is bounded by RESOURCE.
-roles=[d for d in docs if d.get('kind')=='Role' and 'dr-failback' in d['metadata']['name']]
-assert len(roles)==2, f"#6148: expected 2 dr-failback Roles (local ns + flux-system), got {len(roles)}"
-cnp_delete=[r for role in roles for r in role.get('rules',[])
-            if r.get('resources')==['ciliumnetworkpolicies'] and 'delete' in r.get('verbs',[])]
-assert cnp_delete, "#6148: the actor must hold delete on its own guard or a failed episode leaves :5432 denied after the reason has passed"
-assert all(r.get('resourceNames') for r in cnp_delete), "#6148: the guard delete rule must be resourceNames-pinned"
-for role in roles:
-    for r in role.get('rules',[]):
-        verbs=set(r.get('verbs',[])); res=r.get('resources',[])
-        assert 'persistentvolumeclaims' not in res, "#6148/#6149: dr-failback must never hold PVC verbs"
-        if 'create' in verbs:
-            assert res==['ciliumnetworkpolicies'], \
-                f"#6148: create verb only on the write-guard resource, got {res}"
-        if 'delete' in verbs:
-            assert res in (['clusters'], ['ciliumnetworkpolicies']), \
-                f"#6148/#6149: delete verb only on the Cluster CR or the write-guard, got {res}"
-
-# (g) The guard manifest must be MOUNTED read-only from the ConfigMap: the actor
-#     applies this file, it never authors one, so a bug cannot widen its scope.
-mounts=[m for c in dep['spec']['template']['spec']['containers'] if c['name']=='actor'
-        for m in c.get('volumeMounts',[]) if m['mountPath']=='/guard']
-assert mounts and mounts[0].get('readOnly') is True, \
-    "#6148: /guard must be mounted read-only into the actor"
-vols=[v for v in dep['spec']['template']['spec']['volumes'] if v['name']=='write-guard']
-assert vols and vols[0].get('configMap',{}).get('name','').endswith('-write-guard'), \
-    "#6148: the write-guard volume must come from the rendered ConfigMap"
-PYEOF
-# The guard is part of the DR chain, so it must be absent everywhere the chain
-# is — otherwise a singleton or a replica half carries a deny-5432 manifest.
-for absent in "$TMP/failback-replica.yaml" "$TMP/failback-singleton.yaml" "$TMP/failback-bothoff.yaml"; do
-  if grep -q 'shared-pg-write-guard' "$absent"; then
-    fail "#6148 the write-guard leaked into a render with no dr-failback ($absent)"; fi
-done
-echo "  PASS (#6148 ingressDeny on 5432 · purely subtractive · failback Pod and replication exempt · endpoint-identity not CIDR · armed at detection, swept on every abort · non-fatal · RBAC bounded · absent with the chain)"
-
-
-# ── Case 21h: #6874 D1 — a Cluster the actor DELETES is RE-CREATED (forced HR render + watchdog) ──
-#
-# hw307 (2026-09-07 06:10-07:26Z): the divergence escalation deleted region-A's
-# shared-pg for the re-clone and recorded dr-failback-recloned-at — and nothing
-# re-created the Cluster for 75 minutes (shared-pg-rw gone: gitea, harbor,
-# keycloak down, every umbrella upgrade hung). The annotation is not a flux
-# trigger, and the HR's STORED release already held the demoted manifest, so
-# helm-controller answered every reconcile with "release in-sync with desired
-# state" and applied nothing. The recovery that worked was a FORCED reconcile:
-# reconcile.fluxcd.io/forceAt + requestedAt carrying the SAME epoch.
-#
-# Asserted on the actor script the Deployment actually runs, not on template
-# text. The literal annotation key lives in ONE helper (nudge()-style), so the
-# per-path proof is the CALL that follows each recloned-at record — a helper
-# nobody calls would pass a bare grep and fix nothing.
-echo "[render] Case 21h: #6874 every re-clone delete FORCES the HR render (forceAt=requestedAt) + ~120s re-clone watchdog"
-[ "$(grep -c 'reconcile.fluxcd.io/forceAt' "$TMP/failback.yaml")" -ge 2 ] \
-  || fail "#6874 the rendered dr-failback actor never annotates reconcile.fluxcd.io/forceAt — a deleted Cluster is never re-created (hw307: 75 min without shared-pg-rw)"
-python3 - "$TMP/failback.yaml" <<'PYEOF' || fail "#6874 forced-render / re-clone-watchdog assertions failed"
-import sys, re, yaml
-docs=[d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-dep=[d for d in docs if d.get('kind')=='Deployment' and 'dr-failback' in d['metadata']['name']][0]
-s=[c for c in dep['spec']['template']['spec']['containers'] if c['name']=='actor'][0]['args'][0]
-CALL=re.compile(r'^\s*force_render\s*$', re.M)
-# (a) the helper: forceAt AND requestedAt from ONE epoch, --overwrite, the
-#     actor's own field manager, non-fatal, and it says so.
-i=s.find('force_render() {'); assert i!=-1, "actor missing the force_render helper"
-body=s[i:s.find('\n}', i)]
-m=re.search(r'reconcile\.fluxcd\.io/forceAt=\$\{(\w+)\}', body)
-assert m, "force_render must annotate reconcile.fluxcd.io/forceAt=<epoch>"
-assert 'reconcile.fluxcd.io/requestedAt=${%s}' % m.group(1) in body, \
-    "forceAt and requestedAt must carry the SAME epoch — helm-controller honours forceAt only when it equals requestedAt"
-assert '--overwrite' in body and '${FM}' in body, "force_render must --overwrite under the dr-failback field manager"
-assert '|| true' in body, "force_render must be non-fatal (a failed annotate must not abort the tick)"
-assert 'FORCE REQUESTED' in body, "force_render must log that the force was requested"
-# (b) EVERY bounded Cluster delete records recloned-at and THEN forces, before
-#     its tick exits — the rejoin delete, the divergence escalation and the
-#     wedge escalation. recloned-at alone is not a flux trigger.
-deletes=[x.start() for x in re.finditer(r'delete clusters\.postgresql\.cnpg\.io "\$\{PRIMARY_CLUSTER\}"', s)]
-assert len(deletes)==3, f"expected the 3 bounded Cluster deletes (rejoin + divergence + wedge), got {len(deletes)}"
-for d in deletes:
-    blk=s[d:s.find('exit 0', d)]
-    r=blk.find('dr-failback-recloned-at')
-    assert r!=-1, "a Cluster delete must record dr-failback-recloned-at before its tick exits"
-    assert CALL.search(blk[r:]), "the forced render must FOLLOW the dr-failback-recloned-at record on every re-clone path"
-for tag in ('DIVERGENCE ESCALATION','WEDGE ESCALATION'):
-    t=s.find(tag); assert t!=-1, f"actor missing {tag}"
-    assert CALL.search(s[t:s.find('exit 0', t)]), f"{tag} deletes the Cluster without forcing the HR render"
-# (c) the watchdog: in the Cluster-absent branch, keyed on the recloned-at
-#     record, re-FORCES (never merely nudges) on a ~120s clock, and stops
-#     loudly when the CR is back.
-w=s.find('RE-CLONE PENDING: Cluster absent'); assert w!=-1, "actor missing the re-clone watchdog"
-a=s.find('"${CR_JSON}" = "__absent__"'); assert a!=-1 and a<w, "the watchdog must live in the Cluster-absent branch"
-assert 'RECLONED_AT' in s[a:w], "the watchdog must key on the dr-failback-recloned-at record (absent + recloned = a delete helm never followed)"
-assert CALL.search(s[w:s.find('exit 0', w)]), "the watchdog must re-FORCE, not merely nudge (a requestedAt nudge is exactly what did nothing on hw307)"
-assert 'reclone-forced' in s[a:w] and '-mmin +2' in s[a:w], "the watchdog must rate-limit re-forces to ~120s via a /shared clock file"
-x=s.find('RE-CLONE RENDERED'); assert x>w, "the watchdog must log once and stop when the Cluster exists again"
-assert 'rm -f /shared/reclone-absent-since' in s[x:], "the watchdog must clear its clocks when it stops"
-assert len(CALL.findall(s))>=4, "expected >= 4 force_render calls (3 delete paths + the watchdog)"
-PYEOF
-echo "  PASS (forceAt=requestedAt helper · forced after recloned-at on rejoin + divergence + wedge · ~120s re-clone watchdog that stops when the CR is back)"
-
 # ── Case 4i: #6796 — the PRE-FLIP secondary stub must select ZERO local Pods ──────
 #
 # Case 4d pins that the pre-flip secondary renders the -mesh/-mesh-rw STUBS and
@@ -2498,34 +2091,21 @@ if fails:
 print("  PASS (pre-flip secondary stubs unsatisfiable by the placeholder primary Pod; promoted control MATCHES; primary + post-flip steady byte-identical)")
 PY
 
-# ── Case 20e: #6874 D2 — two-clock primary-loss classification ─────────────────
-# hw307 (2026-09-07 06:02-06:05Z): region A lost ONE instance of a 3-instance
-# cluster inside a healthy region (all 5 nodes Ready, standbys running).
-# `<instance>-mesh` selects instanceRole=primary ONLY (#5473), so the promoter's
-# pg_isready read "no elected primary right now" as "region A unreachable", and
-# its single 120s primaryDownHoldSeconds expired before CNPG's own local failover
-# (98s to start, ~30s more on "Wrong target primary") — a cross-region promotion
-# plus the whole demote / re-clone / switchback episode for a single-Pod outage.
-#
-# 0.2.28: a second, ALL-INSTANCES alias `<instance>-mesh-any` (cnpg.io/cluster
-# only, NO role term) and a second, SLOW clock. primary-dark + any-alive ⇒
-# "region-A ALIVE but PRIMARY-LESS" runs ONLY primaryMissingHoldSeconds (600s);
-# primary-dark + any-dark ⇒ "region-A UNREACHABLE (no instance answers)" runs the
-# fast primaryDownHoldSeconds (120s) exactly as before. Asserted structurally on
-# the render AND behaviourally by running the rendered signals + actor scripts
-# under a fake kubectl / pg_isready / psql and a VIRTUAL clock (fake date+sleep).
-echo "[render] Case 20e: #6874 D2 -mesh-any alias in every shape + two-clock classification (PRIMARY-LESS waits the slow hold; UNREACHABLE keeps the fast hold) + scripted scenarios"
-
-# (a) STRUCTURE — the alias renders wherever `-mesh` renders, with the cluster-only
-#     selector and the ClusterMesh global annotation; the pre-flip secondary adds
-#     the #6796 remote-only term; a singleton renders nothing. CONTROL: the same
-#     checker sees the role term on `-mesh-rw`, so "no role term" is a real verdict.
+# ── Case 20e: #6874 — the -mesh-any alias in every multi-region shape ─────────
+# 0.2.28 added the all-instances alias `<instance>-mesh-any` (cnpg.io/cluster
+# only, NO role term). CTL-810 deleted the region-B promoter that probed it
+# (ADR-0027 R5); the alias template stays, so its shape stays held here: it
+# renders wherever `-mesh` renders, with the cluster-only selector and the
+# ClusterMesh global annotation; the pre-flip secondary adds the #6796
+# remote-only term; a singleton renders nothing. CONTROL: the same checker sees
+# the role term on `-mesh-rw`, so "no role term" is a real verdict.
+echo "[render] Case 20e: #6874 -mesh-any alias in every multi-region shape (cluster-only selector, global, 5432); singleton clean"
 python3 - \
-  "$TMP/promoter.yaml" "$TMP/ahs.yaml" "$TMP/ahs-replica.yaml" \
+  "$TMP/drpair-replica.yaml" "$TMP/ahs.yaml" "$TMP/ahs-replica.yaml" \
   "$TMP/failback-demoted.yaml" "$TMP/failback-promoted.yaml" \
-  "$TMP/preflip-primary.yaml" "$TMP/preflip-secondary.yaml" "$TMP/shared.yaml" <<'PY' || fail "#6874 D2 -mesh-any structural assertions failed"
+  "$TMP/preflip-primary.yaml" "$TMP/preflip-secondary.yaml" "$TMP/shared.yaml" <<'PY' || fail "#6874 -mesh-any structural assertions failed"
 import sys, yaml
-promoter, ahs_pri, ahs_rep, demoted, promoted, preflip_pri, preflip_sec, singleton = sys.argv[1:9]
+replica_pair, ahs_pri, ahs_rep, demoted, promoted, preflip_pri, preflip_sec, singleton = sys.argv[1:9]
 TERM = "catalyst.openova.io/mesh-backends"
 NAME = "shared-pg-mesh-any"
 def load(p): return [d for d in yaml.safe_load_all(open(p)) if isinstance(d, dict)]
@@ -2535,7 +2115,7 @@ def svc(docs, name):
             return d
 def sel(s): return ((s or {}).get("spec") or {}).get("selector") or {}
 fails = []
-shapes = {"promoter (side=secondary, peers)": (promoter, False), "ahs primary": (ahs_pri, False),
+shapes = {"replica half (side=secondary, peers)": (replica_pair, False), "ahs primary": (ahs_pri, False),
           "ahs replica": (ahs_rep, False), "demoted primary": (demoted, False),
           "promoted replica": (promoted, False), "pre-flip primary": (preflip_pri, False),
           "pre-flip secondary": (preflip_sec, True)}
@@ -2543,14 +2123,14 @@ for label, (path, want_term) in shapes.items():
     docs = load(path)
     s = svc(docs, NAME)
     if s is None:
-        fails.append(f"{label}: Service {NAME} ABSENT — the promoter's all-instances probe would NXDOMAIN (rc=2) and the two-clock split collapses back to the hw307 single clock"); continue
+        fails.append(f"{label}: Service {NAME} ABSENT — the alias template the chart ships did not render in a multi-region shape"); continue
     if [d for d in docs if d.get("kind") == "Service" and (d.get("metadata") or {}).get("name") == NAME] != [s]:
         fails.append(f"{label}: {NAME} rendered more than once")
     sl = sel(s)
     if sl.get("cnpg.io/cluster") != "shared-pg":
-        fails.append(f"{label}: {NAME} selector cnpg.io/cluster={sl.get('cnpg.io/cluster')!r}, expected 'shared-pg' — it is a region-A liveness probe and must NOT follow consumerAliasCluster")
+        fails.append(f"{label}: {NAME} selector cnpg.io/cluster={sl.get('cnpg.io/cluster')!r}, expected 'shared-pg' — it answers for region A and must NOT follow consumerAliasCluster")
     if "cnpg.io/instanceRole" in sl or "cnpg.io/podRole" in sl:
-        fails.append(f"{label}: {NAME} selector {sl} carries a role term — that is the defect: a role-scoped alias goes dark with no elected primary")
+        fails.append(f"{label}: {NAME} selector {sl} carries a role term — a role-scoped alias goes dark with no elected primary")
     if (TERM in sl) != want_term:
         fails.append(f"{label}: {NAME} remote-only term present={TERM in sl}, expected {want_term}")
     expected_keys = {"cnpg.io/cluster"} | ({TERM} if want_term else set())
@@ -2568,7 +2148,7 @@ for label, (path, want_term) in shapes.items():
     if lbl.get("catalyst.openova.io/cnpg-pair") != "shared-pg":
         fails.append(f"{label}: {NAME} missing the cnpg-pair label")
 # CONTROL — the checker can SEE a role term: the replica-side -mesh-rw stub has one.
-if sel(svc(load(promoter), "shared-pg-mesh-rw")).get("cnpg.io/instanceRole") != "primary":
+if sel(svc(load(replica_pair), "shared-pg-mesh-rw")).get("cnpg.io/instanceRole") != "primary":
     fails.append("CONTROL FAILED: -mesh-rw stub has no instanceRole=primary term — the 'no role term' verdict above proves nothing")
 # NEGATIVE — a singleton renders no alias at all.
 if svc(load(singleton), NAME) is not None:
@@ -2583,420 +2163,10 @@ for label, (path, _) in shapes.items():
         if "serviceTemplate:" in block:
             fails.append(f"{label}: {NAME} is declared under managed.services.additional — must be standalone")
 if fails:
-    for f in fails: sys.stderr.write("  FAIL #6874 D2: " + f + "\n")
+    for f in fails: sys.stderr.write("  FAIL #6874: " + f + "\n")
     sys.exit(1)
-print("  ok: -mesh-any renders in all 7 multi-region shapes (cluster-only selector, global+affinity, 5432); pre-flip secondary carries remote-only; singleton clean; control sees the role term on -mesh-rw")
+print("  PASS (-mesh-any renders in all 7 multi-region shapes: cluster-only selector, global+affinity, 5432; pre-flip secondary carries remote-only; singleton clean; control sees the role term on -mesh-rw)")
 PY
-
-# (b) SCRIPTS + ENV — extract both container scripts from the promoter render.
-python3 - "$TMP/promoter.yaml" "$TMP/sig20e.sh" "$TMP/act20e.sh" "$TMP/env20e.sh" <<'PY' || fail "#6874 D2 could not extract the dr-promoter scripts/env"
-import sys, yaml, shlex
-src, sig_out, act_out, env_out = sys.argv[1:5]
-docs = [d for d in yaml.safe_load_all(open(src)) if isinstance(d, dict)]
-dep = [d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "shared-pg-dr-promoter"][0]
-cs = {c["name"]: c for c in dep["spec"]["template"]["spec"]["containers"]}
-open(sig_out, "w").write(cs["signals"]["args"][0])
-open(act_out, "w").write(cs["actor"]["args"][0])
-env = {}
-for c in ("signals", "actor"):
-    for e in cs[c].get("env", []):
-        if "value" in e: env[e["name"]] = e["value"]
-# --- the render-side contract ---
-assert env["PRIMARY_MESH_HOST"] == "shared-pg-mesh", env
-assert env["ANY_MESH_HOST"] == "shared-pg-mesh-any", f"ANY_MESH_HOST must be the -mesh-any alias (templated), got {env.get('ANY_MESH_HOST')!r}"
-assert env["HOLD_SECONDS"] == "120", env
-assert env["PRIMARY_MISSING_HOLD_SECONDS"] == "600", f"primaryMissingHoldSeconds must default 600, got {env.get('PRIMARY_MISSING_HOLD_SECONDS')!r}"
-assert env["PRIMARY_MISSING_HOLD_SECONDS"] != env["HOLD_SECONDS"], "the two holds must be distinct knobs"
-with open(env_out, "w") as f:
-    for k, v in env.items(): f.write(f"export {k}={shlex.quote(str(v))}\n")
-PY
-sh -n "$TMP/sig20e.sh" || fail "#6874 D2 signals script is not valid POSIX shell"
-sh -n "$TMP/act20e.sh" || fail "#6874 D2 actor script is not valid POSIX shell"
-# signals probes BOTH aliases and keeps BOTH clocks.
-grep -q 'pg_isready -h "${PRIMARY_MESH_HOST}"' "$TMP/sig20e.sh" || fail "#6874 D2 signals lost the primary-alias probe"
-grep -q 'pg_isready -h "${ANY_MESH_HOST}"' "$TMP/sig20e.sh" || fail "#6874 D2 signals does not probe the all-instances alias (\${ANY_MESH_HOST})"
-grep -q '/shared/primary-missing-since' "$TMP/sig20e.sh" || fail "#6874 D2 signals has no primary-missing clock file"
-grep -q '/shared/primary-wal-down-since' "$TMP/sig20e.sh" || fail "#6874 D2 signals lost the unreachable clock file"
-grep -q 'region-A ALIVE but PRIMARY-LESS' "$TMP/sig20e.sh" || fail "#6874 D2 signals does not name the PRIMARY-LESS state"
-grep -q 'region-A UNREACHABLE (no instance answers' "$TMP/sig20e.sh" || fail "#6874 D2 signals does not name the no-instance-answers state"
-# the any-probe must sit INSIDE the primary-dark (rc=2) branch — never replace the primary probe.
-python3 - "$TMP/sig20e.sh" <<'PY' || fail "#6874 D2 signals probe ordering assertion failed"
-import sys
-s = open(sys.argv[1]).read()
-p = s.find('pg_isready -h "${PRIMARY_MESH_HOST}"'); a = s.find('pg_isready -h "${ANY_MESH_HOST}"'); rc2 = s.find('"${RC}" -eq 2')
-assert -1 < p < rc2 < a, "the all-instances probe must run only after the primary alias returned rc=2"
-# the REACHABLE branch (primary answers) must clear BOTH clocks via clear_clock
-cc = s[s.find('clear_clock() {'):s.find('}', s.find('clear_clock() {'))]
-assert 'primary-missing-since' in cc and 'primary-wal-down-since' in cc, "clear_clock must clear both clocks"
-PY
-# the ACTOR carries both clocks, both holds, both waiting lines — and the
-# PRIMARY-LESS path reads ONLY the slow hold (grep discriminates the two vars).
-grep -q '/shared/primary-missing-since' "$TMP/act20e.sh" || fail "#6874 D2 actor never reads the primary-missing clock"
-grep -q '/shared/primary-wal-down-since' "$TMP/act20e.sh" || fail "#6874 D2 actor lost the unreachable clock"
-grep -q 'region-A ALIVE but PRIMARY-LESS ${MISSING_FOR}s < ${PRIMARY_MISSING_HOLD_SECONDS}s — local failover expected, waiting' "$TMP/act20e.sh" \
-  || fail "#6874 D2 actor missing the PRIMARY-LESS waiting line keyed on \${PRIMARY_MISSING_HOLD_SECONDS}"
-grep -q 'region-A UNREACHABLE (no instance answers) ${DOWN_FOR}s < hold ${HOLD_SECONDS}s — waiting' "$TMP/act20e.sh" \
-  || fail "#6874 D2 actor missing the UNREACHABLE waiting line keyed on \${HOLD_SECONDS}"
-if grep 'PRIMARY-LESS' "$TMP/act20e.sh" | grep -qF '${HOLD_SECONDS}'; then
-  fail "#6874 D2 the PRIMARY-LESS path references the FAST hold (\${HOLD_SECONDS}) — that is the hw307 defect"; fi
-grep -q 'name: PRIMARY_MISSING_HOLD_SECONDS' "$TMP/promoter.yaml" || fail "#6874 D2 actor env PRIMARY_MISSING_HOLD_SECONDS missing"
-grep -q 'name: ANY_MESH_HOST' "$TMP/promoter.yaml" || fail "#6874 D2 signals env ANY_MESH_HOST missing"
-# the knob is independent: overriding it moves ONLY the slow hold.
-helm template shared-pg . -f "$TMP/promoter.values.yaml" --set topology.autoPromote.primaryMissingHoldSeconds=900 \
-  --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/promoter-900.yaml" 2>&1 || fail "#6874 D2 primaryMissingHoldSeconds override render errored"
-python3 - "$TMP/promoter-900.yaml" <<'PY' || fail "#6874 D2 primaryMissingHoldSeconds is not an independent knob"
-import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict)]
-dep = [d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "shared-pg-dr-promoter"][0]
-act = [c for c in dep["spec"]["template"]["spec"]["containers"] if c["name"] == "actor"][0]
-env = {e["name"]: e.get("value") for e in act["env"]}
-assert env["PRIMARY_MISSING_HOLD_SECONDS"] == "900" and env["HOLD_SECONDS"] == "120", env
-PY
-echo "  ok: signals probes -mesh then -mesh-any inside the rc=2 branch; actor keys PRIMARY-LESS on PRIMARY_MISSING_HOLD_SECONDS (600, independent) and UNREACHABLE on HOLD_SECONDS (120)"
-
-# (c) SCENARIOS — run the rendered scripts under fakes + a VIRTUAL clock.
-#     Fakes: psql -> 'noreceiver'; pg_isready -> exit code per alias from files;
-#     date -> the virtual clock; sleep -> advances the clock (and stops the loop
-#     at a limit); kubectl -> canned reads, records patches, flips replica.enabled
-#     after the promote patch. /shared is rewritten to a temp dir.
-FAKE="$TMP/fake20e"; mkdir -p "$FAKE/bin"; export FAKE
-cat > "$FAKE/bin/psql" <<'EOF'
-#!/bin/sh
-echo noreceiver
-EOF
-cat > "$FAKE/bin/pg_isready" <<'EOF'
-#!/bin/sh
-H=""
-while [ $# -gt 0 ]; do case "$1" in -h) H="$2"; shift;; esac; shift; done
-echo "$H" >> "$FAKE/probes.log"
-case "$H" in
-  "$ANY_MESH_HOST") exit "$(cat "$FAKE/any_rc")";;
-  "$PRIMARY_MESH_HOST") exit "$(cat "$FAKE/primary_rc")";;
-  *) exit 3;;
-esac
-EOF
-cat > "$FAKE/bin/date" <<'EOF'
-#!/bin/sh
-C=$(cat "$FAKE/clock")
-for a in "$@"; do case "$a" in +%s) echo "$C"; exit 0;; esac; done
-echo "T+${C}s"
-EOF
-cat > "$FAKE/bin/sleep" <<'EOF'
-#!/bin/sh
-C=$(cat "$FAKE/clock"); C=$((C + ${1:-0})); echo "$C" > "$FAKE/clock"
-if [ "$C" -ge "$(cat "$FAKE/limit")" ]; then kill -TERM "$PPID" 2>/dev/null; exit 99; fi
-exit 0
-EOF
-cat > "$FAKE/bin/kubectl" <<'EOF'
-#!/bin/sh
-A="$*"
-echo "$A" >> "$FAKE/kubectl.log"
-case "$A" in
-  *"patch helmrelease"*)
-    echo "$A" >> "$FAKE/patches.log"
-    # argv carries the REAL quotes (the backslashes exist only in the YAML source)
-    case "$A" in *'"promoted":true'*) : > "$FAKE/promoted";; esac
-    case "$A" in *'"suspend":true'*) : > "$FAKE/suspended";; esac
-    exit 0;;
-  *"{.spec.suspend}"*) [ -f "$FAKE/suspended" ] && printf 'true'; exit 0;;
-  *"promoted}"*) [ -f "$FAKE/promoted" ] && printf 'true'; exit 0;;
-  *"{.spec.replica.enabled}"*) if [ -f "$FAKE/promoted" ]; then printf 'false'; else printf 'true'; fi; exit 0;;
-  *"get pod"*) printf 'True'; exit 0;;
-esac
-exit 0
-EOF
-chmod +x "$FAKE"/bin/*
-run20e() { # run20e <script> <limit> <logfile>  — runs until the virtual clock reaches <limit>
-  echo "$2" > "$FAKE/limit"
-  ( export PATH="$FAKE/bin:$PATH"; . "$TMP/env20e.sh"; export STARTUP_GRACE_SECONDS=0 PROBE_TIMEOUT=1 NAMESPACE=shared-data HOME="$FAKE" PROMOTE_RENDER_WAIT_SECONDS=5
-    timeout 60 sh "$FAKE/$1" ) > "$3" 2>&1 || true
-}
-reset20e() { # reset20e <primary_rc> <any_rc> <clock>
-  rm -rf "$FAKE/shared" "$FAKE/promoted" "$FAKE/suspended" "$FAKE/patches.log" "$FAKE/probes.log" "$FAKE/kubectl.log"
-  mkdir -p "$FAKE/shared"; echo "$1" > "$FAKE/primary_rc"; echo "$2" > "$FAKE/any_rc"; echo "$3" > "$FAKE/clock"
-}
-sed "s#/shared#$FAKE/shared#g" "$TMP/sig20e.sh" > "$FAKE/sig.sh"
-sed "s#/shared#$FAKE/shared#g" "$TMP/act20e.sh" > "$FAKE/act.sh"
-# harness self-test: the fakes must be the ones running (a real date would not read the clock file).
-reset20e 2 0 4242
-( export PATH="$FAKE/bin:$PATH"; [ "$(date -u +%s)" = "4242" ] ) || fail "#6874 D2 harness: fake date not in effect"
-( export PATH="$FAKE/bin:$PATH"; export ANY_MESH_HOST=shared-pg-mesh-any PRIMARY_MESH_HOST=shared-pg-mesh
-  pg_isready -h shared-pg-mesh-any; [ $? -eq 0 ] && { pg_isready -h shared-pg-mesh; [ $? -eq 2 ]; } ) || fail "#6874 D2 harness: fake pg_isready does not route by alias"
-
-# (c1) hw307 shape — primary dark, an instance answers, for 200s: NO promotion,
-#      the PRIMARY-LESS state is named, only the slow clock runs.
-reset20e 2 0 0
-run20e sig.sh 200 "$FAKE/sig-a.log"
-[ -f "$FAKE/shared/primary-missing-since" ] || fail "#6874 D2 (c1) primary dark + any alive must start the primary-missing clock"
-[ "$(cat "$FAKE/shared/primary-missing-since")" = "0" ] || fail "#6874 D2 (c1) primary-missing clock must anchor at first observation (got $(cat "$FAKE/shared/primary-missing-since"))"
-[ ! -f "$FAKE/shared/primary-wal-down-since" ] || fail "#6874 D2 (c1) primary dark + any alive must NOT arm the unreachable clock — that is the hw307 defect"
-grep -q 'shared-pg-mesh-any' "$FAKE/probes.log" || fail "#6874 D2 (c1) the all-instances alias was never probed"
-grep -q 'primary-missing clock started' "$FAKE/sig-a.log" || fail "#6874 D2 (c1) signals did not log the primary-missing clock start"
-: > "$FAKE/shared/armed"
-run20e act.sh 230 "$FAKE/act-a.log"
-grep -q 'region-A ALIVE but PRIMARY-LESS 200s < 600s — local failover expected, waiting' "$FAKE/act-a.log" \
-  || { cat "$FAKE/act-a.log" >&2; fail "#6874 D2 (c1) actor must wait in the PRIMARY-LESS state at 200s against the 600s hold"; }
-if grep -q 'PROMOTING' "$FAKE/act-a.log" || [ -f "$FAKE/patches.log" ]; then
-  cat "$FAKE/act-a.log" >&2; fail "#6874 D2 (c1) actor PROMOTED on a primary-less-but-alive region at 200s — the hw307 cross-region promotion"; fi
-# (c1b) ... and a region whose standbys answer but never elect a primary STILL
-#       fails over once the slow hold expires.
-echo 610 > "$FAKE/clock"
-run20e act.sh 630 "$FAKE/act-a2.log"
-grep -q 'PROMOTING: region-A WAL stream absent AND region-A primary-less 610s >= 600s' "$FAKE/act-a2.log" \
-  || { cat "$FAKE/act-a2.log" >&2; fail "#6874 D2 (c1b) actor must promote on the primary-less path once primaryMissingHoldSeconds expires"; }
-grep -qF '"promoted":true' "$FAKE/patches.log" || fail "#6874 D2 (c1b) promote patch not recorded"
-grep -q 'LATCHED (post-promote same-tick)' "$FAKE/act-a2.log" || fail "#6874 D2 (c1b) same-tick suspend latch did not fire after the promote"
-echo "  ok: (c1) primary dark + any alive for 200s -> PRIMARY-LESS wait, no promotion; (c1b) still promotes at 610s >= 600s"
-
-# (c2) real region kill — nothing answers for 130s: the fast hold promotes.
-reset20e 2 2 0
-run20e sig.sh 130 "$FAKE/sig-b.log"
-[ -f "$FAKE/shared/primary-wal-down-since" ] || fail "#6874 D2 (c2) both aliases dark must arm the unreachable clock"
-[ "$(cat "$FAKE/shared/primary-wal-down-since")" = "0" ] || fail "#6874 D2 (c2) unreachable clock must anchor at first observation"
-[ -f "$FAKE/shared/primary-missing-since" ] || fail "#6874 D2 (c2) the primary-missing clock runs in the unreachable state too"
-grep -q 'region-A UNREACHABLE (no instance answers' "$FAKE/sig-b.log" || fail "#6874 D2 (c2) signals did not name the UNREACHABLE state"
-: > "$FAKE/shared/armed"
-echo 100 > "$FAKE/clock"
-run20e act.sh 110 "$FAKE/act-b0.log"
-grep -q 'region-A UNREACHABLE (no instance answers) 100s < hold 120s — waiting' "$FAKE/act-b0.log" \
-  || { cat "$FAKE/act-b0.log" >&2; fail "#6874 D2 (c2) actor must still wait at 100s < 120s on the unreachable clock"; }
-[ ! -f "$FAKE/patches.log" ] || fail "#6874 D2 (c2) actor promoted BEFORE the fast hold expired"
-echo 130 > "$FAKE/clock"
-run20e act.sh 150 "$FAKE/act-b.log"
-grep -q 'PROMOTING: region-A WAL stream absent AND region-A unreachable (no instance answers) 130s >= 120s' "$FAKE/act-b.log" \
-  || { cat "$FAKE/act-b.log" >&2; fail "#6874 D2 (c2) actor must promote on the unreachable path at 130s >= 120s"; }
-grep -qF '"promoted":true' "$FAKE/patches.log" || fail "#6874 D2 (c2) promote patch not recorded"
-echo "  ok: (c2) both dark for 130s -> UNREACHABLE wait at 100s, promotion at 130s >= 120s"
-
-# (c3) partial recovery — both dark for 60s, then a standby answers: the fast
-#      clock is cleared, the slow clock keeps its anchor (no reset to zero).
-reset20e 2 2 0
-run20e sig.sh 60 "$FAKE/sig-c.log"
-[ -f "$FAKE/shared/primary-wal-down-since" ] || fail "#6874 D2 (c3) setup: unreachable clock should be armed after 60s dark"
-echo 0 > "$FAKE/any_rc"
-run20e sig.sh 100 "$FAKE/sig-c2.log"
-[ ! -f "$FAKE/shared/primary-wal-down-since" ] || fail "#6874 D2 (c3) an answering instance must clear the unreachable clock"
-[ "$(cat "$FAKE/shared/primary-missing-since")" = "0" ] || fail "#6874 D2 (c3) the primary-missing clock must keep its anchor across the partial recovery"
-grep -q 'unreachable clock cleared; local failover expected' "$FAKE/sig-c2.log" || fail "#6874 D2 (c3) signals did not log the UNREACHABLE -> PRIMARY-LESS transition"
-# (c4) primary answers again: BOTH clocks cleared (the replication-fault path is unchanged).
-echo 0 > "$FAKE/primary_rc"
-run20e sig.sh 120 "$FAKE/sig-c3.log"
-[ ! -f "$FAKE/shared/primary-missing-since" ] && [ ! -f "$FAKE/shared/primary-wal-down-since" ] \
-  || fail "#6874 D2 (c4) a reachable primary must clear both clocks"
-grep -q 'region-A REACHABLE' "$FAKE/sig-c3.log" || fail "#6874 D2 (c4) signals lost the region-A REACHABLE replication-fault path"
-echo "  PASS (-mesh-any in every shape · two probes · two clocks · PRIMARY-LESS never reads the fast hold · scripted: c1 no-promote@200s + promote@610s, c2 promote@130s, c3 partial recovery keeps the slow anchor, c4 reachable primary clears both)"
-
-# ── Case 20f: #6874 D5 — the /shared/diverged anti-flap marker is SELF-CLEARING ──
-# The signals container writes /shared/diverged when it sees the local cluster
-# OUT of recovery (state=promoted); nothing ever removed it. hw307 (2026-09-07,
-# region B): the marker was written at 07:33Z during the failover episode; after
-# the controlled switchback B was a healthy streaming replica again
-# (replica.enabled=true, ConsistentSystemID=True, walreceiver streaming) yet the
-# self-heal latch re-froze its HR within a tick of every un-suspend
-# (`LATCHED (self-heal)`) and blocked the chart upgrade until the marker was rm'd
-# by hand. 0.2.30: the actor clears the marker once the local cluster is a
-# CONSISTENT STREAMING REPLICA (ALL of: replica.enabled=true, the Cluster's
-# ConsistentSystemID condition True, the signals container's fresh local state
-# `streaming`), releases ITS OWN stale latch (latched-at present, promoted not
-# true), and the DIVERGED self-heal arm requires NOT-a-consistent-replica. Runs
-# the rendered scripts (extracted in Case 20e) under fake kubectl/psql/pg_isready
-# and the virtual clock.
-echo "[render] Case 20f: #6874 D5 stale /shared/diverged self-clears on a consistent streaming replica; own stale latch released; promoted latch untouched; a later real kill still promotes"
-# (a) STRUCTURE — the rendered scripts carry the D5 surface.
-grep -q '/shared/local-state' "$TMP/sig20e.sh" || fail "#6874 D5 signals never publishes /shared/local-state (the actor has no psql — it cannot see the walreceiver otherwise)"
-grep -q "ConsistentSystemID" "$TMP/act20e.sh" || fail "#6874 D5 actor never reads the Cluster ConsistentSystemID condition"
-grep -q 'DIVERGENCE CLEARED: local cluster is a consistent streaming replica again — self-heal latch released' "$TMP/act20e.sh" || fail "#6874 D5 actor missing the DIVERGENCE CLEARED line"
-grep -q 'LATCH RELEASED' "$TMP/act20e.sh" || fail "#6874 D5 actor missing the LATCH RELEASED line"
-grep -q 'rm -f /shared/diverged /shared/diverged-\*' "$TMP/act20e.sh" || fail "#6874 D5 actor does not remove the marker (+ companion diverged-* clocks)"
-for a in dr-auto-promote-latched-at dr-auto-promoted-at dr-auto-promote-reason; do
-  grep -qF "\"catalyst.openova.io/$a\":null" "$TMP/act20e.sh" || fail "#6874 D5 release does not drop catalyst.openova.io/$a"
-done
-python3 - "$TMP/act20e.sh" <<'PY' || fail "#6874 D5 the self-heal DIVERGED arm is not guarded by the consistent-replica observation"
-import sys
-s = open(sys.argv[1]).read()
-i = s.index('suspend_hr "self-heal"')
-cond = s[:i].rstrip().splitlines()[-1]
-assert cond.lstrip().startswith("if "), "self-heal call not directly under its if: " + cond
-assert '[ "${DIVERGED}" = "true" ] && [ "${CONSISTENT_REPLICA}" != "true" ]' in cond, "self-heal condition does not AND the DIVERGED arm with NOT-consistent-replica:\n" + cond
-assert '[ "${HR_PROMOTED}" = "true" ] && [ "${REPLICA_ENABLED}" = "false" ]' in cond, "the rendered-promotion arm of the self-heal was lost:\n" + cond
-j = s.index("CONSISTENT_REPLICA=\"true\"")
-assert j < i, "the consistent-replica observation must run BEFORE the self-heal (same tick)"
-PY
-echo "  ok: signals publishes /shared/local-state; actor reads ConsistentSystemID, clears the marker, releases its latch, self-heal DIVERGED arm guarded"
-
-# (b) FAKES — psql state, pg_isready rc, ConsistentSystemID, latched-at and
-#     replica.enabled all come from files; patches are recorded and applied.
-FAKE="$TMP/fake20f"; mkdir -p "$FAKE/bin"; export FAKE
-cat > "$FAKE/bin/psql" <<'EOF'
-#!/bin/sh
-cat "$FAKE/psql_state"
-EOF
-cat > "$FAKE/bin/pg_isready" <<'EOF'
-#!/bin/sh
-exit "$(cat "$FAKE/isready_rc" 2>/dev/null || echo 0)"
-EOF
-cat > "$FAKE/bin/date" <<'EOF'
-#!/bin/sh
-C=$(cat "$FAKE/clock")
-for a in "$@"; do case "$a" in +%s) echo "$C"; exit 0;; esac; done
-echo "T+${C}s"
-EOF
-cat > "$FAKE/bin/sleep" <<'EOF'
-#!/bin/sh
-C=$(cat "$FAKE/clock"); C=$((C + ${1:-0})); echo "$C" > "$FAKE/clock"
-if [ "$C" -ge "$(cat "$FAKE/limit")" ]; then kill -TERM "$PPID" 2>/dev/null; exit 99; fi
-exit 0
-EOF
-cat > "$FAKE/bin/kubectl" <<'EOF'
-#!/bin/sh
-A="$*"
-echo "$A" >> "$FAKE/kubectl.log"
-case "$A" in
-  *"patch helmrelease"*)
-    echo "$A" >> "$FAKE/patches.log"
-    case "$A" in *'"promoted":true'*) : > "$FAKE/promoted";; esac
-    case "$A" in *'"suspend":true'*) : > "$FAKE/suspended"; echo "T+latched" > "$FAKE/latched";; esac
-    case "$A" in *'"suspend":false'*) rm -f "$FAKE/suspended";; esac
-    case "$A" in *'"catalyst.openova.io/dr-auto-promote-latched-at":null'*) rm -f "$FAKE/latched";; esac
-    exit 0;;
-  *"ConsistentSystemID"*) cat "$FAKE/consistent" 2>/dev/null; exit 0;;
-  *"dr-auto-promote-latched-at}"*) cat "$FAKE/latched" 2>/dev/null; exit 0;;
-  *"{.spec.suspend}"*) [ -f "$FAKE/suspended" ] && printf 'true'; exit 0;;
-  *"promoted}"*) [ -f "$FAKE/promoted" ] && printf 'true'; exit 0;;
-  *"{.spec.replica.enabled}"*)
-    if [ -f "$FAKE/replica_enabled" ]; then cat "$FAKE/replica_enabled"
-    elif [ -f "$FAKE/promoted" ]; then printf 'false'; else printf 'true'; fi; exit 0;;
-  *"get pod"*) printf 'True'; exit 0;;
-esac
-exit 0
-EOF
-chmod +x "$FAKE"/bin/*
-run20f() { # run20f <script> <limit> <logfile>
-  echo "$2" > "$FAKE/limit"
-  ( export PATH="$FAKE/bin:$PATH"; . "$TMP/env20e.sh"; export STARTUP_GRACE_SECONDS=0 PROBE_TIMEOUT=1 NAMESPACE=shared-data HOME="$FAKE" PROMOTE_RENDER_WAIT_SECONDS=5
-    timeout 60 sh "$FAKE/$1" ) > "$3" 2>&1 || true
-}
-reset20f() { # reset20f <ConsistentSystemID> <psql state>
-  rm -rf "$FAKE/shared" "$FAKE/promoted" "$FAKE/suspended" "$FAKE/latched" "$FAKE/replica_enabled" "$FAKE/patches.log" "$FAKE/kubectl.log"
-  mkdir -p "$FAKE/shared"; echo "$1" > "$FAKE/consistent"; echo "$2" > "$FAKE/psql_state"; echo 0 > "$FAKE/isready_rc"; echo 0 > "$FAKE/clock"
-}
-sed "s#/shared#$FAKE/shared#g" "$TMP/sig20e.sh" > "$FAKE/sig.sh"
-sed "s#/shared#$FAKE/shared#g" "$TMP/act20e.sh" > "$FAKE/act.sh"
-# harness self-test: the fakes must be the ones answering.
-reset20f True streaming
-( export PATH="$FAKE/bin:$PATH"; [ "$(date -u +%s)" = "0" ] \
-  && [ "$(kubectl -n x get clusters.postgresql.cnpg.io y -o jsonpath="{.status.conditions[?(@.type=='ConsistentSystemID')].status}")" = "True" ] \
-  && [ "$(psql anything -tAXc q)" = "streaming" ] ) || fail "#6874 D5 harness: fakes not in effect"
-
-# (s) the signals container publishes its state every tick, and still writes
-#     the marker on state=promoted (the CONTROL: the thing the actor clears).
-run20f sig.sh 30 "$FAKE/sig-s.log"
-[ "$(cat "$FAKE/shared/local-state" 2>/dev/null)" = "streaming" ] || fail "#6874 D5 (s) signals did not publish local-state=streaming (got '$(cat "$FAKE/shared/local-state" 2>/dev/null)')"
-[ ! -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (s) a streaming replica must not be marked diverged"
-echo promoted > "$FAKE/psql_state"
-run20f sig.sh 60 "$FAKE/sig-s2.log"
-[ "$(cat "$FAKE/shared/local-state" 2>/dev/null)" = "promoted" ] || fail "#6874 D5 (s) signals did not publish local-state=promoted"
-[ -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (s) CONTROL: the signals container no longer writes /shared/diverged on state=promoted — the marker the actor clears would never exist"
-echo "  ok: (s) signals publishes local-state each tick; state=promoted still writes /shared/diverged"
-
-# (a) hw307 shape — marker present, HR unsuspended, cluster a consistent
-#     streaming replica: marker removed, DIVERGENCE CLEARED once, HR NOT frozen.
-reset20f True streaming
-: > "$FAKE/shared/diverged"; : > "$FAKE/shared/armed"
-run20f sig.sh 20 "$FAKE/sig-a.log"
-run20f act.sh 50 "$FAKE/act-a.log"
-grep -q 'DIVERGENCE CLEARED: local cluster is a consistent streaming replica again — self-heal latch released' "$FAKE/act-a.log" \
-  || { cat "$FAKE/act-a.log" >&2; fail "#6874 D5 (a) actor did not log DIVERGENCE CLEARED on a consistent streaming replica"; }
-[ ! -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (a) stale /shared/diverged still present after the clearing tick"
-[ ! -f "$FAKE/suspended" ] || fail "#6874 D5 (a) the self-heal FROZE a healthy streaming replica's HR on a stale marker — the hw307 re-freeze"
-if grep -q 'LATCHED (self-heal)' "$FAKE/act-a.log"; then cat "$FAKE/act-a.log" >&2; fail "#6874 D5 (a) LATCHED (self-heal) fired on a consistent streaming replica"; fi
-[ ! -f "$FAKE/patches.log" ] || fail "#6874 D5 (a) actor patched the HR of a healthy replica with nothing to release: $(cat "$FAKE/patches.log")"
-[ "$(grep -c 'DIVERGENCE CLEARED' "$FAKE/act-a.log")" = "1" ] || fail "#6874 D5 (a) DIVERGENCE CLEARED must be logged ONCE, not every tick (got $(grep -c 'DIVERGENCE CLEARED' "$FAKE/act-a.log"))"
-echo "  ok: (a) marker + unsuspended + consistent streaming replica -> marker removed, DIVERGENCE CLEARED x1, HR left alone"
-
-# (b) still diverged (ConsistentSystemID=False): the self-heal latches as before.
-reset20f False streaming
-: > "$FAKE/shared/diverged"
-run20f sig.sh 20 "$FAKE/sig-b.log"
-run20f act.sh 50 "$FAKE/act-b.log"
-[ -f "$FAKE/suspended" ] || { cat "$FAKE/act-b.log" >&2; fail "#6874 D5 (b) a diverged cluster (ConsistentSystemID=False) must still be latched by the self-heal"; }
-grep -q 'LATCHED (self-heal)' "$FAKE/act-b.log" || fail "#6874 D5 (b) self-heal latch line missing"
-[ -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (b) the marker was cleared on an INCONSISTENT cluster"
-if grep -q 'DIVERGENCE CLEARED' "$FAKE/act-b.log"; then fail "#6874 D5 (b) DIVERGENCE CLEARED logged on ConsistentSystemID=False"; fi
-# (b2) ConsistentSystemID=True but NO streaming walreceiver: all three signals
-#      are required — the self-heal still latches.
-reset20f True noreceiver
-: > "$FAKE/shared/diverged"
-run20f sig.sh 20 "$FAKE/sig-b2.log"
-[ "$(cat "$FAKE/shared/local-state" 2>/dev/null)" = "noreceiver" ] || fail "#6874 D5 (b2) setup: signals should publish noreceiver"
-run20f act.sh 50 "$FAKE/act-b2.log"
-[ -f "$FAKE/suspended" ] || fail "#6874 D5 (b2) ConsistentSystemID=True without a streaming walreceiver must NOT clear the marker (all three signals required)"
-[ -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (b2) marker cleared without the streaming signal"
-# (b3) a STALE local-state (older than a minute — a dead signals container's
-#      last word) counts as absent.
-reset20f True streaming
-: > "$FAKE/shared/diverged"
-echo streaming > "$FAKE/shared/local-state"; touch -d '10 minutes ago' "$FAKE/shared/local-state"
-run20f act.sh 30 "$FAKE/act-b3.log"
-[ -f "$FAKE/suspended" ] || fail "#6874 D5 (b3) a stale (>1min) local-state must count as absent — the marker was cleared on a dead signals container's last word"
-[ -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (b3) marker cleared on a stale streaming signal"
-echo "  ok: (b) ConsistentSystemID=False -> LATCHED (self-heal), marker kept; (b2) no walreceiver -> latched; (b3) stale local-state -> latched"
-
-# (c) HR suspended by THIS actor's latch (latched-at present), promoted absent,
-#     cluster consistent: un-suspended, the three annotations dropped.
-reset20f True streaming
-: > "$FAKE/shared/diverged"; : > "$FAKE/suspended"; echo "2026-09-07T07:33:00Z" > "$FAKE/latched"
-run20f sig.sh 20 "$FAKE/sig-c.log"
-run20f act.sh 50 "$FAKE/act-c.log"
-grep -q 'LATCH RELEASED' "$FAKE/act-c.log" || { cat "$FAKE/act-c.log" >&2; fail "#6874 D5 (c) actor did not release its own stale latch on a consistent streaming replica"; }
-[ ! -f "$FAKE/suspended" ] || fail "#6874 D5 (c) HR still suspended after the release"
-[ ! -f "$FAKE/latched" ] || fail "#6874 D5 (c) dr-auto-promote-latched-at not dropped"
-grep -qF '"suspend":false' "$FAKE/patches.log" || fail "#6874 D5 (c) no spec.suspend=false patch recorded"
-grep -qF '"catalyst.openova.io/dr-auto-promoted-at":null' "$FAKE/patches.log" || fail "#6874 D5 (c) dr-auto-promoted-at not dropped"
-grep -qF '"catalyst.openova.io/dr-auto-promote-reason":null' "$FAKE/patches.log" || fail "#6874 D5 (c) dr-auto-promote-reason not dropped"
-grep -qF -- '--field-manager=catalyst-dr-promoter' "$FAKE/patches.log" || fail "#6874 D5 (c) release patch not under the dr-promoter field manager (kustomize cleanup would fight it)"
-[ ! -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (c) marker not cleared alongside the release"
-grep -q 'DIVERGENCE CLEARED' "$FAKE/act-c.log" || fail "#6874 D5 (c) DIVERGENCE CLEARED missing"
-if grep -qF '"suspend":true' "$FAKE/patches.log"; then cat "$FAKE/act-c.log" >&2; fail "#6874 D5 (c) the HR was RE-FROZEN after the release"; fi
-# (c2) HR suspended by SOMEONE ELSE (no latched-at annotation): the marker still
-#      clears, the HR is left alone — the actor only lifts its own latch.
-reset20f True streaming
-: > "$FAKE/shared/diverged"; : > "$FAKE/suspended"
-run20f sig.sh 20 "$FAKE/sig-c2.log"
-run20f act.sh 50 "$FAKE/act-c2.log"
-[ -f "$FAKE/suspended" ] || fail "#6874 D5 (c2) actor un-suspended an HR it never latched (no dr-auto-promote-latched-at)"
-[ ! -f "$FAKE/patches.log" ] || fail "#6874 D5 (c2) actor patched an HR it never latched: $(cat "$FAKE/patches.log")"
-[ ! -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (c2) marker not cleared"
-echo "  ok: (c) own stale latch -> LATCH RELEASED, suspend=false + 3 annotations dropped, no re-freeze; (c2) a foreign suspend is left alone"
-
-# (d) HR suspended with promoted=true (a LEGITIMATE latch): untouched, even
-#     though the cluster observation reads consistent + streaming.
-reset20f True streaming
-: > "$FAKE/suspended"; echo "2026-09-07T07:33:00Z" > "$FAKE/latched"; : > "$FAKE/promoted"; echo true > "$FAKE/replica_enabled"
-run20f sig.sh 20 "$FAKE/sig-d.log"
-run20f act.sh 50 "$FAKE/act-d.log"
-[ -f "$FAKE/suspended" ] || fail "#6874 D5 (d) a latch whose HR carries promoted=true was released — that latch is legitimate"
-[ -f "$FAKE/latched" ] || fail "#6874 D5 (d) annotations dropped on a promoted HR"
-[ ! -f "$FAKE/patches.log" ] || fail "#6874 D5 (d) actor patched a promoted, latched HR: $(cat "$FAKE/patches.log")"
-if grep -q 'LATCH RELEASED' "$FAKE/act-d.log"; then cat "$FAKE/act-d.log" >&2; fail "#6874 D5 (d) LATCH RELEASED on promoted=true"; fi
-echo "  ok: (d) promoted=true latch untouched"
-
-# (e) the point of CLEARING (not merely neutralising) the marker: after (a) a
-#     later REAL region kill promotes again instead of `REFUSING promote:
-#     local cluster already diverged`.
-reset20f True streaming
-: > "$FAKE/shared/diverged"; : > "$FAKE/shared/armed"
-run20f sig.sh 20 "$FAKE/sig-e.log"
-run20f act.sh 40 "$FAKE/act-e.log"
-[ ! -f "$FAKE/shared/diverged" ] || fail "#6874 D5 (e) setup: marker should have cleared"
-echo noreceiver > "$FAKE/psql_state"; echo 2 > "$FAKE/isready_rc"
-run20f sig.sh 170 "$FAKE/sig-e2.log"
-[ -f "$FAKE/shared/primary-wal-down-since" ] || fail "#6874 D5 (e) setup: both aliases dark must arm the unreachable clock"
-run20f act.sh 200 "$FAKE/act-e2.log"
-grep -q 'PROMOTING: region-A WAL stream absent AND region-A unreachable' "$FAKE/act-e2.log" \
-  || { cat "$FAKE/act-e2.log" >&2; fail "#6874 D5 (e) a real region kill AFTER the switchback did not promote — the cleared marker still blocks (or the promote path regressed)"; }
-if grep -q 'REFUSING promote: local cluster already diverged' "$FAKE/act-e2.log"; then fail "#6874 D5 (e) anti-flap still refuses on a cleared marker"; fi
-echo "  PASS (signals publishes local-state · marker self-clears on replica.enabled=true + ConsistentSystemID=True + fresh streaming · self-heal never re-freezes a consistent replica · own stale latch released with annotations dropped · foreign suspend + promoted latch untouched · later real kill promotes again)"
 
 # ── Case 22a: a PROMOTION must never re-key the bootstrap owner (hw307 2026-09-13) ──
 #
@@ -3251,3 +2421,23 @@ check('c23-b-promote',  R, {'self': R, 'primary': R, 'source': P, 'promotionToke
 check('c23-a-back',     P, {'self': P, 'primary': P, 'source': R, 'promotionToken': 'TOK-B'}, True, A, P)
 print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
 PYEOF
+
+# ── Case 23b: CTL-810 — no DR actor under the openova.topology contract ──────
+# The contract is the production shape of slots 16a/16c/16d (valuesFrom of the
+# region file's carrier ConfigMap). Case 20a scans the legacy-values renders;
+# this case scans the five contract renders of Case 23 (each region primary
+# and standby, both directions, with the promotion token) for the deleted
+# promoter, failback and readiness probe by role label and by name, on objects
+# of any kind, and for a NodePort. Vacuity control: each render must carry its
+# CNPG Cluster.
+echo "[render] Case 23b: CTL-810 no DR actor (promoter / failback / readiness probe) under the openova.topology contract"
+for r in c23-a-primary c23-b-standby c23-a-demoting c23-b-promote c23-a-back; do
+  grep -q '^kind: Cluster$' "$TMP/$r.yaml" \
+    || fail "CTL-810 contract render $r has no CNPG Cluster — the absence checks below would prove nothing"
+  if grep -qE 'catalyst\.openova\.io/role: "?(dr-promoter|dr-failback|failover-readiness-probe)' "$TMP/$r.yaml"; then
+    fail "CTL-810 contract render $r emits a legacy DR actor by role label — ADR-0027 R5 gives the move to the Continuum"; fi
+  if grep -qE '^[[:space:]-]*name: .*-(dr-promoter|dr-failback|probe-egress|failover-readiness)' "$TMP/$r.yaml"; then
+    fail "CTL-810 contract render $r emits a legacy DR actor object by name"; fi
+  if grep -q 'NodePort' "$TMP/$r.yaml"; then fail "CTL-810 contract render $r leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
+done
+echo "  PASS (5 contract renders: a Cluster each, no promoter / failback / readiness probe by role label or by name, no NodePort)"

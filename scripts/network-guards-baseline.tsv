@@ -2,8 +2,6 @@ G2	clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml	1
 G2	platform/bge/chart/templates/networkpolicy.yaml	1
 G2	platform/cilium-policies/chart/templates/00-placeholder.yaml	1
 G2	platform/cluster-autoscaler-hcloud/chart/templates/networkpolicy.yaml	1
-G2	platform/cnpg-pair/chart/templates/dr-failback.yaml	2
-G2	platform/cnpg-pair/chart/templates/dr-promoter.yaml	1
 G2	platform/cnpg-pair/chart/templates/networkpolicy.yaml	5
 G2	platform/external-dns/chart/templates/ciliumnetworkpolicy.yaml	1
 G2	platform/external-dns/chart/templates/networkpolicy.yaml	1
@@ -24,10 +22,8 @@ G2	platform/plane-isolation/chart/templates/apiserver-webhook-ingress-cnp.yaml	1
 G2	platform/plane-isolation/chart/templates/crossregion-db-egress-cnp.yaml	1
 G2	platform/plane-isolation/chart/templates/default-deny-networkpolicy.yaml	1
 G2	platform/plane-isolation/chart/templates/gateway-ingress-cnp.yaml	1
-G2	platform/postgres/chart/templates/dr-failback.yaml	2
-G2	platform/postgres/chart/templates/dr-promoter.yaml	1
 G2	platform/postgres/chart/templates/networkpolicy-singleton-operator-probe.yaml	2
-G2	platform/postgres/chart/templates/networkpolicy.yaml	5
+G2	platform/postgres/chart/templates/networkpolicy.yaml	4
 G2	platform/postgres/chart/templates/replica-hub-sentinel.yaml	1
 G2	platform/postgres/chart/templates/tests/function-test.yaml	1
 G2	platform/seaweedfs/chart/templates/filer-sync-netpol.yaml	2

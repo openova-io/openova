@@ -108,35 +108,6 @@ rendering the primary half). Any other value fails the render.
 {{- end }}
 
 {{/*
-Region-B automatic DR promotion — active? (chart 0.2.13, #5137)
-
-TRUE only when ALL of:
-  - cnpgPair.enabled            (multi-region pair is on)
-  - side=replica                (the actor runs ON cluster-B, the half
-                                 that survives a region-A kill)
-  - replica.autoPromote.enabled (operator gate; default TRUE — absent
-                                 key ⇒ enabled, hasKey-guarded because
-                                 sprig `default` swallows a literal
-                                 `false`)
-  - replication.mode == sync    (the anti-split-brain DATA FENCE: with
-                                 synchronous_commit=remote_apply +
-                                 dataDurability=required pinned to the
-                                 cross-region replica, the old primary
-                                 CANNOT durably commit while its sync
-                                 standby is unreachable or diverged —
-                                 so an automatic promotion can never
-                                 lose or fork committed data. async
-                                 mode has NO such fence; the promoter
-                                 fail-safes to NOT render there.)
-*/}}
-{{- define "cnpg-pair.autoPromoteActive" -}}
-{{- $ap := .Values.cnpgPair.replica.autoPromote | default dict -}}
-{{- $apEnabled := true -}}
-{{- if hasKey $ap "enabled" }}{{- $apEnabled = $ap.enabled -}}{{- end -}}
-{{- if and .Values.cnpgPair.enabled (not (include "cnpg-pair.contractActive" .)) (include "cnpg-pair.isReplicaSide" .) $apEnabled (eq (.Values.cnpgPair.replication.mode | default "sync") "sync") -}}true{{- end -}}
-{{- end }}
-
-{{/*
 Canonical CR names — derived from fullname so Continuum + the
 ClusterMesh global Service can compute them deterministically.
 */}}
@@ -229,42 +200,6 @@ externalCluster (the region-A rejoin stream).
 {{- printf "%s-replica-mesh" (include "cnpg-pair.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end }}
 
-{{/*
-Region-A automatic DR FAILBACK — active? (chart 0.2.18, #5245)
-
-TRUE only when ALL of:
-  - cnpgPair.enabled
-  - side=primary                 (the failback actor runs ON cluster-A —
-                                  by definition it only matters once
-                                  region-A is back)
-  - primary.failback.enabled     (operator gate; default TRUE, hasKey-
-                                  guarded like autoPromote)
-  - replication.mode == sync     (the SAME data fence that makes the
-                                  forward promote safe is what PROVES
-                                  region-B's line ⊇ region-A's acked
-                                  history — without it, discarding
-                                  region-A's timeline could lose
-                                  acknowledged commits)
-  - clusterMesh.enabled AND crossRegionPeerClusters non-empty
-                                 (the peer probe — psql of region-B over
-                                  `-replica-mesh` — is a HARD
-                                  requirement: without a positive
-                                  peer-writable-and-ahead proof the
-                                  actor has no safe action at all, so
-                                  it does not render. This mirrors the
-                                  dr-promoter's #5178 fail-safe, but
-                                  stricter: the promoter can observe
-                                  without peers; the failback cannot
-                                  even observe.)
-*/}}
-{{- define "cnpg-pair.failbackActive" -}}
-{{- $fb := .Values.cnpgPair.primary.failback | default dict -}}
-{{- $fbEnabled := true -}}
-{{- if hasKey $fb "enabled" }}{{- $fbEnabled = $fb.enabled -}}{{- end -}}
-{{- $peers := .Values.cnpgPair.networkPolicy.crossRegionPeerClusters | default list -}}
-{{- if and .Values.cnpgPair.enabled (not (include "cnpg-pair.contractActive" .)) (include "cnpg-pair.isPrimarySide" .) $fbEnabled (eq (.Values.cnpgPair.replication.mode | default "sync") "sync") .Values.cnpgPair.clusterMesh.enabled (gt (len $peers) 0) -}}true{{- end -}}
-{{- end }}
-
 {{- /*
 ═══════════════════════════════════════════════════════════════════════════
 ADR-0015 D2/D8 — the openova.topology contract (chart 0.2.32)
@@ -297,10 +232,9 @@ the pins). Adoption of a live pair therefore renames nothing; only which
 member is primary is moved, natively by CNPG.
 
 UNDER THE CONTRACT Continuum is the one mover, through Git: the imperative
-seams stay OFF — dr-promoter / dr-failback actors (they patch the bootstrap-kit
-Kustomization), the primary.demoted / replica.promoted shapes, and the chart's
-own Continuum CR (the region file carries it). Contract absent ⇒ byte-identical
-to 0.2.31.
+seams stay OFF — the primary.demoted / replica.promoted shapes and the chart's
+own Continuum CR (the region file carries it). The dr-promoter / dr-failback
+actors are deleted (CTL-810).
 */ -}}
 
 {{- define "cnpg-pair.contractActive" -}}

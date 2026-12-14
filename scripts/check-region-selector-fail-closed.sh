@@ -90,13 +90,8 @@ fail() {
 REGISTRY="
 platform/postgres/chart/templates/cluster.yaml|platform/postgres/chart|bp-postgres.primaryRegion
 platform/postgres/chart/templates/replica-cluster.yaml|platform/postgres/chart|bp-postgres.replicaRegion
-platform/postgres/chart/templates/dr-failback.yaml|platform/postgres/chart|bp-postgres.primaryRegion (#6149 — failbackActive requires drPairCapable+side=primary, so cluster.yaml co-renders; the Deployment nodeAffinity pins bp-postgres.primaryRegion directly)
-platform/postgres/chart/templates/dr-promoter.yaml|platform/postgres/chart|bp-postgres.replicaRegion (#5623 — autoPromoteActive requires renderReplicaHalf, so replica-cluster.yaml co-renders; the Deployment nodeAffinity pins bp-postgres.replicaRegion directly)
-platform/postgres/chart/templates/failover-readiness.yaml|platform/postgres/chart|bp-postgres.replicaRegion (#5623 — same autoPromoteActive gate; the Deployment nodeAffinity pins bp-postgres.replicaRegion directly)
 platform/cnpg-pair/chart/templates/primary-cluster.yaml|platform/cnpg-pair/chart|cnpg-pair.validateRegions
 platform/cnpg-pair/chart/templates/replica-cluster.yaml|platform/cnpg-pair/chart|cnpg-pair.validateRegions
-platform/cnpg-pair/chart/templates/dr-failback.yaml|platform/cnpg-pair/chart|cnpg-pair.validateRegions (transitive — failbackActive requires enabled+isPrimarySide, so primary-cluster.yaml co-renders)
-platform/cnpg-pair/chart/templates/dr-promoter.yaml|platform/cnpg-pair/chart|cnpg-pair.validateRegions (transitive — autoPromoteActive requires enabled+isReplicaSide, so replica-cluster.yaml co-renders)
 platform/cnpg-pair/chart/templates/failover-readiness.yaml|platform/cnpg-pair/chart|cnpg-pair.validateRegions (transitive — same enabled+isReplicaSide gate as replica-cluster.yaml)
 products/catalyst/chart/templates/qa-fixtures/cnpg-clusters-qa.yaml|products/catalyst/chart|inline required on qaFixtures.cnpgPrimaryRegion
 "
@@ -251,7 +246,7 @@ run_case "bp-postgres/replica" platform/postgres/chart "$B" \
   --set topology.mode=active-hot-standby --set topology.side=replica \
   --set topology.primary.region="$A"
 
-# bp-cnpg-pair — covers primary-cluster.yaml + (transitively) dr-failback.yaml.
+# bp-cnpg-pair — covers primary-cluster.yaml.
 run_case "bp-cnpg-pair/primary" platform/cnpg-pair/chart "$A" \
   --set cnpgPair.enabled=true --set cnpgPair.image.tag=16.3-23 \
   --set cnpgPair.primary.region="$A" --set cnpgPair.replica.region="$B" \
@@ -259,7 +254,7 @@ run_case "bp-cnpg-pair/primary" platform/cnpg-pair/chart "$A" \
   --set cnpgPair.enabled=true --set cnpgPair.image.tag=16.3-23
 
 # bp-cnpg-pair replica side — covers replica-cluster.yaml + (transitively)
-# dr-promoter.yaml and failover-readiness.yaml.
+# failover-readiness.yaml.
 run_case "bp-cnpg-pair/replica" platform/cnpg-pair/chart "$B" \
   --set cnpgPair.enabled=true --set cnpgPair.side=replica --set cnpgPair.image.tag=16.3-23 \
   --set cnpgPair.primary.region="$A" --set cnpgPair.replica.region="$B" \
