@@ -5,7 +5,10 @@
 # The machine: an sshd that trusts the authority for user certificates and nothing else (no authorized_keys,
 # no password), lets in the account gate alone (it runs as that account, uid 10001), forwards nothing, logs the
 # key id of each certificate it accepts and hands the shell the certificate it took (ExposeAuthInfo). Its host
-# key is made when the pod starts. A session pod reaches it by its own policy here, since the egress the
+# key is made when the pod starts. It follows the rule of the platform's machines: TrustedUserCAKeys comes with
+# a global AuthorizedPrincipalsFile, so a certificate of the authority signs in an account only for a principal
+# listed in that account's own file. gate's file (principals-gate) lists gate; root has none, so no certificate
+# of the authority signs in as root, whatever principals it names. A session pod reaches it by its own policy here, since the egress the
 # controller writes for a host name (toFQDNs) matches no endpoint inside the cluster.
 apiVersion: v1
 kind: ConfigMap
@@ -21,6 +24,7 @@ data:
     HostKey /run/sshd/host_key
     PidFile none
     TrustedUserCAKeys /etc/ssh/gate/ca.pub
+    AuthorizedPrincipalsFile /etc/ssh/gate/principals-%u
     AuthorizedKeysFile none
     PubkeyAuthentication yes
     PasswordAuthentication no
@@ -39,6 +43,8 @@ data:
     LogLevel VERBOSE
   ca.pub: |
     ${CA}
+  principals-gate: |
+    gate
   passwd: |
     root:x:0:0:root:/root:/bin/sh
     gate:x:10001:10001:gate:/tmp:/bin/sh

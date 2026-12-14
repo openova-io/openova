@@ -43,7 +43,10 @@ jobs:
   validate-and-test:
     name: validate + fmt + test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 20, not 10: each day2 module step runs its own tofu init (a provider
+    # download) and its tests; with day2/virtualmachine added the job ran out
+    # of 10 minutes on the runner.
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: infra/providers/huawei
@@ -145,6 +148,16 @@ jobs:
       # port 80 pool) is its own root module; its tests mock the cloud.
       - name: tofu validate and test of day2/waf (mocked providers)
         working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/waf
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
+
+      # The unit module day2/virtualmachine is its own root module; its tests mock
+      # the cloud and hold the machine's sshd drop-in (the principals file of the
+      # platform's SSH authority is set globally, before the Match block).
+      - name: tofu validate and test of day2/virtualmachine (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/virtualmachine
         run: |
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
