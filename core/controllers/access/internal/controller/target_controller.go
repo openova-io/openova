@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -54,7 +56,19 @@ const (
 	reasonAccountNotAllowed   = "AccountNotAllowed"
 	reasonAccountInUse        = "AccountInUse"
 	reasonReadFailed          = "ReadFailed"
+	reasonMachineNotFound     = "MachineNotFound"
+	reasonMachineNotReady     = "MachineNotReady"
+	reasonResolved            = "Resolved"
 )
+
+// machineGVK is the kind an SSH target names in ssh.machineRef; its definition
+// is platform/machine-operations/chart/crds/machines.yaml, which a Sovereign
+// may not have installed. The controller reads it with get alone.
+var machineGVK = schema.GroupVersionKind{Group: "machines.openova.io", Version: "v1alpha1", Kind: "Machine"}
+
+// machinePoll is how often a target that names a Machine is read again, so a
+// changed address reaches status.machine; nothing watches Machines.
+const machinePoll = time.Minute
 
 // conditionListRead is on a target only while its passes cannot read the list.
 const conditionListRead = "AccountListRead"
@@ -161,7 +175,8 @@ func fails(typ, reason, message string) state {
 }
 
 // Reconcile sets the conditions ServiceAccountReady, CredentialRoleReady (kinds
-// ssh and rdp) and Ready of one target; Ready is True when each other one is,
+// ssh and rdp), MachineResolved (kind ssh with ssh.machineRef, read again each
+// machinePoll after a pass without error, in an allowed namespace) and Ready of one target; Ready is True when each other one is,
 // and otherwise carries the reason and message of the first that is not. The
 // service account access-session is the session namespace's for kind pod and
 // the target's own namespace's for kinds ssh, database and rdp, whose session
@@ -197,6 +212,14 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		conds, failed = append(conds, role), append(failed, err)
 	}
+	named := machineRef(&t)
+	if named != "" {
+		m, err := r.machine(ctx, &t, named, refused)
+		conds, failed = append(conds, m), append(failed, err)
+	} else {
+		meta.RemoveStatusCondition(&t.Status.Conditions, accessv1.ConditionMachineResolved)
+		t.Status.Machine = nil
+	}
 	meta.RemoveStatusCondition(&t.Status.Conditions, conditionListRead)
 	ready := holds(accessv1.ConditionReady, reasonPresent, "")
 	for _, c := range conds {
@@ -217,11 +240,64 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			failed = append(failed, err)
 		}
 	}
+	// A pass that failed returns its error alone: controller-runtime backs it
+	// off and drops a result returned beside an error. A target refused its
+	// namespace polls no Machine: nothing it reads can make it Ready.
+	err := errors.Join(failed...)
 	res := ctrl.Result{}
-	if ready.reason == reasonAccountInUse {
+	switch {
+	case err != nil:
+	case ready.reason == reasonAccountInUse:
 		res.RequeueAfter = time.Minute
+	case named != "" && refused == "":
+		res.RequeueAfter = machinePoll
 	}
-	return res, errors.Join(failed...)
+	return res, err
+}
+
+// machineRef is the name of the Machine a target of kind ssh names in
+// ssh.machineRef, or "" when it names its machine by host.
+func machineRef(t *accessv1.AccessTarget) string {
+	if t.Spec.Kind != accessv1.KindSSH || t.Spec.SSH == nil || t.Spec.SSH.MachineRef == nil {
+		return ""
+	}
+	return t.Spec.SSH.MachineRef.Name
+}
+
+// machine reads the Machine name of the target's own namespace past the cache
+// (get alone; no watch, since its definition may be absent) and records its
+// name and status.primaryAddress in status.machine, which a session connects
+// to. Nothing is written to the Machine. A Machine that is absent, retired, or
+// without an address that is IPv4 or a DNS name leaves status.machine empty
+// and the target not Ready, and so does a failed read, whose error is returned.
+func (r *TargetReconciler) machine(ctx context.Context, t *accessv1.AccessTarget, name, refused string) (state, error) {
+	const typ = accessv1.ConditionMachineResolved
+	t.Status.Machine = nil
+	if refused != "" {
+		return fails(typ, reasonNamespaceNotAllowed, refused), nil
+	}
+	key := types.NamespacedName{Namespace: t.Namespace, Name: name}
+	m := &unstructured.Unstructured{}
+	m.SetGroupVersionKind(machineGVK)
+	switch err := r.Reader.Get(ctx, key, m); {
+	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		return fails(typ, reasonMachineNotFound, fmt.Sprintf("Machine %s does not exist", key)), nil
+	case err != nil:
+		err = fmt.Errorf("read Machine %s: %w", key, err)
+		return fails(typ, reasonReadFailed, err.Error()), err
+	}
+	phase, _, _ := unstructured.NestedString(m.Object, "status", "phase")
+	addr, _, _ := unstructured.NestedString(m.Object, "status", "primaryAddress")
+	switch {
+	case phase == "Retired":
+		return fails(typ, reasonMachineNotReady, fmt.Sprintf("Machine %s is retired", key)), nil
+	case addr == "":
+		return fails(typ, reasonMachineNotReady, fmt.Sprintf("Machine %s has no address yet", key)), nil
+	case !kinds.ValidHost(addr):
+		return fails(typ, reasonMachineNotReady, fmt.Sprintf("Machine %s has the address %q, which is not an IPv4 address or a DNS name", key, addr)), nil
+	}
+	t.Status.Machine = &accessv1.ResolvedMachine{Name: name, Address: addr}
+	return holds(typ, reasonResolved, fmt.Sprintf("Machine %s is reached at %s", key, addr)), nil
 }
 
 // keep ends a pass that could not read the list: the status stays as it was but
@@ -265,7 +341,7 @@ func (h home) body(t *accessv1.AccessTarget) (any, string) {
 			h.path, strings.Join(t.Spec.RDP.Library, ", "))
 	}
 	return kinds.SSHRolePayload(t), fmt.Sprintf("OpenBao role %s signs user certificates of 5 minutes for %s",
-		h.path, strings.Join(t.Spec.SSH.Principals, ", "))
+		h.path, strings.Join(kinds.SSHPrincipals(t), ", "))
 }
 
 // role writes the home of a target of kind ssh or rdp, then puts its

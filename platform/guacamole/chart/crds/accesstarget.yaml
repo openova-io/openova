@@ -85,11 +85,19 @@ spec:
                 # ACC-131: the controller writes the OpenBao SSH role acc.<namespace>.<name> from it.
                 ssh:
                   type: object
-                  required: [host, principals]
+                  required: [principals]
                   description: |
                     A machine that trusts the OpenBao SSH engine's certificate authority for user
                     certificates. A session's certificate names one of the principals, lives five
                     minutes, carries the session's UID as its key identifier and allows no forwarding.
+                    The machine is named by exactly one of host and machineRef.
+                  # ACC-245: a machine the platform built is named by its Machine, whose address the controller reads.
+                  x-kubernetes-validations:
+                    - rule: "has(self.host) != has(self.machineRef)"
+                      message: spec.ssh names its machine by exactly one of host and machineRef
+                    # The accounts a platform machine's image or system already has (kinds.ReservedLogins, access_logins of the modules).
+                    - rule: "!has(self.machineRef) || self.principals.all(p, !(p in ['root', 'catalyst-ops', 'ubuntu', 'debian', 'admin', 'ec2-user', 'centos', 'rocky', 'almalinux', 'fedora', 'cloud-user', 'opc', 'core', 'default', 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp', 'proxy', 'www-data', 'backup', 'list', 'irc', 'nobody', 'systemd-network', 'systemd-resolve', 'messagebus', 'sshd', 'syslog', '_apt', 'tss', 'uuidd', 'tcpdump', 'landscape', 'pollinate', 'lxd', 'usbmux']))"
+                      message: spec.ssh.principals of a target with machineRef name no account the machine's image or system already has
                   properties:
                     host:
                       type: string
@@ -97,6 +105,17 @@ spec:
                       maxLength: 253
                       pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
                       description: The machine, an IPv4 address or a DNS name.
+                    machineRef:
+                      type: object
+                      required: [name]
+                      description: A Machine (machines.openova.io) of the target's own namespace. The controller reads its status.primaryAddress into status.machine and writes nothing to it; a session connects to that address.
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                          pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                          description: The Machine's name.
                     port: {type: integer, format: int32, minimum: 1, maximum: 65535, default: 22, description: The machine's SSH port.}
                     principals:
                       type: array
@@ -104,7 +123,7 @@ spec:
                       maxItems: 16
                       x-kubernetes-list-type: set
                       items: {type: string, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]{0,31}$'}
-                      description: The accounts on the machine a grant may name; a session is signed for one of them.
+                      description: The accounts on the machine a grant may name; a session signs in as one of them. For a target with machineRef its certificate names acc.<the target's namespace>.<account>, the principal the Machine's login holds.
                     hostKey:
                       type: string
                       maxLength: 8192
@@ -224,12 +243,19 @@ spec:
               properties:
                 observedGeneration: {type: integer, format: int64}
                 openbaoRole: {type: string, maxLength: 512, description: 'The OpenBao SSH role that signs the certificates of a target of kind ssh, or the LDAP library set that checks the accounts of a target of kind rdp out, once written.'}
+                machine:
+                  type: object
+                  required: [name, address]
+                  description: The Machine a target of kind ssh names in spec.ssh.machineRef and the address read from its status, once read; a session connects to this address.
+                  properties:
+                    name: {type: string, maxLength: 253}
+                    address: {type: string, maxLength: 253}
                 conditions:
                   type: array
                   maxItems: 8
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
-                  description: Ready, ServiceAccountReady and, for kind ssh or rdp, CredentialRoleReady.
+                  description: Ready, ServiceAccountReady, for kind ssh or rdp CredentialRoleReady, and for a target of kind ssh with spec.ssh.machineRef MachineResolved.
                   items:
                     type: object
                     required: [type, status, lastTransitionTime, reason, message]

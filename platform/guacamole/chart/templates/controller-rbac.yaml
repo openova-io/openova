@@ -6,7 +6,8 @@ read pods everywhere; create and delete the pod, mount class and policy of each
 session, in the namespace its pod runs in (the controller's own for kind pod,
 the target's for kind ssh); get and create service accounts (the session's,
 read past the cache); get namespaces (the Organization a recording is kept
-under, ACC-111); in its own namespace alone, the lease of its leader election
+under, ACC-111); get Machines (the address an SSH target's machineRef names,
+ACC-245); in its own namespace alone, the lease of its leader election
 and the one ConfigMap of the accounts a namespace may lend (ACC-222).
 The review tools on port 8082 (ACC-203) add two rights: create a token review,
 to learn who calls them, and get the one model alias they are set to use, in
@@ -78,6 +79,11 @@ rules:
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
     verbs: [create]
+  # ACC-245: the Machine an SSH target names in ssh.machineRef is read past the
+  # cache for its address, with get alone; nothing is written to a Machine.
+  - apiGroups: [machines.openova.io]
+    resources: [machines]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

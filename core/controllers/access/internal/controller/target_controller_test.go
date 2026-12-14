@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -714,5 +715,171 @@ func TestTargetAccounts_InUse(t *testing.T) {
 		if err != nil || res.RequeueAfter != c.requeue || r.Reason != c.reason || c.requeue > 0 && r.Message != inUse || !slices.Equal(rig.roles.calls, c.calls) {
 			t.Errorf("%s: %v, again after %v, Ready %s %q, calls %v; want after %v, %s, %v", c.name, err, res.RequeueAfter, r.Reason, r.Message, rig.roles.calls, c.requeue, c.reason, c.calls)
 		}
+	}
+}
+
+// machineObj is Machine ns/name (machines.openova.io/v1alpha1) with the
+// status given, or none.
+func machineObj(ns, name string, status map[string]any) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "machines.openova.io/v1alpha1", "kind": "Machine",
+		"metadata": map[string]any{"name": name, "namespace": ns},
+	}}
+	if status != nil {
+		u.Object["status"] = status
+	}
+	return u
+}
+
+// machineTarget is acme/shell of kind ssh naming Machine vm-1, whose status
+// still holds the address 198.51.100.1 an earlier pass read for it.
+func machineTarget() *accessv1.AccessTarget {
+	tg := sshTarget()
+	tg.Spec.SSH.Host, tg.Spec.SSH.MachineRef = "", &accessv1.LocalRef{Name: "vm-1"}
+	tg.Status.Machine = &accessv1.ResolvedMachine{Name: "vm-1", Address: "198.51.100.1"}
+	return tg
+}
+
+// failedMachineRead answers each read of a Machine with err; every other read
+// goes to the reader it wraps.
+type failedMachineRead struct {
+	client.Reader
+	err error
+}
+
+func (f failedMachineRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "Machine" {
+		return f.err
+	}
+	return f.Reader.Get(ctx, key, obj, opts...)
+}
+
+// TestTargetMachine_EveryState: a target naming a Machine records the address
+// of that Machine of its own namespace in status.machine and is Ready, its
+// role naming acc.<namespace>.<account> for each account; every
+// other state of the Machine, its kind or the read clears status.machine (an
+// address read before is never kept) and leaves the target not Ready with the
+// reason; a failed read is returned. Each pass asks again after a minute,
+// except a failed one (its error alone is returned, which controller-runtime
+// backs off) and one in a denied namespace (no read can make it Ready); the
+// Machine is never written to.
+func TestTargetMachine_EveryState(t *testing.T) {
+	noKind := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "machines.openova.io", Kind: "Machine"}, SearchedVersions: []string{"v1alpha1"}}
+	active := func(addr string) map[string]any { return map[string]any{"phase": "Active", "primaryAddress": addr} }
+	refused := "a target of kind ssh may not be in namespace openbao (access.session.deniedTargetNamespaces)"
+	for _, c := range []struct {
+		name    string
+		machine *unstructured.Unstructured
+		readErr error
+		ns      string
+		reason  string
+		message string
+		address string // status.machine.address after the pass, "" for none
+		failed  bool
+	}{
+		{"an active Machine on IPv4", machineObj("acme", "vm-1", active("198.51.100.7")), nil, "acme",
+			"Resolved", "Machine acme/vm-1 is reached at 198.51.100.7", "198.51.100.7", false},
+		{"a stale Machine on a DNS name", machineObj("acme", "vm-1", map[string]any{"phase": "Stale", "primaryAddress": "vm-1.acme.example"}), nil, "acme",
+			"Resolved", "Machine acme/vm-1 is reached at vm-1.acme.example", "vm-1.acme.example", false},
+		{"a Machine with an address and no phase yet", machineObj("acme", "vm-1", map[string]any{"primaryAddress": "198.51.100.8"}), nil, "acme",
+			"Resolved", "Machine acme/vm-1 is reached at 198.51.100.8", "198.51.100.8", false},
+		{"a retired Machine", machineObj("acme", "vm-1", map[string]any{"phase": "Retired", "primaryAddress": "198.51.100.7"}), nil, "acme",
+			"MachineNotReady", "Machine acme/vm-1 is retired", "", false},
+		{"a Machine without an address", machineObj("acme", "vm-1", map[string]any{"phase": "Active"}), nil, "acme",
+			"MachineNotReady", "Machine acme/vm-1 has no address yet", "", false},
+		{"a Machine without a status", machineObj("acme", "vm-1", nil), nil, "acme",
+			"MachineNotReady", "Machine acme/vm-1 has no address yet", "", false},
+		{"a Machine on IPv6", machineObj("acme", "vm-1", active("2001:db8::7")), nil, "acme",
+			"MachineNotReady", `Machine acme/vm-1 has the address "2001:db8::7", which is not an IPv4 address or a DNS name`, "", false},
+		{"a Machine of that name in another namespace alone", machineObj("other", "vm-1", active("198.51.100.7")), nil, "acme",
+			"MachineNotFound", "Machine acme/vm-1 does not exist", "", false},
+		{"no Machine", nil, nil, "acme", "MachineNotFound", "Machine acme/vm-1 does not exist", "", false},
+		{"no Machine kind on the cluster", nil, noKind, "acme", "MachineNotFound", "Machine acme/vm-1 does not exist", "", false},
+		{"a read that fails", nil, errors.New("connection refused"), "acme",
+			"ReadFailed", "read Machine acme/vm-1: connection refused", "", true},
+		{"a target in a denied namespace", machineObj("openbao", "vm-1", active("198.51.100.7")), nil, "openbao",
+			"NamespaceNotAllowed", refused, "", false},
+	} {
+		tg := machineTarget()
+		tg.Namespace = c.ns
+		objs := []client.Object{tg}
+		if c.machine != nil {
+			objs = append(objs, c.machine.DeepCopy())
+		}
+		rig := newTargetRig(t, objs...)
+		if c.readErr != nil {
+			rig.r.Reader = failedMachineRead{rig.r.Reader, c.readErr}
+		}
+		key := client.ObjectKeyFromObject(tg)
+		res, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+		var got accessv1.AccessTarget
+		if gerr := rig.c.Get(context.Background(), key, &got); gerr != nil {
+			t.Fatal(gerr)
+		}
+		m, r := condition(t, got, accessv1.ConditionMachineResolved), condition(t, got, accessv1.ConditionReady)
+		resolved := c.reason == "Resolved"
+		if (m.Status == metav1.ConditionTrue) != resolved || m.Reason != c.reason || m.Message != c.message || m.ObservedGeneration != 2 {
+			t.Errorf("%s: MachineResolved %s %s %q generation %d; want %v %s %q generation 2", c.name, m.Status, m.Reason, m.Message, m.ObservedGeneration, resolved, c.reason, c.message)
+		}
+		switch {
+		case resolved && (r.Status != metav1.ConditionTrue || !strings.HasSuffix(r.Message, "; "+c.message)):
+			t.Errorf("%s: Ready %s %q; want True, ending on %q", c.name, r.Status, r.Message, c.message)
+		case !resolved && (r.Status != metav1.ConditionFalse || r.Reason != c.reason || r.Message != c.message):
+			t.Errorf("%s: Ready %s %s %q; want False %s %q", c.name, r.Status, r.Reason, r.Message, c.reason, c.message)
+		}
+		// The role a target that names its Machine writes carries the principals
+		// scoped to the target's own namespace, and Ready says so.
+		if p, _ := rig.roles.payload.(map[string]any); resolved && (p["allowed_users"] != "acc.acme.ops,acc.acme.deploy" || p["default_user"] != "acc.acme.ops" ||
+			!strings.Contains(r.Message, "; OpenBao role ssh/roles/acc.acme.shell signs user certificates of 5 minutes for acc.acme.ops, acc.acme.deploy; ")) {
+			t.Errorf("%s: the role is %v and Ready %q; want it for acc.acme.ops, acc.acme.deploy", c.name, p, r.Message)
+		}
+		var want *accessv1.ResolvedMachine
+		if c.address != "" {
+			want = &accessv1.ResolvedMachine{Name: "vm-1", Address: c.address}
+		}
+		if !reflect.DeepEqual(got.Status.Machine, want) {
+			t.Errorf("%s: status.machine %+v, want %+v", c.name, got.Status.Machine, want)
+		}
+		if (err != nil) != c.failed || c.failed && err.Error() != c.message {
+			t.Errorf("%s: the pass returned %v; want an error %v (%q)", c.name, err, c.failed, c.message)
+		}
+		again := time.Minute
+		if c.failed || c.reason == "NamespaceNotAllowed" {
+			again = 0
+		}
+		if res.RequeueAfter != again {
+			t.Errorf("%s: again after %v, want %v", c.name, res.RequeueAfter, again)
+		}
+		if c.machine != nil {
+			after := machineObj(c.machine.GetNamespace(), "vm-1", nil)
+			if gerr := rig.c.Get(context.Background(), client.ObjectKeyFromObject(after), after); gerr != nil {
+				t.Fatal(gerr)
+			}
+			if !reflect.DeepEqual(after.Object["status"], c.machine.Object["status"]) || after.GetResourceVersion() != "999" || len(after.GetFinalizers()) != 0 {
+				t.Errorf("%s: the Machine was written to: %v", c.name, after.Object)
+			}
+		}
+	}
+}
+
+// TestTargetMachine_HostTargetHoldsNone: a target that names its machine by
+// host (again) holds no MachineResolved condition and no status.machine, and
+// is not asked again after a minute.
+func TestTargetMachine_HostTargetHoldsNone(t *testing.T) {
+	tg := sshTarget()
+	tg.Status.Machine = &accessv1.ResolvedMachine{Name: "vm-1", Address: "198.51.100.1"}
+	tg.Status.Conditions = []metav1.Condition{{Type: accessv1.ConditionMachineResolved, Status: metav1.ConditionTrue, Reason: "Resolved",
+		Message: "Machine acme/vm-1 is reached at 198.51.100.1", LastTransitionTime: metav1.Unix(100, 0)}}
+	rig := newTargetRig(t, tg)
+	res, err := rig.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tg)})
+	var got accessv1.AccessTarget
+	if gerr := rig.c.Get(context.Background(), client.ObjectKeyFromObject(tg), &got); gerr != nil {
+		t.Fatal(gerr)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, accessv1.ConditionMachineResolved); err != nil || c != nil || got.Status.Machine != nil || res.RequeueAfter != 0 {
+		t.Errorf("err %v, MachineResolved %v, status.machine %v, again after %v; want none of them", err, c, got.Status.Machine, res.RequeueAfter)
+	}
+	if r := condition(t, got, accessv1.ConditionReady); r.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v, want True", r)
 	}
 }

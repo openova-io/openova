@@ -161,6 +161,134 @@ run "ca_key_not_a_key" {
   expect_failures = [var.ssh_ca_public_keys]
 }
 
+# The logins of an access session: each a user without a password or sudo,
+# with a principals file holding the login scoped to the machine's namespace
+# (acc.acme.<login>), never the bare login, and in the Match of the drop-in
+# after catalyst-ops.
+run "ca_keys_and_access_logins" {
+  command = plan
+  variables {
+    ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
+    access_logins      = ["ops", "deploy"]
+  }
+  assert {
+    condition     = [for u in slice(yamldecode(huaweicloud_compute_instance.vm.user_data).users, 2, 4) : [u.name, u.lock_passwd, u.shell, try(u.sudo, "none")]] == [["ops", true, "/bin/bash", "none"], ["deploy", true, "/bin/bash", "none"]] && length(yamldecode(huaweicloud_compute_instance.vm.user_data).users) == 4
+    error_message = "The first-boot data does not add the users ops and deploy without a password and without sudo."
+  }
+  assert {
+    condition     = { for f in yamldecode(huaweicloud_compute_instance.vm.user_data).write_files : f.path => f.content } == { "/etc/ssh/catalyst_user_ca.pub" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "/etc/ssh/auth_principals/catalyst-ops" = "mr-acme\n", "/etc/ssh/sshd_config.d/00-catalyst-ops.conf" = "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops,ops,deploy\n  AuthenticationMethods publickey\n", "/etc/ssh/auth_principals/ops" = "acc.acme.ops\n", "/etc/ssh/auth_principals/deploy" = "acc.acme.deploy\n" }
+    error_message = "The first-boot data does not sign ops and deploy in by a certificate naming acc.acme.ops and acc.acme.deploy."
+  }
+}
+
+# Logins without a CA key: no first-boot data at all.
+run "access_logins_without_ca_keys" {
+  command = plan
+  variables {
+    access_logins = ["ops"]
+  }
+  assert {
+    condition     = huaweicloud_compute_instance.vm.user_data == null
+    error_message = "Logins without a CA key give the server first-boot data."
+  }
+}
+
+# A login that is not an account name (a comma, a leading -), root,
+# catalyst-ops, an image's or the system's own account, a login twice or more
+# than 16 are refused. The local pack's test has the same cases.
+run "access_login_not_a_login" {
+  command = plan
+  variables {
+    access_logins = ["ops,root"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_opening_on_a_hyphen" {
+  command = plan
+  variables {
+    access_logins = ["-ops"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_an_image_account" {
+  command = plan
+  variables {
+    access_logins = ["ops", "ubuntu"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_a_system_account" {
+  command = plan
+  variables {
+    access_logins = ["sshd"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_root" {
+  command = plan
+  variables {
+    access_logins = ["root"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_catalyst_ops" {
+  command = plan
+  variables {
+    access_logins = ["catalyst-ops"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_twice" {
+  command = plan
+  variables {
+    access_logins = ["ops", "ops"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_logins_17" {
+  command = plan
+  variables {
+    access_logins = [for i in range(17) : "l${i}"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_opening_on_a_digit" {
+  command = plan
+  variables {
+    access_logins = ["1ops"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+run "access_login_of_33_characters" {
+  command = plan
+  variables {
+    access_logins = ["a${join("", [for i in range(32) : "b"])}"]
+  }
+  expect_failures = [var.access_logins]
+}
+
+# Sixteen logins, the first of 32 characters opening on an underscore, are taken.
+run "access_logins_16_one_of_32_characters" {
+  command = plan
+  variables {
+    ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
+    access_logins      = concat(["_${join("", [for i in range(31) : "a"])}"], [for i in range(15) : "l${i}"])
+  }
+  assert {
+    condition     = length(yamldecode(huaweicloud_compute_instance.vm.user_data).users) == 18 && yamldecode(huaweicloud_compute_instance.vm.user_data).users[2].name == "_${join("", [for i in range(31) : "a"])}"
+    error_message = "The first-boot data does not add sixteen logins, the first of 32 characters."
+  }
+}
+
 # The machine of region-b: that region's subnet, group and zone.
 run "second_region" {
   command = plan

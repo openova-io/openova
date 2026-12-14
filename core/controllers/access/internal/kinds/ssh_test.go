@@ -2,11 +2,16 @@ package kinds
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 )
@@ -43,6 +48,14 @@ func TestSSHValidate(t *testing.T) {
 		{"an account of 32 characters", func(m *accessv1.SSHTarget) { m.Principals = []string{"_" + strings.Repeat("a", 31)} }, nil},
 		{"a host key of 8192 characters", func(m *accessv1.SSHTarget) { m.HostKey = strings.Repeat("a", maxHostKey) }, nil},
 		{"no host", func(m *accessv1.SSHTarget) { m.Host = "" }, []string{"spec.ssh.host"}},
+		{"a Machine instead of a host", func(m *accessv1.SSHTarget) { m.Host, m.MachineRef = "", &accessv1.LocalRef{Name: "vm-1"} }, nil},
+		{"a host and a Machine", func(m *accessv1.SSHTarget) { m.MachineRef = &accessv1.LocalRef{Name: "vm-1"} }, []string{"spec.ssh.machineRef"}},
+		{"a Machine without a name", func(m *accessv1.SSHTarget) { m.Host, m.MachineRef = "", &accessv1.LocalRef{} }, []string{"spec.ssh.machineRef.name"}},
+		{"a Machine named in upper case", func(m *accessv1.SSHTarget) { m.Host, m.MachineRef = "", &accessv1.LocalRef{Name: "VM-1"} }, []string{"spec.ssh.machineRef.name"}},
+		{"a Machine and a bad port", func(m *accessv1.SSHTarget) {
+			m.Host, m.MachineRef, m.Port = "", &accessv1.LocalRef{Name: "vm-1"}, 0x10000
+		},
+			[]string{"spec.ssh.port"}},
 		{"an IPv6 address", func(m *accessv1.SSHTarget) { m.Host = "2001:db8::1" }, []string{"spec.ssh.host"}},
 		{"an IPv4 address mapped in IPv6", func(m *accessv1.SSHTarget) { m.Host = "::ffff:192.0.2.10" }, []string{"spec.ssh.host"}},
 		{"a host with a space", func(m *accessv1.SSHTarget) { m.Host = "db1 acme" }, []string{"spec.ssh.host"}},
@@ -54,6 +67,17 @@ func TestSSHValidate(t *testing.T) {
 		{"an account of 33 characters", func(m *accessv1.SSHTarget) { m.Principals = []string{"a" + strings.Repeat("b", 32)} }, []string{"spec.ssh.principals[0]"}},
 		{"an account opening on a digit", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops", "1ops"} }, []string{"spec.ssh.principals[1]"}},
 		{"an account with a comma", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops,root"} }, []string{"spec.ssh.principals[0]"}},
+		{"an account opening on a hyphen", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops", "-ops"} }, []string{"spec.ssh.principals[1]"}},
+		{"an account of the scoped form", func(m *accessv1.SSHTarget) { m.Principals = []string{"acc.acme.ops"} }, []string{"spec.ssh.principals[0]"}},
+		{"a Machine and an image's account", func(m *accessv1.SSHTarget) {
+			m.Host, m.MachineRef, m.Principals = "", &accessv1.LocalRef{Name: "vm-1"}, []string{"ops", "ubuntu"}
+		},
+			[]string{"spec.ssh.principals[1]"}},
+		{"a Machine and a system account", func(m *accessv1.SSHTarget) {
+			m.Host, m.MachineRef, m.Principals = "", &accessv1.LocalRef{Name: "vm-1"}, []string{"sshd"}
+		},
+			[]string{"spec.ssh.principals[0]"}},
+		{"a host and an image's account", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops", "ubuntu"} }, nil},
 		{"an account twice", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops", "deploy", "ops"} }, []string{"spec.ssh.principals[2]"}},
 		{"a host key of two lines", func(m *accessv1.SSHTarget) { m.HostKey = knownHostLine + "\n" + knownHostLine }, []string{"spec.ssh.hostKey"}},
 		{"a host key with a carriage return", func(m *accessv1.SSHTarget) { m.HostKey = knownHostLine + "\r" }, []string{"spec.ssh.hostKey"}},
@@ -80,6 +104,16 @@ func TestSSHValidate(t *testing.T) {
 	}
 	if errs := (ssh{}).Validate(&accessv1.AccessTarget{Spec: accessv1.AccessTargetSpec{Kind: accessv1.KindSSH}}); len(errs) != 1 || errs[0].Field != "spec.ssh" {
 		t.Fatalf("a target of kind ssh without its block: %v", errs)
+	}
+	none := ok
+	none.Host = ""
+	if errs := (ssh{}).Validate(sshTarget(none)); len(errs) != 1 || errs[0].Type != field.ErrorTypeRequired {
+		t.Errorf("a target with neither host nor machineRef: %v, want the host required", errs)
+	}
+	both := ok
+	both.MachineRef = &accessv1.LocalRef{Name: "vm-1"}
+	if errs := (ssh{}).Validate(sshTarget(both)); len(errs) != 1 || errs[0].Type != field.ErrorTypeForbidden {
+		t.Errorf("a target with a host and a machineRef: %v, want the machineRef forbidden", errs)
 	}
 }
 
@@ -130,6 +164,198 @@ func TestSSHPlan(t *testing.T) {
 			t.Errorf("%s: %v", c.name, err)
 		case !reflect.DeepEqual(got, c.want):
 			t.Errorf("%s: the plan is\n%+v\nwant\n%+v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestSSHPlanFromMachine: a target that names a Machine connects to the address
+// status.machine holds for that same Machine, and to nothing else: no address
+// read yet, an address read for the Machine the target named before, and an
+// address that is not an IPv4 address or a DNS name each refuse the session.
+func TestSSHPlanFromMachine(t *testing.T) {
+	ports := []map[string][]map[string]string{{"ports": {{"port": "22", "protocol": "TCP"}}}}
+	cases := []struct {
+		name     string
+		resolved *accessv1.ResolvedMachine
+		hostname string
+		egress   []EgressRule
+	}{
+		{"an IPv4 address read", &accessv1.ResolvedMachine{Name: "vm-1", Address: "198.51.100.7"}, "198.51.100.7",
+			[]EgressRule{{ToCIDR: []string{"198.51.100.7/32"}, ToPorts: ports}}},
+		{"a DNS name read", &accessv1.ResolvedMachine{Name: "vm-1", Address: "vm-1.acme.example"}, "vm-1.acme.example",
+			[]EgressRule{{ToFQDNs: []map[string]string{{"matchName": "vm-1.acme.example"}}, ToPorts: ports}}},
+		{"no address read yet", nil, "", nil},
+		{"the address of the Machine named before", &accessv1.ResolvedMachine{Name: "vm-0", Address: "198.51.100.6"}, "", nil},
+		{"an IPv6 address read", &accessv1.ResolvedMachine{Name: "vm-1", Address: "2001:db8::7"}, "", nil},
+		{"an empty address read", &accessv1.ResolvedMachine{Name: "vm-1"}, "", nil},
+	}
+	k, _ := Get(accessv1.KindSSH)
+	for _, c := range cases {
+		tgt := sshTarget(accessv1.SSHTarget{MachineRef: &accessv1.LocalRef{Name: "vm-1"}, Principals: []string{"ops"}})
+		tgt.Status.Machine = c.resolved
+		got, err := k.Plan(tgt, sshSession("ops"), HostPod{}, env)
+		if c.hostname == "" {
+			if err == nil || err.Error() != "target acme/db1: the address of Machine vm-1 is not read yet" {
+				t.Errorf("%s: the error is %v, want the address of Machine vm-1 not read yet", c.name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got.Params["hostname"] != c.hostname || got.Params["port"] != "22" || !reflect.DeepEqual(got.Egress, c.egress) {
+			t.Errorf("%s: the connection is %v and the egress %+v, want %s:22 and %+v", c.name, got.Params, got.Egress, c.hostname, c.egress)
+		}
+		// The session signs in as the account; its certificate names the
+		// account scoped to the target's own namespace.
+		for _, o := range got.Objects {
+			if o.Args["valid_principals"] != "acc.acme.ops" || got.Params["username"] != "ops" {
+				t.Errorf("%s: %s names %q for the user %q, want acc.acme.ops for ops", c.name, o.Name, o.Args["valid_principals"], got.Params["username"])
+			}
+		}
+	}
+}
+
+// The files of the repository these tests compare with, from this package.
+const (
+	huaweiModule      = "../../../../../infra/providers/huawei/day2/virtualmachine/"
+	localModule       = "../../../../../infra/providers/local/day2/virtualmachine/"
+	huaweiAccessTF    = huaweiModule + "access.tf"
+	localAccessTF     = localModule + "access.tf"
+	huaweiVariablesTF = huaweiModule + "variables.tf"
+	localVariablesTF  = localModule + "variables.tf"
+	accessTargetCRD   = "../../../../../platform/guacamole/chart/crds/accesstarget.yaml"
+)
+
+// readFixed reads one of the fixed files above. Each read names its path as a
+// constant, so no file is read through a variable.
+func readFixed(t *testing.T, name string) []byte {
+	t.Helper()
+	var raw []byte
+	var err error
+	switch name {
+	case huaweiAccessTF:
+		raw, err = os.ReadFile(huaweiAccessTF)
+	case localAccessTF:
+		raw, err = os.ReadFile(localAccessTF)
+	case huaweiVariablesTF:
+		raw, err = os.ReadFile(huaweiVariablesTF)
+	case localVariablesTF:
+		raw, err = os.ReadFile(localVariablesTF)
+	case accessTargetCRD:
+		raw, err = os.ReadFile(accessTargetCRD)
+	default:
+		t.Fatalf("%s is not a fixed file of these tests", name)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// accessFiles are the virtual machine modules of both packs, which write the
+// principals file of each access login.
+var accessFiles = []string{huaweiAccessTF, localAccessTF}
+
+// principalsFile renders, from the module in file, the principals file of
+// login on a machine of namespace ns.
+func principalsFile(t *testing.T, file, ns, login string) string {
+	t.Helper()
+	raw := readFixed(t, file)
+	m := regexp.MustCompile(`\[for l in var\.access_logins : \{ path = "/etc/ssh/auth_principals/\$\{l\}", permissions = "0644", content = "([^"]*)" \}\]`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatalf("%s writes no principals file for each access login", file)
+	}
+	out := strings.NewReplacer("${var.machine_namespace}", ns, "${l}", login, `\n`, "\n").Replace(string(m[1]))
+	if strings.Contains(out, "${") {
+		t.Fatalf("%s: the principals file %q reads more than the namespace and the login", file, m[1])
+	}
+	return out
+}
+
+// TestSSHPrincipalBothSides renders both sides of a sign-in on a machine of
+// namespace acme with the login ops: the module's principals file holds, as
+// its one line, exactly the principal the controller asks for a target of
+// acme that names the machine by reference; a target of namespace other that
+// names the same machine by its address asks for the bare account, which the
+// file does not hold, so the machine refuses it.
+func TestSSHPrincipalBothSides(t *testing.T) {
+	mine := sshTarget(accessv1.SSHTarget{MachineRef: &accessv1.LocalRef{Name: "vm-1"}, Principals: []string{"ops"}})
+	mine.Status.Machine = &accessv1.ResolvedMachine{Name: "vm-1", Address: "198.51.100.7"}
+	theirs := sshTarget(accessv1.SSHTarget{Host: "198.51.100.7", Principals: []string{"ops"}})
+	theirs.Namespace = "other"
+	asked := func(tg *accessv1.AccessTarget) string {
+		p, err := (ssh{}).Plan(tg, sshSession("ops"), HostPod{}, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Objects[1].Args["valid_principals"]
+	}
+	for _, f := range accessFiles {
+		file := principalsFile(t, f, "acme", "ops")
+		if file != asked(mine)+"\n" {
+			t.Errorf("%s: the principals file of ops is %q; the target of acme by reference asks for %q", f, file, asked(mine))
+		}
+		if strings.Contains("\n"+file, "\n"+asked(theirs)+"\n") {
+			t.Errorf("%s: the principals file of ops %q holds %q, which the target of other by address asks for", f, file, asked(theirs))
+		}
+	}
+}
+
+// TestSSHScopedPrincipalHasOneReading: no target lists a principal holding a
+// dot (the principal pattern ^[a-z_][a-z0-9_-]{0,31}$, the same in the
+// definition's items pattern and the modules' access_logins validation) and a
+// namespace is a DNS label (no dot), so acc.<namespace>.<account> reads one way
+// and no target, of any namespace, names it as its own account.
+func TestSSHScopedPrincipalHasOneReading(t *testing.T) {
+	for _, m := range []accessv1.SSHTarget{
+		{Host: "198.51.100.7", Principals: []string{"acc.acme.ops"}},
+		{Host: "198.51.100.7", Principals: []string{"acme.ops"}},
+		{MachineRef: &accessv1.LocalRef{Name: "vm-1"}, Principals: []string{"acc.acme.ops"}},
+	} {
+		if errs := (ssh{}).Validate(sshTarget(m)); len(errs) != 1 || errs[0].Field != "spec.ssh.principals[0]" || errs[0].Type != field.ErrorTypeInvalid {
+			t.Errorf("a target listing %v: %v, want the principal invalid", m.Principals, errs)
+		}
+	}
+	if len(validation.IsDNS1123Label("acme.other")) == 0 {
+		t.Error("a namespace may hold a dot")
+	}
+}
+
+// TestSSHReservedLoginsAreOneList: the virtual machine modules of both packs
+// and the definition refuse the very logins ReservedLogins names, in order;
+// each is refused for a target that names a Machine and allowed for one that
+// names a host (whose own admin set up its trust).
+func TestSSHReservedLoginsAreOneList(t *testing.T) {
+	quoted := regexp.MustCompile(`["']([^"']*)["']`)
+	for file, marker := range map[string]string{
+		huaweiVariablesTF: "setintersection(var.access_logins, [",
+		localVariablesTF:  "setintersection(var.access_logins, [",
+		accessTargetCRD:   "self.principals.all(p, !(p in [",
+	} {
+		raw := readFixed(t, file)
+		_, rest, found := strings.Cut(string(raw), marker)
+		list, _, closed := strings.Cut(rest, "]")
+		if !found || !closed {
+			t.Errorf("%s holds no list after %q", file, marker)
+			continue
+		}
+		var got []string
+		for _, m := range quoted.FindAllStringSubmatch(list, -1) {
+			got = append(got, m[1])
+		}
+		if !slices.Equal(got, ReservedLogins) {
+			t.Errorf("%s refuses %v, want %v", file, got, ReservedLogins)
+		}
+	}
+	for _, l := range ReservedLogins {
+		named := sshTarget(accessv1.SSHTarget{MachineRef: &accessv1.LocalRef{Name: "vm-1"}, Principals: []string{"ops", l}})
+		if errs := (ssh{}).Validate(named); len(errs) != 1 || errs[0].Field != "spec.ssh.principals[1]" || errs[0].Type != field.ErrorTypeForbidden {
+			t.Errorf("a target naming a Machine with the login %s: %v, want it forbidden", l, errs)
+		}
+		if errs := (ssh{}).Validate(sshTarget(accessv1.SSHTarget{Host: "198.51.100.7", Principals: []string{l}})); len(errs) != 0 {
+			t.Errorf("a target naming a host with the account %s: %v, want none", l, errs)
 		}
 	}
 }
@@ -195,5 +421,12 @@ func TestSSHRole(t *testing.T) {
 		`"allowed_users":"ops,deploy","allowed_users_template":false,"default_extensions":{"permit-pty":""},"default_user":"ops","key_type":"ca","max_ttl":"5m","ttl":"5m"}`
 	if string(b) != want {
 		t.Fatalf("the role payload is %s", b)
+	}
+	// A target that names its Machine: the role signs for the accounts scoped
+	// to the target's own namespace, and for nothing else.
+	tg = sshTarget(accessv1.SSHTarget{MachineRef: &accessv1.LocalRef{Name: "vm-1"}, Principals: []string{"ops", "deploy"}})
+	p := SSHRolePayload(tg)
+	if p["allowed_users"] != "acc.acme.ops,acc.acme.deploy" || p["default_user"] != "acc.acme.ops" {
+		t.Fatalf("the role of a target naming its Machine signs for %v (default %v), want acc.acme.ops,acc.acme.deploy (default acc.acme.ops)", p["allowed_users"], p["default_user"])
 	}
 }

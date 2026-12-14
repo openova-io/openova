@@ -51,6 +51,9 @@ const (
 	// ConditionRoleReady: the OpenBao role that issues the target's
 	// credentials is written (kind ssh), or its account library (kind rdp).
 	ConditionRoleReady = "CredentialRoleReady"
+	// ConditionMachineResolved: the Machine an SSH target names in
+	// ssh.machineRef is read and gives an address (status.machine).
+	ConditionMachineResolved = "MachineResolved"
 )
 
 // Phases of an AccessGrant, and the reasons of phase Invalid.
@@ -135,11 +138,15 @@ type PodTarget struct {
 // SSHTarget names a machine and the accounts on it a grant may name. The
 // machine trusts the OpenBao SSH engine's certificate authority for user
 // certificates; a session's certificate names one of the principals and lives
-// five minutes.
+// five minutes. The machine is named by exactly one of Host and MachineRef.
 type SSHTarget struct {
-	Host       string   `json:"host"`
-	Port       int32    `json:"port,omitempty"`
-	Principals []string `json:"principals"`
+	Host string `json:"host,omitempty"`
+	// MachineRef names a Machine (machines.openova.io) of the target's own
+	// namespace; the session connects to the address the target reconciler
+	// reads from it into status.machine, and nothing is written to it.
+	MachineRef *LocalRef `json:"machineRef,omitempty"`
+	Port       int32     `json:"port,omitempty"`
+	Principals []string  `json:"principals"`
 	// HostKey is the machine's key as a known_hosts line; empty, guacd
 	// accepts the key the machine presents.
 	HostKey string `json:"hostKey,omitempty"`
@@ -253,8 +260,17 @@ type AccessTargetStatus struct {
 	// OpenbaoRole is the OpenBao SSH role that signs the target's
 	// certificates (kind ssh), or the library set that checks its accounts
 	// out (kind rdp), once written.
-	OpenbaoRole string             `json:"openbaoRole,omitempty"`
-	Conditions  []metav1.Condition `json:"conditions,omitempty"`
+	OpenbaoRole string `json:"openbaoRole,omitempty"`
+	// Machine is the Machine an SSH target names in ssh.machineRef and the
+	// address read from it, once read; a session connects to that address.
+	Machine    *ResolvedMachine   `json:"machine,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// ResolvedMachine is a Machine of the target's namespace and its address.
+type ResolvedMachine struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
 }
 
 // The definition defaults policy.approval.required to true, policy.approval.count
@@ -442,6 +458,10 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 	if in.Spec.SSH != nil {
 		s := *in.Spec.SSH
 		s.Principals = slices.Clone(s.Principals)
+		if s.MachineRef != nil {
+			r := *s.MachineRef
+			s.MachineRef = &r
+		}
 		out.Spec.SSH = &s
 	}
 	if in.Spec.Database != nil {
@@ -465,6 +485,10 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 		}
 	}
 	out.Spec.Policy.Recording.ReviewerGroups = slices.Clone(in.Spec.Policy.Recording.ReviewerGroups)
+	if in.Status.Machine != nil {
+		m := *in.Status.Machine
+		out.Status.Machine = &m
+	}
 	out.Status.Conditions = slices.Clone(in.Status.Conditions)
 }
 
