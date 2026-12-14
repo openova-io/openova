@@ -36,6 +36,7 @@ type Config struct {
 	ClientID  string // the screens' public client of the realm, and the audience tokens must name
 	TrialURL  string // the address the trial console sends to; empty: none is configured
 	UI        fs.FS  // the built screens; nil: the portal serves no screens
+	Admin     AdminConfig
 	Now       func() time.Time
 }
 
@@ -53,6 +54,7 @@ func Handler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /portal/v1/trial/{api}/{operation}", s.signedIn(s.sample))
 	mux.HandleFunc("GET /portal/v1/requests", s.signedIn(s.mine))
 	mux.HandleFunc("POST /portal/v1/requests", s.signedIn(s.create))
+	s.adminRoutes(mux)
 	mux.HandleFunc("/portal/", func(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusNotFound, "the portal has no such route")
 	})
@@ -92,6 +94,12 @@ type subjectKey struct{}
 // signedIn passes only requests whose bearer token the realm signed for the portal and whose
 // user holds the realm role.
 func (s *server) signedIn(next http.HandlerFunc) http.HandlerFunc {
+	return s.holding([]string{Role}, "the user does not hold the realm role "+Role, next)
+}
+
+// holding passes only requests whose bearer token the realm signed for the portal and whose user
+// holds one of roles; refusal is the sentence a user who holds none of them is answered.
+func (s *server) holding(roles []string, refusal string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		compact, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || compact == "" {
@@ -109,8 +117,8 @@ func (s *server) signedIn(next http.HandlerFunc) http.HandlerFunc {
 			fail(w, http.StatusUnauthorized, "the token names no subject")
 			return
 		}
-		if !slices.Contains(realmRoles(compact), Role) {
-			fail(w, http.StatusForbidden, "the user does not hold the realm role "+Role)
+		if !slices.ContainsFunc(realmRoles(compact), func(held string) bool { return slices.Contains(roles, held) }) {
+			fail(w, http.StatusForbidden, refusal)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), subjectKey{}, claims.Subject)))

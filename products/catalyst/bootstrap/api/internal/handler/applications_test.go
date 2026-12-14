@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -38,7 +39,9 @@ import (
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // ── Test helpers ─────────────────────────────────────────────────────
@@ -49,12 +52,12 @@ import (
 func fakeApplicationDynamicFactory(seed ...runtime.Object) (func(string) (dynamic.Interface, error), *dynamicfake.FakeDynamicClient) {
 	scheme := runtime.NewScheme()
 	listKinds := map[schema.GroupVersionResource]string{
-		ApplicationGVR():   "ApplicationList",
-		OrganizationGVR():  "OrganizationList",
-		EnvironmentGVR():   "EnvironmentList",
-		blueprintCRGVR():   "BlueprintList",
-		namespacesGVR():    "NamespaceList",
-		helmReleaseGVR:     "HelmReleaseList",
+		ApplicationGVR():  "ApplicationList",
+		OrganizationGVR(): "OrganizationList",
+		EnvironmentGVR():  "EnvironmentList",
+		blueprintCRGVR():  "BlueprintList",
+		namespacesGVR():   "NamespaceList",
+		helmReleaseGVR:    "HelmReleaseList",
 	}
 	// ADR-0015 D4 — the Organizations these install tests name are real
 	// (fixture) objects: CR + <org>-prod Environment + namespace.
@@ -290,7 +293,7 @@ func TestHandleApplicationInstall_RejectsMissingName(t *testing.T) {
 	dep := installUserAccessDeployment(t, h, "dep-app-no-name")
 
 	body := applicationInstallRequest{
-		BlueprintRef:    applicationBlueprintRef{Name: "bp-wordpress", Version: "1.2.3"},
+		BlueprintRef: applicationBlueprintRef{Name: "bp-wordpress", Version: "1.2.3"},
 		// Name omitted.
 		OrganizationRef: "acme",
 		EnvironmentRef:  "acme-prod",
@@ -685,10 +688,66 @@ func TestHandleApplicationInstall_502OnCatalogUpstreamError(t *testing.T) {
 }
 
 // ── apierrors helper used to coerce a fake-client conflict into a
-//    deterministic 409 path. Currently no test path uses it (the fake
-//    client surfaces AlreadyExists naturally for duplicate Create), but
-//    keep the import-check by referencing once.
+//
+//	deterministic 409 path. Currently no test path uses it (the fake
+//	client surfaces AlreadyExists naturally for duplicate Create), but
+//	keep the import-check by referencing once.
 var _ = apierrors.IsConflict
+
+// PRD-702 — ?committed=true answers the Application's file in Git, never the
+// cluster object: its spec.parameters, and its blob as the ETag. A PUT that
+// carries that tag answers the new tag and the committed parameters even as a
+// 202, before the cluster applies the commit, so a screen that keeps them as
+// its next base never writes over its own last change. No file is a 404.
+func TestHandleApplicationGet_CommittedReadsTheFileInGit(t *testing.T) {
+	h, _, sim, base := intentFixture(t, false)
+	sim.off, sim.wait = true, time.Millisecond // the cluster lags every commit: the PUT answers 202
+	path := base + "/wp-prod?namespace=acme"
+	call := func(method, p string, body any, headers map[string]string) (int, string, map[string]any) {
+		r := chi.NewRouter()
+		r.Get("/api/v1/sovereigns/{id}/applications/{name}", h.HandleApplicationGet)
+		registerApplicationUpdateRoutes(r, h)
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, p, bytes.NewReader(raw))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var got map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		return rec.Code, rec.Header().Get("ETag"), got
+	}
+	committed := func() string {
+		_, sha, err := sim.Read(context.Background(), gitwrite.OrgIntent("acme"), intent.TenantRepo("acme"), intent.ApplicationPath("wp-prod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `"` + sha + `"`
+	}
+	domainOf := func(got map[string]any) any {
+		params, _ := got["parameters"].(map[string]any)
+		return params["domain"]
+	}
+	code, tag, got := call(http.MethodGet, path+"&committed=true", nil, nil)
+	if want := committed(); code != http.StatusOK || tag != want || domainOf(got) != "shop.acme.com" || got["name"] != "wp-prod" {
+		t.Fatalf("committed read: %d tag %s %v; want 200, the file's blob %s and domain shop.acme.com", code, tag, got, want)
+	}
+	edit := applicationUpdateRequest{Parameters: map[string]any{"domain": "blog.acme.com", "replicas": float64(2)}}
+	code, next, got := call(http.MethodPut, path, edit, map[string]string{"If-Match": tag})
+	if want := committed(); code != http.StatusAccepted || next != want || next == tag || domainOf(got) != "blog.acme.com" {
+		t.Fatalf("PUT: %d tag %s %v; want 202 with the new blob %s and the committed domain blog.acme.com", code, next, got, want)
+	}
+	if code, tag, got = call(http.MethodGet, path+"&committed=true", nil, nil); code != http.StatusOK || tag != next || domainOf(got) != "blog.acme.com" {
+		t.Fatalf("committed read after the PUT: %d tag %s %v; want 200, %s and blog.acme.com", code, tag, got, next)
+	}
+	if code, _, got = call(http.MethodGet, path, nil, nil); code != http.StatusOK || domainOf(got) != "shop.acme.com" {
+		t.Fatalf("live read: %d %v; want the cluster's shop.acme.com, not yet applied", code, got)
+	}
+	if code, _, got = call(http.MethodGet, base+"/wp-none?namespace=acme&committed=true", nil, nil); code != http.StatusNotFound || got["error"] != "application-not-found" {
+		t.Fatalf("committed read of an Application with no file: %d %v; want 404 application-not-found", code, got)
+	}
+}
 
 // TestHandleApplicationGet_PopulatesUID — Refs #2743 #2834 #2839.
 //

@@ -9,13 +9,15 @@ import { emptyDraft, formView, submissionOf, type Draft, type FormState } from "
 import { ApiError, callJSON, describe, type Fetch } from "./http.js";
 import { editsOf, requestOf, trialView, send, type Sample, type TrialState } from "./trial.js";
 import { parseRequests, requestsView, type Request } from "./status.js";
+import { createAdmin, type AdminActions, type AdminState } from "./admin/admin.js";
 
-export type Tab = "catalogue" | "apply" | "requests" | "trial";
+export type Tab = "catalogue" | "apply" | "requests" | "trial" | "admin";
 export const TABS: [Tab, string][] = [
   ["catalogue", "Catalogue"],
   ["apply", "Apply"],
   ["requests", "My requests"],
   ["trial", "Try it"],
+  ["admin", "Bank admin"],
 ];
 
 export interface Deps {
@@ -70,9 +72,16 @@ function signInLine(err: unknown): string {
   return describe(err);
 }
 
-export function createApp(deps: Deps): { state: State; actions: Actions; view: () => VNode } {
+export function createApp(deps: Deps): {
+  state: State;
+  actions: Actions;
+  view: () => VNode;
+  admin: { state: AdminState; actions: AdminActions; view: () => VNode };
+} {
   const s = initial();
   const api = <T>(url: string, init?: RequestInit): Promise<T> => callJSON<T>(deps.fetch, deps.token, url, init);
+  // The bank-admin screens read nothing until their tab is first shown: a developer never calls them.
+  const admin = createAdmin({ fetch: deps.fetch, token: deps.token, redraw: deps.redraw });
 
   const actions: Actions = {
     async start() {
@@ -80,6 +89,7 @@ export function createApp(deps: Deps): { state: State; actions: Actions; view: (
     },
     show(tab) {
       s.tab = tab;
+      if (tab === "admin") void admin.actions.start();
       deps.redraw();
     },
     async loadCatalogue() {
@@ -204,15 +214,17 @@ export function createApp(deps: Deps): { state: State; actions: Actions; view: (
     },
   };
 
-  return { state: s, actions, view: () => shellView(s, actions, deps.cfg) };
+  return { state: s, actions, view: () => shellView(s, actions, deps.cfg, admin.view), admin };
 }
 
 function waiting(error: string, what: string, test: string): VNode {
   return error !== "" ? h("p", { class: "error", "data-test": `${test}-error` }, error) : h("p", { class: "hint", "data-test": `${test}-loading` }, what);
 }
 
-function body(s: State, a: Actions, cfg: Config): VNode {
+function body(s: State, a: Actions, cfg: Config, admin: () => VNode): VNode {
   switch (s.tab) {
+    case "admin":
+      return admin();
     case "catalogue":
       return s.catalogue ? catalogueView(s.catalogue, (x, y) => void a.tryIt(x, y)) : waiting(s.catalogueError, "Reading the catalogue from the documents.", "catalogue");
     case "apply":
@@ -235,7 +247,7 @@ function body(s: State, a: Actions, cfg: Config): VNode {
   }
 }
 
-export function shellView(s: State, a: Actions, cfg: Config): VNode {
+export function shellView(s: State, a: Actions, cfg: Config, admin: () => VNode): VNode {
   return h(
     "div",
     { "data-test": "portal" },
@@ -247,6 +259,6 @@ export function shellView(s: State, a: Actions, cfg: Config): VNode {
         h("button", { key: tab, role: "tab", "data-test": `tab-${tab}`, "aria-selected": s.tab === tab ? "true" : "false", onclick: () => a.show(tab) }, label),
       ),
     ),
-    h("main", null, body(s, a, cfg)),
+    h("main", null, body(s, a, cfg, admin)),
   );
 }

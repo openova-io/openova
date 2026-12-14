@@ -3,9 +3,10 @@ package intent
 // Batch A (CTL-162): the Application routes commit the Application files of
 // an Organization to its repository <org>/catalyst-tenant, at
 // intent/applications/<name>.yaml (contract C4, 4.2.2), and Flux applies
-// them. This file holds the three writes of those routes, the adoption of the
-// Applications that exist before the routes moved, the check of spec.parameters
-// against the Blueprint's configSchema, and the answers of convention 4.5.
+// them. This file holds the three writes of those routes, the read of a file
+// as committed, the adoption of the Applications that exist before the routes
+// moved, the check of spec.parameters against the Blueprint's configSchema,
+// and the answers of convention 4.5.
 
 import (
 	"bytes"
@@ -13,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -490,14 +492,9 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 // editFile reads the file of Application name of Organization org, applies
 // mutate to it and checks it; it returns the object and the file's blob SHA.
 func editFile(ctx context.Context, d Deps, org, name string, mutate func(*unstructured.Unstructured) error) (*unstructured.Unstructured, string, error) {
-	repo, path := TenantRepo(org), ApplicationPath(name)
-	content, sha, err := d.Git.Read(ctx, gitwrite.OrgIntent(org), repo, path)
+	obj, sha, err := ReadApplication(ctx, d, org, name)
 	if err != nil {
 		return nil, "", err
-	}
-	obj, ok := parseFile(content)
-	if !ok {
-		return nil, "", fmt.Errorf("intent: %s of %s/%s holds no object", path, repo.Owner, repo.Name)
 	}
 	old := obj.DeepCopy()
 	if err := mutate(obj); err != nil {
@@ -510,6 +507,60 @@ func editFile(ctx context.Context, d Deps, org, name string, mutate func(*unstru
 		return nil, "", err
 	}
 	return obj, sha, nil
+}
+
+// ReadApplication reads the file of Application name of Organization org as
+// Git holds it; it returns the object and the file's blob SHA, the If-Match
+// of the next write of the file. gitwrite.ErrNotFound: the file is absent.
+func ReadApplication(ctx context.Context, d Deps, org, name string) (*unstructured.Unstructured, string, error) {
+	repo, path := TenantRepo(org), ApplicationPath(name)
+	content, sha, err := d.Git.Read(ctx, gitwrite.OrgIntent(org), repo, path)
+	if err != nil {
+		return nil, "", err
+	}
+	obj, ok := parseFile(content)
+	if !ok {
+		return nil, "", fmt.Errorf("intent: %s of %s/%s holds no object", path, repo.Owner, repo.Name)
+	}
+	return obj, sha, nil
+}
+
+// WriteCommitted answers the committed read of Application name of
+// Organization org (GET .../applications/{name}?committed=true): 200 with its
+// kind, name, namespace and spec.parameters as its file in Git holds them, and
+// the file's blob SHA as the ETag. The read is the file, never the cluster, so
+// an edit made on it and sent with that ETag as If-Match cannot drop a change
+// Flux has not applied yet. No Organization is 400 missing-namespace; an
+// Application with no file is 404 application-not-found.
+func WriteCommitted(ctx context.Context, w http.ResponseWriter, deps DepsFunc, org, name string) {
+	if org == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing-namespace", "message": "the committed read names the Organization with ?namespace="})
+		return
+	}
+	d, err := Ready(ctx, deps, org)
+	var obj *unstructured.Unstructured
+	sha := ""
+	if err == nil {
+		obj, sha, err = ReadApplication(ctx, d, org, name)
+	}
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "application-not-found", "message": fmt.Sprintf("Application %s of %s has no file in Git", name, org)})
+		return
+	}
+	if err != nil {
+		WriteRefusal(w, err)
+		return
+	}
+	w.Header().Set("ETag", `"`+sha+`"`)
+	writeJSON(w, http.StatusOK, map[string]any{"kind": "Application", "name": name, "namespace": org, "parameters": parametersOf(obj)})
+}
+
+// parametersOf is obj's spec.parameters; an empty map when it has none.
+func parametersOf(obj *unstructured.Unstructured) map[string]any {
+	if p, ok, _ := unstructured.NestedMap(obj.Object, "spec", "parameters"); ok && p != nil {
+		return p
+	}
+	return map[string]any{}
 }
 
 // DeleteApplication deletes the file of Application name in namespace org.
@@ -738,10 +789,34 @@ func Object(d Deps, o Outcome) *unstructured.Unstructured {
 // change is not applied yet: 202 with the body of convention 4.5. Both carry
 // Catalyst-Change-Id and the ETag.
 func Answer(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, status int, legacy any) {
+	answer(w, o, repo, status, legacy, nil)
+}
+
+// AnswerUpdate writes the answer of an update of the file of an Application
+// of Organization org: Answer, with legacy's body of the object as the cluster
+// holds it once applied (200) and 202 before. committed is the object as the
+// update committed it: both answers carry its spec.parameters under
+// "parameters" beside the file's new blob as the ETag, so a screen keeps them
+// as the base of its next edit and never reads the cluster for one.
+func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, org string, committed *unstructured.Unstructured, legacy func(*unstructured.Unstructured) T) {
+	var body any // nil: not applied yet, 202
+	if updated := Object(d, o); updated != nil {
+		body = legacy(updated)
+	}
+	var extra map[string]any
+	if committed != nil {
+		extra = map[string]any{"parameters": parametersOf(committed)}
+	}
+	answer(w, o, TenantRepo(org), http.StatusOK, body, extra)
+}
+
+// answer is Answer with extra's fields set on the body last.
+func answer(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, status int, legacy any, extra map[string]any) {
 	w.Header().Set("Catalyst-Change-Id", o.ChangeID)
 	if o.ETag != "" {
 		w.Header().Set("ETag", `"`+o.ETag+`"`)
 	}
+	body := map[string]any{}
 	if legacy == nil {
 		if o.State == "" {
 			o.State = StateCommitted
@@ -750,15 +825,15 @@ func Answer(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, status int, le
 		for _, t := range o.Targets {
 			targets = append(targets, map[string]string{"apiVersion": t.APIVersion, "kind": t.Kind, "namespace": t.Namespace, "name": t.Name, "path": t.Path, "op": string(t.Op)})
 		}
-		writeJSON(w, http.StatusAccepted, map[string]any{"changeId": o.ChangeID, "commit": o.Commit, "state": o.State,
-			"repo": repo.Owner + "/" + repo.Name, "targets": targets})
-		return
+		status = http.StatusAccepted
+		body = map[string]any{"changeId": o.ChangeID, "commit": o.Commit, "state": o.State, "repo": repo.Owner + "/" + repo.Name, "targets": targets}
+	} else {
+		if raw, err := json.Marshal(legacy); err == nil {
+			_ = json.Unmarshal(raw, &body)
+		}
+		body["changeId"], body["commit"], body["noop"] = o.ChangeID, o.Commit, o.Noop
 	}
-	body := map[string]any{}
-	if raw, err := json.Marshal(legacy); err == nil {
-		_ = json.Unmarshal(raw, &body)
-	}
-	body["changeId"], body["commit"], body["noop"] = o.ChangeID, o.Commit, o.Noop
+	maps.Copy(body, extra)
 	writeJSON(w, status, body)
 }
 

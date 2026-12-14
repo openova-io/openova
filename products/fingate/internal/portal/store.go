@@ -164,27 +164,36 @@ func (s *Store) Mine(ctx context.Context, submittedBy string) ([]Request, error)
 		if out[i].State != "approved" {
 			continue
 		}
-		var sub Submission
-		_ = json.Unmarshal(out[i].Application, &sub)
-		app := sub.Application
-		var g Registration
-		// The registrar names the client <partner>.<application>.<namespace>, so its row is found
-		// by the partner and the application, and the client id is the one it wrote. A suspended
-		// client may not sign in whatever its state, so suspended comes first, as the registrar's
-		// own reader has it.
-		err := s.pool.QueryRow(ctx, `SELECT coalesce(c.client_id, ''),
-				coalesce(CASE WHEN c.desired = 'suspended' THEN 'suspended' ELSE c.state END, ''), coalesce(c.message, ''),
-				coalesce(q.state, ''), coalesce(q.message, ''), coalesce(q.certificate, '')
-			FROM (SELECT 1) AS one
-			LEFT JOIN LATERAL (SELECT client_id, desired, state, message FROM registrar_clients
-				WHERE partner_id = $1 AND application_id = $2 ORDER BY client_id LIMIT 1) c ON true
-			LEFT JOIN LATERAL (SELECT state, message, certificate FROM registrar_certificate_requests
-				WHERE partner_id = $1 AND application_id = $2 ORDER BY id DESC LIMIT 1) q ON true`,
-			out[i].PartnerID, app.ID).Scan(&g.ClientID, &g.Client, &g.ClientMessage, &g.Certificate, &g.CertificateMessage, &g.CertificatePEM)
+		g, err := s.registration(ctx, out[i])
 		if err != nil {
-			return nil, fmt.Errorf("portal store: read the registrar status of %s.%s: %w", out[i].PartnerID, app.ID, err)
+			return nil, err
 		}
-		out[i].Registrar = &g
+		out[i].Registrar = g
 	}
 	return out, nil
+}
+
+// registration reads what the registrar holds for the client of an approved request.
+func (s *Store) registration(ctx context.Context, r Request) (*Registration, error) {
+	var sub Submission
+	_ = json.Unmarshal(r.Application, &sub)
+	app := sub.Application
+	var g Registration
+	// The registrar names the client <partner>.<application>.<namespace>, so its row is found
+	// by the partner and the application, and the client id is the one it wrote. A suspended
+	// client may not sign in whatever its state, so suspended comes first, as the registrar's
+	// own reader has it.
+	err := s.pool.QueryRow(ctx, `SELECT coalesce(c.client_id, ''),
+			coalesce(CASE WHEN c.desired = 'suspended' THEN 'suspended' ELSE c.state END, ''), coalesce(c.message, ''),
+			coalesce(q.state, ''), coalesce(q.message, ''), coalesce(q.certificate, '')
+		FROM (SELECT 1) AS one
+		LEFT JOIN LATERAL (SELECT client_id, desired, state, message FROM registrar_clients
+			WHERE partner_id = $1 AND application_id = $2 ORDER BY client_id LIMIT 1) c ON true
+		LEFT JOIN LATERAL (SELECT state, message, certificate FROM registrar_certificate_requests
+			WHERE partner_id = $1 AND application_id = $2 ORDER BY id DESC LIMIT 1) q ON true`,
+		r.PartnerID, app.ID).Scan(&g.ClientID, &g.Client, &g.ClientMessage, &g.Certificate, &g.CertificateMessage, &g.CertificatePEM)
+	if err != nil {
+		return nil, fmt.Errorf("portal store: read the registrar status of %s.%s: %w", r.PartnerID, app.ID, err)
+	}
+	return &g, nil
 }

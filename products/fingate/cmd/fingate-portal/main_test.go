@@ -70,6 +70,14 @@ func (f *fakeDB) Create(_ context.Context, by string, s portal.Submission) (port
 
 func (f *fakeDB) Mine(context.Context, string) ([]portal.Request, error) { return nil, nil }
 
+func (f *fakeDB) All(context.Context) ([]portal.AdminRequest, error) { return nil, nil }
+
+func (f *fakeDB) Decide(context.Context, int64, string, string) error { return portal.ErrUnknown }
+
+func (f *fakeDB) Dead(context.Context) ([]portal.Delivery, error) { return nil, portal.ErrNoLog }
+
+func (f *fakeDB) Replay(context.Context, string) error { return portal.ErrNoLog }
+
 func (f *fakeDB) Ping(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -295,6 +303,11 @@ func TestRunServesThePortal(t *testing.T) {
 		!strings.Contains(body, "<title>") {
 		t.Fatalf("screens = %d %q %.200s", code, header.Get("Content-Security-Policy"), body)
 	}
+	admin := sig.mint(t, nil, "application-admin")
+	if code, _, body := call(t, "GET", s.api+"/portal/v1/admin/config", admin, ""); code != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "the bank-admin screens are not configured") {
+		t.Fatalf("admin config without the bank-admin flags = %d %s, want 503", code, body)
+	}
 
 	s.stop()
 	select {
@@ -309,6 +322,33 @@ func TestRunServesThePortal(t *testing.T) {
 	defer s.db.mu.Unlock()
 	if !s.db.closed || !strings.Contains(s.out.text(), "stopped") {
 		t.Fatalf("closed=%v; output:\n%s", s.db.closed, s.out.text())
+	}
+}
+
+func TestRunServesTheBankAdminScreens(t *testing.T) {
+	sig := newSigner(t)
+	s := start(t, sig, "--platform-url", "https://console.bank.example:8443/", "--sovereign", "bank",
+		"--application", "fingate", "--namespace", "open-banking")
+	admin := sig.mint(t, nil, "catalyst-admin")
+
+	code, _, body := call(t, "GET", s.api+"/portal/v1/admin/config", admin, "")
+	want := `{"application":"fingate","namespace":"open-banking","platformUrl":"https://console.bank.example:8443/","sovereign":"bank"}`
+	if code != 200 || strings.TrimSpace(body) != want {
+		t.Fatalf("admin config = %d %s, want %s", code, body, want)
+	}
+	if code, _, _ := call(t, "GET", s.api+"/portal/v1/admin/config", sig.mint(t, nil, "partner-developer"), ""); code != http.StatusForbidden {
+		t.Fatalf("admin config with a developer's token = %d, want 403", code)
+	}
+	code, _, body = call(t, "GET", s.api+"/portal/v1/admin/deliveries", admin, "")
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, portal.ErrNoLog.Error()) {
+		t.Fatalf("deliveries before the relay keeps a log = %d %s, want 503 naming the missing log", code, body)
+	}
+	code, header, _ := call(t, "GET", s.api+"/", "", "")
+	// The screens reach the platform through the portal's own origin, so the browser is never let
+	// call the platform's.
+	if code != 200 || !strings.Contains(header.Get("Content-Security-Policy"), "connect-src 'self' https://") ||
+		strings.Contains(header.Get("Content-Security-Policy"), "console.bank.example") {
+		t.Fatalf("screens = %d %q, want connect-src without the platform's origin", code, header.Get("Content-Security-Policy"))
 	}
 }
 
@@ -330,6 +370,14 @@ func TestRunRefusesABadStart(t *testing.T) {
 		{"plain issuer", map[string]string{"--issuer": "http://sso.bank.example/realms/x"}, nil, `--issuer "http://sso.bank.example/realms/x" is not an https address`},
 		{"plain key set", map[string]string{"--jwks-url": "http://sso.bank.example/certs"}, nil, "--jwks-url \"http://sso.bank.example/certs\" is not an https address"},
 		{"plain trial", map[string]string{"--trial-url": "http://trial.bank.example"}, nil, "--trial-url \"http://trial.bank.example\" is not an https address"},
+		{"part of the bank-admin flags", map[string]string{"--platform-url": "https://console.bank.example", "--sovereign": "bank"}, nil,
+			"required: --platform-url, --sovereign, --application and --namespace together"},
+		{"the Sovereign alone", map[string]string{"--sovereign": "bank"}, nil,
+			"required: --platform-url, --sovereign, --application and --namespace together"},
+		{"the bank-admin flags without the platform", map[string]string{"--sovereign": "bank", "--application": "fingate",
+			"--namespace": "open-banking"}, nil, "required: --platform-url, --sovereign, --application and --namespace together"},
+		{"plain platform", map[string]string{"--platform-url": "http://console.bank.example", "--sovereign": "bank", "--application": "fingate",
+			"--namespace": "open-banking"}, nil, `--platform-url "http://console.bank.example" is not an https address`},
 		{"issuer authority without a certificate", map[string]string{"--issuer-ca-file": noPEM}, nil, "holds no PEM certificate"},
 		{"no profile", map[string]string{"--profile-dir": filepath.Join(dir, "absent")}, nil, "profile " + filepath.Join(dir, "absent")},
 		{"empty database address", map[string]string{"--database-url-file": empty}, nil, "is empty"},
@@ -356,7 +404,7 @@ func TestRunRefusesABadStart(t *testing.T) {
 		out := &output{}
 		failStore := func(context.Context, string) (database, error) {
 			t.Errorf("%s: the program opened the database", c.name)
-			return &fakeDB{}, nil
+			return nil, errors.New("the test refuses the database so a start it should have refused ends here")
 		}
 		if code := run(context.Background(), args, out, deps{openStore: failStore}); code != 2 || !strings.Contains(out.text(), c.want) {
 			t.Errorf("%s: exit %d, want 2 and %q in:\n%s", c.name, code, c.want, out.text())
