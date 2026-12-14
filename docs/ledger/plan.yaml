@@ -284,7 +284,7 @@ epics:
 - id: NET-250
   title: 'Epic: a web application firewall in the path'
   wave: W2
-  packages: [NET-251, NET-252, NET-253, NET-255, NET-254, NET-256, NET-257, NET-259, NET-258]
+  packages: [NET-251, NET-252, NET-253, NET-255, NET-254, NET-256, NET-257, NET-258, NET-259]
 - id: NET-320
   title: 'Epic: the first managed cluster class'
   wave: W3
@@ -24639,11 +24639,22 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [NET-257]
-  after: [CLD-123, SVC-040, INF-170, INF-260]
+  after: [FND-011, FND-088, FND-095, FND-096, FND-099, FND-156, FND-204, FND-208, CLD-106, CLD-112, CLD-114, CLD-122, CLD-123, CLD-124, CLD-168, CLD-175, CLD-181, SOV-035, SOV-137, SOV-175, SOV-180, SOV-181, SOV-182, SOV-190, SOV-240, SOV-242, SOV-260, SOV-310, SOV-322, SOV-323, SOV-330, SOV-331, SOV-335, SOV-340, SOV-341, SOV-405, SOV-430, SOV-510, SOV-760, SOV-761, SEC-060, SEC-061, SEC-212, SEC-216, SEC-234, SEC-242, NET-032, NET-041, NET-071, NET-102, NET-140, NET-191, NET-195, NET-196, NET-200, NET-212, NET-213, NET-224, NET-226, NET-227, SVC-040, SVC-138, SVC-170, SVC-180, SVC-185, SVC-200, SVC-205, SVC-230, SVC-260, SVC-261, SVC-280, SVC-290, SVC-300, SVC-360, CTL-020, CTL-038, CTL-039, CTL-040, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-195, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-220, CTL-222, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-700, CTL-710, CTL-801, CTL-802, CTL-810, CTL-815, CTL-816, CMP-022, CMP-023, CMP-024, CMP-041, CMP-042, CMP-045, CMP-052, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-071, CMP-072, CMP-074, CMP-075, CMP-076, CMP-077, CMP-078, CMP-079, CMP-081, CMP-082, CMP-083, CMP-084, CMP-085, CMP-086, CMP-091, CMP-092, CMP-093, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-123, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-170, BSS-040, BSS-050, BSS-071, BSS-101, BSS-102, BSS-103, BSS-106, BSS-107, BSS-108, BSS-111, BSS-112, BSS-113, BSS-122, BSS-123, BSS-124, BSS-131, BSS-132, BSS-141, BSS-201, BSS-202, BSS-301, BSS-302, AIP-040, AIP-041, AIP-060, AIP-111, AIP-115, AIP-120, AIP-141, AIP-145, AIP-154, AIP-156, AIP-157, AIP-160, AIP-181, AIP-182, AIP-183, AIP-184, AIP-185, AIP-190, AIP-204, AIP-226, AIP-227, AIP-228, AIP-245, AIP-270, AIP-320, AIP-321, INF-010, INF-040, INF-054, INF-110, INF-130, INF-135, INF-140, INF-160, INF-170, INF-250, INF-260, INF-420, ACC-010, ACC-040, ACC-050, ACC-101, ACC-102, ACC-103, ACC-104, ACC-107, ACC-109, ACC-111, ACC-112, ACC-121, ACC-122, ACC-123, ACC-131, ACC-132, ACC-202, ACC-222, PRD-030, PRD-201, PRD-203, PRD-208, PRD-303, PRD-306, PRD-308, PRD-501, PRD-504, PRD-507, PRD-508, PRD-511, PRD-702]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/FirewallsPage.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/FirewallsPage.test.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/kinds.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/**
+  - products/catalyst/bootstrap/ui/src/lib/**
+  - products/catalyst/bootstrap/ui/src/app/router.tsx
+  - products/catalyst/bootstrap/api/internal/intent/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - products/catalyst/bootstrap/api/internal/k8scache/**
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/chart/tests/**
+  - docs/contracts/**
+  - scripts/baselines/**
   resources: []
   flips: []
   implements: []
@@ -24653,7 +24664,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 26
+    lines: 2300
   repeatable: false
   ticket_rev: 0
   dropped: false
