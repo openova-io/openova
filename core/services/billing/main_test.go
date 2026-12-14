@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 )
 
@@ -38,5 +40,43 @@ func TestBillingHandler_DebitPortBypassesTheSessionCheck(t *testing.T) {
 		if w.Code != c.code || reached != c.reached {
 			t.Errorf("%s %s: %d, reached %q; want %d, reached %q", c.method, c.path, w.Code, reached, c.code, c.reached)
 		}
+	}
+}
+
+// TestNewOutboxRelay_Wiring: the relay main starts reads billing's store and
+// publishes on billing's NATS connection, and its source names the Sovereign.
+func TestNewOutboxRelay_Wiring(t *testing.T) {
+	st := store.New(nil)
+	nc := &events.NATSConn{}
+	for fqdn, want := range map[string]string{
+		"t1.omani.works": "billing/t1.omani.works",
+		"":               "billing",
+		"  ":             "billing",
+	} {
+		r, err := newOutboxRelay(st, nc, fqdn)
+		if err != nil {
+			t.Fatalf("newOutboxRelay(%q): %v", fqdn, err)
+		}
+		if r.Store != st {
+			t.Errorf("fqdn %q: relay store is not billing's store", fqdn)
+		}
+		if r.Publisher != nc {
+			t.Errorf("fqdn %q: relay publisher is %v, want billing's NATS connection", fqdn, r.Publisher)
+		}
+		if r.Source != want {
+			t.Errorf("fqdn %q: source %q, want %q", fqdn, r.Source, want)
+		}
+	}
+}
+
+// TestNewOutboxRelay_RefusesMissingParts: with no store or no NATS
+// connection main refuses to start instead of committing events nobody sends.
+func TestNewOutboxRelay_RefusesMissingParts(t *testing.T) {
+	if r, err := newOutboxRelay(store.New(nil), nil, "t1.omani.works"); err == nil || r != nil {
+		t.Errorf("no NATS connection: relay %v, err %v; want a refusal", r, err)
+	}
+	var nilStore *store.Store
+	if r, err := newOutboxRelay(nilStore, &events.NATSConn{}, "t1.omani.works"); err == nil || r != nil {
+		t.Errorf("no store: relay %v, err %v; want a refusal", r, err)
 	}
 }

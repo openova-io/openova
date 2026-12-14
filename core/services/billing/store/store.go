@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -368,6 +370,22 @@ func (s *Store) Migrate(ctx context.Context) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (customer_id, code)
 		)`,
+		// The event outbox: an event is written in the transaction of the
+		// change it reports and published by the relay after the commit
+		// (handlers/outbox_relay.go). id is the event's identifier and the
+		// bus's de-duplication key, so a row published twice is kept once.
+		`CREATE TABLE IF NOT EXISTS event_outbox (
+			id TEXT PRIMARY KEY,
+			subject TEXT NOT NULL,
+			ce_subject TEXT NOT NULL DEFAULT '',
+			payload JSONB NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			published_at TIMESTAMPTZ,
+			attempts INT NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
+		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 	}
 
 	for _, q := range queries {
@@ -853,7 +871,9 @@ func (e *PromoCodeError) Error() string { return e.Reason }
 // credit amount granted, or 0 with an error (*PromoCodeError when the code
 // cannot be redeemed). A checkout does not call it: CreditOnlyCheckout redeems
 // the order's voucher inside the checkout transaction, so a refused checkout
-// leaves the voucher unredeemed.
+// leaves the voucher unredeemed. The wallet-credited event is written in the
+// same transaction (insertWalletCreditedTx): the credit and its event land
+// together or not at all.
 func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -864,6 +884,15 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 	credit, err := redeemPromoTx(ctx, tx, customerID, code)
 	if err != nil {
 		return 0, err
+	}
+	if credit > 0 {
+		balance, err := walletBalance(ctx, tx, customerID)
+		if err != nil {
+			return 0, fmt.Errorf("store: redeem: %w", err)
+		}
+		if err := insertWalletCreditedTx(ctx, tx, customerID, credit, balance); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: commit redeem: %w", err)
@@ -1254,8 +1283,9 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 	).Scan(&lockedID); err != nil {
 		return 0, fmt.Errorf("store: credit-only lock customer: %w", err)
 	}
+	credit := 0
 	if order.PromoCode != "" {
-		if _, err := redeemPromoTx(ctx, tx, order.CustomerID, order.PromoCode); err != nil {
+		if credit, err = redeemPromoTx(ctx, tx, order.CustomerID, order.PromoCode); err != nil {
 			var pe *PromoCodeError
 			if errors.As(err, &pe) {
 				return 0, pe
@@ -1302,10 +1332,189 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 		}
 	}
 
+	// 3. The voucher's credit reaches the engine as the wallet-credited event,
+	//    written after the order so the order is one of its orderIds; the
+	//    balance it reports is the balance after the debit.
+	if err := insertWalletCreditedTx(ctx, tx, order.CustomerID, credit, balance-total); err != nil {
+		return 0, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: commit credit-only checkout: %w", err)
 	}
 	return balance - total, nil
+}
+
+// ---------------------------------------------------------------------------
+// Event outbox
+// ---------------------------------------------------------------------------
+
+// WalletCreditedSubject is the event a credit to a customer's wallet writes
+// (docs/contracts/C3-event-subjects.yaml). The engine reads it and settles the
+// customer's open invoices from the wallet at once.
+const WalletCreditedSubject = "catalyst.wallet.credited.v1"
+
+// WalletCreditedCauseVoucher is the cause of a credit from a redeemed voucher,
+// the only writer of the event.
+const WalletCreditedCauseVoucher = "voucher"
+
+// walletCreditedOrderLimit bounds orderIds, the schema's maxItems.
+const walletCreditedOrderLimit = 50
+
+// WalletCredited is the data of WalletCreditedSubject. OrderIDs are the
+// customer's completed orders, newest first: the engine finds the customer's
+// Organizations by them.
+type WalletCredited struct {
+	OrderIDs          []string `json:"orderIds"`
+	AmountMicro       int64    `json:"amountMicro"`
+	BalanceAfterMicro int64    `json:"balanceAfterMicro"`
+	Cause             string   `json:"cause"`
+}
+
+// OutboxEvent is one unpublished row of event_outbox.
+type OutboxEvent struct {
+	ID        string
+	Subject   string
+	CESubject string
+	Payload   json.RawMessage
+	CreatedAt time.Time
+	Attempts  int
+}
+
+// insertWalletCreditedTx writes the wallet-credited event of a credit of
+// creditOMR whole OMR inside tx. No credit writes no event. A failed read of
+// the customer's orders fails the transaction: an event with an empty order
+// list after a failed read would tell the engine there is nothing to settle.
+func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, creditOMR int, balanceAfterMicro int64) error {
+	if creditOMR <= 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM orders WHERE customer_id = $1 AND status = 'completed'
+		 ORDER BY created_at DESC LIMIT $2`,
+		customerID, walletCreditedOrderLimit,
+	)
+	if err != nil {
+		return fmt.Errorf("store: wallet credited: read orders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("store: wallet credited: scan order: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: wallet credited: read orders: %w", err)
+	}
+	payload, err := json.Marshal(WalletCredited{
+		OrderIDs:          ids,
+		AmountMicro:       int64(creditOMR) * MicroPerOMR,
+		BalanceAfterMicro: balanceAfterMicro,
+		Cause:             WalletCreditedCauseVoucher,
+	})
+	if err != nil {
+		return fmt.Errorf("store: wallet credited: encode: %w", err)
+	}
+	id, err := newOutboxID(time.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
+		id, WalletCreditedSubject, payload,
+	); err != nil {
+		return fmt.Errorf("store: wallet credited: write outbox: %w", err)
+	}
+	return nil
+}
+
+// crockford is the alphabet of the outbox identifier.
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// newOutboxID returns a 26-character ULID: 48 bits of milliseconds since the
+// epoch, then 80 random bits, in Crockford base32, so identifiers sort by time.
+func newOutboxID(now time.Time) (string, error) {
+	ms := now.UnixMilli()
+	if ms < 0 {
+		return "", fmt.Errorf("store: outbox id: time %s is before the epoch", now)
+	}
+	var b [16]byte
+	binary.BigEndian.PutUint64(b[:8], uint64(ms)<<16)
+	if _, err := rand.Read(b[6:]); err != nil {
+		return "", fmt.Errorf("store: outbox id: %w", err)
+	}
+	return encodeULID(b), nil
+}
+
+// encodeULID writes the 128 bits of b as 26 base32 characters; the 130 bits
+// the characters hold start with two zero bits.
+func encodeULID(b [16]byte) string {
+	var out [26]byte
+	for i := range out {
+		v := 0
+		for j := 0; j < 5; j++ {
+			bit := i*5 + j - 2
+			v <<= 1
+			if bit >= 0 && b[bit/8]&(0x80>>(bit%8)) != 0 {
+				v |= 1
+			}
+		}
+		out[i] = crockford[v]
+	}
+	return string(out[:])
+}
+
+// ListDueOutbox returns at most limit unpublished outbox rows, oldest first.
+func (s *Store) ListDueOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, subject, ce_subject, payload, created_at, attempts
+		 FROM event_outbox WHERE published_at IS NULL
+		 ORDER BY created_at, id LIMIT $1`, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list outbox: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OutboxEvent
+	for rows.Next() {
+		var e OutboxEvent
+		var payload []byte
+		if err := rows.Scan(&e.ID, &e.Subject, &e.CESubject, &payload, &e.CreatedAt, &e.Attempts); err != nil {
+			return nil, fmt.Errorf("store: scan outbox: %w", err)
+		}
+		e.Payload = json.RawMessage(payload)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list outbox: %w", err)
+	}
+	return out, nil
+}
+
+// MarkOutboxPublished records that the bus acknowledged the row.
+func (s *Store) MarkOutboxPublished(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE event_outbox SET published_at = now(), last_error = ''
+		 WHERE id = $1 AND published_at IS NULL`, id,
+	); err != nil {
+		return fmt.Errorf("store: mark outbox published: %w", err)
+	}
+	return nil
+}
+
+// RecordOutboxFailure counts a failed publication of the row and keeps the
+// reason; the row stays due.
+func (s *Store) RecordOutboxFailure(ctx context.Context, id, reason string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE event_outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1`,
+		id, reason,
+	); err != nil {
+		return fmt.Errorf("store: record outbox failure: %w", err)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------

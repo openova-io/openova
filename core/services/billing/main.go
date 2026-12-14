@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -176,6 +177,18 @@ func main() {
 	defer stopSettlementLaunch()
 	go settlementLaunch.Run(settlementCtx)
 
+	// The event outbox relay sends on the bus the events billing writes in the
+	// same transaction as their change (the wallet-credited event of a
+	// redeemed voucher), each row until the bus acknowledges it.
+	outboxRelay, err := newOutboxRelay(billingStore, natsConn, sovereignFQDN)
+	if err != nil {
+		slog.Error("outbox relay misconfigured", "error", err)
+		os.Exit(1)
+	}
+	outboxCtx, stopOutboxRelay := context.WithCancel(context.Background())
+	defer stopOutboxRelay()
+	go outboxRelay.Run(outboxCtx)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())
 
@@ -215,6 +228,25 @@ var publicBillingPaths = map[string]bool{
 // session check; the handler admits only the account WALLET_CALLER after a
 // TokenReview (handlers/tokenreview.go).
 const debitPortPath = "/billing/metering/record"
+
+// newOutboxRelay wires the event outbox relay to the store and the bus. A
+// missing store or bus (a typed nil pointer included) is refused: billing
+// would commit events nobody sends. The CloudEvents source is
+// "billing/<sovereign-fqdn>"; with no Sovereign name (tolerated for dev
+// loops, see SOVEREIGN_FQDN above) it is "billing", never "billing/".
+func newOutboxRelay(st *store.Store, nc *events.NATSConn, sovereignFQDN string) (*handlers.OutboxRelay, error) {
+	if st == nil {
+		return nil, errors.New("outbox relay: no billing store")
+	}
+	if nc == nil {
+		return nil, errors.New("outbox relay: no NATS connection (NATS_URL)")
+	}
+	source := "billing"
+	if fqdn := strings.TrimSpace(sovereignFQDN); fqdn != "" {
+		source += "/" + fqdn
+	}
+	return &handlers.OutboxRelay{Store: st, Publisher: nc, Source: source}, nil
+}
 
 // billingHandler serves the billing routes: the public paths and the debit
 // port without the session JWT check, every other path behind it.

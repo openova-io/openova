@@ -634,12 +634,13 @@ checks:
 - id: BSS-G14
   title: A credited wallet settles an open invoice
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A credited wallet settles an open invoice
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_wallet_credit.go
   delivered_by: BSS-125
 - id: CLD-G01
   title: Provider pack and bootstrap kit Ready in every region
