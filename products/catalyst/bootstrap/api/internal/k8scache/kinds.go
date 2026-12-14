@@ -142,6 +142,12 @@ const (
 // reads it from the cache (INF-260).
 const KindVirtualMachine = "virtualmachine"
 
+// KindWebApplicationFirewall is the registry name of the
+// WebApplicationFirewall of bp-crossplane-claims (ADR-0038, NET-257). The
+// firewall routes (internal/handler/gatewayfirewall) and the Firewalls page of
+// the console read it from the cache (NET-259).
+const KindWebApplicationFirewall = "webapplicationfirewall"
+
 // The registry names of the access kinds of bp-guacamole: the access routes
 // (internal/accessintent, ACC-121) read targets and grants from the cache, the
 // Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession.
@@ -404,6 +410,11 @@ var DefaultKinds = []Kind{
 	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
 	// cluster without the Blueprint has no definition of the kind.
 	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},
+	// NET-259 — the WebApplicationFirewall in front of one Gateway (ADR-0038).
+	// Optional: a cluster whose claims chart predates NET-257 has no
+	// definition of the kind. Not sensitive: a mode, a level, a rule set and
+	// the proof's state.
+	{Name: KindWebApplicationFirewall, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "webapplicationfirewalls"}, Namespaced: true, Optional: true},
 	// ACC-121 — AccessTarget and AccessGrant of bp-guacamole. Optional: a
 	// cluster without the Blueprint serves neither (CMP-016). Not sensitive:
 	// names, a person's e-mail, a reason and a window.

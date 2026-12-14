@@ -137,6 +137,11 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// commit to the intent repository; a grant is in force only when the
 	// primary region reports it Active. See internal/accessintent.
 	newAccessIntentRoutes(h.K8sCache, os.Getenv).Register(rg)
+	// The write of a Gateway's web application firewall (NET-259): PUT adds or
+	// changes, DELETE removes, each one commit to the intent repository; only a
+	// Sovereign session at tier admin or owner may call it. See
+	// internal/handler/gatewayfirewall.
+	newGatewayFirewallRoutes(h.K8sCache, os.Getenv).Register(rg)
 	// The probe of journey J6 (CTL-130): the owner commits one label change of
 	// the placeholder intent-root, and J6 times its push to the writer cluster.
 	rg.Post("/api/v1/sovereigns/{id}/intent/probe", newIntentProbe(d.log, os.Getenv).ServeHTTP)

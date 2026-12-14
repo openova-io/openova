@@ -84,6 +84,7 @@ const STREAM_KINDS: ReadonlySet<string> = new Set<string>([
   'ciliumclusterwidenetworkpolicy',
   'machine',
   'virtualmachine',
+  'webapplicationfirewall',
   'storageclass',
   'policyreport',
   'clusterpolicyreport',

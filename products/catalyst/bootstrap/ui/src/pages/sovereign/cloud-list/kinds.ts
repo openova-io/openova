@@ -22,6 +22,7 @@ import { VClustersPage } from '../cloud-compute/VClustersPage'
 import { NodePoolsPage } from '../cloud-compute/NodePoolsPage'
 import { WorkerNodesPage } from '../cloud-compute/WorkerNodesPage'
 import { LoadBalancersPage } from '../cloud-network/LoadBalancersPage'
+import { FirewallsPage } from '../cloud-network/FirewallsPage'
 import { PvcsPage } from '../cloud-storage/PvcsPage'
 import { BucketsPage } from '../cloud-storage/BucketsPage'
 import { VolumesPage } from '../cloud-storage/VolumesPage'
@@ -83,6 +84,8 @@ export type CloudListKind =
   | 'ingresses'
   // Network + security coverage (#3998) — gateway-api + policy kinds.
   | 'gateways'
+  // NET-259 — the web application firewall in front of each Gateway (ADR-0038).
+  | 'firewalls'
   | 'httproutes'
   | 'networkpolicies'
   | 'ciliumnetworkpolicies'
@@ -154,6 +157,9 @@ export const KIND_TO_REGISTRY: Partial<Record<CloudListKind, string>> = {
   // here auto-subscribes the CloudPage SSE (CLOUD_PAGE_K8S_KINDS union)
   // so each per-kind list + chip count reads live objects.
   gateways: 'gateway',
+  // NET-259 — the chip counts the WebApplicationFirewall objects (k8scache
+  // kind webapplicationfirewall); the page also reads the Gateways.
+  firewalls: 'webapplicationfirewall',
   httproutes: 'httproute',
   networkpolicies: 'networkpolicy',
   ciliumnetworkpolicies: 'ciliumnetworkpolicy',
@@ -375,6 +381,9 @@ export const KINDS: readonly CloudKindEntry[] = [
   // NetworkPolicy / ClusterwideNetworkPolicy). All LIVE on hw173 but
   // previously had no cloud-view page. Each renders its OWN columns.
   { id: 'gateways', label: 'Gateways', tagline: 'Gateway API front doors — class / address / programmed.', hasData: true, Component: GatewaysListPage, icon: ICON_GATEWAY, category: 'network', primary: false },
+  // NET-259 — each Gateway with the state of its web application firewall
+  // (ADR-0038 WF6); the choice is one commit through the Git write path.
+  { id: 'firewalls', label: 'Firewalls', tagline: 'The web application firewall in front of each Gateway: implementation, mode, level and the last proof.', hasData: true, Component: FirewallsPage, icon: ICON_NETPOL, category: 'network', primary: false },
   { id: 'httproutes', label: 'HTTPRoutes', tagline: 'Gateway API routes — hostnames / parent Gateway / rules.', hasData: true, Component: HttpRoutesListPage, icon: ICON_HTTPROUTE, category: 'network', primary: false },
   { id: 'networkpolicies', label: 'Network Policies', tagline: 'K8s NetworkPolicies — pod selector / ingress-egress / types.', hasData: true, Component: NetworkPoliciesListPage, icon: ICON_NETPOL, category: 'network', primary: false },
   { id: 'ciliumnetworkpolicies', label: 'Cilium Network Policies', tagline: 'CiliumNetworkPolicies — L3-L7 micro-segmentation per namespace.', hasData: true, Component: CiliumNetworkPoliciesListPage, icon: ICON_CILIUM_NETPOL, category: 'network', primary: false },
