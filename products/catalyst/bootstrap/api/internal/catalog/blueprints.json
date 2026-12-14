@@ -65,7 +65,7 @@
       "visibility": "unlisted",
       "class": "ai-service",
       "lifecycle": "experimental",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "depends": [
         "bp-kagent",
         "bp-ops-records"

@@ -12,7 +12,7 @@ metadata:
 spec:
   # Lockstep with products/agents-service-management/chart/Chart.yaml; the
   # release writer moves both (FND-011).
-  version: 0.1.3
+  version: 0.1.4
   card:
     title: Service Management Agents
     summary: The agents of service management — a correlator, an investigator, a scribe, a coordinator, a problem-manager and a fixer that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.
