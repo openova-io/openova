@@ -16,6 +16,7 @@ DELETE /api/v1/sovereign/parent-domains/{name} handler.(*Handler).DeleteParentDo
 DELETE /api/v1/sovereigns/{id}/access/grants/{namespace}/{name} accessintent.(*Routes).remove-fm 2
 DELETE /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).deleteTarget-fm 2
 DELETE /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationDelete-fm 2
+DELETE /api/v1/sovereigns/{id}/gateways/{namespace}/{name}/firewall gatewayfirewall.(*Routes).remove-fm 2
 DELETE /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name} handler.(*Handler).HandleK8sResourceDelete-fm 2
 DELETE /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsDelete-fm 2
 DELETE /api/v1/sovereigns/{id}/schedules/{ns}/{name} handler.(*Handler).HandleScheduleDelete-fm 2
@@ -293,6 +294,7 @@ PUT /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Rou
 PUT /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationUpdate-fm 2
 PUT /api/v1/sovereigns/{id}/compliance/policies/{name}/mode compliance.(*Modes).put-fm 2
 PUT /api/v1/sovereigns/{id}/console-ui/sidebar-overrides handler.(*Handler).HandleConsoleUISidebarOverridesPut-fm 2
+PUT /api/v1/sovereigns/{id}/gateways/{namespace}/{name}/firewall gatewayfirewall.(*Routes).put-fm 2
 PUT /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name} handler.(*Handler).HandleK8sResourcePut-fm 2
 PUT /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/scale handler.(*Handler).HandleK8sResourceScale-fm 2
 PUT /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsUpdate-fm 2
