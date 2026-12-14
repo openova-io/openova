@@ -44439,7 +44439,7 @@ packages:
   due: null
   budget:
     files: 20
-    lines: 3600
+    lines: 4000
   repeatable: false
   ticket_rev: 1
   dropped: false
