@@ -31,6 +31,13 @@ file="$run/src/.github/workflows/$wf"
 EVENT="${OWNCI_EVENT:-pull_request}"
 heavy_others="$(awk -v wf="$wf" '$1 == wf {print $2; exit}' "$here/heavy-workflows.txt" 2> /dev/null)"
 case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workflow: unknown event $EVENT"; exit 2 ;; esac
+# The jobs that succeeded in an earlier try of this workflow in this run folder (ownci watch
+# writes them; keep_jobs, tries.sh): not started again. Their stubs run on the machine itself,
+# by the flag kept_platform that keep_jobs sets only when ownci keep replaced a job.
+kept="$run/kept-$stem.jsonl"
+kept_platform=""
+# shellcheck source=tries.sh
+. "$here/tries.sh"
 
 # Steps left out (step-drop.txt), and in push mode whole jobs (job-drop-push.txt): the workflow
 # runs from a copy without them.
@@ -187,10 +194,16 @@ play() {
   # named explicitly, so that a pull request cannot hand act its own. --verbose: act logs its
   # decision to skip a job (its if is false) only at debug level; ownci watch keeps that line,
   # the one evidence of a skip, and drops the rest of the debug log.
-  # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
+  # A context this workflow shares with another of the head is combined from every part, also
+  # those this run does not run (a run of some of a head's workflows, started by hand): run-pr.sh
+  # writes the head's whole selection and the head's earlier results of the others (ownci earlier).
+  head_flags=""
+  [ ! -f "$run/selection-head.tsv" ] || head_flags="-head-select=$run/selection-head.tsv -earlier=$run/earlier.tsv"
+  # shellcheck disable=SC2086 # $platforms, $kept_platform, $secret_flags and $head_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
-    ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
+    ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" $head_flags \
+    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" \
+    -event "$EVENT" -file "$file" -kept "$kept" -pr "$PR" "-runner-error=${RUNNER_ERROR:-}" -- \
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \
@@ -199,7 +212,7 @@ play() {
     --verbose \
     --pull=false \
     --rm \
-    $platforms \
+    $platforms $kept_platform \
     $secret_flags \
     "$@" \
     --secret-file /dev/null --env-file /dev/null --var-file /dev/null --input-file /dev/null \
@@ -257,28 +270,38 @@ cleanup() {
   [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
   [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
+  # Only a host run that held the machine may clear the pack's machines: a run still waiting in
+  # the queue that is stopped must not touch the machines of the install that runs (it did once,
+  # on pull request 9493, and cut that install short). Before the wait for the job containers
+  # below, which can take OWNCI_GONE_WAIT (120 s) and each docker call's limit more: a stop has
+  # TimeoutStopSec (180 s) before systemd kills the unit, and after the wait the pack's machines
+  # could be left behind (test-run-workflow.sh).
+  if [ "$mode" = host ] && [ "${stopped:-0}" = 1 ] && [ "${admitted:-0}" = 1 ]; then pack_leftovers; fi
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
   [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
   # The two volumes of each job container (<name>, <name>-env): act removes them when it ends a
   # job itself, a stopped run or a job act could not clean up left them (152 held 94 GB of
   # ci-runner-1 on 3 December).
+  # They go by the exact names Docker created (names_file, and the containers of the run's label),
+  # with a bounded wait (leftovers.sh):
+  # act gives up removing a container after 60 s while Docker goes on removing it.
   [ -z "${events_pid:-}" ] || kill "$events_pid" 2> /dev/null || true
-  if [ -s "${names_file:-}" ]; then
-    while read -r c; do
-      docker volume rm "$c" > /dev/null 2>&1 || true
-      docker volume rm "$c-env" > /dev/null 2>&1 || true
-    done < "$names_file"
+  gone_ok=1
+  if [ -n "${names_file:-}" ] && ! gone_wait "$names_file" "$label"; then
+    gone_ok=0
+    echo "run-workflow: the containers or volumes$gone_left of $wf were still there after ${OWNCI_GONE_WAIT:-120}s"
   fi
   [ -z "${names_file:-}" ] || rm -f "$names_file"
-  # Only a host run that held the machine may clear the pack's machines: a run still waiting in
-  # the queue that is stopped must not touch the machines of the install that runs (it did once,
-  # on pull request 9493, and cut that install short).
-  if [ "$mode" = host ] && [ "${stopped:-0}" = 1 ] && [ "${admitted:-0}" = 1 ]; then pack_leftovers; fi
+  # The bring-up of this host workflow (queue.sh) ends with it: after the wait, so that no light
+  # workflow is admitted while its containers are still being removed.
+  if [ "$mode" = host ] && [ "$(cut -d' ' -f2 "$QD/host.bringup" 2> /dev/null)" = "$$" ]; then rm -f "$QD/host.bringup"; fi
 }
 trap 'stopped=1; cleanup; exit 143' TERM INT
 
 . "$here/queue.sh"
+# shellcheck source=leftovers.sh
+. "$here/leftovers.sh"
 wait_turn
 admitted=1
 metrics_pid=""
@@ -448,18 +471,26 @@ if [ "$uses_kind" = true ]; then
 fi
 rc=0
 attempt=1
-# The names of this run's job containers, as docker creates them: cleanup removes their volumes.
+# The names of this run's job containers, as docker creates them: cleanup removes them and their
+# volumes, and the run again waits until they are gone (gone_wait).
 names_file="$run/containers-$stem.$$"
 docker events --filter type=container --filter event=create --filter "label=$label" --format '{{.Actor.Attributes.name}}' > "$names_file" 2> /dev/null &
 events_pid=$!
+# keep_jobs (tries.sh): the jobs that succeeded in an earlier try of this workflow in this run
+# folder are not started again.
 sweep_services
 sweep_leftovers
+keep_jobs
 play || rc=$?
 # A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
-# pull, a download) wrote no failure: the workflow runs once more, and only that run's
-# failures are written ("failed twice in <step>").
+# pull, a download), or that act never reached because it stopped in a container cleanup,
+# wrote no failure: the workflow runs once more, and only that run's failures are written
+# ("failed twice in <step>"). The jobs that succeeded are not started again (keep_jobs). The run
+# again names its containers as the first try did: it starts only when every container and
+# volume of the first try is gone (gone_wait, bounded); else each job with no result is written
+# the runner's error, act not run: final for this run (ownci watch -runner-error).
 if [ "$rc" -eq 75 ]; then
-  echo "run-workflow: a job of $wf failed in a setup step: the workflow runs once more"
+  echo "run-workflow: a job of $wf failed in a setup step or was not reached: the workflow runs once more"
   attempt=2
   rc=0
   if [ "$uses_kind" = true ]; then
@@ -469,7 +500,15 @@ if [ "$rc" -eq 75 ]; then
   fi
   sweep_services
   sweep_leftovers
-  play || rc=$?
+  if gone_wait "$names_file" "$label"; then
+    keep_jobs
+    play || rc=$?
+  else
+    echo "run-workflow: the containers or volumes$gone_left of the first try of $wf were still there after ${OWNCI_GONE_WAIT:-120}s: it does not run again now"
+    RUNNER_ERROR="first try's containers stayed ${OWNCI_GONE_WAIT:-120} s"
+    play || rc=$?
+    RUNNER_ERROR=""
+  fi
 fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true
 [ -z "${SRC:-}" ] || rm -rf "$SRC"
@@ -484,19 +523,18 @@ if [ "$uses_kind" = true ]; then
   done
 fi
 cleanup
+# A job met an error of the runner, not a result of the change (ownci watch exits 77): its status
+# says so, with the command that starts the workflow again by hand; final for this run.
+if [ "$rc" -eq 77 ]; then
+  echo "run-workflow: a job of $wf met an error of the runner, not a result of the change: its status names the command that starts $wf again by hand; nothing starts it again by itself"
+  rc=1
+fi
 # No secret value may stay in what the run keeps.
 if [ -n "$leak_pairs" ]; then
   # shellcheck disable=SC2086 # a list of NAME=file words
   sh "$here/leak-check.sh" "$run" "$wf" $leak_pairs || rc=1
 fi
-# A job that ended while the disk was full wrote error "runner disk full" (ownci watch exits 76),
-# not the story's failure: the space is freed and the workflow goes back into the queue, at most
-# three times.
-if [ "$rc" -eq 76 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -lt 3 ]; then
-  echo "run-workflow: the disk of $(hostname) was full when a job of $wf ended: freeing space, then $wf queues again"
-  sh "$here/free-disk.sh" || true
-  OWNCI_DISK_REQUEUE=$((${OWNCI_DISK_REQUEUE:-0} + 1))
-  export OWNCI_DISK_REQUEUE
-  exec sh "$0" "$run" "$wf" "$mode" "$port"
-fi
+# A job that ended while the disk was full (ownci watch exits 76): queued again in this process
+# when its containers are gone, at most three times, else the runner's error (disk_full, tries.sh).
+disk_full
 exit "$rc"

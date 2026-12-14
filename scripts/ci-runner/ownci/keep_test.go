@@ -47,3 +47,36 @@ func TestKeepDropsTheDebugLogButTheSkip(t *testing.T) {
 		t.Error("act's own last error was not kept")
 	}
 }
+
+// Third review of pull request 9653, finding 2: a write of a kept line that fails half way (a
+// full disk) leaves no part of the line, so every line of the file stays JSON: leak-check.sh
+// reads a kept file jq cannot parse as a leak, and its failure took the place of the requeue.
+func TestAKeptLineThatFailsHalfWayLeavesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kept-w.jsonl")
+	if err := appendKept(path, keptJob{Job: "detect", Context: "which charts changed"}); err != nil {
+		t.Fatal(err)
+	}
+	defer func(w func(*os.File, []byte) (int, error)) { keptWrite = w }(keptWrite)
+	keptWrite = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, os.ErrDeadlineExceeded // stands for ENOSPC
+	}
+	if err := appendKept(path, keptJob{Job: "build", Context: "build", Outputs: map[string]map[string]string{"s": {"o": "v"}}}); err == nil {
+		t.Fatal("the failed write was not reported")
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: the test's own temporary file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	n := 0
+	for sc := bufio.NewScanner(f); sc.Scan(); n++ {
+		var k keptJob
+		if err := json.Unmarshal(sc.Bytes(), &k); err != nil || k.Job != "detect" {
+			t.Fatalf("line %d %q: %v; want only the whole line of detect", n+1, sc.Text(), err)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d lines, want the one of detect", n)
+	}
+}

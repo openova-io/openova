@@ -59,6 +59,12 @@ type actLine struct {
 	Level     string         `json:"level"`
 	Stage     string         `json:"stage"`
 	Step      string         `json:"step"`
+	// An output a step set (act logs each write to GITHUB_OUTPUT as command set-output): its
+	// step's id, the output's name and value.
+	Command string   `json:"command"`
+	Name    string   `json:"name"`
+	Arg     string   `json:"arg"`
+	StepID  []string `json:"stepID"`
 }
 
 // entry is one run of a job: the job, or one combination of its matrix.
@@ -78,6 +84,16 @@ type entry struct {
 	softFailure bool // act printed "Failed but continue next step": its next Failure line is that step's
 	// needsFailed names the jobs it needs that failed, when that is why it did not run.
 	needsFailed string
+	// matrix: a run of one combination of a matrix. outputs: the outputs its steps set, by step
+	// id (one id, not a step of a composite action), the last value of each name.
+	matrix  bool
+	outputs map[string]map[string]string
+	// cleanupErr: act could not remove the job's container after its steps ("failed to remove
+	// container ... context deadline exceeded", "Error while stop job container"): no error of
+	// the job. collision: its Set up job met a container or volume of its name that Docker was
+	// still removing ("removal of container ... is already in progress", "volume is in use").
+	cleanupErr bool
+	collision  bool
 }
 
 type watcher struct {
@@ -97,8 +113,14 @@ type watcher struct {
 	limits   map[string]time.Duration
 	timedOut string // the context of the job that ran past its limit; "" while none did
 	stopAct  func()
-	// shared maps a context two or more selected workflows share to those workflow files.
+	// shared maps a context two or more workflows of the head's selection share to those
+	// workflow files. runWfs are the workflows of this run (-select; nil: all of them), and
+	// before the head's earlier results of the others (-earlier): in a run of some of a head's
+	// workflows (run-pr.sh <pr> <workflow>, started by hand) a part this run does not run is its
+	// earlier result.
 	shared map[string][]string
+	runWfs map[string]bool
+	before earlierResults
 	// actErr is the last error act logged (level error or fatal): what a job that did not run
 	// is written with.
 	actErr string
@@ -116,6 +138,30 @@ type watcher struct {
 	minFree  float64
 	free     func() float64
 	diskFull []string
+	// event is the event act plays and wfRaw reads the workflow file it runs (yq -o=json): the
+	// if of a job act never reached is judged on them (cond.go), and whether a success can be
+	// kept (keep.go). defs caches the jobs read.
+	event string
+	wfRaw func() ([]byte, error)
+	defs  map[string]*jobDef
+	// keptPath is the run's kept-<workflow>.jsonl: a job that succeeds is added to it, and the
+	// jobs in it when the watcher starts are not runs of this try (act runs their stubs).
+	keptPath string
+	kept     map[string]keptJob
+	// cleanupStop: act exited after it failed to clean a job up and nothing else ("Error
+	// occurred running finally ... (original error: <nil>)"): it stopped before its later jobs,
+	// none of its jobs failed by it.
+	cleanupStop bool
+	// runnerErrs lists the contexts written error of the runner, not a result of the change
+	// (runnerErr): final for the run, and the watcher exits exitRunnerError. pr is the pull
+	// request (-pr; "" or "0" in a run of main), for the command that starts the workflow again
+	// by hand (againByHand).
+	runnerErrs []string
+	pr         string
+	// unposted holds the contexts whose last post failed (report; a later post that succeeds
+	// takes it out): their status on GitHub is not the one written, and the watcher then exits 1
+	// whatever its jobs did (posted), so that no caller goes on as if it were.
+	unposted map[string]bool
 }
 
 // exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
@@ -125,6 +171,20 @@ const exitRunAgain = 75
 // exitDiskFull is the exit code of ownci watch that asks run-workflow.sh to free space and queue
 // the workflow again: a job ended while the machine's disk was full (minFree).
 const exitDiskFull = 76
+
+// exitRunnerError is the exit code of ownci watch that tells run-workflow.sh a job's status is an
+// error of the runner, not a result of the change (act stopped in its container cleanup before
+// the job, the job met a container Docker was still removing, or the runner could not clear the
+// containers of the earlier try or run it on a full disk), and every status was posted. It is
+// final for the run: nothing starts the workflow again by itself; the status names the command
+// that does, by hand.
+const exitRunnerError = 77
+
+// cleanupOnly is true for act's last error when act failed only to clean a job up: act runs a
+// job's cleanup "finally", and names the job's own error as the original one, here none.
+func cleanupOnly(actErr string) bool {
+	return strings.Contains(actErr, "Error occurred running finally") && strings.Contains(actErr, "(original error: <nil>)")
+}
 
 // freeGB is the space left on the file system of path in GB, or -1 when it cannot be read.
 func freeGB(path string) float64 {
@@ -223,11 +283,18 @@ func runWatch(args []string) error {
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
 	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
+	event := fs.String("event", "pull_request", "the event act plays (a job act never reached is judged by its if on it)")
+	file := fs.String("file", "", "the workflow file act runs (its jobs' if, needs and outputs); none: no if is judged, no success is kept")
+	keptPath := fs.String("kept", "", "kept-<workflow>.jsonl of the run: a job that succeeds is added; the jobs in it are not runs of this try (ownci keep)")
+	prNum := fs.String("pr", "", "the pull request (0 or none: a run of main), for the command a runner's error names to start the workflow again by hand")
+	runnerError := fs.String("runner-error", "", "act is not run: every job of the workflow with no result is written error of the runner with this cause (exit 77)")
+	headSel := fs.String("head-select", "", "the head's whole selection (run-pr.sh: selection-head.tsv): a context is shared among all its workflows, also those this run does not run (default: -select)")
+	earlierPath := fs.String("earlier", "", "with -head-select: the head's earlier results of the workflows this run does not run (ownci earlier); none: their parts are error")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	cmdArgs := fs.Args()
-	if len(cmdArgs) == 0 || *selPath == "" || *wfFile == "" || *logdir == "" || *sha == "" {
+	if (len(cmdArgs) == 0 && *runnerError == "") || *selPath == "" || *wfFile == "" || *logdir == "" || *sha == "" {
 		return fmt.Errorf("usage: ownci watch -select F -workflow W -logdir D -sha S -- <act command>")
 	}
 	all, err := readSelection(*selPath)
@@ -239,24 +306,19 @@ func runWatch(args []string) error {
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
 		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try,
-		minFree: *minFree, free: func() float64 { return freeGB("/") }}
-	files := map[string]map[string]bool{}
+		minFree: *minFree, free: func() float64 { return freeGB("/") }, event: *event, keptPath: *keptPath, pr: *prNum}
+	if *file != "" {
+		path := *file
+		w.wfRaw = func() ([]byte, error) { return yqJSON(path) }
+	}
 	for i := range all {
-		j := &all[i]
-		if files[j.Name] == nil {
-			files[j.Name] = map[string]bool{}
-		}
-		files[j.Name][j.File] = true
-		if j.File == *wfFile {
+		if j := &all[i]; j.File == *wfFile {
 			w.jobs[j.ID] = j
 		}
 	}
-	for n, fs := range files {
-		if len(fs) > 1 {
-			w.dupNames[n] = true
-		}
+	if err := w.setHead(all, *headSel, *earlierPath); err != nil {
+		return err
 	}
-	w.shared = sharedContexts(all)
 	if len(w.jobs) == 0 {
 		return fmt.Errorf("no selected job of %s in %s", *wfFile, *selPath)
 	}
@@ -274,6 +336,12 @@ func runWatch(args []string) error {
 	// The start of this try: from now on every job of the workflow is judged by this try's line,
 	// and pending until it has one (latestResults).
 	w.result("", "", "start", 0, rawPath)
+	if err := w.loadKept(); err != nil {
+		return err
+	}
+	if *runnerError != "" {
+		return w.notStarted(*runnerError, rawPath)
+	}
 
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // G204: the command is the caller's (run-workflow.sh runs act)
 	pr, pw, err := os.Pipe()
@@ -323,6 +391,38 @@ func runWatch(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "act ended for %s with exit code %d after %s\n", *wfFile, code, time.Since(t0).Round(time.Second))
 	return w.finish(code, rawPath)
+}
+
+// setHead sets what the watcher knows of the head beyond its own workflow: the contexts its
+// workflows share (shared, dupNames) among the head's whole selection (headSel; "": this run's,
+// all), and, in a run of some of them (started by hand), this run's workflows (runWfs) and the
+// head's earlier results of the others (earlierPath). A run that combined a shared context from
+// its own workflows posted success from one part alone while another had failed (second review
+// of pull request 9653, finding 1).
+func (w *watcher) setHead(all []selJob, headSel, earlierPath string) error {
+	head := all
+	if headSel != "" {
+		var err error
+		if head, err = readSelection(headSel); err != nil {
+			return err
+		}
+		w.runWfs = workflowsOf(all)
+		w.before = readEarlier(earlierPath)
+	}
+	files := map[string]map[string]bool{}
+	for _, j := range head {
+		if files[j.Name] == nil {
+			files[j.Name] = map[string]bool{}
+		}
+		files[j.Name][j.File] = true
+	}
+	for n, fs := range files {
+		if len(fs) > 1 {
+			w.dupNames[n] = true
+		}
+	}
+	w.shared = sharedContexts(head)
+	return nil
 }
 
 // readLimits reads the timeout-minutes of the jobs (run-workflow.sh writes the file).
@@ -475,7 +575,7 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 		return e
 	}
 	ctx := contextName(j.Name, j.MatrixKeys, matrix)
-	e := &entry{job: j, context: ctx, start: time.Now()}
+	e := &entry{job: j, context: ctx, start: time.Now(), matrix: len(matrix) > 0}
 	name := fileName(ctx)
 	if w.dupNames[j.Name] {
 		name += "--" + fileName(stem(w.workflow))
@@ -502,6 +602,15 @@ func (w *watcher) handle(b []byte) {
 	defer w.em.Unlock()
 	j := w.jobs[l.JobID]
 	if j == nil {
+		return
+	}
+	// A kept job (its success of an earlier try stands): act runs its stub, whose lines are no
+	// run of the job. A stub that does not succeed could not hand that success on: the runner's
+	// error.
+	if _, ok := w.kept[l.JobID]; ok {
+		if e := w.entries[l.JobID]; e != nil && e.result == "success" && l.JobResult != "" && l.JobResult != "success" {
+			w.runnerErr(e, "the stub of its kept success ended "+l.JobResult)
+		}
 		return
 	}
 	// act's own decision that it skipped the job: the one evidence on which a job is written
@@ -541,8 +650,28 @@ func (w *watcher) handle(b []byte) {
 	// An annotation (::error:: prints an error-level line "❗  ::error::...") fails nothing, and
 	// neither does a step allowed to fail (continue-on-error: act prints "Failed but continue
 	// next step", then the step's "❌  Failure - " line).
-	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(strings.TrimSpace(l.Msg), "❗") {
+	// act's cleanup of the job's container ("failed to remove container", "Error while stop job
+	// container") is no error of the job: its steps had ended. A container or volume of the
+	// job's name that Docker was still removing when act set the job up is the runner's.
+	msg := strings.TrimSpace(l.Msg)
+	cleanup := !l.Raw && (strings.HasPrefix(msg, "failed to remove container") || strings.HasPrefix(msg, "Error while stop job container"))
+	if cleanup {
+		e.cleanupErr = true
+	}
+	if !l.Raw && (strings.Contains(msg, "is already in progress") || strings.Contains(msg, "volume is in use")) {
+		e.collision = true
+	}
+	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(msg, "❗") && !cleanup {
 		e.errLine = true
+	}
+	if !l.Raw && l.Command == "set-output" && len(l.StepID) == 1 && l.StepID[0] != "" && l.Name != "" {
+		if e.outputs == nil {
+			e.outputs = map[string]map[string]string{}
+		}
+		if e.outputs[l.StepID[0]] == nil {
+			e.outputs[l.StepID[0]] = map[string]string{}
+		}
+		e.outputs[l.StepID[0]][l.Name] = l.Arg
 	}
 	if !l.Raw && strings.Contains(l.Msg, "Failed but continue next step") {
 		e.softFailure = true
@@ -602,7 +731,23 @@ func (w *watcher) complete(e *entry, res, note string) {
 			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
 			return
 		}
+		if e.collision {
+			// Docker was still removing a container or volume of the job's name (an earlier
+			// try's): the job did not start, and no step of the change ran.
+			w.runnerErr(e, "Set up job met its container still being removed")
+			return
+		}
 		note = " (failed twice in " + e.failedStep + ")" + note
+	}
+	// A job that succeeded is kept for a later try of the workflow (keep.go), when its success
+	// can be handed on.
+	if res == "success" && !e.matrix && w.keptPath != "" && keepable(w.def(e.job.ID)) {
+		if err := appendKept(w.keptPath, keptJob{Job: e.job.ID, Context: e.context, Seconds: e.seconds, Log: e.logPath, Try: w.try, Outputs: e.outputs}); err != nil {
+			fmt.Fprintln(os.Stderr, "ownci: the success of", e.context, "is not kept:", err)
+		}
+	}
+	if res == "success" && e.cleanupErr && e.log != nil {
+		_, _ = fmt.Fprintln(e.log, "[ownci] its steps passed; act could not remove its container in time: the runner removes it by its name (leftovers.sh)")
 	}
 	if e.log != nil {
 		_, _ = fmt.Fprintf(e.log, "[ownci] result %s after %ds%s\n", res, e.seconds, note)
@@ -645,11 +790,20 @@ func (w *watcher) complete(e *entry, res, note string) {
 
 // finish decides the jobs act never started and the runs it never ended. A job is written
 // skipped only on evidence: act's own line that it skipped it (keep, handle), or, when act ended
-// with exit code 0, a job it needs that ended skipped. A job act neither started nor skipped has
-// no such evidence (act stops a workflow's later stages when it cannot evaluate an if, build a
-// job or remove a job's container): the workflow runs once more, and then the job is written
-// error "did not run" with act's exit code and its last error.
+// with exit code 0, a job it needs that ended skipped, or, when act stopped only because it could
+// not clean a job up (cleanupStop), its if read as false with certainty on the event and the
+// results of this run (ifFalse). A job act neither started nor skipped has no such evidence (act
+// stops a workflow's later stages when it cannot evaluate an if, build a job or remove a job's
+// container): the workflow runs once more (a job that succeeded is kept: not started again),
+// and then the job is written error "did not run" with act's exit code and its last error, an
+// error of the runner when act stopped in its cleanup (final for the run). A status that could not
+// be posted ends it with an error whatever the jobs did (posted).
 func (w *watcher) finish(code int, rawPath string) error {
+	return w.posted(w.judge(code, rawPath))
+}
+
+// judge is finish without the check of the posts.
+func (w *watcher) judge(code int, rawPath string) error {
 	w.em.Lock()
 	defer w.em.Unlock()
 	if len(w.diskFull) > 0 {
@@ -661,9 +815,10 @@ func (w *watcher) finish(code int, rawPath string) error {
 		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
 		return errRunAgain
 	}
+	w.cleanupStop = code != 0 && cleanupOnly(w.actErr)
 	// done: the outcome of each job act started or skipped: failure when a run of it (a
-	// combination of its matrix) failed or did not end, skipped when act skipped every run of
-	// it, else success.
+	// combination of its matrix) failed or did not end, runner when one met an error of the
+	// runner, skipped when act skipped every run of it, else success.
 	done := map[string]string{}
 	seen := map[string]bool{}
 	for _, k := range w.order {
@@ -671,12 +826,14 @@ func (w *watcher) finish(code int, rawPath string) error {
 		id := e.job.ID
 		seen[id] = true
 		r := "failure"
-		if e.result == "success" || e.result == "skipped" {
+		if e.result == "success" || e.result == "skipped" || e.result == "runner" {
 			r = e.result
 		}
 		switch {
 		case r == "failure" || done[id] == "failure":
 			done[id] = "failure"
+		case r == "runner" || done[id] == "runner":
+			done[id] = "runner"
 		case r == "success" || done[id] == "success":
 			done[id] = "success"
 		default:
@@ -688,6 +845,22 @@ func (w *watcher) finish(code int, rawPath string) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	// The jobs after act's cleanup stop whose if is false with certainty: skipped, as act would
+	// have skipped them (in the order of their needs: a job so skipped is a need of the next).
+	evaluated := map[string]string{}
+	for changed := w.cleanupStop; changed; {
+		changed = false
+		for _, id := range ids {
+			d := w.def(id)
+			if seen[id] || d == nil || len(w.needsOutcome(w.jobs[id], "failure", done, seen, code)) > 0 {
+				continue
+			}
+			if why, ok := ifFalse(d, w.event, done, seen); ok {
+				seen[id], done[id], evaluated[id] = true, "skipped", why
+				changed = true
+			}
+		}
+	}
 	var unknown []string
 	for _, id := range ids {
 		if !seen[id] && w.outcome(id, done, seen, map[string]bool{}, code) == "unknown" {
@@ -709,23 +882,22 @@ func (w *watcher) finish(code int, rawPath string) error {
 				w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d before the job ended%s)", code, w.errNote()))
 			}
 		}
-		if e.result != "success" && e.result != "skipped" {
+		if e.result != "success" && e.result != "skipped" && e.result != "runner" {
 			failed = true
 		}
 	}
 	for _, id := range ids {
-		if seen[id] {
+		if seen[id] && evaluated[id] == "" {
 			continue
 		}
 		j := w.jobs[id]
 		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
 		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
-		var bad []string
-		for _, n := range j.Needs {
-			if w.outcome(n, done, seen, map[string]bool{}, code) == "failure" {
-				bad = append(bad, n)
-			}
+		if why := evaluated[id]; why != "" {
+			w.complete(e, "skipped", fmt.Sprintf(" (its if is false on %s: %s; read by the runner, act had stopped in a container cleanup)", w.event, why))
+			continue
 		}
+		bad := w.needsOutcome(j, "failure", done, seen, code)
 		e.needsFailed = strings.Join(bad, ", ")
 		switch o := w.outcome(id, done, seen, map[string]bool{}, code); {
 		case w.timedOut != "":
@@ -734,8 +906,12 @@ func (w *watcher) finish(code int, rawPath string) error {
 		case len(bad) > 0:
 			failed = true
 			w.complete(e, "needsfailed", "")
+		case o == "runner":
+			w.runnerErr(e, "not run, needs "+strings.Join(w.needsOutcome(j, "runner", done, seen, code), ", ")+" (a runner error)")
 		case o == "skipped":
 			w.complete(e, "skipped", " (not run: a job it needs was skipped)")
+		case w.cleanupStop:
+			w.runnerErr(e, "act stopped in a container cleanup before it")
 		default:
 			failed = true
 			w.complete(e, "notrun", fmt.Sprintf(" (act exit code %d; act neither started nor skipped it%s)", code, w.errNote()))
@@ -745,10 +921,279 @@ func (w *watcher) finish(code int, rawPath string) error {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
 		return errDiskFull
 	}
-	if failed || code != 0 {
+	if len(w.runnerErrs) > 0 {
+		fmt.Fprintf(os.Stderr, "ownci: %s: %s: error of the runner, not of the change; nothing starts it again by itself: %s\n", w.workflow, strings.Join(w.runnerErrs, ", "), w.againByHand())
+		return errRunnerError
+	}
+	// act's exit code after a cleanup stop is no failure of a job: every job above has its own.
+	if failed || (code != 0 && !w.cleanupStop) {
 		return fmt.Errorf("%s: a job failed or did not run (act exit code %d)", w.workflow, code)
 	}
 	return nil
+}
+
+// needsOutcome lists the jobs j needs whose outcome is want (failure or runner).
+func (w *watcher) needsOutcome(j *selJob, want string, done map[string]string, seen map[string]bool, code int) []string {
+	var out []string
+	for _, n := range j.Needs {
+		if w.outcome(n, done, seen, map[string]bool{}, code) == want {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// def is the job of the workflow file act runs (nil when the file is not known or not read).
+func (w *watcher) def(id string) *jobDef {
+	if w.defs == nil && w.wfRaw != nil {
+		w.defs = map[string]*jobDef{}
+		raw, err := w.wfRaw()
+		if err == nil {
+			var d map[string]*jobDef
+			if d, err = parseDefs(raw); err == nil {
+				w.defs = d
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ownci: the workflow file is not read, no if is judged and no success kept:", err)
+		}
+	}
+	return w.defs[id]
+}
+
+// runnerErr writes a job's status, once, as an error of the runner, not a result of the change:
+// "runner error, not the change's: <cause>; by hand: <command>" (runnerErrorDesc). It is final for
+// the run: ownci gate counts it red, and nothing starts the workflow again by itself; the command
+// does, by hand, and a run so started writes the context again with its real result.
+func (w *watcher) runnerErr(e *entry, why string) {
+	e.result = "runner"
+	e.seconds = int(time.Since(e.start).Seconds())
+	desc := runnerErrorDesc(why, w.againByHand())
+	if e.log != nil {
+		_, _ = fmt.Fprintf(e.log, "[ownci] after %ds: %s\n", e.seconds, desc)
+		_ = e.log.Close()
+		e.log = nil
+	}
+	w.runnerErrs = append(w.runnerErrs, e.context)
+	w.result(e.job.ID, e.context, "error", e.seconds, e.logPath)
+	w.report(e, "error", desc)
+}
+
+// runnerErrorNote begins the description of every status that is an error of the runner, not a
+// result of the change.
+const runnerErrorNote = "runner error, not the change's:"
+
+// againByHand is the command that starts the workflow again by hand, on the machine of the head:
+// run-pr.sh for a pull request, run-main.sh for main's head (a pull_request event with PR 0),
+// run-push.sh for a release (push, workflow_dispatch).
+func (w *watcher) againByHand() string {
+	return byHandOf(w.pr, w.event, w.p.sha, w.workflow)
+}
+
+// byHandOf is the command that starts the workflows wfs again by hand (againByHand), for a part of
+// a shared context too (ownci restate, partOf).
+func byHandOf(pr, event, sha string, wfs ...string) string {
+	names := strings.Join(wfs, " ")
+	switch {
+	case pr != "" && pr != "0":
+		return "sh /opt/ownci/src/run-pr.sh " + pr + " " + names
+	case event == "pull_request" || event == "":
+		return "sh /opt/ownci/src/run-main.sh " + names
+	default:
+		return "sh /opt/ownci/src/run-push.sh " + sha + " " + names
+	}
+}
+
+// sharedDesc is the description of a context two or more workflows share: its state (agg) and
+// parts ("<name> <label>", list), then this part's own description; when a part is a runner's
+// error, that error's description (this part's own first, else the first part's that has one)
+// in place of it, so the context keeps runnerErrorNote and the by-hand command whatever part
+// wrote it last.
+func sharedDesc(agg string, list []string, own string, parts []sharedPart) string {
+	note := own
+	if !strings.HasPrefix(own, runnerErrorNote) {
+		for _, p := range parts {
+			if strings.HasPrefix(p.note, runnerErrorNote) {
+				note = p.note
+				break
+			}
+		}
+	}
+	return fitShared(agg, list, note)
+}
+
+// fitShared is "<agg> (<list>); <note>" within the 140 characters GitHub keeps. post cuts from
+// the end, so a runner's error (runnerErrorDesc) is fitted here, and runnerErrorNote and the
+// by-hand command stay whole (fourth review of pull request 9653, I1: they were cut, the command
+// first): the cause is shortened, to 20 characters at the least, while the list of parts fits;
+// else the parts that are success are counted, not named, the cause is shortened further, and
+// last the list.
+func fitShared(agg string, list []string, note string) string {
+	d := agg + " (" + strings.Join(list, ", ") + "); " + note
+	cause, again, ok := strings.Cut(strings.TrimPrefix(note, runnerErrorNote+" "), "; by hand: ")
+	if len([]rune(d)) <= 140 || !ok || !strings.HasPrefix(note, runnerErrorNote+" ") {
+		return d
+	}
+	room := 140 - len([]rune("; "+runnerErrorNote+" ; by hand: "+again))
+	s, c := []rune(agg+" ("+strings.Join(list, ", ")+")"), []rune(cause)
+	if len(s)+min(len(c), 20) <= room {
+		return string(s) + "; " + runnerErrorNote + " " + string(shorten(c, room-len(s))) + "; by hand: " + again
+	}
+	var named []string
+	n := 0
+	for _, p := range list {
+		if strings.HasSuffix(p, " success") {
+			n++
+			continue
+		}
+		named = append(named, p)
+	}
+	if n > 0 {
+		named = append(named, fmt.Sprintf("%d success", n))
+	}
+	s = []rune(agg + " (" + strings.Join(named, ", ") + ")")
+	if len(s)+len(c) > room {
+		c = shorten(c, max(1, room-len(s)))
+	}
+	if len(s)+len(c) > room {
+		s = shorten(s, max(1, room-len(c)))
+	}
+	return string(s) + "; " + runnerErrorNote + " " + string(c) + "; by hand: " + again
+}
+
+// shorten is r cut to n characters, the last one "…".
+func shorten(r []rune, n int) []rune {
+	if len(r) <= n {
+		return r
+	}
+	if n < 1 {
+		return nil
+	}
+	return append(append([]rune{}, r[:n-1]...), '…')
+}
+
+// runnerErrorDesc is the description of a runner's error: runnerErrorNote, the cause, and the
+// command that starts the workflow again by hand. GitHub keeps 140 characters (post cuts the
+// rest), so the cause is shortened to fit and the command stays whole.
+func runnerErrorDesc(cause, again string) string {
+	head, tail := runnerErrorNote+" ", "; by hand: "+again
+	room := 140 - len([]rune(head)) - len([]rune(tail))
+	if c := []rune(cause); len(c) > room && room > 1 {
+		cause = string(c[:room-1]) + "…"
+	}
+	return head + cause + tail
+}
+
+// loadKept reads the run's kept jobs of this workflow (keptPath): each one's success of the
+// earlier try stands for this try (its line in results.tsv, its status unchanged), and act's
+// lines of its stub are not read as a run of it.
+func (w *watcher) loadKept() error {
+	kept, err := readKept(w.keptPath)
+	if err != nil {
+		return err
+	}
+	w.kept = map[string]keptJob{}
+	ids := make([]string, 0, len(kept))
+	for id := range kept {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		j, k := w.jobs[id], kept[id]
+		if j == nil {
+			continue
+		}
+		w.kept[id] = k
+		w.entries[id] = &entry{job: j, context: k.Context, start: time.Now(), result: "success", seconds: k.Seconds, logPath: k.Log}
+		w.order = append(w.order, id)
+		w.result(id, k.Context, "success", k.Seconds, k.Log)
+	}
+	return nil
+}
+
+// notStarted judges the workflow without act (run-workflow.sh: the containers of the earlier try
+// did not go away in time, or a job ended on a full disk and the workflow is not queued again):
+// a job that is kept keeps its success (loadKept); a context whose last line of an earlier try is
+// success or failure keeps that result, which the change's own run gave (its line again for this
+// try, its status as posted then); every other context of a job is the runner's error, with the
+// cause why. A job's contexts are those of its lines of earlier tries (a matrix job's
+// combinations), or its name. A status that could not be posted ends it with an error (posted).
+func (w *watcher) notStarted(why, rawPath string) error {
+	return w.posted(w.judgeNotStarted(why, rawPath))
+}
+
+// judgeNotStarted is notStarted without the check of the posts.
+func (w *watcher) judgeNotStarted(why, rawPath string) error {
+	w.em.Lock()
+	defer w.em.Unlock()
+	ctxs := map[string][]string{}
+	last := map[string][]string{}
+	lines, _ := readLines(w.results)
+	for _, l := range lines {
+		f := strings.Split(l, "\t")
+		if len(f) > 6 && f[0] == w.workflow && f[1] != "" && f[6] != "" {
+			if !contains(ctxs[f[6]], f[1]) {
+				ctxs[f[6]] = append(ctxs[f[6]], f[1])
+			}
+			last[f[1]] = f
+		}
+	}
+	failed := false
+	ids := make([]string, 0, len(w.jobs))
+	for id := range w.jobs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if _, ok := w.kept[id]; ok {
+			continue
+		}
+		cs := ctxs[id]
+		if len(cs) == 0 {
+			cs = []string{w.jobs[id].Name}
+		}
+		for _, c := range cs {
+			if f := last[c]; f != nil && (f[2] == "success" || f[2] == "failure") {
+				secs, _ := strconv.Atoi(f[3])
+				w.result(id, c, f[2], secs, f[4])
+				failed = failed || f[2] == "failure"
+				continue
+			}
+			w.runnerErr(&entry{job: w.jobs[id], context: c, start: time.Now(), logPath: rawPath}, why)
+		}
+	}
+	switch {
+	case len(w.runnerErrs) > 0:
+		fmt.Fprintf(os.Stderr, "ownci: %s: %s: error of the runner, not of the change (%s); nothing starts it again by itself: %s\n", w.workflow, strings.Join(w.runnerErrs, ", "), why, w.againByHand())
+		return errRunnerError
+	case failed:
+		return fmt.Errorf("%s: a job failed in an earlier try", w.workflow)
+	}
+	return nil
+}
+
+// posted is err, or, when the last post of a context of this watcher failed (unposted), an error
+// that names those contexts: ownci watch then exits 1 whatever its jobs did (not 75, 76 or 77), so
+// run-workflow.sh neither runs the workflow again nor reads its exit as a judged result, and its
+// caller does not go on as if the statuses were on GitHub (the fourth review of pull request 9653,
+// B1: a post that failed while the command ended 0 left ci-gate pending for ever).
+func (w *watcher) posted(err error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.unposted) == 0 {
+		return err
+	}
+	return fmt.Errorf("%s: the statuses of %s could not be posted (the jobs: %v)", w.workflow, strings.Join(w.unpostedContexts(), ", "), err)
+}
+
+// unpostedContexts lists the contexts of unposted, sorted.
+func (w *watcher) unpostedContexts() []string {
+	out := make([]string, 0, len(w.unposted))
+	for c := range w.unposted {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // errNote is act's last error for a description, or "".
@@ -779,44 +1224,82 @@ func (w *watcher) report(e *entry, state, desc string) {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
-	agg, others := state, []string{}
-	// A part this machine has no state of (its workflow ran on another machine) is pending here:
-	// a shared status is never success from one part alone. ownci restate writes it from the
-	// run's results before each ci-gate.
-	var missing []string
-	if parts := w.shared[e.context]; len(parts) > 1 {
-		have := map[string]bool{}
-		for _, m := range matches {
-			have[strings.SplitN(filepath.Base(m), "@", 2)[1]] = true
-		}
-		for _, f := range parts {
-			if s := fileName(stem(f)); !have[s] {
-				missing = append(missing, s)
+	agg := state
+	// A shared context is combined from every part the head's selection names: a part of this
+	// run is its state on this machine, pending when this machine has none (its workflow runs on
+	// another machine); a part this run does not run is its earlier result (w.before), error
+	// when there is none. A shared status is never success from one part alone; ownci restate
+	// writes it from the run's results before each ci-gate.
+	var parts []sharedPart
+	if fs := w.shared[e.context]; len(fs) > 1 {
+		for _, f := range fs {
+			if f == w.workflow {
+				// Its own part as it is now, not as its state file reads (a write that failed).
+				parts = append(parts, sharedPart{name: fileName(stem(f)), state: state, label: state, note: desc})
+				continue
 			}
+			parts = append(parts, w.partOf(dir, e.context, f))
+		}
+	} else if len(matches) > 1 {
+		for _, m := range matches {
+			parts = append(parts, readPart(m, strings.SplitN(filepath.Base(m), "@", 2)[1]))
 		}
 	}
-	if len(matches) > 1 || len(missing) > 0 {
+	if len(parts) > 0 {
 		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 		agg = "success"
-		for _, m := range matches {
-			b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
-			s := strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
-			if rank[s] > rank[agg] {
-				agg = s
+		others := []string{}
+		for _, p := range parts {
+			if rank[p.state] > rank[agg] {
+				agg = p.state
 			}
-			others = append(others, strings.SplitN(filepath.Base(m), "@", 2)[1]+" "+s)
+			others = append(others, p.name+" "+p.label)
 		}
-		for _, s := range missing {
-			if rank["pending"] > rank[agg] {
-				agg = "pending"
-			}
-			others = append(others, s+" pending")
-		}
-		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
+		desc = sharedDesc(agg, others, desc, parts)
 	}
 	if err := w.p.post(e.context, agg, desc, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
+		if w.unposted == nil {
+			w.unposted = map[string]bool{}
+		}
+		w.unposted[e.context] = true
+	} else {
+		delete(w.unposted, e.context)
 	}
+}
+
+// sharedPart is one part of a shared context: its workflow's name in the description, its state,
+// how the description names it, and its own description (note; a runner's error keeps it in the
+// shared one, sharedDesc).
+type sharedPart struct{ name, state, label, note string }
+
+// partOf is the part of workflow f in the shared context ctx (report). A part this run does not
+// run that is a runner's error (an earlier one, or no result) names the command that runs f.
+func (w *watcher) partOf(dir, ctx, f string) sharedPart {
+	name := fileName(stem(f))
+	if w.runWfs != nil && !w.runWfs[f] {
+		again := byHandOf(w.pr, w.event, w.p.sha, f)
+		switch s := w.before.state(f + "\t" + ctx); s {
+		case noResult:
+			return sharedPart{name: name, state: "error", label: "error", note: runnerErrorDesc("no result of "+name+" for this head", again)}
+		case "error":
+			return sharedPart{name: name, state: s, label: s, note: runnerErrorDesc("in "+name+" (its log has the cause)", again)}
+		default:
+			return sharedPart{name: name, state: s, label: s}
+		}
+	}
+	return readPart(filepath.Join(dir, fileName(ctx)+"@"+name), name)
+}
+
+// readPart is a part from its state file of this machine; pending when there is none, or when it
+// holds no state.
+func readPart(path, name string) sharedPart {
+	b, err := os.ReadFile(path) //nolint:gosec // G304: a state file of this head's own log folder
+	s, d, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
+	if err != nil || (s != "success" && s != "pending" && s != "failure" && s != "error") {
+		return sharedPart{name: name, state: "pending", label: "pending"}
+	}
+	return sharedPart{name: name, state: s, label: s, note: d}
 }
 
 // runQueue posts pending for every selected job whose name is known before it runs (a matrix
@@ -842,6 +1325,7 @@ func runQueue(args []string) error {
 		return err
 	}
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	var failed []string
 	for i := range all {
 		j := &all[i]
 		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
@@ -849,8 +1333,9 @@ func runQueue(args []string) error {
 		}
 		w := &watcher{p: p, logdir: *logdir, workflow: j.File, runner: *runner}
 		w.report(&entry{job: j, context: j.Name}, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", *runner, time.Now().UTC().Format("15:04"), j.File))
+		failed = append(failed, w.unpostedContexts()...)
 	}
-	return nil
+	return postFailures(failed)
 }
 
 // result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
@@ -876,9 +1361,10 @@ func machineName() string {
 	return "ci-runner"
 }
 
-// outcome is what is known of a job: success, failure or skipped for a job act started or
-// skipped (done); for one it did not, failure when a job it needs failed, skipped when one it
-// needs was skipped and act ended with exit code 0, and unknown otherwise: no evidence.
+// outcome is what is known of a job: success, failure, runner or skipped for a job act started
+// or skipped (done); for one it did not, failure when a job it needs failed, runner when one it
+// needs met an error of the runner, skipped when one it needs was skipped and act ended with exit
+// code 0, and unknown otherwise: no evidence.
 func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[string]bool, code int) string {
 	if seen[id] {
 		return done[id]
@@ -888,14 +1374,19 @@ func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[
 		return "unknown"
 	}
 	visiting[id] = true
-	skipped := false
+	skipped, runner := false, false
 	for _, n := range j.Needs {
 		switch w.outcome(n, done, seen, visiting, code) {
 		case "failure":
 			return "failure"
+		case "runner":
+			runner = true
 		case "skipped":
 			skipped = true
 		}
+	}
+	if runner {
+		return "runner"
 	}
 	if skipped && code == 0 {
 		return "skipped"
@@ -908,6 +1399,9 @@ var errRunAgain = errors.New("a job failed in a setup step: run the workflow onc
 
 // errDiskFull makes ownci watch exit with exitDiskFull.
 var errDiskFull = errors.New("a job ended while the runner's disk was full: queue the workflow again")
+
+// errRunnerError makes ownci watch exit with exitRunnerError.
+var errRunnerError = errors.New("a job met an error of the runner, not of the change")
 
 // createAttempt creates the log of one attempt, <dir>/<name>.<n><ext> with n one more than
 // the last attempt there, and points the link <dir>/<name><ext> at it: a run again of a job

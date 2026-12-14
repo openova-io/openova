@@ -1,8 +1,11 @@
 #!/bin/sh
 # leak-check.sh <run dir> <workflow file> <name>=<source file> ...
 # After a workflow ran with secrets, looks for each secret's value in what the run keeps: the
-# job logs of the workflow (results.tsv of the run), act's raw log, the run's output and the
-# artifacts (zip files read entry by entry). A token is looked for by its first 8 characters,
+# job logs of the workflow (results.tsv of the run), act's raw log, the run's output, the
+# artifacts (zip files read entry by entry) and the outputs of the jobs kept for a later try
+# (kept-<workflow>.jsonl, ownci watch: the raw values act logged, which it does not mask; read
+# as written and with each value decoded from its JSON, where & < > and newlines are escaped).
+# A token is looked for by its first 8 characters,
 # a key file by every line of its body, any other secret by its whole value. The value is read here from its file and handed to grep
 # as a pattern file, never on a command line, and never printed. A hit is reported by the
 # secret's NAME and the file, loudly, and as a failure status "ownci secret-leak".
@@ -20,7 +23,7 @@ trap 'rm -rf "$tmp"' EXIT
 # The files to read.
 : > "$tmp/files"
 awk -F'\t' -v wf="$wf" '$1 == wf {print $5}' "$run/results.tsv" 2> /dev/null >> "$tmp/files"
-for f in "$work/act-$stem.jsonl" "$run/out-$stem.txt"; do [ -f "$f" ] && echo "$f" >> "$tmp/files"; done
+for f in "$work/act-$stem.jsonl" "$run/out-$stem.txt" "$run/kept-$stem.jsonl" "$run/kept-$stem.jsonl".not-kept-*; do [ -f "$f" ] && echo "$f" >> "$tmp/files"; done
 [ -d "$run/artifacts/$stem" ] && find "$run/artifacts/$stem" -type f >> "$tmp/files"
 sort -u -o "$tmp/files" "$tmp/files"
 
@@ -48,6 +51,14 @@ for pair in "$@"; do
     case "$f" in
       *.zip) unzip -p "$f" 2> /dev/null | grep -a -q -F -f "$tmp/pat" ;;
       *.gz) gzip -dc "$f" 2> /dev/null | grep -a -q -F -f "$tmp/pat" ;;
+      */kept-*.jsonl | */kept-*.jsonl.not-kept-*)
+        # A kept file that jq cannot read is a hit: its values could not be looked at.
+        if ! jq -r '.outputs // {} | .[] | .[]' "$f" > "$tmp/kept-values" 2> /dev/null; then
+          echo "LEAK-CHECK FAILED: $f could not be read as kept outputs to look for the secret $name of $wf"
+          hits=$((hits + 1))
+          continue
+        fi
+        cat "$f" "$tmp/kept-values" | grep -a -q -F -f "$tmp/pat" ;;
       *) grep -a -q -F -f "$tmp/pat" "$f" ;;
     esac
     if [ $? -eq 0 ]; then
