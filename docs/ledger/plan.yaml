@@ -15470,7 +15470,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 24
+    lines: 2600
   repeatable: false
   ticket_rev: 1
   dropped: false
