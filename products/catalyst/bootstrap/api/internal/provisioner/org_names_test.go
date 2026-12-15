@@ -82,7 +82,11 @@ func TestDecideOrgNamesIsLocalExactlyWhenTheZoneIsDelegated(t *testing.T) {
 	}
 	// The handler decides the zone first, from the request; one region of the
 	// legacy fields and DNS_MODE delegated is a local decision.
-	req.ZoneDelegation = DecideZoneDelegation(req)
+	req.OwnDoc = &OwnDocResult{} // the handler's one read: no document
+	var err error
+	if req.ZoneDelegation, err = DecideZoneDelegation(req); err != nil {
+		t.Fatal(err)
+	}
 	if got := DecideOrgNames(req); !got.Local {
 		t.Errorf("one region, decided by DecideZoneDelegation: %+v, want local", got)
 	}

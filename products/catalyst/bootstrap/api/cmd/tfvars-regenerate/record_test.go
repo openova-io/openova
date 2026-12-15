@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -30,10 +31,19 @@ var credentialFields = map[string]string{
 	"ModelUpstreamKey":       "the virtual key of the parent's model gateway issued for the child",
 }
 
+// readEachRun names the fields of provisioner.Request that a deployment record
+// does not hold because every create or run reads them again, each with its
+// reason: the record's JSON holds none of their values and they come back
+// unset.
+var readEachRun = map[string]string{
+	"OwnDoc": "the one read of the parent's own variables document of a create or a run (SOV-810): every run reads it again, so the record holds none of it",
+}
+
 // notSetByRequest names the fields that request() cannot set, each with its
 // reason. TestTheRecordKeepsEveryFieldButTheCredentials covers them.
 var notSetByRequest = map[string]string{
 	"Installation": "the command reads no installation document (provisioner.ReadInstallation is not set in it), so a request that names one cannot be rebuilt",
+	"OwnDoc":       "rebuild sets the command's one read of the parent's document, not the record; TestRebuildGivesBackTheRequest checks it is that read",
 }
 
 // filled sets v, and every exported field beneath it, to a value that is not
@@ -131,14 +141,27 @@ func TestTheRecordKeepsEveryFieldButTheCredentials(t *testing.T) {
 	}
 	want, back := reflect.ValueOf(full), reflect.ValueOf(fromRecord(rec))
 	rt := want.Type()
-	for name := range credentialFields {
-		if _, ok := rt.FieldByName(name); !ok {
-			t.Errorf("credentialFields names %s, which provisioner.Request does not have", name)
+	for _, names := range []map[string]string{credentialFields, readEachRun} {
+		for name := range names {
+			if _, ok := rt.FieldByName(name); !ok {
+				t.Errorf("%s is named, which provisioner.Request does not have", name)
+			}
 		}
 	}
 	for i := 0; i < rt.NumField(); i++ {
 		f := rt.Field(i)
 		if !f.IsExported() {
+			continue
+		}
+		if _, again := readEachRun[f.Name]; again {
+			if !back.Field(i).IsZero() {
+				t.Errorf("the record gives back %s (%#v); every run reads it again", f.Name, back.Field(i).Interface())
+			}
+			for _, s := range values(want.Field(i)) {
+				if bytes.Contains(raw, []byte(s)) {
+					t.Errorf("the record holds %q, a value of %s", s, f.Name)
+				}
+			}
 			continue
 		}
 		if _, secret := credentialFields[f.Name]; secret {
@@ -177,9 +200,13 @@ func TestRebuildGivesBackTheRequest(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := rebuild(rec, k, file)
+			doc := &provisioner.OwnDocResult{}
+			got, err := rebuild(context.Background(), rec, k, file, doc)
 			if err != nil {
 				t.Fatalf("rebuild: %v", err)
+			}
+			if got.OwnDoc != doc {
+				t.Errorf("the rebuilt request carries %p as the parent's document, want the run's one read %p", got.OwnDoc, doc)
 			}
 			wv, gv := reflect.ValueOf(want), reflect.ValueOf(got)
 			for i := 0; i < wv.NumField(); i++ {

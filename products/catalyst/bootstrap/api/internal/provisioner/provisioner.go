@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -57,6 +58,9 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
@@ -904,6 +908,23 @@ type Request struct {
 	// a key minted for it (SOV-405, cloud_identity.go); CloudIdentity comes from the events of Provision, never a body.
 	CloudCredentialMode string        `json:"cloudCredentialMode,omitempty"`
 	CloudIdentity       CloudIdentity `json:"-"`
+
+	// OwnDoc holds the result of the one read of this parent's own variables
+	// document (ReadParentDocument) that the create handler, Provision, Destroy
+	// and cmd/tfvars-regenerate make before they decide or write anything:
+	// childVariables uses it in place of a second read, so the zone delegation,
+	// the Organization names and the child's variables derive from one read.
+	// It is never stored; nil on a request loaded from storage before one of
+	// those reads it, and in a unit test of writeTfvars, where childVariables
+	// reads through the hook.
+	OwnDoc *OwnDocResult `json:"-"`
+}
+
+// OwnDocResult holds the three-way result of one read of ReadParentDocument:
+// a document with its content, no document, or an error (returned, not here).
+type OwnDocResult struct {
+	Own   upstream.Variables
+	Found bool
 }
 
 // gitopsBranchPattern lists the Git refs a deployment request may name:
@@ -2015,6 +2036,15 @@ type Provisioner struct {
 	// have signing credentials.
 	OperatorCredentials map[string]map[string]string
 
+	// ownDoc and ownDocFound hold the read of this parent's own variables
+	// document for the current Provision or Destroy run, read once at the
+	// start (ReadParentDocument) and used by every tofu command of the run
+	// (tofuCLIConfigEnv) and by readOutputs. A flip in the middle of a run
+	// cannot change the mirror between init and apply; a failed read at
+	// apply cannot fail a run whose init succeeded.
+	ownDoc      upstream.Variables
+	ownDocFound bool
+
 	// TofuPluginCacheDir is the OpenTofu provider plugin cache directory
 	// (#3126). Set as TF_PLUGIN_CACHE_DIR on every `tofu` exec so the
 	// provider binaries (huaweicloud, hetznercloud, dynadot, ...) are
@@ -2273,6 +2303,22 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	// closed to this provisioner (control_plane_sources.go).
 	if err := CheckControlPlaneSources(req); err != nil {
 		return nil, err
+	}
+	// SOV-810: read once, under the caller's ctx, for every tofu command of
+	// this run and for the child's variables it writes; a flip in the middle
+	// cannot change the mirror between init and apply, and a failed read after
+	// init cannot fail the run. A create passes on the handler's read, the one
+	// its zone delegation and Organization names were decided from; a retry
+	// reads here (runProvisioningRetry clears OwnDoc, and a stored record
+	// never keeps it).
+	if req.OwnDoc != nil {
+		p.ownDoc, p.ownDocFound = req.OwnDoc.Own, req.OwnDoc.Found
+	} else {
+		p.ownDoc, p.ownDocFound, err = ReadParentDocument(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
 	}
 
 	emit := func(phase, level, msg string) {
@@ -2621,6 +2667,14 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		default:
 		}
 	}
+	// SOV-810: read once, under the caller's ctx, for every tofu command of
+	// this run and for the variables it brings up to date.
+	var ownErr error
+	p.ownDoc, p.ownDocFound, ownErr = ReadParentDocument(ctx)
+	if ownErr != nil {
+		return ownErr
+	}
+	req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
 
 	// The child's virtual key of this Sovereign's model gateway ends with it
 	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
@@ -2832,6 +2886,78 @@ func (p *Provisioner) runTofuInitWithRetry(ctx context.Context, deployDir string
 	}, time.Sleep, emit)
 }
 
+// RegistryPullConfigFile is the file of CloudCredentialsDir that holds the
+// pull credential of this parent's registry, a Docker-style config.json the
+// secrets area delivers beside the cloud credential files. The OpenTofu CLI
+// configuration of tofuCLIConfigEnv names it.
+const RegistryPullConfigFile = "registry-pull-config.json"
+
+// tofuCLIConfigFile is the OpenTofu CLI configuration tofuCLIConfigEnv writes
+// into the folder of a run. OpenTofu reads only the *.tf, *.tf.json, *.tofu
+// and *.tofu.json files of the folder as the module, so it is no part of it.
+const tofuCLIConfigFile = "tofu-cli-config.tfrc"
+
+// tofuCLIConfig is the OpenTofu CLI configuration of a parent with the
+// variables document own: one installation method, the OCI provider mirror
+// <REGISTRY_HOST>/<REGISTRY_PATH_TOFU_PROVIDERS>/<namespace>/<type> for every
+// provider of registry.opentofu.org, pulled with the credential of the file
+// pullConfig. A provider the mirror does not hold fails init; none is fetched
+// from the public registry. The text names the credential file, never holds a
+// credential.
+func tofuCLIConfig(own upstream.Variables, pullConfig string) string {
+	mirror := strings.TrimSpace(own.RegistryHost) + "/" + strings.Trim(own.PathTofuProviders, "/ ") + "/${namespace}/${type}"
+	return fmt.Sprintf(`provider_installation {
+  oci_mirror {
+    repository_template = %q
+    include             = ["registry.opentofu.org/*/*"]
+  }
+}
+
+oci_default_credentials {
+  docker_style_config_files = [%q]
+}
+`, mirror, pullConfig)
+}
+
+// tofuCLIConfigEnv returns the environment entry TF_CLI_CONFIG_FILE of a tofu
+// command run in dir, for a parent whose variables document says SOVEREIGN_MODE
+// mothership (own and found are from the one read at the start of the run):
+// the configuration tofuCLIConfig of that document, written into dir, with the
+// registry it consumes from (REGISTRY_HOST, which the cutover moves to its own
+// registry). Without a document, or with a document of another mode, it returns
+// "", and the configuration of the image (opentofu/tofurc) applies, as before.
+// It fails when the document names no registry (REGISTRY_HOST empty or only
+// spaces), no path of the provider mirror (REGISTRY_PATH_TOFU_PROVIDERS empty
+// or only slashes, which would give "<host>//${namespace}/${type}"), or the
+// pull credential file does not exist: such a run would install from another
+// registry.
+func tofuCLIConfigEnv(own upstream.Variables, found bool, dir string) (string, error) {
+	if !found || own.Mode != "mothership" {
+		return "", nil
+	}
+	if strings.TrimSpace(own.RegistryHost) == "" {
+		return "", errors.New("the OpenTofu CLI configuration: this parent's variables document names no REGISTRY_HOST")
+	}
+	if strings.Trim(own.PathTofuProviders, "/ ") == "" {
+		return "", errors.New("the OpenTofu CLI configuration: this parent's variables document names no REGISTRY_PATH_TOFU_PROVIDERS, the path of its provider mirror")
+	}
+	pull, err := filepath.Abs(filepath.Join(CloudCredentialsDir(), RegistryPullConfigFile))
+	if err != nil {
+		return "", fmt.Errorf("the OpenTofu CLI configuration: %w", err)
+	}
+	if _, err := os.Stat(pull); err != nil {
+		return "", fmt.Errorf("the OpenTofu CLI configuration: the pull credential of %s: %w", own.RegistryHost, err)
+	}
+	path, err := filepath.Abs(filepath.Join(dir, tofuCLIConfigFile))
+	if err != nil {
+		return "", fmt.Errorf("the OpenTofu CLI configuration: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(tofuCLIConfig(own, pull)), 0o600); err != nil {
+		return "", fmt.Errorf("the OpenTofu CLI configuration: %w", err)
+	}
+	return "TF_CLI_CONFIG_FILE=" + path, nil
+}
+
 // runTofu executes `tofu <args>` in deployDir, streaming stdout/stderr lines
 // as Events to the wizard.
 func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []string, emit func(string, string, string)) error {
@@ -2862,6 +2988,18 @@ func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []stri
 		} else {
 			cmd.Env = append(cmd.Env, "TF_PLUGIN_CACHE_DIR="+cacheDir)
 		}
+	}
+	// SOV-810: a mothership with a variables document of its own installs
+	// every provider from its own mirror; the entry comes last, so it
+	// replaces the image's TF_CLI_CONFIG_FILE. The document is read once at
+	// the start of the run (Provision or Destroy), so a flip in the middle
+	// cannot change the mirror between init and apply.
+	cliConfig, err := tofuCLIConfigEnv(p.ownDoc, p.ownDocFound, deployDir)
+	if err != nil {
+		return err
+	}
+	if cliConfig != "" {
+		cmd.Env = append(cmd.Env, cliConfig)
 	}
 
 	stdout, err := cmd.StdoutPipe()
@@ -2979,6 +3117,13 @@ type tofuOutputs struct {
 func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuOutputs, error) {
 	cmd := exec.CommandContext(ctx, "tofu", "output", "-json", "-no-color")
 	cmd.Dir = deployDir
+	cliConfig, err := tofuCLIConfigEnv(p.ownDoc, p.ownDocFound, deployDir)
+	if err != nil {
+		return nil, err
+	}
+	if cliConfig != "" {
+		cmd.Env = append(os.Environ(), cliConfig)
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -3523,17 +3668,176 @@ func refuseUnsettableKitKeys(kitKeys map[string]string, settable map[string]bool
 	return nil
 }
 
+// OwnVariables reads the variables document (contract C5) of this parent's own
+// cluster, the ConfigMap flux-system/sovereign-variables: the document, true
+// when the ConfigMap exists, and an error when it cannot be read or breaks the
+// contract. Both binaries that write a child's variables wire it at start with
+// WireOwnVariablesFrom (cmd/api and cmd/tfvars-regenerate) and refuse to start
+// when it cannot be wired. Unwired (nil), a read is the error
+// ErrOwnVariablesNotWired, never no document.
+var OwnVariables func(ctx context.Context) (upstream.Variables, bool, error)
+
+// ErrOwnVariablesNotWired: OwnVariables is not wired to a client of this
+// process's own cluster, so whether this parent has a variables document is
+// not known.
+var ErrOwnVariablesNotWired = errors.New("the reader of this parent's own variables document (provisioner.OwnVariables) is not wired to a client of its own cluster")
+
+// ErrNotAMothership: this parent's own variables document says a
+// SOVEREIGN_MODE other than mothership, and only a mothership provisions a
+// Sovereign.
+var ErrNotAMothership = errors.New("only a mothership provisions a Sovereign")
+
+// nilClient reports whether cs is nil or a typed nil (a nil pointer held by
+// the interface).
+func nilClient(cs kubernetes.Interface) bool {
+	if cs == nil {
+		return true
+	}
+	v := reflect.ValueOf(cs)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	}
+	return false
+}
+
+// WireOwnVariables sets OwnVariables to ReadOwnVariables(cs), the reader of
+// this process's own cluster. A nil client, or a typed nil one, is refused
+// with ErrOwnVariablesNotWired and leaves OwnVariables nil: the binary that
+// calls it at start refuses to start and says what is missing.
+func WireOwnVariables(cs kubernetes.Interface) error {
+	if nilClient(cs) {
+		OwnVariables = nil
+		return fmt.Errorf("%w: this process has no client of its own cluster (out of a cluster, or the in-cluster configuration failed), so the ConfigMap %s/%s cannot be read", ErrOwnVariablesNotWired, upstream.Namespace, upstream.Name)
+	}
+	OwnVariables = ReadOwnVariables(cs)
+	return nil
+}
+
+// WireOwnVariablesFrom wires OwnVariables at start with the client newClient
+// gives: both binaries that write a child's variables pass jobauth.InCluster,
+// the one client of the pod's own cluster that the installation reader uses
+// too, so no second client is built. A nil newClient, its error, or a nil or
+// typed nil client is refused with ErrOwnVariablesNotWired and leaves
+// OwnVariables nil; the binary then refuses to start and prints the error,
+// which names the ConfigMap it cannot read.
+func WireOwnVariablesFrom(newClient func() (kubernetes.Interface, error)) error {
+	if newClient == nil {
+		OwnVariables = nil
+		return fmt.Errorf("%w: no client of this process's own cluster is given, so the ConfigMap %s/%s cannot be read", ErrOwnVariablesNotWired, upstream.Namespace, upstream.Name)
+	}
+	cs, err := newClient()
+	if err != nil {
+		OwnVariables = nil
+		return fmt.Errorf("%w: the client of this process's own cluster cannot be built, so the ConfigMap %s/%s cannot be read: %w", ErrOwnVariablesNotWired, upstream.Namespace, upstream.Name, err)
+	}
+	return WireOwnVariables(cs)
+}
+
+// ReadOwnVariables is the OwnVariables of a process whose client of its own
+// cluster is cs. Only an absent ConfigMap is no document: a mothership
+// installed before contract C5 has none, and legacyOwnVariables describes it.
+// Without a client, or when the read fails, whether the parent has a document
+// is not known, and that is an error, never no document.
+func ReadOwnVariables(cs kubernetes.Interface) func(ctx context.Context) (upstream.Variables, bool, error) {
+	return func(ctx context.Context) (upstream.Variables, bool, error) {
+		where := upstream.Namespace + "/" + upstream.Name
+		if nilClient(cs) {
+			return upstream.Variables{}, false, fmt.Errorf("this process has no client of its own cluster, so the ConfigMap %s cannot be read", where)
+		}
+		cm, err := cs.CoreV1().ConfigMaps(upstream.Namespace).Get(ctx, upstream.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return upstream.Variables{}, false, nil
+		}
+		if err != nil {
+			return upstream.Variables{}, false, fmt.Errorf("the ConfigMap %s: %w", where, err)
+		}
+		v, err := upstream.FromMap(cm.Data)
+		if err != nil {
+			return upstream.Variables{}, false, fmt.Errorf("the ConfigMap %s: %w", where, err)
+		}
+		return v, true, nil
+	}
+}
+
+// ownVariablesTimeout bounds one read of OwnVariables.
+const ownVariablesTimeout = 10 * time.Second
+
+// ownVariablesNow is the clock the deadline of one read of OwnVariables is
+// counted from; a test sets a fixed time and reads the deadline exactly.
+var ownVariablesNow = time.Now
+
+// ReadParentDocument reads the variables document of this parent's own cluster
+// through OwnVariables within ownVariablesTimeout, under the caller's ctx. It
+// has three results: the document (found true), no document (found false, nil
+// error: the ConfigMap does not exist), or cannot read (an error). No caller
+// folds the error into no document. The create handler calls it once and
+// passes the result on in Request.OwnDoc to its decisions and to Provision;
+// Provision calls it only when no read is passed on (a retry), Destroy and
+// cmd/tfvars-regenerate once per run. Every decision and every tofu command of
+// one create or run derives from that one read.
+func ReadParentDocument(ctx context.Context) (upstream.Variables, bool, error) {
+	return readOwnVariables(ctx)
+}
+
+// readOwnVariables calls OwnVariables with a deadline ownVariablesTimeout
+// after ownVariablesNow. Unwired (nil), it is the error
+// ErrOwnVariablesNotWired, never no document.
+func readOwnVariables(ctx context.Context) (upstream.Variables, bool, error) {
+	if OwnVariables == nil {
+		return upstream.Variables{}, false, fmt.Errorf("this parent's own variables document: %w", ErrOwnVariablesNotWired)
+	}
+	ctx, cancel := context.WithDeadline(ctx, ownVariablesNow().Add(ownVariablesTimeout))
+	defer cancel()
+	own, found, err := OwnVariables(ctx)
+	if err != nil {
+		return upstream.Variables{}, false, fmt.Errorf("this parent's own variables document: %w", err)
+	}
+	return own, found, nil
+}
+
 // childVariables returns the variables document (contract C5) of a new
 // Sovereign: what the parent serves to a child (upstream.Served), with the
-// keys of this child filled in. Every proxy name gets its origin address in
-// ORIGIN_PROXY_ENDPOINTS_JSON (SOV-135). The kit keys of the request
-// (kitKeys, SOV-761) are added to it: a contract key there is refused, and
-// upstream.FromMap refuses a key that is not a kit key. It fails when the
-// document breaks the contract.
+// keys of this child filled in. The parent is described by its own document
+// (OwnVariables) when it has one, which must say SOVEREIGN_MODE mothership;
+// else by legacyOwnVariables. Every proxy name gets its origin address in
+// ORIGIN_PROXY_ENDPOINTS_JSON (SOV-135): with a document of its own, the
+// parent's own registry, the one Served makes the child's. That replaces the
+// in-cloud address its provider names (OriginRegistryByProvider, as the
+// Huawei projectRegistry SOV-940 deletes): the child of such a parent pulls
+// every proxy name from that parent, never from its provider's address; a
+// parent without a document keeps the provider's in-cloud address. The kit
+// keys of the request (kitKeys, SOV-761) are added to it: a contract key there
+// is refused, and upstream.FromMap refuses a key that is not a kit key. It
+// fails when the document breaks the contract.
+//
+// The parent's document is req.OwnDoc, the one read of the create or the run:
+// the create handler (which passes it on to Provision), the Provision of a
+// retry, Destroy and cmd/tfvars-regenerate set it, and the tests named
+// *OneRead* count one read each. Only a direct caller that
+// sets no OwnDoc (a unit test of writeTfvars) reaches the read below, under
+// context.Background bounded by ownVariablesTimeout; its error is returned,
+// never folded into no document.
 func childVariables(req Request, apiURL string) (map[string]string, error) {
 	parentFQDN, own, err := legacyOwnVariables(apiURL)
 	if err != nil {
 		return nil, err
+	}
+	var mine upstream.Variables
+	var found bool
+	if req.OwnDoc != nil {
+		mine, found = req.OwnDoc.Own, req.OwnDoc.Found
+	} else {
+		mine, found, err = readOwnVariables(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("variables document: %w", err)
+		}
+	}
+	if found {
+		if mine.Mode != "mothership" {
+			return nil, fmt.Errorf("variables document: this parent's SOVEREIGN_MODE is %q: %w", mine.Mode, ErrNotAMothership)
+		}
+		own = mine
 	}
 	v := upstream.Served(parentFQDN, own)
 	v.ParentAPIURL = strings.TrimSpace(apiURL)
@@ -3559,6 +3863,9 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	originRegistry := legacyOriginRegistry
 	if address := OriginRegistryByProvider[strings.ToLower(strings.TrimSpace(req.Provider))]; address != "" {
 		originRegistry = address
+	}
+	if found {
+		originRegistry = v.OriginRegistryScheme + "://" + v.OriginRegistryHost
 	}
 	for name := range v.ProxyProjects {
 		v.OriginProxyEndpoints[name] = originRegistry

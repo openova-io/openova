@@ -740,12 +740,16 @@ func TestZoneDelegationForDNSModeDelegatedAndEveryRegionCount(t *testing.T) {
 			t.Errorf("DNS_MODE %s, %d regions: %q, want %q", c.mode, c.regions, got, c.want)
 		}
 	}
-	req := Request{SovereignFQDN: "t1.omani.works", Region: "me-east-215"}
-	if got := DecideZoneDelegation(req); got != (ZoneDelegation{Decision: ZoneDelegated}) || !got.Delegated() || got.Completed() {
+	req := Request{SovereignFQDN: "t1.omani.works", Region: "me-east-215", OwnDoc: &OwnDocResult{}}
+	if got, err := DecideZoneDelegation(req); err != nil {
+		t.Fatalf("one region: %v", err)
+	} else if got != (ZoneDelegation{Decision: ZoneDelegated}) || !got.Delegated() || got.Completed() {
 		t.Errorf("one region of the legacy fields: %+v, want a decision to delegate, not completed", got)
 	}
 	req.Regions = []RegionSpec{{Provider: "huawei", CloudRegion: "me-east-215-a"}, {Provider: "huawei", CloudRegion: "me-east-215-b"}}
-	if got := DecideZoneDelegation(req); got != (ZoneDelegation{Decision: ZoneDelegated}) || !got.Delegated() || got.Completed() {
+	if got, err := DecideZoneDelegation(req); err != nil {
+		t.Fatalf("two regions: %v", err)
+	} else if got != (ZoneDelegation{Decision: ZoneDelegated}) || !got.Delegated() || got.Completed() {
 		t.Errorf("two regions: %+v, want a decision to delegate, not completed", got)
 	}
 }
@@ -795,7 +799,7 @@ func TestDelegationIsWiredIntoTheDeploymentFlow(t *testing.T) {
 	}
 	start := "startDelegation(h, dep, result)"
 	for _, c := range []struct{ file, fn, want string }{
-		{"../handler/deployments.go", "CreateDeployment", "dep.Request.ZoneDelegation = provisioner.DecideZoneDelegation(dep.Request)"},
+		{"../handler/deployments.go", "CreateDeployment", "dep.Request.ZoneDelegation = decided.ZoneDelegation"},
 		{"../handler/deployments.go", "runProvisioning", start},
 		{"../handler/retry.go", "runProvisioningRetry", start},
 		{"../handler/deployments.go", "startDelegation", "provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), dep.Request.ZoneDelegation, result, (func(ev provisioner.Event) literal), (func(zone string) literal))"},

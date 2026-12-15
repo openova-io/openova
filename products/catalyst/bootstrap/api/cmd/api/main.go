@@ -83,6 +83,16 @@ func main() {
 	// an operator can still re-enable via KUBE_FEATURE_WatchListClient=true.
 	configureProcess(log)
 
+	// SOV-810: the reader of this parent's own variables document
+	// (flux-system/sovereign-variables), over the one shared in-cluster
+	// client (jobauth.InCluster) that the installation documents are read
+	// with too. A process that cannot build that client refuses to start and
+	// says what is missing: it never runs as a parent without a document.
+	if err := provisioner.WireOwnVariablesFrom(jobauth.InCluster); err != nil {
+		log.Error("catalyst-api refuses to start: the reader of this parent's own variables document is not wired", "error", err)
+		os.Exit(2)
+	}
+
 	h := handler.New(log)
 
 	// #4706 — turn on the external console-reachability gate: markPhase1Done

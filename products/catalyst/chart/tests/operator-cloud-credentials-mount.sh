@@ -18,7 +18,10 @@
 #      set: a CSI volume of driver secrets-store.csi.k8s.io naming that class,
 #      mounted read-only at the default directory;
 #   4. the literal manifest api-deployment-kustomize.yaml (the mothership):
-#      the same CSI volume, naming catalyst-api-cloud-credentials.
+#      the same CSI volume, naming catalyst-api-cloud-credentials;
+#   5. the Helm render with global.sovereignMode=mothership and no class named
+#      (SOV-810): a mothership always mounts its cloud credentials, of class
+#      catalyst-api-cloud-credentials; a class named still wins.
 # Every case first finds the catalyst-api container by one variable it must
 # carry, so an absent container or env list is a failure, never a pass.
 #
@@ -97,6 +100,17 @@ echo "[cloud-credentials] Case 4: the literal manifest templates/api-deployment-
 pod_spec templates/api-deployment-kustomize.yaml "$TMP/kustomize-spec.yaml"
 no_env_credentials "$TMP/kustomize-spec.yaml" templates/api-deployment-kustomize.yaml "kustomize"
 csi_mount "$TMP/kustomize-spec.yaml" "kustomize" "$SPC"
+
+echo "[cloud-credentials] Case 5: Helm render, global.sovereignMode=mothership (SOV-810)"
+helm template smoke . --show-only templates/api-deployment.yaml \
+  --set global.sovereignMode=mothership > "$TMP/mothership.yaml"
+pod_spec "$TMP/mothership.yaml" "$TMP/mothership-spec.yaml"
+no_env_credentials "$TMP/mothership-spec.yaml" "$TMP/mothership.yaml" "mothership"
+csi_mount "$TMP/mothership-spec.yaml" "mothership" "$SPC"
+helm template smoke . --show-only templates/api-deployment.yaml \
+  --set global.sovereignMode=mothership --set catalystApi.cloudCredentials.secretProviderClass="$SPC-x" > "$TMP/mothership-set.yaml"
+pod_spec "$TMP/mothership-set.yaml" "$TMP/mothership-set-spec.yaml"
+csi_mount "$TMP/mothership-set-spec.yaml" "mothership-set" "$SPC-x"
 
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: the operator's cloud credentials are not delivered as mounted files only (CLD-106)" >&2

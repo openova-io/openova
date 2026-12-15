@@ -220,8 +220,11 @@ type PoolZoneRegistrar interface {
 // Decided returns req with the parent's two decisions made as a create keeps them beside others: the zone's (DecideZoneDelegation, SOV-310), then the
 // Organization names' (DecideOrgNames), a central one with its served set: the org-pool entries it names first, so the first of the set is always its
 // Applications pool (the child's TENANT_PARENT_DOMAIN, or the first of ORG_POOL_DOMAINS when it names none), then the seeded ones Served leaves.
-func Decided(req Request, others []Holder, seeded []string) Request {
-	req.ZoneDelegation = DecideZoneDelegation(req)
+func Decided(req Request, others []Holder, seeded []string) (Request, error) {
+	var err error
+	if req.ZoneDelegation, err = DecideZoneDelegation(req); err != nil {
+		return req, err
+	}
 	if req.OrgNames = DecideOrgNames(req); !req.OrgNames.Local {
 		served := orgPoolZones(req.ParentDomains)
 		for _, zone := range Served(others, seeded) {
@@ -231,7 +234,7 @@ func Decided(req Request, others []Holder, seeded []string) Request {
 		}
 		req.OrgNames.PoolZones = served
 	}
-	return req
+	return req, nil
 }
 
 // glueOf returns the one address of servers, the glue each of them is registered with at the registrar: "" when they name none or more than one.

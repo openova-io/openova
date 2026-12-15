@@ -1274,9 +1274,10 @@ catalystApi:
   # credentials, each named cloud-credential.<provider>.<key>. The Secrets
   # Store CSI driver mounts them at /var/run/secrets/openova, the default of
   # catalyst-api's flag --cloud-credentials-dir. "" mounts nothing: a
-  # Sovereign provisions with no operator credential. The mothership's
-  # literal manifest (api-deployment-kustomize.yaml) names
-  # catalyst-api-cloud-credentials.
+  # Sovereign provisions with no operator credential, unless
+  # global.sovereignMode is mothership, which mounts the class
+  # catalyst-api-cloud-credentials (SOV-810). The mothership's literal
+  # manifest (api-deployment-kustomize.yaml) names the same class.
   cloudCredentials:
     secretProviderClass: ""
   # ── Janitor configuration (#4466, UAT row 228) ───────────────────────

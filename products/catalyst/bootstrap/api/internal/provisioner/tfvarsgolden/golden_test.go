@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	// The two adapters, registered under their pack names: the variables
 	// that each one writes and the regions it places are part of the files.
@@ -24,6 +25,8 @@ func init() {
 	provisioner.ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "..", "infra", "providers")
 	// CLD-162: the one installation document of the parent of these tests.
 	provisioner.WireInstallations(func(context.Context) ([][]byte, error) { return [][]byte{[]byte(goldenInstallation)}, nil })
+	// SOV-810: the parent of these tests has no variables document of its own.
+	provisioner.OwnVariables = func(context.Context) (upstream.Variables, bool, error) { return upstream.Variables{}, false, nil }
 }
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files of TestTfvarsGolden from the code as it stands")
@@ -58,7 +61,7 @@ func TestTfvarsGolden(t *testing.T) {
 	for name, req := range map[string]provisioner.Request{"hetzner": goldenRequestHetzner(), "huawei": goldenRequestHuawei()} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := provisioner.WriteTfvars(dir, req); err != nil {
+			if err := provisioner.WriteTfvars(context.Background(), dir, req); err != nil {
 				t.Fatalf("WriteTfvars: %v", err)
 			}
 			raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "tofu.auto.tfvars.json")))
@@ -233,7 +236,7 @@ func TestWriteTfvars_Regions_Huawei(t *testing.T) {
 				{Provider: "huawei", CloudRegion: "zone-tag-b", Zone: "not-written", ControlPlaneSize: "s7n.large.4", WorkerSize: "m7n.xlarge.8", WorkerCount: 3},
 			}
 			dir := t.TempDir()
-			if err := provisioner.WriteTfvars(dir, req); err != nil {
+			if err := provisioner.WriteTfvars(context.Background(), dir, req); err != nil {
 				t.Fatalf("WriteTfvars: %v", err)
 			}
 			raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "tofu.auto.tfvars.json")))
