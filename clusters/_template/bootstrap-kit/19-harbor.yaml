@@ -41,25 +41,10 @@
 # consumer of CNPG (registry metadata DB), and its presence gates
 # Cosign signing in bp-sigstore (slot 32) and image pinning across
 # all later HRs.
-#
-# G92.3 #2662 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt. Per docs/
-# SOVEREIGN-MULTI-REGION-DOD.md §A4 harbor is MGMT-tier (intra-cluster
-# HA, primary region only). The chart's CNPG `Cluster` CR
-# (templates/cnpg-cluster.yaml) lands in the vCluster apiserver where
-# the bp-mgmt-vcluster 0.2.1 sync.toHost.customResources policy mirrors
-# it back to the host k3s for the cnpg-operator (G92.6 substrate) to
-# reconcile. Object Storage S3 credentials still come from the host's
-# flux-system/object-storage Secret via Flux valuesFrom — the
-# helm-controller running on host resolves valuesFrom from the HR's
-# OWN namespace (now `mgmt`), so the Secret must be mirrored from
-# flux-system into mgmt via bp-reflector. That's a separate follow-up;
-# this PR ships the pivot pattern only and the existing flux-system
-# Secret continues to work via the chart's fallback path.
 
 ---
 # Host namespace for the harbor host-bridge Secret (harbor-oauth-source-credentials).
-# #3642 re-homed harbor into the mgmt vCluster, but its host-MINTED SSO Secret
+# harbor's host-MINTED SSO Secret
 # still lands in this HOST `harbor` namespace (the raw ExternalSecret below targets
 # it). Flux applies Namespace kinds before namespaced resources, so declaring it
 # here guarantees it exists in the first pass — without it the ExternalSecret
@@ -89,11 +74,9 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-harbor
-  # G92.3 #2662: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # exports vc-mgmt Secret). helm-controller authenticates against the
   # G105-followup #2697 (2026-06-01): metadata.namespace reverted to
   # flux-system. With G92.x slot-level forcing dropped, the HR no
-  # longer needs to colocate with vc-mgmt. Reverting also restores
+  # longer needs to colocate with the vCluster Secret. Reverting also restores
   # the Helm valuesFrom lookup of secrets like 'object-storage'
   # (cloud-init seeds it in flux-system; lookup is in HR's own ns).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
@@ -215,7 +198,7 @@ spec:
       # 1.2.34 (#3934 / Refs #3642, 2026-06-20): split-gate — the in-vCluster
       # sso-configure Deployment survives the host-bridge suppress (only the
       # ExternalSecret is suppressed via sso.externalSecret.enabled), so
-      # auth_mode=oidc_auth is PUT in the mgmt vCluster placement (caught live
+      # auth_mode=oidc_auth is PUT in the vCluster placement (caught live
       # hw171: systeminfo auth_mode=db_auth). Refs #3374 #3642.
       # 1.2.36 (#4059 / Refs #3642 #3953): decouple the harbor-pg-app →
       # harbor-database-secret rename bridge onto postgres.databaseSecretSync
@@ -269,7 +252,7 @@ spec:
   # before Harbor reaches Ready (prov #24 c776423270f4ae30 04:17 incident).
   install:
     # G92.3 #2662: createNamespace=true so helm-controller provisions
-    # the inner `harbor` namespace inside the mgmt vCluster on first
+    # the `harbor` namespace on first
     # install.
     createNamespace: true
     timeout: 15m

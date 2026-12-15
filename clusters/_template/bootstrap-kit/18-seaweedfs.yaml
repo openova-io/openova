@@ -15,36 +15,6 @@
 # Wrapper chart: platform/seaweedfs/chart/
 # Catalyst-curated values: platform/seaweedfs/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
-#
-# ── #3373 Batch A — RTZ vCluster placement (every instance in its
-#    vCluster by data) ────────────────────────────────────────────────
-# seaweedfs is a clean pure-OSS migration: no HTTPRoute, no
-# ExternalSecret, no CNPG Cluster CR — none of the Free-tier
-# `customResources` toHost-sync coupling. Its S3 wire is plain Service
-# DNS, which the OSS `services` toHost sync already mirrors. Critically,
-# EVERY seaweedfs S3 consumer is DEFAULT-OFF / overlay-injected on a
-# fresh prov: gitea objectStorage.enabled=false (blobs on local PVC),
-# harbor imageChartStorage.type=filesystem, loki/mimir/tempo default to
-# filesystem storage (S3 is per-Sovereign overlay), velero
-# provider/bucket/s3Url empty, openbao snapshot-replication off. So the
-# base render breaks no active wire — the move is byte-clean.
-#
-# The HR CR lives in host ns `rtz` (where bp-rtz-vcluster slot 59 exports
-# the vc-rtz kubeconfig Secret); helm-controller installs the chart INSIDE
-# the rtz vCluster. targetNamespace/storageNamespace = the inner
-# `seaweedfs` namespace (storageNamespace pinned per the hw92 lesson).
-# Host-side Namespace YAML dropped — createNamespace:true provisions the
-# inner ns. PVCs (master/volume/filer) sync host-side via the OSS
-# persistentVolumeClaims toHost sync (already enabled in rtz values).
-#
-# Consumer DEFAULT endpoint strings rewired to the syncer-mangled host
-# Service name `seaweedfs-s3-x-seaweedfs-x-rtz-vcluster.rtz.svc:8333`
-# (+ filer `seaweedfs-filer-x-seaweedfs-x-rtz-vcluster.rtz.svc:8888`) in
-# gitea + openbao + catalyst qa-fixtures, so an operator flipping those
-# consumers ON post-move points at the right place. The rtz isolation
-# netpol gains carve-outs (gitea, harbor, catalyst-system, mgmt, velero)
-# so those host consumers reach the synced Service after the move
-# (mirrors the #3423 sme→NATS carve-out).
 
 ---
 # bp-plane-isolation (slot 26b) writes its policies into this namespace and
@@ -93,7 +63,7 @@ spec:
   chart:
     spec:
       chart: bp-seaweedfs
-      # 1.2.2 (#3579) — logs volumes hostPath→emptyDir so the rtz-vCluster
+      # 1.2.2 (#3579) — logs volumes hostPath→emptyDir so the vCluster
       # host-ns baseline PodSecurity stops rejecting every seaweedfs pod
       # ("violates PodSecurity baseline: hostPath volumes"). 1.2.0 shipped
       # the `seaweedfs-storage` StorageClass (qa-loop Wave 5 Fix #79 Gap B)

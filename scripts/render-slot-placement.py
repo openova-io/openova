@@ -11,36 +11,19 @@ slot files a pure function of that data:
   fix     rewrite the placement-owned fields in the slot files from
           placement.yaml (surgical line edits; comments preserved).
 
-Placement-owned fields per slot (everything else in a slot is NOT
-owned by this tool):
+Every slot runs on the host: a slot whose `vcluster:` is not host is
+refused before any check or write. Placement-owned fields per slot
+(everything else in a slot is NOT owned by this tool):
 
-  * HelmRelease metadata.namespace
-      host placement     -> flux-system
-      vcluster placement -> the vCluster's host namespace (where the
-                            exported vc-<tier> kubeconfig Secret lives;
-                            Flux v2 SecretReference contract)
-  * metadata.labels."catalyst.openova.io/vcluster" (vcluster slots)
-  * spec.targetNamespace   (the app's own / inner namespace)
-  * spec.storageNamespace  (vcluster slots; hw92 lesson — unpinned it
-                            defaults to the HR's own ns which
-                            createNamespace never creates inside the
-                            vCluster)
-  * spec.kubeConfig.secretRef {name: vc-<tier>, key: config} — the ONE
-    generic render mechanism (G92.1); absent on host placements
-  * spec.dependsOn:
-      - the bp-<tier>-vcluster runtime edge (vcluster slots)
-      - explicit `namespace:` on EVERY edge of a vcluster slot (a bare
-        name resolves in the HR's OWN namespace -> dangling dep, the
-        #3191 wedge shape)
-      - dependents of a re-homed HR carry its new namespace
-  * spec.install.createNamespace (vcluster slots)
-  * declared placement values (fix (a) backendRef aliases)
-  * the host-bridge block (#3642) — when a vCluster slot declares
-    `hostBridge:`, the host-side HTTPRoute / ExternalSecret / CNPG
-    `Cluster` docs are transcribed VERBATIM into the slot between the
-    HOST-BRIDGE markers, and `hostBridge.suppress` values are stamped
-    into the workload HR (turning the chart's OWN in-vCluster
-    route/secret/CNPG off — the host-side copies are authoritative).
+  * HelmRelease metadata.namespace -> flux-system
+  * spec.targetNamespace (the app's own namespace)
+  * no spec.kubeConfig and no stale catalyst.openova.io/vcluster label
+    (#4291; fix strips both and a left-over spec.storageNamespace)
+  * a spec.dependsOn edge to a placement-managed HR resolves to its namespace
+  * declared placement values plus hostBridge.suppress
+  * no stale in-slot host-bridge block (#3804); bootstrap-kit-crs/
+    matches placement.yaml
+  * every HR-bearing slot is declared; a host target is justified
 
 Exit codes: 0 ok / 1 drift (check) or fix-failure / 2 usage.
 """
@@ -240,21 +223,22 @@ def load_placement():
         data = yaml.safe_load(f)
     # Typed-document form (apiVersion placement.catalyst.openova.io,
     # kind PlacementTable): the table lives under spec. The bare legacy
-    # form (top-level vclusters/slots) stays accepted.
+    # form (top-level slots) stays accepted.
     if data and "spec" in data and "slots" not in data:
         data = data["spec"]
-    if not data or "slots" not in data or "vclusters" not in data:
-        sys.exit("placement.yaml malformed: needs vclusters: + slots: (optionally under spec:)")
+    if not data or "slots" not in data:
+        sys.exit("placement.yaml malformed: needs slots: (optionally under spec:)")
+    off_host = [f"{s['hr']} ({s['vcluster']})" for s in data["slots"] if s.get("vcluster", "host") != "host"]
+    if off_host:
+        sys.exit("placement.yaml: every slot runs on the host; refused, a slot declares a vcluster "
+                 "other than host: " + ", ".join(off_host))
     by_hr = {s["hr"]: s for s in data["slots"]}
     return data, by_hr
 
 
-def hr_namespace_for(slot, vclusters):
+def hr_namespace_for(slot):
     """The namespace the slot's HelmRelease CR itself lives in."""
-    vc = slot.get("vcluster", "host")
-    if vc == "host":
-        return "flux-system"
-    return vclusters[vc]["hostNamespace"]
+    return "flux-system"
 
 
 def parse_slot_docs(path):
@@ -279,7 +263,6 @@ def get_dotted(values, dotted):
 
 
 def check(data, by_hr, verbose=True):
-    vclusters = data["vclusters"]
     errors = []
 
     for slot in data["slots"]:
@@ -296,7 +279,7 @@ def check(data, by_hr, verbose=True):
         vc = slot.get("vcluster", "host")
         spec = hr.get("spec", {})
         md = hr.get("metadata", {})
-        want_ns = hr_namespace_for(slot, vclusters)
+        want_ns = hr_namespace_for(slot)
 
         if md.get("namespace") != want_ns:
             errors.append(f"{slot['file']}: HR namespace {md.get('namespace')!r} != placement {want_ns!r}")
@@ -305,42 +288,16 @@ def check(data, by_hr, verbose=True):
 
         kc = spec.get("kubeConfig", {}).get("secretRef", {})
         deps = spec.get("dependsOn") or []
-        dep_names = {d.get("name") for d in deps}
 
-        if vc == "host":
-            if kc:
-                errors.append(f"{slot['file']}: host placement must NOT carry spec.kubeConfig (has {kc.get('name')!r})")
-            # #4291: a host placement has no vCluster, so it must NOT carry a
-            # catalyst.openova.io/vcluster label (the de-vcluster inverse of the
-            # vcluster-branch assertion below). A stale label is a topology lie.
-            stale_lbl = (md.get("labels") or {}).get("catalyst.openova.io/vcluster")
-            if stale_lbl is not None:
-                errors.append(f"{slot['file']}: host placement carries a stale "
-                              f"catalyst.openova.io/vcluster: {stale_lbl!r} label — run "
-                              f"scripts/render-slot-placement.py fix to strip it (#4291)")
-        else:
-            vci = vclusters[vc]
-            if kc.get("name") != vci["kubeconfigSecret"] or kc.get("key") != "config":
-                errors.append(
-                    f"{slot['file']}: kubeConfig.secretRef must be "
-                    f"{{name: {vci['kubeconfigSecret']}, key: config}}, got {kc!r}")
-            if spec.get("storageNamespace") != slot["namespace"]:
-                errors.append(f"{slot['file']}: storageNamespace {spec.get('storageNamespace')!r} != "
-                              f"{slot['namespace']!r} (hw92 lesson — must pin to the inner namespace)")
-            lbl = (md.get("labels") or {}).get("catalyst.openova.io/vcluster")
-            if lbl != vc:
-                errors.append(f"{slot['file']}: label catalyst.openova.io/vcluster {lbl!r} != {vc!r}")
-            if vci["runtimeHR"] not in dep_names:
-                errors.append(f"{slot['file']}: dependsOn missing the {vci['runtimeHR']} runtime edge "
-                              f"(the vc-{vc} Secret doesn't exist until it is Ready)")
-            if not (spec.get("install") or {}).get("createNamespace"):
-                errors.append(f"{slot['file']}: install.createNamespace must be true "
-                              f"(provisions the inner {slot['namespace']!r} namespace inside the vCluster)")
-            # every edge of an out-of-flux-system HR must be explicit-ns
-            for d in deps:
-                if not d.get("namespace"):
-                    errors.append(f"{slot['file']}: dependsOn {d.get('name')!r} lacks explicit namespace "
-                                  f"(bare names resolve in the HR's OWN ns {want_ns!r} -> dangling, #3191 shape)")
+        if kc:
+            errors.append(f"{slot['file']}: host placement must NOT carry spec.kubeConfig (has {kc.get('name')!r})")
+        # #4291: a host placement has no vCluster, so it must NOT carry a
+        # catalyst.openova.io/vcluster label. A stale label is a topology lie.
+        stale_lbl = (md.get("labels") or {}).get("catalyst.openova.io/vcluster")
+        if stale_lbl is not None:
+            errors.append(f"{slot['file']}: host placement carries a stale "
+                          f"catalyst.openova.io/vcluster: {stale_lbl!r} label — run "
+                          f"scripts/render-slot-placement.py fix to strip it (#4291)")
 
         # declared placement values stamped? (#3642: the slot's own
         # values PLUS the host-bridge suppress overrides)
@@ -403,7 +360,7 @@ def check(data, by_hr, verbose=True):
             tgt = by_hr.get(d.get("name"))
             if tgt is None:
                 continue
-            tgt_ns = hr_namespace_for(tgt, vclusters)
+            tgt_ns = hr_namespace_for(tgt)
             edge_ns = d.get("namespace") or want_ns  # bare = own ns
             if edge_ns != tgt_ns:
                 errors.append(f"{slot['file']}: dependsOn {d['name']!r} resolves to ns {edge_ns!r} "
@@ -493,9 +450,7 @@ def set_line_value(lines, start, end, pattern, new_line):
     return -1
 
 
-def fix_slot(slot, data, by_hr):
-    vclusters = data["vclusters"]
-    vc = slot.get("vcluster", "host")
+def fix_slot(slot):
     fpath = os.path.join(KIT, slot["file"])
     with open(fpath) as f:
         lines = f.read().splitlines()
@@ -505,7 +460,7 @@ def fix_slot(slot, data, by_hr):
         print(f"  ✗ {slot['file']}: HelmRelease {slot['hr']} doc not found", file=sys.stderr)
         return False
 
-    want_ns = hr_namespace_for(slot, vclusters)
+    want_ns = hr_namespace_for(slot)
 
     # 1. metadata.namespace — first `  namespace:` line in the doc
     #    (metadata block precedes spec).
@@ -514,233 +469,45 @@ def fix_slot(slot, data, by_hr):
             lines[i] = f"  namespace: {want_ns}  {GENERATED_MARK}" if lines[i].split(":", 1)[1].split("#")[0].strip() != want_ns else lines[i]
             break
 
-    if vc != "host":
-        vci = vclusters[vc]
-        # 2. vcluster label
-        in_labels = False
-        has_label = False
-        labels_idx = -1
-        for i in range(s, e):
-            if re.match(r"^  labels:", lines[i]):
-                in_labels = True
-                labels_idx = i
-                continue
-            if in_labels:
-                if not lines[i].startswith("    "):
-                    break
-                if "catalyst.openova.io/vcluster:" in lines[i]:
-                    has_label = True
-                    lines[i] = f"    catalyst.openova.io/vcluster: {vc}"
-        if labels_idx >= 0 and not has_label:
-            lines.insert(labels_idx + 1, f"    catalyst.openova.io/vcluster: {vc}")
-            e += 1
-
-        # 3. targetNamespace + storageNamespace + kubeConfig
-        tn_idx = set_line_value(lines, s, e, r"^  targetNamespace: ",
-                                f"  targetNamespace: {slot['namespace']}")
-        if tn_idx < 0:
-            print(f"  ✗ {slot['file']}: no targetNamespace line to anchor on", file=sys.stderr)
-            return False
-        text = "\n".join(lines[s:e])
-        if not re.search(r"^  storageNamespace: ", text, re.M):
-            lines.insert(tn_idx + 1, f"  storageNamespace: {slot['namespace']}  {GENERATED_MARK}")
-            e += 1
-        else:
-            set_line_value(lines, s, e, r"^  storageNamespace: ",
-                           f"  storageNamespace: {slot['namespace']}")
-        text = "\n".join(lines[s:e])
-        if "kubeConfig:" not in text:
-            anchor = set_line_value(lines, s, e, r"^  storageNamespace: ",
-                                    f"  storageNamespace: {slot['namespace']}")
-            block = [
-                f"  # vCluster pivot — the ONE generic render mechanism ({GENERATED_MARK.lstrip('# ')})",
-                "  kubeConfig:",
-                "    secretRef:",
-                f"      name: {vci['kubeconfigSecret']}",
-                "      key: config",
-            ]
-            for j, bl in enumerate(block):
-                lines.insert(anchor + 1 + j, bl)
-            e += len(block)
-
-        # 4. dependsOn — explicit namespaces + the runtime edge.
-        dep_idx = -1
-        for i in range(s, e):
-            if re.match(r"^  dependsOn:", lines[i]):
-                dep_idx = i
-                break
-        if dep_idx < 0:
-            # insert a dependsOn block right after kubeConfig key line
-            for i in range(s, e):
-                if re.match(r"^      key: config", lines[i]):
-                    lines[i
-                          + 1:i + 1] = ["  dependsOn:"]
-                    dep_idx = i + 1
-                    e += 1
-                    break
-        # walk entries
-        i = dep_idx + 1
-        entries = []  # (name_line_idx, name, ns_line_idx or -1)
-        while i < e:
-            m = re.match(r"^    - name: (\S+)", lines[i])
-            if m:
-                name = m.group(1).strip('"')
-                ns_idx = -1
-                j = i + 1
-                while j < e and (lines[j].startswith("      ") or lines[j].strip().startswith("#")):
-                    if re.match(r"^      namespace: ", lines[j]):
-                        ns_idx = j
-                    j += 1
-                entries.append((i, name, ns_idx))
-                i = j
-                continue
-            if lines[i].strip() and not lines[i].startswith("    "):
-                break
-            i += 1
-        offset = 0
-        for name_idx, name, ns_idx in entries:
-            tgt = by_hr.get(name)
-            tgt_ns = hr_namespace_for(tgt, vclusters) if tgt else "flux-system"
-            if ns_idx >= 0:
-                # #3642 idempotency: only rewrite when the value actually
-                # changes — an unconditional rewrite strips a correct line's
-                # trailing comment and churns the slot on every `fix`.
-                if lines[ns_idx + offset].split("#")[0].rstrip() != f"      namespace: {tgt_ns}":
-                    lines[ns_idx + offset] = f"      namespace: {tgt_ns}"
-            else:
-                lines.insert(name_idx + offset + 1, f"      namespace: {tgt_ns}  {GENERATED_MARK}")
-                offset += 1
-                e += 1
-        if vci["runtimeHR"] not in [n for _, n, _ in entries]:
-            ins = [
-                f"    # {vci['runtimeHR']} MUST be Ready first — the {vci['kubeconfigSecret']}",
-                f"    # Secret doesn't exist until then. {GENERATED_MARK.lstrip('# ')}",
-                f"    - name: {vci['runtimeHR']}",
-                "      namespace: flux-system",
-            ]
-            lines[dep_idx + 1:dep_idx + 1] = ins
-            e += len(ins)
-
-        # 5. install.createNamespace
-        text = "\n".join(lines[s:e])
-        if not re.search(r"^    createNamespace: true", text, re.M):
-            for i in range(s, e):
-                if re.match(r"^  install:", lines[i]):
-                    lines.insert(i + 1, f"    createNamespace: true  {GENERATED_MARK}")
-                    e += 1
-                    break
-
-        # 6. declared placement values (simple dotted scalar stamping) —
-        #    the slot's own values + host-bridge suppress overrides (#3642)
-        for dotted, want in effective_values(slot).items():
-            segs = dotted.split(".")
-            # locate `  values:` inside the HR doc
-            vidx = -1
-            for i in range(s, e):
-                if re.match(r"^  values:", lines[i]):
-                    vidx = i
-                    break
-            if vidx < 0:
-                lines.insert(e, "  values:")
-                vidx = e
-                e += 1
-            cur = vidx
-            indent = 4
-            for k, seg in enumerate(segs):
-                last = k == len(segs) - 1
-                pat = re.compile(rf"^{' ' * indent}{re.escape(seg)}:")
-                found = -1
-                j = cur + 1
-                while j < e and (lines[j].startswith(" " * indent) or not lines[j].strip() or lines[j].strip().startswith("#")):
-                    if pat.match(lines[j]):
-                        found = j
-                        break
-                    j += 1
-                if last:
-                    new = f"{' ' * indent}{seg}: {yaml_scalar(want)}  {GENERATED_MARK}"
-                    if found >= 0:
-                        lines[found] = new
-                    else:
-                        lines.insert(cur + 1, new)
-                        e += 1
-                else:
-                    if found >= 0:
-                        cur = found
-                    else:
-                        lines.insert(cur + 1, f"{' ' * indent}{seg}:")
-                        cur = cur + 1
-                        e += 1
-                    indent += 2
-
-    else:
-        # host placement: drop kubeConfig block + storageNamespace + the
-        # catalyst.openova.io/vcluster label if a previous vcluster placement
-        # left them behind (#4291 — the de-vcluster inverse of #3642: a host
-        # placement has no vCluster, so the label is a stale lie the console
-        # topology would surface; placement is DATA so the generator strips it).
-        i = s
-        while i < e:
-            if re.match(r"^  kubeConfig:", lines[i]):
-                # also strip the generator's preceding "# vCluster pivot …"
-                # comment line (the vcluster branch inserts it right above the
-                # kubeConfig block; without this it dangles after de-vcluster).
-                lo = i
-                if lo > s and lines[lo - 1].lstrip().startswith("# vCluster pivot"):
-                    lo -= 1
-                j = i + 1
-                while j < e and (lines[j].startswith("    ") or lines[j].strip().startswith("#")):
-                    j += 1
-                del lines[lo:j]
-                e -= j - lo
-                i = lo
-                continue
-            if re.match(r"^  storageNamespace: ", lines[i]):
-                del lines[i]
-                e -= 1
-                continue
-            if re.match(r"^    catalyst\.openova\.io/vcluster: ", lines[i]):
-                del lines[i]
-                e -= 1
-                continue
-            # strip a standalone orphaned "# vCluster pivot …" comment (left
-            # behind when a prior fix already removed the kubeConfig block it
-            # introduced) — #4291.
-            if lines[i].lstrip().startswith("# vCluster pivot"):
-                del lines[i]
-                e -= 1
-                continue
-            i += 1
-        set_line_value(lines, s, e, r"^  targetNamespace: ",
-                       f"  targetNamespace: {slot['namespace']}")
-
-        # #4291: a host placement must NOT dependsOn a vCluster runtime HR
-        # (bp-{mgmt,rtz,dmz}-vcluster) — that edge is the vcluster-branch's
-        # "the vc-<tier> Secret doesn't exist until the runtime is Ready"
-        # anchor. When a slot is de-vclustered the runtime is retired, so the
-        # edge dangles. Strip the `- name: <runtimeHR>` dependsOn entry (its
-        # name line + any following namespace/comment lines, plus the
-        # generator's preceding "MUST be Ready first" comment lines).
-        runtime_hrs = {v["runtimeHR"] for v in vclusters.values()}
-        i = s
-        while i < e:
-            m = re.match(r"^    - name: (\S+)", lines[i])
-            if m and m.group(1).strip('"') in runtime_hrs:
-                # back up over the generator's leading comment lines for this edge
-                lo = i
-                while lo > s + 1 and lines[lo - 1].lstrip().startswith("#") \
-                        and lines[lo - 1].startswith("    "):
-                    lo -= 1
-                # consume the name line + its indented children (namespace/comments)
-                hi = i + 1
-                while hi < e and (lines[hi].startswith("      ")
-                                  or lines[hi].lstrip().startswith("#")
-                                  and lines[hi].startswith("      ")):
-                    hi += 1
-                del lines[lo:hi]
-                e -= hi - lo
-                i = lo
-                continue
-            i += 1
+    # host placement: drop kubeConfig block + storageNamespace + the
+    # catalyst.openova.io/vcluster label if a previous vcluster placement
+    # left them behind (#4291 — the de-vcluster inverse of #3642: a host
+    # placement has no vCluster, so the label is a stale lie the console
+    # topology would surface; placement is DATA so the generator strips it).
+    i = s
+    while i < e:
+        if re.match(r"^  kubeConfig:", lines[i]):
+            # also strip the generator's preceding "# vCluster pivot …"
+            # comment line (the vcluster branch inserts it right above the
+            # kubeConfig block; without this it dangles after de-vcluster).
+            lo = i
+            if lo > s and lines[lo - 1].lstrip().startswith("# vCluster pivot"):
+                lo -= 1
+            j = i + 1
+            while j < e and (lines[j].startswith("    ") or lines[j].strip().startswith("#")):
+                j += 1
+            del lines[lo:j]
+            e -= j - lo
+            i = lo
+            continue
+        if re.match(r"^  storageNamespace: ", lines[i]):
+            del lines[i]
+            e -= 1
+            continue
+        if re.match(r"^    catalyst\.openova\.io/vcluster: ", lines[i]):
+            del lines[i]
+            e -= 1
+            continue
+        # strip a standalone orphaned "# vCluster pivot …" comment (left
+        # behind when a prior fix already removed the kubeConfig block it
+        # introduced) — #4291.
+        if lines[i].lstrip().startswith("# vCluster pivot"):
+            del lines[i]
+            e -= 1
+            continue
+        i += 1
+    set_line_value(lines, s, e, r"^  targetNamespace: ",
+                   f"  targetNamespace: {slot['namespace']}")
 
     with open(fpath, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -749,7 +516,6 @@ def fix_slot(slot, data, by_hr):
 
 def fix_dependents(data, by_hr):
     """Stamp dependents' cross-namespace edges for re-homed HRs."""
-    vclusters = data["vclusters"]
     for slot in data["slots"]:
         fpath = os.path.join(KIT, slot["file"])
         with open(fpath) as f:
@@ -765,7 +531,7 @@ def fix_dependents(data, by_hr):
                 name = m.group(1).strip('"')
                 tgt = by_hr.get(name)
                 if tgt is not None:
-                    tgt_ns = hr_namespace_for(tgt, vclusters)
+                    tgt_ns = hr_namespace_for(tgt)
                     ns_idx = -1
                     j = i + 1
                     while j < e and (lines[j].startswith("      ") or lines[j].strip().startswith("#")):
@@ -777,10 +543,6 @@ def fix_dependents(data, by_hr):
                         if lines[ns_idx].split("#")[0].rstrip() != want:
                             lines[ns_idx] = f"{want}  {GENERATED_MARK}"
                             changed = True
-                    elif tgt_ns != "flux-system" or hr_namespace_for(slot, vclusters) != "flux-system":
-                        lines.insert(i + 1, f"      namespace: {tgt_ns}  {GENERATED_MARK}")
-                        e += 1
-                        changed = True
             i += 1
         if changed:
             with open(fpath, "w") as f:
@@ -861,7 +623,7 @@ def main():
     # fix
     ok = True
     for slot in data["slots"]:
-        if not fix_slot(slot, data, by_hr):
+        if not fix_slot(slot):
             ok = False
     fix_dependents(data, by_hr)
     fix_hostbridge(data)  # #3642 host-bridge route/secret/CNPG transcription

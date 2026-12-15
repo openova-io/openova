@@ -58,7 +58,7 @@
 # cnpg) create their PVCs. The cloud-credentials Secret is provisioned by
 # cloud-init BEFORE Flux installs anything, and the chart pulls from ghcr,
 # so it has no Flux dependency. The stateful slots install LATE (their own
-# dependsOn chains on bp-mgmt-vcluster / bp-cert-manager), by which time the
+# dependsOn chains on bp-cert-manager), by which time the
 # CSI default-class flip has already run.
 
 ---

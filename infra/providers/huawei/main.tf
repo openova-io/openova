@@ -4,7 +4,7 @@
 # Topology (operator-confirmed, Tier-B):
 #   - 2 VPCs (one per fake-region) carrying isolated `10.20.0.0/16` +
 #     `10.30.0.0/16`. NO peering between them — inter-region traffic
-#     ALWAYS flows over DMZ-WG on PUBLIC EIPs per docs/DOD.md A2
+#     ALWAYS flows over WireGuard on PUBLIC EIPs per docs/DOD.md A2
 #     ("private links between regions are forbidden, irrespective of
 #     same/different provider").
 #   - 1 subnet per VPC, anchored in `me-east-215a` (the only AZ in
@@ -25,7 +25,7 @@
 #     out of HCS quota 10.
 #   - 1 OBS bucket per Sovereign for tofu remote state + Velero backups.
 #
-# Per-CP EIP is non-negotiable per DOD A2 (DMZ WireGuard over PUBLIC
+# Per-CP EIP is non-negotiable per DOD A2 (WireGuard over PUBLIC
 # IPs, no VPC peering). Per docs/PRINCIPLES.md #4 nothing is hardcoded —
 # every value is a variable.
 
@@ -73,7 +73,7 @@ locals {
   # de-sync state, orphan-purge sweeps can lag — fresh CIDR per prov
   # is the only collision-proof shape.
   #
-  # Inter-VPC routing is via DMZ WireGuard over PUBLIC EIPs (per
+  # Inter-VPC routing is via WireGuard over PUBLIC EIPs (per
   # docs/DOD.md A2), so a fresh CIDR per prov is transparent.
   #
   # POD/SERVICE-BAND FIX (2026-09-02, hw306 dep e68e79721ecbde62, VPC.2812,
@@ -861,9 +861,8 @@ locals {
   # / Go provisioner). Default 3 if zero. Wave 5.108 (#2462) had bumped
   # 3→4 for k3s-agent install reliability, but cloud-init now ships 10×
   # retry on the get.k3s.io curl so the +1 buffer is no longer required.
-  # Founder direction 2026-05-28 (Refs #2536): a 2-region Sovereign with
-  # 3 vClusters per region (MGMT+RTZ+DMZ, Refs #2537) needs ~6 ECS
-  # workers total, not 16. Tier-B HCS cost-fit. Walks pass on 3 workers.
+  # Founder direction 2026-05-28 (Refs #2536): a 2-region Sovereign needs
+  # ~6 ECS workers total, not 16. Tier-B HCS cost-fit. Walks pass on 3 workers.
   worker_nodes = flatten([
     for r in var.regions : [
       for i in range(r.worker_count > 0 ? r.worker_count : 3) : {
@@ -903,7 +902,7 @@ locals {
   # (index 0). Reduces the per-Sovereign EIP footprint from N_regions ×
   # N_cps to N_regions (2 for the canonical 2-region Tier-B), fitting
   # inside the HCS publicIp quota=10 with mothership headroom. The
-  # primary CP IS the WireGuard DMZ endpoint for its region (DOD A2 —
+  # primary CP IS the WireGuard endpoint for its region (DOD A2 —
   # inter-region traffic flows over public EIPs), and ClusterMesh
   # apiserver peers dial the OTHER region's primary CP EIP. Failure of
   # a primary CP demotes its region (k3s replica CPs continue serving

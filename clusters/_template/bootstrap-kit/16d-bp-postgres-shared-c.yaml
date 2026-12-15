@@ -88,7 +88,7 @@ spec:
       # Lockstep bump with 16a/16c.
       # 0.2.4 (#3878): pure lockstep pin bump — shared-c's bindings (Organization mesh /
       # newapi / openova-flow) declare NO reflect.mangledTarget (they are not
-      # the 4 vc-mgmt-homed deadlock apps; newapi keeps its `newapi/*` fromHost
+      # the 4 vCluster-homed deadlock apps; newapi keeps its `newapi/*` fromHost
       # wildcard per #3876), so this slot renders byte-identical to 0.2.2 on the
       # additive chart. Lockstep with 16a/16c. Refs #3876 #3374 #3737.
       # 0.2.8 (#4460, Refs #4439 #4436 #4275): shared-pg-c's `-mesh`/`-mesh-rw`

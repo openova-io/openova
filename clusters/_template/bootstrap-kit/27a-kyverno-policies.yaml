@@ -59,7 +59,7 @@ spec:
       # 1.0.23 (G64 #2613, 2026-05-30): broaden harbor-proxy-pull glob
       # to `*/proxy-*/*` — Sovereigns expose Harbor at `registry.<sov>`
       # subdomain not `harbor.<sov>`. Verified live hw71.
-      # 1.0.25 (G84a/G87b #2637, 2026-06-01): add dmz/mgmt/rtz to the
+      # 1.0.25 (G84a/G87b #2637, 2026-06-01): add the plane vCluster namespaces to the
       # default excludeNamespaces so the 6 canonically-Enforce policies
       # don't block upstream loft-sh/vcluster STS Pods that don't meet
       # readOnlyRootFilesystem/runAsNonRoot/probes-present defaults.

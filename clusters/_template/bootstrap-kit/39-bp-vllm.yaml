@@ -99,35 +99,6 @@
 # default emptyDir is fine for smoke-test and dev Sovereigns where
 # a re-pull on Pod restart is acceptable; production Sovereigns
 # MUST switch to a PVC to amortize the cold-load over upgrades.
-#
-# ── #3373 Batch A — RTZ vCluster placement (every instance in its
-#    vCluster by data) ────────────────────────────────────────────────
-# vllm is a clean pure-OSS migration: a plain Deployment+Service, no
-# HTTPRoute, no ExternalSecret, no CNPG Cluster CR — none of the Free-tier
-# `customResources` toHost-sync coupling. Its wire is plain Service DNS,
-# which the OSS `services` toHost sync mirrors. Both vllm AND its sole
-# consumer (bp-newapi's `defaultChannels.vllm` channel, slot 80) are
-# DEFAULT-OFF on a fresh prov (lockstep `${SOVEREIGN_VLLM_ENABLED:-false}`),
-# so the base render breaks no active wire — the move is byte-clean.
-#
-# The HR CR lives in host ns `rtz` (where bp-rtz-vcluster slot 59 exports
-# the vc-rtz kubeconfig Secret); helm-controller installs the chart INSIDE
-# the rtz vCluster. targetNamespace/storageNamespace = the inner `vllm`
-# namespace (storageNamespace pinned per the hw92 lesson). The host-side
-# Namespace YAML is dropped — createNamespace:true provisions the inner
-# `vllm` ns inside the vCluster. (The former host-ns
-# `pod-security.kubernetes.io/enforce: restricted` label is unnecessary
-# inside the vCluster: the vllm container runs as uid 1000 / non-root and
-# the kyverno PSS posture is enforced by the host's bp-kyverno-policies
-# against the syncer-reflected pods in the rtz host namespace.)
-#
-# Consumer rewire: bp-newapi's vllm channel `endpoint` default re-points
-# to the syncer-mangled host Service name
-# `vllm-bp-vllm-x-vllm-x-rtz-vcluster.rtz.svc.cluster.local:8000/v1`
-# (slot 80). The rtz isolation netpol gains a `newapi` carve-out
-# (bp-rtz-vcluster allowedIngressNamespaces) so the host-placed newapi
-# gateway reaches the synced Service after the move (mirrors the #3423
-# sme→NATS carve-out).
 
 ---
 # bp-plane-isolation (slot 26b) writes its policies into this namespace and
@@ -167,12 +138,12 @@ spec:
   releaseName: vllm
   targetNamespace: vllm
   # dependsOn: (key removed #4341) — #4325 de-vcluster dropped the last
-  # `- name: bp-rtz-vcluster` array item; leaving the bare `dependsOn:` key
+  # vcluster array item; leaving the bare `dependsOn:` key
   # rendered `dependsOn: null`, which the HelmRelease CRD rejects and wedged
   # the WHOLE bootstrap-kit Kustomization. With the planes now native host
-  # namespaces there is no vc-rtz Secret gate.
-  # #3373 Batch A: bp-rtz-vcluster WAS the ONLY explicit dependsOn — the
-  # vc-rtz Secret doesn't exist until it is Ready (the kubeConfig pivot
+  # namespaces there is no vCluster Secret gate.
+  # #3373 Batch A: the vcluster HR WAS the ONLY explicit dependsOn — the
+  # vCluster Secret doesn't exist until it is Ready (the kubeConfig pivot
   # dangles otherwise). The chart itself only needs CNI + Flux (implicit
   # cluster-bootstrap deps); no bp-kserve edge (slot 38 has no on-disk
   # file — declaring it would wedge the HR; see the rationale block above).

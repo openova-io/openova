@@ -5,10 +5,10 @@ kind: Kustomization
 # dependsOn declarations for actual install order. Listing in canonical
 # Phase 0 sequence per SOVEREIGN-PROVISIONING.md §3.
 resources:
-  # #4291 Workstream C — slot 00 (vCluster host namespaces dmz/mgmt/rtz)
+  # #4291 Workstream C — slot 00 (the vCluster host namespaces)
   # RETIRED. The platform planes are no longer vClusters: every component
   # runs in its OWN host namespace (placement.yaml vcluster: host), so NO HR
-  # object lives in mgmt/rtz/dmz anymore — the host-namespace pre-creation
+  # object lives in a plane namespace anymore — the host-namespace pre-creation
   # the hw88 wedge needed is moot. The 3 vCluster runtime slots (54/58/59)
   # are retired below in lockstep.
   - 01-cilium.yaml
@@ -281,10 +281,6 @@ resources:
   # installs proxy → gateway.
   - 51-bp-k8s-ws-proxy.yaml
   - 52-bp-guacamole.yaml
-  # qa-loop iter-12 Fix #53C — EPIC-5 leftovers (NetBird zero-trust mesh
-  # + DMZ vCluster isolation). Slots 53/54. Both default-OFF; flip on
-  # via NETBIRD_ENABLED=true / DMZ_VCLUSTER_ENABLED=true on the
-  # bootstrap-kit Kustomization substitute.
   # Slots 50 (above), 55, 55a, 55b and 55c: the cloud's own node autoscaler,
   # cloud controllers and block-storage drivers. Each slot file is split in two in
   # this folder. The source part (<slot>-source.yaml: the HelmRepository, and
@@ -299,8 +295,8 @@ resources:
   - 55a-bp-hcloud-csi-source.yaml
   - 55b-bp-huawei-evs-csi-source.yaml
   - 55c-bp-huawei-cloud-controller-source.yaml
-  # #4291 Workstream C — slots 58 (bp-mgmt-vcluster) + 59 (bp-rtz-vcluster)
-  # RETIRED. The mgmt + rtz planes are no longer vClusters: every component
+  # #4291 Workstream C — slots 58 + 59 (the plane vClusters)
+  # RETIRED. The platform planes are no longer vClusters: every component
   # (keycloak/gitea/harbor/grafana/openbao/guacamole/newapi/nats-system/loki/
   # mimir/tempo · valkey/seaweedfs/vllm/sandbox) runs natively in its OWN
   # host namespace (placement.yaml vcluster: host) with a per-component
@@ -317,7 +313,7 @@ resources:
   # sourceRef` points at `name=loft, namespace=vcluster-system`.
   # Convergence blocker #2 (vCluster source install on Sovereign).
   # Different layer from slots 54/58/59 (those bundle loft-sh/vcluster
-  # 0.20.0 as a subchart for the Sovereign-tier DMZ/MGMT/RTZ vClusters;
+  # 0.20.0 as a subchart for the Sovereign-tier vClusters;
   # this slot registers a live Flux source so per-TENANT vClusters can
   # be spawned by the Organization controller at runtime). Default-ON.
   - 60-bp-vcluster-helmrepo.yaml

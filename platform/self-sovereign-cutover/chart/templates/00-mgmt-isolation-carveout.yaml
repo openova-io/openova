@@ -1,6 +1,5 @@
 {{- /*
-Plane-isolation carve-out for the cutover Job namespace.
-#3821 (mgmt-vCluster era) → #4325 de-vcluster update (Refs #3379 #3642 #4291 #4293).
+Plane-isolation carve-out for the cutover Job namespace (Refs #4325 #4291 #4293).
 
 The cutover step Jobs run in THIS chart's release namespace (the `catalyst`
 ns — slot 06a `targetNamespace: catalyst`). Several steps must dial the
@@ -9,17 +8,10 @@ platform-plane apps gitea / harbor / openbao directly:
   - step 3 (upstream-flip)     -> gitea-http.gitea.svc
   - step 4 (egress-block-test) -> harbor-core.harbor.svc
 
-History — two topologies this carve-out must serve:
-  (A) PRE-#4325 (#3642/#3821): gitea/harbor/openbao ran INSIDE the mgmt
-      vCluster, surfaced in the host namespace `mgmt` behind bp-mgmt-vcluster's
-      default-deny `-isolation` policy, whose allow-list admitted
-      `catalyst-system` but NOT `catalyst` → cutover Jobs timed out at step
-      01/02/03/09.
-  (B) POST-#4325 (current default): the planes are HOST namespaces, each under
-      a per-component default deny of bp-plane-isolation (slot 26b) whose
-      allow-lists admit `catalyst-system`, `flux-system`, `cnpg-system`,
-      `external-secrets-system` but NOT `catalyst`; a `catalyst -> mgmt`
-      policy is INERT (mgmt is gone) → the SAME wedge, another owner.
+The planes are host namespaces, each under a per-component default deny of
+bp-plane-isolation (slot 26b) whose allow-lists admit `catalyst-system`,
+`flux-system`, `cnpg-system`, `external-secrets-system` but NOT `catalyst`, so
+without this carve-out the cutover Jobs time out at step 01/02/03/09.
 
 THE FIX (chart-only): ONE allow-ingress policy PER target plane namespace,
 opening `<release-namespace> -> <plane>` ingress WITHOUT editing the plane's own
@@ -42,24 +34,31 @@ the release namespace: io.kubernetes.pod.namespace is the namespace name, as
 kubernetes.io/metadata.name is; a selector naming it is not narrowed to the
 policy's namespace), no port, no egress rule.
 
-`targetNamespaces` defaults to gitea/harbor/openbao. A pre-#4325 Sovereign
-overrides it to `[mgmt]`, or sets the legacy `mgmtNamespace`, which is folded
-into the set so a #3821 overlay still works. A namespace that does not exist
-makes its policy a benign no-op (it selects nothing).
+The values live under `platformIsolationCarveOut`; `targetNamespaces` defaults
+to gitea/harbor/openbao. The former name `mgmtIsolationCarveOut` is still read,
+for one release, as an alias: each field it sets (`enabled`,
+`targetNamespaces`, and its single `mgmtNamespace`, which is folded into the
+set) wins over the new name, so an overlay written for the old name renders as
+before. A namespace that does not exist makes its policy a benign no-op (it
+selects nothing). An overlay that sets `platformIsolationCarveOut` to null fails
+the render instead of dropping the carve-out without a word; `enabled: false`
+is the way to turn it off.
 
 No cutover-step labels here (app.kubernetes.io/component / cutover-order /
 cutover-mode) so catalyst-api's step discovery + the contract test's
 exact-step-count assertion are unaffected. The `00-` filename prefix sorts these
 network primitives ahead of the step ConfigMaps.
 */ -}}
-{{- if .Values.mgmtIsolationCarveOut.enabled }}
-{{- $targets := .Values.mgmtIsolationCarveOut.targetNamespaces | default (list) }}
-{{- /* Backward compat: fold the legacy single mgmtNamespace into the set if present and not already listed. */ -}}
-{{- if .Values.mgmtIsolationCarveOut.mgmtNamespace }}
-{{- if not (has .Values.mgmtIsolationCarveOut.mgmtNamespace $targets) }}
-{{- $targets = append $targets .Values.mgmtIsolationCarveOut.mgmtNamespace }}
+{{- $carve := required "platformIsolationCarveOut is required: an overlay set it to null, which would drop the cutover carve-out without a word; set platformIsolationCarveOut.enabled=false to turn the carve-out off" .Values.platformIsolationCarveOut }}
+{{- $enabled := $carve.enabled }}
+{{- $targets := $carve.targetNamespaces | default (list) }}
+{{- /* The former value name, read as an alias for one release: each field it sets wins. */ -}}
+{{- with .Values.mgmtIsolationCarveOut }}
+{{- if hasKey . "enabled" }}{{- $enabled = .enabled }}{{- end }}
+{{- if hasKey . "targetNamespaces" }}{{- $targets = .targetNamespaces | default (list) }}{{- end }}
+{{- if and .mgmtNamespace (not (has .mgmtNamespace $targets)) }}{{- $targets = append $targets .mgmtNamespace }}{{- end }}
 {{- end }}
-{{- end }}
+{{- if $enabled }}
 {{- range $ns := $targets }}
 ---
 apiVersion: cilium.io/v2

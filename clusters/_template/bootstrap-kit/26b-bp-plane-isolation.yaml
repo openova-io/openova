@@ -2,10 +2,10 @@
 # (#4291 Workstream C — Refs #4293 #3642 #3373).
 #
 # Per-component default-deny + gateway-ingress micro-segmentation for the
-# de-vclustered platform planes. When #4291 flips the mgmt/rtz/dmz APP rows
-# from `vcluster: mgmt|rtz|dmz` to `vcluster: host` (each component in its
+# de-vclustered platform planes. When #4291 moves the plane APP rows
+# to `vcluster: host` (each component in its
 # OWN first-class host namespace), the whole-plane NetworkPolicy +
-# gateway-ingress CiliumNetworkPolicy that bp-{mgmt,rtz,dmz}-vcluster shipped
+# gateway-ingress CiliumNetworkPolicy that the plane vCluster charts shipped
 # per syncer-namespace is replaced by THIS chart's PER-COMPONENT policy pair:
 # one default-deny NetworkPolicy + (for gateway-fronted components) the
 # fromEntities:[ingress,host,remote-node] CiliumNetworkPolicy, in each

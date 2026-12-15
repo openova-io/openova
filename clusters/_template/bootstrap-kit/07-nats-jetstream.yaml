@@ -3,16 +3,6 @@
 # Wrapper chart: platform/nats-jetstream/chart/
 # Catalyst-curated values: platform/nats-jetstream/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
-#
-# G92.2 #2661 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt (kubeconfig
-# Secret exported by bp-mgmt-vcluster slot 58). Per docs/SOVEREIGN-
-# MULTI-REGION-DOD.md §A4 the control-plane event bus lives in MGMT
-# so it's co-located with catalyst-api / openova-flow-server / org-
-# services — all consumers reach NATS via in-vCluster DNS without
-# touching the host. The HR CR itself lives in host ns `mgmt` so
-# helm-controller resolves the kubeConfig Secret from the same
-# namespace (Flux v2 SecretReference contract).
 
 ---
 # bp-plane-isolation (slot 26b) writes its policies into this namespace and
@@ -42,10 +32,6 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-nats-jetstream
-  # G92.2 #2661: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # G105-followup4 #2697 (2026-06-01): metadata.namespace reverted
-  # to flux-system. G92.x slot-level forcing dropped (see slot
-  # 09-keycloak.yaml header comment for the rationale).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   labels:
     catalyst.openova.io/slot: "07"
@@ -60,11 +46,6 @@ spec:
     timeout: 15m
   interval: 15m
   releaseName: nats-jetstream
-  # targetNamespace = the inner namespace INSIDE the mgmt vCluster.
-  # The vCluster syncer maps it back to host as
-  # `<inner>-x-nats-system-x-mgmt` — the Catalyst-side consumers stay
-  # inside the vCluster and resolve `nats-jetstream.nats-system.svc.
-  # cluster.local` natively via vCluster CoreDNS.
   targetNamespace: nats-system
   # dependsOn storage-ready (slot 15b), the neutral storage gate. Every NATS
   # server keeps its JetStream store on a volume of the default StorageClass
@@ -103,10 +84,6 @@ spec:
   # cold start. Helm install completes when manifests apply; downstream
   # dependsOn checks Ready=True independently. Replaces PR #221 timeout.
   install:
-    # G92.2 #2661: createNamespace=true so helm-controller provisions
-    # the inner `nats-system` namespace inside the mgmt vCluster on
-    # first install (no host-side Namespace YAML needed — the inner
-    # namespace is the vCluster's view).
     createNamespace: true
     timeout: 15m
     disableWait: true

@@ -79,7 +79,7 @@ spec:
       # kube-apiserver/host/world) — fixes control-plane Pods losing the
       # apiserver under default-deny.
       # 1.0.5 (#4291 Workstream C): allowSystemNamespaces drops the retired
-      # dmz/mgmt/rtz vCluster syncer namespaces + adds guacamole + sandbox
+      # plane vCluster syncer namespaces + adds guacamole + sandbox
       # (de-vclustered to their own host namespaces).
       version: 1.0.30
       sourceRef:
