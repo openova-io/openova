@@ -2198,12 +2198,13 @@ checks:
 - id: PRD-G14
   title: 'Onboarding: a request is a row, an approval is a commit'
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: 'Onboarding: a request is a row, an approval is a commit'
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_fingate_portal.go
   delivered_by: PRD-703
 - id: SEC-G01
   title: Security check SEC-G01

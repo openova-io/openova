@@ -44,10 +44,28 @@ route:
     namespace: kube-system
     sectionName: ""
 
+# fingate-portal: the developer portal and the bank-admin screens, served at
+# fingate-portal.<the Organization's domain> through the Organization's HTTPS listener of the same
+# Gateway. A developer's request is a row of its database; only the bank admin's approval, a commit of
+# the Application's parameters through the platform's Application route, makes a partner.
+portal:
+  # The public OIDC client of the portal's sign-in; tokens must name it as their audience.
+  clientId: fingate-portal
+  # The https address of the sandbox the portal's trial calls; empty leaves the trial out.
+  trialURL: ""
+  # The https base address of the Sovereign console whose Application route the admin screens call,
+  # and the deployment id of this Sovereign there. Both or neither: with neither the admin screens
+  # answer 503 and the developer screens still run.
+  platformURL: ""
+  sovereign: ""
+
 resources:
   api:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 256Mi}
   registrar:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  portal:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 128Mi}

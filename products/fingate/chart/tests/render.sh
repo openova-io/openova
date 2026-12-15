@@ -1,23 +1,31 @@
 #!/usr/bin/env bash
 # bp-fingate chart test: bash products/fingate/chart/tests/render.sh <chart dir>
 #
-# U  The chart's defaults (nothing bound): the two ServiceAccounts alone.
+# U  The chart's defaults (nothing bound): the three ServiceAccounts alone, the portal's mounting
+#    no API token.
 # B  The values the application controller and the Organization write (ci/render-values.yaml,
 #    namespace default): every kind once as listed; the database binding's objects are the keys of
 #    the postgres v1 contract file in its order, each read from the binding's path; the serving
 #    certificate issued by pki-partner/issue/fingate-server for the public host and the Service's
 #    name under the role fingate-server; no Secret, no secretKeyRef, no secretObjects, no env, no
-#    Job, no ClusterRole and no NetworkPolicy; one ClusterIP Service on 8443 and 8081 that selects
-#    the API pods alone and no NodePort; the arguments of both processes; the registrar's Role is
-#    exactly REGISTRAR_ROLE, which products/fingate/internal/registrar/role_test.go holds equal to
-#    registrar.RoleRules(); the API's Role reads the definitions only; the TLS passthrough route of
-#    the public host to the Service's 8443. The public host is the hostname of the endpoint api in
-#    openova.endpoints (what the application controller passes): the route, the certificate and the
-#    definitions ConfigMap carry it even when definitions.host is left out.
+#    Job, no ClusterRole and no NetworkPolicy; two ClusterIP Services, x on 8443 and 8081 selecting
+#    the API pods alone and x-portal on 8081 selecting the portal pods alone, and no NodePort; the
+#    arguments of the three processes; the registrar's Role is exactly REGISTRAR_ROLE, which
+#    products/fingate/internal/registrar/role_test.go holds equal to registrar.RoleRules(); the
+#    API's Role reads the definitions only; the TLS passthrough route of the public host to the
+#    Service's 8443. The public host is the hostname of the endpoint api in openova.endpoints (what
+#    the application controller passes): the route, the certificate and the definitions ConfigMap
+#    carry it even when definitions.host is left out. The portal (B11): no API token, the bank-admin
+#    arguments only with platformURL and sovereign, the HTTP route of fingate-portal.<namespace>.<domain>
+#    by host name to the console Gateway, and the sign-in client bp-sso-bridge registers in the
+#    issuer's realm: public, PKCE, one redirect, PS256 access tokens naming the client as audience.
 # R  The render refuses an alias the Blueprint does not require, a wrong contract, a path or mount
 #    path elsewhere, an empty tag, an http or missing issuer, no endpoint api, an endpoint host that
-#    is not a name, a definitions.host other than the endpoint's and a host whose second label is
-#    not the namespace (the PKI role fingate-server issues for fingate.<namespace>.* only).
+#    is not a name, a definitions.host other than the endpoint's, a host whose second label is not
+#    the namespace (the PKI role fingate-server issues for fingate.<namespace>.* only), and for the
+#    portal a client id that is not one, an issuer naming no realm, a profile that is not a folder
+#    name, an http trial or platform address, platformURL or sovereign alone and a sovereign that is
+#    not a deployment id.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 CAPS=$CHART/../../../platform/_capabilities
@@ -37,13 +45,13 @@ refused() {  # refused <message> [helm flags]: the ci render with these flags fa
 
 echo "U  defaults"
 helm template x "$CHART" >"$TMP/off.yaml"
-check "U1 only the two ServiceAccounts render, each mounting an API token" \
-  test "$(q 'select(.kind == "ServiceAccount") | .metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | tr '\n' ' ')|$(kinds "$TMP/off.yaml")" = "fingate-api=true fingate-registrar=true |ServiceAccount ServiceAccount"
+check "U1 only the three ServiceAccounts render, the API's and the registrar's mounting an API token, the portal's none" \
+  test "$(q 'select(.kind == "ServiceAccount") | .metadata.name + "=" + (.automountServiceAccountToken | tostring)' "$TMP/off.yaml" | sort | tr '\n' ' ')|$(kinds "$TMP/off.yaml")" = "fingate-api=true fingate-portal=false fingate-registrar=true |ServiceAccount ServiceAccount ServiceAccount"
 
 echo "B  bound"
 helm template x "$CHART" -f "$CI" >"$TMP/on.yaml"
 check "B1 the kinds of one Application" \
-  test "$(kinds "$TMP/on.yaml")" = "ConfigMap Deployment Deployment Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service ServiceAccount ServiceAccount TLSRoute"
+  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment Deployment HTTPRoute Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount TLSRoute"
 want=$(yq '.spec.contracts[] | select(.version == "v1") | .keys[].name' "$CAPS/postgres.yaml" | tr '\n' ' ')
 q 'select(.kind == "SecretProviderClass" and .metadata.name == "x-db") | .spec.parameters.objects' "$TMP/on.yaml" >"$TMP/db.yaml"
 check "B2 db: the objects are the keys of postgres v1 in the contract file's order" \
@@ -57,30 +65,34 @@ check "B3 the serving certificate is asked under the role fingate-server, audien
   test "$(q 'select(.metadata.name == "x-tls") | .spec.provider + "/" + .spec.parameters.roleName + "/" + .spec.parameters.audience' "$TMP/on.yaml")" = "openbao/fingate-server/openbao"
 check "B4 no Secret, ClusterRole, ClusterRoleBinding, Job, CronJob, NetworkPolicy, env, secretKeyRef or secretObjects" \
   test "$(grep -c -E '^kind: (Secret|ClusterRole|ClusterRoleBinding|Job|CronJob|NetworkPolicy)$|secretKeyRef|secretObjects|^ *env:' "$TMP/on.yaml" || true)" = 0
-check "B5 one Service: ClusterIP, ports tls 8443 and authz 8081, no nodePort" \
-  test "$(q 'select(.kind == "Service") | .spec.type + " " + (.spec.ports | map(.name + ":" + (.port | tostring) + ":" + (has("nodePort") | tostring)) | join(","))' "$TMP/on.yaml")" = "ClusterIP tls:8443:false,authz:8081:false"
+check "B5 two ClusterIP Services: x on tls 8443 and authz 8081, x-portal on http 8081, each to its own named container port, no nodePort" \
+  test "$(q 'select(.kind == "Service") | .metadata.name + " " + .spec.type + " " + (.spec.ports | map(.name + ":" + (.port | tostring) + ":" + (.targetPort | tostring) + ":" + (has("nodePort") | tostring)) | join(","))' "$TMP/on.yaml" | sort | tr '\n' '|')" = "x ClusterIP tls:8443:tls:false,authz:8081:authz:false|x-portal ClusterIP http:8081:http:false|"
 check "B5 no NodePort anywhere" test "$(grep -c -E 'NodePort|nodePort' "$TMP/on.yaml" || true)" = 0
-sel=$(q 'select(.kind == "Service") | .spec.selector | to_entries | map(.key + "=" + .value) | join(",")' "$TMP/on.yaml")
+svc() { q "select(.kind == \"Service\" and .metadata.name == \"$1\") | .spec.selector | to_entries | map(.key + \"=\" + .value) | join(\",\")" "$TMP/on.yaml"; }
 pods() { q "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec.template.metadata.labels | to_entries | map(.key + \"=\" + .value) | join(\",\")" "$TMP/on.yaml"; }
-selects() { local l; l=",$1,"; for kv in ${sel//,/ }; do [[ $l == *",$kv,"* ]] || return 1; done; }
-skips() { ! selects "$1"; }
-check "B5 the Service selects the API pods" selects "$(pods x-api)"
-check "B5 the Service does not select the registrar pods" skips "$(pods x-registrar)"
-args() { q "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec.template.spec.containers[0] | .command[0] + \" \" + (.args | join(\" \"))" "$TMP/on.yaml"; }
+selects() { local l sel; sel=$(svc "$1"); l=",$(pods "$2"),"; [ -n "$sel" ] || return 1; for kv in ${sel//,/ }; do [[ $l == *",$kv,"* ]] || return 1; done; }
+skips() { ! selects "$@"; }
+check "B5 the Service x selects the API pods" selects x x-api
+check "B5 the Service x does not select the registrar pods" skips x x-registrar
+check "B5 the Service x does not select the portal pods" skips x x-portal
+check "B5 the Service x-portal selects the portal pods" selects x-portal x-portal
+check "B5 the Service x-portal does not select the API pods" skips x-portal x-api
+check "B5 the Service x-portal does not select the registrar pods" skips x-portal x-registrar
+args() { q "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec.template.spec.containers[0] | .command[0] + \" \" + (.args | join(\" \"))" "${2:-$TMP/on.yaml}"; }
 check "B6 fingate-api's arguments" \
   test "$(args x-api)" = "/fingate-api --listen=:8443 --authz-listen=:8081 --health-listen=:8080 --cert-file=/tls/tls.crt --key-file=/tls/tls.key --client-ca-file=/tls/ca.crt --ledger-ca-file=/tls/ca.crt --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --issuer=https://auth.t01.omani.works/realms/acme --jwks-url=https://auth.t01.omani.works/realms/acme/protocol/openid-connect/certs"
 check "B6 the registrar's arguments" \
   test "$(args x-registrar)" = "/fingate-registrar --health-listen=:8080 --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=fingate-registrar --openbao-token-file=/var/run/secrets/openbao/token"
 check "B6 each Deployment runs as its own ServiceAccount, Recreate, one replica" \
-  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.serviceAccountName + "/" + .spec.strategy.type + "/" + (.spec.replicas | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "fingate-api/Recreate/1 fingate-registrar/Recreate/1 "
-check "B6 the mounts: the API the binding and the certificate, the registrar the binding and its OpenBao token" \
-  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[0].volumeMounts | map(.name + "=" + .mountPath) | join(",")' "$TMP/on.yaml" | tr '\n' ' ')" = "binding-db=/bindings/db,tls=/tls binding-db=/bindings/db,openbao-token=/var/run/secrets/openbao "
+  test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + .spec.template.spec.serviceAccountName + "/" + .spec.strategy.type + "/" + (.spec.replicas | tostring)' "$TMP/on.yaml" | sort | tr '\n' ' ')" = "x-api:fingate-api/Recreate/1 x-portal:fingate-portal/Recreate/1 x-registrar:fingate-registrar/Recreate/1 "
+check "B6 the mounts: the API the binding and the certificate, the registrar the binding and its OpenBao token, the portal the binding alone" \
+  test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + (.spec.template.spec.containers[0].volumeMounts | map(.name + "=" + .mountPath) | join(","))' "$TMP/on.yaml" | sort | tr '\n' ' ')" = "x-api:binding-db=/bindings/db,tls=/tls x-portal:binding-db=/bindings/db x-registrar:binding-db=/bindings/db,openbao-token=/var/run/secrets/openbao "
 check "B6 the registrar's OpenBao token is a projected token of audience openbao" \
   test "$(q 'select(.metadata.name == "x-registrar") | .spec.template.spec.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring)' "$TMP/on.yaml")" = "openbao/600"
 check "B7 every container has /healthz liveness and /readyz readiness on port health" \
-  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port' "$TMP/on.yaml" | tr '\n' ' ')" = "/healthz/readyzhealth /healthz/readyzhealth "
-check "B7 both containers run as non-root, read-only root, no privilege escalation" \
-  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[0].securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "true/true/false true/true/false "
+  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port' "$TMP/on.yaml" | tr '\n' ' ')" = "/healthz/readyzhealth /healthz/readyzhealth /healthz/readyzhealth "
+check "B7 the three containers run as non-root, read-only root, no privilege escalation" \
+  test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[0].securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "true/true/false true/true/false true/true/false "
 check "B7 the API pods carry the label the authorisation fence admits Keycloak by" \
   test "$(q 'select(.metadata.name == "x-api") | .spec.template.metadata.labels."fingate.openova.io/listener"' "$TMP/on.yaml")" = "authz"
 check "B8 the registrar's Role is exactly registrar.RoleRules()" \
@@ -99,6 +111,36 @@ check "B10 the route passes the public host through to Service x on 8443 by the 
   test "$(q 'select(.kind == "TLSRoute") | .spec.hostnames[0] + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].namespace + "/" + (.spec.parentRefs[0] | has("sectionName") | tostring) + " " + .spec.rules[0].backendRefs[0].name + ":" + (.spec.rules[0].backendRefs[0].port | tostring)' "$TMP/on.yaml")" = "fingate.default.omani.homes cilium-gateway-console/kube-system/false x:8443"
 check "B10 route.parentRef.sectionName names the listener when set" \
   test "$(helm template x "$CHART" -f "$CI" --set route.parentRef.sectionName=console-tls-acme-fingate | yq ea '[select(.kind == "TLSRoute") | .spec.parentRefs[0].sectionName] | .[]')" = "console-tls-acme-fingate"
+PORTAL="/fingate-portal --listen=:8081 --health-listen=:8080 --database-dir=/bindings/db --profile-dir=/profiles/rw-4.0.0 --issuer=https://auth.t01.omani.works/realms/acme --jwks-url=https://auth.t01.omani.works/realms/acme/protocol/openid-connect/certs --client-id=fingate-portal"
+check "B11 the portal's arguments: no trial and no bank-admin screens unless given" test "$(args x-portal)" = "$PORTAL"
+helm template x "$CHART" -f "$CI" --set portal.trialURL=https://sandbox.t01.omani.works/ --set portal.platformURL=https://console.t01.omani.works/ --set portal.sovereign=d3adb33f --set openova.application.name=open-banking --set openova.application.namespace=default >"$TMP/adm.yaml"
+check "B11 trialURL, platformURL and sovereign add the trial and the Application route of openova.application" \
+  test "$(args x-portal "$TMP/adm.yaml")" = "$PORTAL --trial-url=https://sandbox.t01.omani.works/ --platform-url=https://console.t01.omani.works --sovereign=d3adb33f --application=open-banking --namespace=default"
+check "B11 without openova.application the Application is the release in its namespace" \
+  test "$(args x-portal <(helm template x "$CHART" -f "$CI" --set portal.platformURL=https://console.t01.omani.works --set portal.sovereign=d3adb33f))" = "$PORTAL --platform-url=https://console.t01.omani.works --sovereign=d3adb33f --application=x --namespace=default"
+check "B11 the portal's pods mount no API token" \
+  test "$(q 'select(.kind == "Deployment" and .metadata.name == "x-portal") | .spec.template.spec.automountServiceAccountToken' "$TMP/on.yaml")" = "false"
+route='select(.kind == "HTTPRoute") | .spec.hostnames[0] + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].namespace + "/" + (.spec.parentRefs[0] | has("sectionName") | tostring) + " " + .spec.rules[0].matches[0].path.type + ":" + .spec.rules[0].matches[0].path.value + " " + .spec.rules[0].backendRefs[0].name + ":" + (.spec.rules[0].backendRefs[0].port | tostring)'
+check "B11 the HTTP route of fingate-portal.default.omani.homes to x-portal on 8081 by the console gateway, by host name" \
+  test "$(q "$route" "$TMP/on.yaml")" = "fingate-portal.default.omani.homes cilium-gateway-console/kube-system/false PathPrefix:/ x-portal:8081"
+check "B11 the portal's route names no listener when route.parentRef.sectionName names the passthrough one" \
+  test "$(q "$route" <(helm template x "$CHART" -f "$CI" --set route.parentRef.sectionName=console-tls-acme-fingate))" = "fingate-portal.default.omani.homes cilium-gateway-console/kube-system/false PathPrefix:/ x-portal:8081"
+reg='select(.kind == "ConfigMap" and .metadata.name == "x-portal-sso-registration") | .metadata.labels."sso.openova.io/app-registration" + "/" + .metadata.labels."catalyst.openova.io/org-slug" + "/" + .data.realm'
+check "B11 the sign-in client is registered for bp-sso-bridge in the issuer's realm" test "$(q "$reg" "$TMP/on.yaml")" = "fingate-portal/acme/acme"
+q 'select(.metadata.name == "x-portal-sso-registration") | .data."client.json"' "$TMP/on.yaml" >"$TMP/client.json"
+check "B11 the client is public with the code flow alone" \
+  test "$(yq -p=json -oy '[.clientId, .publicClient, .standardFlowEnabled, .directAccessGrantsEnabled, .implicitFlowEnabled, .serviceAccountsEnabled] | map(tostring) | join(" ")' "$TMP/client.json")" = "fingate-portal true true false false false"
+check "B11 the client's one redirect is the portal's root and its one web origin the portal" \
+  test "$(yq -p=json -oy '(.redirectUris | join(",")) + " " + (.webOrigins | join(","))' "$TMP/client.json")" = "https://fingate-portal.default.omani.homes/ https://fingate-portal.default.omani.homes"
+check "B11 the client asks PKCE S256 and signs access tokens PS256" \
+  test "$(yq -p=json -oy '.attributes."pkce.code.challenge.method" + " " + .attributes."access.token.signed.response.alg"' "$TMP/client.json")" = "S256 PS256"
+check "B11 the access token carries the realm roles and the client as audience, the ID token not" \
+  test "$(yq -p=json -oy '(.defaultClientScopes | join(",")) + " " + (.protocolMappers | map(.protocolMapper + ":" + .config."included.client.audience" + ":" + .config."access.token.claim" + ":" + .config."id.token.claim") | join(","))' "$TMP/client.json")" = "web-origins,openid,profile,email,roles oidc-audience-mapper:fingate-portal:true:false"
+check "B11 with the endpoint host fingate.default.omani.rest, the portal's route and redirect follow it" \
+  test "$(q 'select(.kind == "HTTPRoute") | .spec.hostnames[0]' "$TMP/ep.yaml") $(q 'select(.metadata.name == "x-portal-sso-registration") | .data."client.json"' "$TMP/ep.yaml" | yq -p=json -oy '.redirectUris[0]')" = "fingate-portal.default.omani.rest https://fingate-portal.default.omani.rest/"
+helm template x "$CHART" -f "$CI" --set portal.clientId=acme-devs --set openova.identity.issuerURL=https://auth.t01.omani.works/realms/bank-two >"$TMP/cid.yaml"
+check "B11 portal.clientId and the issuer's realm name the client, its audience, its realm and the portal's arguments" \
+  test "$(q "$reg" "$TMP/cid.yaml") $(q 'select(.metadata.name == "x-portal-sso-registration") | .data."client.json"' "$TMP/cid.yaml" | yq -p=json -oy '.clientId + ":" + .protocolMappers[0].config."included.client.audience"') $(args x-portal "$TMP/cid.yaml" | tr ' ' '\n' | grep -E '^--(client-id|issuer)=' | tr '\n' ' ')" = "acme-devs/bank-two/bank-two acme-devs:acme-devs --issuer=https://auth.t01.omani.works/realms/bank-two --client-id=acme-devs "
 
 echo "R  refusals"
 check "R1 an alias the Blueprint does not require" refused "requires no alias cache" --set bindings.cache.capability=postgres
@@ -113,6 +155,16 @@ check "R7 an endpoint api without a hostname" refused "no public host: openova.e
 check "R7 an endpoint host that is not a name" refused 'the host "fingate default" of the endpoint api is not a host name' --set 'openova.endpoints[0].hostname=fingate default'
 check "R8 a definitions.host other than the endpoint's" refused 'definitions.host "fingate.default.omani.rest" differs from "fingate.default.omani.homes"' --set definitions.host=fingate.default.omani.rest
 check "R9 a host whose second label is not the namespace" refused 'the host "fingate.acme.omani.homes" is not fingate.default.<domain>' --set definitions.host= --set 'openova.endpoints[0].hostname=fingate.acme.omani.homes'
+check "R10 a portal client id that is not one" refused 'portal.clientId "Fingate_Portal" is not a client id' --set portal.clientId=Fingate_Portal
+check "R10 no portal client id" refused 'portal.clientId "" is not a client id' --set portal.clientId=
+check "R11 an issuer that names no realm" refused 'the issuer "https://auth.t01.omani.works" names no realm' --set openova.identity.issuerURL=https://auth.t01.omani.works
+check "R12 a profile that is not a folder of the image" refused 'definitions.profile "../rw" is not a profile of the image' --set definitions.profile=../rw
+check "R12 no profile" refused 'definitions.profile "" is not a profile of the image' --set definitions.profile=
+check "R13 an http trial address" refused 'portal.trialURL "http://sandbox.t01.omani.works" is not an https address' --set portal.trialURL=http://sandbox.t01.omani.works
+check "R14 platformURL alone" refused "portal.platformURL and portal.sovereign go together" --set portal.platformURL=https://console.t01.omani.works
+check "R14 sovereign alone" refused "portal.platformURL and portal.sovereign go together" --set portal.sovereign=d3adb33f
+check "R15 an http platform address" refused 'portal.platformURL "http://console.t01.omani.works" is not an https address' --set portal.platformURL=http://console.t01.omani.works --set portal.sovereign=d3adb33f
+check "R16 a sovereign that is not a deployment id" refused 'portal.sovereign "d3/adb" is not a deployment id' --set portal.platformURL=https://console.t01.omani.works --set portal.sovereign=d3/adb
 
 [ "$FAIL" = 0 ] || { echo "render: FAILED" >&2; exit 1; }
 echo "render: all checks passed"
