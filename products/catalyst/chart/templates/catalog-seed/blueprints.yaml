@@ -1627,6 +1627,27 @@ spec:
                         items:
                           type: string
                           enum: [accounts]
+      portal:
+        type: object
+        additionalProperties: false
+        description: The developer portal at fingate-portal.<the Organization's domain>. platformURL and sovereign together turn on the bank-admin screens.
+        properties:
+          clientId:
+            type: string
+            pattern: ^[a-z][a-z0-9-]{1,62}$
+            description: The portal's sign-in client in the Organization's realm.
+          trialURL:
+            type: string
+            pattern: ^https://[^\s]{1,2000}$
+            description: The sandbox the portal's trial calls; empty leaves the trial out.
+          platformURL:
+            type: string
+            pattern: ^https://[^\s]{1,2000}$
+            description: The Sovereign console whose Application route the bank admin's approval commits through.
+          sovereign:
+            type: string
+            pattern: ^[A-Za-z0-9-]{1,64}$
+            description: The deployment id the console holds this Sovereign under.
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

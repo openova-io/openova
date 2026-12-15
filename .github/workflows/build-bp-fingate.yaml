@@ -1,8 +1,9 @@
 name: Build bp-fingate
 
 # fingate (products/fingate): the open-banking product of one Organization
-# (docs/adr/0034-later-products-ai-hub-and-open-banking.md). One image carries its four commands:
-# bp-fingate (products/fingate/chart) runs fingate-api and fingate-registrar from it, and
+# (docs/adr/0034-later-products-ai-hub-and-open-banking.md). One image carries its five commands:
+# bp-fingate (products/fingate/chart) runs fingate-api, fingate-registrar and fingate-portal (its
+# browser code under products/fingate/ui is compiled in the image's first stage) from it, and
 # bp-fingate-sandbox (products/fingate-sandbox/chart) runs the sandbox ledger and, as its function
 # test, the ledger conformance kit. Every image that runs on OpenOva infra is built here from a
 # committed SHA (docs/PRINCIPLES.md #4a), with the flow of build-bp-cortex.yaml: Buildx, the shared
@@ -21,6 +22,7 @@ on:
       - 'products/fingate/conformance/**'
       - 'products/fingate/api/**'
       - 'products/fingate/profiles/**'
+      - 'products/fingate/ui/**'
       - 'products/fingate/go.mod'
       - 'products/fingate/go.sum'
       - 'products/fingate/Containerfile'
@@ -32,6 +34,7 @@ on:
       - 'products/fingate/conformance/**'
       - 'products/fingate/api/**'
       - 'products/fingate/profiles/**'
+      - 'products/fingate/ui/**'
       - 'products/fingate/go.mod'
       - 'products/fingate/go.sum'
       - 'products/fingate/Containerfile'
@@ -90,7 +93,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/openova-io/openova
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=fingate
-            org.opencontainers.image.description=Open banking API, partner registrar and sandbox ledger of one Organization
+            org.opencontainers.image.description=Open banking API, partner registrar, developer portal and sandbox ledger of one Organization
           # provenance=false: containerd 1.7.x on k3s cannot pull images that carry an attestation
           # manifest. The bill of materials is attested by the signing action below.
           provenance: false

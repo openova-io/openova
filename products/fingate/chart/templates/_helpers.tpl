@@ -82,6 +82,17 @@ hostnameTemplate fingate.<OrgDomain>). definitions.host, when given, must equal 
 {{- $host -}}
 {{- end }}
 
+{{- /*
+fingate.portalHost: the host of the developer portal, fingate-portal.<namespace>.<domain>, the
+public host with its first label fingate replaced. It lies under the Organization's own HTTPS
+listener of the Gateway, *.<namespace>.<domain>, and not under the passthrough listener of the
+public host.
+*/ -}}
+{{- define "fingate.portalHost" -}}
+{{- $host := include "fingate.host" . }}
+{{- if $host }}{{ printf "fingate-portal.%s" (trimPrefix "fingate." $host) }}{{ end -}}
+{{- end }}
+
 {{- /* fingate.labels: argument root, component. */ -}}
 {{- define "fingate.labels" -}}
 app.kubernetes.io/name: bp-fingate
