@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-15T01:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-15T01:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-15T00:45 | [#10636](https://github.com/openova-io/openova/pull/10636) | #7087 | docs(ledger): plan update |
 | 2026-12-14T23:57 | [#10632](https://github.com/openova-io/openova/pull/10632) | #7087 | docs(ledger): plan update |
+| 2026-12-15T01:38 | [#10631](https://github.com/openova-io/openova/pull/10631) | #10630 | feat(fingate): release the portal in the chart with check PR |
 | 2026-12-14T23:29 | [#10629](https://github.com/openova-io/openova/pull/10629) | #7087 | docs(ledger): plan update |
 | 2026-12-14T23:27 | [#10628](https://github.com/openova-io/openova/pull/10628) | #7087 | docs(ledger): plan update |
 | 2026-12-14T22:52 | [#10627](https://github.com/openova-io/openova/pull/10627) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T20:43 | [#10600](https://github.com/openova-io/openova/pull/10600) | #10597 | feat(compliance): count the access signals of each region on |
 | 2026-12-14T16:12 | [#10598](https://github.com/openova-io/openova/pull/10598) | #7087 | docs(ledger): plan update |
 | 2026-12-14T16:05 | [#10596](https://github.com/openova-io/openova/pull/10596) | #7087 | docs(ledger): plan update |
-| 2026-12-14T15:53 | [#10595](https://github.com/openova-io/openova/pull/10595) | #7087 | docs(ledger): plan update |
 
 ---
 
