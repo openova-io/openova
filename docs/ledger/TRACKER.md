@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T11:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-16T11:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10179](https://github.com/openova-io/openova/issues/10179) | CLD-151 Huawei plug-in chart; the route job leaves the shared network chart | Other |
 | [#10183](https://github.com/openova-io/openova/issues/10183) | SVC-330 Native PostgreSQL | Other |
 | [#10187](https://github.com/openova-io/openova/issues/10187) | AIP-228 Console pages: incident list, incident with timeline and actions, judgem | Other |
 | [#10197](https://github.com/openova-io/openova/issues/10197) | BSS-122 On a Sovereign the engine settles invoices from the wallet | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10649](https://github.com/openova-io/openova/issues/10649) | SOV-520 release-sync: closure first, then the local tag | Other |
 | [#10651](https://github.com/openova-io/openova/issues/10651) | MIG-124 Landing contract on the local pack | Other |
 | [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
+| [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
 
 ---
 
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T11:29 | [#10662](https://github.com/openova-io/openova/pull/10662) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:07 | [#10661](https://github.com/openova-io/openova/pull/10661) | #7087 | docs(ledger): plan update |
+| 2026-12-16T11:25 | [#10660](https://github.com/openova-io/openova/pull/10660) | #10644 | fix(vm-migration): the guest-boot proof of the worker image  |
 | 2026-12-16T10:45 | [#10659](https://github.com/openova-io/openova/pull/10659) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:57 | [#10658](https://github.com/openova-io/openova/pull/10658) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:40 | [#10655](https://github.com/openova-io/openova/pull/10655) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T21:41 | [#10621](https://github.com/openova-io/openova/pull/10621) | #7087 | docs(ledger): plan update |
 | 2026-12-14T21:37 | [#10620](https://github.com/openova-io/openova/pull/10620) | #7087 | docs(ledger): plan update |
 | 2026-12-14T21:16 | [#10619](https://github.com/openova-io/openova/pull/10619) | #7087 | docs(ledger): plan update |
-| 2026-12-16T07:08 | [#10618](https://github.com/openova-io/openova/pull/10618) | #10617 | feat(access): add the target kind web, a recorded browser pe |
-| 2026-12-14T20:26 | [#10616](https://github.com/openova-io/openova/pull/10616) | #7087 | docs(ledger): plan update |
 
 ---
 
