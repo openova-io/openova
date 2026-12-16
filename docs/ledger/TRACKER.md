@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T13:15:04Z` |
+| Last refreshed | `2026-12-16T13:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10207](https://github.com/openova-io/openova/issues/10207) | AIP-242 Investigator | Other |
-| [#10210](https://github.com/openova-io/openova/issues/10210) | PRD-506 Gate checks for slice B1 | Other |
 | [#10214](https://github.com/openova-io/openova/issues/10214) | NET-184 A load balancer per region | Other |
 | [#10219](https://github.com/openova-io/openova/issues/10219) | SVC-300 Catalogue choices on the Sovereign kind and the admin screen | Other |
 | [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
 | [#10677](https://github.com/openova-io/openova/issues/10677) | MIG-120 Package landing: the landing Workspace in Go | Other |
 | [#10680](https://github.com/openova-io/openova/issues/10680) | SOV-250 registry-pivot only removes the origin endpoint | Other |
+| [#10682](https://github.com/openova-io/openova/issues/10682) | PRD-605 Outbox relay and the events operations | Other |
+| [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
+| 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:44 | [#10676](https://github.com/openova-io/openova/pull/10676) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:34 | [#10675](https://github.com/openova-io/openova/pull/10675) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-15T10:41 | [#10638](https://github.com/openova-io/openova/pull/10638) | #7087 | docs(ledger): plan update |
 | 2026-12-15T10:29 | [#10637](https://github.com/openova-io/openova/pull/10637) | #7087 | docs(ledger): plan update |
 | 2026-12-15T00:45 | [#10636](https://github.com/openova-io/openova/pull/10636) | #7087 | docs(ledger): plan update |
-| 2026-12-16T11:42 | [#10634](https://github.com/openova-io/openova/pull/10634) | #10633 | feat(catalyst-api): mothership mode reads its own variables  |
-| 2026-12-14T23:57 | [#10632](https://github.com/openova-io/openova/pull/10632) | #7087 | docs(ledger): plan update |
 
 ---
 
