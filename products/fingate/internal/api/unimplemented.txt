@@ -2,11 +2,6 @@ confirmation-funds DELETE /funds-confirmation-consents/{ConsentId}
 confirmation-funds GET /funds-confirmation-consents/{ConsentId}
 confirmation-funds POST /funds-confirmation-consents
 confirmation-funds POST /funds-confirmations
-events DELETE /event-subscriptions/{EventSubscriptionId}
-events GET /event-subscriptions
-events POST /event-subscriptions
-events POST /events
-events PUT /event-subscriptions/{EventSubscriptionId}
 vrp DELETE /domestic-vrp-consents/{ConsentId}
 vrp GET /domestic-vrp-consents/{ConsentId}
 vrp GET /domestic-vrps/{DomesticVRPId}

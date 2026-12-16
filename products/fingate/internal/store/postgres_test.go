@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/openova-io/openova/products/fingate/internal/consent"
 	"github.com/openova-io/openova/products/fingate/internal/store"
@@ -88,8 +89,118 @@ func TestPostgresPassesThePaymentsPortTests(t *testing.T) {
 	storetest.RunPayments(t, func(t *testing.T, now func() time.Time) storetest.PaymentStore { return openPostgres(t, now) })
 }
 
-// The migrations create the two consent tables, the idempotency keys, the payments and the record
-// of migrations, nothing else, and a second start applies nothing again.
+func TestPostgresPassesTheOutboxPortTests(t *testing.T) {
+	if os.Getenv(DatabaseEnv) == "" {
+		t.Skipf("%s is not set: this test needs a PostgreSQL database", DatabaseEnv)
+	}
+	storetest.RunOutbox(t, func(t *testing.T, now func() time.Time) storetest.OutboxStore { return openPostgres(t, now) })
+}
+
+// The table of deliveries keeps a delivered or a cancelled delivery in its state whatever writes
+// it, while the portal's replay may put a dead delivery back to pending. A replayed delivery of a
+// partner without a callback address is not pushed, and a deletion of the subscription cancels a
+// dead delivery too.
+func TestPostgresDeliveryKeepsAFinalState(t *testing.T) {
+	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	now := t0
+	set := func(d time.Duration) { mu.Lock(); defer mu.Unlock(); now = t0.Add(d) }
+	u := schemaURL(t)
+	ctx := context.Background()
+	s, err := store.OpenPostgres(ctx, u, func() time.Time { mu.Lock(); defer mu.Unlock(); return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	conn, err := pgx.Connect(ctx, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	const client, callback = "acme-pay.wallet", "https://tpp.example/open-banking/v4.0"
+	sub := store.Subscription{ID: "s1", ClientID: client, CallbackURL: callback, Version: "4.0"}
+	if _, err := s.Subscribe(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"c1", "c2", "c3"} {
+		if _, err := s.Create(ctx, store.Consent{ID: id, Family: consent.AccountAccess, ClientID: client, Request: []byte(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Authorise(ctx, id, "cust-1", []string{"acc-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds, err := s.Claim(ctx, time.Minute, 10)
+	if err != nil || len(ds) != 3 {
+		t.Fatalf("claimed %+v, %v, want three deliveries", ds, err)
+	}
+	state := func(id int64) string {
+		t.Helper()
+		var st string
+		if err := conn.QueryRow(ctx, `SELECT state FROM delivery WHERE id = $1`, id).Scan(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	replay := func(id int64) error {
+		_, err := conn.Exec(ctx, `UPDATE delivery SET state = 'pending', next_at = $2, lease = NULL WHERE id = $1`, id, t0)
+		return err
+	}
+	refused := func(id int64) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		if err := replay(id); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatalf("a %s delivery was put back to pending: %v", state(id), err)
+		}
+	}
+	if err := s.Delivered(ctx, ds[0], 200); err != nil {
+		t.Fatal(err)
+	}
+	refused(ds[0].ID)
+	if err := s.Failed(ctx, ds[1], 500, 0); err != nil {
+		t.Fatal(err)
+	}
+	sub.CallbackURL = ""
+	if _, err := s.ChangeSubscription(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(ds[2].ID); got != "cancelled" {
+		t.Fatalf("the pending delivery is %s after the callback address was removed", got)
+	}
+	refused(ds[2].ID)
+	if got := state(ds[1].ID); got != "dead" {
+		t.Fatalf("the failed delivery is %s, want dead", got)
+	}
+	if err := replay(ds[1].ID); err != nil {
+		t.Fatalf("the replay of a dead delivery: %v", err)
+	}
+	set(time.Hour)
+	if got, err := s.Claim(ctx, time.Minute, 10); err != nil || len(got) != 0 {
+		t.Fatalf("claimed %+v, %v without a callback address", got, err)
+	}
+	sub.CallbackURL = callback
+	if _, err := s.ChangeSubscription(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Claim(ctx, time.Minute, 10)
+	if err != nil || len(again) != 1 || again[0].ID != ds[1].ID || again[0].Attempt != 1 {
+		t.Fatalf("claimed %+v, %v, want the replayed delivery %d", again, err, ds[1].ID)
+	}
+	if err := s.Failed(ctx, again[0], 500, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unsubscribe(ctx, client, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(ds[1].ID); got != "cancelled" {
+		t.Fatalf("the dead delivery is %s after the subscription was deleted, want cancelled", got)
+	}
+	refused(ds[1].ID)
+}
+
+// The migrations create the two consent tables, the idempotency keys, the payments, the outbox
+// with its deliveries and the event subscriptions, and the record of migrations, nothing else,
+// and a second start applies nothing again.
 func TestPostgresMigrationsCreateOnlyTheirTables(t *testing.T) {
 	u := schemaURL(t)
 	ctx := context.Background()
@@ -111,7 +222,8 @@ func TestPostgresMigrationsCreateOnlyTheirTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"consent", "consent_history", "idempotency", "payment", "schema_migrations"}; !slices.Equal(tables, want) {
+	if want := []string{"consent", "consent_history", "delivery", "event_subscription", "idempotency", "outbox", "payment",
+		"schema_migrations"}; !slices.Equal(tables, want) {
 		t.Fatalf("tables %v, want %v", tables, want)
 	}
 	rows, _ = conn.Query(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
@@ -123,8 +235,8 @@ func TestPostgresMigrationsCreateOnlyTheirTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(applied, want) || !slices.Equal(want, []int{1, 2}) {
-		t.Fatalf("applied %v, the package holds %v, want [1 2]", applied, want)
+	if !slices.Equal(applied, want) || !slices.Equal(want, []int{1, 2, 3}) {
+		t.Fatalf("applied %v, the package holds %v, want [1 2 3]", applied, want)
 	}
 }
 

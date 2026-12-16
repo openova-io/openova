@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openova-io/openova/products/fingate/internal/sandbox"
 	"github.com/openova-io/openova/products/fingate/internal/token"
 )
 
@@ -26,10 +25,10 @@ func concrete(op Operation) string {
 // a token with 401 and the challenge. Each route the server serves also refuses a verified
 // token that carries no certificate binding (rule T6), which only the full token check on the
 // route itself can do. Each route it does not serve answers notImplementedStatus once the
-// token is verified, and never reaches an operation. The accounts and payments families, the
-// served ones, are released and offered, so that each served route reaches its token check.
+// token is verified, and never reaches an operation. The accounts, payments and events families,
+// the served ones, are released and offered, so that each served route reaches its token check.
 func TestEveryRouteAuthenticated(t *testing.T) {
-	f := newPIS(t, sandbox.New())
+	f, _ := newEvents(t)
 	if len(unrouted) != 0 {
 		t.Fatalf("unrouted paths: %v", unrouted)
 	}

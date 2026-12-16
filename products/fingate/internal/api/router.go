@@ -87,6 +87,9 @@ type Config struct {
 	TrustAnchor   string         // the tan of the bank's signatures and of the partners'
 	// PartnerKeys reads the key set document at the jwksUri of a partner application.
 	PartnerKeys func(ctx context.Context, uri string) ([]byte, error)
+	// Outbox keeps the events and the event subscriptions. The event operations answer 503 while
+	// Outbox, Signer or PartnerKeys is nil, or SigningIssuer or TrustAnchor is empty.
+	Outbox store.Outbox
 }
 
 // Operation is one route of the server.
@@ -111,7 +114,6 @@ type (
 	fundsPending struct {
 		confirmationfunds.ServerInterface
 	}
-	eventsPending struct{ events.ServerInterface }
 )
 
 // Server is the resource server. It is an http.Handler for every path under the profile's basePath.
@@ -212,8 +214,9 @@ func New(cfg Config) (*Server, error) {
 			confirmationfunds.HandlerWithOptions(fundsPending{}, confirmationfunds.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
 				Middlewares: []confirmationfunds.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
 		case "events":
-			events.HandlerWithOptions(eventsPending{}, events.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
-				Middlewares: []events.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
+			ev := &eventsAPI{s: s}
+			events.HandlerWithOptions(ev, events.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+				Middlewares: []events.MiddlewareFunc{s.check}, ErrorHandlerFunc: ev.badParam})
 		}
 		mounted[d.API] = true
 	}
@@ -275,6 +278,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if op == nil {
 		s.mux.ServeHTTP(w, r) // no route: the router answers 404 or 405
 		return
+	}
+	if op.API == "events" {
+		w = &charsetWriter{ResponseWriter: w}
 	}
 	defs := s.cfg.Definitions.Current()
 	if defs == nil {
