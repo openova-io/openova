@@ -5,7 +5,7 @@ metadata:
   annotations:
     catalyst.openova.io/provider: huawei
 spec:
-  version: 1.0.33
+  version: 1.0.34
   card:
     title: Huawei cloud controller
     summary: |
