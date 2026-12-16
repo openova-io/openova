@@ -20233,6 +20233,7 @@ packages:
   - platform/kyverno-policies/chart/tests/bootstrap-window.sh
   - platform/kyverno-policies/chart/tests/image-verification-render.sh
   - platform/kyverno-policies/chart/values.yaml
+  - products/chargeback/chart/tests/kyverno-policies.sh
   - products/chargeback/docrender/chart/tests/kyverno-policies.sh
   - tests/acceptance/sovereign/internal/suite/check_policy_window.go
   - tests/acceptance/sovereign/internal/suite/check_policy_window_test.go
