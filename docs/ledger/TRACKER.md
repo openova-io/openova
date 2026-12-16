@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T11:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-16T11:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T11:07 | [#10661](https://github.com/openova-io/openova/pull/10661) | #7087 | docs(ledger): plan update |
 | 2026-12-16T10:45 | [#10659](https://github.com/openova-io/openova/pull/10659) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:57 | [#10658](https://github.com/openova-io/openova/pull/10658) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:40 | [#10655](https://github.com/openova-io/openova/pull/10655) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T21:16 | [#10619](https://github.com/openova-io/openova/pull/10619) | #7087 | docs(ledger): plan update |
 | 2026-12-16T07:08 | [#10618](https://github.com/openova-io/openova/pull/10618) | #10617 | feat(access): add the target kind web, a recorded browser pe |
 | 2026-12-14T20:26 | [#10616](https://github.com/openova-io/openova/pull/10616) | #7087 | docs(ledger): plan update |
-| 2026-12-14T19:55 | [#10615](https://github.com/openova-io/openova/pull/10615) | #7087 | docs(ledger): plan update |
 
 ---
 
