@@ -478,6 +478,7 @@ func TestSessionEnd_Conditions(t *testing.T) {
 		{"nothing", func(*sessRig) {}, accessv1.PhaseStarting, ""},
 		{"the agent is ready", report(func(s *broker.Signal) { s.Ready, s.CredentialID = true, "1a:2b" }), accessv1.PhaseActive, ""},
 		{"the agent closed", report(func(s *broker.Signal) { s.Closed, s.Reason = true, "user" }), accessv1.PhaseClosing, "user"},
+		{"the sign-in failed before ready", report(func(s *broker.Signal) { s.Closed, s.Reason = true, accessv1.EndSignInFailed }), accessv1.PhaseClosing, "sign-in-failed"},
 		{"notAfter passed", func(g *sessRig) { g.now = t0.Add(30 * time.Minute) }, accessv1.PhaseClosing, "expired"},
 		{"the grant was suspended", grantPhase(accessv1.PhaseSuspended), accessv1.PhaseClosing, "grant-suspended"},
 		{"the grant expired", grantPhase(accessv1.PhaseExpired), accessv1.PhaseClosing, "expired"},
@@ -661,7 +662,8 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 	cases := map[string]func(*sessRig){"user": report("user"), "idle": report("idle"), "credential-expired": report("credential-expired"),
 		"recording-failed": report("recording-failed"), "recording-volume-full": report("recording-volume-full"), "review": report("review"),
 		"pooler-ended": report("pooler-ended"), "tool-ended": report("tool-ended"), "browser-ended": report("browser-ended"),
-		"expired": func(g *sessRig) { g.now = t0.Add(30 * time.Minute) },
+		"sign-in-failed": report("sign-in-failed"),
+		"expired":        func(g *sessRig) { g.now = t0.Add(30 * time.Minute) },
 		"grant-suspended": func(g *sessRig) {
 			g.update(t, &accessv1.AccessGrant{}, types.NamespacedName{Namespace: "acme", Name: "g"}, func(o client.Object) {
 				o.(*accessv1.AccessGrant).Status.Phase = accessv1.PhaseSuspended

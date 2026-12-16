@@ -66,6 +66,10 @@
           "/usr/bin/xinit"
         ],
         "args": [
+          "/usr/local/bin/access-browser-launcher",
+          "-socket=/tmp/fill/fill.sock",
+          "-policy=/etc/access-browser/session.json",
+          "-managed=/tmp/policies",
           "/usr/lib/chromium/chromium",
           "--no-sandbox",
           "--disable-gpu",

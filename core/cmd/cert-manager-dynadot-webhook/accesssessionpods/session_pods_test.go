@@ -656,6 +656,20 @@ func rows(t *testing.T) []row {
 		})), sayCaps},
 		row{"the browser's image changed on a running web pod", update("", admin, wb, func(p *corev1.Pod) { container(p, "browser").Image = agentImage }), sayRunning},
 	)
+	// A web target with a sign-in (ACC-212): the agent also mounts tmp
+	// read-only at /run/browser, where the launcher of the browser container
+	// offers its one socket; that container still mounts tmp at /tmp alone.
+	si := signedIn(wb)
+	out = append(out,
+		row{"the web shape with a sign-in, the agent mounting tmp at /run/browser", create(controller, si), ""},
+		row{"the launcher's container of a sign-in mounts tmp at /run/browser in place of /tmp", create(controller, edit(si, func(p *corev1.Pod) {
+			container(p, "browser").VolumeMounts[0].MountPath = "/run/browser"
+		})), sayBrowserTmp},
+		row{"the launcher's container of a sign-in also mounts tmp at /run/browser", create(controller, edit(si, func(p *corev1.Pod) {
+			c := container(p, "browser")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "tmp", MountPath: "/run/browser", ReadOnly: true})
+		})), sayBrowserTmp},
+	)
 	for _, src := range []string{"serviceAccountToken", "secret", "configMap", "clusterTrustBundle"} {
 		proj := map[string]corev1.VolumeProjection{
 			"serviceAccountToken": {ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}},
@@ -791,17 +805,31 @@ func TestSessionPodsEvaluates(t *testing.T) {
 
 // TestBrowserMountingCreds: the browser of a pod of kind web that mounts the
 // credential volume is refused by both rules, the one of creds and the one of
-// the browser's mounts (ACC-211).
+// the browser's mounts (ACC-211); so is the launcher's container of a sign-in,
+// whose credential the agent alone mounts (ACC-212).
 func TestBrowserMountingCreds(t *testing.T) {
 	pol, _ := render(t)
-	req := create(controller, edit(storedWeb(t), func(p *corev1.Pod) {
-		c := container(p, "browser")
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
-	}))
-	got, err := refusals(t, compile(pol, true), req)
-	if want := []string{sayCredsMount, sayBrowserTmp}; err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("the browser mounting creds is refused by %q (%v), want %q", got, err, want)
+	for name, wb := range map[string]*corev1.Pod{"the browser": storedWeb(t), "the launcher's container of a sign-in": signedIn(storedWeb(t))} {
+		req := create(controller, edit(wb, func(p *corev1.Pod) {
+			c := container(p, "browser")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
+		}))
+		got, err := refusals(t, compile(pol, true), req)
+		if want := []string{sayCredsMount, sayBrowserTmp}; err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s mounting creds is refused by %q (%v), want %q", name, got, err, want)
+		}
 	}
+}
+
+// signedIn is the web shape of a target with a sign-in (ACC-212): the agent
+// also mounts tmp read-only at /run/browser. TestWebSignInPodShape in the
+// access controller holds the pod it builds to this shape; the browser's
+// arguments differ too, and the policy reads none.
+func signedIn(wb *corev1.Pod) *corev1.Pod {
+	return edit(wb, func(p *corev1.Pod) {
+		c := container(p, "agent")
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "tmp", MountPath: "/run/browser", ReadOnly: true})
+	})
 }
 
 // TestSessionPodsMatches: the API server's matcher sends to the policy every

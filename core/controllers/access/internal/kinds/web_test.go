@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -36,8 +38,8 @@ func webTarget(w accessv1.WebTarget) *accessv1.AccessTarget {
 // the plan of an address and its allowed hosts, one per line: the workflow
 // build-access-session-agent starts the image access-browser with them, so its
 // smoke step runs the plan's arguments and holds no copy of them.
-func browserArgs(w io.Writer, url string, hosts []string) error {
-	p, err := (web{}).Plan(webTarget(accessv1.WebTarget{URL: url, AllowedHosts: hosts}), sshSession(""), HostPod{}, webEnv)
+func browserArgs(w io.Writer, address string, hosts []string, f *accessv1.WebSignIn) error {
+	p, err := (web{}).Plan(webTarget(accessv1.WebTarget{URL: address, AllowedHosts: hosts, SignIn: f}), sshSession(""), HostPod{}, webEnv)
 	if err != nil {
 		return err
 	}
@@ -50,20 +52,105 @@ func browserArgs(w io.Writer, url string, hosts []string) error {
 	return nil
 }
 
+// The values the image job's fill proof signs in with: the page of proofPage
+// takes these two alone, and the agent's webfill package holds the same two
+// (TestProof): keep the two in step.
+const (
+	proofName   = `fill-"user"`
+	proofSecond = `p'w</b>`
+)
+
+// proofPage writes the two values of the fill proof to the folder dir, as the
+// files username and password, and returns the argument list args with the
+// target's address replaced by a page of one form: the fields #u and #p and
+// the button #s, which removes the form only when the two fields hold the two
+// values. The image job starts the browser with this list, so its fill lands
+// only when the values arrived in the page as they are.
+func proofPage(dir, address string, args []byte) ([]byte, error) {
+	name, err := json.Marshal(proofName)
+	if err != nil {
+		return nil, err
+	}
+	second, err := json.Marshal(proofSecond)
+	if err != nil {
+		return nil, err
+	}
+	page := `<!doctype html><title>sign-in</title>` +
+		`<form id="f"><input id="u"><input id="p" type="password"><button id="s" type="button">Sign in</button></form>` +
+		`<script>document.getElementById("s").addEventListener("click", function () {` +
+		` if (document.getElementById("u").value === ` + string(name) + ` && document.getElementById("p").value === ` + string(second) + `) {` +
+		` document.getElementById("f").remove(); const ok = document.createElement("p"); ok.id = "ok"; ok.textContent = "signed in"; document.body.append(ok); } });</script>`
+	lines := strings.Split(strings.TrimSuffix(string(args), "\n"), "\n")
+	i := slices.Index(lines, address)
+	if i < 0 {
+		return nil, fmt.Errorf("the arguments do not hold the address %s", address)
+	}
+	lines[i] = "data:text/html;charset=utf-8," + url.PathEscape(page)
+	for file, v := range map[string]string{"username": proofName, "password": proofSecond} {
+		err := os.WriteFile(filepath.Join(dir, file), []byte(v+"\n"), 0o644) // #nosec G306 -- the proof's two test values, read by the test binary as the browser's user, another uid than the job's
+		if err != nil {
+			return nil, err
+		}
+	}
+	return []byte(strings.Join(lines, "\n") + "\n"), nil
+}
+
+// TestProofPage: the page takes the two values as data of its script, and the
+// address of the target is gone from the list.
+func TestProofPage(t *testing.T) {
+	dir := t.TempDir()
+	args := []byte("/usr/bin/xinit\nhttps://app.acme.example/start\n--\n")
+	got, err := proofPage(dir, "https://app.acme.example/start", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
+	if len(lines) != 3 || lines[0] != "/usr/bin/xinit" || lines[2] != "--" || !strings.HasPrefix(lines[1], "data:text/html;charset=utf-8,") {
+		t.Fatalf("the list = %q", lines)
+	}
+	page, err := url.PathUnescape(strings.TrimPrefix(lines[1], "data:text/html;charset=utf-8,"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`=== "fill-\"user\""`, `=== "p'w\u003c/b\u003e"`, `id="u"`, `id="p"`, `id="s"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not hold %s:\n%s", want, page)
+		}
+	}
+	if strings.Contains(lines[1], "#") || strings.Contains(page, proofSecond) {
+		t.Errorf("the page splices a value into its markup or holds a fragment: %s", lines[1])
+	}
+	for file, want := range map[string]string{"username": proofName, "password": proofSecond} {
+		if b, err := os.ReadFile(filepath.Clean(filepath.Join(dir, file))); err != nil || string(b) != want+"\n" {
+			t.Errorf("the file %s = %q, %v", file, b, err)
+		}
+	}
+	if _, err := proofPage(dir, "https://other.example/", args); err == nil {
+		t.Error("a list without the address passed")
+	}
+}
+
 // TestBrowserArgs holds the printed list equal to the plan's command and
 // arguments. With ACCESS_WEB_ARGS set it prints the list of the address
 // ACCESS_WEB_URL and the comma-separated hosts ACCESS_WEB_HOSTS to that file,
-// which the workflow's smoke step passes to the browser.
+// which the workflow's smoke step passes to the browser; with ACCESS_WEB_SIGNIN
+// set too, the list of a target with the sign-in signIn, which the fill proof
+// runs, and with ACCESS_WEB_PROOF the folder of proofPage, whose page replaces
+// the address.
 func TestBrowserArgs(t *testing.T) {
-	url, hosts, out := "https://app.acme.example/start", []string{"app.acme.example", "cdn.acme.example"}, os.Getenv("ACCESS_WEB_ARGS")
+	address, hosts, out := "https://app.acme.example/start", []string{"app.acme.example", "cdn.acme.example"}, os.Getenv("ACCESS_WEB_ARGS")
+	f := signIn()
 	if out != "" {
-		url, hosts = os.Getenv("ACCESS_WEB_URL"), strings.Split(os.Getenv("ACCESS_WEB_HOSTS"), ",")
+		address, hosts = os.Getenv("ACCESS_WEB_URL"), strings.Split(os.Getenv("ACCESS_WEB_HOSTS"), ",")
+		if os.Getenv("ACCESS_WEB_SIGNIN") == "" {
+			f = nil
+		}
 	}
 	var b bytes.Buffer
-	if err := browserArgs(&b, url, hosts); err != nil {
+	if err := browserArgs(&b, address, hosts, f); err != nil {
 		t.Fatal(err)
 	}
-	p, err := (web{}).Plan(webTarget(accessv1.WebTarget{URL: url, AllowedHosts: hosts}), sshSession(""), HostPod{}, webEnv)
+	p, err := (web{}).Plan(webTarget(accessv1.WebTarget{URL: address, AllowedHosts: hosts, SignIn: f}), sshSession(""), HostPod{}, webEnv)
 	if err != nil || len(p.Extra) != 1 {
 		t.Fatalf("the plan: %v, %d extra containers", err, len(p.Extra))
 	}
@@ -72,7 +159,13 @@ func TestBrowserArgs(t *testing.T) {
 		t.Fatalf("printed\n%q\nthe plan's\n%q", got, want)
 	}
 	if out != "" {
-		if err := os.WriteFile(out, b.Bytes(), 0o600); err != nil {
+		data := b.Bytes()
+		if dir := os.Getenv("ACCESS_WEB_PROOF"); dir != "" {
+			if data, err = proofPage(dir, address, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(out, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -265,7 +358,8 @@ func TestWebPlanOfAService(t *testing.T) {
 func TestWebPlan(t *testing.T) {
 	block := accessv1.WebTarget{URL: "https://app.acme.example/login", AllowedHosts: []string{"app.acme.example", "sso.acme.example"}}
 	browser := corev1.Container{Name: "browser", Image: "r/access-browser@sha256:ee", Command: []string{"/usr/bin/xinit"},
-		Args: []string{"/usr/lib/chromium/chromium",
+		Args: []string{"/usr/local/bin/access-browser-launcher", "-socket=/tmp/fill/fill.sock", "-policy=/etc/access-browser/session.json", "-managed=/tmp/policies",
+			"/usr/lib/chromium/chromium",
 			"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-quic", "--disable-background-networking",
 			"--kiosk", "--no-first-run", "--no-default-browser-check", "--window-position=0,0", "--window-size=1280,800",
 			"--user-data-dir=/tmp/browser", "--disk-cache-size=67108864",
@@ -316,6 +410,112 @@ func TestWebPlan(t *testing.T) {
 			t.Errorf("%s: the plan is\n%+v\nwant\n%+v", c.name, p, want)
 		case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
 			t.Errorf("%s: the error is %v, want one containing %q", c.name, err, c.err)
+		}
+	}
+}
+
+// signIn is a sign-in on the account of namespace acme.
+func signIn() *accessv1.WebSignIn {
+	return &accessv1.WebSignIn{UsernameSelector: "#user", PasswordSelector: "#pass", SubmitSelector: "form button",
+		CredentialPath: "mounted/data/acme/shared/app1"}
+}
+
+// TestWebSignInValidate: the selectors are one to 512 characters with no
+// control character, the success selector may be unset, and the account is a
+// path of the target's own namespace; a selector of quotes and script is text
+// like any other, since the agent hands it to the page as data.
+func TestWebSignInValidate(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*accessv1.WebSignIn)
+		want string // the field in error, "" when none
+	}{
+		{"a sign-in", func(*accessv1.WebSignIn) {}, ""},
+		{"a success selector", func(f *accessv1.WebSignIn) { f.SuccessSelector = "#welcome" }, ""},
+		{"quotes and script in a selector", func(f *accessv1.WebSignIn) { f.UsernameSelector = `input[name="u'"]');alert(1)//` }, ""},
+		{"a selector of 512 characters", func(f *accessv1.WebSignIn) { f.SubmitSelector = strings.Repeat("é", 512) }, ""},
+		{"the session role's own data", func(f *accessv1.WebSignIn) { f.CredentialPath = "mounted/data/acme/sa/access-session/app1/admin" }, ""},
+		{"no user selector", func(f *accessv1.WebSignIn) { f.UsernameSelector = "" }, "spec.web.signIn.usernameSelector"},
+		{"no password selector", func(f *accessv1.WebSignIn) { f.PasswordSelector = "" }, "spec.web.signIn.passwordSelector"},
+		{"a selector of 513 characters", func(f *accessv1.WebSignIn) { f.SubmitSelector = strings.Repeat("a", 513) }, "spec.web.signIn.submitSelector"},
+		{"a new line in a selector", func(f *accessv1.WebSignIn) { f.PasswordSelector = "#pass\n" }, "spec.web.signIn.passwordSelector"},
+		{"a C1 control in the success selector", func(f *accessv1.WebSignIn) { f.SuccessSelector = "#ok\u0085" }, "spec.web.signIn.successSelector"},
+		{"no account", func(f *accessv1.WebSignIn) { f.CredentialPath = "" }, "spec.web.signIn.credentialPath"},
+		{"an account of another namespace", func(f *accessv1.WebSignIn) { f.CredentialPath = "mounted/data/other/shared/app1" }, "spec.web.signIn.credentialPath"},
+		{"an account of another role", func(f *accessv1.WebSignIn) { f.CredentialPath = "mounted/data/acme/sa/admin/app1" }, "spec.web.signIn.credentialPath"},
+		{"an account up a folder", func(f *accessv1.WebSignIn) { f.CredentialPath = "mounted/data/acme/shared/../x" }, "spec.web.signIn.credentialPath"},
+		{"an account off the mount", func(f *accessv1.WebSignIn) { f.CredentialPath = "sys/policy/acme" }, "spec.web.signIn.credentialPath"},
+	}
+	for _, c := range cases {
+		f := signIn()
+		c.edit(f)
+		errs := (web{}).Validate(webTarget(accessv1.WebTarget{URL: "https://app.acme.example/", AllowedHosts: []string{"app.acme.example"}, SignIn: f}))
+		var got string
+		for _, e := range errs {
+			got += e.Field
+		}
+		if got != c.want {
+			t.Errorf("%s: the fields in error are %q, want %q (%v)", c.name, got, c.want, errs)
+		}
+	}
+}
+
+// TestWebSignInPlan: a sign-in adds the two values of its account, which the
+// agent alone mounts, the launcher's -fill, the fill the agent's configuration
+// carries and the agent's read-only mount of /tmp at FillMount; the browser
+// still mounts /tmp alone and no argument of any plan opens a debugging port or
+// lets an origin reach one.
+func TestWebSignInPlan(t *testing.T) {
+	w := accessv1.WebTarget{URL: "https://app.acme.example/", AllowedHosts: []string{"app.acme.example"}, SignIn: signIn()}
+	w.SignIn.SuccessSelector = `a[href="/out"]`
+	s := sshSession("")
+	p, err := (web{}).Plan(webTarget(w), s, HostPod{}, webEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantObjects := []Object{{Name: "web-accessor", Path: "auth/token/lookup-self", Method: "GET", Key: "accessor"},
+		{Name: "web-username", Path: "mounted/data/acme/shared/app1", Method: "GET", Key: "username"},
+		{Name: "web-password", Path: "mounted/data/acme/shared/app1", Method: "GET", Key: "password"}}
+	wantFill := &Fill{UsernameSelector: "#user", PasswordSelector: "#pass", SubmitSelector: "form button", SuccessSelector: `a[href="/out"]`,
+		UsernameFile: "web-username", PasswordFile: "web-password", Socket: "/run/browser/fill/fill.sock"}
+	args := p.Extra[0].Args
+	if !reflect.DeepEqual(p.Objects, wantObjects) || !reflect.DeepEqual(p.Fill, wantFill) ||
+		!slices.Equal(args[:6], []string{"/usr/local/bin/access-browser-launcher", "-socket=/tmp/fill/fill.sock",
+			"-policy=/etc/access-browser/session.json", "-managed=/tmp/policies", "-fill", "/usr/lib/chromium/chromium"}) {
+		t.Fatalf("the plan's objects %+v, fill %+v, arguments %q", p.Objects, p.Fill, args)
+	}
+	plain, _ := (web{}).Plan(webTarget(accessv1.WebTarget{URL: w.URL, AllowedHosts: w.AllowedHosts}), s, HostPod{}, webEnv)
+	for _, a := range slices.Concat(args, plain.Extra[0].Args) {
+		if strings.HasPrefix(a, "--remote-debugging") || strings.HasPrefix(a, "--remote-allow-origins") {
+			t.Errorf("an argument %q opens the browser's protocol", a)
+		}
+	}
+	if plain.Fill != nil || slices.Contains(plain.Extra[0].Args, "-fill") {
+		t.Errorf("a target without a sign-in plans a fill: %+v", plain.Fill)
+	}
+	pod, err := Pod(accessv1.KindWeb, p, s, webEnv, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts := map[string][]corev1.VolumeMount{}
+	for _, c := range pod.Spec.Containers {
+		mounts[c.Name] = c.VolumeMounts
+	}
+	if !reflect.DeepEqual(mounts["browser"], []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}) ||
+		!slices.Contains(mounts["agent"], corev1.VolumeMount{Name: "tmp", MountPath: FillMount, ReadOnly: true}) {
+		t.Fatalf("the mounts are %+v", mounts)
+	}
+	var cfg Config
+	if err := json.Unmarshal([]byte(pod.Annotations[AnnotationConfig]), &cfg); err != nil || !reflect.DeepEqual(cfg.Fill, wantFill) {
+		t.Fatalf("the agent's configuration carries the fill %+v (%v)", cfg.Fill, err)
+	}
+	plainPod, _ := Pod(accessv1.KindWeb, plain, s, webEnv, t0)
+	if !strings.Contains(plainPod.Annotations[AnnotationConfig], `"kind":"web"`) || strings.Contains(plainPod.Annotations[AnnotationConfig], `"fill"`) {
+		t.Fatalf("a configuration without a sign-in is %s", plainPod.Annotations[AnnotationConfig])
+	}
+	for _, c := range plainPod.Spec.Containers {
+		if c.Name == "agent" && slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "tmp" }) {
+			t.Fatalf("the agent of a session without a sign-in mounts /tmp: %+v", c.VolumeMounts)
 		}
 	}
 }

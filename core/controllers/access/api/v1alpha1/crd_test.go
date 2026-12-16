@@ -519,6 +519,63 @@ func TestTargetWebRules(t *testing.T) {
 	}
 }
 
+// TestTargetWebSignInRules proves each rule of the sign-in (ACC-212) can fail
+// and a sign-in that keeps them is accepted: four strings of which the success
+// selector alone is optional, selectors of 1 to 512 characters with no control
+// character, quotes and script being text like any other, and an account path
+// of the shared or the session role's own data under the mount.
+func TestTargetWebSignInRules(t *testing.T) {
+	k := readTargetSchema(t)
+	signIn := func(mut func(f map[string]any)) map[string]any {
+		return page(func(m map[string]any) {
+			f := map[string]any{"usernameSelector": "#user", "passwordSelector": "#pass", "submitSelector": "form button",
+				"credentialPath": "mounted/data/acme/shared/app1"}
+			mut(f)
+			m["signIn"] = f
+		})
+	}
+	accepted := map[string]map[string]any{
+		"a sign-in":                       signIn(func(map[string]any) {}),
+		"a success selector":              signIn(func(f map[string]any) { f["successSelector"] = "#welcome" }),
+		"quotes and script in a selector": signIn(func(f map[string]any) { f["usernameSelector"] = `input[name="u'"]');alert(1)//` }),
+		"a selector of 512 letters":       signIn(func(f map[string]any) { f["submitSelector"] = strings.Repeat("é", 512) }),
+		"the session role's own data":     signIn(func(f map[string]any) { f["credentialPath"] = "mounted/data/acme/sa/access-session/app1/admin" }),
+	}
+	for name, spec := range accepted {
+		if errs := k.check(target(spec)); len(errs) != 0 {
+			t.Errorf("%s: refused: %v", name, errs)
+		}
+	}
+	refused := map[string]struct {
+		spec map[string]any
+		want string
+	}{
+		"no user selector":           {signIn(func(f map[string]any) { delete(f, "usernameSelector") }), "spec.web.signIn.usernameSelector"},
+		"no password selector":       {signIn(func(f map[string]any) { delete(f, "passwordSelector") }), "spec.web.signIn.passwordSelector"},
+		"no submit selector":         {signIn(func(f map[string]any) { delete(f, "submitSelector") }), "spec.web.signIn.submitSelector"},
+		"no account":                 {signIn(func(f map[string]any) { delete(f, "credentialPath") }), "spec.web.signIn.credentialPath"},
+		"an empty selector":          {signIn(func(f map[string]any) { f["usernameSelector"] = "" }), "spec.web.signIn.usernameSelector"},
+		"a selector of 513":          {signIn(func(f map[string]any) { f["submitSelector"] = strings.Repeat("a", 513) }), "spec.web.signIn.submitSelector"},
+		"a new line in a selector":   {signIn(func(f map[string]any) { f["passwordSelector"] = "#pass\n" }), "spec.web.signIn.passwordSelector"},
+		"a delete in a selector":     {signIn(func(f map[string]any) { f["successSelector"] = "#ok\x7f" }), "spec.web.signIn.successSelector"},
+		"a C1 control in a selector": {signIn(func(f map[string]any) { f["successSelector"] = "#ok\u0085" }), "spec.web.signIn.successSelector"},
+		"an account up a folder":     {signIn(func(f map[string]any) { f["credentialPath"] = "mounted/data/acme/shared/../x" }), "spec.web.signIn.credentialPath"},
+		"an account of another role": {signIn(func(f map[string]any) { f["credentialPath"] = "mounted/data/acme/sa/admin/x" }), "spec.web.signIn.credentialPath"},
+		"an account off the mount":   {signIn(func(f map[string]any) { f["credentialPath"] = "sys/policy/acme" }), "spec.web.signIn.credentialPath"},
+		"an account of 513": {signIn(func(f map[string]any) {
+			f["credentialPath"] = "mounted/data/acme/shared/" + strings.Repeat("a", 513-25)
+		}), "spec.web.signIn.credentialPath"},
+		"an account of no name":       {signIn(func(f map[string]any) { f["credentialPath"] = "mounted/data/acme/shared/" }), "spec.web.signIn.credentialPath"},
+		"a selector that is a number": {signIn(func(f map[string]any) { f["submitSelector"] = int64(1) }), "spec.web.signIn.submitSelector"},
+	}
+	for name, c := range refused {
+		errs := k.check(target(c.spec))
+		if got := errs.ToAggregate(); got == nil || !strings.Contains(got.Error(), c.want) {
+			t.Errorf("%s: want a refusal naming %q, got %v", name, c.want, got)
+		}
+	}
+}
+
 // TestWebHostsAreOneList holds the definition's host rules and the
 // controller's (kinds.HostRule, which Validate runs) to one list: each host
 // below is judged by both as the target acme/db-1 names it, and the two agree

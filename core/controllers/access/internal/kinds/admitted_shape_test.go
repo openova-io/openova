@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -80,6 +81,61 @@ func TestWebPodShape_IsTheAdmittedShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAdmitted(t, admittedWebShape, pod)
+}
+
+// TestWebSignInPodShape: the session pod of kind web with a sign-in (ACC-212)
+// is the admitted web shape with two changes: the agent's read-only mount of
+// tmp at FillMount, appended last (signedIn of the evaluation admits that
+// shape), and the browser's arguments, which carry the launcher's -fill and
+// which the policy does not read.
+func TestWebSignInPodShape(t *testing.T) {
+	e := env
+	e.Images = map[string]string{"guacd": "guacd-image", "agent": "agent-image", "browser": "browser-image"}
+	s := sshSession("")
+	w := accessv1.WebTarget{URL: "https://app.acme.example/", AllowedHosts: []string{"app.acme.example"}, SignIn: signIn()}
+	p, err := (web{}).Plan(webTarget(w), s, HostPod{}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := Pod(accessv1.KindWeb, p, s, e, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod.Annotations[AnnotationConfig] = "{}"
+	b, err := os.ReadFile(filepath.Clean(admittedWebShape))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shape := &corev1.Pod{}
+	if err := json.Unmarshal(b, shape); err != nil {
+		t.Fatal(err)
+	}
+	var fill []string
+	for _, c := range pod.Spec.Containers {
+		if c.Name == "browser" {
+			fill = c.Args
+		}
+	}
+	for i := range shape.Spec.Containers {
+		c := &shape.Spec.Containers[i]
+		switch c.Name {
+		case "agent":
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "tmp", MountPath: FillMount, ReadOnly: true})
+		case "browser":
+			if slices.Contains(c.Args, "-fill") || !slices.Contains(fill, "-fill") {
+				t.Fatalf("the browser's arguments are %q without a sign-in and %q with one", c.Args, fill)
+			}
+			c.Args = fill
+		}
+	}
+	got, _ := json.Marshal(pod)
+	want, _ := json.Marshal(shape)
+	var have, wanted any
+	_ = json.Unmarshal(got, &have)
+	_ = json.Unmarshal(want, &wanted)
+	if !reflect.DeepEqual(have, wanted) {
+		t.Fatalf("the pod of a sign-in is not the admitted web shape with the fill mount and -fill:\n%s\nwant\n%s", got, want)
+	}
 }
 
 // checkAdmitted compares pod with the fixture at path, after it rewrites the

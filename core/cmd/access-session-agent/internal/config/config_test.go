@@ -125,6 +125,70 @@ func TestParseWeb(t *testing.T) {
 	}
 }
 
+// webFill returns a configuration of kind web whose fill fn edits.
+func webFill(t *testing.T, fn func(f map[string]any)) []byte {
+	return edit(t, func(m map[string]any) {
+		m["kind"], m["protocol"], m["terminal"] = "web", "vnc", false
+		m["params"] = map[string]any{"hostname": "127.0.0.1", "port": "5900"}
+		m["paramFiles"] = map[string]any{}
+		f := map[string]any{"usernameSelector": `input[name="u"]`, "passwordSelector": "#pass", "submitSelector": "form button",
+			"successSelector": "", "usernameFile": "web-username", "passwordFile": "web-password", "socket": "/run/browser/fill/fill.sock"}
+		fn(f)
+		m["fill"] = f
+	})
+}
+
+// TestParseFill: the sign-in of a session of kind web (ACC-212) names its
+// selectors, two plain files and a clean socket path; anything else is
+// refused, and only kind web may have one.
+func TestParseFill(t *testing.T) {
+	c, err := Parse(webFill(t, func(map[string]any) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Fill == nil || c.Fill.UsernameSelector != `input[name="u"]` || c.Fill.PasswordFile != "web-password" || c.Fill.Socket != "/run/browser/fill/fill.sock" {
+		t.Fatalf("parsed %+v", c.Fill)
+	}
+	if c, err := Parse(webFill(t, func(f map[string]any) { f["submitSelector"] = `button[onclick="alert('x')"]</script>` })); err != nil || c.Fill.SubmitSelector == "" {
+		t.Fatalf("quotes and script in a selector: %v", err)
+	}
+	cases := []struct {
+		name string
+		in   []byte
+		want string
+	}{
+		{"null", edit(t, func(m map[string]any) { m["fill"] = nil }), "fill is not an object"},
+		{"not an object", edit(t, func(m map[string]any) { m["fill"] = "x" }), "fill is not an object"},
+		{"missing", webFill(t, func(f map[string]any) { delete(f, "successSelector") }), "missing field fill.successSelector"},
+		{"unknown", webFill(t, func(f map[string]any) { f["password"] = "x" }), "unknown field fill.password"},
+		{"null selector", webFill(t, func(f map[string]any) { f["submitSelector"] = nil }), "field fill.submitSelector is null"},
+		{"kind", edit(t, func(m map[string]any) {
+			var w map[string]any
+			_ = json.Unmarshal(webFill(t, func(map[string]any) {}), &w)
+			m["fill"] = w["fill"]
+		}), `fill is set for a session of kind "database"`},
+		{"empty", webFill(t, func(f map[string]any) { f["usernameSelector"] = "" }), "fill.usernameSelector is empty"},
+		{"long", webFill(t, func(f map[string]any) { f["passwordSelector"] = strings.Repeat("é", MaxText+1) }), "fill.passwordSelector is longer than 512"},
+		{"control", webFill(t, func(f map[string]any) { f["submitSelector"] = "a\nb" }), "fill.submitSelector holds a control"},
+		{"control in success", webFill(t, func(f map[string]any) { f["successSelector"] = "a\u0085" }), "fill.successSelector holds a control"},
+		{"file path", webFill(t, func(f map[string]any) { f["passwordFile"] = "../token" }), "not two plain file names"},
+		{"same file", webFill(t, func(f map[string]any) { f["passwordFile"] = "web-username" }), "not two plain file names"},
+		{"relative socket", webFill(t, func(f map[string]any) { f["socket"] = "fill/fill.sock" }), "fill.socket"},
+		{"unclean socket", webFill(t, func(f map[string]any) { f["socket"] = "/run/browser/../fill.sock" }), "fill.socket"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.in)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
+	if c, err := Parse([]byte(example)); err != nil || c.Fill != nil {
+		t.Fatalf("a configuration without fill: %v %+v", err, c)
+	}
+}
+
 func TestRecordingOff(t *testing.T) {
 	c, err := Parse(edit(t, func(m map[string]any) { m["chunkBytes"], m["chunkSeconds"] = 0, 0 }))
 	if err != nil {

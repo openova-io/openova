@@ -245,6 +245,51 @@ spec:
                           - rule: "!(self.endsWith('.svc') || self == 'cluster.local' || self.endsWith('.cluster.local')) || self.matches('^[a-z]([-a-z0-9]{0,61}[a-z0-9])?\\\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\\\.svc(\\\\.cluster\\\\.local)?$')"
                             message: a host of the cluster's domain is a Service, written <service>.<namespace>.svc or <service>.<namespace>.svc.cluster.local
                       description: The lower-case DNS names the session's browser may reach, each on port 443 alone; a link to any other host does not open.
+                    # ACC-212: the session's agent fills the page's sign-in form before the user attaches. The
+                    # browser never holds the account: the agent reads it from the pod's mount and passes the two
+                    # values to the page over the browser launcher's socket, as data. A selector is a CSS selector
+                    # of at most 512 characters with no control character (the controller's kinds.FillText holds
+                    # the same bound). The path's namespace is the target's
+                    # own: the controller checks it, since a definition cannot read the object's namespace.
+                    signIn:
+                      type: object
+                      required: [usernameSelector, passwordSelector, submitSelector, credentialPath]
+                      description: |
+                        The page's sign-in form, which the session fills with an account read from OpenBao before
+                        the user attaches. The session is ready once the form was sent and successSelector appears,
+                        or, with no successSelector, once the password field is gone.
+                      properties:
+                        usernameSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of the account field.
+                        passwordSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of the password field.
+                        submitSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of the element that sends the form.
+                        successSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of an element the signed-in page shows; optional.
+                        credentialPath:
+                          type: string
+                          maxLength: 512
+                          pattern: '^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/(shared|sa/access-session)/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
+                          description: |
+                            The OpenBao path of the account, mounted/data/<namespace>/shared/... or
+                            mounted/data/<namespace>/sa/access-session/..., holding the keys username and password.
                 policy:
                   type: object
                   default: {}

@@ -228,12 +228,13 @@ checks:
 - id: ACC-G21
   title: Web sign-in fill
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Web sign-in fill
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-212
 - id: ACC-G22
   title: Graphical database tool
