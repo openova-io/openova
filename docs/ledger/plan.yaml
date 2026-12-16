@@ -14335,8 +14335,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 28
-    lines: 2100
+    files: 36
+    lines: 3600
   repeatable: false
   ticket_rev: 1
   dropped: false
