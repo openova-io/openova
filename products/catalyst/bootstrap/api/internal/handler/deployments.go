@@ -1639,37 +1639,12 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// owner field.
 	ownerEmail := sessionEmail
 
-	own, ownFound, ownErr := provisioner.ReadParentDocument(r.Context())
-	if ownErr != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error":  "variables-document-unreadable",
-			"detail": ownErr.Error(),
-		})
-		return
-	}
-	ownDoc := &provisioner.OwnDocResult{Own: own, Found: ownFound}
-	req.OwnDoc = ownDoc
-
+	ownDoc, readErr := provisioner.ReadForCreate(r.Context())
 	orgPoolMu.Lock() // SOV-330: held from the check below to the Store of the deployment
 	defer orgPoolMu.Unlock()
-	holders := holdersBeside(h, "")
-	decided, decideErr := provisioner.Decided(req, holders, canonicalOrgPoolDomains) // SOV-810: both decisions from the one read above
-	if errors.Is(decideErr, provisioner.ErrNotAMothership) {
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error":  "parent-not-a-mothership",
-			"detail": decideErr.Error(),
-		})
-		return
-	}
-	if decideErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "variables-document-not-built",
-			"detail": decideErr.Error(),
-		})
-		return
-	}
-	if why := provisioner.OrgPoolRefusal(decided, holders, canonicalOrgPoolDomains); why != "" { // SOV-330: refused before anything is reserved
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "org-pool-domain-taken", "detail": why + ": an Organization pool domain is given whole to one Sovereign"})
+	decided, refusal := provisioner.DecideCreate(req, ownDoc, readErr, holdersBeside(h, ""), canonicalOrgPoolDomains)
+	if refusal != nil { // SOV-330, SOV-810: refused before anything is reserved, both decisions made from the one read above
+		writeJSON(w, refusal.Status, map[string]string{"error": refusal.Error, "detail": refusal.Detail})
 		return
 	}
 
@@ -1728,7 +1703,6 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 
 	dep.Request.ZoneDelegation = decided.ZoneDelegation // SOV-310: decided once, kept by every retry
 	dep.Request.OrgNames = decided.OrgNames             // SOV-330: decided once with the zone (a central one with its served set), kept by every retry
-	dep.Request.OwnDoc = nil                            // SOV-810: the stored record keeps no read; the first run gets this create's, a retry reads again
 	h.deployments.Store(id, dep)
 
 	// Persist the freshly-created deployment row before kicking off
@@ -2239,10 +2213,7 @@ func (h *Handler) GetDeploymentEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// runProvisioning runs the first provisioning of a created deployment. ownDoc
-// is the create's read of the parent's variables document (SOV-810): the run
-// uses it, so the decisions stored at the create and the run agree.
-func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocResult) {
+func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocResult) { // SOV-810: the first run uses the create's one read; the stored record keeps none
 	// Pre-seed the 5 Phase-0 lifecycle Job rows ("provisioner" group)
 	// BEFORE prov.Provision starts. This guarantees:
 	//
@@ -2307,11 +2278,7 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Minute)
 	defer cancel()
 
-	dep.mu.Lock()
-	req := dep.Request
-	dep.mu.Unlock()
-	req.OwnDoc = ownDoc
-	result, err := prov.Provision(ctx, req, producer)
+	result, err := prov.Provision(ctx, dep.Request.WithOwnDoc(ownDoc), producer)
 	close(producer)
 	<-teeDone
 

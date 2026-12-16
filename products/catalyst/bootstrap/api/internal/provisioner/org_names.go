@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -235,6 +236,44 @@ func Decided(req Request, others []Holder, seeded []string) (Request, error) {
 		req.OrgNames.PoolZones = served
 	}
 	return req, nil
+}
+
+// CreateRefusal is why a create is refused before anything is reserved: the HTTP status of the answer, and the error and detail of its body.
+type CreateRefusal struct {
+	Status int
+	Error  string
+	Detail string
+}
+
+// ReadForCreate reads the parent's own variables document once for a create (ReadParentDocument), before anything is reserved (SOV-810): the one
+// read both decisions of the create and its first run are made from.
+func ReadForCreate(ctx context.Context) (*OwnDocResult, error) {
+	own, found, err := ReadParentDocument(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &OwnDocResult{Own: own, Found: found}, nil
+}
+
+// DecideCreate makes a create's decisions (Decided) from the one read of ReadForCreate (own, or readErr when the read failed) and returns them, or
+// why the create is refused: 503 variables-document-unreadable when the read failed, 409 parent-not-a-mothership when the parent's document does not
+// make it a mothership (ErrNotAMothership), 500 variables-document-not-built on any other error of the decisions, and 409 org-pool-domain-taken when
+// an Organization pool domain is another's (OrgPoolRefusal, SOV-330).
+func DecideCreate(req Request, own *OwnDocResult, readErr error, others []Holder, seeded []string) (Request, *CreateRefusal) {
+	if readErr != nil {
+		return req, &CreateRefusal{Status: http.StatusServiceUnavailable, Error: "variables-document-unreadable", Detail: readErr.Error()}
+	}
+	decided, err := Decided(req.WithOwnDoc(own), others, seeded)
+	if errors.Is(err, ErrNotAMothership) {
+		return decided, &CreateRefusal{Status: http.StatusConflict, Error: "parent-not-a-mothership", Detail: err.Error()}
+	}
+	if err != nil {
+		return decided, &CreateRefusal{Status: http.StatusInternalServerError, Error: "variables-document-not-built", Detail: err.Error()}
+	}
+	if why := OrgPoolRefusal(decided, others, seeded); why != "" {
+		return decided, &CreateRefusal{Status: http.StatusConflict, Error: "org-pool-domain-taken", Detail: why + ": an Organization pool domain is given whole to one Sovereign"}
+	}
+	return decided, nil
 }
 
 // glueOf returns the one address of servers, the glue each of them is registered with at the registrar: "" when they name none or more than one.

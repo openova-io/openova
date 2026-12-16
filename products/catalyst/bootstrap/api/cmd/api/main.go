@@ -81,17 +81,7 @@ func main() {
 	// the next reflector relist. Set programmatically so the fix travels with
 	// the binary and protects every fresh prov regardless of chart env wiring;
 	// an operator can still re-enable via KUBE_FEATURE_WatchListClient=true.
-	configureProcess(log)
-
-	// SOV-810: the reader of this parent's own variables document
-	// (flux-system/sovereign-variables), over the one shared in-cluster
-	// client (jobauth.InCluster) that the installation documents are read
-	// with too. A process that cannot build that client refuses to start and
-	// says what is missing: it never runs as a parent without a document.
-	if err := provisioner.WireOwnVariablesFrom(jobauth.InCluster); err != nil {
-		log.Error("catalyst-api refuses to start: the reader of this parent's own variables document is not wired", "error", err)
-		os.Exit(2)
-	}
+	startProcess(log)
 
 	h := handler.New(log)
 
@@ -1053,9 +1043,25 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 	log.Info("handoverjwt: published runtime signer pubkey to Secret (#4114)", "secret", ns+"/"+name)
 }
 
-// configureProcess is main's first action: it parses the command line,
-// --cloud-credentials-dir among it (provisioner.RegisterFlags, CLD-106), and
-// then disables the WatchListClient gate before any client is built (#4071).
+// startProcess is main's first action: configureProcess, then the reader of
+// this parent's own variables document (flux-system/sovereign-variables),
+// wired over the one shared in-cluster client (jobauth.InCluster) the
+// installation documents are read with too, built only after the
+// WatchListClient gate is off (SOV-810). A process that cannot build that
+// client refuses to start and says what is missing: it never runs as a parent
+// without a document.
+func startProcess(log *slog.Logger) {
+	configureProcess(log)
+	if err := provisioner.WireOwnVariablesFrom(jobauth.InCluster); err != nil {
+		log.Error("catalyst-api refuses to start: the reader of this parent's own variables document is not wired", "error", err)
+		os.Exit(2)
+	}
+}
+
+// configureProcess is the first step of startProcess, main's first action: it
+// parses the command line, --cloud-credentials-dir among it
+// (provisioner.RegisterFlags, CLD-106), and then disables the WatchListClient
+// gate before any client is built (#4071).
 func configureProcess(log *slog.Logger) {
 	provisioner.RegisterFlags(flag.CommandLine)
 	flag.Parse()
@@ -1082,8 +1088,9 @@ func wireInstallations() {
 // method set (the exported Gates interface only declares Enabled) and Set the
 // gate to false. The Set MUST happen before the first Enabled() read — i.e.
 // before any client/informer is constructed — because the env-var snapshot is
-// loaded exactly once on the first Enabled() call. configureProcess, main's first
-// real action, calls this before any client is built, so the ordering holds.
+// loaded exactly once on the first Enabled() call. configureProcess, the first
+// step of main's first action, calls this before any client is built, so the
+// ordering holds.
 //
 // If the assertion ever fails (a future client-go swaps the default gate
 // implementation), fall back to the supported env-var mechanism so the gate is

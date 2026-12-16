@@ -927,6 +927,13 @@ type OwnDocResult struct {
 	Found bool
 }
 
+// WithOwnDoc returns a copy of r that carries doc, the one read its run or
+// decisions use; r itself, the stored request, keeps none.
+func (r Request) WithOwnDoc(doc *OwnDocResult) Request {
+	r.OwnDoc = doc
+	return r
+}
+
 // gitopsBranchPattern lists the Git refs a deployment request may name:
 // "main", or a release-candidate ref rc/<UTC yyyymmddThhmmssZ>-<first 7 hex
 // characters of the commit>. No other branch name is accepted.
@@ -2309,8 +2316,8 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	// cannot change the mirror between init and apply, and a failed read after
 	// init cannot fail the run. A create passes on the handler's read, the one
 	// its zone delegation and Organization names were decided from; a retry
-	// reads here (runProvisioningRetry clears OwnDoc, and a stored record
-	// never keeps it).
+	// reads here (runProvisioningRetry passes the stored request, which never
+	// keeps a read: the first run gets it through WithOwnDoc).
 	if req.OwnDoc != nil {
 		p.ownDoc, p.ownDocFound = req.OwnDoc.Own, req.OwnDoc.Found
 	} else {

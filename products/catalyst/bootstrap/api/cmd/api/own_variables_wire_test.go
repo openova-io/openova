@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,16 +22,23 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
-// SOV-810: main wires the reader of this parent's own variables document
-// (flux-system/sovereign-variables) right after configureProcess, over the
-// one shared in-cluster client, and exits when it cannot: the process never
-// runs as a parent whose document cannot be read.
+// SOV-810: main's first action, startProcess, wires the reader of this
+// parent's own variables document (flux-system/sovereign-variables) right
+// after configureProcess, over the one shared in-cluster client, and exits
+// when it cannot: the process never runs as a parent whose document cannot be
+// read.
 func TestOwnVariablesIsWired(t *testing.T) {
 	old := provisioner.OwnVariables
 	t.Cleanup(func() { provisioner.OwnVariables = old })
 
-	t.Run("main wires it after configureProcess and exits on an error", func(t *testing.T) {
-		calls, exits := mainStatements(t)
+	t.Run("main calls startProcess, which wires it after configureProcess and exits on an error", func(t *testing.T) {
+		if calls, _ := funcStatements(t, "main"); !slices.Contains(calls, "startProcess") {
+			t.Fatalf("main calls %v; want startProcess", calls)
+		}
+		if calls, _ := funcStatements(t, "configureProcess"); !slices.Contains(calls, "disableWatchListClient") {
+			t.Fatalf("configureProcess calls %v; want disableWatchListClient before any client is built", calls)
+		}
+		calls, exits := funcStatements(t, "startProcess")
 		configured, wired := -1, -1
 		for i, c := range calls {
 			switch c {
@@ -41,10 +49,10 @@ func TestOwnVariablesIsWired(t *testing.T) {
 			}
 		}
 		if configured < 0 || wired < 0 || wired < configured {
-			t.Fatalf("main calls %v; want configureProcess, then provisioner.WireOwnVariablesFrom(jobauth.InCluster)", calls)
+			t.Fatalf("startProcess calls %v; want configureProcess, then provisioner.WireOwnVariablesFrom(jobauth.InCluster)", calls)
 		}
 		if !exits {
-			t.Error("main does not call os.Exit when provisioner.WireOwnVariablesFrom fails")
+			t.Error("startProcess does not call os.Exit when provisioner.WireOwnVariablesFrom fails")
 		}
 	})
 
@@ -127,28 +135,28 @@ func mothershipDocument() map[string]string {
 	return v.ToMap()
 }
 
-// mainStatements returns, in order, the calls main makes as statements or as
-// the init of an if, written as source ("configureProcess",
-// "provisioner.WireOwnVariablesFrom(jobauth.InCluster)"), and whether the if
-// whose init wires the reader calls os.Exit in its body.
-func mainStatements(t *testing.T) ([]string, bool) {
+// funcStatements returns, in order, the calls the function name of main.go
+// makes as statements or as the init of an if, written as source
+// ("configureProcess", "provisioner.WireOwnVariablesFrom(jobauth.InCluster)"),
+// and whether the if whose init wires the reader calls os.Exit in its body.
+func funcStatements(t *testing.T, name string) ([]string, bool) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse main.go: %v", err)
 	}
-	var main *ast.FuncDecl
+	var fn *ast.FuncDecl
 	for _, d := range file.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "main" {
-			main = fn
+		if f, ok := d.(*ast.FuncDecl); ok && f.Recv == nil && f.Name.Name == name {
+			fn = f
 		}
 	}
-	if main == nil {
-		t.Fatal("main.go has no func main")
+	if fn == nil {
+		t.Fatalf("main.go has no func %s", name)
 	}
 	var calls []string
 	exits := false
-	for _, st := range main.Body.List {
+	for _, st := range fn.Body.List {
 		switch s := st.(type) {
 		case *ast.ExprStmt:
 			if c, ok := s.X.(*ast.CallExpr); ok {
