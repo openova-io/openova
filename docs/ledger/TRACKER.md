@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T12:15:04Z` |
+| Last refreshed | `2026-12-16T12:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10197](https://github.com/openova-io/openova/issues/10197) | BSS-122 On a Sovereign the engine settles invoices from the wallet | Other |
 | [#10200](https://github.com/openova-io/openova/issues/10200) | ACC-131 Kind ssh with signed certificates | Other |
 | [#10204](https://github.com/openova-io/openova/issues/10204) | PRD-505 Authorisation conformance workflow | Other |
 | [#10207](https://github.com/openova-io/openova/issues/10207) | AIP-242 Investigator | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
 | [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
 | [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
+| [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T12:20 | [#10672](https://github.com/openova-io/openova/pull/10672) | #7087 | docs(ledger): plan update |
+| 2026-12-16T12:15 | [#10670](https://github.com/openova-io/openova/pull/10670) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:10 | [#10668](https://github.com/openova-io/openova/pull/10668) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:51 | [#10665](https://github.com/openova-io/openova/pull/10665) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:29 | [#10662](https://github.com/openova-io/openova/pull/10662) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T23:29 | [#10629](https://github.com/openova-io/openova/pull/10629) | #7087 | docs(ledger): plan update |
 | 2026-12-14T23:27 | [#10628](https://github.com/openova-io/openova/pull/10628) | #7087 | docs(ledger): plan update |
 | 2026-12-14T22:52 | [#10627](https://github.com/openova-io/openova/pull/10627) | #7087 | docs(ledger): plan update |
-| 2026-12-14T23:18 | [#10626](https://github.com/openova-io/openova/pull/10626) | #10248 | fix(self-sovereign-cutover): the chart test checks the three |
-| 2026-12-15T00:53 | [#10625](https://github.com/openova-io/openova/pull/10625) | #10624 | chore: delete the pivot branch of the placement renderer and |
 
 ---
 
