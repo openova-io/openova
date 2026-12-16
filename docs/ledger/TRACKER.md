@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T17:30:07Z` |
+| Last refreshed | `2026-12-16T17:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T17:32 | [#10709](https://github.com/openova-io/openova/pull/10709) | #7087 | docs(ledger): plan update |
 | 2026-12-16T17:28 | [#10708](https://github.com/openova-io/openova/pull/10708) | #7087 | docs(ledger): plan update |
 | 2026-12-16T16:54 | [#10707](https://github.com/openova-io/openova/pull/10707) | #7087 | docs(ledger): plan update |
 | 2026-12-16T16:20 | [#10706](https://github.com/openova-io/openova/pull/10706) | #7087 | docs(ledger): plan update |
@@ -324,6 +325,7 @@ flowchart LR
 | 2026-12-16T13:46 | [#10692](https://github.com/openova-io/openova/pull/10692) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:30 | [#10689](https://github.com/openova-io/openova/pull/10689) | #7087 | docs(ledger): plan update |
 | 2026-12-16T14:30 | [#10687](https://github.com/openova-io/openova/pull/10687) | #10656 | fix(gate): the policy-window check reads the image-signature |
+| 2026-12-16T17:33 | [#10686](https://github.com/openova-io/openova/pull/10686) | #10682 | feat(fingate): outbox relay and the events operations (PRD-6 |
 | 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-16T12:10 | [#10668](https://github.com/openova-io/openova/pull/10668) | #7087 | docs(ledger): plan update |
 | 2026-12-16T15:05 | [#10667](https://github.com/openova-io/openova/pull/10667) | #10657 | feat(conformance): an hourly proof of WAF-1 and WAF-2 for ea |
 | 2026-12-16T11:51 | [#10665](https://github.com/openova-io/openova/pull/10665) | #7087 | docs(ledger): plan update |
-| 2026-12-16T11:29 | [#10662](https://github.com/openova-io/openova/pull/10662) | #7087 | docs(ledger): plan update |
-| 2026-12-16T11:07 | [#10661](https://github.com/openova-io/openova/pull/10661) | #7087 | docs(ledger): plan update |
 
 ---
 
