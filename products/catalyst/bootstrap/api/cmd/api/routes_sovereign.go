@@ -129,6 +129,9 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// The image catalogue of the virtual machines (INF-250), changed by one
 	// commit to every region's file. See internal/machines/routes.
 	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)
+	// Request, approve and cancel a patch run of the machines (INF-455),
+	// each write recorded in the audit stream first. See internal/machines/routes.
+	machineroutes.RegisterRuns(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus())
 	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
 	// back as the stored version and Axon's state. See internal/modelsim.
 	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))

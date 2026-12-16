@@ -397,11 +397,24 @@ rules:
     resources: ["vulnerabilityreports", "configauditreports", "exposedsecretreports", "rbacassessmentreports", "clusterrbacassessmentreports", "clustercompliancereports"]
     verbs: ["get", "list", "watch"]
   # INF-170 — the inventory kinds of bp-machine-operations (k8scache kinds
-  # machine, machinesource and machinerun). The Machines page reads them
-  # through the state stream; without this rule the informers are refused.
+  # machine and machinesource). The Machines page reads them through the state
+  # stream; without this rule the informers are refused.
   # Read-only: the machine controller writes them.
   - apiGroups: ["machines.openova.io"]
-    resources: ["machines", "machinesources", "machineruns"]
+    resources: ["machines", "machinesources"]
+    verbs: ["get", "list", "watch"]
+  # INF-455 — the runs (k8scache kind machinerun). The Machines page reads them
+  # (INF-170); the run routes create a run, then record an approval or a
+  # cancellation by updating the whole object (Get, then Update). No patch: no
+  # route patches a run. No delete: a run is history the controllers keep.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["machineruns"]
+    verbs: ["get", "list", "watch", "create", "update"]
+  # INF-455 — the patch policy a requested run names and the maintenance window
+  # it refers to (k8scache kinds patchpolicy and maintenancewindow), read by
+  # the run routes from the cache. Read-only: they change through Git and Flux.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["patchpolicies", "maintenancewindows"]
     verbs: ["get", "list", "watch"]
   # INF-260 — the VirtualMachine claims of bp-crossplane-claims (k8scache kind
   # virtualmachine). The Virtual machines page reads them through the state

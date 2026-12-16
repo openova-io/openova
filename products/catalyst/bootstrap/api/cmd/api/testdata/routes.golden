@@ -272,6 +272,9 @@ POST /api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/ins
 POST /api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances/{alias}/mappers handler.(*Handler).HandleKeycloakAdminIdPMapperCreate-fm 2
 POST /api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/protocol/openid-connect/token handler.(*Handler).HandleKeycloakAdminTokenMint-fm 2
 POST /api/v1/sovereigns/{id}/keycloak/groups handler.(*Handler).HandleKeycloakGroupsCreate-fm 2
+POST /api/v1/sovereigns/{id}/machine-runs routes.(*Runs).Request-fm 2
+POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals routes.(*Runs).Approve-fm 2
+POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation routes.(*Runs).Cancel-fm 2
 POST /api/v1/sovereigns/{id}/marketplace handler.(*Handler).HandleSetMarketplace-fm 2
 POST /api/v1/sovereigns/{id}/rbac/assign handler.(*Handler).HandleRBACAssign-fm 2
 POST /api/v1/sovereigns/{id}/schedules handler.(*Handler).HandleScheduleCreate-fm 2
