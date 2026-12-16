@@ -198,7 +198,7 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	want := map[string][]string{
 		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
 		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
-		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations"},
+		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
@@ -413,10 +413,21 @@ func ppComposition(fsys fs.FS, pack, file, stem string) []string {
 	return problems
 }
 
+// ppOutsideKit is the values documents of the packs that the release of a
+// Blueprint outside the kit reads, by that Blueprint. The sovereign-admin
+// installs the Blueprint, and its own release reads the document through an
+// optional valuesFrom entry. While the kit installs no release of the
+// Blueprint, no release of the kit reads the document.
+var ppOutsideKit = map[string]string{
+	"provider-values-vm-migration": "bp-vm-migration",
+}
+
 // ppValues holds the rules of one values entry of the overlay pack: the file
 // is one v1 ConfigMap named as the file in flux-system, and a HelmRelease of
 // the kit in flux-system reads it through a valuesFrom entry that is optional,
-// so a pack that writes no such document leaves the release as it is.
+// so a pack that writes no such document leaves the release as it is. A
+// document of ppOutsideKit is read by its Blueprint instead, unless the kit
+// installs a release of that Blueprint.
 func ppValues(fsys fs.FS, pack, file, stem string) []string {
 	var problems []string
 	bad := func(format string, a ...any) {
@@ -431,6 +442,7 @@ func ppValues(fsys fs.FS, pack, file, stem string) []string {
 	if ns != "flux-system" || name != stem {
 		bad("the ConfigMap is %v/%v: a values document is named as its file in flux-system, flux-system/%s", ns, name, stem)
 	}
+	blueprint, installed := ppOutsideKit[stem], false
 	files, _ := fs.Glob(fsys, ppKit+"/*.yaml")
 	for _, f := range files {
 		kitDocs, _ := ppReadDocs(fsys, f)
@@ -438,6 +450,7 @@ func ppValues(fsys fs.FS, pack, file, stem string) []string {
 			if d["kind"] != "HelmRelease" || ppGet(d, "metadata", "namespace") != "flux-system" {
 				continue
 			}
+			installed = installed || (blueprint != "" && ppGet(d, "metadata", "name") == blueprint)
 			from, _ := ppGet(d, "spec", "valuesFrom").([]any)
 			for _, e := range from {
 				v, _ := e.(map[string]any)
@@ -446,6 +459,9 @@ func ppValues(fsys fs.FS, pack, file, stem string) []string {
 				}
 			}
 		}
+	}
+	if blueprint != "" && !installed {
+		return problems
 	}
 	bad("no HelmRelease of the kit reads the ConfigMap %s through an optional valuesFrom entry: a values document of a pack is read by a release of the kit", stem)
 	return problems
@@ -582,6 +598,7 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		"a values document in a sub-folder":       {edit(hw, "  - values/provider-values-bp-machine-operations.yaml\n", "  - values/x/provider-values-bp-machine-operations.yaml\n"), `lists "values/x/provider-values-bp-machine-operations.yaml": an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml`},
 		"a values document read by no release":    {edit(reader, "    - kind: ConfigMap\n      name: provider-values-bp-machine-operations\n", "    - kind: ConfigMap\n      name: provider-values-other\n"), "huawei " + hwv + ": no HelmRelease of the kit reads the ConfigMap provider-values-bp-machine-operations through an optional valuesFrom entry"},
 		"a values document read without optional": {edit(reader, "      valuesKey: values.yaml\n      optional: true\n", "      valuesKey: values.yaml\n      optional: false\n"), "local " + lv + ": no HelmRelease of the kit reads the ConfigMap provider-values-bp-machine-operations through an optional valuesFrom entry"},
+		"a Blueprint's document the kit installs": {edit(reader, "  name: bp-machine-operations\n  namespace: flux-system\n", "  name: bp-vm-migration\n  namespace: flux-system\n"), "local " + ppProviders + "/local/values/provider-values-vm-migration.yaml: no HelmRelease of the kit reads the ConfigMap provider-values-vm-migration through an optional valuesFrom entry"},
 		"a values document beside a second one":   {edit(hwv, "apiVersion: v1\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n---\napiVersion: v1\n"), "a values file holds one v1 ConfigMap and nothing else (2 documents"},
 	}
 	for name, c := range cases {

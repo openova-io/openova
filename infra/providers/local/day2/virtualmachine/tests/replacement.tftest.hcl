@@ -30,7 +30,7 @@ variables {
 
 run "machine_first" {
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: first\n"
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: first\n"
     error_message = "The first container does not hold the first user data."
   }
 }
@@ -43,7 +43,7 @@ run "another_implementation_reference_keeps_the_machine" {
     }
   }
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: first\n"
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: first\n"
     error_message = "The container was replaced although the reference for native did not change."
   }
 }
@@ -57,7 +57,7 @@ run "another_image_name_with_the_same_reference_keeps_the_machine" {
     }
   }
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: first\n"
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: first\n"
     error_message = "The container was replaced although its image reference did not change."
   }
 }
@@ -68,11 +68,11 @@ run "stopping_replaces_the_container_and_keeps_the_data_disk" {
     user_data   = "#cloud-config\nhostname: second\n"
   }
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: second\n" && docker_container.vm.start == false
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: second\n" && docker_container.vm[0].start == false
     error_message = "Stopping the machine did not replace its container with one created stopped."
   }
   assert {
-    condition     = { for v in docker_container.vm.volumes : v.container_path => v.volume_name } == { "/mnt/data" = docker_volume.data["data"].name }
+    condition     = { for v in docker_container.vm[0].volumes : v.container_path => v.volume_name } == { "/mnt/data" = docker_volume.data["data"].name }
     error_message = "The new container does not mount the data disk at /mnt/data."
   }
 }
@@ -84,11 +84,11 @@ run "changed_reference_replaces_the_container" {
     user_data   = "#cloud-config\nhostname: third\n"
   }
   assert {
-    condition     = docker_container.vm.image == "registry.example.test/vm/ubuntu:24.04-20261201"
+    condition     = docker_container.vm[0].image == "registry.example.test/vm/ubuntu:24.04-20261201"
     error_message = "The container does not run the new reference."
   }
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: third\n"
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: third\n"
     error_message = "The container was not replaced when its image reference changed."
   }
 }
@@ -137,7 +137,7 @@ run "stopping_keeps_the_data_volume" {
     power_state = "Stopped"
   }
   assert {
-    condition     = docker_container.vm.start == false && { for k, v in docker_volume.data : k => v.id } == { data = "vol-0001" }
+    condition     = docker_container.vm[0].start == false && { for k, v in docker_volume.data : k => v.id } == { data = "vol-0001" }
     error_message = "Stopping the machine replaces or deletes the data disk's volume."
   }
 }
@@ -154,7 +154,7 @@ run "changed_reference_keeps_the_data_volume" {
     image = "ubuntu-24.04-20261201"
   }
   assert {
-    condition     = docker_container.vm.image == "registry.example.test/vm/ubuntu:24.04-20261201" && { for k, v in docker_volume.data : k => v.id } == { data = "vol-0001" }
+    condition     = docker_container.vm[0].image == "registry.example.test/vm/ubuntu:24.04-20261201" && { for k, v in docker_volume.data : k => v.id } == { data = "vol-0001" }
     error_message = "A changed image reference replaces or deletes the data disk's volume."
   }
 }

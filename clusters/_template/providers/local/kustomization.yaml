@@ -6,8 +6,9 @@
 # the mark of an overlay (see the component of provider-pack). A
 # compositions/ entry is one Composition of contract C6, named
 # <contract>-<implementation> as its file. A values/ entry is the document
-# provider-values-<release> that one release of the shared kit reads through
-# an optional valuesFrom entry.
+# provider-values-<release> that one release reads through an optional
+# valuesFrom entry: a release of the shared kit, or that of a Blueprint the
+# sovereign-admin installs (provider-values-vm-migration, bp-vm-migration).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -15,3 +16,4 @@ resources:
   - compositions/virtualmachine-native.yaml
   - compositions/waf-coraza.yaml
   - values/provider-values-bp-machine-operations.yaml
+  - values/provider-values-vm-migration.yaml

@@ -1,3 +1,8 @@
 ingress
 zone
 private_address
+subnet_id
+security_group_ids
+boot_volume_id
+data_volume_ids
+guest

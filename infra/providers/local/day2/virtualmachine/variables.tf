@@ -181,6 +181,70 @@ variable "implementation" {
   description = "Name of the implementation whose image reference the machine runs, the key of refs in the image catalogue: native."
 }
 
+# ── Landing (the landing Workspace of the migration controller) ───────────────
+# With all six at their defaults the module is the one above. The landing
+# Workspace sets landing_stage to port, then to server with the volumes. This
+# pack has no port, no subnet, no group and no cloud volume: it honours
+# landing_stage alone (main.tf, outputs.tf) and lists the five others in the
+# file UNSUPPORTED, whose values it checks but does not use.
+
+variable "landing_stage" {
+  type        = string
+  description = "\"\": the ordinary machine. port: the machine's port alone; this pack creates nothing and returns the derived port_id and mac_address. server: the machine on that port; this pack starts its ordinary machine."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = contains(["", "port", "server"], var.landing_stage)
+    error_message = "unknown landing_stage ${var.landing_stage}"
+  }
+}
+
+variable "subnet_id" {
+  type        = string
+  description = "Not honoured (UNSUPPORTED): the machine network is the region's network of the facts. Elsewhere: the subnet of the port, empty for the region's subnet."
+  default     = ""
+  nullable    = false
+}
+
+variable "security_group_ids" {
+  type        = list(string)
+  description = "Not honoured (UNSUPPORTED): the machine network has no filter. Elsewhere: when not empty, the port carries exactly these groups and the module creates no group for the machine."
+  default     = []
+  nullable    = false
+}
+
+variable "boot_volume_id" {
+  type        = string
+  description = "Not honoured (UNSUPPORTED): the machine boots its image. Elsewhere: the existing volume that holds the converted system disk. Required at landing stage server (outputs.tf)."
+  default     = ""
+  nullable    = false
+}
+
+variable "data_volume_ids" {
+  type        = list(string)
+  description = "Not honoured (UNSUPPORTED): the machine's data disks are data_disks. Elsewhere: existing volumes, attached in list order. When not empty, data_disks must be [] (outputs.tf)."
+  default     = []
+  nullable    = false
+}
+
+variable "guest" {
+  type = object({
+    family   = string
+    firmware = string
+  })
+  description = "Not honoured (UNSUPPORTED): the machine boots its image. Elsewhere: read only when boot_volume_id is set, to make the volume boot; family linux or windows, firmware bios or efi."
+  default     = { family = "linux", firmware = "bios" }
+  nullable    = false
+  validation {
+    condition     = contains(["linux", "windows"], var.guest.family)
+    error_message = "guest.family must be linux or windows."
+  }
+  validation {
+    condition     = contains(["bios", "efi"], var.guest.firmware)
+    error_message = "guest.firmware must be bios or efi."
+  }
+}
+
 # ── The machine's image entry (spec.resolvedImage, as a one-entry catalogue) ──
 
 variable "machine_images" {

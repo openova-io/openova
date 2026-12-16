@@ -25,16 +25,32 @@ locals {
   image_ref   = try(var.machine_images[var.image].refs[var.implementation], "")
 
   disks = { for d in var.data_disks : d.name => d }
+
+  # Landing (variables.tf, section Landing): at stage port the pack has no
+  # port to make, so the module creates nothing; at stage "" and at stage
+  # server it makes the ordinary machine. Moving the machine from no index to
+  # index 0 is done by OpenTofu itself and replaces nothing.
+  machines = var.landing_stage == "port" ? 0 : 1
+
+  # The derived port: the first 16 hexadecimal characters of the SHA-256 of
+  # <namespace>/<name> and a MAC address in the 52:54:00 range ending in the
+  # first three bytes of the same hash, so stage port and stage server
+  # return the same two values.
+  port_hash = sha256("${var.machine_namespace}/${var.machine_name}")
 }
 
 # The container is replaced when its image reference changes and when its
 # power state does (lifecycle of the container): the engine does not start or
 # stop an existing container on a changed attribute.
 resource "terraform_data" "image" {
+  count = local.machines
+
   triggers_replace = [local.image_ref]
 }
 
 resource "terraform_data" "power" {
+  count = local.machines
+
   triggers_replace = [var.power_state]
 }
 
@@ -42,12 +58,14 @@ resource "terraform_data" "power" {
 # deleted with the machine (the Workspace is deleted) or when a disk leaves
 # the list.
 resource "docker_volume" "data" {
-  for_each = local.disks
+  for_each = local.machines == 0 ? {} : local.disks
 
   name = "${local.machine_name}-${each.key}"
 }
 
 resource "docker_container" "vm" {
+  count = local.machines
+
   name        = local.machine_name
   hostname    = local.machine_name
   image       = local.image_ref
@@ -93,7 +111,7 @@ resource "docker_container" "vm" {
   }
 
   lifecycle {
-    replace_triggered_by = [terraform_data.image, terraform_data.power]
+    replace_triggered_by = [terraform_data.image[count.index], terraform_data.power[count.index]]
     # First-boot data never replaces a machine.
     ignore_changes = [upload]
 
