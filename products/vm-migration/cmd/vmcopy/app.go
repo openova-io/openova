@@ -25,6 +25,8 @@ Commands:
   convert  make a copied guest ready to boot on KubeVirt
   ping     sign in to the source and report its product and instance identifier
   describe-refs  report the VLAN of networks and whether datastores exist at the source
+  describe       print the facts of VMs at the source on a RESULT line of the output
+  list-machines  print the VMs at the source whose name holds a text on a RESULT line
 
 Each command writes its result as JSON to --result-file, by default the
 termination log of the container. Run "vmcopy <command> -h" for its flags.
@@ -48,6 +50,10 @@ type app struct {
 	// vmcopy is built with it yet: it is nil, and --reader=vddk fails
 	// LibraryLoadFailed.
 	vddk reader.Reader
+	// out is the standard output of the run, where an answer line goes. run
+	// sets it before any command runs and refuses to start without it, so an
+	// answer line never goes to a writer that discards it.
+	out io.Writer
 }
 
 func newApp() *app {
@@ -68,10 +74,20 @@ func (a *app) commands() map[string]declare {
 		"convert":       a.convertFlags,
 		"ping":          a.pingFlags,
 		"describe-refs": a.describeRefsFlags,
+		"describe":      a.describeFlags,
+		"list-machines": a.listMachinesFlags,
 	}
 }
 
 func (a *app) run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if stderr == nil {
+		return exitUsage
+	}
+	if stdout == nil {
+		say(stderr, "vmcopy: the run has no standard output for its answer line\n")
+		return exitUsage
+	}
+	a.out = stdout
 	if len(args) == 0 {
 		say(stderr, "%s", usage)
 		return exitUsage

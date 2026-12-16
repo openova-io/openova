@@ -25,7 +25,9 @@ type Disk struct {
 	DatastoreID   string
 	Mode          string
 	Sharing       string
-	RawDevice     string
+	// RawDevice is the compatibility of a raw device mapping, "physical" or
+	// "virtual"; it is empty for a disk that is not a mapping.
+	RawDevice string
 }
 
 // OpenRequest names the disk a Reader exposes.

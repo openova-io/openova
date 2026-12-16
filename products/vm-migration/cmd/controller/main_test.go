@@ -36,7 +36,9 @@ import (
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/plan"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
 const (
@@ -88,6 +90,7 @@ func TestLoadConfigReadsTheChartEnvironment(t *testing.T) {
 			SecurityGroupIDs:    []string{},
 			ApplyTimeoutSeconds: 1800,
 		},
+		Database: validate.DefaultDatabasePattern,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("config =\n%+v\nwant\n%+v", cfg, want)
@@ -98,6 +101,7 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	env := fullEnv()
 	env["WORKER_POOL"] = "  migration-large \n"
 	env["OPENBAO_ADDRESS"] = " https://openbao.example.test:8200 "
+	env["DATABASE_NAME_PATTERN"] = " ^db- \n"
 	env["LANDING_JSON"] = `{"enabled":true,"moduleSource":"git::https://git.example.test/landing.git?ref=v1",` +
 		`"varFiles":[{"source":"Inline","format":"HCL","inline":"x = 1"}],"volumeMode":"Filesystem",` +
 		`"maxDisksPerWorker":2,"firmware":["bios","efi"],"fixedAddress":false,"securityGroupIds":["sg-1"],` +
@@ -111,6 +115,9 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	}
 	if cfg.OpenBaoAddress != "https://openbao.example.test:8200" {
 		t.Errorf("OpenBao address = %q, want the override", cfg.OpenBaoAddress)
+	}
+	if cfg.Database != "^db-" {
+		t.Errorf("database name pattern = %q, want the custom pattern ^db-", cfg.Database)
 	}
 	l := cfg.Landing
 	if !l.Enabled || l.ModuleSource != "git::https://git.example.test/landing.git?ref=v1" || l.VolumeMode != "Filesystem" ||
@@ -156,6 +163,8 @@ func TestLoadConfigRefuses(t *testing.T) {
 			`landing.firmware names "uefi", not bios or efi`},
 		{"subnet without range", map[string]string{"LANDING_JSON": `{"volumeMode":"Block","rehearsalSubnetId":"subnet-9"}`},
 			"landing.rehearsalSubnetId is set without landing.rehearsalCidr"},
+		{"database pattern that does not compile", map[string]string{"DATABASE_NAME_PATTERN": "(db"},
+			`DATABASE_NAME_PATTERN "(db" is not a regular expression`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,7 +283,7 @@ func TestProviderReconcilerTakesTheConfiguration(t *testing.T) {
 }
 
 // recordingManager notes the runnables and the checks added to it, and hands
-// out client when it is set.
+// out client, as the client and as the API reader, when it is set.
 type recordingManager struct {
 	manager.Manager
 	added          []manager.Runnable
@@ -302,6 +311,13 @@ func (m *recordingManager) GetClient() client.Client {
 		return m.client
 	}
 	return m.Manager.GetClient()
+}
+
+func (m *recordingManager) GetAPIReader() client.Reader {
+	if m.client != nil {
+		return m.client
+	}
+	return m.Manager.GetAPIReader()
 }
 
 func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
@@ -360,8 +376,8 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 		}
 	}
 	// setupManager registers the reconcilers itself.
-	if len(controllers) != 3 {
-		t.Errorf("%d controllers added by setupManager, want the source provider, network map and storage map controllers", len(controllers))
+	if len(controllers) != 4 {
+		t.Errorf("%d controllers added by setupManager, want the source provider, network map, storage map and migration plan controllers", len(controllers))
 	}
 	if len(servers) != 1 {
 		t.Fatalf("%d internal servers added, want 1", len(servers))
@@ -374,8 +390,10 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer t-1")
 	w := httptest.NewRecorder()
 	s.handler.ServeHTTP(w, req)
-	if w.Code != http.StatusNotImplemented {
-		t.Errorf("status = %d, want 501 (body %q)", w.Code, w.Body.String())
+	// The machines handler reads the provider through the API reader, which
+	// has none named vc.
+	if w.Code != http.StatusNotFound || strings.TrimSpace(w.Body.String()) != `{"error":"provider-not-found"}` {
+		t.Errorf("status = %d, body %q; want 404 provider-not-found", w.Code, w.Body.String())
 	}
 	if !reflect.DeepEqual(audiences, [][]string{{Audience}}) {
 		t.Errorf("token reviews with audiences %q, want one with %q through the manager's client", audiences, Audience)
@@ -383,7 +401,8 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 }
 
 // TestRegisterReconcilersAddsTheSourceProviderController keeps its name: the
-// map controllers it now also checks are added next to the provider one.
+// map and plan controllers it now also checks are added next to the provider
+// one.
 func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 	scheme, err := newScheme()
 	if err != nil {
@@ -421,7 +440,8 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 			controllers = append(controllers, c)
 		}
 	}
-	want := [][2]string{{"sourceprovider", "SourceProvider"}, {"networkmap", "NetworkMap"}, {"storagemap", "StorageMap"}}
+	want := [][2]string{{"sourceprovider", "SourceProvider"}, {"networkmap", "NetworkMap"}, {"storagemap", "StorageMap"},
+		{"migrationplan", "MigrationPlan"}}
 	if len(controllers) != len(want) {
 		t.Fatalf("%d controllers added, want %d", len(controllers), len(want))
 	}
@@ -441,12 +461,18 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 		{Destination: migrationv1alpha1.StorageDestination{StorageClass: "slow"}},
 		{Destination: migrationv1alpha1.StorageDestination{StorageClass: "fast"}},
 	}}}
+	mp := &migrationv1alpha1.MigrationPlan{Spec: migrationv1alpha1.MigrationPlanSpec{
+		Provider: "vc", Map: migrationv1alpha1.PlanMaps{Network: "nets", Storage: "disks"},
+	}}
 	wantIndexes := map[string][]string{
-		"NetworkMap " + maps.ProviderField:     {"vc"},
-		"StorageMap " + maps.ProviderField:     {"vc"},
-		"StorageMap " + maps.StorageClassField: {"fast", "slow"},
+		"NetworkMap " + maps.ProviderField:      {"vc"},
+		"StorageMap " + maps.ProviderField:      {"vc"},
+		"StorageMap " + maps.StorageClassField:  {"fast", "slow"},
+		"MigrationPlan " + plan.ProviderField:   {"vc"},
+		"MigrationPlan " + plan.NetworkMapField: {"nets"},
+		"MigrationPlan " + plan.StorageMapField: {"disks"},
 	}
-	samples := map[string]client.Object{"NetworkMap": nm, "StorageMap": sm}
+	samples := map[string]client.Object{"NetworkMap": nm, "StorageMap": sm, "MigrationPlan": mp}
 	indexes := informers.fieldIndexes()
 	got := map[string][]string{}
 	for key, extract := range indexes {
@@ -489,6 +515,81 @@ func TestMapReconcilersReadPodsThroughTheAPIReader(t *testing.T) {
 	}
 	if nm.Now != nil || sm.Now != nil {
 		t.Error("a map reconciler runs on a clock other than the wall clock")
+	}
+}
+
+// TestPlanReconcilerAndMachinesTakeTheConfiguration gives every field a value
+// of its own, so a field left out of the wiring fails.
+func TestPlanReconcilerAndMachinesTakeTheConfiguration(t *testing.T) {
+	scheme, err := newScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Logger:                 funcr.New(func(_, _ string) {}, funcr.Options{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{
+		Namespace: "vm-migration-system", WriterRegion: "region-a", RegistryHost: "registry.example.test",
+		WorkerImage: testWorker, WorkerPool: "migration", OpenBaoAddress: "https://openbao.example.test:8200",
+		Landing:  landing{Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
+		Database: "^db-",
+	}
+	asker, err := planAsker(mgr, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := quiet()
+	plans, machines := planReconciler(asker), machinesOf(mgr, asker, log)
+	want := plan.Config{
+		Namespace: "vm-migration-system", WorkerImage: testWorker, WorkerPool: "migration", WriterRegion: "region-a",
+		RegistryHost: "registry.example.test",
+		Landing:      validate.Landing{Enabled: true, MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
+		Database:     "^db-",
+	}
+	for _, got := range []struct {
+		who    string
+		config plan.Config
+		client client.Client
+		pods   client.Reader
+		logs   plan.Logs
+	}{
+		{"the plan reconciler", plans.Config, plans.Client, plans.Pods, plans.Logs},
+		{"the machines endpoint", machines.Asker.Config, machines.Asker.Client, machines.Asker.Pods, machines.Asker.Logs},
+	} {
+		if !reflect.DeepEqual(got.config, want) {
+			t.Errorf("%s is configured with\n%+v\nwant\n%+v", got.who, got.config, want)
+		}
+		if got.client != mgr.GetClient() {
+			t.Errorf("%s does not write through the manager's client", got.who)
+		}
+		// A cached pod can lag the Job seen finished; the API reader cannot.
+		if got.pods != mgr.GetAPIReader() {
+			t.Errorf("%s does not read pods through the manager's API reader", got.who)
+		}
+		if l, ok := got.logs.(plan.PodLogs); !ok || l.Clientset == nil {
+			t.Errorf("%s reads logs through %#v, want the Kubernetes API", got.who, got.logs)
+		}
+	}
+	if plans.Now != nil {
+		t.Error("the plan reconciler runs on a clock other than the wall clock")
+	}
+	if machines.Client != mgr.GetAPIReader() {
+		t.Error("the machines endpoint does not read the provider through the manager's API reader")
+	}
+	if machines.Log != log {
+		t.Error("the machines endpoint does not log to the controller's log")
+	}
+	if machines.Now == nil || reflect.ValueOf(machines.Now).Pointer() != reflect.ValueOf(time.Now).Pointer() {
+		t.Error("the machines endpoint does not run on the wall clock")
+	}
+	if machines.Sleep == nil || reflect.ValueOf(machines.Sleep).Pointer() != reflect.ValueOf(sleep).Pointer() {
+		t.Error("the machines endpoint does not wait with sleep")
 	}
 }
 
@@ -570,12 +671,13 @@ func (c *lockedInformers) kinds() map[schema.GroupVersionKind]bool {
 }
 
 // TestControllerWatchesSourceProvidersAndTheirJobs starts the manager on
-// a fake cache, with no cluster. The started controllers watch SourceProvider
-// and the two map kinds (their For kinds) and batch/v1 Job (their Owns kind),
-// so the end of a helper Job, or its deletion when the Job's time to live
-// runs out, triggers a reconcile; the map controllers also watch
-// SourceProvider and StorageClass, so a change of either checks the maps that
-// name it again. No controller watches pods.
+// a fake cache, with no cluster. The started controllers watch SourceProvider,
+// the two map kinds and MigrationPlan (their For kinds) and batch/v1 Job
+// (their Owns kind), so the end of a helper Job, or its deletion when the
+// Job's time to live runs out, triggers a reconcile; the map controllers also
+// watch SourceProvider and StorageClass, and the plan controller the provider
+// and the maps, so a change of one checks the objects that name it again. No
+// controller watches pods.
 func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 	scheme, err := newScheme()
 	if err != nil {
@@ -605,7 +707,7 @@ func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 	}
 	kind := migrationv1alpha1.GroupVersion.WithKind
 	want := map[schema.GroupVersionKind]bool{
-		kind("SourceProvider"): true, kind("NetworkMap"): true, kind("StorageMap"): true,
+		kind("SourceProvider"): true, kind("NetworkMap"): true, kind("StorageMap"): true, kind("MigrationPlan"): true,
 		batchv1.SchemeGroupVersion.WithKind("Job"):            true,
 		storagev1.SchemeGroupVersion.WithKind("StorageClass"): true,
 	}
@@ -653,6 +755,13 @@ func (s *stubReviewer) Review(_ context.Context, token string) (bool, error) {
 	return s.valid, s.err
 }
 
+// listed stands for the machines handler: it answers with the provider the
+// route named.
+var listed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"provider": r.PathValue("name")})
+})
+
 func TestInternalEndpoint(t *testing.T) {
 	const machines = "/internal/v1/providers/vc/machines"
 	cases := []struct {
@@ -672,9 +781,9 @@ func TestInternalEndpoint(t *testing.T) {
 		{"refused token", "GET", machines, "Bearer t-bad", false, nil, 401, `{"error":"unauthenticated"}`, []string{"t-bad"}},
 		{"review failed", "GET", machines, "Bearer t-1", false, errors.New("apiserver down"), 503,
 			`{"error":"token-review-failed"}`, []string{"t-1"}},
-		{"machines", "GET", machines, "Bearer t-1", true, nil, 501, `{"error":"not-implemented"}`, []string{"t-1"}},
-		{"lower-case scheme", "GET", machines, "bearer t-1", true, nil, 501, `{"error":"not-implemented"}`, []string{"t-1"}},
-		{"upper-case scheme", "GET", machines, "BEARER t-1", true, nil, 501, `{"error":"not-implemented"}`, []string{"t-1"}},
+		{"machines", "GET", machines, "Bearer t-1", true, nil, 200, `{"provider":"vc"}`, []string{"t-1"}},
+		{"lower-case scheme", "GET", machines, "bearer t-1", true, nil, 200, `{"provider":"vc"}`, []string{"t-1"}},
+		{"upper-case scheme", "GET", machines, "BEARER t-1", true, nil, 200, `{"provider":"vc"}`, []string{"t-1"}},
 		{"scheme without a token", "GET", machines, "Bearer", true, nil, 401, `{"error":"unauthenticated"}`, nil},
 		{"other path", "GET", "/internal/v1/providers", "Bearer t-1", true, nil, 404, "", []string{"t-1"}},
 		{"wrong method", "POST", machines, "Bearer t-1", true, nil, 405, "", []string{"t-1"}},
@@ -688,7 +797,7 @@ func TestInternalEndpoint(t *testing.T) {
 				req.Header.Set("Authorization", tc.auth)
 			}
 			w := httptest.NewRecorder()
-			internalHandler(rv, quiet()).ServeHTTP(w, req)
+			internalHandler(rv, listed, quiet()).ServeHTTP(w, req)
 			if w.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d (body %q)", w.Code, tc.wantStatus, w.Body.String())
 			}

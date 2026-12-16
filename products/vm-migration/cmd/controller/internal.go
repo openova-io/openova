@@ -43,13 +43,19 @@ func (t tokenReviewer) Review(ctx context.Context, token string) (bool, error) {
 }
 
 type errorBody struct {
-	Error string `json:"error"`
+	Error   string `json:"error"`
+	Message string `json:"message,omitempty"`
 }
 
 func writeError(w http.ResponseWriter, status int, code string) {
+	writeMessage(w, status, code, "")
+}
+
+// writeMessage writes an error code and a message a person can act on.
+func writeMessage(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(errorBody{Error: code})
+	_ = json.NewEncoder(w).Encode(errorBody{Error: code, Message: message})
 }
 
 // bearer reads the token of an Authorization header of scheme Bearer. The
@@ -64,14 +70,11 @@ func bearer(header string) (string, bool) {
 }
 
 // internalHandler serves the controller's internal endpoint. Every request
-// must carry a bearer token the reviewer accepts.
-func internalHandler(reviewer Reviewer, log *slog.Logger) http.Handler {
+// must carry a bearer token the reviewer accepts; machines lists the machines
+// of a source provider.
+func internalHandler(reviewer Reviewer, machines http.Handler, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
-	// Listing the machines of a source needs the list-machines helper Job,
-	// which a later change adds.
-	mux.HandleFunc("GET /internal/v1/providers/{name}/machines", func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotImplemented, "not-implemented")
-	})
+	mux.Handle("GET /internal/v1/providers/{name}/machines", machines)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearer(r.Header.Get("Authorization"))
 		if !ok {

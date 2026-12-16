@@ -236,12 +236,15 @@ func TestChartDeploymentIsWhatTheControllerReads(t *testing.T) {
 	if env["LANDING_JSON"] != chartLanding {
 		t.Errorf("LANDING_JSON =\n%s\nwant\n%s", env["LANDING_JSON"], chartLanding)
 	}
+	if env["DATABASE_NAME_PATTERN"] != chartDatabase {
+		t.Errorf("DATABASE_NAME_PATTERN = %q, want the chart's %q", env["DATABASE_NAME_PATTERN"], chartDatabase)
+	}
 	cfg, err := loadConfig(getenv(env))
 	if err != nil {
 		t.Fatalf("the rendered environment is refused: %v", err)
 	}
 	want := config{Namespace: chartNamespace, WriterRegion: "region-a", RegistryHost: "registry.example.test", WorkerImage: ciImage,
-		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200"}
+		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200", Database: chartDatabase}
 	got := cfg
 	got.Landing = landing{}
 	if !reflect.DeepEqual(got, want) {
@@ -280,6 +283,45 @@ func TestChartDeploymentIsWhatTheControllerReads(t *testing.T) {
 		psc.RunAsGroup == nil || *psc.RunAsGroup != 65532 ||
 		psc.SeccompProfile == nil || psc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Errorf("pod security context = %+v; want user and group 65532 and the RuntimeDefault seccomp profile", psc)
+	}
+}
+
+// chartDatabase is values.yaml's validation.databaseNamePattern.
+const chartDatabase = `(?i)(sql|ora|db|pg|mongo)`
+
+// TestChartCarriesTheDatabaseNamePattern renders a pattern that is not the
+// default, so the value can only reach the controller through the
+// Deployment's environment, and a pattern that does not compile, which the
+// controller refuses at start with the value in its message.
+func TestChartCarriesTheDatabaseNamePattern(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, want, refused string
+	}{
+		{pattern: "^db-", want: "^db-"},
+		{pattern: "(db", refused: `DATABASE_NAME_PATTERN "(db" is not a regular expression`},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			d := controllerDeployment(t, mustRender(t, "validation:\n  databaseNamePattern: "+strconv.Quote(tc.pattern)+"\n"))
+			env := map[string]string{"POD_NAMESPACE": chartNamespace}
+			for _, e := range d.Spec.Template.Spec.Containers[0].Env {
+				if e.ValueFrom == nil {
+					env[e.Name] = e.Value
+				}
+			}
+			cfg, err := loadConfig(getenv(env))
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("loadConfig = %v, want %q", err, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Database != tc.want {
+				t.Fatalf("Database = %q, want %q", cfg.Database, tc.want)
+			}
+		})
 	}
 }
 

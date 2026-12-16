@@ -13,9 +13,12 @@
 //	WORKER_POOL      the node pool worker pods select
 //	LANDING_JSON     the chart's landing values as JSON
 //	OPENBAO_ADDRESS  the OpenBao service (default the in-cluster service)
+//	DATABASE_NAME_PATTERN  the regular expression of database machine names
+//	                 (default validate.DefaultDatabasePattern)
 //
-// It serves the internal endpoint on :8080 (a bearer token of audience
-// vm-migration, checked by a TokenReview), metrics on :8081 and health on
+// It serves the internal endpoint, which lists the machines of a source
+// provider, on :8080 (a bearer token of audience vm-migration, checked by a
+// TokenReview), metrics on :8081 and health on
 // :8082. One replica writes at a time, through the Lease
 // vm-migration-controller.
 package main
@@ -30,6 +33,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -39,7 +43,9 @@ import (
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/plan"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
 // LeaseName is the Lease through which one replica is elected to write.
@@ -98,8 +104,51 @@ func setupManager(mgr ctrl.Manager, cfg config, log *slog.Logger) error {
 	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
 		return err
 	}
+	asker, err := planAsker(mgr, cfg)
+	if err != nil {
+		return err
+	}
 	reviewer := tokenReviewer{Client: mgr.GetClient(), Audience: Audience}
-	return mgr.Add(internalServer{addr: internalAddress, handler: internalHandler(reviewer, log)})
+	return mgr.Add(internalServer{addr: internalAddress, handler: internalHandler(reviewer, machinesOf(mgr, asker, log), log)})
+}
+
+// machinesOf is the machines endpoint. It reads the provider through the API
+// reader, so a provider just created is found without waiting for a cache.
+func machinesOf(mgr ctrl.Manager, asker plan.Asker, log *slog.Logger) machinesHandler {
+	return machinesHandler{Client: mgr.GetAPIReader(), Asker: asker, Log: log, Now: time.Now, Sleep: sleep}
+}
+
+// planAsker runs the Jobs that read a source for the plan reconciler and the
+// machines endpoint. It reads their pods through the API reader and their logs
+// through the Kubernetes API.
+func planAsker(mgr ctrl.Manager, cfg config) (plan.Asker, error) {
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return plan.Asker{}, fmt.Errorf("kubernetes clientset: %w", err)
+	}
+	return plan.Asker{
+		Client: mgr.GetClient(),
+		Pods:   mgr.GetAPIReader(),
+		Logs:   plan.PodLogs{Clientset: clientset},
+		Config: plan.Config{
+			Namespace:    cfg.Namespace,
+			WorkerImage:  cfg.WorkerImage,
+			WorkerPool:   cfg.WorkerPool,
+			WriterRegion: cfg.WriterRegion,
+			RegistryHost: cfg.RegistryHost,
+			Landing: validate.Landing{
+				Enabled:           cfg.Landing.Enabled,
+				MaxDisksPerWorker: cfg.Landing.MaxDisksPerWorker,
+				Firmware:          cfg.Landing.Firmware,
+			},
+			Database: cfg.Database,
+		},
+	}, nil
+}
+
+// planReconciler validates MigrationPlans with the Jobs of asker.
+func planReconciler(asker plan.Asker) *plan.MigrationPlanReconciler {
+	return &plan.MigrationPlanReconciler{Client: asker.Client, Pods: asker.Pods, Logs: asker.Logs, Config: asker.Config}
 }
 
 // newScheme knows the built-in kinds and the migration kinds.
@@ -140,6 +189,13 @@ func registerReconcilers(mgr ctrl.Manager, cfg config) error {
 	}
 	if err := storageMaps.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("storage map reconciler: %w", err)
+	}
+	asker, err := planAsker(mgr, cfg)
+	if err != nil {
+		return err
+	}
+	if err := planReconciler(asker).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("migration plan reconciler: %w", err)
 	}
 	return nil
 }
