@@ -28,7 +28,19 @@
 # three rules a schema cannot hold (WF4): the rule set version is one the
 # filter carries (waf.ruleSetVersions), no exclusion covers the path "/", and
 # no new or changed exclusion expires in the past or more than 180 days ahead.
-# status.lastProofAt and the reason ProofFailed are NET-258's (WF4).
+#
+# Each status field has one writer (NET-258). The Composition writes
+# status.composed, true once the composed objects exist (not that they serve:
+# that is what the proof measures), and implementation and effectiveMode. The
+# hourly proof of bp-conformance (the CronJob conformance-waf-proof, which runs
+# WAF-1 and WAF-2 of journey WAF of WF7) alone writes status.ready,
+# status.reason and status.lastProofAt, through the status subresource: ready
+# is absent until the first proof, true after a proof in which WAF-1 and WAF-2
+# both pass, and else false with the reason: NotComposed while composed is not
+# true (the proof did not run), Unreachable when the proof could not read the
+# Gateway or reach the firewall's hosts, ProofFailed while WAF-1 or WAF-2 fails
+# or no host is in mode block. NotProvenYet names the state before the first
+# proof.
 #
 # The second document lets Crossplane write the front listener: the composed
 # resource of waf-coraza is a CiliumEnvoyConfig of cilium.io, which no
@@ -190,9 +202,20 @@ spec:
             status:
               type: object
               properties:
+                composed:
+                  type: boolean
+                  description: true once the composed front listener or firewall exists. The Composition writes it.
                 ready:
                   type: boolean
-                  description: true once the composed front listener or firewall exists.
+                  description: true after an hourly proof in which WAF-1 and WAF-2 both passed. The proof alone writes it.
+                reason:
+                  type: string
+                  enum: [NotProvenYet, NotComposed, Unreachable, ProofFailed]
+                  description: Why ready is false. The proof alone writes it, and removes it when ready is true.
+                lastProofAt:
+                  type: string
+                  format: date-time
+                  description: When the proof last ran WAF-1 and WAF-2 against the firewall. The proof alone writes it.
                 implementation:
                   type: string
                   enum: [coraza, native]

@@ -23,8 +23,9 @@
 # server, and the module refuses an empty one until a fact supplies it.
 #
 # status.implementation is the Workspace's label, status.effectiveMode its
-# protection_mode read back (log = detect), status.ready true once the module
-# reports the firewall's instance_id.
+# protection_mode read back (log = detect), status.composed true once the module
+# reports the firewall's instance_id. status.ready, reason and lastProofAt are
+# the hourly proof's alone (NET-258), so no patch here writes them.
 apiVersion: apiextensions.crossplane.io/v1
 kind: Composition
 metadata:
@@ -142,7 +143,7 @@ spec:
                       block: block
               - type: ToCompositeFieldPath
                 fromFieldPath: status.atProvider.outputs.instance_id
-                toFieldPath: status.ready
+                toFieldPath: status.composed
                 transforms:
                   - type: match
                     match:

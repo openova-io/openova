@@ -1,0 +1,129 @@
+{{- /*
+The hourly proof of the firewalls (ADR-0038 WF4): every hour the conformance
+binary's subcommand waf-proof runs journeys WAF-1 and WAF-2 against the Gateway
+of each WebApplicationFirewall and writes status.ready, status.reason and
+status.lastProofAt through the firewall's status subresource. It is the only
+writer of those three fields; the Compositions write status.composed, and a
+firewall whose status.composed is not true is written NotComposed without a
+request.
+
+A run that is still going when the next hour comes is not doubled
+(concurrencyPolicy Forbid), and each run is bounded below the hour. The proof
+runs as its own account, catalyst-waf-proof, whose ClusterRole may get and list
+the firewalls, Gateways and HTTPRoutes and patch only the status subresource of
+the firewalls: it can neither change a firewall's spec nor create or delete
+one. The pod is the conformance Job's: the same image by tag and digest, user
+65534, a read-only root and every capability dropped. The subcommand is the
+command itself, with no shell.
+*/}}
+{{- if .Values.sovereignFQDN }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalyst-waf-proof
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-waf-proof
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: catalyst-waf-proof
+  labels:
+    app.kubernetes.io/name: catalyst-waf-proof
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+rules:
+  - apiGroups: [compose.openova.io]
+    resources: [webapplicationfirewalls]
+    verbs: [get, list]
+  - apiGroups: [compose.openova.io]
+    resources: [webapplicationfirewalls/status]
+    verbs: [patch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: catalyst-waf-proof
+  labels:
+    app.kubernetes.io/name: catalyst-waf-proof
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: catalyst-waf-proof
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-waf-proof
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: conformance-waf-proof
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-waf-proof
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+spec:
+  schedule: "0 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        # The Job is not an object of the release: Kyverno flux-managed reads this.
+        app.kubernetes.io/managed-by: flux
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 3000
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: catalyst-waf-proof
+        spec:
+          serviceAccountName: catalyst-waf-proof
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: ghcr-pull
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: waf-proof
+              image: {{ printf "%s:%s@%s" .Values.image.repository .Values.image.tag .Values.image.digest | quote }}
+              command:
+                - /usr/local/bin/sovereign-acceptance
+                - waf-proof
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: ACCEPT_REGION_A
+                  value: {{ .Values.region | quote }}
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir: {}
+{{- end }}

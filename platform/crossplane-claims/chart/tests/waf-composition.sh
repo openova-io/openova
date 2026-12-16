@@ -30,6 +30,9 @@
 #      3), the transform the test of the workspace module renders over the
 #      values the definition admits, and reads protection_mode back into
 #      status.effectiveMode by a map (log = detect).
+#   7. One writer per status field (NET-258): every Composition writes
+#      status.composed and none writes status.ready, reason or lastProofAt,
+#      which the hourly proof alone writes; the XRD defines all four.
 #
 # Usage: bash waf-composition.sh   (needs helm and yq v4 on PATH)
 set -euo pipefail
@@ -257,5 +260,27 @@ if [ "$vars" != "waf_name hosts_json protection_mode level primary_dns secondary
   exit 1
 fi
 echo "  PASS (mode by Replace detect=log, level by convert and Replace 4=3, status map)"
+
+echo "[waf-composition] Case 7: one writer per status field (NET-258)"
+# The Compositions write status.composed; status.ready, reason and lastProofAt
+# are the hourly proof's alone (bp-conformance CronJob conformance-waf-proof).
+for file in "$PACKS"/*/compositions/waf-*.yaml; do
+  owned="$(yq '[.. | select(has("toFieldPath")) | .toFieldPath | select(test("^status\.(ready|reason|lastProofAt)$"))] | join(" ")' "$file")"
+  if [ -n "$owned" ]; then
+    echo "FAIL: $file patches $owned; only the hourly proof writes it" >&2
+    exit 1
+  fi
+  composed="$(yq '[.. | select(has("toFieldPath")) | select(.toFieldPath == "status.composed")] | length' "$file")"
+  if [ "$composed" != 1 ]; then
+    echo "FAIL: $composed patches of $file write status.composed; exactly one must" >&2
+    exit 1
+  fi
+done
+status="$(yq -o=json -I=0 '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | {"composed": .composed.type, "ready": .ready.type, "reason": .reason.enum, "lastProofAt": (.lastProofAt.type + " " + .lastProofAt.format)}' "$TMP/xrd.yaml")"
+if [ "$status" != '{"composed":"boolean","ready":"boolean","reason":["NotProvenYet","NotComposed","Unreachable","ProofFailed"],"lastProofAt":"string date-time"}' ]; then
+  echo "FAIL: the XRD status of composed, ready, reason and lastProofAt is $status" >&2
+  exit 1
+fi
+echo "  PASS (every pack: status.composed from the Composition, no patch of ready, reason or lastProofAt; the XRD defines all four)"
 
 echo "[waf-composition] all cases passed"

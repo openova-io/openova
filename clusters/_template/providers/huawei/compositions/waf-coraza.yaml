@@ -55,11 +55,13 @@
 # spaces, so no field can add a directive.
 #
 # status.implementation is the composed listener's label, status.effectiveMode
-# its annotation compose.openova.io/mode, status.ready true once the HTTPS
-# listener exists. The overlays of the Huawei, local and Hetzner packs carry
-# this file byte for byte (platform/crossplane-claims/chart/tests/
-# waf-composition.sh); the Flux Kustomization provider-pack substitutes
-# SOVEREIGN_FQDN and SOVEREIGN_FQDN_DASHED.
+# its annotation compose.openova.io/mode, status.composed true once the HTTPS
+# listener exists. status.ready, reason and lastProofAt are the hourly proof's
+# alone (NET-258), so no patch here writes them. The overlays of the Huawei,
+# local and Hetzner packs carry this file byte for byte
+# (platform/crossplane-claims/chart/tests/waf-composition.sh); the Flux
+# Kustomization provider-pack substitutes SOVEREIGN_FQDN and
+# SOVEREIGN_FQDN_DASHED.
 apiVersion: apiextensions.crossplane.io/v1
 kind: Composition
 metadata:
@@ -237,7 +239,7 @@ spec:
               - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-secure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}
               - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.labels[compose.openova.io/implementation]', toFieldPath: status.implementation}
               - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.annotations[compose.openova.io/mode]', toFieldPath: status.effectiveMode}
-              - {type: ToCompositeFieldPath, fromFieldPath: metadata.uid, toFieldPath: status.ready, transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '.+', result: true}], fallbackValue: false}}]}
+              - {type: ToCompositeFieldPath, fromFieldPath: metadata.uid, toFieldPath: status.composed, transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '.+', result: true}], fallbackValue: false}}]}
             readinessChecks:
               - {type: NonEmpty, fieldPath: metadata.uid}
           - name: front-http

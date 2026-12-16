@@ -6,8 +6,14 @@
 // `cat` of catalyst-api's session signer when the console session is renewed,
 // suite/signin.go, kept in memory only), and
 // `create`, `apply`, `wait`, `delete` and `rollout status` in gate checks AIP-G06, CMP-G01,
-// FND-G16, FND-G17, FND-G18, SEC-G01, SEC-G02, SEC-G07, CTL-G04, CTL-G07, INF-G01, INF-G02, NET-G06, NET-G10 and NET-G18 only. It never patches — every other mutation of the
-// Sovereign goes through the console API the way a sovereign-admin would.
+// FND-G16, FND-G17, FND-G18, SEC-G01, SEC-G02, SEC-G07, CTL-G04, CTL-G07, INF-G01, INF-G02, NET-G06, NET-G10 and NET-G18 only. It patches in five places:
+// ACC-G05 adds an ephemeral container to a session pod (suite/check_acc_g05.go),
+// AIP-G04 suspends and resumes an Organization (suite/check_aip_g04.go), INF-G01
+// patches the region's variables ConfigMap (suite/check_inf_g01.go), INF-G04
+// patches a MachineSource (suite/check_inf_g04.go), and the hourly firewall proof
+// (suite/waf_proof.go) writes the status subresource of each
+// WebApplicationFirewall with `patch --subresource=status`. Every other mutation
+// of the Sovereign goes through the console API the way a sovereign-admin would.
 // A run in self (suite/report.go) also applies one object, the conformance
 // report, with `apply`.
 // SEC-G07 (suite/check_sec_scope.go) stores nothing: its `create` and `apply`
