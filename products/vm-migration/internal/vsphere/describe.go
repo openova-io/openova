@@ -328,7 +328,10 @@ func diskOf(dev *types.VirtualDisk) reader.Disk {
 	case *types.VirtualDiskFlatVer2BackingInfo:
 		d.Mode, d.Sharing = b.DiskMode, b.Sharing
 	case *types.VirtualDiskRawDiskMappingVer1BackingInfo:
-		d.Mode, d.Sharing, d.RawDevice = b.DiskMode, b.Sharing, b.DeviceName
+		// RawDevice is the mapping's compatibility, "physical" or "virtual":
+		// validation refuses a physical mapping, which no snapshot covers.
+		d.Mode, d.Sharing = b.DiskMode, b.Sharing
+		d.RawDevice = strings.TrimSuffix(b.CompatibilityMode, "Mode")
 	case *types.VirtualDiskSparseVer2BackingInfo:
 		d.Mode = b.DiskMode
 	case *types.VirtualDiskSeSparseBackingInfo:

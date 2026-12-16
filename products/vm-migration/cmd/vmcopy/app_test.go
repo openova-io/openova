@@ -29,6 +29,26 @@ func vmcopyCtx(ctx context.Context, t *testing.T, a *app, args ...string) (int, 
 	return code, stdout.String(), stderr.String()
 }
 
+// TestRunNeedsItsWriters: a run without its standard output or its standard
+// error stops at once with a usage exit, so an answer line never goes to a
+// writer that discards it.
+func TestRunNeedsItsWriters(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := newApp().run(context.Background(), []string{"bogus"}, nil, &stderr); code != exitUsage {
+		t.Fatalf("no standard output: exit %d, want %d", code, exitUsage)
+	}
+	if want := "vmcopy: the run has no standard output for its answer line\n"; stderr.String() != want {
+		t.Fatalf("no standard output: stderr %q, want %q", stderr.String(), want)
+	}
+	var stdout bytes.Buffer
+	if code := newApp().run(context.Background(), []string{"help"}, &stdout, nil); code != exitUsage {
+		t.Fatalf("no standard error: exit %d, want %d", code, exitUsage)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("no standard error: stdout %q, want none", stdout.String())
+	}
+}
+
 // readResult reads the result a command wrote, refusing any field the result
 // format does not have.
 func readResult(t *testing.T, path string) result.Result {

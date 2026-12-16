@@ -59,6 +59,8 @@ spec:
               value: {{ .Values.worker.pool | quote }}
             - name: LANDING_JSON
               value: {{ toJson .Values.landing | quote }}
+            - name: DATABASE_NAME_PATTERN
+              value: {{ .Values.validation.databaseNamePattern | quote }}
           ports:
             - name: internal
               containerPort: 8080

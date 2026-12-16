@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
 // config is what the Deployment tells the controller through its environment.
@@ -26,6 +27,9 @@ type config struct {
 	OpenBaoAddress string
 	// Landing is the chart's landing values.
 	Landing landing
+	// Database matches the names of machines that look like databases
+	// (DATABASE_NAME_PATTERN, validate.DefaultDatabasePattern when empty).
+	Database string
 }
 
 // landing is the chart value landing, passed whole as LANDING_JSON.
@@ -72,9 +76,16 @@ func loadConfig(getenv func(string) string) (config, error) {
 		WorkerImage:    values["WORKER_IMAGE"],
 		WorkerPool:     values["WORKER_POOL"],
 		OpenBaoAddress: strings.TrimSpace(getenv("OPENBAO_ADDRESS")),
+		Database:       strings.TrimSpace(getenv("DATABASE_NAME_PATTERN")),
 	}
 	if cfg.OpenBaoAddress == "" {
 		cfg.OpenBaoAddress = provider.DefaultOpenBaoAddress
+	}
+	if cfg.Database == "" {
+		cfg.Database = validate.DefaultDatabasePattern
+	}
+	if _, err := regexp.Compile(cfg.Database); err != nil {
+		return config{}, fmt.Errorf("DATABASE_NAME_PATTERN %q is not a regular expression: %w", cfg.Database, err)
 	}
 	if !byDigest.MatchString(cfg.WorkerImage) {
 		return config{}, fmt.Errorf("WORKER_IMAGE %q does not name its image by digest (@sha256:<64 hex>)", cfg.WorkerImage)
