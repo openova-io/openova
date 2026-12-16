@@ -15448,10 +15448,21 @@ packages:
   touches:
   - docs/ledger/plan/done/SOV-810.yaml
   - docs/ledger/plan/found/SOV-810.md
-  - products/catalyst/bootstrap/api/cmd/api/release_wire.go
-  - products/catalyst/bootstrap/api/cmd/api/release_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/api/main.go
+  - products/catalyst/bootstrap/api/cmd/api/own_variables_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main.go
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main_test.go
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/record_test.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/delegation.go
+  - products/catalyst/bootstrap/api/internal/provisioner/delegation_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/mothership_mode_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/org_names.go
+  - products/catalyst/bootstrap/api/internal/provisioner/org_names_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/regenerate.go
+  - products/catalyst/bootstrap/api/internal/provisioner/tfvarsgolden/golden_test.go
   - products/catalyst/chart/templates/api-deployment.yaml
   - products/catalyst/chart/tests/operator-cloud-credentials-mount.sh
   - products/catalyst/chart/values.yaml
@@ -15464,9 +15475,11 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run 'MothershipMode|OwnVariablesIsWired' ./internal/provisioner ./cmd/api)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(MothershipMode_ChildVariablesFromOwnDocument|MothershipMode_ChildVariablesWithoutADocument|MothershipMode_TofuCLIConfig|MothershipMode_TofuCLIConfigEnv|MothershipMode_RunTofuUsesTheOwnMirror|MothershipMode_ProvisionInstallsFromTheOwnMirror|MothershipMode_ReadOwnVariables|MothershipMode_ReadOwnVariablesIsBounded|OwnVariablesIsWired) ')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: TestMothershipMode_(TofuCLIConfigEnv|RunTofuUsesTheOwnMirror)/')\" = 12 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run 'MothershipMode' ./internal/provisioner && NO_COLOR=1 go test -count=1 -v -run 'OwnVariablesIsWired' ./cmd/api)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(MothershipMode_(ChildVariablesFromOwnDocument|ChildVariablesWithoutADocument|TofuCLIConfig|TofuCLIConfigEnv|RunTofuUsesTheOwnMirror|ProvisionOneReadInstallsFromTheOwnMirror|DestroyOneRead|ReadOwnVariables|WireOwnVariables|ReadOwnVariablesIsBounded|DecideRefusesAFailedRead|UnflippedDocumentDistinguishesRegistryHosts|InCloudOriginReplacedByOwnDocument|ReadParentDocumentUsesTheHook|TofuCLIConfigEnvResolvesRelativePath)|OwnVariablesIsWired) ')\" = 16 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: Test(MothershipMode_[A-Za-z]+|OwnVariablesIsWired)/')\" = 27 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
     run: "out=\"$(bash products/catalyst/chart/tests/operator-cloud-credentials-mount.sh 2>&1)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F '  PASS mothership: volume cloud-credentials secretProviderClass = catalyst-api-cloud-credentials')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F '  PASS mothership: catalyst-api mount cloud-credentials mountPath = /var/run/secrets/openova')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F '  PASS mothership-set: volume cloud-credentials secretProviderClass = catalyst-api-cloud-credentials-x')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c '^FAIL')\" = 0"
+  - id: A3
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run 'TestACreateWhoseParentDocumentCannotBeReadIsRefused|TestACreateOnAParentThatIsNotAMothershipIsRefused' ./internal/handler && NO_COLOR=1 go test -count=1 -v -run 'TestStartRefusesAnUnwiredReader|TestEngineAndCommandWriteTheSameFileForAMothership|TestAnUnreadableDocumentStopsTheRun' ./cmd/tfvars-regenerate)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(ACreateWhoseParentDocumentCannotBeReadIsRefused|ACreateOnAParentThatIsNotAMothershipIsRefused|StartRefusesAnUnwiredReader|EngineAndCommandWriteTheSameFileForAMothership|AnUnreadableDocumentStopsTheRun) ')\" = 5 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: Test(StartRefusesAnUnwiredReader|EngineAndCommandWriteTheSameFileForAMothership)/')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -15474,9 +15487,9 @@ packages:
     files: 24
     lines: 2600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: A parent whose own cluster holds the variables document flux-system/sovereign-variables with SOVEREIGN_MODE mothership describes itself to every new child from that document, runs every tofu command with a CLI configuration that installs the providers of registry.opentofu.org from its own registry with its mounted pull credential, and its catalyst-api Pod mounts the cloud-credentials class without a hand-written value.
+  delivers: A parent whose own cluster holds the variables document flux-system/sovereign-variables with SOVEREIGN_MODE mothership describes itself to every new child from that document, refuses a create when that document cannot be read, runs every tofu command with a CLI configuration that installs the providers of registry.opentofu.org from its own registry with its mounted pull credential, and its catalyst-api Pod mounts the cloud-credentials class without a hand-written value.
 - id: SOV-820
   title: The child walk with company hosts blocked
   area: SOV
