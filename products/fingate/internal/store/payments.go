@@ -208,6 +208,9 @@ func (m *Memory) SetPayment(_ context.Context, p Payment) (Payment, error) {
 	if final(cur.Status) && p.Status != cur.Status {
 		return Payment{}, fmt.Errorf("%w: payment %s is %s, not %s", ErrFinal, p.ID, cur.Status, p.Status)
 	}
+	if cur.Status != p.Status {
+		m.appendEvent(cur.ClientID, cur.ID, RTYPayment, m.now())
+	}
 	cur.LedgerID, cur.Status, cur.StatusReason, cur.StatusAt = p.LedgerID, p.Status, p.StatusReason, p.StatusAt
 	m.payments[p.ID] = cur
 	return cur, nil
@@ -329,13 +332,33 @@ func (p *Postgres) SetPayment(ctx context.Context, pay Payment) (Payment, error)
 	if err := checkStatus(pay); err != nil {
 		return Payment{}, err
 	}
-	// The update leaves a settled or rejected payment as it is; the trigger payment_final_status
-	// refuses it too.
-	tag, err := p.pool.Exec(ctx, `UPDATE payment SET ledger_id = $2, status = $3, status_reason = $4, status_at = $5
-		WHERE id = $1 AND (ledger_id = '' OR ledger_id = $2) AND (status NOT IN ('settled', 'rejected') OR status = $3)`,
-		pay.ID, pay.LedgerID, pay.Status, pay.StatusReason, dbTime(pay.StatusAt))
+	// The row is locked first, so of two concurrent changes to the same status only the first
+	// sees the status change and appends the event. The update leaves a settled or rejected
+	// payment as it is; the trigger payment_final_status refuses it too.
+	var changed int64
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var prev, clientID string
+		err := tx.QueryRow(ctx, `SELECT status, client_id FROM payment WHERE id = $1 FOR UPDATE`, pay.ID).Scan(&prev, &clientID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("store: read the payment %s: %w", pay.ID, err)
+		}
+		tag, err := tx.Exec(ctx, `UPDATE payment SET ledger_id = $2, status = $3, status_reason = $4, status_at = $5
+			WHERE id = $1 AND (ledger_id = '' OR ledger_id = $2) AND (status NOT IN ('settled', 'rejected') OR status = $3)`,
+			pay.ID, pay.LedgerID, pay.Status, pay.StatusReason, dbTime(pay.StatusAt))
+		if err != nil {
+			return fmt.Errorf("store: write the payment %s: %w", pay.ID, err)
+		}
+		changed = tag.RowsAffected()
+		if changed > 0 && prev != pay.Status {
+			return appendEvent(ctx, tx, clientID, pay.ID, RTYPayment, p.stamp())
+		}
+		return nil
+	})
 	if err != nil {
-		return Payment{}, fmt.Errorf("store: write the payment %s: %w", pay.ID, err)
+		return Payment{}, err
 	}
 	cur, ok, err := p.Payment(ctx, pay.ID)
 	switch {
@@ -343,7 +366,7 @@ func (p *Postgres) SetPayment(ctx context.Context, pay Payment) (Payment, error)
 		return Payment{}, err
 	case !ok:
 		return Payment{}, fmt.Errorf("%w: payment %s", ErrNotFound, pay.ID)
-	case tag.RowsAffected() > 0:
+	case changed > 0:
 		return cur, nil
 	case cur.LedgerID != "" && cur.LedgerID != pay.LedgerID:
 		return Payment{}, fmt.Errorf("store: the payment %s has the ledger identifier %s, not %q", pay.ID, cur.LedgerID, pay.LedgerID)

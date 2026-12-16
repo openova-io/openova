@@ -40,6 +40,7 @@ import (
 	ledgerv1 "github.com/openova-io/openova/products/fingate/api/ledger/v1"
 	"github.com/openova-io/openova/products/fingate/internal/authz"
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
+	"github.com/openova-io/openova/products/fingate/internal/jws"
 	"github.com/openova-io/openova/products/fingate/internal/ledgertest"
 	"github.com/openova-io/openova/products/fingate/internal/store"
 	"github.com/openova-io/openova/products/fingate/internal/token"
@@ -349,6 +350,12 @@ type started struct {
 // a server certificate of its own writes tls.crt and tls.key into dir first.
 func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, configMapData map[string]string) *started {
 	t.Helper()
+	return startWith(t, startArgs(t, dir, ca, ledgerCA, sig), configMapData, nil)
+}
+
+// startArgs writes the files of a valid start into dir and returns the arguments that name them.
+func startArgs(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer) []string {
+	t.Helper()
 	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
 	if _, err := os.Stat(certFile); err != nil {
 		_, serverCert, serverKey := ca.issue(t, 2, x509.ExtKeyUsageServerAuth)
@@ -356,13 +363,19 @@ func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, confi
 		write(t, dir, "tls.key", serverKey)
 	}
 	jwksCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sig.srv.Certificate().Raw})
-	args := []string{"--listen", "127.0.0.1:0", "--authz-listen", "127.0.0.1:0", "--health-listen", "127.0.0.1:0",
+	return []string{"--listen", "127.0.0.1:0", "--authz-listen", "127.0.0.1:0", "--health-listen", "127.0.0.1:0",
 		"--cert-file", certFile, "--key-file", keyFile,
 		"--client-ca-file", write(t, dir, "client-ca.crt", ca.pem),
 		"--database-url-file", write(t, dir, "database-url", []byte("postgres://unused.invalid/fingate\n")),
 		"--namespace", testNS, "--profiles-dir", "../../profiles",
 		"--issuer", issuer, "--jwks-url", sig.srv.URL + "/certs", "--issuer-ca-file", write(t, dir, "issuer-ca.crt", jwksCA),
 		"--ledger-ca-file", write(t, dir, "ledger-ca.crt", ledgerCA.pem)}
+}
+
+// startWith runs the program with args and the definitions' ConfigMap data; partners, when not
+// nil, is the client the program reads the partners' key sets with.
+func startWith(t *testing.T, args []string, configMapData map[string]string, partners *http.Client) *started {
+	t.Helper()
 	s := &started{client: fake.NewClientset(), store: store.NewMemory(nil), table: &fakeTable{}, out: newLines()}
 	if configMapData != nil {
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: definitions.ConfigMapName, Namespace: testNS}, Data: configMapData}
@@ -379,6 +392,7 @@ func start(t *testing.T, dir string, ca, ledgerCA *authority, sig *signer, confi
 			openStore: func(context.Context, string) (database, error) { return memory{s.store}, nil },
 			openTable: func(context.Context, string) (table, error) { return s.table, nil },
 			listening: func(a, z, h net.Addr) { addrs <- [3]string{a.String(), z.String(), h.String()} },
+			partners:  partners,
 		})
 	}()
 	select {
@@ -771,6 +785,17 @@ func TestRunRefusesABadStart(t *testing.T) {
 		"--namespace": testNS, "--profiles-dir": "../../profiles", "--issuer": issuer, "--jwks-url": "https://sso.bank.example/certs",
 		"--listen": "127.0.0.1:0", "--authz-listen": "127.0.0.1:0", "--health-listen": "127.0.0.1:0"}
 	empty, noPEM := write(t, dir, "empty", []byte("\n")), write(t, dir, "nopem", []byte("not a certificate\n"))
+	// events are the settings of the event operations, all valid, with change applied.
+	baoCA, sa := write(t, dir, "openbao-ca.crt", ca.pem), write(t, dir, "sa-jwt", []byte(evAccountJWT+"\n"))
+	events := func(change map[string]string) map[string]string {
+		m := map[string]string{"--openbao-url": "https://bao.example:8200/", "--openbao-ca-file": baoCA, "--openbao-role": evRole,
+			"--openbao-token-file": sa, "--signing-key": evTransit, "--signing-key-version": "3", "--signing-kid": evKid,
+			"--signing-issuer": evIssuer, "--trust-anchor": evAnchor}
+		for k, v := range change {
+			m[k] = v
+		}
+		return m
+	}
 	cases := []struct {
 		name   string
 		change map[string]string
@@ -791,6 +816,16 @@ func TestRunRefusesABadStart(t *testing.T) {
 		{"empty ConfigMap name", map[string]string{"--definitions-configmap": ""}, nil, "--definitions-configmap is empty"},
 		{"authorisation address", map[string]string{"--authz-listen": "bad-address"}, nil, "bad-address"},
 		{"argument", nil, []string{"extra"}, `unexpected argument "extra"`},
+		{"one event setting", map[string]string{"--signing-key": evTransit}, nil, "the event operations take all of their settings or none: " +
+			"--signing-key given, --openbao-url, --openbao-token-file, --signing-key-version, --signing-kid, --signing-issuer, --trust-anchor missing"},
+		{"event key version zero", events(map[string]string{"--signing-key-version": "0"}), nil, "given, --signing-key-version missing"},
+		{"event key version below zero", events(map[string]string{"--signing-key-version": "-1"}), nil, "--signing-key-version -1 is not a positive version"},
+		{"empty OpenBao role", events(map[string]string{"--openbao-role": ""}), nil, "--openbao-role is empty"},
+		{"plain OpenBao outside the cluster", events(map[string]string{"--openbao-url": "http://bao.example:8200"}), nil, "is plain http to bao.example"},
+		{"OpenBao address with a path", events(map[string]string{"--openbao-url": "https://bao.example:8200/v1"}), nil, "has a path"},
+		{"no service-account file", events(map[string]string{"--openbao-token-file": filepath.Join(dir, "absent")}), nil, "no such file"},
+		{"OpenBao authority without a certificate", events(map[string]string{"--openbao-ca-file": noPEM}), nil, "holds no PEM certificate"},
+		{"misnamed event setting", events(nil), []string{"--signing-keyid", evKid}, "flag provided but not defined: -signing-keyid"},
 	}
 	for _, c := range cases {
 		var args []string
@@ -814,5 +849,372 @@ func TestRunRefusesABadStart(t *testing.T) {
 		if code := run(context.Background(), args, out, deps{openStore: failStore}); code != 2 || !strings.Contains(out.text(), c.want) {
 			t.Errorf("%s: exit %d, want 2 and %q in:\n%s", c.name, code, c.want, out.text())
 		}
+	}
+}
+
+// The settings of the event operations in the tests, and what the fake OpenBao expects of them.
+const (
+	evRole       = "fingate-api-events"
+	evTransit    = "fingate-events"
+	evKid        = "bank-kid-7"
+	evIssuer     = "https://api.bank.example/issuer"
+	evAnchor     = "bank-anchor"
+	evAccountJWT = "sa-jwt"
+	evSession    = "bao-session"
+	evScope      = "openid accounts payments fundsconfirmations"
+	evPath       = "/open-banking/v4.0/event-subscriptions"
+	evPoll       = "/open-banking/v4.0/events"
+	evCallback   = "https://wallet.acmepay.example/events"
+	evMedia      = "application/json; charset=utf-8"
+	evSignature  = "x-jws-signature"
+)
+
+// baoServer is a fake OpenBao: the Kubernetes login of evRole with the service account's token
+// evAccountJWT, and the transit key evTransit at version 3, whose signature of an input is
+// baoSignature of the input as the request carries it.
+type baoServer struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	logins []map[string]string
+	signs  []map[string]any
+}
+
+func baoSignature(input string) []byte { return []byte("signed:" + input) }
+
+func newBaoServer(t *testing.T) *baoServer {
+	t.Helper()
+	b := &baoServer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/auth/kubernetes/login", func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		b.mu.Lock()
+		b.logins = append(b.logins, in)
+		b.mu.Unlock()
+		if in["role"] != evRole || in["jwt"] != evAccountJWT {
+			http.Error(w, "permission denied", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, `{"auth":{"client_token":"`+evSession+`","lease_duration":600}}`)
+	})
+	mux.HandleFunc("POST /v1/transit/sign/"+evTransit+"/sha2-256", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Vault-Token") != evSession {
+			http.Error(w, "permission denied", http.StatusForbidden)
+			return
+		}
+		var in map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		b.mu.Lock()
+		b.signs = append(b.signs, in)
+		b.mu.Unlock()
+		input, _ := in["input"].(string)
+		if in["key_version"] != float64(3) || in["signature_algorithm"] != "pss" || input == "" {
+			http.Error(w, "wrong request", http.StatusBadRequest)
+			return
+		}
+		out, _ := json.Marshal(map[string]any{"data": map[string]string{
+			"signature": "vault:v3:" + base64.RawURLEncoding.EncodeToString(baoSignature(input))}})
+		_, _ = w.Write(out)
+	})
+	b.srv = httptest.NewTLSServer(mux)
+	t.Cleanup(b.srv.Close)
+	return b
+}
+
+// eventArgs writes the files of the event settings into dir and returns the arguments of all of
+// them, with b as the OpenBao.
+func eventArgs(t *testing.T, dir string, b *baoServer) []string {
+	t.Helper()
+	baoCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.srv.Certificate().Raw})
+	return []string{"--openbao-url", b.srv.URL + "/", "--openbao-ca-file", write(t, dir, "openbao-ca.crt", baoCA),
+		"--openbao-role", evRole, "--openbao-token-file", write(t, dir, "sa-token", []byte(evAccountJWT+"\n")),
+		"--signing-key", evTransit, "--signing-key-version", "3", "--signing-kid", evKid,
+		"--signing-issuer", evIssuer, "--trust-anchor", evAnchor}
+}
+
+// eventsDoc is definitionsDoc with the events offered by the installation and to the wallet,
+// whose key set is at jwksURI.
+func eventsDoc(t *testing.T, thumbprint, target, jwksURI string) string {
+	t.Helper()
+	d := definitionsDoc(thumbprint, "approved", host, target)
+	for _, r := range [][2]string{{"products: [accounts]\npartners:", "products: [accounts, events]\npartners:"},
+		{"        products: [accounts]\n", "        jwksUri: " + jwksURI + "\n        products: [accounts, events]\n"}} {
+		if n := strings.Count(d, r[0]); n != 1 {
+			t.Fatalf("definitionsDoc holds %q %d times where eventsDoc expects it once", r[0], n)
+		}
+		d = strings.Replace(d, r[0], r[1], 1)
+	}
+	return d
+}
+
+// releaseEvents releases the events family for the test.
+func releaseEvents(t *testing.T) {
+	t.Helper()
+	was := definitions.Released
+	definitions.Released = []string{"accounts", "events"}
+	t.Cleanup(func() { definitions.Released = was })
+}
+
+// partnerKey signs as the wallet, with the key of the key set of a signer.
+type partnerKey struct{ k *rsa.PrivateKey }
+
+func (partnerKey) KeyID() string { return "k1" }
+
+func (p partnerKey) Sign(_ context.Context, input []byte) ([]byte, error) {
+	d := sha256.Sum256(input)
+	return rsa.SignPSS(rand.Reader, p.k, crypto.SHA256, d[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+}
+
+// eventsToken is the wallet's token for the event operations, bound to the certificate.
+func eventsToken(t *testing.T, sig *signer, thumbprint string) string {
+	t.Helper()
+	now := time.Now()
+	return sig.sign(t, map[string]any{"iss": issuer, "aud": "https://" + host, "exp": now.Add(5 * time.Minute).Unix(),
+		"iat": now.Unix(), "client_id": clientID, "scope": evScope, "cnf": map[string]string{"x5t#S256": thumbprint}})
+}
+
+// evCall is a call of an event operation; a signature that is not empty is sent as the wallet's
+// signature of the body.
+func evCall(t *testing.T, c *http.Client, method, address, tok, signature, body string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, address, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if body != "" {
+		req.Header.Set("Content-Type", evMedia)
+	}
+	if signature != "" {
+		req.Header.Set(evSignature, signature)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, address, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+// walletSignature is the wallet's detached signature of body.
+func walletSignature(t *testing.T, k *rsa.PrivateKey, body string) string {
+	t.Helper()
+	s, err := jws.SignDetached(context.Background(), partnerKey{k}, []byte(body), clientID, evAnchor, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// checkBank fails unless compact is the bank's detached signature of body: the header names the
+// key evKid, the issuer evIssuer and the trust anchor evAnchor, and the signature is the fake
+// OpenBao's of the header and the body.
+func checkBank(t *testing.T, what, compact, body string) {
+	t.Helper()
+	parts := strings.Split(compact, ".")
+	if len(parts) != 3 || parts[1] != "" {
+		t.Fatalf("%s: the signature %q is not detached", what, compact)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatalf("%s: header: %v", what, err)
+	}
+	var h map[string]any
+	if err := json.Unmarshal(raw, &h); err != nil {
+		t.Fatalf("%s: header: %v", what, err)
+	}
+	if h["kid"] != evKid || h[jws.ClaimIssuer] != evIssuer || h[jws.ClaimTrustAnchor] != evAnchor {
+		t.Fatalf("%s: header %s", what, raw)
+	}
+	got, err := base64.RawURLEncoding.DecodeString(parts[2])
+	want := baoSignature(base64.StdEncoding.EncodeToString([]byte(parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(body)))))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("%s: the signature is %q, want %q", what, got, want)
+	}
+}
+
+// The program serves the five event operations with the store as the outbox, the transit key of
+// the settings as the bank's signer and the partners' key sets read with the client it is given.
+func TestRunServesTheEventOperations(t *testing.T) {
+	releaseEvents(t)
+	ca, sig, wallet := newAuthority(t, partnerCA), newSigner(t), newSigner(t)
+	ledgerCA := newAuthority(t, "ledger authority")
+	target := newLedger(t, ledgerCA)
+	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
+	thumb := token.Thumbprint(clientPair.Certificate[0])
+	b, dir := newBaoServer(t), t.TempDir()
+	args := append(startArgs(t, dir, ca, ledgerCA, sig), eventArgs(t, dir, b)...)
+	s := startWith(t, args, map[string]string{definitions.DataKey: eventsDoc(t, thumb, target, wallet.srv.URL+"/partner-keys")},
+		wallet.srv.Client())
+	line := s.out.waitFor(t, "fingate-api: serving the resource server on "+s.api)
+	if want := "; the event operations sign with version 3 of transit key " + evTransit + " as " + evKid; !strings.HasSuffix(line, want) {
+		t.Fatalf("serve line %q does not end with %q", line, want)
+	}
+	partner, tok := tlsClient(ca, clientPair), eventsToken(t, sig, thumb)
+	base := "https://" + s.api
+
+	body := `{"Data":{"Version":"4.0","CallbackUrl":"` + evCallback + `"}}`
+	resp, got := evCall(t, partner, http.MethodPost, base+evPath, tok, walletSignature(t, wallet.key, body), body)
+	if resp.StatusCode != http.StatusCreated || resp.Header.Get("Content-Type") != evMedia {
+		t.Fatalf("create: %d %q %s", resp.StatusCode, resp.Header.Get("Content-Type"), got)
+	}
+	checkBank(t, "create", resp.Header.Get(evSignature), got)
+	var created struct {
+		Data struct {
+			EventSubscriptionID string `json:"EventSubscriptionId"`
+		}
+	}
+	if err := json.Unmarshal([]byte(got), &created); err != nil || !strings.HasPrefix(created.Data.EventSubscriptionID, "sub-") {
+		t.Fatalf("create: %s", got)
+	}
+	id := created.Data.EventSubscriptionID
+	if subs, err := s.store.Subscriptions(context.Background(), clientID); err != nil || len(subs) != 1 || subs[0].CallbackURL != evCallback {
+		t.Fatalf("the outbox holds %+v, %v", subs, err)
+	}
+
+	resp, got = evCall(t, partner, http.MethodGet, base+evPath, tok, "", "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(got, id) {
+		t.Fatalf("list: %d %s", resp.StatusCode, got)
+	}
+	checkBank(t, "list", resp.Header.Get(evSignature), got)
+
+	body = `{"Data":{"Version":"4.0","EventSubscriptionId":"` + id + `","CallbackUrl":"` + evCallback + `"}}`
+	resp, got = evCall(t, partner, http.MethodPut, base+evPath+"/"+id, tok, walletSignature(t, wallet.key, body), body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("change: %d %s", resp.StatusCode, got)
+	}
+	checkBank(t, "change", resp.Header.Get(evSignature), got)
+
+	// An authorised consent is an event of the wallet; the poll returns it signed by the bank.
+	s.authorised(t, partner, sig, thumb)
+	resp, got = evCall(t, partner, http.MethodPost, base+evPoll, tok, "", `{"maxEvents":10,"returnImmediately":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("poll: %d %s", resp.StatusCode, got)
+	}
+	var polled struct {
+		Sets map[string]string `json:"sets"`
+	}
+	if err := json.Unmarshal([]byte(got), &polled); err != nil || len(polled.Sets) == 0 {
+		t.Fatalf("poll: %s", got)
+	}
+	for jti, set := range polled.Sets {
+		p := strings.Split(set, ".")
+		if len(p) != 3 {
+			t.Fatalf("poll: the event %s is %q", jti, set)
+		}
+		h, _ := base64.RawURLEncoding.DecodeString(p[0])
+		c, _ := base64.RawURLEncoding.DecodeString(p[1])
+		var head, claims map[string]any
+		if json.Unmarshal(h, &head) != nil || json.Unmarshal(c, &claims) != nil || head["kid"] != evKid ||
+			claims["iss"] != evIssuer || claims["aud"] != clientID || claims["jti"] != jti {
+			t.Fatalf("poll: the event %s has the header %s and the claims %s", jti, h, c)
+		}
+		if sg, _ := base64.RawURLEncoding.DecodeString(p[2]); !bytes.Equal(sg, baoSignature(base64.StdEncoding.EncodeToString([]byte(p[0]+"."+p[1])))) {
+			t.Fatalf("poll: the event %s is signed %q", jti, sg)
+		}
+	}
+
+	if resp, got = evCall(t, partner, http.MethodDelete, base+evPath+"/"+id, tok, "", ""); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", resp.StatusCode, got)
+	}
+	if subs, err := s.store.Subscriptions(context.Background(), clientID); err != nil || len(subs) != 0 {
+		t.Fatalf("after the delete the outbox holds %+v, %v", subs, err)
+	}
+
+	b.mu.Lock()
+	logins, signs := slices.Clone(b.logins), slices.Clone(b.signs)
+	b.mu.Unlock()
+	if len(logins) == 0 || len(signs) == 0 {
+		t.Fatalf("OpenBao saw %d logins and %d signatures", len(logins), len(signs))
+	}
+	for _, l := range logins {
+		if l["role"] != evRole || l["jwt"] != evAccountJWT {
+			t.Fatalf("OpenBao login %v", l)
+		}
+	}
+	if code := s.stop(); code != 0 || !strings.Contains(s.out.text(), "fingate-api: stopped\n") {
+		t.Fatalf("stop: exit %d\n%s", code, s.out.text())
+	}
+}
+
+// Without the event settings the program serves the event operations' answer 503 and says so.
+func TestRunAnswers503WithoutTheEventSettings(t *testing.T) {
+	releaseEvents(t)
+	ca, sig, wallet := newAuthority(t, partnerCA), newSigner(t), newSigner(t)
+	ledgerCA := newAuthority(t, "ledger authority")
+	target := newLedger(t, ledgerCA)
+	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
+	thumb := token.Thumbprint(clientPair.Certificate[0])
+	s := startWith(t, startArgs(t, t.TempDir(), ca, ledgerCA, sig),
+		map[string]string{definitions.DataKey: eventsDoc(t, thumb, target, wallet.srv.URL+"/partner-keys")}, wallet.srv.Client())
+	line := s.out.waitFor(t, "fingate-api: serving the resource server on "+s.api)
+	if want := "; the event operations are not configured and answer 503"; !strings.HasSuffix(line, want) {
+		t.Fatalf("serve line %q does not end with %q", line, want)
+	}
+	resp, got := evCall(t, tlsClient(ca, clientPair), http.MethodGet, "https://"+s.api+evPath, eventsToken(t, sig, thumb), "", "")
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(got, "the event operations are not configured on this installation") {
+		t.Fatalf("list without the settings: %d %s", resp.StatusCode, got)
+	}
+}
+
+// A dependency that is nil, as a nil interface or as a nil pointer in one, stops the start with
+// its name instead of a panic later.
+func TestRunRefusesANilDependency(t *testing.T) {
+	ca, sig := newAuthority(t, partnerCA), newSigner(t)
+	args := startArgs(t, t.TempDir(), ca, ca, sig)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	good := deps{
+		kube:      func() (kubernetes.Interface, error) { return fake.NewClientset(), nil },
+		openStore: func(context.Context, string) (database, error) { return memory{store.NewMemory(nil)}, nil },
+		openTable: func(context.Context, string) (table, error) { return &fakeTable{}, nil },
+	}
+	cases := []struct {
+		name   string
+		change func(*deps)
+		code   int
+		want   string
+	}{
+		{"all present", func(*deps) {}, 0, "stopped before the definitions were loaded"},
+		{"nil database", func(d *deps) {
+			d.openStore = func(context.Context, string) (database, error) { return nil, nil }
+		}, 2, "the database: the store opened is nil"},
+		{"nil database pointer", func(d *deps) {
+			d.openStore = func(context.Context, string) (database, error) { return (*memory)(nil), nil }
+		}, 2, "the database: the store opened is nil"},
+		{"nil table", func(d *deps) {
+			d.openTable = func(context.Context, string) (table, error) { return nil, nil }
+		}, 2, "the registrar's table: the table opened is nil"},
+		{"nil table pointer", func(d *deps) {
+			d.openTable = func(context.Context, string) (table, error) { return (*fakeTable)(nil), nil }
+		}, 2, "the registrar's table: the table opened is nil"},
+		{"nil client", func(d *deps) {
+			d.kube = func() (kubernetes.Interface, error) { return nil, nil }
+		}, 2, "the Kubernetes client: the client made is nil"},
+		{"nil client pointer", func(d *deps) {
+			d.kube = func() (kubernetes.Interface, error) { return (*fake.Clientset)(nil), nil }
+		}, 2, "the Kubernetes client: the client made is nil"},
+	}
+	for _, c := range cases {
+		d := good
+		c.change(&d)
+		out := newLines()
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s: the program panicked: %v\n%s", c.name, p, out.text())
+				}
+			}()
+			if code := run(ctx, args, out, d); code != c.code || !strings.Contains(out.text(), c.want) {
+				t.Errorf("%s: exit %d, want %d and %q in:\n%s", c.name, code, c.code, c.want, out.text())
+			}
+		}()
 	}
 }

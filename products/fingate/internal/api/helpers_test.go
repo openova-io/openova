@@ -189,7 +189,7 @@ func newFixtureOn(t *testing.T, led ledgerv1.LedgerServer) *fixture {
 	f.srv, err = New(Config{Profile: p, Documents: os.DirFS(profileDir), Definitions: f.holder, Checker: checker,
 		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { n++; return fmt.Sprintf("%032d", n) },
 		Payments: f.store, Signer: testSigner{kid: bankKeyID}, SigningIssuer: bankIssuer, TrustAnchor: trustAnchor,
-		PartnerKeys: func(_ context.Context, uri string) ([]byte, error) { f.keysAt = append(f.keysAt, uri); return doc, nil }})
+		Outbox: f.store, PartnerKeys: func(_ context.Context, uri string) ([]byte, error) { f.keysAt = append(f.keysAt, uri); return doc, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

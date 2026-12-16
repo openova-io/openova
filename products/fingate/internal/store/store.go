@@ -61,10 +61,13 @@ type Store interface {
 type Memory struct {
 	now func() time.Time
 
-	mu       sync.Mutex
-	rows     map[string]Consent
-	keys     map[keyID]Idempotency
-	payments map[string]Payment
+	mu         sync.Mutex
+	rows       map[string]Consent
+	keys       map[keyID]Idempotency
+	payments   map[string]Payment
+	events     []memEvent              // the outbox, oldest first
+	deliveries []memDelivery           // the identifier of a delivery is its index plus one
+	subs       map[string]Subscription // the event subscriptions by client
 }
 
 // NewMemory returns an empty Memory store. now may be nil: time.Now.
@@ -72,7 +75,8 @@ func NewMemory(now func() time.Time) *Memory {
 	if now == nil {
 		now = time.Now
 	}
-	return &Memory{now: now, rows: map[string]Consent{}, keys: map[keyID]Idempotency{}, payments: map[string]Payment{}}
+	return &Memory{now: now, rows: map[string]Consent{}, keys: map[keyID]Idempotency{}, payments: map[string]Payment{},
+		subs: map[string]Subscription{}}
 }
 
 // Create implements Store.
@@ -152,14 +156,20 @@ func (m *Memory) Apply(_ context.Context, id string, event consent.Event, actor 
 	return clone(next), nil
 }
 
-// apply applies one event to row and stores the result. The caller holds m.mu.
+// apply applies one event to row, stores the result and appends its event to the outbox. The
+// caller holds m.mu. A refused transition stores and appends nothing.
 func (m *Memory) apply(row Consent, event consent.Event, actor consent.Actor, reason string, at time.Time) (Consent, error) {
+	rty, err := ConsentRTY(row.Family)
+	if err != nil {
+		return Consent{}, err
+	}
 	r := consent.Record{Family: row.Family, State: row.State, History: slices.Clone(row.History)}
 	if err := r.Apply(event, actor, reason, at); err != nil {
 		return Consent{}, err
 	}
 	row.State, row.StateAt, row.History = r.State, at, r.History
 	m.rows[row.ID] = row
+	m.appendEvent(row.ClientID, row.ID, rty, at)
 	return row, nil
 }
 
