@@ -1,5 +1,5 @@
 {{- /*
-Step 04 — registry-pivot (Dragonfly rewrite, #4639 Refs #4637).
+Step 04 — registry-pivot (#4639 Refs #4637; local only, SOV-250).
 
 THIS FILE KEEPS ITS `#` COMMENTS. #6004 converted whole-line `#` comments to
 Helm block comments across the chart's templates, because a `#` comment is
@@ -17,19 +17,33 @@ This step is a DaemonSet, not a Job. The consumer (catalyst-api,
 issue #792) handles this via mode=daemonset-wait: when the cutover
 hits this step, it waits for the DaemonSet's
 `status.numberReady == status.desiredNumberScheduled` AND the per-node
-`node.<NODE>.registriesYaml=v2` acks (#3671) on the cutover-status
-ConfigMap, then treats that as step success. The DaemonSet is shipped
+`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
+(v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
+the way back), then treats that as step success. A node acks only what it
+checked: every operation returned success and its file is the one the ack
+names (SOV-250); a failed one writes no ack and is applied again each sweep,
+in both directions. The DaemonSet is shipped
 HERE by the chart so it is already running by the time catalyst-api
 stamps the wait.
 
 WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
 entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
 (SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
-node's /etc/hosts to its region's gateway (#5007); (2) once per cluster, guarded by a status flag,
-the dfdaemon upstream flip to the local registry (#4639 #4652, reached on its external :443 host,
-#4682). containerd re-reads certs.d per pull: no node restarts. It acks v2 only once the registry
-answers. v1 is the reverse. It touches only the certs.d files it wrote itself (SOV-132): the
-files k3s writes from registries.yaml are the node's whole registry configuration.
+node's /etc/hosts to its region's gateway (#5007). containerd re-reads certs.d per pull: no node
+restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
+files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
+registry configuration.
+
+LOCAL ONLY (SOV-250). Once the region's variables say SOVEREIGN_CONSUME=local (step upstream-flip),
+the node's registries.yaml is replaced by the file `sovereign-ops node-registries` renders from those
+variables in the init container: every name lists the local registry as its one endpoint, the
+origin is in none, and a name outside the list falls to the `*` entry, the local registry. The
+node acks `local-only`; catalyst-api waits for that ack from every node of every region after
+upstream-flip. The node's own file is kept as registries.yaml.pre-pivot and put back on v2 with
+origin, v1 or rollback. A missing key, a document not read or a value outside its set is "not
+known yet": the sweep changes nothing, writes no ack and reads again. No restart: k3s reads the
+file at its next start, containerd reads the certs.d entries above per pull. The Dragonfly proxy's
+upstream is the local registry from first boot (bootstrap-kit slot 06), so nothing flips it here.
 
 EVERY REGION (#7938). The chart runs in the primary region only. For each follower, step 03 applies
 this same DaemonSet (the define at the end of this file) with an account and a status ConfigMap of
@@ -73,33 +87,29 @@ data:
   pivot.sh: |
     #!/bin/sh
     # shellcheck disable=SC2086  # ${CT} (= "--max-time 20") is word-split ON PURPOSE so the two tokens become separate curl args; quoting it would pass a single bad arg.
-    # registry-pivot reconcile loop (Dragonfly rewrite, #4639 Refs #4637).
-    # Reads registriesYamlActive from the cutover-status ConfigMap; when the
-    # value changes:
-    #   v2 → (a) write the containerd `_default/hosts.toml` catch-all that
-    #            mirrors EVERY registry namespace through the node-local
-    #            dfdaemon proxy http://127.0.0.1:${DF_PROXY_PORT};
-    #        (b) ONCE (cluster-wide, guarded): flip the dfdaemon (+ seed)
-    #            registryMirror.addr ghcr → the local Harbor external host
-    #            https://registry.<fqdn> (:443 via the Gateway LoadBalancer), set
-    #            the registryMirror.cert trust anchor, and bounce dfdaemon.
-    #   v1/rollback → put back the node's own (k3s) hosts.toml + revert the
-    #            dfdaemon upstream. v1 is also the dormant state: its first
-    #            run finds no file of this DaemonSet and changes no file.
+    # registry-pivot reconcile loop.
+    # Reads registriesYamlActive from the cutover-status ConfigMap and, under v2,
+    # SOVEREIGN_CONSUME from the region's variables; when the target changes:
+    #   v2 → write the certs.d entries of the offline-mirror map (local first);
+    #   local-only (v2 and SOVEREIGN_CONSUME=local, SOV-250) → the same, plus
+    #            the rendered registries.yaml that names only the local registry;
+    #   v1/rollback → put back the node's own registries.yaml and hosts.toml
+    #            files. v1 is also the dormant state: its first run finds no
+    #            file of this DaemonSet and changes no file.
+    # A target is applied again while the node's ack or files differ from it.
     #
-    # NB on `set -u` (NOT `set -eu`): this is a long-running best-effort
-    # RECONCILE LOOP — every apiserver call is already individually guarded
-    # (--max-time + `|| true` / `&& … || …` fallbacks) and a transient miss is
-    # MEANT to be retried on the next 15s sweep, never to abort the loop. Under
-    # `errexit` any guarded sub-command that legitimately exits non-zero (a
-    # best-effort ack that 409s, a `[ test ]` that is false at the tail of an
-    # `&&` chain) would kill the whole DaemonSet pod and the per-node pivot
-    # would silently stall. `set -u` keeps unset-variable protection (the real
-    # footgun) without the errexit fragility. The daemonset-wait + per-node ack
-    # contract is unchanged.
+    # NB on `set -u` (NOT `set -eu`): this is a long-running RECONCILE LOOP —
+    # every apiserver call and every node-registries operation is checked where
+    # it is made (--max-time, the exit code), and a failure is MEANT to be
+    # applied again on the next 15s sweep with no ack written, never to abort
+    # the loop. Under `errexit` a checked sub-command that exits non-zero (an
+    # ack that 409s, a `[ test ]` that is false at the tail of an `&&` chain)
+    # would kill the whole DaemonSet pod and the per-node pivot would silently
+    # stall. `set -u` keeps unset-variable protection (the real footgun)
+    # without the errexit fragility.
     set -u
 
-    # #5191 — curl and jq are load-bearing (CA copy, dfdaemon patch, VIP lookup, the per-node
+    # #5191 — curl and jq are load-bearing (variables read, VIP lookup, the per-node
     # acks). SOV-137: they come with the image (images.kubectl, alpine/k8s, which steps 06, 10
     # and 11 run), so nothing is installed at start and the Pod starts on a rebooted node with
     # the outside blocked; the former `apk add curl jq` needed the internet at every start. A
@@ -119,10 +129,18 @@ data:
     CT="--max-time 20"
 
     # containerd host-mirror dir, mounted from the host. containerd re-reads
-    # certs.d/<ns>/hosts.toml PER PULL, so writing the `_default` catch-all
-    # here makes new pulls hit the local dfdaemon immediately — no k3s restart.
+    # certs.d/<ns>/hosts.toml PER PULL, so an entry written here serves new
+    # pulls immediately — no k3s restart.
     certs_d=/host/var/lib/rancher/k3s/agent/etc/containerd/certs.d
-    df_proxy="http://127.0.0.1:${DF_PROXY_PORT}"
+    # SOV-250 — the node's registries.yaml (mounted from the host), the local-only
+    # file the init container rendered from the region's variables, and the
+    # sovereign-ops it placed beside it (node-registries keep|install|compare|restore|own).
+    # consume stays empty until a read of the variables gives local or origin.
+    node_registries=/host/etc/rancher/k3s/registries.yaml
+    rendered_registries=/render/registries.yaml
+    sovereign_ops=/render/sovereign-ops
+    vars_url="${api}/api/v1/namespaces/${VARIABLES_CONFIGMAP_NAMESPACE}/configmaps/${VARIABLES_CONFIGMAP_NAME}"
+    consume=""
     last_state=""
     # #5007 — the node's /etc/hosts (bind-mounted from the host) + the marker that
     # tags the pin line this pivot owns, so it is idempotently re-writeable and
@@ -131,27 +149,6 @@ data:
     pin_marker="# managed by bp-self-sovereign-cutover registry-pivot (#5007) — DO NOT EDIT"
 
     # ── helpers ────────────────────────────────────────────────────────────
-
-    # The dfdaemon upstream the cutover flips TO: the cluster-LOCAL Harbor's
-    # EXTERNAL routable host on the standard HTTPS port :443 (#4682). The Cilium
-    # Gateway serves `registry.<fqdn>` via a `Service type=LoadBalancer` on :443,
-    # so the dfdaemon dials the host directly over public DNS — no ClusterIP
-    # hostAlias, no NodePort, no CoreDNS rewrite. The token-realm follow-up
-    # Harbor reflects carries the same bare host, so it stays on :443 too.
-    harbor_host=$(printf '%s' "${HARBOR_PUBLIC_URL}" | sed -E 's,^https?://,,; s,/$,,')
-    local_upstream="https://${harbor_host}"
-
-    # #4652 — the PEM path bp-dragonfly (0.1.1) mounts the Harbor wildcard cert
-    # at on the dfdaemon (+ seed); set as proxy.registryMirror.cert so the Rust
-    # resolver trusts the LE-staging in-cluster Harbor on the back-to-source
-    # pull. Empty when HARBOR_CA_ENABLED is off → addr-only flip (no cert line).
-    local_cert_path="${HARBOR_CA_MOUNT_PATH}/${HARBOR_CA_FILE_NAME}"
-    # The wildcard TLS Secret name = <prefix><fqdn with '.'->'-'> (mirrors the
-    # #3379 helmRepositoryTrust source-secret derivation). The registry-pivot
-    # reads it from HARBOR_CA_SRC_NAMESPACE and materialises HARBOR_CA_DEST_SECRET
-    # (carrying tls.crt) in the dragonfly namespace for the optional mount.
-    fqdn_dashed=$(printf '%s' "${SOVEREIGN_FQDN}" | tr '.' '-')
-    wildcard_secret="${HARBOR_CA_SRC_NAME_PREFIX}${fqdn_dashed}"
 
     # #4975 (Refs #3379 #3695) — PER-UPSTREAM-HOST containerd certs.d rewrite.
     #
@@ -381,258 +378,6 @@ data:
         && echo "[registry-pivot]   removed ${LOCAL_REGISTRY_HOST} /etc/hosts pin (rollback) on ${NODE_NAME}"
     }
 
-    # #4652 (the x509 fix) — materialise the in-cluster Harbor trust anchor in
-    # the dragonfly namespace. Reads the wildcard TLS Secret from
-    # HARBOR_CA_SRC_NAMESPACE (kube-system) and creates/updates an Opaque Secret
-    # HARBOR_CA_DEST_SECRET in DF_NAMESPACE carrying `tls.crt`. bp-dragonfly
-    # (0.1.1) mounts that Secret OPTIONALLY at HARBOR_CA_MOUNT_PATH, so once it
-    # exists the dfdaemon (+ seed) carry the PEM the registryMirror.cert line
-    # points at. Same tls.crt-fallback as #3379 (the wildcard Secret carries
-    # tls.crt+tls.key, NO ca.crt → tls.crt is the real trust bundle). Opaque
-    # (NOT kubernetes.io/tls): only tls.crt is copied; the private key is NEVER
-    # carried into dragonfly. Returns 0 when the dest Secret carries the cert.
-    src_secret_url="${api}/api/v1/namespaces/${HARBOR_CA_SRC_NAMESPACE}/secrets/${wildcard_secret}"
-    dst_secret_url="${api}/api/v1/namespaces/${DF_NAMESPACE}/secrets/${HARBOR_CA_DEST_SECRET}"
-    harbor_ca_to_dragonfly_ns() {
-      case "${HARBOR_CA_ENABLED}" in
-        true|True|TRUE|1|yes) : ;;
-        *) return 0 ;;
-      esac
-      # Prefer the issuing CA (ca.crt); fall back to the served leaf+chain
-      # (tls.crt) — the wildcard Secret typically has NO ca.crt, so tls.crt is
-      # the path that actually fires (the #3379 finding). base64 (.data.*) is
-      # copied verbatim into the dest Secret's .data so no re-encode is needed.
-      ca_b64=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${src_secret_url}" 2>/dev/null \
-        | jq -r '.data["ca.crt"] // .data["tls.crt"] // empty' 2>/dev/null || true)
-      if [ -z "${ca_b64}" ]; then
-        echo "[registry-pivot]   WARN ${HARBOR_CA_SRC_NAMESPACE}/${wildcard_secret} has no ca.crt/tls.crt; deferring dfdaemon cert (registryMirror.cert will be skipped this sweep)"
-        return 1
-      fi
-      # PUT the cert under the `tls.crt` key (the file bp-dragonfly mounts is
-      # <path>/tls.crt). Idempotent create-or-update: read the dest, if its
-      # tls.crt already matches we skip; else apply via server-side apply
-      # (kubectl-less: a strategic create falls back to a merge-patch on 409).
-      cur_b64=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${dst_secret_url}" 2>/dev/null \
-        | jq -r '.data["tls.crt"] // empty' 2>/dev/null || true)
-      if [ "${cur_b64}" = "${ca_b64}" ]; then
-        echo "[registry-pivot]   ${DF_NAMESPACE}/${HARBOR_CA_DEST_SECRET} already carries the Harbor cert"
-        return 0
-      fi
-      body=$(jq -cn --arg n "${HARBOR_CA_DEST_SECRET}" --arg ns "${DF_NAMESPACE}" --arg c "${ca_b64}" \
-        '{apiVersion:"v1",kind:"Secret",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/managed-by":"self-sovereign-cutover","bp.openova.io/cutover-step":"registry-pivot"}},type:"Opaque",data:{"tls.crt":$c}}')
-      create_url="${api}/api/v1/namespaces/${DF_NAMESPACE}/secrets"
-      if curl -fsS ${CT} -X POST --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-          -H "Content-Type: application/json" --data "${body}" "${create_url}" >/dev/null 2>&1; then
-        echo "[registry-pivot]   created ${DF_NAMESPACE}/${HARBOR_CA_DEST_SECRET} (Harbor trust anchor for dfdaemon)"
-        return 0
-      fi
-      # Already exists → merge-patch the data in place.
-      patch=$(jq -cn --arg c "${ca_b64}" '{data:{"tls.crt":$c}}')
-      if curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-          -H "Content-Type: application/merge-patch+json" --data "${patch}" "${dst_secret_url}" >/dev/null 2>&1; then
-        echo "[registry-pivot]   updated ${DF_NAMESPACE}/${HARBOR_CA_DEST_SECRET} (Harbor trust anchor for dfdaemon)"
-        return 0
-      fi
-      echo "[registry-pivot]   WARN failed to create/patch ${DF_NAMESPACE}/${HARBOR_CA_DEST_SECRET} (will retry next sweep)"
-      return 1
-    }
-    harbor_ca_remove_from_dragonfly_ns() {
-      curl -fsS ${CT} -X DELETE --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${dst_secret_url}" >/dev/null 2>&1 || true
-    }
-
-    # Patch a dfdaemon-family ConfigMap's dfdaemon.yaml registryMirror.addr to
-    # ${2}, and (when ${3} is non-empty) ensure a sibling registryMirror.cert:
-    # ${3} (the PEM trust anchor for the LE-staging in-cluster Harbor, #4652).
-    # The config is a single YAML string under data."dfdaemon.yaml"; we read it,
-    # rewrite ONLY the registryMirror addr/cert lines, and merge-patch it back.
-    # Idempotent. SCOPING IS LOAD-BEARING: the dfdaemon.yaml carries MULTIPLE
-    # `addr:` keys — `manager.addr: http://dragonfly-manager…:65003` (the gRPC
-    # control-plane the dfdaemon health-checks at boot) AND
-    # `proxy.registryMirror.addr` (the registry upstream we flip). A blanket
-    # `sed s/addr: …/` would ALSO rewrite the manager addr → dfdaemon
-    # ConnectError on startup → CrashLoopBackOff (caught live on the kom4dc
-    # seed-client). So the awk rewrites addr/cert ONLY while inside a
-    # `registryMirror:` block (set the in-block flag on a line ending in
-    # `registryMirror:`; clear it when indentation returns to <= the
-    # registryMirror key's indent). The `cert:` line is emitted at the SAME
-    # indent as `addr` (a sibling under registryMirror) — updated in place if it
-    # already exists in-block, else inserted right after the addr line; cleared
-    # on rollback (want_cert empty). want_addr / want_cert are passed via -v (no
-    # shell interpolation into the awk program → metacharacter-safe).
-    patch_df_configmap_addr() {
-      cm_name="$1"; want_addr="$2"; want_cert="${3:-}"
-      url="${api}/api/v1/namespaces/${DF_NAMESPACE}/configmaps/${cm_name}"
-      cur=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${url}" 2>/dev/null \
-        | jq -r '.data["dfdaemon.yaml"] // empty' 2>/dev/null || true)
-      [ -z "${cur}" ] && { echo "[registry-pivot]   WARN ${cm_name} dfdaemon.yaml unreadable; deferring upstream flip"; return 1; }
-      new=$(printf '%s' "${cur}" | awk -v want="${want_addr}" -v cert="${want_cert}" '
-        # compute leading-space count of a line
-        function indent(s,   n){ n=0; while (substr(s,n+1,1)==" ") n++; return n }
-        {
-          if ($0 ~ /registryMirror:[[:space:]]*$/) { inblk=1; blkind=indent($0); print; next }
-          if (inblk) {
-            ci=indent($0)
-            # a non-blank line at indent <= the registryMirror key ends the
-            # block. Before leaving, if we owe a cert line and never saw one,
-            # emit it now at the addr indent we recorded (insert before the line
-            # that closes the block).
-            if ($0 ~ /[^[:space:]]/ && ci <= blkind) {
-              if (cert != "" && !cert_done && addrind != "") {
-                printf "%*scert: %s\n", addrind, "", cert
-                cert_done=1
-              }
-              inblk=0
-            }
-          }
-          # In-block existing cert line: update it in place (want set) or drop it
-          # (rollback, want_cert empty) — do NOT print the stale/cleared line.
-          if (inblk && $0 ~ /^[[:space:]]*cert:[[:space:]]*/) {
-            if (cert != "" && !cert_done) {
-              printf "%*scert: %s\n", indent($0), "", cert
-              cert_done=1
-            }
-            next
-          }
-          if (inblk && $0 ~ /^[[:space:]]*addr:[[:space:]]*https?:\/\//) {
-            addrind=indent($0)
-            sub(/addr:[[:space:]]*https?:\/\/[^[:space:]]+/, "addr: " want)
-            print
-            # Insert the cert sibling right after addr if not already emitted.
-            if (cert != "" && !cert_done) {
-              printf "%*scert: %s\n", addrind, "", cert
-              cert_done=1
-            }
-            next
-          }
-          print
-        }
-        END {
-          # Block ran to EOF still open and we owe a cert line (registryMirror
-          # was the last block in the doc): emit it at the recorded addr indent.
-          if (inblk && cert != "" && !cert_done && addrind != "")
-            printf "%*scert: %s\n", addrind, "", cert
-        }')
-      [ "${new}" = "${cur}" ] && { echo "[registry-pivot]   ${cm_name} upstream already ${want_addr}${want_cert:+ (cert ${want_cert})}"; return 0; }
-      patch=$(jq -cn --arg v "${new}" '{data: {"dfdaemon.yaml": $v}}')
-      if curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-        -H "Content-Type: application/merge-patch+json" --data "${patch}" "${url}" >/dev/null 2>&1; then
-        echo "[registry-pivot]   flipped ${cm_name} dfdaemon upstream -> ${want_addr}${want_cert:+ (cert ${want_cert})}"
-        return 0
-      fi
-      echo "[registry-pivot]   WARN failed to patch ${cm_name} upstream (will retry next sweep)"
-      return 1
-    }
-
-    # Roll dfdaemon (+ seed) so they reload the flipped upstream. This is the
-    # explicit nudge for the addr-only ConfigMap change and is gated by
-    # DF_RESTART_ON_FLIP. Uses the restartedAt annotation (kubectl rollout
-    # restart equivalent) via a strategic-merge patch.
-    restart_workload() {
-      kind="$1"; name="$2"
-      [ "${DF_RESTART_ON_FLIP}" = "true" ] || return 0
-      url="${api}/apis/apps/v1/namespaces/${DF_NAMESPACE}/${kind}/${name}"
-      stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      patch=$(jq -cn --arg t "${stamp}" \
-        '{spec:{template:{metadata:{annotations:{"kubectl.kubernetes.io/restartedAt":$t}}}}}')
-      curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-        -H "Content-Type: application/strategic-merge-patch+json" --data "${patch}" "${url}" >/dev/null 2>&1 \
-        && echo "[registry-pivot]   rolled ${kind}/${name}" \
-        || echo "[registry-pivot]   WARN failed to roll ${kind}/${name}"
-    }
-
-    # The cluster-wide dfdaemon upstream flip — performed ONCE.
-    # The status key dragonflyUpstream=local is the cluster-scope guard: the
-    # first node to converge sets it; the rest skip. Returns 0 only when the
-    # full flip (both ConfigMaps) succeeded so the guard is set; a partial
-    # failure leaves the guard unset → a later sweep retries.
-    cm_patch_status() {
-      key="$1"; val="$2"
-      p=$(jq -cn --arg k "${key}" --arg v "${val}" '{data: {($k): $v}}')
-      curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-        -H "Content-Type: application/merge-patch+json" --data "${p}" "${cm_url}" >/dev/null 2>&1 || true
-    }
-    df_flip_to_local() {
-      already=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${cm_url}" 2>/dev/null \
-        | jq -r '.data.dragonflyUpstream // empty' 2>/dev/null || true)
-      if [ "${already}" = "local" ]; then
-        return 0
-      fi
-      echo "[registry-pivot]   flipping dfdaemon upstream -> ${local_upstream} (external host, :443) on ${NODE_NAME}"
-      ok=0
-      # #4652 (x509 fix): materialise the Harbor trust anchor in the dragonfly
-      # namespace; ONLY then set registryMirror.cert (so we never point the
-      # dfdaemon at a non-existent PEM). If the CA cannot be materialised this
-      # sweep, flip addr-only and defer the cert to a later sweep.
-      cert_arg=""
-      if harbor_ca_to_dragonfly_ns; then
-        cert_arg="${local_cert_path}"
-      else
-        ok=1
-      fi
-      patch_df_configmap_addr "${DF_CLIENT_CONFIGMAP}" "${local_upstream}" "${cert_arg}" || ok=1
-      [ -n "${DF_SEED_CONFIGMAP}" ] && { patch_df_configmap_addr "${DF_SEED_CONFIGMAP}" "${local_upstream}" "${cert_arg}" || ok=1; }
-      restart_workload daemonsets "${DF_CLIENT_DAEMONSET}"
-      [ -n "${DF_SEED_STATEFULSET}" ] && restart_workload statefulsets "${DF_SEED_STATEFULSET}"
-      if [ "${ok}" = "0" ]; then
-        cm_patch_status dragonflyUpstream local
-        echo "[registry-pivot]   dfdaemon flipped to LOCAL Harbor ${local_upstream} + cert (cluster-wide guard set)"
-        return 0
-      fi
-      echo "[registry-pivot]   dfdaemon flip incomplete; guard NOT set, will retry next sweep on ${NODE_NAME}"
-      return 1
-    }
-    df_revert_to_ghcr() {
-      # Rollback clears the cert (empty 3rd arg) along with the addr.
-      patch_df_configmap_addr "${DF_CLIENT_CONFIGMAP}" "https://ghcr.io" "" || true
-      if [ -n "${DF_SEED_CONFIGMAP}" ]; then
-        patch_df_configmap_addr "${DF_SEED_CONFIGMAP}" "https://ghcr.io" "" || true
-      fi
-      harbor_ca_remove_from_dragonfly_ns
-      cm_patch_status dragonflyUpstream ghcr
-    }
-
-    # #4637 — the step-07 catalyst-api re-pull GATE. The _default/hosts.toml
-    # catch-all points this node's containerd at the node-local dfdaemon proxy
-    # http://127.0.0.1:${DF_PROXY_PORT}; the dfdaemon is what actually serves
-    # the registry.<fqdn>/openova-io/openova/catalyst-api blob (back-to-source
-    # to its flipped registryMirror.addr). But the dfdaemon DaemonSet
-    # (dragonfly-client) is a SEPARATE workload — if it has 0 Ready pods on this
-    # node (the live #4649 Kyverno-readOnlyRootFilesystem DENY → DESIRED=N
-    # CURRENT=0), the mirror endpoint is dead and a containerd pull through it
-    # gets `dial tcp 127.0.0.1:${DF_PROXY_PORT}: connect: connection refused`.
-    # Writing the v2 node-ack while the proxy is dead lets catalyst-api's
-    # daemonset-wait green PREMATURELY → step-07 fires the catalyst-api HR
-    # image roll → ImagePullBackOff → cutover wedges at 54% (the exact #4637
-    # leg). So probe the LOCAL dfdaemon's registry endpoint BEFORE acking v2:
-    # a reachable proxy answers /v2/ with an HTTP status (200 or a 401/403/404
-    # registry challenge — ANY HTTP response proves the listener is up, no body
-    # parse needed). A connection-refused/timeout returns no status → not yet
-    # serving → defer the ack so the daemonset-wait keeps blocking until the
-    # node mirror is genuinely live (idempotent; retried each 15s sweep).
-    dfdaemon_serving() {
-      # curl's -w '%{http_code}' prints the response status, or `000` when the
-      # connection failed (refused/timeout) — and on a dead port curl ALSO exits
-      # non-zero, so do NOT chain `|| echo 000` (that would append a SECOND 000 →
-      # `000000`, which is not the literal `000` we test for → a false "serving"
-      # verdict). `|| true` keeps `set -u`-safe without corrupting the code. A
-      # REAL HTTP response is a 3-digit code whose leading digit is 1-5 (200, or
-      # a 401/403/404 registry challenge — ANY proves the listener is up, no body
-      # parse needed); `000` / empty / anything else = not serving → defer.
-      # Probe the NODE's dfdaemon via HOST_IP, not 127.0.0.1 (#4637 follow-up):
-      # this pod is NOT hostNetwork, so its loopback never reaches the node's
-      # hostNetwork dfdaemon — a 127.0.0.1 probe ALWAYS reads 000 and defers
-      # forever, wedging step-04. The dfdaemon binds 0.0.0.0:${DF_PROXY_PORT} so
-      # HOST_IP is reachable. (containerd still pulls via 127.0.0.1 in the NODE
-      # netns — correct + unchanged.) Fall back to 127.0.0.1 if HOST_IP is unset.
-      probe_host="${HOST_IP:-127.0.0.1}"
-      code=$(curl -s -o /dev/null -w '%{http_code}' ${CT} \
-        "http://${probe_host}:${DF_PROXY_PORT}/v2/" 2>/dev/null || true)
-      case "${code}" in
-        [1-5][0-9][0-9]) return 0 ;;  # a genuine HTTP status — dfdaemon serves
-        *) return 1 ;;                # 000 / empty / malformed — proxy not up
-      esac
-    }
-
     # #4975 — the step-07 catalyst-api re-pull GATE for the DIRECT path. Post
     # #4975 containerd resolves each upstream host DIRECTLY to the local Harbor
     # (registry.<fqdn>), NOT through the node-local dfdaemon, so the ack gate is
@@ -651,95 +396,158 @@ data:
       esac
     }
 
-    # #3671: per-node ack the daemonset-wait counts (proves EVERY node swapped
-    # its containerd to the dfdaemon mirror, not merely that the DS Pods are
-    # Ready). Key node.<NODE>.registriesYaml. Best-effort; retried each sweep.
+    # SOV-250 — the node's registries.yaml, only through `sovereign-ops
+    # node-registries` (Go; its exit code is the answer: 0 done, 1 failed, 75 not
+    # known yet). keep: the node's own file kept once as registries.yaml.pre-pivot;
+    # install: the rendered local-only file (an empty one is refused); compare:
+    # the node's file IS the rendered one; restore: the kept file back; own: the
+    # node's file is its own (nothing kept). k3s reads it at its next start.
+    keep_node_registries() {
+      "${sovereign_ops}" node-registries keep --node="${node_registries}"
+    }
+    install_node_registries() {
+      "${sovereign_ops}" node-registries install --from="${rendered_registries}" --node="${node_registries}"
+    }
+    compare_node_registries() {
+      "${sovereign_ops}" node-registries compare --from="${rendered_registries}" --node="${node_registries}"
+    }
+    restore_node_registries() {
+      "${sovereign_ops}" node-registries restore --node="${node_registries}"
+    }
+    own_node_registries() {
+      "${sovereign_ops}" node-registries own --node="${node_registries}"
+    }
+    # SOV-250 — under v2 the region's SOVEREIGN_CONSUME picks the target: local
+    # (after step upstream-flip) is local-only, origin is v2. Absence is never an
+    # answer: a document not read, no key or another value is "not known yet":
+    # the sweep changes nothing and reads again (returns 1). The value decides,
+    # never jq's exit code (jq 1.6 answers 0 on an empty body).
+    pick_target() {
+      target="${desired}"
+      [ "${desired}" = "v2" ] || return 0
+      consume=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${vars_url}" 2>/dev/null \
+        | jq -r '.data.SOVEREIGN_CONSUME // empty' 2>/dev/null)
+      case "${consume}" in
+        local) target=local-only ;;
+        origin) ;;
+        *)
+          echo "[registry-pivot] WARN SOVEREIGN_CONSUME not known on ${NODE_NAME} (${vars_url} not read, no key or not local|origin): keeping ${last_state:-<none>}, retry next sweep"
+          return 1
+          ;;
+      esac
+    }
+    # SOV-132 — k3s restarted and rewrote the pivoted names; SOV-250 — or the
+    # node's registries.yaml is not the file of the target (local-only: the
+    # rendered one; v2, v1, rollback: its own). Returns 0 when the node differs.
+    files_drifted() {
+      case "${target}" in
+        local-only) ! offline_mirror_hosts_in_place || ! compare_node_registries >/dev/null 2>&1 ;;
+        v2) ! offline_mirror_hosts_in_place || ! own_node_registries >/dev/null 2>&1 ;;
+        *) ! own_node_registries >/dev/null 2>&1 ;;
+      esac
+    }
+
+    # #3671: per-node ack the daemonset-wait counts (proves EVERY node wrote its
+    # registry files, not merely that the DS Pods are Ready). Key
+    # node.<NODE>.registriesYaml: v2, local-only (SOV-250) or v1. Returns the
+    # PATCH's result: a failed ack is applied again at the next sweep.
     write_node_ack() {
       ack_val="$1"
       ack_key="node.${NODE_NAME}.registriesYaml"
       patch=$(jq -cn --arg k "${ack_key}" --arg v "${ack_val}" '{data: {($k): $v}}')
-      curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-        -H "Content-Type: application/merge-patch+json" --data "${patch}" "${cm_url}" >/dev/null 2>&1 \
-        && echo "[registry-pivot]   acked ${ack_key}=${ack_val}" \
-        || echo "[registry-pivot]   WARN failed to ack ${ack_key}=${ack_val} (will retry next sweep)"
+      if curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
+        -H "Content-Type: application/merge-patch+json" --data "${patch}" "${cm_url}" >/dev/null 2>&1; then
+        echo "[registry-pivot]   acked ${ack_key}=${ack_val}"
+        return 0
+      fi
+      echo "[registry-pivot]   WARN failed to ack ${ack_key}=${ack_val} (will retry next sweep)"
+      return 1
     }
 
+    # SOV-250 — an ack only on checked results: every operation returned success
+    # and the node's file is the one the ack names (compare, own). A failure
+    # writes no ack and returns 1, and the loop applies the state again.
     apply_state() {
       desired="$1"
       case "${desired}" in
-        v2)
+        v2|local-only)
           # #4975 — per-node: write the PER-UPSTREAM-HOST containerd certs.d
           # entries that resolve each upstream DIRECTLY to the local Harbor.
           write_offline_mirror_hosts
-          # Cluster-wide (guarded): flip the dfdaemon upstream to the local
-          # Harbor too — BEST-EFFORT residual cover for any pull that still
-          # transits dfdaemon (e.g. a host bp-dragonfly dfinit mirrored that
-          # our per-host entries did not override). Not on the critical path.
-          df_flip_to_local || true
-          # #4975 — ack v2 ONLY once the LOCAL Harbor is actually serving /v2/
+          offline_mirror_hosts_in_place \
+            || { echo "[registry-pivot]   WARN the certs.d entries of ${desired} are not all in place on ${NODE_NAME}: no ack, retry next sweep"; return 1; }
+          if [ "${desired}" = "local-only" ]; then
+            keep_node_registries && install_node_registries && compare_node_registries \
+              || { echo "[registry-pivot]   WARN registries.yaml is not the local-only file on ${NODE_NAME}: no ack, retry next sweep"; return 1; }
+          else
+            restore_node_registries && own_node_registries \
+              || { echo "[registry-pivot]   WARN registries.yaml is not the node's own file on ${NODE_NAME}: no ack, retry next sweep"; return 1; }
+          fi
+          # #4975 — ack ONLY once the LOCAL Harbor is actually serving /v2/
           # (the DIRECT path containerd now uses). Acking while registry.<fqdn>
           # is unreachable would green the daemonset-wait → step-07 catalyst-api
           # pull fails. Defer (no ack) so the wait keeps blocking; the reconcile
-          # loop re-probes every sweep (see the v2-ack retry guard).
-          if local_registry_serving; then
-            write_node_ack v2
-          else
-            echo "[registry-pivot]   WARN local Harbor https://${LOCAL_REGISTRY_HOST}/v2/ not serving yet on ${NODE_NAME}; DEFERRING v2 ack (step-07 must not pull into a dead mirror) — retry next sweep"
+          # loop re-probes every sweep.
+          if ! local_registry_serving; then
+            echo "[registry-pivot]   WARN local Harbor https://${LOCAL_REGISTRY_HOST}/v2/ not serving yet on ${NODE_NAME}; DEFERRING ${desired} ack (step-07 must not pull into a dead mirror) — retry next sweep"
+            return 1
           fi
+          write_node_ack "${desired}"
           ;;
-        v1|rollback|*)
-          # Also the dormant first run: no file carries the mark, nothing changes.
+        v1|rollback)
+          # Also the dormant first run: no file carries the mark and nothing is
+          # kept, so restore and own change nothing and succeed.
           remove_offline_mirror_hosts
           remove_local_registry_pin
-          df_revert_to_ghcr || true
+          restore_node_registries && own_node_registries \
+            || { echo "[registry-pivot]   WARN registries.yaml is not the node's own file on ${NODE_NAME}: no ack, retry next sweep"; return 1; }
           write_node_ack v1
+          ;;
+        *)
+          echo "[registry-pivot]   WARN no state ${desired}: nothing changed on ${NODE_NAME}"
+          return 1
           ;;
       esac
     }
 
     while true; do
       # One read of the status ConfigMap per sweep; the rules of a sweep: values.yaml registryPivot.
-      if ! st=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${cm_url}" 2>/dev/null) \
-        || ! desired=$(printf '%s' "${st}" | jq -er '.data.registriesYamlActive // "v1"' 2>/dev/null); then
-        echo "[registry-pivot] WARN status ConfigMap not read on ${NODE_NAME}: keeping ${last_state:-<none>}, retry next sweep"
-        sleep 15; continue
-      fi
+      # Absence is never an answer: a document not read, no registriesYamlActive or
+      # another value is "not known yet": nothing changes and the next sweep reads again.
+      st=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${cm_url}" 2>/dev/null)
+      desired=$(printf '%s' "${st}" | jq -r '.data.registriesYamlActive // empty' 2>/dev/null)
+      case "${desired}" in
+        v1|v2|rollback) ;;
+        *)
+          echo "[registry-pivot] WARN registriesYamlActive not known on ${NODE_NAME} (status ConfigMap not read, no key or not v1|v2|rollback): keeping ${last_state:-<none>}, retry next sweep"
+          sleep 15; continue
+          ;;
+      esac
+
+      pick_target || { sleep 15; continue; }
 
       [ "${desired}" = "v2" ] && write_local_registry_pin
 
-      needs_flip_retry=0
-      if [ "${desired}" = "v2" ] && [ "${desired}" = "${last_state}" ]; then
-        cur_up=$(printf '%s' "${st}" | jq -r '.data.dragonflyUpstream // empty')
-        [ "${cur_up}" != "local" ] && needs_flip_retry=1
+      # In every state: apply again while THIS node's ack is not the one of the
+      # target (rollback acks v1) or the node's files differ from the target.
+      want_ack="${target}"
+      [ "${target}" = "rollback" ] && want_ack=v1
+      my_ack=$(printf '%s' "${st}" | jq -r --arg k "node.${NODE_NAME}.registriesYaml" '.data[$k] // empty')
+      if [ "${target}" != "${last_state}" ]; then
+        echo "[registry-pivot] state change ${last_state:-<none>} -> ${target} on ${NODE_NAME}"
+      elif [ "${my_ack}" != "${want_ack}" ]; then
+        echo "[registry-pivot] re-applying ${target} to complete THIS node's ack on ${NODE_NAME}"
+      elif files_drifted; then
+        echo "[registry-pivot] re-applying ${target}: the node's registry files differ from it (a k3s restart, a failed operation) on ${NODE_NAME}"
+      else
+        sleep 15; continue
       fi
-
-      needs_ack_retry=0
-      if [ "${desired}" = "v2" ] && [ "${desired}" = "${last_state}" ] && [ "${needs_flip_retry}" = "0" ]; then
-        my_ack=$(printf '%s' "${st}" | jq -r --arg k "node.${NODE_NAME}.registriesYaml" '.data[$k] // empty')
-        [ "${my_ack}" != "v2" ] && needs_ack_retry=1
-      fi
-
-      # SOV-132 — k3s restarted and rewrote the pivoted names (offline_mirror_hosts_in_place).
-      needs_hosts_retry=0
-      if [ "${desired}" = "v2" ] && [ "${desired}" = "${last_state}" ] && ! offline_mirror_hosts_in_place; then
-        needs_hosts_retry=1
-      fi
-
-      if [ "${desired}" != "${last_state}" ] || [ "${needs_flip_retry}" = "1" ] || [ "${needs_ack_retry}" = "1" ] \
-        || [ "${needs_hosts_retry}" = "1" ]; then
-        if [ "${needs_hosts_retry}" = "1" ]; then
-          echo "[registry-pivot] re-applying v2: k3s rewrote the node's registry files (a k3s restart) on ${NODE_NAME}"
-        elif [ "${needs_ack_retry}" = "1" ]; then
-          echo "[registry-pivot] re-applying ${desired} to complete THIS node's v2 ack (dfdaemon mirror not confirmed serving yet) on ${NODE_NAME}"
-        elif [ "${needs_flip_retry}" = "1" ]; then
-          echo "[registry-pivot] re-applying ${desired} to complete the dfdaemon upstream flip (guard not yet local) on ${NODE_NAME}"
-        else
-          echo "[registry-pivot] state change ${last_state:-<none>} -> ${desired} on ${NODE_NAME}"
-        fi
-        apply_state "${desired}"
-        last_state="${desired}"
+      if apply_state "${target}"; then
+        last_state="${target}"
         # Mark Pod ready after the first successful sync.
         touch /tmp/ready
+      else
+        echo "[registry-pivot] WARN ${target} not applied on ${NODE_NAME}: retry next sweep"
       fi
 
       sleep 15
@@ -747,7 +555,8 @@ data:
 {{- if or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion }}
 {{- /*
  #7938 — step 04 in each follower (see EVERY REGION above; files/follower-registry-pivot.sh says
- why). The role is bound in each namespace pivot.sh calls: status, gateway, Harbor CA, dragonfly.
+ why). The role is bound in each namespace pivot.sh calls: status, gateway; a Role reads the one
+ variables ConfigMap (SOV-250).
 */}}
 ---
 apiVersion: v1
@@ -772,9 +581,7 @@ data:
     rules:
       - {apiGroups: [""], resources: [configmaps], verbs: [get, patch]}
       - {apiGroups: [""], resources: [services], verbs: [get]}
-      - {apiGroups: [""], resources: [secrets], verbs: [get, create, patch, delete]}
-      - {apiGroups: [apps], resources: [daemonsets, statefulsets], verbs: [get, patch]}
-    {{- range $ns := list .Release.Namespace .Values.registryPivot.localRegistryHostPin.gatewayServiceNamespace .Values.registryPivot.dragonfly.harborCA.sourceNamespace .Values.registryPivot.dragonfly.namespace | compact | uniq }}
+    {{- range $ns := list .Release.Namespace .Values.registryPivot.localRegistryHostPin.gatewayServiceNamespace | compact | uniq }}
     ---
     apiVersion: rbac.authorization.k8s.io/v1
     kind: RoleBinding
@@ -782,6 +589,18 @@ data:
     roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: self-sovereign-cutover-registry-pivot}
     subjects: [{kind: ServiceAccount, name: registry-pivot, namespace: {{ $.Release.Namespace }}}]
     {{- end }}
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata: {name: self-sovereign-cutover-registry-pivot-variables, namespace: {{ .Values.registryPivot.variables.namespace }}}
+    rules:
+      - {apiGroups: [""], resources: [configmaps], resourceNames: [{{ .Values.registryPivot.variables.configMapName }}], verbs: [get]}
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata: {name: self-sovereign-cutover-registry-pivot-variables, namespace: {{ .Values.registryPivot.variables.namespace }}}
+    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: self-sovereign-cutover-registry-pivot-variables}
+    subjects: [{kind: ServiceAccount, name: registry-pivot, namespace: {{ .Release.Namespace }}}]
     ---
     apiVersion: v1
     kind: ConfigMap
@@ -817,6 +636,38 @@ spec:
       hostPID: true
       tolerations:
         - operator: Exists
+      # SOV-250: render the node registries.yaml the region uses once it
+      # consumes its own registry (every name lists only the local registry,
+      # no origin, no Dragonfly proxy), and place sovereign-ops beside it for
+      # pivot.sh (node-registries keep|install|compare|restore|own). pivot.sh
+      # installs the file when SOVEREIGN_CONSUME is local. The file does not
+      # depend on SOVEREIGN_CONSUME. A missing or invalid variables document
+      # leaves an EMPTY file that install refuses, so no node acks local-only
+      # while v1 and rollback still run; an unreachable API server retries the
+      # container.
+      initContainers:
+        - name: render
+          image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - node-registries
+            - --to=/render/registries.yaml
+            - --self-to=/render/sovereign-ops
+            - {{ printf "--hosted-rewrites=%s" (.Values.registryPivot.hostedRewrites | toJson) | quote }}
+            - --namespace={{ .Values.registryPivot.variables.namespace }}
+            - --name={{ .Values.registryPivot.variables.configMapName }}
+          volumeMounts:
+            - {name: render, mountPath: /render}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits:   { memory: 64Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
       containers:
         - name: pivot
           image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.kubectl.repository "tag" .Values.images.kubectl.tag "cutoverPhase" "pre" "Values" .Values) }}
@@ -825,8 +676,6 @@ spec:
             privileged: true
             runAsUser: 0
           env:
-            - name: HARBOR_PUBLIC_URL
-              value: {{ .Values.sovereign.harborPublicURL | quote }}
             # #4975 (Refs #3379 #3695) — the offline-mirror coverage map + the
             # local registry host. The pivot writes PER-UPSTREAM-HOST containerd
             # certs.d entries pointing at registry.<fqdn>/<project> (the exact
@@ -840,58 +689,20 @@ spec:
               value: {{ $status | quote }}
             - name: STATUS_CONFIGMAP_NAMESPACE
               value: {{ .Release.Namespace | quote }}
-            # ── Dragonfly coordinates (the #4639 rewrite) ──────────────────
-            # The dfdaemon proxy every node's containerd mirrors through.
-            - name: DF_PROXY_PORT
-              value: {{ .Values.registryPivot.dragonfly.proxyPort | quote }}
-            # The bp-dragonfly mesh namespace + the per-node dfdaemon
-            # DaemonSet + seed-peer + their config ConfigMaps the upstream
-            # flip patch targets.
-            - name: DF_NAMESPACE
-              value: {{ .Values.registryPivot.dragonfly.namespace | quote }}
-            - name: DF_CLIENT_DAEMONSET
-              value: {{ .Values.registryPivot.dragonfly.clientDaemonSet | quote }}
-            - name: DF_CLIENT_CONFIGMAP
-              value: {{ .Values.registryPivot.dragonfly.clientConfigMap | quote }}
-            - name: DF_SEED_STATEFULSET
-              value: {{ .Values.registryPivot.dragonfly.seedStatefulSet | quote }}
-            - name: DF_SEED_CONFIGMAP
-              value: {{ .Values.registryPivot.dragonfly.seedConfigMap | quote }}
-            - name: DF_RESTART_ON_FLIP
-              value: {{ .Values.registryPivot.dragonfly.restartOnFlip | quote }}
-            # The Sovereign FQDN — the wildcard-TLS Secret name is
-            # <prefix><fqdn-dashed>. Sourced from the chart's sovereign.fqdn
-            # (cloud-init substitutes ${SOVEREIGN_FQDN} via the 06a overlay).
-            - name: SOVEREIGN_FQDN
-              value: {{ .Values.sovereign.fqdn | quote }}
-            # ── #4652 dfdaemon registryMirror.cert (the x509 fix) ─────────────
-            # Read the in-cluster Harbor wildcard TLS Secret, create a dragonfly-
-            # namespace Opaque Secret carrying tls.crt (bp-dragonfly 0.1.1 mounts
-            # it OPTIONALLY at HARBOR_CA_MOUNT_PATH), and set
-            # proxy.registryMirror.cert = <mount>/<file> in the dfdaemon ConfigMap
-            # patch that flips registryMirror.addr. Same tls.crt-fallback as #3379.
-            - name: HARBOR_CA_ENABLED
-              value: {{ .Values.registryPivot.dragonfly.harborCA.enabled | quote }}
-            - name: HARBOR_CA_SRC_NAMESPACE
-              value: {{ .Values.registryPivot.dragonfly.harborCA.sourceNamespace | quote }}
-            - name: HARBOR_CA_SRC_NAME_PREFIX
-              value: {{ .Values.registryPivot.dragonfly.harborCA.sourceNamePrefix | quote }}
-            - name: HARBOR_CA_DEST_SECRET
-              value: {{ .Values.registryPivot.dragonfly.harborCA.destSecretName | quote }}
-            - name: HARBOR_CA_MOUNT_PATH
-              value: {{ .Values.registryPivot.dragonfly.harborCA.certMountPath | quote }}
-            - name: HARBOR_CA_FILE_NAME
-              value: {{ .Values.registryPivot.dragonfly.harborCA.certFileName | quote }}
+            # SOV-250: the Sovereign's variables document. pivot.sh reads its
+            # SOVEREIGN_CONSUME; the `render` init container renders the node
+            # registries.yaml from the same document.
+            - name: VARIABLES_CONFIGMAP_NAMESPACE
+              value: {{ .Values.registryPivot.variables.namespace | quote }}
+            - name: VARIABLES_CONFIGMAP_NAME
+              value: {{ .Values.registryPivot.variables.configMapName | quote }}
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            # #4637 follow-up: the dfdaemon-serving probe must reach the NODE's
-            # dfdaemon, but this pod is NOT hostNetwork — so its 127.0.0.1 is the
-            # pod loopback, never the node's :DF_PROXY_PORT. The dfdaemon binds
-            # 0.0.0.0:DF_PROXY_PORT (hostNetwork), so HOST_IP:DF_PROXY_PORT is
-            # reachable from this pod. (containerd still pulls via 127.0.0.1 in
-            # the NODE netns — that is correct and unchanged.)
+            # The node's own IP: the /etc/hosts pin's fallback when the gateway
+            # is served on the node itself (hostNetwork). This pod is NOT
+            # hostNetwork, so its 127.0.0.1 is never the node.
             - name: HOST_IP
               valueFrom:
                 fieldRef:
@@ -920,10 +731,10 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 5
           volumeMounts:
-            # #3647/#4639: the containerd certs.d host-mirror dir. The pivot
-            # loop writes the `_default/hosts.toml` catch-all that points
-            # containerd at the node-local dfdaemon proxy; containerd re-reads
-            # it per-pull so the pivot is effective on the RUNNING node.
+            # #3647: the containerd certs.d host-mirror dir. The pivot writes
+            # one hosts.toml per upstream name pointing at the local registry;
+            # containerd re-reads it per pull so the pivot is effective on the
+            # RUNNING node.
             - name: containerd-certs-d
               mountPath: /host/var/lib/rancher/k3s/agent/etc/containerd/certs.d
             - name: pivot-script
@@ -937,16 +748,23 @@ spec:
             # `*.omantel.biz` 49.12.16.160 ImagePullBackOff).
             - name: node-etc-hosts
               mountPath: /host/etc/hosts
+            # SOV-250: the file and the sovereign-ops the render init container
+            # wrote, and the node's k3s configuration directory that holds
+            # registries.yaml.
+            - name: render
+              mountPath: /render
+              readOnly: true
+            - name: node-k3s-config
+              mountPath: /host/etc/rancher/k3s
           command: ["/bin/sh", "/usr/local/bin/pivot.sh"]
           resources:
             requests: { cpu: 25m, memory: 32Mi }
             limits:   { memory: 128Mi }
       volumes:
-        # #3647/#4639: containerd host-mirror dir (k3s default data-dir; no
+        # #3647: containerd host-mirror dir (k3s default data-dir; no
         # --data-dir override in cloudinit-control-plane.tftpl). containerd
-        # re-reads <ns>/hosts.toml here on every pull, so writing the
-        # `_default/hosts.toml` catch-all makes the dfdaemon mirror effective
-        # on a RUNNING node — no k3s restart, no node reboot.
+        # re-reads <ns>/hosts.toml here on every pull, so the per-name files
+        # are effective on a RUNNING node — no k3s restart, no node reboot.
         - name: containerd-certs-d
           hostPath:
             path: /var/lib/rancher/k3s/agent/etc/containerd/certs.d
@@ -963,5 +781,16 @@ spec:
           hostPath:
             path: /etc/hosts
             type: File
+        # SOV-250: the rendered registries.yaml (a few KiB) and the sovereign-ops
+        # binary (34,373,794 bytes as its Containerfile builds it, -s -w, about
+        # 33Mi), so 64Mi leaves room for both; past it the kubelet evicts the Pod.
+        - name: render
+          emptyDir: {sizeLimit: 64Mi}
+        # SOV-250: /etc/rancher/k3s/registries.yaml is read by k3s at its next
+        # start; the pivot never restarts k3s or containerd.
+        - name: node-k3s-config
+          hostPath:
+            path: /etc/rancher/k3s
+            type: DirectoryOrCreate
 {{- end }}
 {{- end }}

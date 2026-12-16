@@ -464,38 +464,80 @@ case "${c29_err}" in
 esac
 echo "  PASS (carve-out opens catalyst -> {gitea,harbor,openbao} host namespaces by default; legacy mgmtNamespace=mgmt still works, alone when the overlay nulls targetNamespaces, and never twice; no dead mgmt policy by default; each carve-out only adds: CiliumNetworkPolicy, enableDefaultDeny false, same pods and peer; no Kubernetes NetworkPolicy left; platformIsolationCarveOut drives it, a null block fails the render, and the former name is an alias that wins per field)"
 
-echo "[cutover-contract] Case 31: step-04 registry-pivot uses the Dragonfly path — node containerd mirrors through the LOCAL dfdaemon, and dfdaemon upstream flips to the local Harbor EXTERNAL host on :443 (#4639 / #4682, Refs #4637)"
-# The Dragonfly rewrite REPLACES the per-cloud registries.yaml / hosts.toml /
-# 30443/DNAT hairpin surgery with two generic moves. #4682 removed the old
-# move-3 hostAlias→cilium-gateway-ClusterIP hairpin, the :30443 gateway-HTTPS
-# port append, and the CoreDNS registry-local.server rewrite — the dfdaemon
-# reaches the registry over its external routable host on :443 (the Gateway
-# `Service type=LoadBalancer`). The contract:
-#   (a) the pivot writes the containerd `_default/hosts.toml` catch-all pointing
-#       at the node-local dfdaemon proxy (http://127.0.0.1:<proxyPort>) — NOT the
-#       public registry host directly;
-#   (b) the pivot flips the dfdaemon (+ seed) registryMirror.addr to the local
-#       Harbor EXTERNAL host https://registry.<fqdn> (implicit :443, NO port);
+echo "[cutover-contract] Case 31: step-04 registry-pivot writes the node's registries file from the variables document and flips no Dragonfly upstream (SOV-250, #4682)"
+# SOV-250: the node keeps one endpoint per name, the Sovereign's registry. The
+# k3s registries.yaml is rendered by sovereign-ops (node-registries) in an init
+# container and installed by the pivot; the Dragonfly upstream is set to the
+# local registry by the bootstrap-kit slot, so the pivot patches no dfdaemon.
+# The contract:
+#   (a) the pivot's node-registries helpers drive sovereign-ops on the node's
+#       file and the init container's output, and pass its exit code on;
+#   (b) no dfdaemon registryMirror flip and no local_upstream remain;
 #   (c) NO hostAlias / GATEWAY_SERVICE_NAME / GATEWAY_HTTPS_PORT / CoreDNS-rewrite
 #       machinery remains (the #4682 external-host kill);
-#   (d) the legacy registries.yaml / k3s registries.yaml machinery is GONE.
+#   (d) the legacy registries.yaml v1/v2 mirror machinery is GONE.
 pivot_block="$(awk '/name: registry-pivot-script/{c=1} c{print} c&&/^---/{if(seen)exit; seen=1}' "$TMP/render.yaml")"
-# (a) containerd _default catch-all -> the node-local dfdaemon proxy.
-if ! grep -q '127.0.0.1:' <<<"$pivot_block"; then
-  echo "FAIL: step-04 pivot script does not point containerd at the node-local dfdaemon proxy (127.0.0.1) — the #4639 generic mirror (#4639)" >&2
+# (a) behaviour, not names: the five node-registries helpers of the RENDERED
+#     pivot.sh are run against a stub sovereign-ops. Each call must name the
+#     node's file under the hostPath mount of /etc/rancher/k3s and the file the
+#     ONE init container wrote (--to=), the binary must be the one it placed
+#     (--self-to=) on the shared /render volume, and the helper must hand back
+#     the stub's exit code (0 done, 1 failed, 75 not known yet).
+c31="$TMP/c31"
+mkdir -p "$c31"
+c31_ds='select(.kind == "DaemonSet" and .metadata.name == "registry-pivot") | .spec.template.spec'
+yq ea -r 'select(.kind == "ConfigMap" and .metadata.name == "registry-pivot-script") | .data["pivot.sh"]' "$TMP/render.yaml" > "$c31/pivot.sh"
+c31_inits="$(yq ea -r "${c31_ds} | .initContainers | length" "$TMP/render.yaml")"
+c31_to="" c31_self="" c31_sub=""
+while IFS= read -r arg; do
+  case "$arg" in
+    --to=*) c31_to="${arg#--to=}" ;;
+    --self-to=*) c31_self="${arg#--self-to=}" ;;
+    node-registries) c31_sub="$arg" ;;
+  esac
+done < <(yq ea -r "${c31_ds} | .initContainers[0].args[]" "$TMP/render.yaml")
+c31_init_render="$(yq ea -r "${c31_ds} | .initContainers[0].volumeMounts[] | select(.name == \"render\") | .mountPath" "$TMP/render.yaml")"
+c31_pivot_render="$(yq ea -r "${c31_ds} | .containers[] | select(.name == \"pivot\") | .volumeMounts[] | select(.name == \"render\") | .mountPath" "$TMP/render.yaml")"
+c31_k3s_mount="$(yq ea -r "${c31_ds} | .containers[] | select(.name == \"pivot\") | .volumeMounts[] | select(.name == \"node-k3s-config\") | .mountPath" "$TMP/render.yaml")"
+c31_k3s_host="$(yq ea -r "${c31_ds} | .volumes[] | select(.name == \"node-k3s-config\") | .hostPath.path" "$TMP/render.yaml")"
+c31_ops="$(sed -n 's/^ *sovereign_ops=//p' "$c31/pivot.sh")"
+if [ "$c31_inits" != "1" ] || [ "$c31_sub" != "node-registries" ] || [ -z "$c31_to" ] || [ -z "$c31_self" ] \
+   || [ "$c31_init_render" != "$c31_pivot_render" ] || [ "${c31_to%/*}" != "$c31_pivot_render" ] \
+   || [ "${c31_self%/*}" != "$c31_pivot_render" ] || [ "$c31_ops" != "$c31_self" ] \
+   || [ "$c31_k3s_host" != "/etc/rancher/k3s" ] || [ -z "$c31_k3s_mount" ]; then
+  echo "FAIL: the registry-pivot DaemonSet does not run ONE sovereign-ops node-registries init container whose file (${c31_to}) and binary (${c31_self}) reach the pivot on the shared /render volume (pivot uses '${c31_ops}'), with /etc/rancher/k3s mounted (host '${c31_k3s_host}', inits ${c31_inits}) (SOV-250)" >&2
   exit 1
 fi
-if ! grep -q '_default/hosts.toml' <<<"$pivot_block"; then
-  echo "FAIL: step-04 pivot script does not write the containerd _default/hosts.toml catch-all that mirrors every registry namespace through dfdaemon (#4639)" >&2
-  exit 1
-fi
-# (b) dfdaemon upstream flip to the local Harbor EXTERNAL host on :443 (no port).
-if ! grep -q 'registryMirror' <<<"$pivot_block"; then
-  echo "FAIL: step-04 pivot script does not flip the dfdaemon registryMirror upstream to the local Harbor (#4639)" >&2
-  exit 1
-fi
-if ! grep -Eq 'local_upstream="https://\$\{harbor_host\}"' <<<"$pivot_block"; then
-  echo "FAIL: step-04 pivot script does not set the dfdaemon upstream to the bare external host https://\${harbor_host} (:443 via the Gateway LoadBalancer, no :30443 append) (#4682)" >&2
+{
+  grep -E '^ *(node_registries|rendered_registries)=' "$c31/pivot.sh"
+  echo "sovereign_ops='$c31/stub'"
+  awk '/^ *keep_node_registries\(\) \{/{c=1} c{print} c&&/^ *own_node_registries\(\) \{/{o=1} o&&/^ *}$/{exit}' "$c31/pivot.sh"
+} > "$c31/helpers.sh"
+{
+  echo '#!/bin/sh'
+  echo "echo \"\$*\" >> '$c31/calls'"
+  echo "exit \"\${STUB_RC:-0}\""
+} > "$c31/stub"
+chmod +x "$c31/stub"
+c31_node="${c31_k3s_mount}/registries.yaml"
+for fn in keep install compare restore own; do
+  case "$fn" in
+    keep|restore|own) want="node-registries ${fn} --node=${c31_node}" ;;
+    *) want="node-registries ${fn} --from=${c31_to} --node=${c31_node}" ;;
+  esac
+  for rc in 0 1 75; do
+    : > "$c31/calls"
+    got_rc=0
+    STUB_RC="$rc" sh -c ". '$c31/helpers.sh' && ${fn}_node_registries" || got_rc=$?
+    if [ "$got_rc" != "$rc" ] || [ "$(cat "$c31/calls")" != "$want" ]; then
+      echo "FAIL: step-04 ${fn}_node_registries ran '$(cat "$c31/calls")' and returned ${got_rc}; want '${want}' returning ${rc} — the node's registries file is not handled through sovereign-ops node-registries (SOV-250)" >&2
+      exit 1
+    fi
+  done
+done
+# (b) no Dragonfly upstream flip is left in the pivot.
+if grep -Eq 'registryMirror|local_upstream=' <<<"$pivot_block"; then
+  echo "FAIL: step-04 pivot script still flips the dfdaemon registryMirror upstream; the bootstrap-kit slot sets it to the local registry (SOV-250)" >&2
   exit 1
 fi
 # (c) #4682: the hostAlias→ClusterIP hairpin, the gateway-HTTPS-port append, and
@@ -516,14 +558,15 @@ if grep -Eq 'registry-local\.server|coredns_override' <<<"$pivot_block"; then
   echo "FAIL: step-04 pivot script still carries the CoreDNS registry-local.server rewrite — the external-host :443 path needs no in-cluster DNS override (#4682)" >&2
   exit 1
 fi
-# (d) the legacy k3s registries.yaml / per-upstream mirror machinery is GONE.
-# Fixed-string match on the distinctive data-key / placeholder / mount tokens the
-# removed ConfigMap + DaemonSet carried (so a passing-comment analogy like
+# (d) the legacy per-upstream registries.yaml mirror machinery is GONE.
+# Fixed-string match on the distinctive data-key / placeholder tokens the
+# removed ConfigMap carried (so a passing-comment analogy like
 # "registries.yaml v1's insecure_skip_verify" in another step never false-trips).
+# The k3s registries.yaml itself is written again since SOV-250, rendered.
 if grep -qF -e 'registries.yaml.v1:' -e 'registries.yaml.v2:' \
-   -e 'registry-pivot-registries-yaml' -e '/etc/rancher/k3s/registries.yaml' \
+   -e 'registry-pivot-registries-yaml' \
    -e '__HARBOR_ROBOT_TOKEN__' "$TMP/render.yaml"; then
-  echo "FAIL: the legacy registries.yaml hairpin machinery (v1/v2 mirror, k3s registries.yaml, robot-token placeholder) still renders — the #4639 Dragonfly rewrite must remove it" >&2
+  echo "FAIL: the legacy registries.yaml hairpin machinery (v1/v2 mirror ConfigMap, robot-token placeholder) still renders" >&2
   exit 1
 fi
 # step-04 MUST stay daemonset-wait with the per-node ack convention intact.
@@ -531,7 +574,7 @@ if ! grep -q 'node.${NODE_NAME}.registriesYaml' <<<"$pivot_block"; then
   echo "FAIL: step-04 pivot script no longer writes the per-node node.<NODE>.registriesYaml ack the daemonset-wait counts (#3671)" >&2
   exit 1
 fi
-echo "  PASS (step-04 is the Dragonfly path: containerd -> node-local dfdaemon, dfdaemon upstream -> local Harbor external host on :443; no hostAlias/GATEWAY_SERVICE_NAME/GATEWAY_HTTPS_PORT/CoreDNS-rewrite; legacy registries.yaml hairpin machinery removed; per-node acks preserved)"
+echo "  PASS (step-04 installs the rendered node registries file and restores the node's own; no dfdaemon flip; no hostAlias/GATEWAY_SERVICE_NAME/GATEWAY_HTTPS_PORT/CoreDNS-rewrite; legacy registries.yaml hairpin machinery removed; per-node acks preserved)"
 
 echo "[cutover-contract] Case 34: bootstrap-kit slot 19-harbor disables the blob-redirect on the s3 store so in-cluster TLS-pinned clients never x509 on the OBS host (#4573 F2, Refs #3379)"
 # #4573 F2: with the upstream-default redirect ENABLED, a registry blob GET 302s

@@ -38,6 +38,20 @@
 #       no v1, and the next read that succeeds finds it in place. Before this
 #       rule the empty read became v1 and the node rolled back (fails on main).
 #
+# SOV-250: the stub curl also answers the Sovereign's variables document (a
+# real {"data":{"SOVEREIGN_CONSUME":...}}, origin unless the scenario says
+# otherwise) and keeps the node's ack as the PATCH wrote it; a stub
+# sovereign-ops does node-registries keep|install|compare|restore|own on a
+# scratch registries.yaml, logs each call and fails on demand:
+#   (8) v2 without SOVEREIGN_CONSUME, or with the document not read, is "not
+#       known yet": no file moved, no ack, no node-registries call, a WARN per
+#       sweep; the first read that says origin pivots;
+#   (9) v2 with local: the node's registries.yaml becomes the rendered file,
+#       its own is kept, the ack is local-only; a rollback gives it back, ack v1;
+#  (10) a failed install, compare or restore writes no ack and is applied
+#       again at the next sweep, in both directions; one that keeps failing
+#       never acks and is tried at every sweep.
+#
 # Usage: bash tests/registry-pivot-keeps-k3s-files.sh [CHART_DIR]
 # shellcheck disable=SC2015,SC2016  # pass/fail chains; ${T_DIR} is expanded by the script under test
 set -uo pipefail
@@ -79,42 +93,113 @@ grep -q '^set -u$' "${TMP}/pivot.rendered.sh" && grep -q '^export HOST_PROJECT_M
 sed -e 's#^certs_d=/host/var/lib/rancher/k3s/agent/etc/containerd/certs.d$#certs_d="${T_DIR}/certs.d"#' \
   -e 's#^etc_hosts=/host/etc/hosts$#etc_hosts="${T_DIR}/hosts"#' \
   -e 's#^token=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)$#token=test#' \
+  -e 's#^node_registries=/host/etc/rancher/k3s/registries.yaml$#node_registries="${T_DIR}/registries.yaml"#' \
+  -e 's#^rendered_registries=/render/registries.yaml$#rendered_registries="${T_DIR}/rendered.yaml"#' \
+  -e 's#^sovereign_ops=/render/sovereign-ops$#sovereign_ops=sovereign-ops#' \
   -e 's#touch /tmp/ready#touch "${T_DIR}/ready"#' "${TMP}/pivot.rendered.sh" >"${TMP}/pivot.sh"
-for l in 'certs_d="${T_DIR}/certs.d"' 'etc_hosts="${T_DIR}/hosts"' 'token=test' 'touch "${T_DIR}/ready"'; do
+for l in 'certs_d="${T_DIR}/certs.d"' 'etc_hosts="${T_DIR}/hosts"' 'token=test' 'touch "${T_DIR}/ready"' \
+  'node_registries="${T_DIR}/registries.yaml"' 'rendered_registries="${T_DIR}/rendered.yaml"' 'sovereign_ops=sovereign-ops'; do
   [ "$(grep -cF "${l}" "${TMP}/pivot.sh")" = "1" ] || { echo "FAIL: pivot.sh no longer has the line this test turns into ${l}"; exit 1; }
 done
 
 mkdir -p "${TMP}/bin"
 cat >"${TMP}/bin/curl" <<'EOF'
 #!/bin/sh
-# The API server: the status ConfigMap asks for ${T_DIR}/state; writes succeed; the registry answers.
-m=GET; w=0; prev=""; u=""
+# The API server: the status ConfigMap asks for ${T_DIR}/state and holds the node's ack as the
+# last PATCH wrote it (${T_DIR}/ack, every ack appended to ${T_DIR}/acks); the variables
+# document says ${T_DIR}/consume (origin when absent; nokey: no key; fail: not read); the
+# registry answers.
+m=GET; w=0; prev=""; u=""; d=""
 for a in "$@"; do
   [ "${prev}" = "-X" ] && m="${a}"
+  [ "${prev}" = "--data" ] && d="${a}"
   [ "${a}" = "-w" ] && w=1
   prev="${a}"; u="${a}"
 done
 if [ "${w}" = "1" ]; then printf '200'; exit 0; fi
+if [ "${m}" = "PATCH" ]; then
+  case "${u}" in */configmaps/"${STATUS_CONFIGMAP_NAME}") ;; *) exit 0 ;; esac
+  v=$(printf '%s' "${d}" | jq -r --arg k "node.${NODE_NAME}.registriesYaml" '.data[$k] // empty')
+  [ -n "${v}" ] || exit 0
+  echo "${v}" >"${T_DIR}/ack"; echo "${v}" >>"${T_DIR}/acks"; exit 0
+fi
 [ "${m}" = "GET" ] || exit 0
 case "${u}" in
   */configmaps/"${STATUS_CONFIGMAP_NAME}")
     s=$(cat "${T_DIR}/state")
     [ "${s}" = fail ] && exit 22  # the read fails: curl -f prints nothing
-    printf '{"data":{"registriesYamlActive":"%s","dragonflyUpstream":"local","node.%s.registriesYaml":"%s"}}\n' "${s}" "${NODE_NAME}" "${s}" ;;
+    jq -cn --arg s "${s}" --arg k "node.${NODE_NAME}.registriesYaml" --arg a "$(cat "${T_DIR}/ack" 2>/dev/null)" \
+      '{data: ({registriesYamlActive: $s, dragonflyUpstream: "local"} + (if $a == "" then {} else {($k): $a} end))}' ;;
+  */configmaps/"${VARIABLES_CONFIGMAP_NAME}")
+    c=$(cat "${T_DIR}/consume" 2>/dev/null || echo origin)
+    case "${c}" in
+      fail) exit 22 ;;
+      nokey) printf '{"data":{"SOVEREIGN_FQDN":"sov.example.test"}}\n' ;;
+      *) printf '{"data":{"SOVEREIGN_FQDN":"sov.example.test","SOVEREIGN_CONSUME":"%s"}}\n' "${c}" ;;
+    esac ;;
   *) printf '{}\n' ;;
+esac
+EOF
+# sovereign-ops node-registries: the contract of the Go subcommand on the scratch files (0 done,
+# 1 failed), each call logged to ${T_DIR}/ops.log; ${T_DIR}/fail.<op> holds how many calls of
+# <op> fail next (always: every call).
+cat >"${TMP}/bin/sovereign-ops" <<'EOF'
+#!/bin/sh
+[ "$1" = node-registries ] || exit 2
+op="$2"; shift 2
+node=""; from=""
+for a in "$@"; do
+  case "${a}" in --node=*) node="${a#--node=}" ;; --from=*) from="${a#--from=}" ;; *) exit 2 ;; esac
+done
+[ -n "${node}" ] || exit 2
+echo "${op} $*" >>"${T_DIR}/ops.log"
+f="${T_DIR}/fail.${op}"
+if [ -s "${f}" ]; then
+  n=$(cat "${f}")
+  [ "${n}" = always ] && exit 1
+  if [ "${n}" -gt 0 ]; then echo $((n - 1)) >"${f}"; exit 1; fi
+fi
+k="${node}.pre-pivot"
+case "${op}" in
+  keep) [ -e "${k}" ] && exit 0; if [ -e "${node}" ]; then cp -p "${node}" "${k}"; else : >"${k}"; fi ;;
+  install) [ -s "${from}" ] && [ -e "${k}" ] && cp "${from}" "${node}" ;;
+  compare) [ -e "${node}" ] && cmp -s "${from}" "${node}" ;;
+  restore) [ -e "${k}" ] || exit 0; if [ -s "${k}" ]; then mv "${k}" "${node}"; else rm -f "${node}" "${k}"; fi ;;
+  own) [ ! -e "${k}" ] ;;
+  *) exit 2 ;;
 esac
 EOF
 printf '#!/bin/sh\nexit 0\n' >"${TMP}/bin/apk"
 cat >"${TMP}/bin/sleep" <<'EOF'
 #!/bin/sh
-# A sweep has ended: copy certs.d to snap.<n>, then play the next step of the scenario.
+# A sweep has ended: copy certs.d to snap.<n>, the node's registries.yaml to snap.<n>.reg, the
+# acks so far to snap.<n>.acks and the node-registries calls so far to snap.<n>.ops, then play
+# the next step of the scenario.
 n=$(($(cat "${T_DIR}/sweep") + 1))
 echo "${n}" >"${T_DIR}/sweep"
 cp -Rp "${T_DIR}/certs.d" "${T_DIR}/snap.${n}"
+if [ -e "${T_DIR}/registries.yaml" ]; then cp -p "${T_DIR}/registries.yaml" "${T_DIR}/snap.${n}.reg"; fi
+cat "${T_DIR}/acks" >"${T_DIR}/snap.${n}.acks" 2>/dev/null || : >"${T_DIR}/snap.${n}.acks"
+cp "${T_DIR}/ops.log" "${T_DIR}/snap.${n}.ops"
 step=$(sed -n "$((n + 1))p" "${T_DIR}/scenario")
 if [ -z "${step}" ]; then kill -TERM "${PPID}"; exit 0; fi
-echo "${step%% *}" >"${T_DIR}/state"
-case "${step}" in *k3s-restart*) sh "${T_DIR}/../k3s-start.sh" "${T_DIR}/certs.d" ;; esac
+sh "${T_DIR}/../play.sh" "${step}"
+EOF
+# One step of a scenario: its first word is the state the status ConfigMap asks for; then
+# k3s-restart, consume=<value> (the variables document) and fail.<op>=<n|always>.
+cat >"${TMP}/play.sh" <<'EOF'
+#!/bin/sh
+set -- $1
+echo "$1" >"${T_DIR}/state"
+shift
+for w in "$@"; do
+  case "${w}" in
+    k3s-restart) sh "${T_DIR}/../k3s-start.sh" "${T_DIR}/certs.d" ;;
+    consume=*) echo "${w#consume=}" >"${T_DIR}/consume" ;;
+    fail.*=*) echo "${w#*=}" >"${T_DIR}/${w%%=*}" ;;
+    *) echo "unknown scenario word ${w}" >&2; exit 1 ;;
+  esac
+done
 EOF
 # What k3s v1.31.8+k3s1 does to certs.d at its start (pkg/agent/containerd/config.go,
 # writeContainerdHosts and cleanContainerdHosts): it removes the directory of every name
@@ -129,7 +214,7 @@ for f in "${c}"/*/hosts.toml; do
 done
 for n in $(cat "${k}.names"); do mkdir -m 0700 -p "${c}/${n}" && cp -p "${k}/${n}/hosts.toml" "${c}/${n}/hosts.toml"; done
 EOF
-chmod +x "${TMP}/bin/curl" "${TMP}/bin/apk" "${TMP}/bin/sleep"
+chmod +x "${TMP}/bin/curl" "${TMP}/bin/apk" "${TMP}/bin/sleep" "${TMP}/bin/sovereign-ops"
 
 # shellcheck disable=SC1091
 . "${TMP}/env.sh"
@@ -158,16 +243,24 @@ done
 mkdir -p "${TMP}/node/certs.d/${HAND}"
 printf '# written on this node by hand\n[host."https://mirror.example.internal/v2"]\n' >"${TMP}/node/certs.d/${HAND}/hosts.toml"
 cp -Rp "${TMP}/k3s/." "${TMP}/node/certs.d/"
+# The node's own registries.yaml (cloud-init's: the mirrors through the origin) and the
+# local-only file the render init container writes.
+printf 'mirrors:\n  "*":\n    endpoint:\n      - "https://%s"\n      - "https://harbor.openova.io"\n' "${LOCAL}" >"${TMP}/node/registries.yaml"
+printf 'mirrors:\n  "*":\n    endpoint:\n      - "https://%s"\n' "${LOCAL}" >"${TMP}/rendered.yaml"
 cp -Rp "${TMP}/node" "${TMP}/node.orig"
 
 run_pod() {  # $1 = node directory: one Pod of the DaemonSet, until its scenario ends
   echo 0 >"$1/sweep"
-  read -r first _ <"$1/scenario"
-  echo "${first}" >"$1/state"
+  [ -e "$1/registries.yaml" ] || cp -p "${TMP}/node.orig/registries.yaml" "$1/registries.yaml"
+  cp "${TMP}/rendered.yaml" "$1/rendered.yaml"
+  : >"$1/ops.log"
+  T_DIR="$1" sh "${TMP}/play.sh" "$(head -n 1 "$1/scenario")" || fail "the first step of $1/scenario does not play"
   ( export T_DIR="$1" NODE_NAME=node-a HOST_IP=10.0.0.5 LOCAL_REGISTRY_PIN_ENABLED=false PATH="${TMP}/bin:${PATH}"
     timeout --foreground 60 sh "${TMP}/pivot.sh" >"$1/log" 2>&1 )
   [ "$?" != "124" ] || fail "pivot.sh did not reach the end of its scenario in 60s"
 }
+acks() { tr '\n' ' ' <"$1" | sed 's/ $//'; }  # $1 = a snap.<n>.acks: the acks written so far, on one line
+calls() { grep -c "^$2 " "$1/ops.log"; }        # $1 = node directory, $2 = operation: how often it ran
 listing() { (cd "$1" && find . -printf '%y %m %p\n' | LC_ALL=C sort); }
 same_tree() { diff -r "$1" "$2" >/dev/null 2>&1 && [ "$(listing "$1")" = "$(listing "$2")" ]; }
 owned() { [ -f "$1" ] && [ "$(head -n 1 "$1" | cut -c1-${#MARK})" = "${MARK}" ]; }
@@ -216,7 +309,7 @@ done
   || pass "every endpoint and server key is on ${LOCAL}"
 
 echo "[sov132] (5) a k3s restart after the cutover is followed by a sweep that pivots again"
-all_owned "${N}/snap.3" && grep -q "k3s rewrote the node's registry files" "${N}/log" \
+all_owned "${N}/snap.3" && grep -q "re-applying v2: the node's registry files differ from it" "${N}/log" \
   && pass "the sweep after the k3s restart pivoted every managed name again" \
   || fail "after the k3s restart a managed name stays on k3s's file"
 first_k3s=$(head -n 1 "${TMP}/k3s.names")
@@ -246,6 +339,101 @@ grep -q -- '-> v1\|registriesYaml=v1' "${F}/log" && fail "the failed read led to
   || pass "no state change to v1 and no v1 ack"
 all_owned "${F}/snap.3" && [ "$(grep -c 'state change' "${F}/log")" = 1 ] \
   && pass "the next good read finds the pivot in place: one state change in the whole run" || fail "the sweep after the failed read changed the state again"
+[ "$(acks "${N}/snap.4.acks")" = "v1 v2 v2 v1" ] && cmp -s "${TMP}/node.orig/registries.yaml" "${N}/snap.2.reg" \
+  && [ "$(calls "${N}" keep)" = 0 ] && [ "$(calls "${N}" install)" = 0 ] \
+  && pass "under origin the node keeps its own registries.yaml and acks v1, v2, v2 again after the k3s restart, v1" \
+  || fail "under origin: acks '$(acks "${N}/snap.4.acks")', registries.yaml changed or kept: $(tr '\n' ';' <"${N}/ops.log" | cut -c1-200)"
+
+echo "[sov250] (8) v2 without SOVEREIGN_CONSUME, or its document not read, changes nothing and acks nothing"
+K="${TMP}/nokey"
+mkdir -p "${K}"
+cp -Rp "${TMP}/node.orig/certs.d" "${K}/certs.d"
+printf 'v2 consume=nokey\nv2 consume=fail\nv2 consume=origin\n' >"${K}/scenario"
+run_pod "${K}"
+for s in 1 2; do
+  same_tree "${TMP}/node.orig/certs.d" "${K}/snap.${s}" && cmp -s "${TMP}/node.orig/registries.yaml" "${K}/snap.${s}.reg" \
+    && [ ! -e "${K}/registries.yaml.pre-pivot" ] && [ ! -s "${K}/snap.${s}.acks" ] \
+    && pass "sweep ${s} ($(sed -n "${s}p" "${K}/scenario")): no file moved, no ack" \
+    || fail "sweep ${s} ($(sed -n "${s}p" "${K}/scenario")) moved a file or acked '$(acks "${K}/snap.${s}.acks")'"
+done
+[ "$(grep -c 'WARN SOVEREIGN_CONSUME not known on node-a' "${K}/log")" = 2 ] \
+  && pass "each of the two sweeps says SOVEREIGN_CONSUME is not known (a missing key counts as a failed read)" \
+  || fail "the log has $(grep -c 'WARN SOVEREIGN_CONSUME not known' "${K}/log") 'SOVEREIGN_CONSUME not known' lines, not 2"
+[ ! -s "${K}/snap.2.ops" ] && [ "$(grep -c 'state change' "${K}/log")" = 1 ] \
+  && grep -q 'state change <none> -> v2' "${K}/log" && pass "no state change and no node-registries call before the read that says origin" \
+  || fail "a state change or an operation came before SOVEREIGN_CONSUME was known: $(grep 'state change' "${K}/log" | head -n 2 | tr '\n' ' ')"
+all_owned "${K}/snap.3" && [ "$(acks "${K}/snap.3.acks")" = v2 ] && pass "the read that says origin pivots and acks v2 (the case bites)" \
+  || fail "the read that says origin did not pivot: acks '$(acks "${K}/snap.3.acks")'"
+
+echo "[sov250] (9) v2 with local installs the rendered registries.yaml and acks local-only; a rollback gives the node's own back"
+L="${TMP}/local"
+mkdir -p "${L}"
+cp -Rp "${TMP}/node.orig/certs.d" "${L}/certs.d"
+printf 'v2 consume=local\nv2\nrollback\n' >"${L}/scenario"
+run_pod "${L}"
+all_owned "${L}/snap.1" && cmp -s "${TMP}/rendered.yaml" "${L}/snap.1.reg" && [ "$(acks "${L}/snap.1.acks")" = local-only ] \
+  && pass "the node's registries.yaml is the rendered local-only file and the ack is local-only" \
+  || fail "after v2 with local: acks '$(acks "${L}/snap.1.acks")', registries.yaml $(cmp -s "${TMP}/rendered.yaml" "${L}/snap.1.reg" && echo rendered || echo 'not the rendered file')"
+grep -q "^keep --node=${L}/registries.yaml$" "${L}/ops.log" \
+  && grep -q "^install --from=${L}/rendered.yaml --node=${L}/registries.yaml$" "${L}/ops.log" \
+  && grep -q "^compare --from=${L}/rendered.yaml --node=${L}/registries.yaml$" "${L}/ops.log" \
+  && pass "keep, install and compare ran on the node's registries.yaml and the rendered file" || fail "the operations ran on other files: $(head -n 3 "${L}/ops.log" | tr '\n' ';')"
+[ "$(acks "${L}/snap.2.acks")" = local-only ] && [ "$(calls "${L}" install)" = 1 ] \
+  && pass "the next sweep finds the file in place: no second install, no second ack" || fail "the next sweep installed or acked again: acks '$(acks "${L}/snap.2.acks")'"
+cmp -s "${TMP}/node.orig/registries.yaml" "${L}/snap.3.reg" && [ ! -e "${L}/registries.yaml.pre-pivot" ] \
+  && same_tree "${TMP}/node.orig/certs.d" "${L}/snap.3" && [ "$(acks "${L}/snap.3.acks")" = "local-only v1" ] \
+  && pass "the rollback gives back the node's own registries.yaml and certs.d, ack v1" \
+  || fail "after the rollback: acks '$(acks "${L}/snap.3.acks")', the node's own files not back"
+
+echo "[sov250] (10) a failed install, compare or restore writes no ack and is applied again, in both directions"
+B="${TMP}/failed"
+mkdir -p "${B}"
+cp -Rp "${TMP}/node.orig/certs.d" "${B}/certs.d"
+printf 'v2 consume=local fail.install=1\nv2 fail.compare=1\nv2\nrollback fail.restore=1\nrollback\n' >"${B}/scenario"
+run_pod "${B}"
+[ ! -s "${B}/snap.1.acks" ] && cmp -s "${TMP}/node.orig/registries.yaml" "${B}/snap.1.reg" \
+  && pass "the sweep whose install failed acks nothing and leaves the node's file" || fail "the failed install acked '$(acks "${B}/snap.1.acks")'"
+[ ! -s "${B}/snap.2.acks" ] && pass "the sweep whose compare failed acks nothing" || fail "the failed compare acked '$(acks "${B}/snap.2.acks")'"
+[ "$(acks "${B}/snap.3.acks")" = local-only ] && cmp -s "${TMP}/rendered.yaml" "${B}/snap.3.reg" \
+  && pass "the next sweep installs, compares and acks local-only" || fail "after the failures the pivot never acked: '$(acks "${B}/snap.3.acks")'"
+[ "$(acks "${B}/snap.4.acks")" = local-only ] && cmp -s "${TMP}/rendered.yaml" "${B}/snap.4.reg" \
+  && pass "the sweep whose restore failed acks no v1 and leaves the local-only file" || fail "the failed restore acked '$(acks "${B}/snap.4.acks")'"
+[ "$(acks "${B}/snap.5.acks")" = "local-only v1" ] && cmp -s "${TMP}/node.orig/registries.yaml" "${B}/snap.5.reg" \
+  && pass "the next sweep restores the node's own file and acks v1" || fail "the rollback after a failed restore: acks '$(acks "${B}/snap.5.acks")'"
+A="${TMP}/always"
+mkdir -p "${A}"
+cp -Rp "${TMP}/node.orig/certs.d" "${A}/certs.d"
+printf 'v2 consume=local fail.install=always\nv2\nv2\n' >"${A}/scenario"
+run_pod "${A}"
+[ ! -s "${A}/snap.3.acks" ] && [ "$(calls "${A}" install)" = 3 ] \
+  && pass "an install that keeps failing never acks and is tried at each of the 3 sweeps" \
+  || fail "an install that keeps failing: acks '$(acks "${A}/snap.3.acks")', $(calls "${A}" install) install(s) in 3 sweeps"
+A2="${TMP}/always-restore"
+mkdir -p "${A2}"
+cp -Rp "${TMP}/node.orig/certs.d" "${A2}/certs.d"
+printf 'v2 consume=local\nrollback fail.restore=always\nrollback\nrollback\n' >"${A2}/scenario"
+run_pod "${A2}"
+[ "$(acks "${A2}/snap.4.acks")" = local-only ] && [ "$(calls "${A2}" restore)" = 3 ] && cmp -s "${TMP}/rendered.yaml" "${A2}/snap.4.reg" \
+  && pass "a restore that keeps failing never acks v1 and is tried at each of the 3 sweeps" \
+  || fail "a restore that keeps failing: acks '$(acks "${A2}/snap.4.acks")', $(calls "${A2}" restore) restore(s) in 3 sweeps"
+
+echo "[sov250] (11) one Pod follows the document as it changes: origin, then local, then a rollback"
+O="${TMP}/switch"
+mkdir -p "${O}"
+cp -Rp "${TMP}/node.orig/certs.d" "${O}/certs.d"
+printf 'v2 consume=origin\nv2 consume=local\nrollback\n' >"${O}/scenario"
+run_pod "${O}"
+[ "$(acks "${O}/snap.1.acks")" = v2 ] && cmp -s "${TMP}/node.orig/registries.yaml" "${O}/snap.1.reg" && all_owned "${O}/snap.1" \
+  && ! grep -q '^\(keep\|install\) ' "${O}/snap.1.ops" \
+  && pass "sweep 1 (origin): the node keeps its own registries.yaml and acks v2" \
+  || fail "sweep 1 (origin): acks '$(acks "${O}/snap.1.acks")', registries.yaml changed or kept"
+[ "$(acks "${O}/snap.2.acks")" = "v2 local-only" ] && cmp -s "${TMP}/rendered.yaml" "${O}/snap.2.reg" && all_owned "${O}/snap.2" \
+  && pass "sweep 2 (the document now says local): the same Pod installs the rendered file and acks local-only" \
+  || fail "sweep 2 (local after origin): acks '$(acks "${O}/snap.2.acks")', registries.yaml $(cmp -s "${TMP}/rendered.yaml" "${O}/snap.2.reg" && echo rendered || echo 'not the rendered file')"
+[ "$(acks "${O}/snap.3.acks")" = "v2 local-only v1" ] && cmp -s "${TMP}/node.orig/registries.yaml" "${O}/snap.3.reg" \
+  && [ ! -e "${O}/registries.yaml.pre-pivot" ] && same_tree "${TMP}/node.orig/certs.d" "${O}/snap.3" \
+  && pass "sweep 3 (rollback): the node's own registries.yaml and certs.d are back, ack v1" \
+  || fail "sweep 3 (rollback after origin then local): acks '$(acks "${O}/snap.3.acks")', the node's own files not back"
 
 if [ "${FAILURES}" -gt 0 ]; then echo "registry-pivot-keeps-k3s-files: ${FAILURES} failure(s)"; exit 1; fi
 echo "registry-pivot-keeps-k3s-files: all checks passed"

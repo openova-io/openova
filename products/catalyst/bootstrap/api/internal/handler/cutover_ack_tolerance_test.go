@@ -2,7 +2,6 @@ package handler
 
 import (
 	"os"
-	"sort"
 	"testing"
 )
 
@@ -16,22 +15,4 @@ func Test_cutoverAckTolerance(t *testing.T) {
 		}
 	}
 	os.Unsetenv(envCutoverAckTolerance)
-}
-
-// Test_unackedRegistryPivotNodes proves the diagnostic lists exactly the nodes
-// whose ack is not "v2" (the flaky ones), ignoring non-ack keys.
-func Test_unackedRegistryPivotNodes(t *testing.T) {
-	status := map[string]string{
-		"node.a.registriesYaml": "v2",
-		"node.b.registriesYaml": "v1",  // laggard
-		"node.c.registriesYaml": "",    // laggard (unset)
-		"node.d.registriesYaml": "v2",
-		"progressPercent":       "27",  // ignored
-		"currentStep":           "x",   // ignored
-	}
-	got := unackedRegistryPivotNodes(status)
-	sort.Strings(got)
-	if len(got) != 2 || got[0] != "b" || got[1] != "c" {
-		t.Fatalf("unackedRegistryPivotNodes=%v want [b c]", got)
-	}
 }

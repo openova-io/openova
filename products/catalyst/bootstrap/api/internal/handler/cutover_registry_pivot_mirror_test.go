@@ -19,48 +19,41 @@
 //	`https://registry.<sov-fqdn>` — via a `write_hosts_toml` /
 //	`upstream_mirrors=` shell mechanism.
 //
-//	#4641/#4653 (the DRAGONFLY REWRITE, chart 0.1.94 — the contract THIS test
-//	now asserts): containerd no longer mirrors per-host at a Harbor ClusterIP.
-//	Every node's containerd mirrors EVERY registry namespace through the
-//	node-LOCAL dfdaemon proxy on `http://127.0.0.1:<DF_PROXY_PORT>` via a
-//	`_default/hosts.toml` catch-all (`write_default_mirror`). That loopback
-//	endpoint is THE most node-reachable address possible — it can never hairpin
-//	to the public EIP. dfdaemon's OWN upstream fetch is then pointed at the
-//	in-cluster Harbor via the node-routable cilium-gateway **ClusterIP**
-//	(hostAlias + CoreDNS override in `df_flip_to_local`), and when that
-//	ClusterIP cannot be resolved the flip DEFERS / falls back rather than ever
-//	pointing dfdaemon at the un-hairpinnable public EIP.
+//	#4975/#4977 (the contract THIS test asserts): every node writes one
+//	containerd certs.d entry per upstream host that resolves it DIRECTLY to
+//	the local Harbor (write_offline_mirror_hosts).
 //
-// The #4638 `upstream_mirrors=` / `write_hosts_toml()` slice no longer exists in
-// the chart (the Dragonfly rewrite replaced it). This test was rewritten in
-// #4664 to assert the NEW mechanism, preserving the #4638 anti-hairpin INTENT.
+//	SOV-250: the node keeps no route to a registry outside the Sovereign.
+//	The Dragonfly upstream flip is gone (the proxy's upstream is the local
+//	registry from the start), and once SOVEREIGN_CONSUME is local the node's
+//	registries.yaml is the file sovereign-ops renders from the variables
+//	document: every name lists only the local registry (sovereign-ops
+//	node-registries keep, install and compare; restore and own put the
+//	node's own file back on v2 with origin, v1 and rollback). A node acks
+//	only what it checked; a document not read, a missing key or a failed
+//	operation changes nothing and writes no ack, and the next sweep tries
+//	again. The sweep tests below run the shell that picks the target and
+//	decides when to keep, install, compare, restore and ack.
 //
 // What this test proves — against the REAL chart shell code (functions are
 // sliced verbatim out of
 // platform/self-sovereign-cutover/chart/templates/04-registry-pivot-daemonset.yaml
-// and executed in /bin/sh), NOT a hand-copied duplicate:
-//
-//  1. The containerd pivot (`write_default_mirror`) points the `_default`
-//     catch-all `[host]` block at the NODE-LOCAL dfdaemon loopback proxy
-//     `http://127.0.0.1:<DF_PROXY_PORT>` — NEVER at the public registry host.
-//     This is the step-07 catalyst-api image-pull path that hairpinned in #4637.
-//  2. Fail-open: the cluster-wide dfdaemon upstream flip (`df_flip_to_local`)
-//     resolves the node-routable in-cluster cilium-gateway ClusterIP and only
-//     proceeds when it is reachable; with NO ClusterIP resolved it DEFERS
-//     (returns non-zero, never patches the dfdaemon upstream / hostAlias at the
-//     public host) so a cluster where the ClusterIP could not be read never
-//     regresses to the un-hairpinnable EIP.
+// and executed in /bin/sh), NOT a hand-copied duplicate.
 package handler
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -205,97 +198,497 @@ write_offline_mirror_hosts
 	}
 }
 
-// TestRegistryPivotV2FlipUpstreamIsExternalHost443_NeverNodePort asserts the
-// CURRENT #4682/#4684 dfdaemon-upstream contract: the flip target is the
-// cluster-local Harbor's EXTERNAL routable host on the standard :443 (the
-// Cilium Gateway serves registry.<fqdn> on :443) — with NO port suffix, and
-// NEVER a NodePort-range port (:30443 was the retired workaround; nodePorts
-// are forbidden, §854). The old contract this replaces (defer on unresolved
-// gateway ClusterIP) died in #4684: read_gateway_clusterip no longer exists
-// in the chart, so the pre-#4684 test sliced a dependency that was never
-// consulted and tripwired on the flip proceeding — leaving main CI red.
-func TestRegistryPivotV2FlipUpstreamIsExternalHost443_NeverNodePort(t *testing.T) {
+// TestRegistryPivotScriptKeepsNoOutsideRoute runs the sweep loop of pivot.sh
+// (SOV-250) for a region whose SOVEREIGN_CONSUME is local, with its REAL certs.d
+// writers, probes and ack against a temporary certs.d: every call the node makes
+// goes to the API server (status, variables, its ack) or to the local registry,
+// every hosts.toml it writes names only the local registry, and its
+// registries.yaml is written only by sovereign-ops from the rendered local-only
+// file. No NodePort-range port appears in step 04 (nodePorts are forbidden;
+// :30443 was a retired workaround).
+func TestRegistryPivotScriptKeepsNoOutsideRoute(t *testing.T) {
 	chart := pivotChartScript(t)
-
-	// The derivation must exist verbatim in the chart: bare host, no port.
-	if !strings.Contains(chart, `local_upstream="https://${harbor_host}"`) {
-		t.Fatalf("chart must derive local_upstream as https://<harbor_host> with NO port suffix (#4682/#4684 external-host-:443 contract)")
+	if m := regexp.MustCompile(`:3[0-2][0-9]{3}\b`).FindString(chart); m != "" {
+		t.Errorf("step 04 carries the NodePort-range port %q — forbidden", m)
 	}
-	if strings.Contains(chart, ":30443") {
-		t.Fatalf("chart references :30443 — the retired NodePort workaround must not reappear (§854)")
+	const local = "registry.t99.omani.works"
+	certsD := t.TempDir()
+	writers := pivotWriterFns(t, chart) + sliceShellFn(t, chart, "offline_mirror_hosts_in_place") +
+		sliceShellFn(t, chart, "local_registry_serving")
+	pre := "certs_d=\"" + certsD + "\"\nLOCAL_REGISTRY_HOST=" + local +
+		"\nHOST_PROJECT_MAP=\"ghcr.io:proxy-ghcr harbor.openova.io\"\n" + writers
+	out, calls := runSweep(t, pre, sliceSweepLoop(t, chart), sweepEnv{
+		status: []string{sweepV2, sweepV2LocalOnly}, vars: []string{sweepLocal}, maxSweeps: 3,
+	})
+	allowed := map[string]bool{
+		"read status": true, "read vars": true, "ack local-only": true, "pin-write": true,
+		"curl GET https://" + local + "/v2/": true, opsKeep: true, opsInstall: true, opsCompare: true,
 	}
-
-	// Run the REAL derivation lines against a scheme+slash-decorated
-	// HARBOR_PUBLIC_URL and assert the normalised, portless upstream.
-	script := `set -u
-HARBOR_PUBLIC_URL="https://registry.omani.works/"
-harbor_host=$(printf '%s' "${HARBOR_PUBLIC_URL}" | sed -E 's,^https?://,,; s,/$,,')
-local_upstream="https://${harbor_host}"
-echo "RESULT_UPSTREAM=${local_upstream}"
-`
-	out := runShellOutput(t, script)
-	if !strings.Contains(out, "RESULT_UPSTREAM=https://registry.omani.works") {
-		t.Errorf("local_upstream derivation broken; harness output:\n%s", out)
+	for _, c := range calls {
+		if !allowed[c] {
+			t.Errorf("the sweep made the call %q: a node calls only the API server, the local registry and sovereign-ops (keep, install from the rendered file, compare)\n%s", c, out)
+		}
 	}
-	if strings.Contains(out, ":30443") || regexp.MustCompile(`:3[0-2][0-9]{3}`).MatchString(out) {
-		t.Errorf("dfdaemon upstream carries a NodePort-range port — forbidden (§854); harness output:\n%s", out)
+	if countCalls(calls, opsInstall) != 1 || countCalls(calls, "ack local-only") != 1 {
+		t.Errorf("want one install of the rendered file and one ack in three sweeps; calls %q\n%s", calls, out)
+	}
+	names, err := os.ReadDir(certsD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	entryRe := regexp.MustCompile(`(?m)^(?:server = "([^"]*)"|\[host\."([^"]*)"\])$`)
+	for _, n := range names {
+		got = append(got, n.Name())
+		files, err := os.ReadDir(filepath.Join(certsD, n.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			toml := readToml(t, filepath.Join(certsD, n.Name(), f.Name()))
+			entries := entryRe.FindAllStringSubmatch(toml, -1)
+			if len(entries) == 0 {
+				t.Errorf("%s/%s names no registry:\n%s", n.Name(), f.Name(), toml)
+			}
+			for _, e := range entries {
+				if u := e[1] + e[2]; u != "https://"+local && !strings.HasPrefix(u, "https://"+local+"/") {
+					t.Errorf("%s/%s routes to %q, outside the Sovereign:\n%s", n.Name(), f.Name(), u, toml)
+				}
+			}
+		}
+	}
+	if strings.Join(got, " ") != "ghcr.io harbor.openova.io "+local {
+		t.Errorf("certs.d holds %q, want the names of the map and the local registry", got)
 	}
 }
 
-// TestRegistryPivotV2FlipDefersGuardWhenHarborCAUnmaterialised asserts the
-// LIVE defer semantics of df_flip_to_local (#4652): when the Harbor trust
-// anchor cannot be materialised in the dragonfly namespace this sweep, the
-// flip goes ADDR-ONLY (empty cert arg — never a path to a non-existent PEM)
-// and the cluster-wide dragonflyUpstream=local guard is NOT set, so the next
-// sweep retries the cert leg. Setting the guard on an incomplete flip would
-// permanently strand the dfdaemon without the CA (x509 on every
-// back-to-source pull).
-func TestRegistryPivotV2FlipDefersGuardWhenHarborCAUnmaterialised(t *testing.T) {
-	chart := pivotChartScript(t)
-	dfFlip := sliceShellFn(t, chart, "df_flip_to_local")
+// SOV-250 — the sweep of pivot.sh that picks and applies the node's target. The
+// node's registries.yaml is written by sovereign-ops node-registries (its own
+// tests: core/cmd/sovereign-ops/internal/noderegistries); these tests run the
+// chart's shell that decides WHEN it is kept, installed, compared, restored and
+// acked.
 
-	script := `set -u
-NODE_NAME=test-node
-local_upstream="https://registry.omani.works"
-local_cert_path="/etc/certs/ca.crt"
-CT="--max-time 20"
-api="https://kubernetes.default.svc"
-token=stub
-cacert=/dev/null
-cm_url="${api}/stub"
-DF_CLIENT_CONFIGMAP="dragonfly-client-config"
-DF_SEED_CONFIGMAP="dragonfly-seed-config"
-DF_CLIENT_DAEMONSET="dragonfly-client"
-DF_SEED_STATEFULSET="dragonfly-seed-client"
+// The calls the sovereign-ops stub records for the five actions.
+const (
+	opsKeep    = "ops node-registries keep --node=/node/registries.yaml"
+	opsInstall = "ops node-registries install --from=/render/registries.yaml --node=/node/registries.yaml"
+	opsCompare = "ops node-registries compare --from=/render/registries.yaml --node=/node/registries.yaml"
+	opsRestore = "ops node-registries restore --node=/node/registries.yaml"
+	opsOwn     = "ops node-registries own --node=/node/registries.yaml"
+)
 
-curl() { printf ''; }   # guard read -> empty -> != local -> flip attempted
-harbor_ca_to_dragonfly_ns() { return 1; }   # CA NOT materialisable this sweep
-patch_df_configmap_addr() { echo "PATCHED cm=$1 addr=$2 cert=$3"; return 0; }
-restart_workload() { echo "RESTARTED $1/$2"; return 0; }
-# TRIPWIRE: setting the guard on an incomplete (cert-less) flip strands the
-# dfdaemon without the CA forever.
-cm_patch_status() { echo "TRIPWIRE cm_patch_status reached ($1=$2)"; exit 95; }
+// The documents the sweep reads: the status ConfigMap (registriesYamlActive and
+// this node's ack) and the region's variables.
+const (
+	sweepV2          = `{"data":{"registriesYamlActive":"v2"}}`
+	sweepV2Acked     = `{"data":{"registriesYamlActive":"v2","node.test-node.registriesYaml":"v2"}}`
+	sweepV2LocalOnly = `{"data":{"registriesYamlActive":"v2","node.test-node.registriesYaml":"local-only"}}`
+	sweepV1          = `{"data":{"registriesYamlActive":"v1"}}`
+	sweepV1Acked     = `{"data":{"registriesYamlActive":"v1","node.test-node.registriesYaml":"v1"}}`
+	sweepRollback    = `{"data":{"registriesYamlActive":"rollback","node.test-node.registriesYaml":"local-only"}}`
+	sweepRollbackV1  = `{"data":{"registriesYamlActive":"rollback","node.test-node.registriesYaml":"v1"}}`
+	sweepLocal       = `{"data":{"SOVEREIGN_CONSUME":"local"}}`
+	sweepOrigin      = `{"data":{"SOVEREIGN_CONSUME":"origin"}}`
+	sweepNoKey       = `{"data":{}}`
+)
 
-` + dfFlip + `
-
-if df_flip_to_local; then
-  echo "RESULT_FLIP=converged"
-else
-  echo "RESULT_FLIP=deferred"
-fi
+// sweepStubs stand in for what the sweep calls outside the functions under test;
+// each records its call in ${calls}.
+//   - ops is the sovereign-ops binary (sovereign_ops=ops: the shell looks the
+//     expanded name up as a function).
+//   - curl answers a GET of the status ConfigMap and of the variables with the
+//     document of the current sweep (${docs}/status.<n>, vars.<n>; the last one
+//     repeats; an empty one is a failed read) and records an ack PATCH by the
+//     value it writes under this node's key; any other call is recorded, and
+//     the local registry's /v2/ answers 401 (serving, login wanted).
+//   - Each exit code comes from rc_<name>: the codes of that name's calls in
+//     turn, the last one repeating (counted in files: a call may run in a
+//     subshell).
+//   - sleep ends the run after ${max_sweeps} sweeps.
+const sweepStubs = `rec() { echo "$*" >>"${calls}"; }
+nth() {
+  _nth_i=0; _nth_v=0
+  for _nth_w in $1; do
+    [ "${_nth_i}" -le "$2" ] || break
+    _nth_v="${_nth_w}"; _nth_i=$((_nth_i + 1))
+  done
+  printf '%s' "${_nth_v}"
+}
+rc_of() {
+  _rc_k=$(cat "${docs}/calls.$1" 2>/dev/null || echo 0)
+  echo $((_rc_k + 1)) >"${docs}/calls.$1"
+  return "$(nth "$2" "${_rc_k}")"
+}
+doc_of() {
+  _d_i="${sweeps}"
+  while [ "${_d_i}" -gt 0 ] && [ ! -e "${docs}/$1.${_d_i}" ]; do _d_i=$((_d_i - 1)); done
+  [ -s "${docs}/$1.${_d_i}" ] || return 22
+  cat "${docs}/$1.${_d_i}"
+}
+ops() {
+  rec "ops $*"
+  case "$2" in
+    keep) rc_of keep "${rc_keep}" ;;
+    install) rc_of install "${rc_install}" ;;
+    compare) rc_of compare "${rc_compare}" ;;
+    restore) rc_of restore "${rc_restore}" ;;
+    own) rc_of own "${rc_own}" ;;
+    *) return 9 ;;
+  esac
+}
+curl() {
+  _c_m=GET; _c_d=""; _c_u=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -X) _c_m="$2"; shift ;;
+      --data) _c_d="$2"; shift ;;
+      *) _c_u="$1" ;;
+    esac
+    shift
+  done
+  case "${_c_m} ${_c_u}" in
+    "GET ${vars_url}") rec "read vars"; doc_of vars ;;
+    "GET ${cm_url}") rec "read status"; doc_of status ;;
+    "PATCH ${cm_url}")
+      rec "ack $(printf '%s' "${_c_d}" | jq -r '.data["node.test-node.registriesYaml"] // "<no node key>"')"
+      rc_of ack "${rc_ack}" ;;
+    *)
+      rec "curl ${_c_m} ${_c_u}"
+      [ "${_c_u}" = "https://${LOCAL_REGISTRY_HOST:-}/v2/" ] || return 7
+      printf 401 ;;
+  esac
+}
+write_offline_mirror_hosts() { rec hosts-write; }
+remove_offline_mirror_hosts() { rec hosts-remove; }
+write_local_registry_pin() { rec pin-write; }
+remove_local_registry_pin() { rec pin-remove; }
+offline_mirror_hosts_in_place() { rc_of hosts "${rc_hosts}"; }
+local_registry_serving() { rc_of serving "${rc_serving}"; }
+touch() { :; }
+sleep() {
+  sweeps=$((sweeps + 1))
+  [ "${sweeps}" -lt "${max_sweeps}" ] || exit 0
+}
 `
-	out := runShellOutput(t, script)
-	if !strings.Contains(out, "RESULT_FLIP=deferred") {
-		t.Errorf("with the Harbor CA unmaterialisable, df_flip_to_local must return non-zero (guard deferred, retried next sweep); harness output:\n%s", out)
+
+// sweepRCNames are the names of the exit codes a sweepEnv may set.
+var sweepRCNames = []string{"keep", "install", "compare", "restore", "own", "hosts", "serving", "ack"}
+
+// sweepEnv is what the stubs answer: the status ConfigMap and the variables of
+// each sweep (the last one repeats; "" = the read fails), and per name of
+// sweepRCNames the exit codes of its calls in turn ("1 0": fails once, then
+// succeeds; the last one repeats; unset: 0).
+type sweepEnv struct {
+	status, vars []string
+	rc           map[string]string
+	maxSweeps    int
+}
+
+// sweepFns slices, verbatim from the chart, the functions the sweep runs to
+// pick, apply and ack the node's target.
+func sweepFns(t *testing.T, chart string) string {
+	t.Helper()
+	var b strings.Builder
+	for _, fn := range []string{"keep_node_registries", "install_node_registries", "compare_node_registries",
+		"restore_node_registries", "own_node_registries", "pick_target", "files_drifted", "write_node_ack", "apply_state"} {
+		b.WriteString(sliceShellFn(t, chart, fn))
 	}
-	if strings.Contains(out, "TRIPWIRE cm_patch_status") {
-		t.Errorf("df_flip_to_local set the dragonflyUpstream=local guard on an INCOMPLETE (cert-less) flip; harness output:\n%s", out)
+	return b.String()
+}
+
+// sliceSweepLoop slices the sweep loop of pivot.sh, verbatim from the chart.
+func sliceSweepLoop(t *testing.T, chart string) string {
+	t.Helper()
+	const header = "\n    while true; do\n"
+	i := strings.Index(chart, header)
+	if i < 0 {
+		t.Fatal("pivot.sh has no sweep loop (    while true; do)")
 	}
-	if !strings.Contains(out, "addr=https://registry.omani.works cert=") {
-		t.Errorf("flip must be addr-only (empty cert) when the CA is unmaterialisable; harness output:\n%s", out)
+	rest := chart[i+1:]
+	loc := regexp.MustCompile(`(?m)^    done$`).FindStringIndex(rest)
+	if loc == nil {
+		t.Fatal("the sweep loop of pivot.sh has no end (    done)")
 	}
-	if !strings.Contains(out, "guard NOT set, will retry next sweep") {
-		t.Errorf("df_flip_to_local must log the defer; harness output:\n%s", out)
+	return rest[:loc[1]] + "\n"
+}
+
+// runSweep runs pre, then call, with the stubs and the chart's functions, and
+// returns the output and the recorded calls.
+func runSweep(t *testing.T, pre, call string, env sweepEnv) (string, []string) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Fatal("jq is not on PATH: pivot.sh reads both documents with jq (its image carries it), so this test runs it too")
+	}
+	if env.maxSweeps == 0 {
+		env.maxSweeps = 1
+	}
+	chart := pivotChartScript(t)
+	// The first values of consume and last_state come from pivot.sh itself.
+	var init strings.Builder
+	for _, v := range []string{"consume", "last_state"} {
+		m := regexp.MustCompile(`(?m)^    `+v+`=.*$`).FindAllString(chart, -1)
+		if len(m) != 1 {
+			t.Fatalf("pivot.sh sets %s %d times at the top level, want 1", v, len(m))
+		}
+		init.WriteString(strings.TrimSpace(m[0]) + "\n")
+	}
+	rec := filepath.Join(t.TempDir(), "calls")
+	docs := t.TempDir()
+	for name, list := range map[string][]string{"status": env.status, "vars": env.vars} {
+		for i, d := range list {
+			if err := os.WriteFile(filepath.Join(docs, name+"."+strconv.Itoa(i)), []byte(d), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	vars := []string{"calls=" + rec, "docs=" + docs, "max_sweeps=" + strconv.Itoa(env.maxSweeps)}
+	for _, name := range sweepRCNames {
+		rc, ok := env.rc[name]
+		if !ok {
+			rc = "0"
+		}
+		vars = append(vars, "rc_"+name+"="+rc)
+	}
+	for name := range env.rc {
+		if !slices.Contains(sweepRCNames, name) {
+			t.Fatalf("sweepEnv sets the exit codes of %q, which no stub reads", name)
+		}
+	}
+	script := "set -u\nNODE_NAME=test-node\nLOCAL_REGISTRY_HOST=registry.t99.omani.works\nCT=\"\"\ncacert=/ca.crt\ntoken=t\n" +
+		"cm_url=https://api/status\nvars_url=https://api/vars\n" +
+		"node_registries=/node/registries.yaml\nrendered_registries=/render/registries.yaml\nsovereign_ops=ops\n" +
+		init.String() + "sweeps=0\n" + sweepStubs + sweepFns(t, chart) +
+		pre + "\n" + call + "\necho \"RESULT=$? target=${target:-} consume=${consume}\"\n"
+	// The script is a file the shell reads, named by the environment: the
+	// command line itself is constant.
+	sweepFile := filepath.Join(t.TempDir(), "sweep.sh")
+	if err := os.WriteFile(sweepFile, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `exec /bin/sh "$SWEEP_SCRIPT"`)
+	cmd.Env = append(append(os.Environ(), vars...), "SWEEP_SCRIPT="+sweepFile)
+	out, _ := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("the sweep did not end in 30s:\n%s", out)
+	}
+	var calls []string
+	if b, err := os.ReadFile(filepath.Clean(rec)); err == nil {
+		calls = strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return string(out), calls
+}
+
+func countCalls(calls []string, call string) int {
+	n := 0
+	for _, c := range calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRegistryPivotApplyState: an ack only after every operation returned
+// success and the node's file is the one the ack names. local-only keeps the
+// node's file, installs the rendered one, compares and acks local-only; v2 puts
+// the node's own file back, checks it is its own and acks v2; v1 and rollback
+// remove the pivot's files, put the node's own file back, check it and ack v1.
+// A failed step, certs.d entries not in place, a registry not serving or a
+// refused ack: no ack (or a failed one), and apply_state fails so the sweep
+// applies the state again.
+func TestRegistryPivotApplyState(t *testing.T) {
+	localOnly := []string{"hosts-write", opsKeep, opsInstall, opsCompare, "ack local-only"}
+	v1 := []string{"hosts-remove", "pin-remove", opsRestore, opsOwn, "ack v1"}
+	for _, c := range []struct {
+		name, state string
+		rc          map[string]string
+		want        []string
+		result      string
+	}{
+		{"local-only", "local-only", nil, localOnly, "0"},
+		{"local-only, keep fails", "local-only", map[string]string{"keep": "1"}, localOnly[:2], "1"},
+		{"local-only, install fails", "local-only", map[string]string{"install": "1"}, localOnly[:3], "1"},
+		{"local-only, the node's file is not the rendered one", "local-only", map[string]string{"compare": "1"}, localOnly[:4], "1"},
+		{"local-only, certs.d entries not in place", "local-only", map[string]string{"hosts": "1"}, localOnly[:1], "1"},
+		{"local-only, registry not serving", "local-only", map[string]string{"serving": "1"}, localOnly[:4], "1"},
+		{"local-only, ack refused", "local-only", map[string]string{"ack": "1"}, localOnly, "1"},
+		{"v2", "v2", nil, []string{"hosts-write", opsRestore, opsOwn, "ack v2"}, "0"},
+		{"v2, restore fails", "v2", map[string]string{"restore": "1"}, []string{"hosts-write", opsRestore}, "1"},
+		{"v2, the node's file is not its own", "v2", map[string]string{"own": "1"}, []string{"hosts-write", opsRestore, opsOwn}, "1"},
+		{"v2, registry not serving", "v2", map[string]string{"serving": "1"}, []string{"hosts-write", opsRestore, opsOwn}, "1"},
+		{"v1", "v1", nil, v1, "0"},
+		{"rollback", "rollback", nil, v1, "0"},
+		{"v1, restore fails", "v1", map[string]string{"restore": "1"}, v1[:3], "1"},
+		{"v1, the node's file is not its own", "v1", map[string]string{"own": "1"}, v1[:4], "1"},
+		{"v1, ack refused", "v1", map[string]string{"ack": "1"}, v1, "1"},
+		{"rollback, restore fails", "rollback", map[string]string{"restore": "1"}, v1[:3], "1"},
+		{"no such state", "v3", nil, nil, "1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, calls := runSweep(t, "", "apply_state "+c.state, sweepEnv{rc: c.rc})
+			if strings.Join(calls, "\n") != strings.Join(c.want, "\n") {
+				t.Errorf("apply_state %s called %q, want %q\n%s", c.state, calls, c.want, out)
+			}
+			if !strings.Contains(out, "RESULT="+c.result+" ") {
+				t.Errorf("apply_state %s: want RESULT=%s in:\n%s", c.state, c.result, out)
+			}
+		})
+	}
+}
+
+// TestRegistryPivotPickTarget: under v2 the region's SOVEREIGN_CONSUME picks the
+// target (local: local-only, origin: v2). Absence is never an answer: a document
+// not read, no key or another value fails the pick (the sweep changes nothing),
+// also after an earlier read; v1 and rollback read nothing.
+func TestRegistryPivotPickTarget(t *testing.T) {
+	for _, c := range []struct {
+		name, pre, vars, want string
+		reads                 int
+	}{
+		{"v2, local", "desired=v2", sweepLocal, "RESULT=0 target=local-only consume=local", 1},
+		{"v2, origin", "desired=v2", sweepOrigin, "RESULT=0 target=v2 consume=origin", 1},
+		{"v2, no key", "desired=v2", sweepNoKey, "RESULT=1 target=v2 consume=", 1},
+		{"v2, another value", "desired=v2", `{"data":{"SOVEREIGN_CONSUME":"remote"}}`, "RESULT=1 target=v2 consume=remote", 1},
+		{"v2, first read fails", "desired=v2", "", "RESULT=1 target=v2 consume=", 1},
+		{"v2, read fails after local", "desired=v2; consume=local", "", "RESULT=1 target=v2 consume=", 1},
+		{"v1", "desired=v1", sweepLocal, "RESULT=0 target=v1 consume=", 0},
+		{"rollback", "desired=rollback", sweepLocal, "RESULT=0 target=rollback consume=", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, calls := runSweep(t, c.pre, "pick_target", sweepEnv{vars: []string{c.vars}})
+			if !strings.Contains(out, c.want+"\n") {
+				t.Errorf("pick_target: want %q in:\n%s", c.want, out)
+			}
+			if n := countCalls(calls, "read vars"); n != c.reads {
+				t.Errorf("pick_target read the variables %d times, want %d", n, c.reads)
+			}
+		})
+	}
+}
+
+// TestRegistryPivotFilesDrifted: a sweep re-applies when k3s rewrote the pivoted
+// names, or when the node's registries.yaml is not the file of the target
+// (local-only: the rendered one; v2, v1: the node's own).
+func TestRegistryPivotFilesDrifted(t *testing.T) {
+	for _, c := range []struct {
+		name, target string
+		rc           map[string]string
+		want         string
+		calls        []string
+	}{
+		{"local-only, hosts rewritten", "local-only", map[string]string{"hosts": "1"}, "RESULT=0", nil},
+		{"local-only in place", "local-only", nil, "RESULT=1", []string{opsCompare}},
+		{"local-only, registries.yaml changed", "local-only", map[string]string{"compare": "1"}, "RESULT=0", []string{opsCompare}},
+		{"v2, hosts rewritten", "v2", map[string]string{"hosts": "1"}, "RESULT=0", nil},
+		{"v2 in place", "v2", nil, "RESULT=1", []string{opsOwn}},
+		{"v2, a kept copy left", "v2", map[string]string{"own": "1"}, "RESULT=0", []string{opsOwn}},
+		{"v1 in place", "v1", nil, "RESULT=1", []string{opsOwn}},
+		{"v1, a kept copy left", "v1", map[string]string{"own": "1"}, "RESULT=0", []string{opsOwn}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, calls := runSweep(t, "target="+c.target, "files_drifted", sweepEnv{rc: c.rc})
+			if !strings.Contains(out, c.want+" ") {
+				t.Errorf("files_drifted: want %s in:\n%s", c.want, out)
+			}
+			if strings.Join(calls, "\n") != strings.Join(c.calls, "\n") {
+				t.Errorf("files_drifted called %q, want %q", calls, c.calls)
+			}
+		})
+	}
+}
+
+// TestRegistryPivotSweep runs the sweep loop of pivot.sh over a few sweeps per
+// case, the documents changing between sweeps where the case says so. It
+// compares the writes of the node's registries.yaml (install, restore), the
+// removals of the pivot's certs.d entries and the acks, in order: a failed
+// operation or ack is applied again at the next sweep in both directions, a
+// node whose file differs from the target is applied again, and a document not
+// read or without its key changes nothing.
+func TestRegistryPivotSweep(t *testing.T) {
+	loop := sliceSweepLoop(t, pivotChartScript(t))
+	const ackLO, ackV2, ackV1 = "ack local-only", "ack v2", "ack v1"
+	for _, c := range []struct {
+		name string
+		env  sweepEnv
+		want []string // nil: the node is left alone
+	}{
+		{"local: installed once",
+			sweepEnv{status: []string{sweepV2, sweepV2LocalOnly}, vars: []string{sweepLocal}, maxSweeps: 3},
+			[]string{opsInstall, ackLO}},
+		{"local: registries.yaml changed, installed again",
+			sweepEnv{status: []string{sweepV2, sweepV2LocalOnly}, vars: []string{sweepLocal}, rc: map[string]string{"compare": "0 1 0"}, maxSweeps: 3},
+			[]string{opsInstall, ackLO, opsInstall, ackLO}},
+		{"local: this node's ack missing, applied again",
+			sweepEnv{status: []string{sweepV2}, vars: []string{sweepLocal}, maxSweeps: 2},
+			[]string{opsInstall, ackLO, opsInstall, ackLO}},
+		{"local: install fails once, then acked",
+			sweepEnv{status: []string{sweepV2, sweepV2, sweepV2LocalOnly}, vars: []string{sweepLocal}, rc: map[string]string{"install": "1 0"}, maxSweeps: 3},
+			[]string{opsInstall, opsInstall, ackLO}},
+		{"local: install keeps failing, never acked",
+			sweepEnv{status: []string{sweepV2}, vars: []string{sweepLocal}, rc: map[string]string{"install": "1"}, maxSweeps: 3},
+			[]string{opsInstall, opsInstall, opsInstall}},
+		{"local: ack refused once, applied again",
+			sweepEnv{status: []string{sweepV2, sweepV2, sweepV2LocalOnly}, vars: []string{sweepLocal}, rc: map[string]string{"ack": "1 0"}, maxSweeps: 3},
+			[]string{opsInstall, ackLO, opsInstall, ackLO}},
+		{"origin: restore fails once, then acked",
+			sweepEnv{status: []string{sweepV2, sweepV2, sweepV2Acked}, vars: []string{sweepOrigin}, rc: map[string]string{"restore": "1 0"}, maxSweeps: 3},
+			[]string{opsRestore, opsRestore, ackV2}},
+		{"origin: restore keeps failing, never acked",
+			sweepEnv{status: []string{sweepV2}, vars: []string{sweepOrigin}, rc: map[string]string{"restore": "1"}, maxSweeps: 3},
+			[]string{opsRestore, opsRestore, opsRestore}},
+		{"v1: restore fails once, then acked",
+			sweepEnv{status: []string{sweepV1, sweepV1, sweepV1Acked}, rc: map[string]string{"restore": "1 0"}, maxSweeps: 3},
+			[]string{"hosts-remove", opsRestore, "hosts-remove", opsRestore, ackV1}},
+		{"v1: restore keeps failing, never acked",
+			sweepEnv{status: []string{sweepV1}, rc: map[string]string{"restore": "1"}, maxSweeps: 3},
+			[]string{"hosts-remove", opsRestore, "hosts-remove", opsRestore, "hosts-remove", opsRestore}},
+		{"v1: a kept copy left behind, restored again",
+			sweepEnv{status: []string{sweepV1Acked}, rc: map[string]string{"own": "0 1 0"}, maxSweeps: 3},
+			[]string{"hosts-remove", opsRestore, ackV1, "hosts-remove", opsRestore, ackV1}},
+		{"the variables change: local, then origin",
+			sweepEnv{status: []string{sweepV2, sweepV2LocalOnly, sweepV2Acked}, vars: []string{sweepLocal, sweepOrigin}, maxSweeps: 3},
+			[]string{opsInstall, ackLO, opsRestore, ackV2}},
+		{"the status changes: v2, then v1",
+			sweepEnv{status: []string{sweepV2, sweepV1}, vars: []string{sweepLocal}, maxSweeps: 2},
+			[]string{opsInstall, ackLO, "hosts-remove", opsRestore, ackV1}},
+		{"the status changes: v2, then rollback",
+			sweepEnv{status: []string{sweepV2, sweepRollback, sweepRollbackV1}, vars: []string{sweepLocal}, maxSweeps: 3},
+			[]string{opsInstall, ackLO, "hosts-remove", opsRestore, ackV1}},
+		{"local, then the variables lose the key: the state is kept",
+			sweepEnv{status: []string{sweepV2, sweepV2LocalOnly}, vars: []string{sweepLocal, sweepNoKey}, maxSweeps: 3},
+			[]string{opsInstall, ackLO}},
+		{"variables never read", sweepEnv{status: []string{sweepV2}, vars: []string{""}, maxSweeps: 3}, nil},
+		{"variables without SOVEREIGN_CONSUME", sweepEnv{status: []string{sweepV2}, vars: []string{sweepNoKey}, maxSweeps: 3}, nil},
+		{"status never read", sweepEnv{status: []string{""}, vars: []string{sweepLocal}, maxSweeps: 3}, nil},
+		{"status without registriesYamlActive", sweepEnv{status: []string{`{"data":{}}`}, vars: []string{sweepLocal}, maxSweeps: 3}, nil},
+		{"status with another value", sweepEnv{status: []string{`{"data":{"registriesYamlActive":"v3"}}`}, vars: []string{sweepLocal}, maxSweeps: 3}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, calls := runSweep(t, "", loop, c.env)
+			if c.want == nil {
+				for _, call := range calls {
+					for _, p := range []string{"ops ", "ack ", "hosts-", "pin-"} {
+						if strings.HasPrefix(call, p) {
+							t.Errorf("the sweep changed the node (%q) with a document not known:\n%s", call, out)
+						}
+					}
+				}
+				return
+			}
+			var got []string
+			for _, call := range calls {
+				if call == opsInstall || call == opsRestore || call == "hosts-remove" || strings.HasPrefix(call, "ack ") {
+					got = append(got, call)
+				}
+			}
+			if strings.Join(got, "\n") != strings.Join(c.want, "\n") {
+				t.Errorf("writes and acks %q, want %q; all calls %q\n%s", got, c.want, calls, out)
+			}
+		})
 	}
 }
 

@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 )
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -149,10 +152,52 @@ func installJobReactor(t *testing.T, client *fakek8s.Clientset, terminalConditio
 	})
 }
 
+// pivotClockFaked is true while a test runs on ackClock, so the fake handler
+// keeps that clock and its sleep counter.
+var pivotClockFaked bool
+
+// fastPivotClock gives the node-ack waits a clock that never waits on real
+// time: a sleep advances it by its duration at once. A test that reaches a
+// wait without the evidence fails at the wait's deadline straight away, with
+// the wait's own error, instead of after ten minutes of real time.
+func fastPivotClock(t *testing.T) {
+	t.Helper()
+	if pivotClockFaked {
+		return
+	}
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	savedNow, savedSleep := registrypivot.Now, registrypivot.Sleep
+	t.Cleanup(func() { registrypivot.Now, registrypivot.Sleep = savedNow, savedSleep })
+	registrypivot.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	registrypivot.Sleep = func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+		return nil
+	}
+}
+
 // fakeHandlerWithCutover wires a Handler bound to a fake clientset
-// pre-seeded with the given objects.
+// pre-seeded with the given objects. Unless the test declares its own regions,
+// the Sovereign is declared single-region: the registry pivot never infers
+// the region count from an absence (SOV-250). The check reads the value, not
+// the presence: an earlier test of the package can leave the variable set
+// but empty, which declares no region. The node-ack waits run on a fake
+// clock, so no test waits on real time.
 func fakeHandlerWithCutover(t *testing.T, objs ...k8sruntime.Object) (*Handler, *fakek8s.Clientset) {
 	t.Helper()
+	if strings.TrimSpace(os.Getenv("CATALYST_CONFIGURED_REGIONS")) == "" {
+		t.Setenv("CATALYST_CONFIGURED_REGIONS", "hw-me-east-215-a-rtz-prod")
+	}
+	fastPivotClock(t)
 	client := fakek8s.NewSimpleClientset(objs...)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetCutoverDepsFactory(func() (*cutoverDeps, error) {
