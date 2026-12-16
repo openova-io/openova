@@ -46240,7 +46240,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 8
+    lines: 3000
   repeatable: false
   ticket_rev: 1
   dropped: false
