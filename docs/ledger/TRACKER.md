@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T11:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-16T11:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-16T11:25 | [#10660](https://github.com/openova-io/openova/pull/10660) | #10644 | fix(vm-migration): the guest-boot proof of the worker image  |
 | 2026-12-16T10:45 | [#10659](https://github.com/openova-io/openova/pull/10659) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:57 | [#10658](https://github.com/openova-io/openova/pull/10658) | #7087 | docs(ledger): plan update |
+| 2026-12-16T11:38 | [#10657](https://github.com/openova-io/openova/pull/10657) | #10656 | feat(kyverno-policies): image-signature rule in audit, verif |
 | 2026-12-16T09:40 | [#10655](https://github.com/openova-io/openova/pull/10655) | #7087 | docs(ledger): plan update |
 | 2026-12-16T10:36 | [#10654](https://github.com/openova-io/openova/pull/10654) | #10651 | feat(local): the landing contract on the local pack (MIG-124 |
 | 2026-12-16T09:18 | [#10650](https://github.com/openova-io/openova/pull/10650) | #7087 | docs(ledger): plan update |
@@ -325,6 +326,7 @@ flowchart LR
 | 2026-12-15T10:41 | [#10638](https://github.com/openova-io/openova/pull/10638) | #7087 | docs(ledger): plan update |
 | 2026-12-15T10:29 | [#10637](https://github.com/openova-io/openova/pull/10637) | #7087 | docs(ledger): plan update |
 | 2026-12-15T00:45 | [#10636](https://github.com/openova-io/openova/pull/10636) | #7087 | docs(ledger): plan update |
+| 2026-12-16T11:42 | [#10634](https://github.com/openova-io/openova/pull/10634) | #10633 | feat(catalyst-api): mothership mode reads its own variables  |
 | 2026-12-14T23:57 | [#10632](https://github.com/openova-io/openova/pull/10632) | #7087 | docs(ledger): plan update |
 | 2026-12-15T01:38 | [#10631](https://github.com/openova-io/openova/pull/10631) | #10630 | feat(fingate): release the portal in the chart with check PR |
 | 2026-12-14T23:29 | [#10629](https://github.com/openova-io/openova/pull/10629) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T22:18 | [#10623](https://github.com/openova-io/openova/pull/10623) | #7087 | docs(ledger): plan update |
 | 2026-12-14T22:04 | [#10622](https://github.com/openova-io/openova/pull/10622) | #7087 | docs(ledger): plan update |
 | 2026-12-14T21:41 | [#10621](https://github.com/openova-io/openova/pull/10621) | #7087 | docs(ledger): plan update |
-| 2026-12-14T21:37 | [#10620](https://github.com/openova-io/openova/pull/10620) | #7087 | docs(ledger): plan update |
-| 2026-12-14T21:16 | [#10619](https://github.com/openova-io/openova/pull/10619) | #7087 | docs(ledger): plan update |
 
 ---
 
