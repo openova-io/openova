@@ -14319,6 +14319,7 @@ packages:
   - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   - core/cmd/sovereign-ops/Containerfile
   - .github/workflows/build-sovereign-ops.yaml
+  - scripts/lifecycle-ratchets-baseline.txt
   resources: []
   flips: [SOV-G04]
   implements: []
