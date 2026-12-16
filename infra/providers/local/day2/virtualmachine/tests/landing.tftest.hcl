@@ -59,12 +59,14 @@ run "defaults_plan_the_ordinary_machine" {
 # so destroying the Workspace at this stage
 # has nothing to remove; the port is the derived one: the first 16
 # hexadecimal characters of sha256("acme/ledger-db-1") and 52:54:00 followed
-# by its first three bytes.
+# by its first three bytes. power_state is Stopped whatever the machine's
+# requested power: power_state Running is asked for, so an echo of the input
+# would fail.
 run "port" {
   command = plan
   variables {
     landing_stage      = "port"
-    power_state        = "Stopped"
+    power_state        = "Running"
     private_address    = "10.0.1.20"
     subnet_id          = "subnet-0001"
     security_group_ids = ["sg-0001"]
@@ -81,6 +83,10 @@ run "port" {
   assert {
     condition     = [output.cloud_id, output.provider_id, output.private_address] == ["", "", ""]
     error_message = "Stage port returns a machine: cloud_id, provider_id and private_address must be empty until stage server."
+  }
+  assert {
+    condition     = output.power_state == "Stopped"
+    error_message = "Stage port does not return power_state Stopped: there is no machine at stage port."
   }
 }
 
@@ -112,6 +118,18 @@ run "server" {
   assert {
     condition     = [docker_container.vm[0].name, docker_container.vm[0].image, docker_container.vm[0].start] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "registry.example.test/vm/ubuntu:24.04-20261101", true]
     error_message = "Stage server does not start the ordinary machine."
+  }
+  assert {
+    condition     = [for n in docker_container.vm[0].networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm[0].networks_advanced).ipv4_address == null
+    error_message = "Stage server applies subnet_id: the machine is not on exactly the region's network 5d2f0c1e9a7b at an address the engine gives."
+  }
+  assert {
+    condition     = length(docker_container.vm[0].ports) == 0 && docker_container.vm[0].publish_all_ports != true && docker_container.vm[0].network_mode != "host"
+    error_message = "Stage server applies security_group_ids: the machine publishes a port on the host or shares the host's network."
+  }
+  assert {
+    condition     = length(docker_container.vm[0].volumes) == 0
+    error_message = "Stage server applies boot_volume_id or data_volume_ids: the machine mounts a volume."
   }
 }
 
@@ -147,6 +165,14 @@ run "unknown_guest_firmware_is_refused" {
   command = plan
   variables {
     guest = { family = "linux", firmware = "uefi" }
+  }
+  expect_failures = [var.guest]
+}
+
+run "unknown_guest_family_is_refused" {
+  command = plan
+  variables {
+    guest = { family = "solaris", firmware = "bios" }
   }
   expect_failures = [var.guest]
 }

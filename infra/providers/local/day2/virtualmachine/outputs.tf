@@ -40,6 +40,6 @@ output "port_id" {
 }
 
 output "mac_address" {
-  description = "The port's MAC address: 52:54:00 followed by the first three bytes of the hash of port_id, from landing stage port on. Empty at landing stage \"\"."
+  description = "The port's MAC address: 52:54:00 followed by the first three bytes of the sha256 of <machine_namespace>/<machine_name>, the hash whose first 16 hexadecimal characters are port_id, from landing stage port on. Empty at landing stage \"\"."
   value       = var.landing_stage == "" ? "" : format("52:54:00:%s:%s:%s", substr(local.port_hash, 0, 2), substr(local.port_hash, 2, 2), substr(local.port_hash, 4, 2))
 }

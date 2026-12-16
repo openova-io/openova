@@ -21,10 +21,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -608,6 +611,133 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		}
 		c.change(changed)
 		if p := ppOverlayProblems(changed); !strings.Contains(strings.Join(p, "\n"), c.want) {
+			t.Errorf("%s: problems %q; want one naming %q", name, p, c.want)
+		}
+	}
+}
+
+// ppLandingFixed is the block landing of the local pack's document for
+// bp-vm-migration without the two values it takes from the pack's Composition
+// virtualmachine-native (MIG-124).
+var ppLandingFixed = map[string]any{
+	"enabled":           true,
+	"volumeMode":        "Filesystem",
+	"maxDisksPerWorker": 4,
+	"firmware":          []any{"bios"},
+	"fixedAddress":      false,
+	"securityGroupIds":  []any{},
+	"rehearsalSubnetId": "",
+}
+
+// ppLanding holds the rules of the local pack's document
+// provider-values-vm-migration: its values are the block landing and nothing
+// else; landing is ppLandingFixed with moduleSource and varFiles, the module
+// and the varFiles of the workspace of the Composition virtualmachine-native;
+// the document's Blueprint (ppOutsideKit) is a Blueprint of the repository
+// whose chart/values.yaml declares every key of landing.
+func ppLanding(fsys fs.FS) []string {
+	var problems []string
+	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+	stem := "provider-values-vm-migration"
+	var values map[string]any
+	docs, err := ppReadDocs(fsys, ppProviders+"/local/values/"+stem+".yaml")
+	if err == nil && len(docs) == 1 {
+		text, _ := ppGet(docs[0], "data", "values.yaml").(string)
+		err = yaml.Unmarshal([]byte(text), &values)
+	}
+	landing, _ := values["landing"].(map[string]any)
+	if err != nil || len(values) != 1 || landing == nil {
+		return append(problems, fmt.Sprintf("the values of %s are not the block landing alone (%d keys, %v)", stem, len(values), err))
+	}
+	want := maps.Clone(ppLandingFixed)
+	comp, _ := ppReadDocs(fsys, ppProviders+"/local/compositions/virtualmachine-native.yaml")
+	for _, c := range comp {
+		steps, _ := ppGet(c, "spec", "pipeline").([]any)
+		for _, s := range steps {
+			step, _ := s.(map[string]any)
+			if w := ppNamed(ppGet(step, "input", "resources"), "workspace"); w != nil {
+				want["moduleSource"], want["varFiles"] = ppGet(w, "base", "spec", "forProvider", "module"), ppGet(w, "base", "spec", "forProvider", "varFiles")
+			}
+		}
+	}
+	union := maps.Clone(want)
+	maps.Copy(union, landing)
+	sorted := slices.Sorted(maps.Keys(union))
+	for _, k := range sorted {
+		if !reflect.DeepEqual(landing[k], want[k]) {
+			bad("landing.%s is %v; want %v", k, landing[k], want[k])
+		}
+	}
+	blueprint, chart := ppOutsideKit[stem], ""
+	for _, dir := range []string{"products", "platform"} {
+		files, _ := fs.Glob(fsys, dir+"/*/blueprint.yaml")
+		for _, f := range files {
+			if d, err := ppReadDocs(fsys, f); err == nil && len(d) == 1 && d[0]["kind"] == "Blueprint" && ppGet(d[0], "metadata", "name") == blueprint {
+				chart = path.Dir(f) + "/chart/values.yaml"
+			}
+		}
+	}
+	chartDocs, err := ppReadDocs(fsys, chart)
+	if chart == "" || err != nil || len(chartDocs) != 1 {
+		return append(problems, fmt.Sprintf("no Blueprint %s of the repository has a chart/values.yaml (%v): the document of %s is read by a Blueprint of the repository", blueprint, err, stem))
+	}
+	declared, _ := ppGet(chartDocs[0], "landing").(map[string]any)
+	for _, k := range sorted {
+		if _, ok := declared[k]; !ok {
+			bad("the chart of %s declares no landing.%s", blueprint, k)
+		}
+	}
+	return problems
+}
+
+// TestProviderPack_LocalLanding: the local pack's landing values keep every
+// rule of ppLanding, and each rule fails on a tree changed the wrong way.
+func TestProviderPack_LocalLanding(t *testing.T) {
+	tree, root := ppRead(t), repoRoot(t)
+	for _, glob := range []string{"products/*/blueprint.yaml", "platform/*/blueprint.yaml", "products/*/chart/values.yaml", "platform/*/chart/values.yaml"} {
+		files, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(glob)))
+		for _, f := range files {
+			b, err := os.ReadFile(filepath.Clean(f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, _ := filepath.Rel(root, f)
+			tree[filepath.ToSlash(rel)] = &fstest.MapFile{Data: b}
+		}
+	}
+	if p := ppLanding(tree); len(p) != 0 {
+		t.Errorf("the landing values of the local pack: %q", p)
+	}
+	edit := func(file, from, to string) func(fstest.MapFS) {
+		return func(m fstest.MapFS) {
+			m[file] = &fstest.MapFile{Data: []byte(strings.Replace(string(m[file].Data), from, to, 1))}
+		}
+	}
+	doc, comp := ppProviders+"/local/values/provider-values-vm-migration.yaml", ppProviders+"/local/compositions/virtualmachine-native.yaml"
+	cases := map[string]struct {
+		change func(fstest.MapFS)
+		want   string
+	}{
+		"no disk on a worker":              {edit(doc, "      maxDisksPerWorker: 4\n", "      maxDisksPerWorker: 0\n"), "landing.maxDisksPerWorker is 0; want 4"},
+		"block volumes":                    {edit(doc, "      volumeMode: Filesystem\n", "      volumeMode: Block\n"), "landing.volumeMode is Block; want Filesystem"},
+		"a fixed address":                  {edit(doc, "      fixedAddress: false\n", "      fixedAddress: true\n"), "landing.fixedAddress is true; want false"},
+		"firmware efi":                     {edit(doc, "      firmware: [bios]\n", "      firmware: [bios, efi]\n"), "landing.firmware is [bios efi]; want [bios]"},
+		"landing off":                      {edit(doc, "      enabled: true\n", "      enabled: false\n"), "landing.enabled is false; want true"},
+		"a security group":                 {edit(doc, "      securityGroupIds: []\n", "      securityGroupIds: [sg-0001]\n"), "landing.securityGroupIds is [sg-0001]; want []"},
+		"a rehearsal subnet":               {edit(doc, "      rehearsalSubnetId: \"\"\n", "      rehearsalSubnetId: subnet-0001\n"), "landing.rehearsalSubnetId is subnet-0001; want "},
+		"a key of the chart beside them":   {edit(doc, "      rehearsalSubnetId: \"\"\n", "      rehearsalSubnetId: \"\"\n      rehearsalCidr: 10.9.0.0/24\n"), "landing.rehearsalCidr is 10.9.0.0/24; want <nil>"},
+		"a key the chart does not declare": {edit(doc, "      rehearsalSubnetId: \"\"\n", "      rehearsalSubnetId: \"\"\n      retries: 3\n"), "the chart of bp-vm-migration declares no landing.retries"},
+		"a value beside landing":           {edit(doc, "    landing:\n", "    worker:\n      pool: x\n    landing:\n"), "the values of provider-values-vm-migration are not the block landing alone (2 keys"},
+		"another module":                   {edit(doc, "local/day2/virtualmachine?", "huawei/day2/virtualmachine?"), "landing.moduleSource is git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/virtualmachine"},
+		"a variable file lost":             {edit(doc, "        - source: ConfigMapKey\n          format: JSON\n          configMapKeyRef:\n            name: machine-access\n            key: access.auto.tfvars.json\n", ""), "landing.varFiles is ["},
+		"the Composition's files changed":  {edit(comp, "key: access.auto.tfvars.json", "key: other.auto.tfvars.json"), "landing.varFiles is ["},
+		"the Blueprint renamed":            {edit("products/vm-migration/blueprint.yaml", "  name: bp-vm-migration\n", "  name: bp-vm-landing\n"), "no Blueprint bp-vm-migration of the repository has a chart/values.yaml"},
+		"a key the chart dropped":          {edit("products/vm-migration/chart/values.yaml", "  fixedAddress: true", "  fixedRoute: true"), "the chart of bp-vm-migration declares no landing.fixedAddress"},
+	}
+	for name, c := range cases {
+		changed := maps.Clone(tree)
+		c.change(changed)
+		if p := ppLanding(changed); !strings.Contains(strings.Join(p, "\n"), c.want) {
 			t.Errorf("%s: problems %q; want one naming %q", name, p, c.want)
 		}
 	}
