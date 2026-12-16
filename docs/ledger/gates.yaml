@@ -1647,7 +1647,7 @@ checks:
   owner: INF
   state: not-built
   runs_in: [local, cloud]
-  destructive: false
+  destructive: true
   needs: []
   proof: running
   asserts: Patch with a human gate
