@@ -289,33 +289,82 @@ func TestTargetWhoseServiceAccountCannotBeCreated(t *testing.T) {
 	}
 }
 
-// TestTargetDatabase: a target of kind database runs its session pods in its
-// own namespace, so the service account access-session is created there and
-// not in the session namespace; it holds no OpenBao role and no finalizer of
-// its own, and is Ready with the service account's sentence.
+// TestTargetDatabase, of kind database and of kind web (the name the gates of
+// ACC-132 and ACC-211 run): a target of either kind runs its session pods in
+// its own namespace, so the service account access-session is created there
+// and not in the session namespace; it holds no OpenBao role and no finalizer
+// of its own, and is Ready with the service account's sentence.
 func TestTargetDatabase(t *testing.T) {
-	tg := target(true, 1, "55m")
-	tg.Spec.Kind, tg.Spec.Pod = accessv1.KindDatabase, nil
-	tg.Spec.Database = &accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro"}}
-	got, creates, c, err := targetCase(t, tg, nil)
-	if err != nil || creates != 1 {
-		t.Fatalf("err %v, creates %d; want nil, 1", err, creates)
+	blocks := map[string]func(*accessv1.AccessTarget){
+		accessv1.KindDatabase: func(tg *accessv1.AccessTarget) {
+			tg.Spec.Database = &accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro"}}
+		},
+		accessv1.KindWeb: func(tg *accessv1.AccessTarget) {
+			tg.Spec.Web = &accessv1.WebTarget{URL: "https://app.acme.example/", AllowedHosts: []string{"app.acme.example"}}
+		},
 	}
-	want := "service account acme/access-session exists"
-	for _, typ := range []string{accessv1.ConditionServiceAccountReady, accessv1.ConditionReady} {
-		if cond := condition(t, got, typ); cond.Status != metav1.ConditionTrue || cond.Message != want {
-			t.Errorf("condition %s: %+v; want True, %q", typ, cond, want)
+	for kind, block := range blocks {
+		t.Run(kind, func(t *testing.T) {
+			tg := target(true, 1, "55m")
+			tg.Spec.Kind, tg.Spec.Pod = kind, nil
+			block(tg)
+			got, creates, c, err := targetCase(t, tg, nil)
+			if err != nil || creates != 1 {
+				t.Fatalf("err %v, creates %d; want nil, 1", err, creates)
+			}
+			want := "service account acme/access-session exists"
+			for _, typ := range []string{accessv1.ConditionServiceAccountReady, accessv1.ConditionReady} {
+				if cond := condition(t, got, typ); cond.Status != metav1.ConditionTrue || cond.Message != want {
+					t.Errorf("condition %s: %+v; want True, %q", typ, cond, want)
+				}
+			}
+			if c := meta.FindStatusCondition(got.Status.Conditions, accessv1.ConditionRoleReady); c != nil || len(got.Finalizers) != 0 || got.Status.OpenbaoRole != "" {
+				t.Errorf("a target of kind %s has role condition %v, finalizers %v, role %q; want none", kind, c, got.Finalizers, got.Status.OpenbaoRole)
+			}
+			var sa corev1.ServiceAccount
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: SessionServiceAccount}, &sa); err != nil {
+				t.Errorf("service account acme/%s: %v", SessionServiceAccount, err)
+			}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "guacamole", Name: SessionServiceAccount}, &sa); !apierrors.IsNotFound(err) {
+				t.Errorf("service account guacamole/%s: %v; want none", SessionServiceAccount, err)
+			}
+		})
+	}
+}
+
+// TestTargetWebOfAnotherNamespacesService: the definition cannot see the
+// target's namespace, so a target of namespace acme that names a Service of
+// namespace other passes it; the kind's Validate refuses it, the target is not
+// Ready (reason Invalid) and no session starts on it. A Service of its own
+// namespace, in either written form, leaves it Ready.
+func TestTargetWebOfAnotherNamespacesService(t *testing.T) {
+	cases := []struct {
+		url   string
+		hosts []string
+		ready bool
+	}{
+		{"https://site.acme.svc/", []string{"site.acme.svc"}, true},
+		{"https://site.acme.svc.cluster.local/", []string{"site.acme.svc.cluster.local", "app.acme.example"}, true},
+		{"https://site.other.svc/", []string{"site.other.svc"}, false},
+		{"https://app.acme.example/", []string{"app.acme.example", "openbao.openbao.svc.cluster.local"}, false},
+	}
+	for _, k := range cases {
+		tg := target(true, 1, "55m")
+		tg.Spec.Kind, tg.Spec.Pod = accessv1.KindWeb, nil
+		tg.Spec.Web = &accessv1.WebTarget{URL: k.url, AllowedHosts: k.hosts}
+		got, _, _, err := targetCase(t, tg, nil)
+		cond := condition(t, got, accessv1.ConditionReady)
+		switch {
+		case err != nil:
+			t.Errorf("%v: err %v", k.hosts, err)
+		case k.ready && cond.Status != metav1.ConditionTrue:
+			t.Errorf("%v: Ready %+v; want True", k.hosts, cond)
+		case !k.ready && (cond.Status != metav1.ConditionFalse || cond.Reason != "Invalid" || !strings.Contains(cond.Message, "own namespace acme")):
+			t.Errorf("%v: Ready %+v; want False, Invalid, naming the namespace acme", k.hosts, cond)
 		}
-	}
-	if c := meta.FindStatusCondition(got.Status.Conditions, accessv1.ConditionRoleReady); c != nil || len(got.Finalizers) != 0 || got.Status.OpenbaoRole != "" {
-		t.Errorf("a target of kind database has role condition %v, finalizers %v, role %q; want none", c, got.Finalizers, got.Status.OpenbaoRole)
-	}
-	var sa corev1.ServiceAccount
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: SessionServiceAccount}, &sa); err != nil {
-		t.Errorf("service account acme/%s: %v", SessionServiceAccount, err)
-	}
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "guacamole", Name: SessionServiceAccount}, &sa); !apierrors.IsNotFound(err) {
-		t.Errorf("service account guacamole/%s: %v; want none", SessionServiceAccount, err)
+		if c := condition(t, got, accessv1.ConditionServiceAccountReady); c.Status != metav1.ConditionTrue {
+			t.Errorf("%v: ServiceAccountReady %+v; want True", k.hosts, c)
+		}
 	}
 }
 

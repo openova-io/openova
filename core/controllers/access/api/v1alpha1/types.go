@@ -25,6 +25,10 @@ const (
 	// that the OpenBao LDAP engine checks out of the target's library for the
 	// session alone (ACC-222).
 	KindRDP = "rdp"
+	// KindWeb is a web application opened in a browser that runs in the
+	// session's pod, keeps no profile, reaches only the target's allowed hosts
+	// and is shown and recorded over VNC (ACC-211).
+	KindWeb = "web"
 )
 
 // The database engines and the modes of a target of kind database.
@@ -89,7 +93,16 @@ type AccessTargetSpec struct {
 	SSH         *SSHTarget      `json:"ssh,omitempty"`
 	Database    *DatabaseTarget `json:"database,omitempty"`
 	RDP         *RDPTarget      `json:"rdp,omitempty"`
+	Web         *WebTarget      `json:"web,omitempty"`
 	Policy      TargetPolicy    `json:"policy,omitempty"`
+}
+
+// WebTarget names the page a session opens and the hosts its browser may
+// reach. The page is an https address on one of the allowed hosts, and the
+// session's pod reaches those hosts on port 443 and no other host.
+type WebTarget struct {
+	URL          string   `json:"url"`
+	AllowedHosts []string `json:"allowedHosts"`
 }
 
 // RDPTarget names a Windows machine, its directory domain and the directory
@@ -348,13 +361,13 @@ func (t *AccessTarget) BreakGlassAllowed() bool {
 
 // OffersAccount reports whether a grant or a session may name account on the
 // target: a target of kind pod offers no account, nor does one of kind rdp,
-// whose session is given whichever account of its library is free; one of
-// kind ssh offers its principals and one of kind database its modes, and a
-// grant or session on either names one of them; a kind this version does not
-// know offers nothing.
+// whose session is given whichever account of its library is free, nor one of
+// kind web, whose page signs no one in; one of kind ssh offers its principals
+// and one of kind database its modes, and a grant or session on either names
+// one of them; a kind this version does not know offers nothing.
 func (t *AccessTarget) OffersAccount(account string) bool {
 	switch t.Spec.Kind {
-	case KindPod, KindRDP:
+	case KindPod, KindRDP, KindWeb:
 		return account == ""
 	case KindSSH:
 		return t.Spec.SSH != nil && t.Spec.SSH.Allows(account)
@@ -474,6 +487,11 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 		r.Library = slices.Clone(r.Library)
 		out.Spec.RDP = &r
 	}
+	if in.Spec.Web != nil {
+		w := *in.Spec.Web
+		w.AllowedHosts = slices.Clone(w.AllowedHosts)
+		out.Spec.Web = &w
+	}
 	if r := in.Spec.Policy.Approval.Required; r != nil {
 		v := *r
 		out.Spec.Policy.Approval.Required = &v
@@ -586,6 +604,9 @@ const (
 	// EndPoolerEnded, EndToolEnded: the agent of a session of kind database
 	// saw its container db-proxy, or its container tool, end.
 	EndPoolerEnded, EndToolEnded = "pooler-ended", "tool-ended"
+	// EndBrowserEnded: the agent of a session of kind web saw its display
+	// stop answering, the browser's process having ended (ACC-211).
+	EndBrowserEnded = "browser-ended"
 
 	ConditionIssued = "CredentialIssued"
 )
@@ -593,7 +614,7 @@ const (
 // EndReasons are the values of status.endReason.
 var EndReasons = []string{"user", "idle", "expired", "grant-suspended", "grant-deleted", "operator", "review",
 	"recording-failed", "recording-volume-full", "start-failed", "pod-failed", "credential-expired",
-	"target-deleted", "break-glass-withdrawn", "not-in-grant", "pooler-ended", "tool-ended"}
+	"target-deleted", "break-glass-withdrawn", "not-in-grant", "pooler-ended", "tool-ended", "browser-ended"}
 
 // AccessSession is one person's session on a target, under a grant. It lives
 // in the namespace of its target; only the access controller writes it.

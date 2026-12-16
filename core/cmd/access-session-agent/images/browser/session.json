@@ -1,0 +1,24 @@
+{
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "BrowserSignin": 0,
+  "CommandLineFlagSecurityWarningsEnabled": false,
+  "DeveloperToolsAvailability": 2,
+  "DnsOverHttpsMode": "off",
+  "DownloadRestrictions": 3,
+  "NetworkPredictionOptions": 2,
+  "PasswordManagerEnabled": false,
+  "PrintingEnabled": false,
+  "SyncDisabled": true,
+  "URLBlocklist": [
+    "file://*",
+    "chrome://*",
+    "chrome-extension://*",
+    "devtools://*",
+    "view-source:*",
+    "127.0.0.1",
+    "localhost",
+    "[::1]"
+  ],
+  "WebRtcIPHandling": "disable_non_proxied_udp"
+}

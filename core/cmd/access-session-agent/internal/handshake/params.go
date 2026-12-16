@@ -83,11 +83,12 @@ var accessorFile = map[string]string{"database": "db-accessor", "rdp": "rdp-acce
 
 // CredentialID names what was issued for the session, never a secret: the
 // serial of the client certificate (kind pod), the database user (kind
-// database), the directory account lent (kind rdp) or the SSH key identifier,
-// which is the session UID (kind ssh).
+// database), the directory account lent (kind rdp), the SSH key identifier,
+// which is the session UID (kind ssh), or the session UID (kind web), whose
+// browser holds no credential and whose only login is the session's own.
 func CredentialID(c *config.Config, dir string) (string, error) {
 	switch c.Kind {
-	case "ssh":
+	case "ssh", "web":
 		return c.SessionUID, nil
 	case "database", "rdp":
 		return trimmedFile(dir, accountFile[c.Kind])

@@ -15,9 +15,21 @@
 // process behind a held connection closes it, and the agent then ends the
 // session with the reason pooler-ended or tool-ended.
 //
+// A session of kind web (ACC-211) draws its browser on the display Xvnc
+// serves on the loopback (127.0.0.1:5900), which xinit stops when the
+// browser's process ends. Before it posts ready, the agent waits, within the
+// same bound, for the display to answer with the greeting of the RFB protocol
+// and for guacd to accept; it holds the display's connection for the
+// session's life without sending on it. When that connection closes, the agent
+// asks the display again after the settle time: a display that answers is held
+// again (Xvnc may close a client that never ends its handshake), and a display
+// that does not means the browser ended (out of memory, or closed by the
+// user): the session ends with the reason browser-ended.
+//
 // It reads no service-account token and opens no connection but to guacd, to
-// PgBouncer and to the tool on the loopback address, to the controller's
-// internal port and on its own listener. It never logs a parameter value.
+// PgBouncer, to the tool and to the display on the loopback address, to the
+// controller's internal port and on its own listener. It never logs a
+// parameter value.
 package main
 
 import (
@@ -51,24 +63,40 @@ const exitConfig = 78
 const operator = "operator"
 
 // The end reasons of a session of kind database whose db-proxy or tool
-// container ended, and of a session whose containers did not all accept
-// within the start bound.
+// container ended, of a session of kind web whose browser ended, and of a
+// session whose containers did not all accept within the start bound.
 const (
-	poolerEnded = "pooler-ended"
-	toolEnded   = "tool-ended"
-	startFailed = "start-failed"
+	poolerEnded  = "pooler-ended"
+	toolEnded    = "tool-ended"
+	browserEnded = "browser-ended"
+	startFailed  = "start-failed"
+)
+
+// rfbGreeting starts the first bytes a display sends (RFC 6143, 7.1.1:
+// "RFB 003.008\n"), and greetingWait bounds the wait for them; retryWait is
+// the pause between two tries of a process that does not accept yet.
+const (
+	rfbGreeting  = "RFB "
+	greetingWait = 2 * time.Second
+	retryWait    = 200 * time.Millisecond
 )
 
 type options struct {
 	config, guacd, rec, creds string
 	// pooler and tool are the loopback addresses of PgBouncer and of the
-	// tool container's process, which a session of kind database needs.
-	pooler, tool          string
+	// tool container's process, which a session of kind database needs;
+	// display is the loopback address of the display of a session of kind
+	// web.
+	pooler, tool, display string
 	listeners             []net.Listener
 	pause, giveUp, settle time.Duration
 	// start bounds the wait of a session of kind database for PgBouncer, the
-	// tool and guacd to accept.
+	// tool and guacd to accept, and of a session of kind web for the display
+	// to answer and guacd to accept.
 	start time.Duration
+	// after is the clock of the start's waits and of the watch: time.After,
+	// and in the tests a clock the test advances.
+	after func(time.Duration) <-chan time.Time
 	used  func() (float64, error)
 	log   *slog.Logger
 }
@@ -83,7 +111,7 @@ func main() {
 	}
 	code := run(ctx, options{config: config.Path, guacd: "127.0.0.1:4822", rec: handshake.RecPath, creds: "/var/run/secrets/openova",
 		pooler: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ListenPort), tool: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ToolPort),
-		listeners: lns, pause: 500 * time.Millisecond, giveUp: 30 * time.Second, settle: 500 * time.Millisecond, start: time.Minute,
+		display: "127.0.0.1:5900", listeners: lns, pause: 500 * time.Millisecond, giveUp: 30 * time.Second, settle: 500 * time.Millisecond, start: time.Minute, after: time.After,
 		used: shipper.VolumeUsed(handshake.RecPath), log: log})
 	stop()
 	os.Exit(code)
@@ -184,13 +212,20 @@ func run(ctx context.Context, o options) int {
 		go func() { _ = hs.Serve(ln) }()
 	}
 	go func() {
-		if cfg.Kind == "database" {
-			if err := needs(ctx, work, o, dialer, srv.Dial, end); err != nil {
+		switch cfg.Kind {
+		case "database", "web":
+			start := needs
+			if cfg.Kind == "web" {
+				start = shows
+			}
+			if err := start(ctx, work, o, dialer, srv.Dial, end); err != nil {
 				end(shipper.Failure{Reason: startFailed, Err: err})
 				return
 			}
-		} else if err := waitForGuacd(work, srv.Dial); err != nil {
-			return
+		default:
+			if err := waitForGuacd(work, o.after, srv.Dial); err != nil {
+				return
+			}
 		}
 		if err := client.Ready(work, credentialID, accessor); err != nil {
 			o.log.Error("ready was not delivered", "error", err)
@@ -222,29 +257,41 @@ func run(ctx context.Context, o options) int {
 }
 
 // waitForGuacd returns once guacd accepts a connection.
-func waitForGuacd(ctx context.Context, dial func(context.Context) (net.Conn, error)) error {
-	c, err := accepted(ctx, dial)
+func waitForGuacd(ctx context.Context, after func(time.Duration) <-chan time.Time, dial func(context.Context) (net.Conn, error)) error {
+	c, err := accepted(ctx, after, dial)
 	if err != nil {
 		return err
 	}
 	return c.Close()
 }
 
-// accepted returns the first connection dial opens, trying every 200ms until
-// ctx ends.
-func accepted(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+// accepted returns the first connection dial opens, trying again retryWait
+// after each failure until ctx ends.
+func accepted(ctx context.Context, after func(time.Duration) <-chan time.Time, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
 	for {
 		if c, err := dial(ctx); err == nil {
 			return c, nil
 		}
-		t := time.NewTimer(200 * time.Millisecond)
 		select {
 		case <-ctx.Done():
-			t.Stop()
-			return nil, ctx.Err()
-		case <-t.C:
+			return nil, context.Cause(ctx)
+		case <-after(retryWait):
 		}
 	}
+}
+
+// bounded is parent, ended when the wait d of after ends.
+func bounded(parent context.Context, after func(time.Duration) <-chan time.Time, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	fired := after(d)
+	go func() {
+		select {
+		case <-fired:
+			cancel(context.DeadlineExceeded)
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { cancel(context.Canceled) }
 }
 
 // needs is the start of a session of kind database: within o.start, PgBouncer
@@ -253,40 +300,104 @@ func accepted(ctx context.Context, dial func(context.Context) (net.Conn, error))
 // complete within the bound returns an error, and the session never reports
 // ready.
 func needs(ctx, work context.Context, o options, dialer *net.Dialer, guacd func(context.Context) (net.Conn, error), end func(shipper.Failure)) error {
-	start, cancel := context.WithTimeout(work, o.start)
+	start, cancel := bounded(work, o.after, o.start)
 	defer cancel()
 	for _, n := range []struct{ addr, what, reason string }{{o.pooler, "PgBouncer", poolerEnded}, {o.tool, "the tool", toolEnded}} {
-		c, err := accepted(start, func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", n.addr) })
+		c, err := accepted(start, o.after, func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", n.addr) })
 		if err != nil {
 			return fmt.Errorf("%s does not accept on %s within %s: %w", n.what, n.addr, o.start, err)
 		}
-		go watch(ctx, work, c, o.settle, n.reason, end)
+		go watch(ctx, work, c, o, n.reason, end, nil)
 	}
-	if err := waitForGuacd(start, guacd); err != nil {
+	if err := waitForGuacd(start, o.after, guacd); err != nil {
 		return fmt.Errorf("guacd does not accept within %s: %w", o.start, err)
 	}
 	return nil
 }
 
-// watch holds c, on which the agent never sends, until it closes: the process
-// on its other end ended, and the session ends with reason. It waits settle
-// first, so that a pod stopped as a whole ends with the SIGTERM the agent
-// receives at the same time (the reason the controller chose) and not with
-// reason.
-func watch(ctx, work context.Context, c net.Conn, settle time.Duration, reason string, end func(shipper.Failure)) {
-	stop := context.AfterFunc(work, func() { _ = c.Close() })
-	defer stop()
-	_, err := io.Copy(io.Discard, c)
-	_ = c.Close()
-	t := time.NewTimer(settle)
-	defer t.Stop()
+// shows is the start of a session of kind web: within o.start, the display
+// (o.display) answers with the greeting of the RFB protocol, then guacd
+// accepts. It holds the display's connection and watches it, asking the
+// display again when it closes. A start that does not complete within the
+// bound returns an error, and the session never reports ready.
+func shows(ctx, work context.Context, o options, dialer *net.Dialer, guacd func(context.Context) (net.Conn, error), end func(shipper.Failure)) error {
+	start, cancel := bounded(work, o.after, o.start)
+	defer cancel()
+	answer := func(ctx context.Context) (net.Conn, error) { return answers(ctx, dialer, o.display, o.after) }
+	c, err := accepted(start, o.after, answer)
+	if err != nil {
+		return fmt.Errorf("the display does not answer on %s within %s: %w", o.display, o.start, err)
+	}
+	go watch(ctx, work, c, o, browserEnded, end, answer)
+	if err := waitForGuacd(start, o.after, guacd); err != nil {
+		return fmt.Errorf("guacd does not accept within %s: %w", o.start, err)
+	}
+	return nil
+}
+
+// answers opens a connection to the display at addr and returns it once the
+// display sent the greeting of the RFB protocol; a display that accepts and
+// does not greet within the wait greetingWait of after, or before ctx ends,
+// is not answering.
+func answers(ctx context.Context, dialer *net.Dialer, addr string, after func(time.Duration) <-chan time.Time) (net.Conn, error) {
+	c, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	read := make(chan error, 1)
+	go func() {
+		b := make([]byte, len("RFB 003.008\n"))
+		_, err := io.ReadFull(c, b)
+		if err == nil && !strings.HasPrefix(string(b), rfbGreeting) {
+			err = fmt.Errorf("the display sent %q, not the greeting of the RFB protocol", b)
+		}
+		read <- err
+	}()
 	select {
+	case err = <-read:
+	case <-after(greetingWait):
+		err = fmt.Errorf("the display did not greet within %s", greetingWait)
 	case <-ctx.Done():
-	case <-work.Done():
-	case <-t.C:
+		err = context.Cause(ctx)
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// watch holds c, on which the agent never sends, until it closes: the process
+// on its other end ended, and the session ends with reason. It waits o.settle
+// on o.after first, so that a pod stopped as a whole ends with the SIGTERM the agent
+// receives at the same time (the reason the controller chose) and not with
+// reason. With again set, it then asks once more: a connection that again
+// opens is held in turn, and only an again that fails ends the session.
+func watch(ctx, work context.Context, c net.Conn, o options, reason string, end func(shipper.Failure), again func(context.Context) (net.Conn, error)) {
+	for {
+		stop := context.AfterFunc(work, func() { _ = c.Close() })
+		_, err := io.Copy(io.Discard, c)
+		_ = c.Close()
+		stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-work.Done():
+			return
+		case <-o.after(o.settle):
+		}
 		if err == nil {
 			err = errors.New("the connection was closed by its peer")
 		}
+		if again != nil {
+			next, aerr := again(work)
+			if aerr == nil {
+				c = next
+				continue
+			}
+			err = errors.Join(err, aerr)
+		}
 		end(shipper.Failure{Reason: reason, Err: err})
+		return
 	}
 }

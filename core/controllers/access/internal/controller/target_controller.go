@@ -177,10 +177,11 @@ func fails(typ, reason, message string) state {
 // Reconcile sets the conditions ServiceAccountReady, CredentialRoleReady (kinds
 // ssh and rdp), MachineResolved (kind ssh with ssh.machineRef, read again each
 // machinePoll after a pass without error, in an allowed namespace) and Ready of one target; Ready is True when each other one is,
-// and otherwise carries the reason and message of the first that is not. The
+// and the kind's Validate passes (kind web, see checked), and otherwise carries
+// the reason and message of the first that is not. The
 // service account access-session is the session namespace's for kind pod and
-// the target's own namespace's for kinds ssh, database and rdp, whose session
-// pods run beside the target.
+// the target's own namespace's for kinds ssh, database, rdp and web, whose
+// session pods run beside the target.
 func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var t accessv1.AccessTarget
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
@@ -191,7 +192,7 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	before := t.DeepCopy().Status
 	ns := r.SessionNamespace
-	if slices.Contains([]string{accessv1.KindSSH, accessv1.KindDatabase, accessv1.KindRDP}, t.Spec.Kind) {
+	if slices.Contains([]string{accessv1.KindSSH, accessv1.KindDatabase, accessv1.KindRDP, accessv1.KindWeb}, t.Spec.Kind) {
 		ns = t.Namespace
 	}
 	var failed []error
@@ -222,7 +223,7 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	meta.RemoveStatusCondition(&t.Status.Conditions, conditionListRead)
 	ready := holds(accessv1.ConditionReady, reasonPresent, "")
-	for _, c := range conds {
+	for _, c := range slices.Concat(conds, checked(&t)) {
 		ready.message = strings.TrimPrefix(ready.message+"; "+c.message, "; ")
 		if c.status != metav1.ConditionTrue {
 			ready = fails(ready.typ, c.reason, c.message)
@@ -253,6 +254,22 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		res.RequeueAfter = machinePoll
 	}
 	return res, err
+}
+
+// checked holds, for a target of kind web whose kind's Validate refuses it,
+// the state that makes Ready False with reason Invalid; it is no condition of
+// its own. The definition cannot see the target's namespace, so a host that
+// names a Service of another namespace passes it and is refused here, and no
+// session starts on a target that is not Ready.
+func checked(t *accessv1.AccessTarget) []state {
+	if t.Spec.Kind != accessv1.KindWeb {
+		return nil
+	}
+	k, _ := kinds.Get(t.Spec.Kind)
+	if errs := k.Validate(t); len(errs) > 0 {
+		return []state{fails(accessv1.ConditionReady, reasonInvalid, "the target is not valid: "+errs.ToAggregate().Error())}
+	}
+	return nil
 }
 
 // machineRef is the name of the Machine a target of kind ssh names in

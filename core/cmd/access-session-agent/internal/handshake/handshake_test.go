@@ -228,16 +228,16 @@ func TestCredentialID(t *testing.T) {
 	write(t, empty, "db-username", []byte(" \n"))
 	write(t, empty, "rdp-username", []byte("\n"))
 	pod := podConfig(0, true)
-	ssh, db, rdp, other := *pod, *pod, *pod, *pod
-	ssh.Kind, db.Kind, rdp.Kind, other.Kind = "ssh", "database", "rdp", "web"
+	ssh, db, rdp, web, other := *pod, *pod, *pod, *pod, *pod
+	ssh.Kind, db.Kind, rdp.Kind, web.Kind, other.Kind = "ssh", "database", "rdp", "web", "desktop"
 	for c, want := range map[*config.Config]string{pod: "01:02:ab", &ssh: "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11",
-		&db: "v-kubernet-acme.acce-8sXq2LrPzK-1763647391", &rdp: "svc-desk-2"} {
+		&db: "v-kubernet-acme.acce-8sXq2LrPzK-1763647391", &rdp: "svc-desk-2", &web: "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11"} {
 		if got, err := CredentialID(c, dir); err != nil || got != want {
 			t.Errorf("kind %s: got %q, %v, want %q", c.Kind, got, err, want)
 		}
 	}
 	if _, err := CredentialID(&other, dir); err == nil {
-		t.Error("kind web gave a credential identifier")
+		t.Error("kind desktop gave a credential identifier")
 	}
 	for _, c := range []*config.Config{&db, &rdp} {
 		for _, d := range []string{empty, t.TempDir()} {

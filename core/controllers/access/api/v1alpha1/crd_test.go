@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 )
 
 // targetCRD is the AccessTarget definition as the chart installs it.
@@ -375,6 +377,194 @@ func TestTargetRDPRules(t *testing.T) {
 		}
 		if got := errs.ToAggregate().Error(); !strings.Contains(got, c.want) {
 			t.Errorf("%s: refused for another reason, want %q in: %s", name, c.want, got)
+		}
+	}
+}
+
+// page is a spec of kind web with a valid web block; mut changes the block
+// before the target is built.
+func page(mut func(m map[string]any)) map[string]any {
+	m := map[string]any{"url": "https://app.example.com/", "allowedHosts": []any{"app.example.com", "login.example.com"}}
+	if mut != nil {
+		mut(m)
+	}
+	return map[string]any{"kind": "web", "web": m}
+}
+
+// hosts is n distinct allowed hosts.
+func hosts(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = "h" + strings.Repeat("a", i+1) + ".example.com"
+	}
+	return out
+}
+
+// TestTargetWebRules proves each rule of the web block (ACC-211) can fail: a
+// create that breaks one is refused with the rule's own words, and the targets
+// that keep every rule are accepted, so no rule is dead. The page is an https
+// address on an allowed host with no account and no port, and written so that a
+// browser and a URL parser read the same host in it.
+func TestTargetWebRules(t *testing.T) {
+	k := readTargetSchema(t)
+	long := strings.Repeat("a.", 125) + "abc"
+	accepted := map[string]map[string]any{
+		"two hosts, the page on the first, the default window": page(nil),
+		"the page on the second host":                          page(func(m map[string]any) { m["url"] = "https://login.example.com/sign-in" }),
+		"a page with no path":                                  page(func(m map[string]any) { m["url"] = "https://app.example.com" }),
+		"a path, a query and a fragment":                       page(func(m map[string]any) { m["url"] = "https://app.example.com/a/b?c=d&e=%20f#top" }),
+		"a page whose path names another host":                 page(func(m map[string]any) { m["url"] = "https://app.example.com/@other.example/x" }),
+		"a fragment straight after the host":                   page(func(m map[string]any) { m["url"] = "https://app.example.com#top" }),
+		"a query straight after the host":                      page(func(m map[string]any) { m["url"] = "https://app.example.com?a=b" }),
+		"escapes in either case in path, query and fragment":   page(func(m map[string]any) { m["url"] = "https://app.example.com/a%2Fb%2f?q=%41#%7e" }),
+		"sixteen hosts, the page on the last": page(func(m map[string]any) {
+			m["allowedHosts"] = hosts(16)
+			m["url"] = "https://h" + strings.Repeat("a", 16) + ".example.com/"
+		}),
+		"a host of 253 characters": page(func(m map[string]any) { m["allowedHosts"] = []any{long}; m["url"] = "https://" + long + "/" }),
+		"a host with digits and hyphens": page(func(m map[string]any) {
+			m["allowedHosts"] = []any{"x-1.a2.example"}
+			m["url"] = "https://x-1.a2.example/"
+		}),
+	}
+	accepted["a Service of the target's namespace, written short and long"] = page(func(m map[string]any) {
+		m["allowedHosts"] = []any{"site.acme.svc", "app.acme.svc.cluster.local"}
+		m["url"] = "https://site.acme.svc/"
+	})
+	// The definition cannot read the object's namespace: the controller and
+	// the admission policy refuse a Service of another namespace.
+	accepted["a Service of another namespace"] = page(func(m map[string]any) {
+		m["allowedHosts"] = []any{"app.example.com", "openbao.openbao.svc.cluster.local"}
+	})
+	accepted["kind web keeps a window of 4h"] = page(nil)
+	accepted["kind web keeps a window of 4h"]["policy"] = map[string]any{"maxDuration": "4h"}
+	for name, spec := range accepted {
+		if errs := k.check(target(spec)); len(errs) != 0 {
+			t.Errorf("%s: refused: %v", name, errs)
+		}
+	}
+	both := "spec.web is required when spec.kind is web, and forbidden otherwise"
+	onHost := "spec.web.url is on a host of spec.web.allowedHosts"
+	at := func(url string) map[string]any { return page(func(m map[string]any) { m["url"] = url }) }
+	refused := map[string]struct {
+		spec map[string]any
+		want string
+	}{
+		"kind web without its web":               {map[string]any{"kind": "web"}, both},
+		"kind ssh with a web":                    {map[string]any{"kind": "ssh", "ssh": machine(nil), "web": page(nil)["web"]}, both},
+		"kind rdp with a web":                    {map[string]any{"kind": "rdp", "rdp": desk(nil), "policy": map[string]any{"maxDuration": "55m"}, "web": page(nil)["web"]}, both},
+		"a page on a host not allowed":           {at("https://other.example.com/"), onHost},
+		"a page on a host that ends an allowed":  {at("https://evil-app.example.com/"), onHost},
+		"a page on a sub-domain of an allowed":   {at("https://x.app.example.com/"), onHost},
+		"no url":                                 {page(func(m map[string]any) { delete(m, "url") }), "spec.web.url"},
+		"a page over http":                       {at("http://app.example.com/"), "spec.web.url"},
+		"a page with a port":                     {at("https://app.example.com:8443/"), "spec.web.url"},
+		"a page with port 443 written":           {at("https://app.example.com:443/"), "spec.web.url"},
+		"a page with an account":                 {at("https://ops@app.example.com/"), "spec.web.url"},
+		"an allowed host as the account":         {at("https://app.example.com@other.example.com/"), "spec.web.url"},
+		"a backslash after the host":             {at(`https://app.example.com\@other.example.com/`), "spec.web.url"},
+		"a backslash in the path":                {at(`https://app.example.com/a\b`), "spec.web.url"},
+		"a space in the path":                    {at("https://app.example.com/a b"), "spec.web.url"},
+		"a letter outside ASCII in the path":     {at("https://app.example.com/café"), "spec.web.url"},
+		"a host in upper case in the page":       {at("https://App.example.com/"), "spec.web.url"},
+		"a page of 2049 characters":              {at("https://app.example.com/" + strings.Repeat("a", 2049-24)), "spec.web.url"},
+		"no allowedHosts field":                  {page(func(m map[string]any) { delete(m, "allowedHosts") }), "spec.web.allowedHosts"},
+		"no host":                                {page(func(m map[string]any) { m["allowedHosts"] = []any{} }), "should have at least 1 items"},
+		"seventeen hosts":                        {page(func(m map[string]any) { m["allowedHosts"] = hosts(17) }), "must have at most 16 items"},
+		"the same host twice":                    {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "app.example.com"} }), "Duplicate value"},
+		"a host in upper case":                   {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "Login.example.com"} }), "spec.web.allowedHosts[1]"},
+		"an IPv4 address":                        {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "192.0.2.10"} }), "spec.web.allowedHosts[1]"},
+		"a name of one label":                    {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "localhost"} }), "spec.web.allowedHosts[1]"},
+		"a host ending on a dot":                 {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "example.com."} }), "spec.web.allowedHosts[1]"},
+		"a host with a port":                     {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "example.com:443"} }), "spec.web.allowedHosts[1]"},
+		"a wildcard host":                        {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "*.example.com"} }), "spec.web.allowedHosts[1]"},
+		"a host of 254 characters":               {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "a" + long} }), "spec.web.allowedHosts[1]"},
+		"a page on the IP address it allows":     {page(func(m map[string]any) { m["allowedHosts"] = []any{"192.0.2.10"}; m["url"] = "https://192.0.2.10/" }), "spec.web.url"},
+		"a page on the one-label name it allows": {page(func(m map[string]any) { m["allowedHosts"] = []any{"localhost"}; m["url"] = "https://localhost/" }), "spec.web.url"},
+		"a page on a host of 254 characters":     {page(func(m map[string]any) { m["allowedHosts"] = []any{"a" + long}; m["url"] = "https://a" + long + "/" }), "spec.web.allowedHosts[0]"},
+		"a javascript address":                   {at("javascript://app.example.com/%0aalert(1)"), "spec.web.url"},
+		// The hosts of the platform: an address literal in any written form,
+		// localhost and what is under it, a pod, and the cluster's domain in a
+		// form other than a Service's.
+		"a label of 64 characters": {page(func(m map[string]any) { m["allowedHosts"] = []any{strings.Repeat("a", 64) + ".example.com"} }), "spec.web.allowedHosts[0]"},
+		"an address in hex":        {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "0x7f.0x1"} }), "spec.web.allowedHosts[1]"},
+		"a name under localhost":   {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "app.localhost"} }), "a host is never localhost or a name under it"},
+		"a pod's name": {page(func(m map[string]any) {
+			m["allowedHosts"] = []any{"app.example.com", "10-0-0-1.acme.pod.cluster.local"}
+		}), "a host is never the name of a pod"},
+		"a pod's name without the domain": {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "10-0-0-1.acme.pod"} }), "a host is never the name of a pod"},
+		"a namespace and svc alone":       {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "acme.svc"} }), "a host of the cluster's domain is a Service"},
+		"the cluster's domain itself":     {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "svc.cluster.local"} }), "a host of the cluster's domain is a Service"},
+		"a name under a Service":          {page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", "x.site.acme.svc.cluster.local"} }), "a host of the cluster's domain is a Service"},
+		// A URL parser refuses most of these, so a rule that read the host
+		// through one would let them by; the host rule reads the string.
+		"a fragment after a host not allowed":   {at("https://evil.example.com#x"), onHost},
+		"a query after a host not allowed":      {at("https://evil.example.com?x"), onHost},
+		"a broken escape on a host not allowed": {at("https://evil.example.com/%zz"), onHost},
+		"a broken escape in the path":           {at("https://app.example.com/%zz"), "spec.web.url: Invalid value"},
+		"a broken escape in the query":          {at("https://app.example.com/?a=%zz"), "spec.web.url: Invalid value"},
+		"a broken escape in the fragment":       {at("https://app.example.com/a#%zz"), "spec.web.url: Invalid value"},
+		"an escape of one hex digit":            {at("https://app.example.com/a%2"), "spec.web.url: Invalid value"},
+		"a % that ends the page":                {at("https://app.example.com/a%"), "spec.web.url: Invalid value"},
+	}
+	for name, c := range refused {
+		errs := k.check(target(c.spec))
+		if len(errs) == 0 {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if got := errs.ToAggregate().Error(); !strings.Contains(got, c.want) {
+			t.Errorf("%s: refused for another reason, want %q in: %s", name, c.want, got)
+		}
+	}
+}
+
+// TestWebHostsAreOneList holds the definition's host rules and the
+// controller's (kinds.HostRule, which Validate runs) to one list: each host
+// below is judged by both as the target acme/db-1 names it, and the two agree
+// but on a Service of another namespace, which only the controller can see.
+// The list samples every rule of either side.
+func TestWebHostsAreOneList(t *testing.T) {
+	k := readTargetSchema(t)
+	cases := []struct {
+		host       string
+		definition bool // the definition accepts it
+		controller bool // HostRule lets it by in namespace acme
+	}{
+		{"login.example.com", true, true},
+		{"pod.example.com", true, true},
+		{"site.acme.svc", true, true},
+		{"site.acme.svc.cluster.local", true, true},
+		{"site.other.svc", true, false},
+		{"openbao.openbao.svc.cluster.local", true, false},
+		{"kubernetes.default.svc", true, false},
+		{"192.0.2.10", false, false},
+		{"127.1", false, false},
+		{"0x7f.0x1", false, false},
+		{"[::1]", false, false},
+		{"localhost", false, false},
+		{"app.localhost", false, false},
+		{"10-0-0-1.acme.pod.cluster.local", false, false},
+		{"10-0-0-1.acme.pod", false, false},
+		{"a.pod.example.com", false, false},
+		{"acme.svc", false, false},
+		{"svc.cluster.local", false, false},
+		{"cluster.local", false, false},
+		{"x.site.acme.svc", false, false},
+		{"x.site.acme.svc.cluster.local", false, false},
+		{"1site.acme.svc", false, false},
+		{"site.acme.svc.cluster.local.", false, false},
+		{"Site.acme.svc", false, false},
+		{strings.Repeat("a", 64) + ".example.com", false, false},
+		{strings.Repeat("a.", 126) + "ab", false, false},
+	}
+	for _, c := range cases {
+		spec := page(func(m map[string]any) { m["allowedHosts"] = []any{"app.example.com", c.host} })
+		if got := len(k.check(target(spec))) == 0; got != c.definition {
+			t.Errorf("%q: the definition accepts it: %v, want %v", c.host, got, c.definition)
+		}
+		if got := kinds.HostRule(c.host, "acme") == ""; got != c.controller {
+			t.Errorf("%q: the controller lets it by: %v, want %v", c.host, got, c.controller)
 		}
 	}
 }

@@ -18,11 +18,13 @@ import (
 // of this package. The evaluation admits it when the access controller
 // creates it and refuses each single deviation of it. admittedDatabaseShape is
 // the same for a session of kind database (ACC-132), the pod with the
-// containers db-proxy and tool.
+// containers db-proxy and tool, and admittedWebShape for a session of kind web
+// (ACC-211), the pod with the container browser.
 var (
 	admittedFolder        = filepath.Join("..", "..", "..", "..", "cmd", "cert-manager-dynadot-webhook", "accesssessionpods", "testdata")
 	admittedShape         = filepath.Join(admittedFolder, "session-pod.json")
 	admittedDatabaseShape = filepath.Join(admittedFolder, "session-pod-database.json")
+	admittedWebShape      = filepath.Join(admittedFolder, "session-pod-web.json")
 )
 
 var updateAdmittedShape = flag.Bool("update-admitted-shape", false, "rewrite the fixtures of the admission policy's evaluation from Pod")
@@ -61,6 +63,23 @@ func TestDatabasePodShape_IsTheAdmittedShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAdmitted(t, admittedDatabaseShape, pod)
+}
+
+// TestWebPodShape_IsTheAdmittedShape: the same for the session pod of kind
+// web, with the placeholder browser-image for its one more image.
+func TestWebPodShape_IsTheAdmittedShape(t *testing.T) {
+	e := env
+	e.Images = map[string]string{"guacd": "guacd-image", "agent": "agent-image", "browser": "browser-image"}
+	s := sshSession("")
+	p, err := (web{}).Plan(webTarget(accessv1.WebTarget{URL: "https://app.acme.example/", AllowedHosts: []string{"app.acme.example"}}), s, HostPod{}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := Pod(accessv1.KindWeb, p, s, e, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAdmitted(t, admittedWebShape, pod)
 }
 
 // checkAdmitted compares pod with the fixture at path, after it rewrites the

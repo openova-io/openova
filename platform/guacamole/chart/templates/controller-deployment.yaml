@@ -6,6 +6,7 @@ port 8082 the review tools of the review agent (ACC-203); the
 image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT name the
 images of the session pods it builds, and ACCESS_IMAGE_DB_PROXY and
 ACCESS_IMAGE_TOOL_PSQL the two more of a session of kind database (ACC-132),
+and ACCESS_IMAGE_BROWSER the one more of a session of kind web (ACC-211),
 each set once CI has written its digest.
 It mounts the exec proxy's own authority, a public certificate, for them;
 the recordings bucket's binding as files (templates/recording-credential.yaml,
@@ -97,9 +98,9 @@ spec:
             # (:8081) takes it only from this account, catalyst-api's, by its
             # token of audience access-disposition.
             - {{ printf "--disposition-account=%s" $a.review.dispositionAccount | quote }}
-          {{- $vars := dict "guacd" "ACCESS_IMAGE_GUACD" "agent" "ACCESS_IMAGE_AGENT" "dbProxy" "ACCESS_IMAGE_DB_PROXY" "toolPsql" "ACCESS_IMAGE_TOOL_PSQL" }}
+          {{- $vars := dict "guacd" "ACCESS_IMAGE_GUACD" "agent" "ACCESS_IMAGE_AGENT" "dbProxy" "ACCESS_IMAGE_DB_PROXY" "toolPsql" "ACCESS_IMAGE_TOOL_PSQL" "browser" "ACCESS_IMAGE_BROWSER" }}
           {{- $set := list }}
-          {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" }}
+          {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" "browser" }}
           {{- if (get $img $k).digest }}{{ $set = append $set $k }}{{ end }}
           {{- end }}
           {{- if $set }}

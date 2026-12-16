@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,19 +52,51 @@ type world struct {
 	connects                 chan []string
 	keys                     chan string
 	mu                       sync.Mutex
+	grew                     *sync.Cond // on mu, at each call to the ingest
 	calls                    []call
 	ingest                   *httptest.Server
 	guacd                    net.Listener
+	clock                    *testClock
 }
 
 type call struct{ method, path, sum, body string }
+
+// testClock is the agent's clock in the tests: each wait the agent starts is
+// sent on waits, in the order it starts them, and ends only when the test
+// fires it.
+type testClock struct{ waits chan testWait }
+
+type testWait struct {
+	d time.Duration
+	c chan time.Time
+}
+
+func (k *testClock) after(d time.Duration) <-chan time.Time {
+	w := testWait{d, make(chan time.Time, 1)}
+	k.waits <- w
+	return w.c
+}
+
+// next returns the next wait the agent starts, which lasts d.
+func (k *testClock) next(t *testing.T, d time.Duration) testWait {
+	t.Helper()
+	if w := <-k.waits; w.d == d {
+		return w
+	} else {
+		t.Fatalf("the agent waits %s, want %s", w.d, d)
+	}
+	return testWait{}
+}
+
+func (w testWait) fire() { w.c <- time.Time{} }
 
 // newWorld starts a fake guacd that answers the handshake, writes the
 // recording files, takes one instruction and ends the connection; and a fake
 // ingest that takes every request.
 func newWorld(t *testing.T, chunkBytes int) *world {
 	t.Helper()
-	w := &world{dir: t.TempDir(), connects: make(chan []string, 1), keys: make(chan string, 1)}
+	w := &world{dir: t.TempDir(), connects: make(chan []string, 1), keys: make(chan string, 1), clock: &testClock{waits: make(chan testWait, 1024)}}
+	w.grew = sync.NewCond(&w.mu)
 	w.rec, w.creds = filepath.Join(w.dir, "rec"), filepath.Join(w.dir, "creds")
 	for _, d := range []string{w.rec, w.creds} {
 		if err := os.Mkdir(d, 0o700); err != nil {
@@ -84,6 +118,7 @@ func newWorld(t *testing.T, chunkBytes int) *world {
 		b, _ := io.ReadAll(r.Body)
 		w.mu.Lock()
 		w.calls = append(w.calls, call{r.Method, r.URL.Path, r.Header.Get("X-Chunk-SHA256"), string(b)})
+		w.grew.Broadcast()
 		w.mu.Unlock()
 		rw.WriteHeader(http.StatusNoContent)
 	}))
@@ -173,7 +208,7 @@ func (w *world) runWith(t *testing.T, ctx context.Context, more func(*options)) 
 	}
 	o := options{config: filepath.Join(w.dir, "config.json"), guacd: w.guacd.Addr().String(),
 		rec: w.rec, creds: w.creds, listeners: []net.Listener{ln}, pause: 10 * time.Millisecond, giveUp: 2 * time.Second, settle: 100 * time.Millisecond,
-		used: func() (float64, error) { return 0.1, nil }, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		after: w.clock.after, used: func() (float64, error) { return 0.1, nil }, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	more(&o)
 	code := make(chan int, 1)
 	go func() { code <- run(ctx, o) }()
@@ -184,10 +219,7 @@ func (w *world) runWith(t *testing.T, ctx context.Context, more func(*options)) 
 // types one key and reads until guacd's end closes the socket.
 func (w *world) session(t *testing.T, ln net.Listener) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(w.seen()) == 0 && time.Now().Before(deadline) {
-		<-time.After(10 * time.Millisecond)
-	}
+	w.waitFor(t, 1)
 	ws, _, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/tunnel?width=1024&height=768&dpi=96&timezone=UTC",
 		http.Header{"X-Access-Session-UID": {uid}})
 	if err != nil {
@@ -210,15 +242,11 @@ func (w *world) session(t *testing.T, ln net.Listener) {
 	}
 }
 
+// exitCode is the agent's exit code; the test binary's timeout bounds the
+// wait.
 func exitCode(t *testing.T, code <-chan int) int {
 	t.Helper()
-	select {
-	case c := <-code:
-		return c
-	case <-time.After(15 * time.Second):
-		t.Fatal("the agent did not end in 15 seconds")
-	}
-	return -1
+	return <-code
 }
 
 // TestChain runs handshake, relay and shipper against the fake guacd and the
@@ -292,6 +320,15 @@ const dbUser, dbAccessor = "v-session-ro-abc", "Xy7.ab-3"
 // newDatabaseWorld is newWorld for a session of kind database, recording off.
 func newDatabaseWorld(t *testing.T) *world {
 	t.Helper()
+	w := newKindWorld(t, "database")
+	w.write(t, filepath.Join(w.creds, "db-username"), dbUser+"\n")
+	w.write(t, filepath.Join(w.creds, "db-accessor"), dbAccessor+"\n")
+	return w
+}
+
+// newKindWorld is newWorld for a session of the given kind, recording off.
+func newKindWorld(t *testing.T, kind string) *world {
+	t.Helper()
 	w := newWorld(t, 0)
 	path := filepath.Join(w.dir, "config.json")
 	b, err := os.ReadFile(filepath.Clean(path))
@@ -302,14 +339,205 @@ func newDatabaseWorld(t *testing.T) *world {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	cfg["kind"] = "database"
+	cfg["kind"] = kind
 	if b, err = json.Marshal(cfg); err != nil {
 		t.Fatal(err)
 	}
 	w.write(t, path, string(b))
-	w.write(t, filepath.Join(w.creds, "db-username"), dbUser+"\n")
-	w.write(t, filepath.Join(w.creds, "db-accessor"), dbAccessor+"\n")
 	return w
+}
+
+// screen plays Xvnc on the loopback: every connection it accepts gets say
+// (none: it is closed at once), and a connection greeted with the RFB
+// protocol's greeting is held and sent on held.
+type screen struct {
+	ln   net.Listener
+	say  atomic.Value
+	held chan net.Conn
+}
+
+// bound is the start's bound in the tests; the test fires it.
+const bound = 30 * time.Second
+
+const rfb = "RFB 003.008\n"
+
+func newScreen(t *testing.T, say string) *screen {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &screen{ln: ln, held: make(chan net.Conn, 64)}
+	s.say.Store(say)
+	var mu sync.Mutex
+	var all []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range all {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			all = append(all, c)
+			mu.Unlock()
+			say, _ := s.say.Load().(string)
+			if say == "" {
+				_ = c.Close()
+				continue
+			}
+			if _, err := c.Write([]byte(say)); err == nil && say == rfb {
+				select {
+				case s.held <- c:
+				default:
+				}
+			}
+		}
+	}()
+	return s
+}
+
+// heldConn returns the next connection the agent holds to the screen.
+func (s *screen) heldConn(t *testing.T) net.Conn {
+	t.Helper()
+	return <-s.held
+}
+
+// TestWebNotReadyUntilTheDisplayAnswers: guacd accepts from the start, but a
+// session of kind web posts nothing while the display closes every connection
+// or greets with something other than the RFB protocol, and posts ready with
+// the session's uid once the display greets with it.
+func TestWebNotReadyUntilTheDisplayAnswers(t *testing.T) {
+	for _, n := range []struct{ name, say string }{{"silent", ""}, {"not-rfb", "SSH-2.0-Go\r\n"}} {
+		t.Run(n.name, func(t *testing.T) {
+			w := newKindWorld(t, "web")
+			s := newScreen(t, n.say)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			_, code := w.runWith(t, ctx, func(o *options) { o.display, o.start = s.ln.Addr().String(), bound })
+			k := w.clock
+			k.next(t, bound)
+			for range 3 {
+				k.next(t, greetingWait) // the display's answer comes first
+				k.next(t, retryWait).fire()
+			}
+			k.next(t, greetingWait)
+			again := k.next(t, retryWait)
+			if calls := w.seen(); len(calls) != 0 {
+				t.Fatalf("with the display not answering the agent called %+v; want nothing", calls)
+			}
+			s.say.Store(rfb)
+			again.fire()
+			k.next(t, greetingWait)
+			if first := w.waitFor(t, 1)[0]; first != (call{"POST", "/internal/v1/sessions/" + uid + "/ready", "", `{"credentialID":"` + uid + `"}`}) {
+				t.Fatalf("the first call is %+v, want ready with the session's uid", first)
+			}
+			cancel()
+			if c := exitCode(t, code); c != 0 {
+				t.Fatalf("exit code %d", c)
+			}
+			if calls := w.seen(); len(calls) != 2 || calls[1].body != `{"reason":"operator"}` {
+				t.Fatalf("the calls are %+v, want ready and closed with reason operator", calls)
+			}
+		})
+	}
+}
+
+// TestWebStartFailsWhenTheDisplayNeverAnswers: a display that refuses, or
+// accepts and does not greet within greetingWait, is asked again retryWait
+// later, and the end of the start's bound ends the session with start-failed,
+// never ready.
+func TestWebStartFailsWhenTheDisplayNeverAnswers(t *testing.T) {
+	for _, n := range []string{"refused", "mute"} {
+		t.Run(n, func(t *testing.T) {
+			w := newKindWorld(t, "web")
+			addr := freeAddr(t)
+			if n == "mute" {
+				addr = listen(t, "127.0.0.1:0").ln.Addr().String()
+			}
+			_, code := w.runWith(t, context.Background(), func(o *options) { o.display, o.start = addr, bound })
+			k := w.clock
+			start := k.next(t, bound)
+			if n == "mute" {
+				k.next(t, greetingWait).fire()
+				k.next(t, retryWait).fire()
+				k.next(t, greetingWait)
+			} else {
+				k.next(t, retryWait)
+			}
+			start.fire()
+			if c := exitCode(t, code); c != 0 {
+				t.Fatalf("exit code %d", c)
+			}
+			if calls := w.seen(); len(calls) != 1 || calls[0].body != `{"reason":"start-failed"}` {
+				t.Fatalf("the calls are %+v, want closed with reason start-failed only", calls)
+			}
+		})
+	}
+}
+
+// TestWebBrowserEndEndsSession: when the browser ends, xinit stops the
+// display: the connection the agent holds closes, the display no longer
+// answers, and the session ends with browser-ended.
+func TestWebBrowserEndEndsSession(t *testing.T) {
+	w := newKindWorld(t, "web")
+	s := newScreen(t, rfb)
+	_, code := w.runWith(t, context.Background(), func(o *options) { o.display, o.start = s.ln.Addr().String(), bound })
+	k := w.clock
+	k.next(t, bound)
+	k.next(t, greetingWait)
+	if first := w.waitFor(t, 1)[0]; !strings.HasSuffix(first.path, "/ready") {
+		t.Fatalf("the first call is %+v, want ready", first)
+	}
+	_ = s.ln.Close()
+	_ = s.heldConn(t).Close()
+	k.next(t, 100*time.Millisecond).fire() // the settle time
+	if c := exitCode(t, code); c != 0 {
+		t.Fatalf("exit code %d", c)
+	}
+	if calls := w.seen(); len(calls) != 2 || calls[1].body != `{"reason":"browser-ended"}` {
+		t.Fatalf("the calls are %+v, want ready and closed with reason browser-ended", calls)
+	}
+}
+
+// TestWebDisplayClosingItsClientIsHeldAgain: a display that closes the
+// agent's connection while it still answers (Xvnc letting a new client in)
+// is held again, and the session goes on until the controller ends it.
+func TestWebDisplayClosingItsClientIsHeldAgain(t *testing.T) {
+	w := newKindWorld(t, "web")
+	s := newScreen(t, rfb)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, code := w.runWith(t, ctx, func(o *options) { o.display, o.start = s.ln.Addr().String(), bound })
+	k := w.clock
+	k.next(t, bound)
+	k.next(t, greetingWait)
+	if first := w.waitFor(t, 1)[0]; !strings.HasSuffix(first.path, "/ready") {
+		t.Fatalf("the first call is %+v, want ready", first)
+	}
+	_ = s.heldConn(t).Close()
+	k.next(t, 100*time.Millisecond).fire() // the settle time
+	k.next(t, greetingWait)
+	// the agent holds the new connection: its close is watched in turn
+	_ = s.heldConn(t).Close()
+	k.next(t, 100*time.Millisecond)
+	if calls := w.seen(); len(calls) != 1 {
+		t.Fatalf("the calls are %+v, want ready alone while the display answers", calls)
+	}
+	cancel()
+	if c := exitCode(t, code); c != 0 {
+		t.Fatalf("exit code %d", c)
+	}
+	if calls := w.seen(); len(calls) != 2 || calls[1].body != `{"reason":"operator"}` {
+		t.Fatalf("the calls are %+v, want ready and closed with reason operator", calls)
+	}
 }
 
 // endpoint plays PgBouncer or the tool's process: it accepts every
@@ -352,13 +580,7 @@ func listen(t *testing.T, addr string) *endpoint {
 // held returns the connection the agent holds to e.
 func (e *endpoint) held(t *testing.T) net.Conn {
 	t.Helper()
-	select {
-	case c := <-e.conns:
-		return c
-	case <-time.After(10 * time.Second):
-		t.Fatal("the agent did not connect in 10 seconds")
-	}
-	return nil
+	return <-e.conns
 }
 
 // freeAddr is a loopback address on which nothing listens.
@@ -373,16 +595,37 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// waitFor waits up to 10 seconds for n calls to the ingest.
+// waitFor waits for n calls to the ingest; the test binary's timeout bounds
+// the wait.
 func (w *world) waitFor(t *testing.T, n int) []call {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if calls := w.seen(); len(calls) >= n {
-			return calls
-		}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for len(w.calls) < n {
+		w.grew.Wait()
 	}
-	t.Fatalf("the ingest got %+v, want %d calls", w.seen(), n)
-	return nil
+	return slices.Clone(w.calls)
+}
+
+// TestWebWaitsByValue: the tests above step the injected clock by greetingWait
+// and retryWait themselves, so they hold whatever the constants are; this one
+// holds their values, the display's 2 seconds to greet and the 200
+// milliseconds before it is asked again.
+func TestWebWaitsByValue(t *testing.T) {
+	if greetingWait != 2*time.Second || retryWait != 200*time.Millisecond {
+		t.Fatalf("greetingWait %v and retryWait %v, want 2s and 200ms", greetingWait, retryWait)
+	}
+}
+
+func TestBoundedCancelsWithDeadlineExceeded(t *testing.T) {
+	ch := make(chan time.Time)
+	ctx, cancel := bounded(context.Background(), func(time.Duration) <-chan time.Time { return ch }, time.Second)
+	defer cancel()
+	close(ch)
+	<-ctx.Done()
+	if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		t.Fatalf("cause is %v, want context.DeadlineExceeded", context.Cause(ctx))
+	}
 }
 
 // TestDatabaseNotReadyWhilePoolerOrToolRefuses: guacd accepts from the start,
@@ -400,12 +643,18 @@ func TestDatabaseNotReadyWhilePoolerOrToolRefuses(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			_, code := w.runWith(t, ctx, func(o *options) { o.pooler, o.tool, o.start = addr["pooler"], addr["tool"], 30*time.Second })
-			time.Sleep(time.Second)
+			_, code := w.runWith(t, ctx, func(o *options) { o.pooler, o.tool, o.start = addr["pooler"], addr["tool"], bound })
+			k := w.clock
+			k.next(t, bound)
+			for range 3 {
+				k.next(t, retryWait).fire()
+			}
+			again := k.next(t, retryWait)
 			if calls := w.seen(); len(calls) != 0 {
 				t.Fatalf("with the %s not accepting the agent called %+v; want nothing", late, calls)
 			}
 			listen(t, addr[late])
+			again.fire()
 			base := "/internal/v1/sessions/" + uid
 			if first := w.waitFor(t, 1)[0]; first != (call{"POST", base + "/ready", "", `{"credentialID":"` + dbUser + `","tokenAccessor":"` + dbAccessor + `"}`}) {
 				t.Fatalf("the first call is %+v, want ready with the database user", first)
@@ -427,8 +676,11 @@ func TestDatabaseStartFailsWhenPoolerNeverAccepts(t *testing.T) {
 	w := newDatabaseWorld(t)
 	tool := listen(t, "127.0.0.1:0")
 	_, code := w.runWith(t, context.Background(), func(o *options) {
-		o.pooler, o.tool, o.start = freeAddr(t), tool.ln.Addr().String(), 500*time.Millisecond
+		o.pooler, o.tool, o.start = freeAddr(t), tool.ln.Addr().String(), bound
 	})
+	start := w.clock.next(t, bound)
+	w.clock.next(t, retryWait)
+	start.fire()
 	if c := exitCode(t, code); c != 0 {
 		t.Fatalf("exit code %d", c)
 	}
@@ -446,12 +698,14 @@ func TestDatabaseReadyWhenPoolerAndToolAccept(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	_, code := w.runWith(t, ctx, func(o *options) {
-		o.pooler, o.tool, o.start = pooler.ln.Addr().String(), tool.ln.Addr().String(), 30*time.Second
+		o.pooler, o.tool, o.start = pooler.ln.Addr().String(), tool.ln.Addr().String(), bound
 	})
+	w.clock.next(t, bound)
 	if first := w.waitFor(t, 1)[0]; first.path != "/internal/v1/sessions/"+uid+"/ready" || first.body != `{"credentialID":"`+dbUser+`","tokenAccessor":"`+dbAccessor+`"}` {
 		t.Fatalf("the first call is %+v, want ready with the database user", first)
 	}
 	_ = pooler.held(t).Close()
+	w.clock.next(t, 100*time.Millisecond) // the settle time, which the SIGTERM ends first
 	cancel()
 	if c := exitCode(t, code); c != 0 {
 		t.Fatalf("exit code %d", c)
@@ -470,12 +724,14 @@ func TestDatabaseEndOfPoolerOrToolEndsSession(t *testing.T) {
 			w := newDatabaseWorld(t)
 			ep := map[string]*endpoint{"pooler": listen(t, "127.0.0.1:0"), "tool": listen(t, "127.0.0.1:0")}
 			_, code := w.runWith(t, context.Background(), func(o *options) {
-				o.pooler, o.tool, o.start = ep["pooler"].ln.Addr().String(), ep["tool"].ln.Addr().String(), 30*time.Second
+				o.pooler, o.tool, o.start = ep["pooler"].ln.Addr().String(), ep["tool"].ln.Addr().String(), bound
 			})
+			w.clock.next(t, bound)
 			if first := w.waitFor(t, 1)[0]; !strings.HasSuffix(first.path, "/ready") {
 				t.Fatalf("the first call is %+v, want ready", first)
 			}
 			_ = ep[n.name].held(t).Close()
+			w.clock.next(t, 100*time.Millisecond).fire() // the settle time
 			if c := exitCode(t, code); c != 0 {
 				t.Fatalf("exit code %d", c)
 			}

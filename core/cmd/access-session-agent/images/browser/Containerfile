@@ -1,0 +1,20 @@
+# access-browser (ADR-0033, ACC-211), the container browser of a session of
+# kind web, built only by .github/workflows/build-access-session-agent.yaml.
+# The session pod runs xinit in it, which starts Xvnc on display :0, listening
+# on 127.0.0.1:5900 alone, and Chromium in kiosk mode on that display; guacd
+# connects to the display over VNC. Chromium reads its managed policy from
+# session.json: no download, no developer tools, no printing, no password
+# manager, no sign-in, no file or internal page. The image has no Go binary and
+# no credential; it runs as the numeric non-root user 10001 (the session pod's)
+# and writes only to the pod's memory /tmp. The build context is the repository
+# root.
+
+FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# The packages are pinned to their versions in the base image's Alpine (3.24).
+RUN apk add --no-cache chromium=158.0.8127.107-r0 tigervnc=1.16.2-r0 xinit=1.4.4-r0 \
+      xkbcomp=1.5.0-r0 xkeyboard-config=2.47-r0 font-dejavu=2.37-r6 \
+    && test -x /usr/lib/chromium/chromium \
+    && test -x /usr/bin/Xvnc \
+    && test -x /usr/bin/xinit
+COPY core/cmd/access-session-agent/images/browser/session.json /etc/chromium/policies/managed/session.json
+USER 10001:10001

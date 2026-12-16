@@ -260,6 +260,40 @@ CRD, a controller, or a console surface.
 
 ---
 
+## Sessions of kind web: what keeps a page from the platform (ACC-211)
+
+A session of kind web runs Chromium in the session pod, on a display that guacd
+reads over VNC on the loopback. The page is chosen by an Organization, so it must
+not reach the platform. What holds it, as the architect's decision of 14
+December sets it:
+
+- **The host rule.** The url's host and every allowed host is a public DNS name
+  (two labels or more, no IP literal in any written form, not `localhost`,
+  nothing under `.localhost`, nothing under the cluster's domain) or a Service of
+  the target's own namespace, written `<service>.<namespace>.svc` or
+  `<service>.<namespace>.svc.<cluster domain>`. The definition
+  (`chart/crds/accesstarget.yaml`) refuses what it can see without the namespace;
+  the admission policy `access-kinds-writers` and the controller's `Validate`
+  refuse a Service of another namespace (the controller reads the object's
+  namespace, never text of the spec), and a target that fails `Validate` is not
+  Ready, so no session starts.
+- **The browser's own proxy rule.** Chromium's proxy is a dead port on the
+  loopback, and each bypass entry carries the url's port (443 when none is
+  written) and no other, so a page cannot reach guacd, the display, the agent or
+  the controller's port through the pod.
+- **The session pod's egress policy cannot tell the browser from the agent**: a
+  policy selects pods, not containers, and never sees traffic to the pod's own
+  address or the loopback. What keeps a page from the agent's and the
+  controller's ports is the proxy rule and the host rule above, not the policy.
+- **Not settled.** An Organization that may create a Service or an EndpointSlice
+  in its own namespace could aim a name of its namespace at another address;
+  who may create them there, and whether the session pod's egress policy stops
+  such an address, is a validation item. Chromium runs with `--no-sandbox`: its
+  sandbox cannot run under the pod's seccomp profile without added
+  capabilities.
+
+---
+
 ## Target, not built
 
 Target, not built. Session recording, approval of access, time-bound grants and review of sessions are the target design of the decision record named at the top of this page; none of them exists today.

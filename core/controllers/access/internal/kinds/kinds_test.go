@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -153,7 +152,11 @@ func TestPlans_NoSecretInParams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, p := range map[string]Plan{accessv1.KindPod: podPlan(t), accessv1.KindSSH: sshPlan, accessv1.KindDatabase: dbPlan, accessv1.KindRDP: rdpPlan} {
+	webPlan, err := (web{}).Plan(webTarget(accessv1.WebTarget{URL: "https://app.acme.example/", AllowedHosts: []string{"app.acme.example"}}), sshSession(""), HostPod{}, webEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]Plan{accessv1.KindPod: podPlan(t), accessv1.KindSSH: sshPlan, accessv1.KindDatabase: dbPlan, accessv1.KindRDP: rdpPlan, accessv1.KindWeb: webPlan} {
 		files := map[string]bool{}
 		for _, o := range p.Objects {
 			files[o.Name] = true
@@ -169,8 +172,9 @@ func TestPlans_NoSecretInParams(t *testing.T) {
 				t.Errorf("kind %s: the parameter %s names the file %s, which the mount does not fetch", name, k, f)
 			}
 		}
-		if len(p.ParamFiles) == 0 {
-			t.Errorf("kind %s passes no credential file", name)
+		// Kind web alone signs in to nothing: its browser holds no credential.
+		if (len(p.ParamFiles) == 0) != (name == accessv1.KindWeb) {
+			t.Errorf("kind %s passes %d credential files", name, len(p.ParamFiles))
 		}
 	}
 }
@@ -304,7 +308,7 @@ func TestPodPlan_HandshakeWithTheProxy(t *testing.T) {
 		if err != nil || settings["use-ssl"] != "true" || settings["hostname"] != env.ProxyHost {
 			return fmt.Errorf("the settings are not a TLS connection to the proxy with a client certificate: %v %v", settings, err)
 		}
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", ln.Addr().String(),
+		conn, err := tls.Dial("tcp", ln.Addr().String(),
 			&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: settings["hostname"], Certificates: []tls.Certificate{pair}})
 		if err != nil {
 			<-served

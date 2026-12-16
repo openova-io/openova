@@ -15,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,9 +43,13 @@ import (
 // discovery and empty lists: the manager starts the session reconciler, and
 // the internal port takes the chunks of the recordings.
 func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
-	var mu sync.Mutex
-	logs := []string{}
-	ctrl.SetLogger(funcr.New(func(_, args string) { mu.Lock(); logs = append(logs, args); mu.Unlock() }, funcr.Options{}))
+	// started closes when the manager logs the start of the session reconciler.
+	started, once := make(chan struct{}), sync.Once{}
+	ctrl.SetLogger(funcr.New(func(_, args string) {
+		if strings.Contains(args, `"Starting Controller"`) && strings.Contains(args, `"controller"="accesssession"`) {
+			once.Do(func() { close(started) })
+		}
+	}, funcr.Options{}))
 	res := func(gv, kinds string) string {
 		out := []string{}
 		for _, k := range strings.Fields(kinds) {
@@ -116,9 +122,33 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 			t.Fatalf("setupSessions with the rule file %q: %v", bad, err)
 		}
 	}
-	r, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", rules, 30, rec, none)
+	// The variables of the images main reads are the ones the chart sets (the
+	// controller's Deployment pairs each image's key with its variable): a
+	// name misspelt on either side leaves that image unset and fails here.
+	tpl, err := os.ReadFile("../../../../platform/guacamole/chart/templates/controller-deployment.yaml")
 	if err != nil {
 		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`\$vars := dict((?: "\w+" "ACCESS_IMAGE_[A-Z_]+")+) }}`).FindSubmatch(tpl)
+	if m == nil {
+		t.Fatal("the controller's Deployment pairs no image key with its variable")
+	}
+	chartVars, wantImages := map[string]string{}, map[string]string{}
+	for f := strings.Fields(strings.ReplaceAll(string(m[1]), `"`, "")); len(f) > 1; f = f[2:] {
+		chartVars[f[1]], wantImages[f[0]] = f[0], "image-of-"+f[0]
+	}
+	images := func(name string) string {
+		if k, ok := chartVars[name]; ok {
+			return "image-of-" + k
+		}
+		return ""
+	}
+	r, err := setupSessions(mgr, "guacamole", internal, "2Gi", "/etc/access/proxy-ca/ca.crt", rules, 30, rec, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wantImages) != 5 || wantImages["browser"] == "" || !reflect.DeepEqual(r.Env.Images, wantImages) {
+		t.Fatalf("main reads the images %v, the chart sets %v", r.Env.Images, chartVars)
 	}
 	// The ingest reviews by the rule file: a cleared history is found.
 	if r.Ingest.Review == nil {
@@ -206,34 +236,19 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() { _ = mgr.Start(ctx); close(stopped) }()
 	defer func() { cancel(); <-stopped }()
-	started := func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, l := range logs {
-			if strings.Contains(l, `"Starting Controller"`) && strings.Contains(l, `"controller"="accesssession"`) {
-				return true
-			}
+	// The manager starts the session reconciler and the two ports; the test
+	// binary's timeout bounds the waits.
+	<-started
+	for _, addr := range []string{internal, reviewAddr} {
+		c, err := net.Dial("tcp", addr)
+		for ; err != nil; c, err = net.Dial("tcp", addr) {
+			runtime.Gosched()
 		}
-		return false
-	}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		c, err := net.DialTimeout("tcp", internal, time.Second)
-		if err == nil {
-			_ = c.Close()
-			if c, err = net.DialTimeout("tcp", reviewAddr, time.Second); err == nil {
-				_ = c.Close()
-			}
-		}
-		if err == nil && started() {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the manager did not start the session reconciler (%v), or the internal port %s or the review port %s refused: %v", started(), internal, reviewAddr, err)
-		}
+		_ = c.Close()
 	}
 	// The review port has the review tools: a call without the agent's bearer
 	// token is refused before its body is read.
-	rresp, err := (&http.Client{Timeout: 10 * time.Second}).Post("http://"+reviewAddr+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	rresp, err := http.Post("http://"+reviewAddr+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +260,7 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	// The internal port has the ingest: a chunk of a session it does not know
 	// is refused by the session's UID, not for want of a store.
 	req, _ := http.NewRequest(http.MethodPut, "http://"+internal+"/internal/v1/sessions/5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11/streams/screen-0/chunks/1", strings.NewReader("x"))
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +284,8 @@ func TestReady_FeedsTheBrokerThenAnswers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error)
 	go func() { stopped <- rd.Start(ctx) }()
-	for deadline := time.Now().Add(5 * time.Second); !rd.ok.Load() && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for !rd.ok.Load() { // the cache's sync; the test binary's timeout bounds it
+		runtime.Gosched()
 	}
 	inf, _ := fi.FakeInformerFor(ctx, &accessv1.AccessSession{})
 	s := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Name: "s-1", Namespace: "acme"}}

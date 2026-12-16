@@ -70,7 +70,10 @@ access:
     # (ACC-132) adds two more, by the same workflow: dbProxy, the connection
     # pooler that holds the session's dynamic user (ACCESS_IMAGE_DB_PROXY),
     # and toolPsql, psql with no shell (ACCESS_IMAGE_TOOL_PSQL); while either
-    # digest is empty a session of kind database does not start.
+    # digest is empty a session of kind database does not start. A session of
+    # kind web (ACC-211) adds one more, by the same workflow: browser, the
+    # container browser the session records (ACCESS_IMAGE_BROWSER); while its
+    # digest is empty a session of kind web does not start.
     images:
       guacd:
         repository: ghcr.io/openova-io/openova/guacd
@@ -83,6 +86,9 @@ access:
         digest: ""
       toolPsql:
         repository: ghcr.io/openova-io/openova/access-tool-psql
+        digest: ""
+      browser:
+        repository: ghcr.io/openova-io/openova/access-browser
         digest: ""
     # A target of kind pod in one of these namespaces is not Ready
     # (reason NamespaceNotAllowed).
