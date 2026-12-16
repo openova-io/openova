@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T19:45:05Z` |
+| Last refreshed | `2026-12-16T20:00:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T19:55 | [#10713](https://github.com/openova-io/openova/pull/10713) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:32 | [#10712](https://github.com/openova-io/openova/pull/10712) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:28 | [#10711](https://github.com/openova-io/openova/pull/10711) | #7087 | docs(ledger): plan update |
 | 2026-12-16T18:28 | [#10710](https://github.com/openova-io/openova/pull/10710) | fix(access): the broker's reconnect test waits for the tunne |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
 | 2026-12-16T15:45 | [#10678](https://github.com/openova-io/openova/pull/10678) | #10677 | feat(vm-migration): package landing renders, reads, moves an |
-| 2026-12-16T12:44 | [#10676](https://github.com/openova-io/openova/pull/10676) | #7087 | docs(ledger): plan update |
 
 ---
 
