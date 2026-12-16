@@ -89,7 +89,6 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/secrets-lib | secrets-lib | - | - | - |
 | platform/secrets-store-csi | bp-secrets-store-csi | bp-secrets-store-csi | unlisted | 15b |
 | platform/self-sovereign-cutover | bp-self-sovereign-cutover | bp-self-sovereign-cutover | unlisted | 06a |
-| platform/sigstore | bp-sigstore | bp-sigstore | unlisted | 32 |
 | platform/sovereign-tls-vars | bp-sovereign-tls-vars | bp-sovereign-tls-vars | unlisted | 12a |
 | platform/speech | bp-speech | bp-speech | listed | 85 |
 | platform/sso-bridge | bp-sso-bridge | bp-sso-bridge | unlisted | 13b |

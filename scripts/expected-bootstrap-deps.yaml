@@ -566,10 +566,6 @@ slots:
     name: bp-falco
     depends_on: [bp-cilium]
     wave: W2.K3
-  - slot: 32
-    name: bp-sigstore
-    depends_on: [bp-cert-manager]
-    wave: W2.K3
   - slot: 34
     name: bp-velero
     # Velero writes DIRECTLY to the cloud's object store per ADR-0001 §13

@@ -74,7 +74,6 @@ resources:
   - ../../../../bootstrap-kit/29-vpa.yaml
   - ../../../../bootstrap-kit/30-trivy.yaml
   - ../../../../bootstrap-kit/31-falco.yaml
-  - ../../../../bootstrap-kit/32-sigstore.yaml
   - ../../../../bootstrap-kit/34-velero.yaml
   - ../../../../bootstrap-kit/39-bp-vllm.yaml
   - ../../../../bootstrap-kit/42-bp-bge.yaml

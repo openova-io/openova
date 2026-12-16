@@ -47,7 +47,7 @@ With the default values the chart renders `baseline-deny-metadata` only.
 
 Kit slot 26 enforces `machine-ops` and ring 1, observability and scanners:
 `loki`, `mimir`, `tempo`, `opentelemetry`, `grafana`, `reloader`, `vpa`,
-`trivy-system`, `falco` and `sigstore-system`; and ring 2, platform services:
+`trivy-system` and `falco`; and ring 2, platform services:
 `harbor`, `gitea`, `nats-system`, `valkey`, `seaweedfs`, `dragonfly`, `newapi`,
 `vllm`, `guacamole`, `chargeback`, `velero`, `powerdns-admin` and
 `model-serving` (the servers of `bp-bge` and `bp-speech`). Their allow

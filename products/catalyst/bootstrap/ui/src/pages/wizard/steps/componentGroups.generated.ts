@@ -92,7 +92,6 @@ export const RINGS: readonly KitRing[] = [
     releases: [
       { blueprint: "bp-trivy", title: "Trivy", class: "platform-component", lifecycle: "experimental" },
       { blueprint: "bp-falco", title: "Falco", class: "platform-component", lifecycle: "experimental" },
-      { blueprint: "bp-sigstore", title: "Sigstore Policy Controller", class: "platform-component", lifecycle: "experimental" },
     ],
   },
   {
@@ -168,7 +167,6 @@ export const COMPONENT_LOGOS: Readonly<Record<string, string>> = {
   "opentelemetry": "opentelemetry.svg",
   "reloader": "reloader.svg",
   "seaweedfs": "seaweedfs.svg",
-  "sigstore": "sigstore.svg",
   "stunner": "stunner.svg",
   "tempo": "tempo.svg",
   "temporal": "temporal.svg",

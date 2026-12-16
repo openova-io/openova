@@ -915,7 +915,6 @@ helmRepositories:
     - "bp-vpa"
     - "bp-trivy"
     - "bp-falco"
-    - "bp-sigstore"
     - "bp-velero"
     - "bp-cert-manager-powerdns-webhook"
     - "bp-cluster-autoscaler-hcloud"

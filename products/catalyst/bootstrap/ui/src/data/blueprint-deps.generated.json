@@ -30,7 +30,6 @@
   "reloader": [],
   "sealed-secrets": ["cert-manager"],
   "seaweedfs": ["flux", "cert-manager"],
-  "sigstore": ["cert-manager"],
   "spire": ["cert-manager"],
   "tempo": ["seaweedfs"],
   "trivy": ["cert-manager"],

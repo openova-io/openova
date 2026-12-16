@@ -1,7 +1,7 @@
 package bootstrapkit
 
 // NET-162: ring 1 of default deny, observability and scanners. Kit slot 26
-// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the ten
+// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the nine
 // namespaces of the ring into enforcedNamespaces of bp-network-policies, and
 // each gets its rules from its allow file
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml). Five of
@@ -43,8 +43,9 @@ import (
 )
 
 // n162Ring1 is ring 1 without syft-grype, which leaves the ring with the
-// chart that removes it, and without alloy, whose slot FND-203 removed.
-var n162Ring1 = []string{"loki", "mimir", "tempo", "opentelemetry", "grafana", "reloader", "vpa", "trivy-system", "falco", "sigstore-system"}
+// chart that removes it, and without alloy and sigstore-system, whose slots
+// FND-203 and SEC-274 removed.
+var n162Ring1 = []string{"loki", "mimir", "tempo", "opentelemetry", "grafana", "reloader", "vpa", "trivy-system", "falco"}
 
 // n162Edge is one flow: from a namespace or an entity ("entity:<name>") to a
 // namespace, an entity or a DNS name outside the cluster ("dns:<name>"), on the
@@ -76,7 +77,6 @@ var n162Edges = []n162Edge{
 	// Flows of the charts that the former entries did not name.
 	{from: "catalyst-system", to: "mimir", port: 8080},
 	{from: "entity:kube-apiserver", to: "mimir", port: 8443},
-	{from: "entity:kube-apiserver", to: "sigstore-system", port: 8443},
 	{from: "entity:kube-apiserver", to: "vpa", port: 8000},
 	{from: "opentelemetry", to: "entity:host", port: 10250},
 	{from: "opentelemetry", to: "catalyst-system", port: 8080, app: "catalyst-api"},
@@ -87,7 +87,6 @@ var n162Edges = []n162Edge{
 	{from: "reloader", to: "entity:kube-apiserver", port: 6443},
 	{from: "vpa", to: "entity:kube-apiserver", port: 6443},
 	{from: "trivy-system", to: "entity:kube-apiserver", port: 6443},
-	{from: "sigstore-system", to: "entity:kube-apiserver", port: 6443},
 	// DNS names: the sign-on host of the slot's SOVEREIGN_FQDN, falcoctl's
 	// index and registry, the scan Jobs' registries and the slot's registryHost.
 	{from: "grafana", to: "dns:auth.t99.omani.works", port: 443},
