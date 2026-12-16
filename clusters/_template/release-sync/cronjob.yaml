@@ -12,8 +12,10 @@
 # (the line "held: the local channel is at X, the origin offers Y"); neither
 # copies. A refusal, a hold and nothing to do are a logged line and exit 0; a
 # local bill that cannot be read, or a channel the origin does not publish, is
-# exit 1. While SOVEREIGN_CONSUME is origin, or no origin registry is set, the
-# run does nothing.
+# exit 1. While SOVEREIGN_CONSUME is origin the run does nothing. With no
+# origin registry set (an air-gapped Sovereign) the run reads instead the
+# releases `sovereign-ops bundle-load` put into LOCAL_REGISTRY_HOST, verifies
+# the highest, and copies nothing (docs/RUNBOOKS.md, offline bundle).
 #
 # The variables reach the pod as its environment, from the ConfigMaps
 # flux-system/sovereign-variables and flux-system/sovereign-release (written by

@@ -24,3 +24,5 @@
 #
 # CMP-G03 was held here until the pinned catalyst-api carried the model loader
 # of CMP-042; CMP-043 took its line out, and the check is required in the pack.
+
+SOV-G14 the pack runs the sovereign-ops image main pins, which has no bundle-make or bundle-load until the merge of SOV-530 and the next pin; and before the hand-over SOVEREIGN_CONSUME is origin, so release-sync reads no loaded release

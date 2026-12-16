@@ -202,7 +202,6 @@ func TestNoOpWhileOrigin(t *testing.T) {
 	for _, c := range []Config{
 		{Consume: "origin", Origin: "registry.origin.example", Channel: "stable", Auto: "true", Running: "0.0.1"},
 		{Consume: "origin"},
-		{Consume: "local", Origin: "", Channel: "stable", Auto: "true", Running: "0.0.1"},
 	} {
 		f, k := newFake(rel002()), cluster()
 		ev, err := Run(context.Background(), c, f, k, &bytes.Buffer{})
@@ -212,6 +211,72 @@ func TestNoOpWhileOrigin(t *testing.T) {
 		if len(f.calls) != 0 || k.reads != 0 {
 			t.Fatalf("%+v: an idle run read or copied: %q", c, f.calls)
 		}
+	}
+}
+
+// Offline media: with no origin a run takes the release a bundle loaded into
+// the region's registry, under the same checks as one from the origin.
+func TestOfflineBundle(t *testing.T) {
+	offline := func() Config {
+		c := local("true")
+		c.Origin = ""
+		return c
+	}
+	t.Run("no bundle loaded is nothing to do", func(t *testing.T) {
+		f, k, log := newFake(rel002()), cluster(), &bytes.Buffer{}
+		f.readErr = fmt.Errorf("the region's registry holds no release of the channel stable: %w", closure.ErrNoRelease)
+		ev, err := Run(context.Background(), offline(), f, k, log)
+		want := "nothing to do: no offline bundle loaded a release of the channel stable into the region's registry"
+		if err != nil || !reflect.DeepEqual(ev, []string{want}) || log.String() != "release-sync: "+want+"\n" {
+			t.Fatalf("evidence %q log %q err %v", ev, log.String(), err)
+		}
+		if !reflect.DeepEqual(f.calls, []string{"read stable"}) || k.reads != 0 {
+			t.Fatalf("calls %q node reads %d", f.calls, k.reads)
+		}
+	})
+	t.Run("a loaded release is verified and the tag moved", func(t *testing.T) {
+		f := newFake(rel002())
+		ev, err := Run(context.Background(), offline(), f, cluster(), &bytes.Buffer{})
+		if err != nil || !reflect.DeepEqual(ev, []string{"verified the release 0.0.2 of the channel stable, which an offline bundle loaded, in the region's registry",
+			"moved the channel tag stable of the region's registry to the release 0.0.2"}) {
+			t.Fatalf("evidence %q err %v", ev, err)
+		}
+		if want := []string{"read stable", "local stable", "copy 0.0.2", "move 0.0.2 stable"}; !reflect.DeepEqual(f.calls, want) || f.tags["stable"] != "0.0.2" {
+			t.Fatalf("calls %q tags %v", f.calls, f.tags)
+		}
+		// The loaded release this Sovereign runs is nothing to do, and the
+		// line names the bundle as its source, never the origin.
+		f, log, c := newFake(rel002()), &bytes.Buffer{}, offline()
+		c.Running = "0.0.2"
+		ev, err = Run(context.Background(), c, f, cluster(), log)
+		want := "nothing to do: the release 0.0.2 of the channel stable, which an offline bundle loaded, is the release this Sovereign runs"
+		if err != nil || !reflect.DeepEqual(ev, []string{want}) || log.String() != "release-sync: "+want+"\n" {
+			t.Fatalf("evidence %q log %q err %v", ev, log.String(), err)
+		}
+		if !reflect.DeepEqual(f.calls, []string{"read stable"}) || len(f.copied) != 0 {
+			t.Fatalf("calls %q copied %v", f.calls, f.copied)
+		}
+	})
+	t.Run("a release that cannot be read is an error, never no bundle", func(t *testing.T) {
+		f := newFake(rel002())
+		unread := errors.New("the release 0.0.2 of the region's registry: the signature does not verify")
+		f.readErr = unread
+		if ev, err := Run(context.Background(), offline(), f, cluster(), &bytes.Buffer{}); !errors.Is(err, unread) || ev != nil {
+			t.Fatalf("evidence %q err %v", ev, err)
+		}
+	})
+	for _, c := range []struct{ at, want string }{
+		{"0.0.2", "nothing to do: the channel tag stable of the region's registry is at the release 0.0.2, which an offline bundle loaded"},
+		{"0.0.3", "held: the local channel is at 0.0.3, an offline bundle loaded 0.0.2"},
+	} {
+		t.Run("the region's tag at "+c.at, func(t *testing.T) {
+			f := newFake(rel002())
+			f.tags["stable"] = c.at
+			ev, err := Run(context.Background(), offline(), f, cluster(), &bytes.Buffer{})
+			if err != nil || !reflect.DeepEqual(ev, []string{c.want}) || f.tags["stable"] != c.at || len(f.copied) != 0 {
+				t.Fatalf("evidence %q err %v tags %v copied %v", ev, err, f.tags, f.copied)
+			}
+		})
 	}
 }
 

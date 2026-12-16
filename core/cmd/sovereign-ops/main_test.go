@@ -25,12 +25,14 @@ func TestDispatch(t *testing.T) {
 		code int
 		line string
 	}{
-		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [closure-copy file-place ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
-		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [closure-copy file-place ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
+		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [bundle-load bundle-make closure-copy file-place ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [bundle-load bundle-make closure-copy file-place ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
 		{[]string{"release-sync", "--channel", "stable"}, 1, `{"command":"release-sync","result":"failed","evidence":[],"error":"usage: release-sync"}`},
 		{[]string{"release-login", "x"}, 1, `{"command":"release-login","result":"failed","evidence":[],"error":"usage: release-login"}`},
 		{[]string{"seed-repo"}, 1, `{"command":"seed-repo","result":"failed","evidence":[],"error":"usage: seed-repo --region <id> --git-url <url> --git-token-file <file> [--repo <owner>/<name>]"}`},
 		{[]string{"closure-copy", "--version", "1.0.0"}, 1, `{"command":"closure-copy","result":"failed","evidence":[],"error":"usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> (--from <host> [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"}`},
+		{[]string{"bundle-load", "--input", "b.tar"}, 1, `{"command":"bundle-load","result":"failed","evidence":[],"error":"usage: bundle-load --input <file> --to <host> --release-path <path> [--auth-file <file>]... [--version <v>] [--to-scheme https|http] [--to-ca <file>]"}`},
+		{[]string{"bundle-make", "--version", "1.0.0"}, 1, `{"command":"bundle-make","result":"failed","evidence":[],"error":"usage: bundle-make --version <v> --from <host> --release-path <path> --output <file> [--auth-file <file>]... [--from-scheme https|http] [--from-ca <file>]"}`},
 		{[]string{"upstream-flip", "--fqdn", "t1.example.invalid"}, 1, `{"command":"upstream-flip","result":"failed","evidence":[],"error":"usage: upstream-flip --fqdn <fqdn> --git-url <url> --git-token-file <file> [--repo <owner>/<name>] [--kubeconfig-dir <dir>] [--timeout <d>] [--interval <d>]"}`},
 		{[]string{"file-place", "--self"}, 1, `{"command":"file-place","result":"failed","evidence":[],"error":"usage: file-place (--from <file> --sha256 <hex> | --self) --to <file> [--every <duration>]"}`},
 		{[]string{"sovereign-object", "x"}, 1, `{"command":"sovereign-object","result":"failed","evidence":[],"error":"usage: sovereign-object"}`},

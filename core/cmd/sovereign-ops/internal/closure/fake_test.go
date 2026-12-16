@@ -51,6 +51,31 @@ type fake struct {
 	uploadAt  string                       // when set, the base of the upload address a POST answers
 	redirect  string                       // when set, a blob read is redirected to this base, unless it carries back (the way back of a chain)
 	nwrites   int
+	page      int // when set, a tag list answers at most this many tags a page
+}
+
+// tagList answers the tags of repo in name order after the query's last, at
+// most page of them, and names the next page in a Link header as a registry
+// does; a repository it does not hold is 404.
+func (f *fake) tagList(w http.ResponseWriter, req *http.Request, repo string) {
+	held, ok := f.tags[repo]
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	var all []string
+	for t := range held {
+		all = append(all, t)
+	}
+	sort.Strings(all)
+	if last := req.URL.Query().Get("last"); last != "" {
+		all = all[sort.SearchStrings(all, last+"\x00"):]
+	}
+	if f.page > 0 && len(all) > f.page {
+		all = all[:f.page]
+		w.Header().Set("Link", fmt.Sprintf(`</v2/%s/tags/list?n=%d&last=%s>; rel="next"`, repo, f.page, all[f.page-1]))
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"name": repo, "tags": all})
 }
 
 type stored struct {
@@ -105,6 +130,8 @@ func (f *fake) serve(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	switch {
+	case strings.HasSuffix(p, "/tags/list") && req.Method == http.MethodGet:
+		f.tagList(w, req, strings.TrimSuffix(p, "/tags/list"))
 	case strings.Contains(p, "/blobs/uploads/"):
 		repo, id, _ := strings.Cut(p, "/blobs/uploads/")
 		f.upload(w, req, repo, id)

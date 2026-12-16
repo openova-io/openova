@@ -3,6 +3,7 @@ package closure
 import (
 	"context"
 	"errors"
+	"flag"
 	"io"
 	"os"
 
@@ -43,4 +44,35 @@ func ReadRelease(ctx context.Context, args []string, stderr io.Writer) (*release
 	o := Options{Version: c.version, Channel: c.channel, ReleasePath: c.releasePath, Key: key, Log: stderr}
 	rel, _, err := o.readRelease(ctx, src)
 	return rel, err
+}
+
+const tagsUsage = "usage: --to <host> --release-path <path> [--auth-file <file>]... [--to-scheme https|http] [--to-ca <file>]"
+
+// ReleaseTags lists the tags of catalyst-bom under --release-path on --to: the
+// versions, channels and signatures the registry holds. It writes nothing and
+// verifies nothing: a release a tag names is read with ReadRelease. A registry
+// without catalyst-bom holds no tag. release-sync lists the releases an offline
+// bundle loaded into the region's registry this way.
+func ReleaseTags(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+	var to, scheme, ca, path string
+	var auth []string
+	fs := flag.NewFlagSet("release-tags", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&to, "to", "", "the registry host")
+	fs.StringVar(&scheme, "to-scheme", "https", "https or http")
+	fs.StringVar(&ca, "to-ca", "", "a PEM bundle trusted for --to beside the system's")
+	fs.StringVar(&path, "release-path", "", "REGISTRY_PATH_RELEASE: the path of catalyst-bom")
+	fs.Var((*files)(&auth), "auth-file", "a Docker configuration with registry logins (repeatable)")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || to == "" || path == "" {
+		return nil, errors.New(tagsUsage)
+	}
+	logins, err := loginsOf(auth)
+	if err != nil {
+		return nil, err
+	}
+	r, err := newRegistry(to, scheme, ca, logins[to])
+	if err != nil {
+		return nil, err
+	}
+	return r.tags(ctx, path+"/catalyst-bom")
 }

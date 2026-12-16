@@ -1,8 +1,10 @@
 // Package releasesync is the subcommand release-sync, the CronJob every region
-// runs on RELEASE_SYNC_SCHEDULE. Unless SOVEREIGN_CONSUME is origin or
-// ORIGIN_REGISTRY_HOST is empty (offline media), it reads the release the
-// origin's channel tag names (verified with RELEASE_PUBLIC_KEY_B64). The
-// release RELEASE_RUNNING_VERSION already runs is nothing to do; it refuses one
+// runs on RELEASE_SYNC_SCHEDULE. Unless SOVEREIGN_CONSUME is origin, it reads
+// the release the origin's channel tag names (verified with
+// RELEASE_PUBLIC_KEY_B64); with ORIGIN_REGISTRY_HOST empty (offline media) it
+// reads the highest release of the channel that bundle-load put in the
+// region's registry, and no bundle loaded is nothing to do. The release
+// RELEASE_RUNNING_VERSION already runs is nothing to do; it refuses one
 // lower, outside its upgradeFrom or its Kubernetes range, or any while a
 // candidate runs. It then reads the release the region's own channel tag
 // names: at that release is nothing to do, above it the region is held; else
@@ -25,7 +27,9 @@ import (
 
 // Closure reads and copies releases between the origin and the region's registry.
 type Closure interface {
-	// Read returns the verified release the origin's tag channel names.
+	// Read returns the verified release the origin's tag channel names or,
+	// with no origin, the highest verified release of the channel a bundle
+	// loaded into the region's registry.
 	Read(ctx context.Context, channel string) (*release.Release, error)
 	// Local returns the version of the verified release the region's own tag
 	// channel names, or present false when that tag does not exist; a bill
@@ -71,10 +75,15 @@ func (c Config) idle() (evidence []string, done bool, err error) {
 	default:
 		return nil, true, fmt.Errorf("SOVEREIGN_CONSUME is %q, want origin or local", c.Consume)
 	}
-	if c.Origin == "" {
-		return []string{"ORIGIN_REGISTRY_HOST is empty: the Sovereign has no origin registry, so nothing is copied"}, true, nil
-	}
 	return nil, false, nil
+}
+
+// source names where the releases of a run come from, in its evidence.
+func (c Config) source() string {
+	if c.Origin == "" {
+		return "an offline bundle loaded"
+	}
+	return "the origin offers"
 }
 
 // Run runs release-sync with c against the closure cl and the cluster k.
@@ -97,7 +106,10 @@ func Run(ctx context.Context, c Config, cl Closure, k Cluster, log io.Writer) ([
 		return nil, fmt.Errorf("RELEASE_RUNNING_VERSION: %w", err)
 	}
 	rel, err := cl.Read(ctx, c.Channel)
-	if errors.Is(err, closure.ErrNoRelease) {
+	switch {
+	case errors.Is(err, closure.ErrNoRelease) && c.Origin == "":
+		return say(log, "nothing to do: no offline bundle loaded a release of the channel %s into the region's registry", c.Channel)
+	case errors.Is(err, closure.ErrNoRelease):
 		return nil, fmt.Errorf("the origin %s does not publish the channel %s: %w", c.Origin, c.Channel, err)
 	}
 	if err != nil {
@@ -108,12 +120,14 @@ func Run(ctx context.Context, c Config, cl Closure, k Cluster, log io.Writer) ([
 		return nil, fmt.Errorf("the release of the channel %s: %w", c.Channel, err)
 	}
 	switch d := next.compare(running); {
+	case d == 0 && c.Origin == "":
+		return say(log, "nothing to do: the release %s of the channel %s, which an offline bundle loaded, is the release this Sovereign runs", rel.Version, c.Channel)
 	case d == 0:
 		return say(log, "nothing to do: the channel %s offers the release %s, which this Sovereign runs", c.Channel, rel.Version)
 	case d < 0:
 		return refuse(log, "the release %s of the channel %s is lower than the running version %s", rel.Version, c.Channel, c.Running)
 	}
-	if evidence, done, err := held(ctx, cl, c.Channel, next, rel.Version, log); done {
+	if evidence, done, err := held(ctx, cl, c.Channel, next, rel.Version, c.source(), log); done {
 		return evidence, err
 	}
 	if !anyRange(rel.UpgradeFrom, running) {
@@ -130,6 +144,9 @@ func Run(ctx context.Context, c Config, cl Closure, k Cluster, log io.Writer) ([
 		return nil, err
 	}
 	evidence := []string{fmt.Sprintf("copied the release %s of the channel %s from %s to the region's registry and verified it there", rel.Version, c.Channel, c.Origin)}
+	if c.Origin == "" {
+		evidence = []string{fmt.Sprintf("verified the release %s of the channel %s, which an offline bundle loaded, in the region's registry", rel.Version, c.Channel)}
+	}
 	if c.Auto != "true" {
 		return append(evidence, fmt.Sprintf("RELEASE_AUTO is false: the channel tag %s of the region's registry is not moved", c.Channel)), nil
 	}
@@ -153,10 +170,10 @@ func say(log io.Writer, format string, a ...interface{}) ([]string, error) {
 }
 
 // held reads the release the region's own channel tag names and ends the run
-// (done) when it is the origin's release next (nothing to do) or higher (the
-// region is held: no copy over it, no tag moved back). An absent tag or a
-// lower release goes on; a bill that cannot be read is an error.
-func held(ctx context.Context, cl Closure, channel string, next version, offered string, log io.Writer) ([]string, bool, error) {
+// (done) when it is the release next, which source names, (nothing to do) or
+// higher (the region is held: no copy over it, no tag moved back). An absent
+// tag or a lower release goes on; a bill that cannot be read is an error.
+func held(ctx context.Context, cl Closure, channel string, next version, offered, source string, log io.Writer) ([]string, bool, error) {
 	at, present, err := cl.Local(ctx, channel)
 	if err != nil {
 		return nil, true, err
@@ -171,9 +188,9 @@ func held(ctx context.Context, cl Closure, channel string, next version, offered
 	var evidence []string
 	switch d := local.compare(next); {
 	case d == 0:
-		evidence, err = say(log, "nothing to do: the channel tag %s of the region's registry is at the release %s, which the origin offers", channel, at)
+		evidence, err = say(log, "nothing to do: the channel tag %s of the region's registry is at the release %s, which %s", channel, at, source)
 	case d > 0:
-		evidence, err = say(log, "held: the local channel is at %s, the origin offers %s", at, offered)
+		evidence, err = say(log, "held: the local channel is at %s, %s %s", at, source, offered)
 	default:
 		return nil, false, nil
 	}
@@ -222,18 +239,20 @@ func outsideKubernetes(ctx context.Context, k Cluster, rel *release.Release) (st
 }
 
 // wiring is what Main hands a run: the environment, the region's cluster,
-// the reader and the copier of closure-copy and the mounted files.
+// the reader, the copier and the tag lister of closure-copy and the mounted
+// files.
 type wiring struct {
 	getenv          func(string) string
 	cluster         func() (Cluster, error)
 	read            func(context.Context, []string, io.Writer) (*release.Release, error)
 	copy            func(context.Context, []string, io.Writer) ([]string, error)
+	tags            func(context.Context, []string, io.Writer) ([]string, error)
 	auth, chainFile string
 }
 
 // production is the wiring of the CronJob.
 var production = wiring{getenv: os.Getenv, cluster: regionCluster, read: closure.ReadRelease, copy: closure.Main,
-	auth: AuthFile, chainFile: ChainFile}
+	tags: closure.ReleaseTags, auth: AuthFile, chainFile: ChainFile}
 
 // regionCluster is the API server of the Pod's own cluster.
 func regionCluster() (Cluster, error) {
@@ -270,6 +289,6 @@ func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]st
 	if err != nil {
 		return nil, err
 	}
-	cl := registryClosure{flags: flags, log: stderr, read: w.read, copy: w.copy}
+	cl := registryClosure{flags: flags, log: stderr, read: w.read, copy: w.copy, tags: w.tags}
 	return Run(ctx, c, cl, k, stderr)
 }

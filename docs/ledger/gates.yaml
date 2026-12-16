@@ -2533,12 +2533,13 @@ checks:
 - id: SOV-G14
   title: Offline bundle
   owner: SOV
-  state: not-built
+  state: required
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: Offline bundle
+  implementation: tests/acceptance/sovereign/internal/suite/check_offline_bundle.go
   delivered_by: SOV-530
 - id: SOV-G15
   title: Child walk

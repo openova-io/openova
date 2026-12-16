@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
@@ -28,8 +29,11 @@ import (
 
 // subcommands is the dispatcher's table. A subcommand is one entry here and
 // one package under internal/; release-refs is the kit reader of
-// release-build alone, so it lives in that package.
+// release-build alone, so it lives in that package, and bundle-make and
+// bundle-load are the two ends of one offline bundle.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
+	"bundle-load":      bundle.LoadMain,
+	"bundle-make":      bundle.MakeMain,
 	"closure-copy":     closure.Main,
 	"file-place":       fileplace.Main,
 	"ownership-pivot":  pivot.Main,

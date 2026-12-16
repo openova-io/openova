@@ -1195,6 +1195,21 @@ Limits: the rebuild is a server dry-run in the live cluster, not an apply to a s
 
 **Paths with a kustomization file (the architect's decision of 14 December).** The drill Pod keeps the bundle image as its init container `restore`, which restores into the shared scratch folder and exports the tree of each path that holds a kustomization file. Its container `build` runs `kubectl kustomize` on each such path with the image `harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4`, the one the kit pins for its Jobs (`platform/flux/chart/values.yaml`, `clusters/_template/bootstrap-kit/04b-bp-kured.yaml`, `clusters/_template/bootstrap-secrets/seed/job.yaml`; a unit test compares the check's constant with them). The build has no network: the proxy variables point at a closed local port and Git may use only `file`. It tries the default load restrictor first and then `LoadRestrictionsNone`, prints only the objects of locked kinds, and that output replaces the path's file list; the check in Go judges it. A remote base, a Git reference, `helmCharts`, or a path that leaves the restored tree fails the build, and the failure is a difference naming the path and the build's message. Measured on `clusters/_template`: 36 paths hold a kustomization file; 29 build with the default restrictor, 6 need `LoadRestrictionsNone` (`providers/hetzner`, `providers/huawei`, its `cluster-classes/cce-standard-vpc` and `kit-profiles/cce-standard-vpc`, `providers/local/kit`, `sovereign-object`), and `bootstrap-kit-crs`, empty in the template, fails both ways (see `docs/ledger/plan/found/CTL-610.md`).
 
+### 2.24 Air-gapped release: the offline bundle (SOV-530, gate check SOV-G14)
+
+A Sovereign that reaches no origin registry takes a release from a file. `sovereign-ops` (`core/cmd/sovereign-ops`) has two subcommands for it:
+
+1. On a host that reaches the origin registry, `bundle-make --version <v> --from <host> --release-path <path> --output <file>` copies the closure of the release `<v>` (the tag of `catalyst-bom`) into one file: a tar archive of an OCI image layout, readable by any OCI tool before it crosses the air gap. `--from-scheme http`, `--from-ca <file>` and `--auth-file <file>` (repeatable, `{"auths":{host:{auth}}}`) are optional.
+2. In the region, `bundle-load --input <file> --to <host> --release-path <path>` copies the release from the file into the region's registry. `--version <v>` picks a release when the file holds more than one; `--to-scheme`, `--to-ca` and `--auth-file` are optional.
+
+Both run the copy of `closure-copy` against a registry the process serves on a loopback address from the file, so a release in a file is checked as a release on a registry is: every digest present, every listed tag at its digest, `catalyst-bom` and `catalyst-kit` signed by the release key of `RELEASE_PUBLIC_KEY_B64`, never by a key the file carries. `bundle-load` verifies the whole file before it writes a byte to the region's registry. Each needs a writable `TMPDIR` with room for twice the closure, besides the room of the bundle file.
+
+`bundle-load` moves no channel tag. The CronJob `flux-system/release-sync` (`clusters/_template/release-sync/cronjob.yaml`) does: with `ORIGIN_REGISTRY_HOST` empty and `SOVEREIGN_CONSUME` local, it reads the releases loaded into `LOCAL_REGISTRY_HOST`, verifies the highest and copies nothing. With `RELEASE_AUTO` true it moves the channel tag to that release; otherwise it logs the release and leaves the tag. A loaded release that cannot be read or fails the check ends the run with an error (exit code 1); a verified release this Sovereign may not take (lower than the running version, or outside its upgrade path) is refused and logged as `release-sync: refused: ...; nothing is copied`.
+
+Gate check SOV-G14 (`tests/acceptance/sovereign/internal/suite/check_offline_bundle.go`) proves the path in each region without changing it: it creates the Pod `flux-system/sov-g14-offline-bundle` from the job template of `release-sync`, whose init containers run `bundle-make` of the release the region runs (`RELEASE_RUNNING_VERSION` of the ConfigMap `sovereign-release`) from the region's registry and `bundle-load` of that file back into it, and whose container runs `release-sync` with `ORIGIN_REGISTRY_HOST` empty and `RELEASE_AUTO` false. It passes only when the log says `nothing to do: the release <v> of the channel <c>, which an offline bundle loaded, is the release this Sovereign runs` for the release `<v>` it bundled, fails on a refusal, an idle run, a line of the origin or another release, and deletes the Pod.
+
+Limits: `bundle-make` and `bundle-load` of the check keep their `TMPDIR` on a 32Gi volume of its own and the bundle file on a 16Gi volume, so the whole closure must fit once in 16Gi; the CronJob keeps the 8Gi `/tmp` of its job template. Before the hand-over `SOVEREIGN_CONSUME` is origin, so release-sync reads no loaded release, and the local pack runs the `sovereign-ops` image main pins: the check fails there until that pin carries these subcommands (`tests/acceptance/sovereign/local-pack-expected-fail.txt`).
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2739,6 +2754,8 @@ Connected zone (one-time)             Air-gapped Sovereign
 ```
 
 Catalyst is air-gap-ready by construction: every artifact (Blueprints, Catalyst code, base images) is OCI-signed. Mirror once, run forever.
+
+A later release crosses the gap as one file: `sovereign-ops bundle-make` writes it, `sovereign-ops bundle-load` loads it into the region's registry, and `release-sync` with no origin registry takes it (§2.24).
 
 ### 9.10 Migration and decommission
 
