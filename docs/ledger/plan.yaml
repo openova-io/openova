@@ -14626,7 +14626,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, FND-032, SOV-230, SOV-240, SOV-260, SOV-510]
-  after: []
+  after: [FND-011]
   touches:
   - .github/workflows/build-sovereign-ops.yaml
   - clusters/_template/bootstrap-kit/06c-release-sync.yaml
@@ -14680,7 +14680,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 42
+    lines: 4400
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -51918,7 +51920,7 @@ packages:
   due: null
   budget:
     files: 34
-    lines: 5600
+    lines: 6300
   repeatable: false
   ticket_rev: 0
   dropped: false
