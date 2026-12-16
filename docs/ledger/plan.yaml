@@ -13064,6 +13064,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/cutover_ack_tolerance_test.go
   - products/catalyst/bootstrap/api/internal/handler/cutover_durable_test.go
   - products/catalyst/bootstrap/api/internal/handler/cutover_registry_pivot_mirror_test.go
+  - products/catalyst/bootstrap/api/internal/handler/cutover_test.go
   - products/catalyst/bootstrap/api/internal/handler/cutover_upstream_flip_acks_test.go
   - products/catalyst/bootstrap/api/internal/lifecycle/release_objects_test.go
   - products/catalyst/bootstrap/api/internal/registrypivot/registrypivot.go
@@ -13103,7 +13104,7 @@ packages:
     files: 36
     lines: 3600
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Once upstream-flip points the region's variables at the local registry, the registry-pivot DaemonSet installs on every node a registry file rendered from those variables that names only the local registry, catalyst-api waits until every node acks that file, the Dragonfly proxy pulls from the local registry from first boot, and the acceptance suite checks that no outside source is reachable.
 - id: SOV-260
