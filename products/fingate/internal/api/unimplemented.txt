@@ -7,16 +7,6 @@ events GET /event-subscriptions
 events POST /event-subscriptions
 events POST /events
 events PUT /event-subscriptions/{EventSubscriptionId}
-payment-initiation GET /domestic-scheduled-payment-consents/{ConsentId}
-payment-initiation GET /domestic-scheduled-payments/{DomesticScheduledPaymentId}
-payment-initiation GET /domestic-scheduled-payments/{DomesticScheduledPaymentId}/payment-details
-payment-initiation GET /domestic-standing-order-consents/{ConsentId}
-payment-initiation GET /domestic-standing-orders/{DomesticStandingOrderId}
-payment-initiation GET /domestic-standing-orders/{DomesticStandingOrderId}/payment-details
-payment-initiation POST /domestic-scheduled-payment-consents
-payment-initiation POST /domestic-scheduled-payments
-payment-initiation POST /domestic-standing-order-consents
-payment-initiation POST /domestic-standing-orders
 vrp DELETE /domestic-vrp-consents/{ConsentId}
 vrp GET /domestic-vrp-consents/{ConsentId}
 vrp GET /domestic-vrps/{DomesticVRPId}

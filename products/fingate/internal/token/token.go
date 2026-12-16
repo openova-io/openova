@@ -87,6 +87,10 @@ func fail(rule, format string, a ...any) *Error {
 	return &Error{Rule: rule, Status: status, Reason: fmt.Sprintf(format, a...)}
 }
 
+// UnknownConsent is the refusal of rule T9 for a consent that does not exist. A handler that finds the consent
+// of a token is not one it may use answers with it, so that consent answers as one that does not exist.
+func UnknownConsent(id string) *Error { return fail("T9", "consent %q does not exist", id) }
+
 // Grant says how the documents let an operation be called.
 type Grant int
 
@@ -344,10 +348,10 @@ func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 		return Claims{}, fmt.Errorf("token: consent lookup: %w", err)
 	}
 	switch {
-	case !found:
-		return Claims{}, fail("T9", "consent %q does not exist", cl.ConsentID)
-	case con.ClientID != cl.ClientID:
-		return Claims{}, fail("T9", "consent %q belongs to another client", cl.ConsentID)
+	// The consent of another client answers as one that does not exist, so the refusal does not
+	// tell a partner that another partner's consent exists.
+	case !found, con.ClientID != cl.ClientID:
+		return Claims{}, UnknownConsent(cl.ConsentID)
 	case con.State != "authorised":
 		return Claims{}, fail("T9", "consent %q is %q", cl.ConsentID, con.State)
 	case !con.ExpiresAt.IsZero() && !c.cfg.Now().Before(con.ExpiresAt):
