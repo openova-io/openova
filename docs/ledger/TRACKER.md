@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T08:30:05Z` |
+| Last refreshed | `2026-12-16T08:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10148](https://github.com/openova-io/openova/issues/10148) | SVC-290 Native object bucket and the swap test | Other |
-| [#10151](https://github.com/openova-io/openova/issues/10151) | CLD-222 PostgreSQL, native side: unit module day2/postgresinstance and Compositi | Other |
 | [#10163](https://github.com/openova-io/openova/issues/10163) | CTL-208 Delete the org-tenants Flux source | Other |
 | [#10171](https://github.com/openova-io/openova/issues/10171) | NET-183 Close the old entry | Other |
 | [#10174](https://github.com/openova-io/openova/issues/10174) | AIP-241 Correlator: template, schema, prompt, evaluation set, and the evaluation | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10624](https://github.com/openova-io/openova/issues/10624) | NET-228 Cutover branches, generator branch and stale comments | Other |
 | [#10630](https://github.com/openova-io/openova/issues/10630) | PRD-703 Release the portal | Other |
 | [#10633](https://github.com/openova-io/openova/issues/10633) | SOV-810 Mothership mode complete | Other |
+| [#10644](https://github.com/openova-io/openova/issues/10644) | MIG-128 NetworkMap and StorageMap reconcilers | Other |
+| [#10647](https://github.com/openova-io/openova/issues/10647) | PRD-602 Domestic scheduled payments and standing orders | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T08:39 | [#10646](https://github.com/openova-io/openova/pull/10646) | #7087 | docs(ledger): plan update |
+| 2026-12-16T08:34 | [#10643](https://github.com/openova-io/openova/pull/10643) | #7087 | docs(ledger): plan update |
 | 2026-12-16T08:06 | [#10642](https://github.com/openova-io/openova/pull/10642) | #7087 | docs(ledger): plan update |
 | 2026-12-16T07:53 | [#10641](https://github.com/openova-io/openova/pull/10641) | #7087 | docs(ledger): plan update |
 | 2026-12-16T07:37 | [#10640](https://github.com/openova-io/openova/pull/10640) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T18:53 | [#10611](https://github.com/openova-io/openova/pull/10611) | #7087 | docs(ledger): plan update |
 | 2026-12-14T18:26 | [#10610](https://github.com/openova-io/openova/pull/10610) | #7087 | docs(ledger): plan update |
 | 2026-12-14T21:04 | [#10609](https://github.com/openova-io/openova/pull/10609) | #10608 | feat(billing): a credited wallet settles open invoices at on |
-| 2026-12-14T18:18 | [#10607](https://github.com/openova-io/openova/pull/10607) | #7087 | docs(ledger): plan update |
-| 2026-12-14T17:15 | [#10606](https://github.com/openova-io/openova/pull/10606) | #7087 | docs(ledger): plan update |
 
 ---
 
