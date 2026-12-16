@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T10:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-16T10:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-16T09:57 | [#10658](https://github.com/openova-io/openova/pull/10658) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:40 | [#10655](https://github.com/openova-io/openova/pull/10655) | #7087 | docs(ledger): plan update |
+| 2026-12-16T10:36 | [#10654](https://github.com/openova-io/openova/pull/10654) | #10651 | feat(local): the landing contract on the local pack (MIG-124 |
 | 2026-12-16T09:18 | [#10650](https://github.com/openova-io/openova/pull/10650) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:06 | [#10648](https://github.com/openova-io/openova/pull/10648) | #7087 | docs(ledger): plan update |
 | 2026-12-16T08:39 | [#10646](https://github.com/openova-io/openova/pull/10646) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T20:26 | [#10616](https://github.com/openova-io/openova/pull/10616) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:55 | [#10615](https://github.com/openova-io/openova/pull/10615) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:50 | [#10614](https://github.com/openova-io/openova/pull/10614) | #7087 | docs(ledger): plan update |
-| 2026-12-14T19:09 | [#10613](https://github.com/openova-io/openova/pull/10613) | #7087 | docs(ledger): plan update |
 
 ---
 
