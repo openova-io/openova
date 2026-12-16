@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T09:30:06Z` |
+| Last refreshed | `2026-12-16T09:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10174](https://github.com/openova-io/openova/issues/10174) | AIP-241 Correlator: template, schema, prompt, evaluation set, and the evaluation | Other |
 | [#10179](https://github.com/openova-io/openova/issues/10179) | CLD-151 Huawei plug-in chart; the route job leaves the shared network chart | Other |
 | [#10183](https://github.com/openova-io/openova/issues/10183) | SVC-330 Native PostgreSQL | Other |
 | [#10187](https://github.com/openova-io/openova/issues/10187) | AIP-228 Console pages: incident list, incident with timeline and actions, judgem | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10647](https://github.com/openova-io/openova/issues/10647) | PRD-602 Domestic scheduled payments and standing orders | Other |
 | [#10649](https://github.com/openova-io/openova/issues/10649) | SOV-520 release-sync: closure first, then the local tag | Other |
 | [#10651](https://github.com/openova-io/openova/issues/10651) | MIG-124 Landing contract on the local pack | Other |
+| [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T09:40 | [#10655](https://github.com/openova-io/openova/pull/10655) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:18 | [#10650](https://github.com/openova-io/openova/pull/10650) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:06 | [#10648](https://github.com/openova-io/openova/pull/10648) | #7087 | docs(ledger): plan update |
 | 2026-12-16T08:39 | [#10646](https://github.com/openova-io/openova/pull/10646) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-14T19:50 | [#10614](https://github.com/openova-io/openova/pull/10614) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:09 | [#10613](https://github.com/openova-io/openova/pull/10613) | #7087 | docs(ledger): plan update |
 | 2026-12-14T19:04 | [#10612](https://github.com/openova-io/openova/pull/10612) | #7087 | docs(ledger): plan update |
-| 2026-12-14T18:53 | [#10611](https://github.com/openova-io/openova/pull/10611) | #7087 | docs(ledger): plan update |
 
 ---
 
