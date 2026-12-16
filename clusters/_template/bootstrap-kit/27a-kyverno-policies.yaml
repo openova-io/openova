@@ -1,11 +1,13 @@
 # bp-kyverno-policies — Catalyst bootstrap-kit Blueprint #27a
 # (W2.K3, Tier 7 — Security/Policy library).
 #
-# Compliance policy library: 18-of-20 ClusterPolicy templates default-ON
-# in `Audit` mode (permissive — admission still passes, PolicyReport rows
-# populate). 2 templates default-OFF: `hubble-flows-seen` (W2 Go evaluator
-# does the real check, Kyverno gate is a stub) and `cosign-verified`
-# (requires operator-supplied PEM bundle).
+# Compliance policy library: the policy templates are default-ON in
+# `Audit` mode (permissive — admission still passes, PolicyReport rows
+# populate). `cosign-verified` is the one verifier of image signatures: it
+# checks OpenOva images against the release key shipped in the chart, in
+# Audit, offline (SEC-272). Its own registry host and pull Secret come from
+# the kit variables LOCAL_REGISTRY_HOST and REGISTRY_PULL_SECRET (values
+# below).
 #
 # Split from bp-kyverno (slot 27) per Issue #2019 to break the CRD
 # install-ordering race: when policies and Kyverno CRDs land in the same
@@ -178,9 +180,15 @@ spec:
   # `values` after `valuesFrom`, so the document cannot override it.
   # crds: CreateReplace (install and upgrade below) makes Helm create the
   # definitions of the chart's crds/ folder and replace them on upgrade.
+  # imageVerification gives the image-signature rule the Sovereign's own
+  # registry host (its pattern <host>/openova-io/openova/*; empty adds none)
+  # and the pull Secret Kyverno reads in its namespace to reach the registry.
   values:
     compliancePolicies:
       sovereignConsume: ${SOVEREIGN_CONSUME:=origin}
+    imageVerification:
+      localRegistryHost: "${LOCAL_REGISTRY_HOST:=}"
+      registryPullSecret: ${REGISTRY_PULL_SECRET:=ghcr-pull}
   valuesFrom:
     - kind: ConfigMap
       name: compliance-policy-values

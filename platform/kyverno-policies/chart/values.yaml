@@ -62,13 +62,11 @@ compliancePolicies:
   # emitting PolicyReport rows, and operators can flip individual policies
   # to enabled: false or action: Enforce per Sovereign overlay.
   #
-  # The exception (the comment-only stub hubbleFlowsSeen was deleted by
-  # CMP-066; hubble-flows-seen is judged by the evaluator
-  # products/catalyst/bootstrap/api/internal/k8scache/evaluators/hubble.go):
-  #   - cosignVerified  — verifyImages rule requires an operator-supplied
-  #     publicKey. Empty default would render an INVALID policy that fails
-  #     to install. Left false; operator opts in per Sovereign once cosign
-  #     key bundle is supplied.
+  # (The comment-only stub hubbleFlowsSeen was deleted by CMP-066;
+  # hubble-flows-seen is judged by the evaluator
+  # products/catalyst/bootstrap/api/internal/k8scache/evaluators/hubble.go.
+  # The image-signature rule is not in this block: its values are the
+  # top-level block imageVerification below.)
   multiReplica:
     enabled: true
     action: Audit
@@ -360,27 +358,6 @@ compliancePolicies:
     action: Audit
     excludeNamespaces: *complianceDefaultExcludes
 
-  cosignVerified:
-    # OFF by default — verifyImages rule requires an operator-supplied
-    # cosign publicKey (PEM). Empty publicKey renders an INVALID policy
-    # that fails to install. Per docs/INVIOLABLE-PRINCIPLES.md #4 we
-    # surface the config gap rather than silently passing. Operator
-    # opts in per Sovereign once the cosign key bundle is supplied.
-    enabled: false
-    action: Audit
-    excludeNamespaces: *complianceDefaultExcludes
-    # Cosign verifyImages rule fields. Defaults reference openova-io
-    # images only; operator extends per Sovereign.
-    imageReferences:
-      - "ghcr.io/openova-io/*"
-    # Cosign public key (PEM). Empty default means the rule emits an
-    # invalid policy until operator supplies a real key — surfaces the
-    # config gap rather than silently passing. Per
-    # docs/INVIOLABLE-PRINCIPLES.md #4 this is operator-configurable,
-    # NOT hardcoded.
-    publicKey: ""
-    rekorURL: "https://rekor.sigstore.dev"
-
   secretNotInEnv:
     enabled: true
     action: Audit
@@ -612,6 +589,38 @@ compliancePolicies:
     # mirrors fluxsource.localSourceHostMarkers (`gitea`). Operator-overridable
     # for a Sovereign that renames its in-cluster Gitea host.
     giteaHostMarker: gitea
+
+# ─── Image signatures (templates/baseline/18-cosign-verified.yaml) ────────
+#
+# The one verifier of image signatures: the ClusterPolicy cosign-verified.
+# Every image matching a pattern must carry a cosign signature made with the
+# OpenOva release key, checked offline (no public transparency log).
+#   enabled            renders the policy.
+#   action             Audit (report only) or Deny (Enforce; the bootstrap
+#                      window still holds it at Audit). In Audit the policy
+#                      fails open (failurePolicy Ignore): a registry it
+#                      cannot reach never blocks a create.
+#   publicKey          PEM; empty means files/release-cosign.pub, the byte
+#                      copy of keys/release-cosign.pub (guard G12).
+#   imageReferences    the image name patterns that are verified.
+#   localRegistryHost  the Sovereign's own registry host; when set, the
+#                      pattern <host>/openova-io/openova/* is verified too.
+#                      The kit sets it from ${LOCAL_REGISTRY_HOST}.
+#   registryPullSecret the Secret in the Kyverno namespace that holds the
+#                      registry credential. The kit sets it from
+#                      ${REGISTRY_PULL_SECRET}.
+#   excludeNamespaces  the namespaces the rule skips; each needs a reason and
+#                      an owner in model/exemptions.yaml or the render fails.
+imageVerification:
+  enabled: true
+  action: Audit
+  publicKey: ""
+  imageReferences:
+    - "ghcr.io/openova-io/openova/*"
+    - "ghcr.io/openova-io/*"
+  localRegistryHost: ""
+  registryPullSecret: ""
+  excludeNamespaces: *complianceDefaultExcludes
 
 # ─── Cleanup (Kyverno DeletingPolicy, run by the cleanup controller) ──────
 #
