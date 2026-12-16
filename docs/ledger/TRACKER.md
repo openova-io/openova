@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T13:30:06Z` |
+| Last refreshed | `2026-12-16T13:45:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10214](https://github.com/openova-io/openova/issues/10214) | NET-184 A load balancer per region | Other |
 | [#10219](https://github.com/openova-io/openova/issues/10219) | SVC-300 Catalogue choices on the Sovereign kind and the admin screen | Other |
 | [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
 | [#10227](https://github.com/openova-io/openova/issues/10227) | INF-240 Blueprint bp-virtual-machine; flip INF-G03 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10680](https://github.com/openova-io/openova/issues/10680) | SOV-250 registry-pivot only removes the origin endpoint | Other |
 | [#10682](https://github.com/openova-io/openova/issues/10682) | PRD-605 Outbox relay and the events operations | Other |
 | [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
+| [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T13:30 | [#10689](https://github.com/openova-io/openova/pull/10689) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T06:42 | [#10639](https://github.com/openova-io/openova/pull/10639) | #7087 | docs(ledger): plan update |
 | 2026-12-15T10:41 | [#10638](https://github.com/openova-io/openova/pull/10638) | #7087 | docs(ledger): plan update |
 | 2026-12-15T10:29 | [#10637](https://github.com/openova-io/openova/pull/10637) | #7087 | docs(ledger): plan update |
-| 2026-12-15T00:45 | [#10636](https://github.com/openova-io/openova/pull/10636) | #7087 | docs(ledger): plan update |
 
 ---
 
