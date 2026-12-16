@@ -137,6 +137,14 @@ const (
 	KindMachineRun    = "machinerun"
 )
 
+// The registry names of the patch kinds of the machine operations Blueprint
+// the run routes read (INF-455): the patch policy a requested run names and
+// the maintenance window that policy refers to.
+const (
+	KindPatchPolicy       = "patchpolicy"
+	KindMaintenanceWindow = "maintenancewindow"
+)
+
 // KindVirtualMachine is the registry name of the VirtualMachine claim of
 // bp-virtual-machine (INF-240). The Virtual machines page of the console
 // reads it from the cache (INF-260).
@@ -413,6 +421,14 @@ var DefaultKinds = []Kind{
 	{Name: KindMachine, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machines"}, Namespaced: true, Optional: true},
 	{Name: KindMachineSource, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machinesources"}, Namespaced: true, Optional: true},
 	{Name: KindMachineRun, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machineruns"}, Namespaced: true, Optional: true},
+	// INF-455 — PatchPolicy and MaintenanceWindow of bp-machine-operations.
+	// The run routes read the policy a requested run names and its window
+	// from the cache. Optional for the same reason as the kinds above; not
+	// sensitive: selectors, rings, approvers and time spans. Every kind of
+	// the group needs its rule in the chart's clusterrole-cutover-driver.yaml:
+	// TestMachineKindsGrantedToTheCatalystAPI fails a kind added without it.
+	{Name: KindPatchPolicy, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "patchpolicies"}, Namespaced: true, Optional: true},
+	{Name: KindMaintenanceWindow, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "maintenancewindows"}, Namespaced: true, Optional: true},
 	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
 	// cluster without the Blueprint has no definition of the kind.
 	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},

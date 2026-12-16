@@ -1644,12 +1644,13 @@ checks:
 - id: INF-G06
   title: Patch with a human gate
   owner: INF
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Patch with a human gate
+  implementation: tests/acceptance/sovereign/internal/suite/check_inf_g06.go
   delivered_by: INF-455
 - id: INF-G07
   title: Test stays in scope

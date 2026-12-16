@@ -132,6 +132,13 @@
       "owner": "CTL",
       "path": "products/catalyst/bootstrap/api/internal/handler/reconcilers.go",
       "reason": "reconcile is an operation of contract C9: it stamps the Flux reconcile annotations, and clusterwrite audits it before and after; suspend and resume are refused"
+    },
+    {
+      "count": 2,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/routes/runs.go",
+      "reason": "machine-run is an operation of contract C9: it makes a patch run a sovereign-admin requests, adds an approval to it or asks its cancellation, and clusterwrite audits each before and after; the machine operations controller carries the run, and no Git file owns it"
     }
   ],
   "counts": {

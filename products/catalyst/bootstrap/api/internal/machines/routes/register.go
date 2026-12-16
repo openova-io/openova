@@ -10,8 +10,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
@@ -59,6 +61,43 @@ func Register(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, 
 	r.Put("/api/v1/sovereign/machine-images/{name}", im.Put)
 	r.Delete("/api/v1/sovereign/machine-images/{name}", im.Delete)
 	return im
+}
+
+// RegisterRuns mounts the routes that request, approve and cancel a patch run
+// (INF-455) on r, a group behind the session middleware. factory returns the
+// informer cache of the clusters; bus is the audit stream every write of the
+// routes is recorded in first (a nil bus records nothing).
+func RegisterRuns(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, getenv func(string) string, bus *audit.Bus) *Runs {
+	rt := &Runs{Bus: bus, Log: log, FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Now: time.Now}
+	rt.Clusters = func() []string {
+		if f := factory(); f != nil {
+			return f.Clusters()
+		}
+		return nil
+	}
+	rt.List = func(cluster, kind string) ([]*unstructured.Unstructured, error) {
+		f := factory()
+		if f == nil {
+			return nil, errors.New("the informer cache of the clusters is not running")
+		}
+		items, _, err := f.List(cluster, kind, labels.Everything())
+		return items, err
+	}
+	rt.Synced = func(cluster, kind string) bool {
+		f := factory()
+		return f != nil && f.Synced()[cluster][kind]
+	}
+	rt.Dynamic = func(cluster string) (dynamic.Interface, error) {
+		f := factory()
+		if f == nil {
+			return nil, errors.New("the informer cache of the clusters is not running")
+		}
+		return f.DynamicClientFor(cluster)
+	}
+	r.Post("/api/v1/sovereigns/{id}/machine-runs", rt.Request)
+	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals", rt.Approve)
+	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation", rt.Cancel)
+	return rt
 }
 
 // countImages counts the VirtualMachines of every cluster of c by spec.image,

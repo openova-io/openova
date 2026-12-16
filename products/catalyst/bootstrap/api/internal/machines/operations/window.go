@@ -90,6 +90,14 @@ func readWindow(w *v1alpha1.MaintenanceWindow) (*window, error) {
 	return out, nil
 }
 
+// CheckWindow is what makes a MaintenanceWindow invalid to the window and
+// patch controllers: the error readWindow returns, nil when they can read it.
+// A route that accepts a window calls it, so the rule has one implementation.
+func CheckWindow(w *v1alpha1.MaintenanceWindow) error {
+	_, err := readWindow(w)
+	return err
+}
+
 // opening is the instant span s opens on the local day of noon: the local start, or, when
 // a change to daylight-saving time skips it, the instant of the change.
 func (w *window) opening(s span, noon time.Time) time.Time {
