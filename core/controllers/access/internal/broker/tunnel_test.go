@@ -258,8 +258,14 @@ func TestEndings_TheBrokersOwn(t *testing.T) {
 			g.waitTunnel(t)
 			g.clk.Advance(50 * time.Second)
 			g.tunnel(t)
-			if g.clk.Advance(time.Minute); g.b.Signals.Get("uid-s-1").Connections != 2 {
+			// The agent has its connection before the broker counts the tunnel: the count is
+			// posted after the upgrade (tunnel.go). Reading it at once raced that post on a
+			// loaded machine (16 December, twice on one head).
+			if g.waitConnections(2); g.b.Signals.Get("uid-s-1").Connections != 2 {
 				t.Fatalf("after a reconnect: %+v", g.b.Signals.Get("uid-s-1"))
+			}
+			if g.clk.Advance(time.Minute); g.b.Signals.Get("uid-s-1").Closed {
+				t.Fatalf("a reconnected session ended: %+v", g.b.Signals.Get("uid-s-1"))
 			}
 		}, "", ""},
 		{"an expired sign-in mid-tunnel: no event stream for 30 seconds", func(g *rig, _, _ *websocket.Conn) {
@@ -350,6 +356,12 @@ func (g *rig) hasTunnel() bool {
 	g.b.mu.Lock()
 	defer g.b.mu.Unlock()
 	return g.b.live["uid-s-1"] != nil && g.b.live["uid-s-1"].tunnel != nil
+}
+
+// waitConnections waits, at most 5 seconds, until the broker has counted n tunnels of the session.
+func (g *rig) waitConnections(n int32) {
+	for deadline := time.Now().Add(5 * time.Second); g.b.Signals.Get("uid-s-1").Connections != n && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
 }
 
 func (g *rig) waitTunnel(t *testing.T) {
