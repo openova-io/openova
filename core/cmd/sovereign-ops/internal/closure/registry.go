@@ -314,6 +314,61 @@ func (r *registry) headTag(ctx context.Context, repo, tag string) (string, error
 	return r.tagDigest(ctx, repo, tag)
 }
 
+// maxTagPages bounds a tag list: a registry that names a next page more
+// often than this is refused, so a list read always ends.
+const maxTagPages = 64
+
+// tags lists the tags of repo, a page of up to 1000 at a time, following the
+// next page each Link header names. A repository the registry does not hold
+// has no tags.
+func (r *registry) tags(ctx context.Context, repo string) ([]string, error) {
+	var all []string
+	next := "/v2/" + repo + "/tags/list?n=1000"
+	for page := 0; next != ""; page++ {
+		if page == maxTagPages {
+			return nil, fmt.Errorf("GET %s/%s tags: the registry names more than %d pages: refused", r.host, repo, maxTagPages)
+		}
+		tags, link, err := r.tagPage(ctx, repo, next)
+		if errors.Is(err, errNotFound) && page == 0 {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		all, next = append(all, tags...), link
+	}
+	return all, nil
+}
+
+// tagPage reads one page of a tag list and the address of the next page, or
+// "" when the Link header names none.
+func (r *registry) tagPage(ctx context.Context, repo, target string) ([]string, string, error) {
+	what := r.host + "/" + repo + " tags"
+	resp, err := r.do(ctx, http.MethodGet, target, repo, nil, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", classify(http.MethodGet, what, resp.StatusCode)
+	}
+	var b struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxManifest)).Decode(&b); err != nil {
+		return nil, "", fmt.Errorf("GET %s: the answer is not a tag list: %w", what, err)
+	}
+	next := ""
+	if l := resp.Header.Get("Link"); strings.Contains(l, `rel="next"`) {
+		start, end := strings.Index(l, "<"), strings.Index(l, ">")
+		if start < 0 || end < start {
+			return nil, "", fmt.Errorf("GET %s: the Link header %q names no address", what, l)
+		}
+		next = l[start+1 : end]
+	}
+	return b.Tags, next, nil
+}
+
 // has asks whether repo holds the manifest or the blob (kind "manifests" or
 // "blobs") of digest d.
 func (r *registry) has(ctx context.Context, kind, repo, d string) (bool, error) {

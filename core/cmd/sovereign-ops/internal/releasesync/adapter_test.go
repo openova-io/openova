@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,13 +34,15 @@ func TestRegistryFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--from", "registry.origin.example", "--from-scheme", "https", "--to", "harbor.region.example",
-		"--release-path", "openova-io/release", "--auth-file", AuthFile}
+	want := flagSet{origin: []string{"--from", "registry.origin.example", "--from-scheme", "https"},
+		local: []string{"--to", "harbor.region.example", "--release-path", "openova-io/release", "--auth-file", AuthFile},
+		self:  []string{"--from", "harbor.region.example", "--from-scheme", "https"}}
 	if !reflect.DeepEqual(flags, want) {
 		t.Fatalf("flags %q", flags)
 	}
 	// The chain of the region's registry: trusted when the cutover wrote it,
-	// left out while it is absent or empty (before the cutover).
+	// for the region's registry as the target and as the source, and left out
+	// while it is absent or empty (before the cutover).
 	chain := filepath.Join(dir, "chain.crt")
 	if err := os.WriteFile(chain, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -50,30 +53,34 @@ func TestRegistryFlags(t *testing.T) {
 	if err := os.WriteFile(chain, []byte("PEM"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if flags, err := registryFlags(get(registryEnv), AuthFile, chain, dir); err != nil ||
-		!reflect.DeepEqual(flags, append(slices.Clone(want), "--to-ca", chain)) {
+	chained := flagSet{origin: want.origin, local: append(slices.Clone(want.local), "--to-ca", chain),
+		self: append(slices.Clone(want.self), "--from-ca", chain)}
+	if flags, err := registryFlags(get(registryEnv), AuthFile, chain, dir); err != nil || !reflect.DeepEqual(flags, chained) {
 		t.Fatalf("chain: flags %q err %v", flags, err)
 	}
 	if _, err := registryFlags(get(registryEnv), AuthFile, filepath.Join(chain, "ca.crt"), dir); err == nil {
 		t.Fatal("a chain path under a file is not an error")
 	}
-	for k := range registryEnv {
-		env := map[string]string{}
-		for kk, v := range registryEnv {
-			env[kk] = v
-		}
+	for _, k := range []string{"LOCAL_REGISTRY_HOST", "REGISTRY_PATH_RELEASE", "ORIGIN_REGISTRY_SCHEME"} {
+		env := maps.Clone(registryEnv)
 		env[k] = ""
 		if _, err := registryFlags(get(env), AuthFile, noChain, dir); err == nil || !strings.Contains(err.Error(), k+" is empty") {
 			t.Fatalf("without %s: %v", k, err)
 		}
 	}
-	env := map[string]string{"ORIGIN_REGISTRY_CA_B64": base64.StdEncoding.EncodeToString([]byte("PEM"))}
-	for k, v := range registryEnv {
-		env[k] = v
+	// Offline media: no origin, so no origin flag, and no origin scheme is
+	// needed; the region's registry is named as before.
+	env := maps.Clone(registryEnv)
+	env["ORIGIN_REGISTRY_HOST"], env["ORIGIN_REGISTRY_SCHEME"] = "", ""
+	env["ORIGIN_REGISTRY_CA_B64"] = "not base64!"
+	if flags, err := registryFlags(get(env), AuthFile, noChain, dir); err != nil || !reflect.DeepEqual(flags, flagSet{local: want.local, self: want.self}) {
+		t.Fatalf("offline: flags %q err %v", flags, err)
 	}
+	env = maps.Clone(registryEnv)
+	env["ORIGIN_REGISTRY_CA_B64"] = base64.StdEncoding.EncodeToString([]byte("PEM"))
 	flags, err = registryFlags(get(env), AuthFile, noChain, dir)
 	ca := filepath.Join(dir, "origin-ca.pem")
-	if err != nil || !reflect.DeepEqual(flags, append(want, "--from-ca", ca)) {
+	if err != nil || !reflect.DeepEqual(flags, flagSet{origin: append(want.origin, "--from-ca", ca), local: want.local, self: want.self}) {
 		t.Fatalf("flags %q err %v", flags, err)
 	}
 	if b, err := os.ReadFile(filepath.Clean(ca)); err != nil || string(b) != "PEM" {
@@ -165,7 +172,7 @@ func TestRegistryClosure(t *testing.T) {
 	var reads, copies [][]string
 	var readErr error
 	log := &bytes.Buffer{}
-	r := registryClosure{flags: []string{"--to", "l"}, log: log,
+	r := registryClosure{flags: flagSet{origin: []string{"--from", "o"}, local: []string{"--to", "l"}, self: []string{"--from", "l"}}, log: log,
 		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
 			reads = append(reads, args)
 			if readErr != nil {
@@ -203,18 +210,111 @@ func TestRegistryClosure(t *testing.T) {
 		err.Error() != "the channel tag edge of the region's registry: the signature does not verify" {
 		t.Fatalf("unreadable: %q %v %v", v, ok, err)
 	}
+	// The region's own tag is read on the region's registry alone:
+	// closure-copy refuses --verify-only beside --from.
 	local := []string{"--verify-only", "--channel", "edge", "--to", "l"}
-	if want := [][]string{{"--channel", "edge", "--to", "l"}, local, local, local}; !reflect.DeepEqual(reads, want) {
+	if want := [][]string{{"--channel", "edge", "--from", "o", "--to", "l"}, local, local, local}; !reflect.DeepEqual(reads, want) {
 		t.Fatalf("reads %q", reads)
 	}
-	if want := [][]string{{"--version", "0.0.2", "--to", "l"}, {"--version", "0.0.2", "--set-channel", "edge", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
+	if want := [][]string{{"--version", "0.0.2", "--from", "o", "--to", "l"}, {"--version", "0.0.2", "--set-channel", "edge", "--from", "o", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("copies %q", copies)
 	}
 	if want := "release-sync: closure-copy: copied 2 artifacts\nrelease-sync: closure-copy: verified 2 artifacts\n"; log.String() != want {
 		t.Fatalf("log %q", log.String())
 	}
-	if want := []string{"--to", "l"}; !reflect.DeepEqual(r.flags, want) {
+	if want := (flagSet{origin: []string{"--from", "o"}, local: []string{"--to", "l"}, self: []string{"--from", "l"}}); !reflect.DeepEqual(r.flags, want) {
 		t.Fatalf("a call changed the shared flags: %q", r.flags)
+	}
+}
+
+// Offline, without an origin, a run reads the releases a bundle loaded into
+// the region's registry: the highest of the channel, never one that cannot be
+// verified; it verifies instead of copying and moves the tag from the region's
+// registry itself.
+func TestRegistryClosureOffline(t *testing.T) {
+	byVersion := map[string]*release.Release{}
+	for _, c := range []struct{ v, channel string }{{"0.0.1", "stable"}, {"0.0.2", "stable"}, {"0.0.3", "edge"}, {"0.0.10-rc.1", "candidate"}} {
+		r := rel002()
+		r.Version, r.Channel = c.v, c.channel
+		byVersion[c.v] = r
+	}
+	var reads, copies, lists [][]string
+	var tags []string
+	var tagsErr error
+	unverified := map[string]bool{}
+	r := registryClosure{flags: flagSet{local: []string{"--to", "l"}, self: []string{"--from", "l"}}, log: io.Discard,
+		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
+			reads = append(reads, args)
+			v := args[2]
+			if unverified[v] {
+				return nil, errors.New("the signature does not verify")
+			}
+			if rel := byVersion[v]; rel != nil && args[1] == "--version" {
+				return rel, nil
+			}
+			return nil, fmt.Errorf("bom:%s %w", v, closure.ErrNoRelease)
+		},
+		copy: func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
+			copies = append(copies, args)
+			return nil, nil
+		},
+		tags: func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
+			lists = append(lists, args)
+			return tags, tagsErr
+		}}
+	ctx := context.Background()
+	verify := func(v string) []string { return []string{"--verify-only", "--version", v, "--to", "l"} }
+
+	tags = []string{"stable", "0.0.1", "0.0.3", "sha256-" + strings.Repeat("a", 64) + ".sig", "0.0.2", "20261201T000000Z-abcdef1", "0.0.10-rc.1"}
+	rel, err := r.Read(ctx, "stable")
+	if err != nil || rel.Version != "0.0.2" {
+		t.Fatalf("stable: %v %v", rel, err)
+	}
+	if want := [][]string{verify("0.0.10-rc.1"), verify("0.0.3"), verify("0.0.2")}; !reflect.DeepEqual(reads, want) {
+		t.Fatalf("reads %q", reads)
+	}
+	if want := [][]string{{"--to", "l"}}; !reflect.DeepEqual(lists, want) {
+		t.Fatalf("tag lists %q", lists)
+	}
+
+	reads = nil
+	if rel, err := r.Read(ctx, "edge"); err != nil || rel.Version != "0.0.3" {
+		t.Fatalf("edge: %v %v", rel, err)
+	}
+	if _, err := r.Read(ctx, "nightly"); !errors.Is(err, closure.ErrNoRelease) || err.Error() != "the region's registry holds no release of the channel nightly: "+closure.ErrNoRelease.Error() {
+		t.Fatalf("no release of the channel: %v", err)
+	}
+	tags = []string{"stable", "candidate"}
+	if _, err := r.Read(ctx, "stable"); !errors.Is(err, closure.ErrNoRelease) {
+		t.Fatalf("no release loaded: %v", err)
+	}
+
+	// A release that does not verify stops the run: an older one is never
+	// taken in its place.
+	tags = []string{"0.0.1", "0.0.2"}
+	unverified["0.0.2"] = true
+	reads = nil
+	if rel, err := r.Read(ctx, "stable"); rel != nil || err == nil || errors.Is(err, closure.ErrNoRelease) ||
+		err.Error() != "the release 0.0.2 of the region's registry: the signature does not verify" {
+		t.Fatalf("unverified: %v %v", rel, err)
+	}
+	if want := [][]string{verify("0.0.2")}; !reflect.DeepEqual(reads, want) {
+		t.Fatalf("reads %q", reads)
+	}
+	tagsErr = ops.Transient(errors.New("GET tags/list: HTTP 503"))
+	if _, err := r.Read(ctx, "stable"); !errors.Is(err, ops.ErrTransient) || errors.Is(err, closure.ErrNoRelease) ||
+		!strings.HasPrefix(err.Error(), "the releases of the region's registry: ") {
+		t.Fatalf("tags: %v", err)
+	}
+
+	if err := r.Copy(ctx, "0.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MoveChannel(ctx, "0.0.2", "stable"); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{verify("0.0.2"), {"--version", "0.0.2", "--set-channel", "stable", "--from", "l", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
+		t.Fatalf("copies %q", copies)
 	}
 }
 
@@ -300,9 +400,15 @@ func TestMainWiring(t *testing.T) {
 	if _, err := Main(ctx, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "runs in a Pod of the region's cluster") {
 		t.Fatalf("outside a cluster: %v", err)
 	}
+	t.Setenv("ORIGIN_REGISTRY_SCHEME", "")
+	if _, err := Main(ctx, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "ORIGIN_REGISTRY_SCHEME is empty") {
+		t.Fatalf("an origin without a scheme: %v", err)
+	}
+	// Offline media: no origin is a run on the region's registry alone, not
+	// an idle one.
 	t.Setenv("ORIGIN_REGISTRY_HOST", "")
-	if ev, err := Main(ctx, nil, io.Discard); err != nil || len(ev) != 1 || !strings.Contains(ev[0], "ORIGIN_REGISTRY_HOST is empty") {
-		t.Fatalf("no origin: %q %v", ev, err)
+	if _, err := Main(ctx, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "runs in a Pod of the region's cluster") {
+		t.Fatalf("no origin: %v", err)
 	}
 }
 
@@ -313,7 +419,7 @@ func TestRunWiring(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
 	if ptr(production.getenv) != ptr(os.Getenv) || ptr(production.cluster) != ptr(regionCluster) ||
 		ptr(production.read) != ptr(closure.ReadRelease) || ptr(production.copy) != ptr(closure.Main) ||
-		production.auth != AuthFile || production.chainFile != ChainFile {
+		ptr(production.tags) != ptr(closure.ReleaseTags) || production.auth != AuthFile || production.chainFile != ChainFile {
 		t.Fatalf("the production wiring is not the CronJob's: %+v", production)
 	}
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
@@ -325,37 +431,68 @@ func TestRunWiring(t *testing.T) {
 	for k, v := range registryEnv {
 		env[k] = v
 	}
-	var reads, copies [][]string
+	var reads, copies, lists [][]string
 	nodes := cluster()
 	w := wiring{getenv: func(k string) string { return env[k] },
 		cluster: func() (Cluster, error) { return nodes, nil },
 		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
 			reads = append(reads, args)
-			if args[0] == "--verify-only" {
+			if args[0] == "--verify-only" && args[1] == "--channel" {
 				return nil, fmt.Errorf("bom:stable %w", closure.ErrNoRelease)
 			}
-			return rel002(), nil
+			rel := rel002()
+			if args[1] == "--version" && args[2] == "0.0.3" {
+				rel.Version, rel.Channel = "0.0.3", "edge"
+			}
+			return rel, nil
 		},
 		copy: func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
 			copies = append(copies, args)
 			return nil, nil
+		},
+		tags: func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
+			lists = append(lists, args)
+			return []string{"stable", "0.0.1", "0.0.3", "0.0.2", "20261201T000000Z-abcdef1"}, nil
 		},
 		auth: "/mounted/config.json", chainFile: filepath.Join(t.TempDir(), "ca.crt")}
 	ev, err := w.main(context.Background(), nil, io.Discard)
 	if err != nil || len(ev) != 2 || !strings.Contains(ev[1], "moved the channel tag stable of the region's registry to the release 0.0.2") {
 		t.Fatalf("evidence %q err %v", ev, err)
 	}
-	flags := []string{"--from", "registry.origin.example", "--from-scheme", "https", "--to", "harbor.region.example",
-		"--release-path", "openova-io/release", "--auth-file", "/mounted/config.json"}
-	with := func(lead ...string) []string { return append(lead, flags...) }
-	if want := [][]string{with("--channel", "stable"), with("--verify-only", "--channel", "stable")}; !reflect.DeepEqual(reads, want) {
+	origin := []string{"--from", "registry.origin.example", "--from-scheme", "https"}
+	local := []string{"--to", "harbor.region.example", "--release-path", "openova-io/release", "--auth-file", "/mounted/config.json"}
+	with := func(lead []string, sets ...[]string) []string {
+		return slices.Concat(append([][]string{lead}, sets...)...)
+	}
+	if want := [][]string{with([]string{"--channel", "stable"}, origin, local), with([]string{"--verify-only", "--channel", "stable"}, local)}; !reflect.DeepEqual(reads, want) {
 		t.Fatalf("reads %q", reads)
 	}
-	if want := [][]string{with("--version", "0.0.2"), with("--version", "0.0.2", "--set-channel", "stable")}; !reflect.DeepEqual(copies, want) {
+	if want := [][]string{with([]string{"--version", "0.0.2"}, origin, local), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, origin, local)}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("copies %q", copies)
 	}
-	if nodes.reads != 1 {
-		t.Fatalf("the cluster's nodes were read %d times", nodes.reads)
+	if nodes.reads != 1 || lists != nil {
+		t.Fatalf("the cluster's nodes were read %d times, the tags listed %q", nodes.reads, lists)
+	}
+
+	// Offline media: the release comes from the region's registry, where a
+	// bundle loaded it, and the channel tag moves there without an origin.
+	env["ORIGIN_REGISTRY_HOST"], env["ORIGIN_REGISTRY_SCHEME"] = "", ""
+	reads, copies = nil, nil
+	ev, err = w.main(context.Background(), nil, io.Discard)
+	if err != nil || len(ev) != 2 || ev[0] != "verified the release 0.0.2 of the channel stable, which an offline bundle loaded, in the region's registry" ||
+		!strings.Contains(ev[1], "moved the channel tag stable of the region's registry to the release 0.0.2") {
+		t.Fatalf("offline evidence %q err %v", ev, err)
+	}
+	if want := [][]string{local}; !reflect.DeepEqual(lists, want) {
+		t.Fatalf("tag lists %q", lists)
+	}
+	if want := [][]string{with([]string{"--verify-only", "--version", "0.0.3"}, local), with([]string{"--verify-only", "--version", "0.0.2"}, local),
+		with([]string{"--verify-only", "--channel", "stable"}, local)}; !reflect.DeepEqual(reads, want) {
+		t.Fatalf("offline reads %q", reads)
+	}
+	self := []string{"--from", "harbor.region.example", "--from-scheme", "https"}
+	if want := [][]string{with([]string{"--verify-only", "--version", "0.0.2"}, local), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, self, local)}; !reflect.DeepEqual(copies, want) {
+		t.Fatalf("offline copies %q", copies)
 	}
 	w.cluster = func() (Cluster, error) { return nil, errors.New("no cluster") }
 	if _, err := w.main(context.Background(), nil, io.Discard); err == nil || err.Error() != "no cluster" {
