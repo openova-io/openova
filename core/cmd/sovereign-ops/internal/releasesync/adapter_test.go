@@ -301,6 +301,17 @@ func TestRegistryClosureOffline(t *testing.T) {
 	if want := [][]string{verify("0.0.2")}; !reflect.DeepEqual(reads, want) {
 		t.Fatalf("reads %q", reads)
 	}
+	// A listed release whose bill the registry does not serve cannot be read:
+	// an error, never the closure.ErrNoRelease Run takes for no bundle loaded.
+	tags = []string{"0.0.1", "0.0.4"}
+	reads = nil
+	if rel, err := r.Read(ctx, "stable"); rel != nil || err == nil || errors.Is(err, closure.ErrNoRelease) ||
+		err.Error() != "the release 0.0.4 the region's registry lists cannot be read: bom:0.0.4 "+closure.ErrNoRelease.Error() {
+		t.Fatalf("listed and unreadable: %v %v", rel, err)
+	}
+	if want := [][]string{verify("0.0.4")}; !reflect.DeepEqual(reads, want) {
+		t.Fatalf("reads %q", reads)
+	}
 	tagsErr = ops.Transient(errors.New("GET tags/list: HTTP 503"))
 	if _, err := r.Read(ctx, "stable"); !errors.Is(err, ops.ErrTransient) || errors.Is(err, closure.ErrNoRelease) ||
 		!strings.HasPrefix(err.Error(), "the releases of the region's registry: ") {

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,8 +34,9 @@ import (
 // its running version cannot be read, when a container of the Pod ends with an
 // exit code other than 0 (named with the end of its log), or when the log of
 // release-sync does not show that it took the loaded release: it must say that
-// the channel offers the running release or name a release an offline bundle
-// loaded, and it must refuse nothing. A last step of each region deletes the Pod.
+// the release the region runs, which an offline bundle loaded, is the release
+// this Sovereign runs, and it must refuse nothing; a line of the origin or of
+// another release does not count. A last step of each region deletes the Pod.
 const offlineBundleID = "SOV-G14"
 
 const (
@@ -44,12 +47,17 @@ const (
 	offlineBundleAuthFile  = "/var/run/release-sync/registry/config.json"
 	offlineBundleChain     = "cutover-harbor-ca"
 	offlineBundleChainFile = "/var/run/release-sync/registry-chain/ca.crt"
-	// The bundle file lives on a volume of its own: bundle-make and bundle-load
-	// each need room for the whole release under /tmp beside it.
-	offlineBundleVolume = "offline-bundle"
-	offlineBundleDir    = "/var/run/offline-bundle"
-	offlineBundleFile   = offlineBundleDir + "/release.tar"
-	offlineBundleSize   = "16Gi"
+	// The bundle file lives on a volume of its own, and so does the TMPDIR of
+	// bundle-make and bundle-load: each keeps the whole release there, and
+	// needs room for twice the release the bundle volume holds, more than the
+	// /tmp of the job template, which release-sync uses for one blob at a time.
+	offlineBundleVolume    = "offline-bundle"
+	offlineBundleDir       = "/var/run/offline-bundle"
+	offlineBundleFile      = offlineBundleDir + "/release.tar"
+	offlineBundleSize      = "16Gi"
+	offlineBundleTmpVolume = "offline-bundle-tmp"
+	offlineBundleTmpDir    = "/var/run/offline-bundle-tmp"
+	offlineBundleTmpSize   = "32Gi"
 )
 
 type offlineBundleCheck struct {
@@ -201,7 +209,8 @@ func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]a
 	spec["containers"] = []any{run}
 	spec["restartPolicy"] = "Never"
 	vols, _ := spec["volumes"].([]any)
-	spec["volumes"] = append(vols, map[string]any{"name": offlineBundleVolume, "emptyDir": map[string]any{"sizeLimit": offlineBundleSize}})
+	spec["volumes"] = append(vols, map[string]any{"name": offlineBundleVolume, "emptyDir": map[string]any{"sizeLimit": offlineBundleSize}},
+		map[string]any{"name": offlineBundleTmpVolume, "emptyDir": map[string]any{"sizeLimit": offlineBundleTmpSize}})
 	meta, _ := tmpl["metadata"].(map[string]any)
 	if meta == nil {
 		meta = map[string]any{}
@@ -211,7 +220,8 @@ func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]a
 }
 
 // offlineBundleContainer is a copy of the container release-sync under name,
-// run with args, that mounts the volume of the bundle file.
+// run with args, that mounts the volume of the bundle file and keeps its
+// TMPDIR on the volume of its own.
 func offlineBundleContainer(main map[string]any, name string, args []any) map[string]any {
 	c := map[string]any{}
 	for k, v := range main {
@@ -219,14 +229,16 @@ func offlineBundleContainer(main map[string]any, name string, args []any) map[st
 	}
 	delete(c, "command")
 	c["name"], c["args"] = name, args
+	c["env"] = offlineBundleEnv(main["env"], map[string]string{"TMPDIR": offlineBundleTmpDir})
 	mounts, _ := main["volumeMounts"].([]any)
-	c["volumeMounts"] = append(append([]any{}, mounts...), map[string]any{"name": offlineBundleVolume, "mountPath": offlineBundleDir})
+	c["volumeMounts"] = append(append([]any{}, mounts...), map[string]any{"name": offlineBundleVolume, "mountPath": offlineBundleDir},
+		map[string]any{"name": offlineBundleTmpVolume, "mountPath": offlineBundleTmpDir})
 	return c
 }
 
 // offlineBundleEnv is env with each variable of set at its value: a variable
-// of env is replaced, the others are added. A variable env names wins over
-// the one envFrom gives.
+// of env is replaced, the others are added in the order of their names. A
+// variable env names wins over the one envFrom gives.
 func offlineBundleEnv(env any, set map[string]string) []any {
 	list, _ := env.([]any)
 	out := []any{}
@@ -238,10 +250,8 @@ func offlineBundleEnv(env any, set map[string]string) []any {
 		}
 		out = append(out, e)
 	}
-	for _, k := range []string{"ORIGIN_REGISTRY_HOST", "RELEASE_AUTO"} {
-		if v, ok := set[k]; ok {
-			out = append(out, map[string]any{"name": k, "value": v})
-		}
+	for _, k := range slices.Sorted(maps.Keys(set)) {
+		out = append(out, map[string]any{"name": k, "value": set[k]})
 	}
 	return out
 }
@@ -258,15 +268,17 @@ func offlineBundleLines(out []byte) []string {
 }
 
 // offlineBundleJudge passes when release-sync took the loaded release: a line
-// says the channel offers the release the region runs, or names a release an
-// offline bundle loaded, and no line refuses.
+// says that the release version, which an offline bundle loaded, is the
+// release this Sovereign runs, and no line refuses. A line of the origin, of
+// no bundle loaded or of another release does not pass.
 func offlineBundleJudge(lines []string, version string) error {
 	took := false
 	for _, l := range lines {
 		if strings.Contains(l, "release-sync: refused:") {
 			return fmt.Errorf("release-sync with no origin registry refused the loaded release: %s", l)
 		}
-		if strings.Contains(l, "offers the release "+version+", which this Sovereign runs") || strings.Contains(l, "an offline bundle loaded") {
+		if strings.Contains(l, "nothing to do: the release "+version+" of the channel ") &&
+			strings.HasSuffix(l, ", which an offline bundle loaded, is the release this Sovereign runs") {
 			took = true
 		}
 	}

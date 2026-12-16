@@ -26,7 +26,7 @@ const offlineBundleJob = `{"spec":{"jobTemplate":{"spec":{"template":{
     "envFrom":[{"configMapRef":{"name":"sovereign-variables"}}],
     "env":[{"name":"TMPDIR","value":"/tmp"},{"name":"ORIGIN_REGISTRY_HOST","value":"harbor.example"}],
     "volumeMounts":[{"name":"tmp","mountPath":"/tmp"}]}],
-  "volumes":[{"name":"tmp","emptyDir":{}}]}}}}}}`
+  "volumes":[{"name":"tmp","emptyDir":{"sizeLimit":"8Gi"}}]}}}}}}`
 
 const offlineBundleRelease = `{"data":{"RELEASE_RUNNING_VERSION":"1.2.3"}}`
 
@@ -94,14 +94,18 @@ func offlineBundleRun(t *testing.T, f *offlineBundleFake) *runner {
 
 func newOfflineBundleFake() *offlineBundleFake {
 	return &offlineBundleFake{job: offlineBundleJob, cm: offlineBundleRelease, status: offlineBundleDone,
-		logs: "release-sync: nothing to do: the channel stable offers the release 1.2.3, which this Sovereign runs\n"}
+		logs: offlineBundleTook}
 }
+
+// offlineBundleTook is the line of release-sync that took the loaded release
+// 1.2.3 the region runs.
+const offlineBundleTook = "release-sync: nothing to do: the release 1.2.3 of the channel stable, which an offline bundle loaded, is the release this Sovereign runs\n"
 
 func TestOfflineBundlePasses(t *testing.T) {
 	for name, logs := range map[string]string{
-		"the channel offers the running release": "release-sync: nothing to do: the channel stable offers the release 1.2.3, which this Sovereign runs\n",
-		"the channel tag is at a loaded release": "release-sync: nothing to do: the channel tag stable of the region's registry is at the release 1.2.4, which an offline bundle loaded\n",
-		"a loaded release is verified":           "release-sync: verified the release 1.2.4 of the channel stable, which an offline bundle loaded, in the region's registry\nrelease-sync: RELEASE_AUTO is false: the channel tag stable of the region's registry is not moved\n",
+		"the loaded release is the running release": offlineBundleTook,
+		"the line among others of the run":          "closure-copy: verified the release 1.2.3 on the region's registry\n\n" + offlineBundleTook,
+		"the loaded release of another channel":     "release-sync: nothing to do: the release 1.2.3 of the channel edge, which an offline bundle loaded, is the release this Sovereign runs\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOfflineBundleFake()
@@ -173,8 +177,18 @@ func TestOfflineBundlePod(t *testing.T) {
 				t.Fatalf("%s must run the image of release-sync with no command: %v", c.Str("name"), c)
 			}
 			mounts := c.Objects("volumeMounts")
-			if len(mounts) != 2 || mounts[1].Str("name") != "offline-bundle" || mounts[1].Str("mountPath") != "/var/run/offline-bundle" {
+			if len(mounts) != 3 || mounts[1].Str("name") != "offline-bundle" || mounts[1].Str("mountPath") != "/var/run/offline-bundle" ||
+				mounts[2].Str("name") != "offline-bundle-tmp" || mounts[2].Str("mountPath") != "/var/run/offline-bundle-tmp" {
 				t.Fatalf("%s mounts %v", c.Str("name"), mounts)
+			}
+			// The whole release is kept under TMPDIR: on the volume of its
+			// own, never the 8Gi /tmp of the job template.
+			env := map[string]string{}
+			for _, e := range c.Objects("env") {
+				env[e.Str("name")] = e.Str("value")
+			}
+			if env["TMPDIR"] != "/var/run/offline-bundle-tmp" || env["ORIGIN_REGISTRY_HOST"] != "harbor.example" || len(c.Objects("env")) != 2 {
+				t.Fatalf("%s env %v", c.Str("name"), c.Get("env"))
 			}
 		}
 		run := p.Objects("spec", "containers")[0]
@@ -189,7 +203,8 @@ func TestOfflineBundlePod(t *testing.T) {
 			t.Fatalf("release-sync must keep its own mounts and args: %v", run)
 		}
 		vols := p.Objects("spec", "volumes")
-		if len(vols) != 2 || vols[1].Str("name") != "offline-bundle" || vols[1].Str("emptyDir", "sizeLimit") != "16Gi" {
+		if len(vols) != 3 || vols[0].Str("emptyDir", "sizeLimit") != "8Gi" || vols[1].Str("name") != "offline-bundle" || vols[1].Str("emptyDir", "sizeLimit") != "16Gi" ||
+			vols[2].Str("name") != "offline-bundle-tmp" || vols[2].Str("emptyDir", "sizeLimit") != "32Gi" {
 			t.Fatalf("volumes %v", vols)
 		}
 		raw, _ := json.Marshal(p)
@@ -220,7 +235,8 @@ func TestOfflineBundleFails(t *testing.T) {
 			}, true},
 		{"release-sync reads the origin", "did not take the release 1.2.3",
 			func(f *offlineBundleFake) {
-				f.logs = "release-sync: SOVEREIGN_CONSUME is origin: the Sovereign reads the origin registry, so nothing is copied\n"
+				f.logs = "release-sync: SOVEREIGN_CONSUME is origin: the Sovereign reads the origin registry, so nothing is copied\n" +
+					"release-sync: nothing to do: the channel stable offers the release 1.2.3, which this Sovereign runs\n"
 			}, true},
 		{"release-sync finds no loaded release", "did not take the release 1.2.3",
 			func(f *offlineBundleFake) {
@@ -228,7 +244,9 @@ func TestOfflineBundleFails(t *testing.T) {
 			}, true},
 		{"release-sync runs another release", "did not take the release 1.2.3",
 			func(f *offlineBundleFake) {
-				f.logs = "release-sync: nothing to do: the channel stable offers the release 1.2.30, which this Sovereign runs\n"
+				f.logs = "release-sync: nothing to do: the release 1.2.30 of the channel stable, which an offline bundle loaded, is the release this Sovereign runs\n" +
+					"release-sync: nothing to do: the channel tag stable of the region's registry is at the release 1.2.4, which an offline bundle loaded\n" +
+					"release-sync: verified the release 1.2.4 of the channel stable, which an offline bundle loaded, in the region's registry\n"
 			}, true},
 		{"release-sync refuses", "refused the loaded release",
 			func(f *offlineBundleFake) {

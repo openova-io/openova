@@ -244,6 +244,18 @@ func TestOfflineBundle(t *testing.T) {
 		if want := []string{"read stable", "local stable", "copy 0.0.2", "move 0.0.2 stable"}; !reflect.DeepEqual(f.calls, want) || f.tags["stable"] != "0.0.2" {
 			t.Fatalf("calls %q tags %v", f.calls, f.tags)
 		}
+		// The loaded release this Sovereign runs is nothing to do, and the
+		// line names the bundle as its source, never the origin.
+		f, log, c := newFake(rel002()), &bytes.Buffer{}, offline()
+		c.Running = "0.0.2"
+		ev, err = Run(context.Background(), c, f, cluster(), log)
+		want := "nothing to do: the release 0.0.2 of the channel stable, which an offline bundle loaded, is the release this Sovereign runs"
+		if err != nil || !reflect.DeepEqual(ev, []string{want}) || log.String() != "release-sync: "+want+"\n" {
+			t.Fatalf("evidence %q log %q err %v", ev, log.String(), err)
+		}
+		if !reflect.DeepEqual(f.calls, []string{"read stable"}) || len(f.copied) != 0 {
+			t.Fatalf("calls %q copied %v", f.calls, f.copied)
+		}
 	})
 	t.Run("a release that cannot be read is an error, never no bundle", func(t *testing.T) {
 		f := newFake(rel002())

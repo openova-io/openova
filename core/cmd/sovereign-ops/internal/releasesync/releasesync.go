@@ -27,7 +27,9 @@ import (
 
 // Closure reads and copies releases between the origin and the region's registry.
 type Closure interface {
-	// Read returns the verified release the origin's tag channel names.
+	// Read returns the verified release the origin's tag channel names or,
+	// with no origin, the highest verified release of the channel a bundle
+	// loaded into the region's registry.
 	Read(ctx context.Context, channel string) (*release.Release, error)
 	// Local returns the version of the verified release the region's own tag
 	// channel names, or present false when that tag does not exist; a bill
@@ -118,6 +120,8 @@ func Run(ctx context.Context, c Config, cl Closure, k Cluster, log io.Writer) ([
 		return nil, fmt.Errorf("the release of the channel %s: %w", c.Channel, err)
 	}
 	switch d := next.compare(running); {
+	case d == 0 && c.Origin == "":
+		return say(log, "nothing to do: the release %s of the channel %s, which an offline bundle loaded, is the release this Sovereign runs", rel.Version, c.Channel)
 	case d == 0:
 		return say(log, "nothing to do: the channel %s offers the release %s, which this Sovereign runs", c.Channel, rel.Version)
 	case d < 0:

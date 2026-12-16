@@ -87,6 +87,11 @@ func (r registryClosure) loaded(ctx context.Context, channel string) (*release.R
 	sort.SliceStable(vs, func(i, j int) bool { return vs[i].v.compare(vs[j].v) > 0 })
 	for _, v := range vs {
 		rel, err := r.read(ctx, r.args([]string{"--verify-only", "--version", v.tag}, r.flags.local), r.log)
+		if errors.Is(err, closure.ErrNoRelease) {
+			// The registry lists the tag: a bill it then cannot serve is a
+			// release that cannot be read, never "no bundle loaded".
+			return nil, fmt.Errorf("the release %s the region's registry lists cannot be read: %v", v.tag, err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("the release %s of the region's registry: %w", v.tag, err)
 		}
