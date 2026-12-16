@@ -508,7 +508,7 @@ epics:
 - id: PRD-600
   title: 'Epic: open-banking slice B2, domestic payments, funds confirmation, recurring payments, events'
   wave: W4
-  packages: [PRD-607, PRD-601, PRD-602, PRD-603, PRD-605, PRD-604, PRD-606]
+  packages: [PRD-607, PRD-601, PRD-602, PRD-603, PRD-604, PRD-605, PRD-606]
 - id: PRD-700
   title: 'Epic: open-banking slice B3, portal and onboarding'
   wave: W4
@@ -51780,9 +51780,15 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [PRD-601]
-  after: []
+  after: [FND-011, CTL-207, PRD-201, PRD-203, PRD-303, PRD-701, PRD-702, PRD-703]
   touches:
   - products/fingate/cmd/fingate-relay/**
+  - products/fingate/internal/api/**
+  - products/fingate/internal/outbox/**
+  - products/fingate/internal/store/**
+  - products/fingate/cmd/fingate-api/**
+  - products/fingate/chart/Chart.yaml
+  - scripts/baselines/products.json
   resources: []
   flips: []
   implements: []
@@ -51792,7 +51798,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 34
+    lines: 5600
   repeatable: false
   ticket_rev: 0
   dropped: false
