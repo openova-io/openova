@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T19:00:04Z` |
+| Last refreshed | `2026-12-16T19:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -327,6 +327,7 @@ flowchart LR
 | 2026-12-16T13:46 | [#10692](https://github.com/openova-io/openova/pull/10692) | #7087 | docs(ledger): plan update |
 | 2026-12-16T18:13 | [#10691](https://github.com/openova-io/openova/pull/10691) | #10690 | feat(vm-migration): validate a plan against the facts of its |
 | 2026-12-16T13:30 | [#10689](https://github.com/openova-io/openova/pull/10689) | #7087 | docs(ledger): plan update |
+| 2026-12-16T19:08 | [#10688](https://github.com/openova-io/openova/pull/10688) | #10683 | feat(kyverno-policies): image verification denies by default |
 | 2026-12-16T14:30 | [#10687](https://github.com/openova-io/openova/pull/10687) | #10656 | fix(gate): the policy-window check reads the image-signature |
 | 2026-12-16T17:33 | [#10686](https://github.com/openova-io/openova/pull/10686) | #10682 | feat(fingate): outbox relay and the events operations (PRD-6 |
 | 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T12:44 | [#10676](https://github.com/openova-io/openova/pull/10676) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:34 | [#10675](https://github.com/openova-io/openova/pull/10675) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:20 | [#10672](https://github.com/openova-io/openova/pull/10672) | #7087 | docs(ledger): plan update |
-| 2026-12-16T18:39 | [#10671](https://github.com/openova-io/openova/pull/10671) | #10669 | feat(access): fill a web target's sign-in once over the brow |
 
 ---
 
