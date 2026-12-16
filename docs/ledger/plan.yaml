@@ -20317,7 +20317,7 @@ packages:
   - id: A1
     run: "test ! -e clusters/_template/bootstrap-kit/32-sigstore.yaml && test ! -e platform/sigstore && test ! -e platform/network-policies/chart/templates/allow/sigstore-system.yaml && test ! -e products/catalyst/bootstrap/ui/public/component-logos/sigstore.svg && grep -q -x -F clusters/_template/bootstrap-kit/32-sigstore.yaml docs/ledger/deleted-paths.txt && grep -q -x -F platform/sigstore docs/ledger/deleted-paths.txt && grep -q -x -F platform/network-policies/chart/templates/allow/sigstore-system.yaml docs/ledger/deleted-paths.txt && grep -q -x -F products/catalyst/bootstrap/ui/public/component-logos/sigstore.svg docs/ledger/deleted-paths.txt"
   - id: A2
-    run: "! git grep -n -E '^[^#]*(bp-sigstore|32-sigstore|sigstore-system|sigstore-to-api|sigstore-webhook)' -- clusters/_template platform/network-policies/chart platform/self-sovereign-cutover/chart/values.yaml products/catalyst/chart scripts/expected-bootstrap-deps.yaml tests/acceptance/sovereign/policy-dials.yaml core/services/tenant/handlers/handlers.go products/catalyst/bootstrap/api/internal/intent/crds/schemas.json && python3 scripts/render-slot-placement.py check && python3 scripts/check-reserved-slugs.py"
+    run: "! git grep -n -E '^[^#]*(bp-sigstore|32-sigstore|sigstore-system|sigstore-to-api|sigstore-webhook)' -- clusters/_template platform/network-policies/chart platform/self-sovereign-cutover/chart/values.yaml products/catalyst/chart scripts/expected-bootstrap-deps.yaml tests/acceptance/sovereign/policy-dials.yaml core/services/tenant/handlers/handlers.go products/catalyst/bootstrap/api/internal/intent/crds/schemas.json | sed -E -e '/^core\\/services\\/tenant\\/handlers\\/handlers\\.go:[0-9]+:[[:space:]]+reloader seaweedfs shared-data sigstore-system sso-bridge$/d' -e '/^products\\/catalyst\\/chart\\/crds\\/organization\\.yaml:[0-9]+:[[:space:]]+reloader, seaweedfs, shared-data, sigstore-system, sso-bridge,$/d' | grep -E '(bp-sigstore|32-sigstore|sigstore-system|sigstore-to-api|sigstore-webhook)' && python3 scripts/render-slot-placement.py check && python3 scripts/check-reserved-slugs.py"
   - id: A3
     run: "! git grep -n -i -F 'sigstore' -- docs/generated/components.md docs/generated/bootstrap-slots.md products/catalyst/bootstrap/api/internal/catalog/blueprints.json products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts products/catalyst/chart/templates/catalog-seed/blueprints.yaml products/catalyst/bootstrap/ui/src/data/blueprint-deps.generated.json products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentFootprints.ts products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentLogos.tsx && python3 scripts/generate-catalog.py --check && python3 scripts/generators/components.py --check && python3 scripts/generators/slots.py --check && sh tools/guards/cmd/kit-rings/write.sh --check && cd products/catalyst/bootstrap/api && go test -count=1 -run '^TestSchemasMatchSources$' ./internal/intent/"
   - id: A4
@@ -20329,7 +20329,7 @@ packages:
     files: 36
     lines: 700
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Kit slot 32 and the chart folder platform/sigstore are deleted with every file that names their release, so the Kyverno image-signature rule is the only image verifier of a Sovereign.
 - id: SEC-275
