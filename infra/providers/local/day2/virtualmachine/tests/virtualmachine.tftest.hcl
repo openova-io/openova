@@ -34,27 +34,27 @@ run "one_machine" {
   command = plan
 
   assert {
-    condition     = [docker_container.vm.name, docker_container.vm.hostname, docker_container.vm.image] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "registry.example.test/vm/ubuntu:24.04-20261101"]
+    condition     = [docker_container.vm[0].name, docker_container.vm[0].hostname, docker_container.vm[0].image] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "registry.example.test/vm/ubuntu:24.04-20261101"]
     error_message = "The machine is not named <name_prefix>-vm-<machine_namespace>-<machine_name> or does not run the native reference of the image."
   }
   assert {
-    condition     = [for n in docker_container.vm.networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm.networks_advanced).ipv4_address == null
+    condition     = [for n in docker_container.vm[0].networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm[0].networks_advanced).ipv4_address == null
     error_message = "The machine is not on exactly the region's network 5d2f0c1e9a7b at an address the engine gives."
   }
   assert {
-    condition     = length(docker_container.vm.ports) == 0 && docker_container.vm.publish_all_ports != true && docker_container.vm.network_mode != "host"
+    condition     = length(docker_container.vm[0].ports) == 0 && docker_container.vm[0].publish_all_ports != true && docker_container.vm[0].network_mode != "host"
     error_message = "The machine publishes a port on the host or shares the host's network."
   }
   assert {
-    condition     = [docker_container.vm.start, docker_container.vm.restart, docker_container.vm.must_run] == [true, "always", false]
+    condition     = [docker_container.vm[0].start, docker_container.vm[0].restart, docker_container.vm[0].must_run] == [true, "always", false]
     error_message = "A Running machine is not created started and restarted by the engine (start true, restart always, must_run false)."
   }
   assert {
-    condition     = { for u in docker_container.vm.upload : u.file => u.content } == { "/var/lib/cloud/seed/nocloud/user-data" = "#cloud-config\n", "/var/lib/cloud/seed/nocloud/meta-data" = "instance-id: catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1\nlocal-hostname: catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1\n" }
+    condition     = { for u in docker_container.vm[0].upload : u.file => u.content } == { "/var/lib/cloud/seed/nocloud/user-data" = "#cloud-config\n", "/var/lib/cloud/seed/nocloud/meta-data" = "instance-id: catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1\nlocal-hostname: catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1\n" }
     error_message = "The seed of a machine without user data is not an empty cloud-config and a meta-data that names the machine."
   }
   assert {
-    condition     = length(docker_volume.data) == 0 && length(docker_container.vm.volumes) == 0
+    condition     = length(docker_volume.data) == 0 && length(docker_container.vm[0].volumes) == 0
     error_message = "A machine without data disks has a volume."
   }
 }
@@ -63,7 +63,7 @@ run "user_data_is_the_seed" {
   command = plan
   variables { user_data = "#cloud-config\nhostname: ledger\n" }
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: ledger\n"
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: ledger\n"
     error_message = "The seed's user-data is not the user data given."
   }
 }
@@ -80,23 +80,23 @@ run "ca_keys_alone" {
     ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
   }
   assert {
-    condition     = startswith(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]), "#cloud-config\n") && yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users[1].name == "catalyst-ops"
+    condition     = startswith(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]), "#cloud-config\n") && yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users[1].name == "catalyst-ops"
     error_message = "The seed's user-data does not add the user catalyst-ops."
   }
   assert {
-    condition     = [for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "mr-acme\n", "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops\n  AuthenticationMethods publickey\n"]
+    condition     = [for f in yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "mr-acme\n", "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops\n  AuthenticationMethods publickey\n"]
     error_message = "The seed's user-data does not trust the CA key for the principal mr-acme only."
   }
   assert {
-    condition     = contains(split("\n", replace("\n${one([for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"])}", "/(?is)\\n[ \\t]*match\\s.*$/", "")), "AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u") && length(regexall("(?im)^[ \\t]*AuthorizedPrincipalsFile", one([for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"]))) == 1
+    condition     = contains(split("\n", replace("\n${one([for f in yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"])}", "/(?is)\\n[ \\t]*match\\s.*$/", "")), "AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u") && length(regexall("(?im)^[ \\t]*AuthorizedPrincipalsFile", one([for f in yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"]))) == 1
     error_message = "The drop-in does not set AuthorizedPrincipalsFile once, globally, before its first Match line: a certificate of the CA naming any account would sign in as it."
   }
   assert {
-    condition     = contains(split("\n", replace("\n${one([for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"])}", "/(?is)\\n[ \\t]*match\\s.*$/", "")), "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub")
+    condition     = contains(split("\n", replace("\n${one([for f in yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/ssh/sshd_config.d/00-catalyst-ops.conf"])}", "/(?is)\\n[ \\t]*match\\s.*$/", "")), "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub")
     error_message = "The drop-in does not set TrustedUserCAKeys globally, before its first Match line."
   }
   assert {
-    condition     = [for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.path if startswith(f.path, "/etc/ssh/auth_principals/")] == ["/etc/ssh/auth_principals/catalyst-ops"]
+    condition     = [for f in yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.path if startswith(f.path, "/etc/ssh/auth_principals/")] == ["/etc/ssh/auth_principals/catalyst-ops"]
     error_message = "The first boot writes a principals file other than catalyst-ops's (for ubuntu, root or default): the CA would sign in that account."
   }
 }
@@ -110,7 +110,7 @@ run "ca_keys_and_user_data" {
     ssh_ca_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca"]
   }
   assert {
-    condition     = startswith(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]), "Content-Type: multipart/mixed; boundary=\"catalyst-first-boot\"\n") && strcontains(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]), "\n\n#cloud-config\nhostname: ledger\n--catalyst-first-boot\nContent-Type: text/cloud-config; charset=\"utf-8\"\nMIME-Version: 1.0\nMerge-Type: list(append)+dict(no_replace,recurse_list)+str()\n\n#cloud-config\n")
+    condition     = startswith(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]), "Content-Type: multipart/mixed; boundary=\"catalyst-first-boot\"\n") && strcontains(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]), "\n\n#cloud-config\nhostname: ledger\n--catalyst-first-boot\nContent-Type: text/cloud-config; charset=\"utf-8\"\nMIME-Version: 1.0\nMerge-Type: list(append)+dict(no_replace,recurse_list)+str()\n\n#cloud-config\n")
     error_message = "The seed's user-data is not one multipart document, the user's part first, the access second."
   }
 }
@@ -145,11 +145,11 @@ run "ca_keys_and_access_logins" {
     access_logins      = ["ops", "deploy"]
   }
   assert {
-    condition     = [for u in slice(yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users, 2, 4) : [u.name, u.lock_passwd, u.shell, try(u.sudo, "none")]] == [["ops", true, "/bin/bash", "none"], ["deploy", true, "/bin/bash", "none"]] && length(yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users) == 4
+    condition     = [for u in slice(yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users, 2, 4) : [u.name, u.lock_passwd, u.shell, try(u.sudo, "none")]] == [["ops", true, "/bin/bash", "none"], ["deploy", true, "/bin/bash", "none"]] && length(yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users) == 4
     error_message = "The seed's user-data does not add the users ops and deploy without a password and without sudo."
   }
   assert {
-    condition     = { for f in yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.path => f.content } == { "/etc/ssh/catalyst_user_ca.pub" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "/etc/ssh/auth_principals/catalyst-ops" = "mr-acme\n", "/etc/ssh/sshd_config.d/00-catalyst-ops.conf" = "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops,ops,deploy\n  AuthenticationMethods publickey\n", "/etc/ssh/auth_principals/ops" = "acc.acme.ops\n", "/etc/ssh/auth_principals/deploy" = "acc.acme.deploy\n" }
+    condition     = { for f in yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.path => f.content } == { "/etc/ssh/catalyst_user_ca.pub" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n", "/etc/ssh/auth_principals/catalyst-ops" = "mr-acme\n", "/etc/ssh/sshd_config.d/00-catalyst-ops.conf" = "TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/auth_principals/%u\nMatch User catalyst-ops,ops,deploy\n  AuthenticationMethods publickey\n", "/etc/ssh/auth_principals/ops" = "acc.acme.ops\n", "/etc/ssh/auth_principals/deploy" = "acc.acme.deploy\n" }
     error_message = "The seed's user-data does not sign ops and deploy in by a certificate naming acc.acme.ops and acc.acme.deploy."
   }
 }
@@ -161,7 +161,7 @@ run "access_logins_without_ca_keys" {
     access_logins = ["ops"]
   }
   assert {
-    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\n"
+    condition     = one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\n"
     error_message = "Logins without a CA key put access data in the seed."
   }
 }
@@ -265,7 +265,7 @@ run "access_logins_16_one_of_32_characters" {
     access_logins      = concat(["_${join("", [for i in range(31) : "a"])}"], [for i in range(15) : "l${i}"])
   }
   assert {
-    condition     = length(yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users) == 18 && yamldecode(one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users[2].name == "_${join("", [for i in range(31) : "a"])}"
+    condition     = length(yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users) == 18 && yamldecode(one([for u in docker_container.vm[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).users[2].name == "_${join("", [for i in range(31) : "a"])}"
     error_message = "The seed's user-data does not add sixteen logins, the first of 32 characters."
   }
 }
@@ -280,7 +280,7 @@ run "unsupported_fields_are_ignored" {
     ingress         = [{ protocol = "tcp", port = 5432, from = "10.20.0.0/16" }]
   }
   assert {
-    condition     = [for n in docker_container.vm.networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm.networks_advanced).ipv4_address == null && length(docker_container.vm.ports) == 0
+    condition     = [for n in docker_container.vm[0].networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm[0].networks_advanced).ipv4_address == null && length(docker_container.vm[0].ports) == 0
     error_message = "A field this pack does not honour (zone, private_address, ingress) changed the machine."
   }
 }
@@ -289,7 +289,7 @@ run "second_region" {
   command = plan
   variables { region_code = "local-2" }
   assert {
-    condition     = one(docker_container.vm.networks_advanced).name == "8e41aa07c3d9"
+    condition     = one(docker_container.vm[0].networks_advanced).name == "8e41aa07c3d9"
     error_message = "The machine of local-2 is not on the network of local-2."
   }
 }
@@ -300,7 +300,7 @@ run "name_of_63_characters_is_kept" {
   command = plan
   variables { machine_name = "ledger-database-pri-1" }
   assert {
-    condition     = docker_container.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-database-pri-1"
+    condition     = docker_container.vm[0].name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-database-pri-1"
     error_message = "A machine name of 63 characters is not kept as it is."
   }
 }
@@ -309,7 +309,7 @@ run "name_of_64_characters_is_shortened" {
   command = plan
   variables { machine_name = "ledger-database-prim-1" }
   assert {
-    condition     = docker_container.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-5cddcefc"
+    condition     = docker_container.vm[0].name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-5cddcefc"
     error_message = "A machine name of 64 characters is not shortened to its first 54 characters, a dash and 5cddcefc."
   }
 }
@@ -321,7 +321,7 @@ run "name_of_70_characters_is_shortened" {
     data_disks   = [{ name = "data", size_gib = 10 }]
   }
   assert {
-    condition     = [docker_container.vm.name, docker_container.vm.hostname, docker_volume.data["data"].name] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc-data"]
+    condition     = [docker_container.vm[0].name, docker_container.vm[0].hostname, docker_volume.data["data"].name] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc-data"]
     error_message = "A machine name of 70 characters is not shortened to its first 54 characters, a dash and 375535fc, for the container, its host name and its volume."
   }
 }
@@ -331,7 +331,7 @@ run "power_stopped_is_created_stopped" {
   command = plan
   variables { power_state = "Stopped" }
   assert {
-    condition     = [docker_container.vm.start, docker_container.vm.restart, docker_container.vm.must_run] == [false, "no", false]
+    condition     = [docker_container.vm[0].start, docker_container.vm[0].restart, docker_container.vm[0].must_run] == [false, "no", false]
     error_message = "A Stopped machine is not created stopped and left so (start false, restart no, must_run false)."
   }
 }
@@ -348,7 +348,7 @@ run "two_data_disks" {
     error_message = "The data disks are not one volume each named <machine name>-<disk name>."
   }
   assert {
-    condition     = { for v in docker_container.vm.volumes : v.container_path => v.volume_name } == { "/mnt/wal" = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-wal", "/mnt/data" = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-data" }
+    condition     = { for v in docker_container.vm[0].volumes : v.container_path => v.volume_name } == { "/mnt/wal" = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-wal", "/mnt/data" = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-data" }
     error_message = "The data disk volumes are not mounted at /mnt/wal and /mnt/data."
   }
 }
