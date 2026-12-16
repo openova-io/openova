@@ -143,7 +143,11 @@ test('ACC-G11 A web session: the target of kind web is Ready, a grant that names
     expect(browser?.volumeMounts, "the browser's mounts").toEqual([{ name: 'tmp', mountPath: '/tmp' }])
     expect(browser?.command, "the browser's command").toEqual(['/usr/bin/xinit'])
     const args = browser?.args ?? []
+    // xinit starts the image's launcher (ACC-212), which writes the managed policy into /tmp and starts Chromium
+    // with the rest of the list; a target without a sign-in has no -fill, so no protocol pipe is opened.
     expect(args, "the browser's arguments").toEqual([
+      '/usr/local/bin/access-browser-launcher', '-socket=/tmp/fill/fill.sock',
+      '-policy=/etc/access-browser/session.json', '-managed=/tmp/policies',
       '/usr/lib/chromium/chromium',
       '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-quic', '--disable-background-networking',
       '--kiosk', '--no-first-run', '--no-default-browser-check',
@@ -169,10 +173,11 @@ test('ACC-G11 A web session: the target of kind web is Ready, a grant that names
     // mark after the browser ends, whatever its exit, so a probe that never ran cannot pass. First the allowed
     // host (the site logs a further connection), then the other site, which logs none: the namespace rule admits
     // it, so only the resolver and the proxy rules keep it closed.
-    const flags = args.slice(1, args.indexOf(`https://${host}/`))
+    const chromium = args.indexOf('/usr/lib/chromium/chromium')
+    const flags = args.slice(chromium + 1, args.indexOf(`https://${host}/`))
       .filter((a) => a !== '--kiosk' && !a.startsWith('--window-') && !a.startsWith('--user-data-dir='))
     const load = async (n: number, url: string) => kubectl(REGION, ['-n', ns, 'exec', `access-${uid}`, '-c', 'browser', '--',
-      'sh', '-c', 'timeout 60 "$@"; echo acc-g11-probe-ended', 'sh', args[0] ?? '', ...flags, '--headless',
+      'sh', '-c', 'timeout 60 "$@"; echo acc-g11-probe-ended', 'sh', args[chromium] ?? '', ...flags, '--headless',
       `--user-data-dir=/tmp/acc-g11-probe-${n}`, '--dump-dom', url])
     const before = await fromPod('acc-g11-site')
     expect(await load(1, `https://${host}/`), 'the headless browser on the allowed host, run').toContain('acc-g11-probe-ended')

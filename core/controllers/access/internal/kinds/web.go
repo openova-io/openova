@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -42,7 +44,37 @@ var (
 	// Service written <service>.<namespace>.svc or with the cluster's domain
 	// after it; the second group is the namespace.
 	webService = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?\.([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)\.svc(\.cluster\.local)?$`)
+	// webAccount is the OpenBao path of a sign-in's account, as the definition
+	// allows it: the shared or the session role's own data of a namespace, the
+	// first group, in segments none of which opens on a dot.
+	webAccount = regexp.MustCompile(`^mounted/data/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)/(shared|sa/access-session)/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`)
 )
+
+// MaxFillText is the most characters of a selector of a sign-in, the same
+// bound as the definition's.
+const MaxFillText = 512
+
+// The browser launcher of the browser image (ACC-212) and the socket it offers
+// the agent in the pod's /tmp.
+const (
+	webLauncher = "/usr/local/bin/access-browser-launcher"
+	webSocket   = "fill/fill.sock"
+)
+
+// FillText says why a text an Organization writes for a page may not reach it,
+// or returns "" when it may: at least one and at most limit characters, none of
+// them a control character. The agent passes it to the page as data alone.
+func FillText(s string, limit int) string {
+	switch {
+	case s == "":
+		return "is empty"
+	case utf8.RuneCountInString(s) > limit:
+		return fmt.Sprintf("is longer than %d characters", limit)
+	case strings.ContainsFunc(s, unicode.IsControl):
+		return "holds a control character"
+	}
+	return ""
+}
 
 // HostRule says why a host may not be one a session of kind web reaches, or
 // returns "" when it may: it is a public DNS name (no address literal, not
@@ -128,6 +160,26 @@ func (web) Validate(t *accessv1.AccessTarget) field.ErrorList {
 	case !slices.Contains(w.AllowedHosts, host):
 		errs = append(errs, field.Invalid(at.Child("url"), w.URL, "the address's host is one of the allowed hosts"))
 	}
+	if f := w.SignIn; f != nil {
+		in := at.Child("signIn")
+		for _, s := range []struct {
+			name, text string
+			optional   bool
+		}{{"usernameSelector", f.UsernameSelector, false}, {"passwordSelector", f.PasswordSelector, false},
+			{"submitSelector", f.SubmitSelector, false}, {"successSelector", f.SuccessSelector, true}} {
+			if why := FillText(s.text, MaxFillText); why != "" && (s.text != "" || !s.optional) {
+				errs = append(errs, field.Invalid(in.Child(s.name), s.text, "a selector "+why))
+			}
+		}
+		m := webAccount.FindStringSubmatch(f.CredentialPath)
+		switch {
+		case len(f.CredentialPath) > MaxFillText || m == nil:
+			errs = append(errs, field.Invalid(in.Child("credentialPath"), f.CredentialPath,
+				"the account is a path mounted/data/<namespace>/shared/... or mounted/data/<namespace>/sa/access-session/..., no segment opening on a dot"))
+		case m[1] != t.Namespace:
+			errs = append(errs, field.Invalid(in.Child("credentialPath"), f.CredentialPath, "the account is one of the target's own namespace "+t.Namespace))
+		}
+	}
 	return errs
 }
 
@@ -153,12 +205,21 @@ func (web) Validate(t *accessv1.AccessTarget) field.ErrorList {
 // or its loopback: what keeps a page from the agent's and the controller's
 // ports is the browser's proxy rule and the host rules. Its managed policy
 // (images/browser/session.json) turns off downloads, the developer tools,
-// printing, the password manager and the file and internal pages.
+// printing, the password manager and the file and internal pages; xinit starts
+// the image's launcher, which writes that policy into the pod's /tmp, where the
+// image links Chromium's managed policy folder, and starts Chromium. No
+// argument opens a debugging port.
 //
-// The pod's mount holds one object, the accessor of its own token, which the
-// mount provider needs (a mount class names at least one object); the agent
-// reports none, and the login ends with its ttl (10 minutes at most). A grant
-// names no account.
+// The pod's mount holds the accessor of its own token, which the mount
+// provider needs (a mount class names at least one object); the agent reports
+// none, and the login ends with its ttl (10 minutes at most). A grant names no
+// account. A target with a sign-in adds the two values of its account
+// (web-username, web-password), which the agent alone mounts: the launcher
+// then starts Chromium with its protocol pipe and the policy without the
+// developer tools' key, and offers the pipe on one socket of /tmp, which the
+// agent mounts read-only at FillMount. The agent fills the form over it, the
+// launcher puts the key back and closes the pipe for good, and only then is
+// the session ready, so guacd records none of the fill.
 func (k web) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod, env Env) (Plan, error) {
 	if errs := k.Validate(t); len(errs) > 0 {
 		return Plan{}, fmt.Errorf("target %s/%s: %w", t.Namespace, t.Name, errs.ToAggregate())
@@ -194,16 +255,29 @@ func (k web) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod
 	if service {
 		egress = append(egress, EgressRule{ToEndpoints: []map[string]map[string]string{{"matchLabels": {"io.kubernetes.pod.namespace": t.Namespace}}}, ToPorts: https})
 	}
-	args := []string{"/usr/lib/chromium/chromium",
+	// The launcher writes the managed policy and starts Chromium with the rest
+	// of the list; with -fill it also holds Chromium's protocol pipe for the
+	// one sign-in (launcher.Run).
+	args := []string{webLauncher, "-socket=/tmp/" + webSocket, "-policy=/etc/access-browser/session.json", "-managed=/tmp/policies"}
+	objects := []Object{{Name: "web-accessor", Path: "auth/token/lookup-self", Method: "GET", Key: "accessor"}}
+	var fill *Fill
+	if f := w.SignIn; f != nil {
+		args = append(args, "-fill")
+		objects = append(objects, Object{Name: "web-username", Path: f.CredentialPath, Method: "GET", Key: "username"},
+			Object{Name: "web-password", Path: f.CredentialPath, Method: "GET", Key: "password"})
+		fill = &Fill{UsernameSelector: f.UsernameSelector, PasswordSelector: f.PasswordSelector, SubmitSelector: f.SubmitSelector,
+			SuccessSelector: f.SuccessSelector, UsernameFile: "web-username", PasswordFile: "web-password", Socket: FillMount + "/" + webSocket}
+	}
+	args = append(args, "/usr/lib/chromium/chromium",
 		"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-quic", "--disable-background-networking",
 		"--kiosk", "--no-first-run", "--no-default-browser-check",
-		"--window-position=0,0", "--window-size=" + webWidth + "," + webHeight,
+		"--window-position=0,0", "--window-size="+webWidth+","+webHeight,
 		"--user-data-dir=/tmp/browser", "--disk-cache-size=67108864",
-		"--host-resolver-rules=" + strings.Join(resolve, " , "),
-		"--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=" + strings.Join(bypass, ";"),
+		"--host-resolver-rules="+strings.Join(resolve, " , "),
+		"--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list="+strings.Join(bypass, ";"),
 		w.URL,
 		"--", "/usr/bin/Xvnc", ":0", "-rfbport", "5900", "-localhost", "-SecurityTypes", "None", "-nolisten", "tcp",
-		"-geometry", webWidth + "x" + webHeight, "-depth", "24"}
+		"-geometry", webWidth+"x"+webHeight, "-depth", "24")
 	browser := corev1.Container{Name: "browser", Image: env.Images["browser"], Command: []string{"/usr/bin/xinit"}, Args: args,
 		Env: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}, {Name: "XDG_CACHE_HOME", Value: "/tmp/.cache"}},
 		Resources: corev1.ResourceRequirements{
@@ -213,11 +287,12 @@ func (k web) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod
 	return Plan{
 		PodNamespace: t.Namespace,
 		RoleName:     "access-session",
-		Objects:      []Object{{Name: "web-accessor", Path: "auth/token/lookup-self", Method: "GET", Key: "accessor"}},
+		Objects:      objects,
 		Protocol:     "vnc",
 		Params:       map[string]string{"hostname": "127.0.0.1", "port": "5900"},
 		ParamFiles:   map[string]string{},
 		Extra:        []corev1.Container{browser},
 		Egress:       egress,
+		Fill:         fill,
 	}, nil
 }

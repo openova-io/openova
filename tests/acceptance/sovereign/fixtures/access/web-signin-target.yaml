@@ -1,0 +1,114 @@
+# Fixture of check ACC-G21 (products/catalyst/bootstrap/ui/e2e/gate/access/acc-g21.spec.ts); the check fills in
+# ${NAMESPACE}, ${IMAGE} (a socat image), ${URL} and ${HOST} (the sign-in page and its host) and applies the part
+# site, when it uses the site of the namespace, before the part target.
+#
+# The target is of kind web with a sign-in: the session agent fills the two fields that the selectors name with
+# the two values at credentialPath (a value of the target's namespace in OpenBao, which the check writes, keys
+# username and password), clicks the submit selector and waits for the success selector. The sign-in page is a
+# form with the fields #username and #password and the button #submit that shows #signed-in once it is sent.
+#
+# The site of the namespace, acc-g21-site, is a listener on 443 that logs every connection and serves no page: the
+# session's browser trusts the public authorities alone, so no page inside the cluster renders and the fill cannot
+# find its fields. A pass needs the sign-in page above on a host with a certificate of a public authority, which
+# the validation phase provides (the check's ACC_G21_SITE); without it the check uses this site and fails at the
+# sign-in.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: acc-g21-site
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g21-site
+    acc-g21/site: "true"
+    acc-g21/part: site
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+    sysctls:
+      - {name: net.ipv4.ip_unprivileged_port_start, value: "0"}
+  containers:
+    - name: site
+      image: ${IMAGE}
+      command: [socat, -d, -d, -u, "TCP-LISTEN:443,fork,reuseaddr", "OPEN:/dev/null"]
+      ports:
+        - {name: https, containerPort: 443, protocol: TCP}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      readinessProbe:
+        tcpSocket: {port: 443}
+        periodSeconds: 5
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acc-g21-site
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g21-site
+    acc-g21/part: site
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: acc-g21-site
+  ports:
+    - {name: https, port: 443, targetPort: 443, protocol: TCP}
+---
+# Ingress alone: the session pods into the site on 443.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g21-site-from-session
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g21/part: site
+spec:
+  endpointSelector:
+    matchLabels:
+      acc-g21/site: "true"
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            access.openova.io/session: "true"
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: g21-web
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g21/part: target
+spec:
+  kind: web
+  displayName: Gate check ACC-G21
+  web:
+    url: ${URL}
+    allowedHosts:
+      - ${HOST}
+    signIn:
+      usernameSelector: "#username"
+      passwordSelector: "#password"
+      submitSelector: "#submit"
+      successSelector: "#signed-in"
+      credentialPath: mounted/data/${NAMESPACE}/shared/acc-g21/signin
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 1h
+    recording:
+      keystrokes: true
+      retentionDays: 1

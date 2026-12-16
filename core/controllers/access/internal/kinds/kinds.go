@@ -79,7 +79,26 @@ type Plan struct {
 	Terminal                         bool
 	Extra                            []corev1.Container // beside guacd and agent; none for kind pod
 	Egress                           []EgressRule       // the kind's rules of the session's policy
+	Fill                             *Fill              // a web target's sign-in; nil for every other session
 }
+
+// Fill is the sign-in the agent runs before it reports a session of kind web
+// ready (ACC-212): the page's fields by their selectors, the two files of the
+// mount that hold the account, and the browser launcher's socket as the agent
+// sees it, under FillMount. It holds no secret.
+type Fill struct {
+	UsernameSelector string `json:"usernameSelector"`
+	PasswordSelector string `json:"passwordSelector"`
+	SubmitSelector   string `json:"submitSelector"`
+	SuccessSelector  string `json:"successSelector"` // "" when the target names none
+	UsernameFile     string `json:"usernameFile"`
+	PasswordFile     string `json:"passwordFile"`
+	Socket           string `json:"socket"`
+}
+
+// FillMount is where the agent of a session with a Fill mounts the pod's
+// memory /tmp, read-only, to reach the launcher's socket.
+const FillMount = "/run/browser"
 
 // HostPod is the pod a session of kind pod enters, resolved by the controller.
 type HostPod struct{ Name, Container string }
@@ -136,6 +155,7 @@ type Config struct {
 	Ingest       string                   `json:"ingest"`
 	ChunkBytes   int                      `json:"chunkBytes"`
 	ChunkSeconds int                      `json:"chunkSeconds"`
+	Fill         *Fill                    `json:"fill,omitempty"`
 }
 
 // Policy is the session's own CiliumNetworkPolicy: it selects the session's
@@ -183,7 +203,7 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 	}
 	cfg, _ := json.Marshal(Config{Schema: "openova.io/access-session-config/v1", SessionUID: string(s.UID), Kind: kind, Subject: s.Spec.Subject.Email,
 		Protocol: p.Protocol, Params: p.Params, ParamFiles: p.ParamFiles, Controls: s.Spec.Controls, Terminal: p.Terminal, Ingest: env.Ingest,
-		ChunkBytes: ChunkBytes, ChunkSeconds: ChunkSeconds})
+		ChunkBytes: ChunkBytes, ChunkSeconds: ChunkSeconds, Fill: p.Fill})
 	no, yes, user, grace := false, true, int64(10001), int64(20)
 	deadline := int64(s.Spec.NotAfter.Sub(now).Seconds()) + 60
 	hardened := &corev1.SecurityContext{AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
@@ -194,6 +214,12 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 	mount := func(name, path string, ro bool) corev1.VolumeMount {
 		return corev1.VolumeMount{Name: name, MountPath: path, ReadOnly: ro}
 	}
+	agentMounts := []corev1.VolumeMount{mount("rec", "/rec", true), mount("creds", MountDir, true), mount("config", "/etc/access", true)}
+	if p.Fill != nil {
+		// The launcher's socket lies in the browser's /tmp; connecting to a
+		// socket needs no write to the mount.
+		agentMounts = append(agentMounts, mount("tmp", FillMount, true))
+	}
 	// The kubelet starts a pod's containers one at a time in this order, each
 	// after its image is pulled: what the agent waits for before it reports
 	// ready (the Extra containers, then guacd) comes before the agent.
@@ -202,7 +228,7 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 			Env: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}}, Resources: res("50m", "64Mi", "512Mi"),
 			VolumeMounts: []corev1.VolumeMount{mount("rec", "/rec", false), mount("tmp", "/tmp", false)}},
 		corev1.Container{Name: "agent", Image: env.Images["agent"], Ports: []corev1.ContainerPort{{Name: "tunnel", ContainerPort: 8443, Protocol: corev1.ProtocolTCP}},
-			Resources: res("10m", "32Mi", "128Mi"), VolumeMounts: []corev1.VolumeMount{mount("rec", "/rec", true), mount("creds", MountDir, true), mount("config", "/etc/access", true)}},
+			Resources: res("10m", "32Mi", "128Mi"), VolumeMounts: agentMounts},
 	)
 	for i := range containers {
 		containers[i].SecurityContext = hardened

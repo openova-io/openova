@@ -26,10 +26,19 @@
 // that does not means the browser ended (out of memory, or closed by the
 // user): the session ends with the reason browser-ended.
 //
+// A web target with a sign-in (ACC-212) adds a step before ready: the agent
+// reads the two values from its mounted credential files, fills the target's
+// form over the browser launcher's socket (package webfill) and has the
+// launcher close the browser's pipe, then asks the display again. It posts
+// ready only after the launcher answered that the pipe is closed, and it
+// refuses every tunnel until then, so guacd attaches after the fill and no
+// keystroke of it is in the recording. A fill that fails ends the session
+// with the reason sign-in-failed.
+//
 // It reads no service-account token and opens no connection but to guacd, to
 // PgBouncer, to the tool and to the display on the loopback address, to the
-// controller's internal port and on its own listener. It never logs a
-// parameter value.
+// launcher's socket, to the controller's internal port and on its own
+// listener. It never logs a parameter value or a value of the sign-in.
 package main
 
 import (
@@ -42,8 +51,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -52,6 +63,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/handshake"
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/relay"
 	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/shipper"
+	"github.com/openova-io/openova/core/cmd/access-session-agent/internal/webfill"
 )
 
 // exitConfig is the exit code of a configuration that is missing or not valid
@@ -63,12 +75,14 @@ const exitConfig = 78
 const operator = "operator"
 
 // The end reasons of a session of kind database whose db-proxy or tool
-// container ended, of a session of kind web whose browser ended, and of a
-// session whose containers did not all accept within the start bound.
+// container ended, of a session of kind web whose browser ended or whose
+// sign-in failed, and of a session whose containers did not all accept within
+// the start bound.
 const (
 	poolerEnded  = "pooler-ended"
 	toolEnded    = "tool-ended"
 	browserEnded = "browser-ended"
+	signInFailed = "sign-in-failed"
 	startFailed  = "start-failed"
 )
 
@@ -97,8 +111,11 @@ type options struct {
 	// after is the clock of the start's waits and of the watch: time.After,
 	// and in the tests a clock the test advances.
 	after func(time.Duration) <-chan time.Time
-	used  func() (float64, error)
-	log   *slog.Logger
+	// fill fills the sign-in of a web target over the launcher's socket:
+	// webfill.Run, and in the tests a fake.
+	fill func(context.Context, webfill.Fill) error
+	used func() (float64, error)
+	log  *slog.Logger
 }
 
 func main() {
@@ -109,12 +126,17 @@ func main() {
 		log.Error("listen on 8443", "error", err)
 		os.Exit(1)
 	}
-	code := run(ctx, options{config: config.Path, guacd: "127.0.0.1:4822", rec: handshake.RecPath, creds: "/var/run/secrets/openova",
-		pooler: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ListenPort), tool: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ToolPort),
-		display: "127.0.0.1:5900", listeners: lns, pause: 500 * time.Millisecond, giveUp: 30 * time.Second, settle: 500 * time.Millisecond, start: time.Minute, after: time.After,
-		used: shipper.VolumeUsed(handshake.RecPath), log: log})
+	code := run(ctx, production(lns, log))
 	stop()
 	os.Exit(code)
+}
+
+// production is the options of the agent in a session pod.
+func production(lns []net.Listener, log *slog.Logger) options {
+	return options{config: config.Path, guacd: "127.0.0.1:4822", rec: handshake.RecPath, creds: "/var/run/secrets/openova",
+		pooler: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ListenPort), tool: net.JoinHostPort(dbproxy.ListenAddr, dbproxy.ToolPort),
+		display: "127.0.0.1:5900", listeners: lns, pause: 500 * time.Millisecond, giveUp: 30 * time.Second, settle: 500 * time.Millisecond, start: time.Minute, after: time.After,
+		fill: webfill.Run, used: shipper.VolumeUsed(handshake.RecPath), log: log}
 }
 
 // podListeners listens on port of each address of the pod but loopback and
@@ -173,8 +195,12 @@ func run(ctx context.Context, o options) int {
 	}
 	var mu sync.Mutex
 	var current *shipper.Connection
+	// filling holds every tunnel off until the sign-in of a web target ended:
+	// guacd attaches to the display only after the fill.
+	var filling atomic.Bool
+	filling.Store(cfg.Fill != nil)
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
-	srv := &relay.Server{Config: cfg, CredDir: o.creds, Now: time.Now, Log: o.log,
+	srv := &relay.Server{Config: cfg, CredDir: o.creds, Now: time.Now, Log: o.log, Held: filling.Load,
 		Dial: func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", o.guacd) },
 		Begin: func(n int) {
 			if !cfg.Recording() {
@@ -221,6 +247,13 @@ func run(ctx context.Context, o options) int {
 			if err := start(ctx, work, o, dialer, srv.Dial, end); err != nil {
 				end(shipper.Failure{Reason: startFailed, Err: err})
 				return
+			}
+			if cfg.Kind == "web" && cfg.Fill != nil {
+				if err := signIn(work, o, dialer, cfg.Fill); err != nil {
+					end(shipper.Failure{Reason: signInFailed, Err: err})
+					return
+				}
+				filling.Store(false)
 			}
 		default:
 			if err := waitForGuacd(work, o.after, srv.Dial); err != nil {
@@ -333,6 +366,31 @@ func shows(ctx, work context.Context, o options, dialer *net.Dialer, guacd func(
 		return fmt.Errorf("guacd does not accept within %s: %w", o.start, err)
 	}
 	return nil
+}
+
+// signIn fills the sign-in of a session of kind web: it reads the two values
+// from the credential files the agent mounts, has o.fill fill the form over
+// the launcher's socket and close the browser's pipe, then asks the display
+// again, since the browser must live on after its pipe closed. An error names
+// the step, never a value.
+func signIn(ctx context.Context, o options, dialer *net.Dialer, f *config.Fill) error {
+	name, err := webfill.Value(filepath.Join(o.creds, f.UsernameFile))
+	if err != nil {
+		return err
+	}
+	second, err := webfill.Value(filepath.Join(o.creds, f.PasswordFile))
+	if err != nil {
+		return err
+	}
+	if err := o.fill(ctx, webfill.Fill{Socket: f.Socket, UsernameSelector: f.UsernameSelector, PasswordSelector: f.PasswordSelector,
+		SubmitSelector: f.SubmitSelector, SuccessSelector: f.SuccessSelector, Username: name, Password: second, After: o.after}); err != nil {
+		return err
+	}
+	c, err := answers(ctx, dialer, o.display, o.after)
+	if err != nil {
+		return fmt.Errorf("the display does not answer after the sign-in: %w", err)
+	}
+	return c.Close()
 }
 
 // answers opens a connection to the display at addr and returns it once the

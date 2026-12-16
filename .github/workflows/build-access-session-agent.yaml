@@ -34,6 +34,20 @@ name: Build access-session-agent
 # runs a renderer with every switch of the plan. On main the job
 # build pushes, signs and attests it and writes its digest into
 # access.session.images.browser (ACCESS_IMAGE_BROWSER of the controller).
+#
+# The image's launcher (ACC-212, internal/launcher) offers the browser's
+# --remote-debugging-pipe once, on a unix socket in the browser's /tmp, for the
+# sign-in fill of a target with signIn. The job images proves the fill once
+# against the real browser: the plan's arguments for a sign-in with the
+# target's address replaced by a page of one form, and the test TestProof of
+# internal/webfill, as user 10001 in a second container that mounts the
+# browser's /tmp as the agent does, fills the form with two values holding
+# quotes and markup. The step fails unless the page received the values as
+# they are, the socket is gone, the policy closed the developer tools, the
+# launcher answered that the filled page can no longer be reached over the
+# pipe (within its 26 s), the browser still runs and its log holds neither
+# value. The step prints the launcher's page probe, one line per probe cycle
+# of the first 5 s after the policy, whatever the outcome.
 
 on:
   push:
@@ -44,6 +58,7 @@ on:
   pull_request:
     paths:
       - 'core/cmd/access-session-agent/**'
+      - 'core/controllers/access/internal/kinds/kinds.go'
       - 'core/controllers/access/internal/kinds/web.go'
       - 'core/controllers/access/internal/kinds/web_test.go'
       - '.github/workflows/build-access-session-agent.yaml'
@@ -215,6 +230,76 @@ jobs:
           for a in "${plan[@]:1}"; do
             case "${a}" in --*=*|--kiosk|--no-sandbox) grep -qF -- "${a}" <<< "${procs}" || fail "the browser runs without the plan's ${a}" ;; esac
           done
+      # The sign-in fill through the launcher, once against the real browser.
+      # TestBrowserArgs with ACCESS_WEB_SIGNIN and ACCESS_WEB_PROOF writes the
+      # plan's arguments for a target with signIn, with the address replaced by
+      # a data: page of one form whose button removes the form only when its
+      # two fields hold the two values, and writes the values into the files
+      # username and password. As in a session pod, the browser's /tmp is a
+      # volume the agent's container mounts at /run/browser: a named volume,
+      # since a bind mount would be read on the host. The test binary of
+      # internal/webfill (static) and the two files are copied into the second
+      # container, which runs TestProof as user 10001 in the browser's network
+      # namespace: the fill must succeed (the success selector #ok shown), then the
+      # launcher must answer that the filled page is unreachable over the pipe
+      # (its attach to the page, or the evaluate of 1 over the session, refused
+      # or unanswered for 3 s in a row), the socket be gone, the policy hold
+      # DeveloperToolsAvailability 2 and the display still greet. The step
+      # prints the launcher's probe lines (attach and evaluate of each probe
+      # cycle of the first 5 s) on success and on failure, then checks that the
+      # launcher logged the page unreachable, that the browser still runs, that
+      # it was started with the pipe and no debugging port, and that its log
+      # holds neither value. The waits are the test's and the launcher's bounds.
+      - name: Fill a sign-in through the launcher in the real browser
+        env:
+          PROBE_IMAGE: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+        run: |
+          set -euo pipefail
+          proof="${RUNNER_TEMP}/fill-proof"
+          mkdir -m 0755 "${proof}"
+          ACCESS_WEB_ARGS="${RUNNER_TEMP}/browser-fill-args" ACCESS_WEB_URL=https://example.com ACCESS_WEB_HOSTS=example.com \
+            ACCESS_WEB_SIGNIN=1 ACCESS_WEB_PROOF="${proof}" \
+            go -C core/controllers test -count=1 -run '^TestBrowserArgs$' ./access/internal/kinds/
+          CGO_ENABLED=0 go -C core/cmd/access-session-agent test -c -o "${proof}/webfill.test" ./internal/webfill/
+          mapfile -t plan < "${RUNNER_TEMP}/browser-fill-args"
+          [ "${plan[0]}" = /usr/bin/xinit ] || { echo "::error::the plan's command is '${plan[0]}'"; exit 1; }
+          grep -qx -- -fill "${RUNNER_TEMP}/browser-fill-args" || { echo "::error::the plan of a sign-in does not start the launcher with -fill"; exit 1; }
+          browser="browser-fill-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          agent="agent-fill-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          volume="browser-tmp-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm_all() {
+            docker rm -f -v "${agent}" "${browser}" > /dev/null 2>&1 || true
+            docker volume rm "${volume}" > /dev/null 2>&1 || true
+          }
+          rm_all
+          trap rm_all EXIT
+          docker volume create "${volume}" > /dev/null
+          docker run -d --name "${browser}" --network none --user 10001:10001 --read-only -v "${volume}:/tmp" \
+            --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -e XDG_CACHE_HOME=/tmp/.cache \
+            access-browser:check "${plan[@]}" > /dev/null
+          probes() {
+            echo "the launcher's page probe:"
+            docker logs "${browser}" 2>&1 | grep -E 'page probe|detached its target|the page is unreachable|the pipe is closed|the sign-in fill failed' || true
+          }
+          fail() { docker logs "${browser}" 2>&1 | tail -n 50 || true; probes; echo "::error::$1"; exit 1; }
+          docker create --name "${agent}" --network "container:${browser}" --user 10001:10001 -v "${volume}:/run/browser:ro" \
+            --cap-drop ALL --security-opt no-new-privileges -e ACCESS_FILL_PROOF=/proof \
+            "${PROBE_IMAGE}" /proof/webfill.test -test.run '^TestProof$' -test.count=1 -test.v > /dev/null
+          docker cp "${proof}/." "${agent}:/proof"
+          docker start -a "${agent}" || fail "the sign-in fill through the launcher failed"
+          probes
+          docker logs "${browser}" > "${RUNNER_TEMP}/browser-fill-log" 2>&1
+          grep -qF 'the page is unreachable' "${RUNNER_TEMP}/browser-fill-log" || fail "the launcher did not log the page unreachable"
+          [ "$(docker inspect -f '{{.State.Running}}' "${browser}")" = true ] || fail "the browser container ended after the fill"
+          procs="$(docker top "${browser}" -o pid,args)"
+          # The launcher's and xinit's arguments name Chromium too: the browser's own process is the line it heads.
+          grep -qE -- '^ *[0-9]+ +/usr/lib/chromium/chromium .*--remote-debugging-pipe' <<< "${procs}" || fail "Chromium does not run with the pipe after the fill: ${procs}"
+          grep -qF -- --type=renderer <<< "${procs}" || fail "Chromium runs no renderer after the fill: ${procs}"
+          if grep -qF -e --remote-debugging-port -e --remote-allow-origins <<< "${procs}"; then fail "Chromium runs with a debugging port"; fi
+          docker logs "${browser}" > "${RUNNER_TEMP}/browser-fill-log" 2>&1
+          if grep -qF -f "${proof}/username" -f "${proof}/password" "${RUNNER_TEMP}/browser-fill-log"; then
+            echo "::error::the browser container's log holds a value of the sign-in"; exit 1
+          fi
 
   build:
     needs: [test, images]

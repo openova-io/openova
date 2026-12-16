@@ -101,8 +101,28 @@ type AccessTargetSpec struct {
 // reach. The page is an https address on one of the allowed hosts, and the
 // session's pod reaches those hosts on port 443 and no other host.
 type WebTarget struct {
-	URL          string   `json:"url"`
-	AllowedHosts []string `json:"allowedHosts"`
+	URL          string     `json:"url"`
+	AllowedHosts []string   `json:"allowedHosts"`
+	SignIn       *WebSignIn `json:"signIn,omitempty"`
+}
+
+// WebSignIn fills the sign-in form of the page before the user attaches: the
+// session's agent sets the field of UsernameSelector and the field of
+// PasswordSelector to the username and password of the OpenBao entry at
+// CredentialPath, presses SubmitSelector and waits until SuccessSelector
+// appears or, when SuccessSelector is unset, until the password field is
+// gone. The browser never holds the credential: the values pass from the
+// agent's own mount into the page. CredentialPath is an entry of the
+// target's namespace that the session's account may read:
+// mounted/data/<namespace>/shared/... or
+// mounted/data/<namespace>/sa/access-session/..., holding the keys username
+// and password.
+type WebSignIn struct {
+	UsernameSelector string `json:"usernameSelector"`
+	PasswordSelector string `json:"passwordSelector"`
+	SubmitSelector   string `json:"submitSelector"`
+	SuccessSelector  string `json:"successSelector,omitempty"`
+	CredentialPath   string `json:"credentialPath"`
 }
 
 // RDPTarget names a Windows machine, its directory domain and the directory
@@ -490,6 +510,10 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 	if in.Spec.Web != nil {
 		w := *in.Spec.Web
 		w.AllowedHosts = slices.Clone(w.AllowedHosts)
+		if w.SignIn != nil {
+			f := *w.SignIn
+			w.SignIn = &f
+		}
 		out.Spec.Web = &w
 	}
 	if r := in.Spec.Policy.Approval.Required; r != nil {
@@ -607,6 +631,10 @@ const (
 	// EndBrowserEnded: the agent of a session of kind web saw its display
 	// stop answering, the browser's process having ended (ACC-211).
 	EndBrowserEnded = "browser-ended"
+	// EndSignInFailed: the agent of a session of kind web with signIn could
+	// not fill the sign-in form, or the browser stayed open to the protocol
+	// after it (ACC-212); the session was never ready.
+	EndSignInFailed = "sign-in-failed"
 
 	ConditionIssued = "CredentialIssued"
 )
@@ -614,7 +642,7 @@ const (
 // EndReasons are the values of status.endReason.
 var EndReasons = []string{"user", "idle", "expired", "grant-suspended", "grant-deleted", "operator", "review",
 	"recording-failed", "recording-volume-full", "start-failed", "pod-failed", "credential-expired",
-	"target-deleted", "break-glass-withdrawn", "not-in-grant", "pooler-ended", "tool-ended", "browser-ended"}
+	"target-deleted", "break-glass-withdrawn", "not-in-grant", "pooler-ended", "tool-ended", "browser-ended", "sign-in-failed"}
 
 // AccessSession is one person's session on a target, under a grant. It lives
 // in the namespace of its target; only the access controller writes it.

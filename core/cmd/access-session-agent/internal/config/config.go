@@ -17,6 +17,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -56,7 +58,39 @@ type Controls struct {
 	ClipboardPaste bool `json:"clipboardPaste"`
 }
 
-// Config is the agent's configuration. Every field is required.
+// Fill is the sign-in a session of kind web fills before it is ready
+// (ACC-212): the selectors of the target's form, the files under the
+// credential directory that hold the two values, and the launcher's socket.
+// SuccessSelector is "" when the target names none.
+type Fill struct {
+	UsernameSelector string `json:"usernameSelector"`
+	PasswordSelector string `json:"passwordSelector"`
+	SubmitSelector   string `json:"submitSelector"`
+	SuccessSelector  string `json:"successSelector"`
+	UsernameFile     string `json:"usernameFile"`
+	PasswordFile     string `json:"passwordFile"`
+	Socket           string `json:"socket"`
+}
+
+// MaxText is the longest selector, in characters, the configuration may hold.
+const MaxText = 512
+
+// Text says why s is not a selector or value the agent hands to a page: ""
+// when it is one. It holds 1 to limit characters and no control character.
+func Text(s string, limit int) string {
+	switch {
+	case s == "":
+		return "is empty"
+	case utf8.RuneCountInString(s) > limit:
+		return fmt.Sprintf("is longer than %d characters", limit)
+	case strings.IndexFunc(s, unicode.IsControl) >= 0:
+		return "holds a control character"
+	}
+	return ""
+}
+
+// Config is the agent's configuration. Every field is required but fill,
+// which only a session of kind web whose target signs in has.
 type Config struct {
 	Schema       string            `json:"schema"`
 	SessionUID   string            `json:"sessionUID"`
@@ -70,6 +104,7 @@ type Config struct {
 	Ingest       string            `json:"ingest"`
 	ChunkBytes   int               `json:"chunkBytes"`
 	ChunkSeconds int               `json:"chunkSeconds"`
+	Fill         *Fill             `json:"fill,omitempty"`
 }
 
 // Recording says whether the session is recorded: chunkBytes 0 switches the
@@ -118,8 +153,20 @@ func strict(b []byte, out any, keys ...string) error {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("the configuration has text after its object")
 	}
+	fill, hasFill := top["fill"]
+	delete(top, "fill")
 	if err := exact("", top, keys); err != nil {
 		return err
+	}
+	if hasFill {
+		var f map[string]json.RawMessage
+		if err := json.Unmarshal(fill, &f); err != nil || f == nil {
+			return errors.New("fill is not an object")
+		}
+		if err := exact("fill.", f, []string{"usernameSelector", "passwordSelector", "submitSelector", "successSelector",
+			"usernameFile", "passwordFile", "socket"}); err != nil {
+			return err
+		}
 	}
 	var controls map[string]json.RawMessage
 	if err := json.Unmarshal(top["controls"], &controls); err != nil {
@@ -198,6 +245,23 @@ func (c *Config) check() error {
 	}
 	if c.ChunkSeconds < 0 || c.ChunkSeconds > 3600 || (c.ChunkBytes > 0 && c.ChunkSeconds == 0) {
 		bad("chunkSeconds %d is not between 0 and 3600, or is 0 while chunkBytes is not", c.ChunkSeconds)
+	}
+	if f := c.Fill; f != nil {
+		if c.Kind != "web" {
+			bad("fill is set for a session of kind %q, not web", c.Kind)
+		}
+		for _, s := range []struct{ what, v string }{{"usernameSelector", f.UsernameSelector},
+			{"passwordSelector", f.PasswordSelector}, {"submitSelector", f.SubmitSelector}, {"successSelector", f.SuccessSelector}} {
+			if why := Text(s.v, MaxText); why != "" && (s.what != "successSelector" || s.v != "") {
+				bad("fill.%s %s", s.what, why)
+			}
+		}
+		if !nameRE.MatchString(f.UsernameFile) || !nameRE.MatchString(f.PasswordFile) || f.UsernameFile == f.PasswordFile {
+			bad("fill names the files %q and %q, which are not two plain file names", f.UsernameFile, f.PasswordFile)
+		}
+		if !filepath.IsAbs(f.Socket) || filepath.Clean(f.Socket) != f.Socket || len(f.Socket) > 100 {
+			bad("fill.socket %q is not a clean absolute path of a socket", f.Socket)
+		}
 	}
 	return errors.Join(errs...)
 }

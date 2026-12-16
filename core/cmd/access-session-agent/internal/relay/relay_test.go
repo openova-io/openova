@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,6 +143,33 @@ func TestTunnelRefusesBeforeGuacd(t *testing.T) {
 	}
 	if n := g.count(); n != 0 {
 		t.Fatalf("guacd got %d connections from refused tunnels", n)
+	}
+}
+
+// TestTunnelRefusedWhileTheFillRuns: while Held says the sign-in fill runs,
+// a tunnel gets 503 and guacd is never dialled, so no key a user types and no
+// frame of the fill reaches the recording; once it ended the tunnel opens.
+func TestTunnelRefusedWhileTheFillRuns(t *testing.T) {
+	g := newFakeGuacd(t, "5.ready,4.$abc;")
+	s, h, begun, _ := server(t, g)
+	var held atomic.Bool
+	held.Store(true)
+	s.Held = held.Load
+	_, resp, err := dial(t, h, query, uid)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a tunnel during the fill: got %v, %v, want 503", resp, err)
+	}
+	if n := g.count(); n != 0 {
+		t.Fatalf("guacd got %d connections during the fill", n)
+	}
+	held.Store(false)
+	ws, _, err := dial(t, h, query, uid)
+	if err != nil {
+		t.Fatalf("a tunnel after the fill: %v", err)
+	}
+	defer func() { _ = ws.Close() }()
+	if n := wait(t, begun); n != 1 {
+		t.Fatalf("the first admitted tunnel is connection %d, want 1", n)
 	}
 }
 
