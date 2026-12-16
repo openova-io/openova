@@ -44803,7 +44803,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-320, INF-440, INF-450]
-  after: []
+  after: [FND-011]
   touches:
   - docs/contracts/C9-mutating-routes.yaml
   - docs/ledger/gates.yaml
@@ -44834,7 +44834,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 22
+    lines: 3200
   repeatable: false
   ticket_rev: 1
   dropped: false
