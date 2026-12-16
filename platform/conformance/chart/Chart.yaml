@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-conformance
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 description: |
   The Sovereign runs the conformance suite on itself: one bounded Job of the

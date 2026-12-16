@@ -904,7 +904,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.0
+  version: 0.1.1
   card:
     title: Conformance
     summary: The Sovereign runs the conformance suite on itself after each install and each release, and writes the report that gate check FND-G15 reads.
@@ -919,7 +919,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-conformance
-    version: 0.1.0
+    version: 0.1.1
   topology:
     supported: [singleton]
     defaults:
