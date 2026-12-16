@@ -48935,6 +48935,8 @@ packages:
   - tests/acceptance/sovereign/fixtures/access/**
   - products/catalyst/bootstrap/ui/e2e/gate/access/**
   - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
+  - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/session_pods_test.go
+  - core/cmd/cert-manager-dynadot-webhook/accesssessionpods/testdata/**
   resources: []
   flips: [ACC-G21]
   implements: []
@@ -48945,8 +48947,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 32
-    lines: 2800
+    files: 38
+    lines: 4200
   repeatable: false
   ticket_rev: 0
   dropped: false
