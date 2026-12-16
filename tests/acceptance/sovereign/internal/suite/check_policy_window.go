@@ -46,7 +46,9 @@ const (
 // policyWindowEnforced are the policies of the chart whose default is
 // enforce: the ones whose values block sets action Enforce, which the window
 // holds at audit, and the two whose template denies outside the window too
-// (forbid-local-path-storage, forbid-nodeport-service).
+// (forbid-local-path-storage, forbid-nodeport-service). cosign-verified reads
+// its own switch, imageVerification, and enforces only when its action is
+// Deny; the default is Audit, so it is not listed.
 // TestPolicyWindowEnforcedIsTheChartsList ties the list to the chart.
 var policyWindowEnforced = []string{
 	"cilium-l7-mtls", "flux-managed", "forbid-local-path-storage", "forbid-nodeport-service", "harbor-proxy-pull",
