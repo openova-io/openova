@@ -46409,12 +46409,16 @@ packages:
   depends_on: [MIG-128]
   after: [FND-011]
   touches:
+  - products/vm-migration/chart/templates/deployment.yaml
+  - products/vm-migration/cmd/controller/chart_test.go
+  - products/vm-migration/cmd/controller/config.go
   - products/vm-migration/cmd/controller/internal.go
   - products/vm-migration/cmd/controller/machines.go
   - products/vm-migration/cmd/controller/machines_test.go
   - products/vm-migration/cmd/controller/main.go
   - products/vm-migration/cmd/controller/main_test.go
   - products/vm-migration/cmd/vmcopy/app.go
+  - products/vm-migration/cmd/vmcopy/app_test.go
   - products/vm-migration/cmd/vmcopy/describe.go
   - products/vm-migration/cmd/vmcopy/describe_test.go
   - products/vm-migration/cmd/vmcopy/list_machines.go
@@ -46438,13 +46442,13 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(LineRoundTrip|LineLastWins|LineLongAnswer|LineBad|Plan|AddressOverride|UncheckedInputs|Status|PrimaryCard)$' ./internal/validate/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(LineRoundTrip|LineLastWins|LineLongAnswer|LineLargestAnswer|LineBad|Plan|AddressOverride|UncheckedInputs|Status|PrimaryCard)$' ./internal/validate/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 10 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(ValidatesAPlanAgainstTheFactsOfItsMachines|APlanWithoutAUsableProviderOrMapIsNotValidated|AnAnswerThatIsNoVerdictLeavesThePlanUnknown|AJobOfAnotherObjectIsNotTheAnswer|ReadErrorsAreReturned|PlansOutsideTheNamespaceOrBeingDeletedAreLeftAlone|PlansOfAnObject|AskWithoutAnOwner|PodLogsReadsTheContainerLog|SetupNeedsReaders|CutKeepsWholeRunes)$' ./internal/controller/plan/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 11 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(ValidatesAPlanAgainstTheFactsOfItsMachines|EveryInputOfTheVerdictValidatesASettledPlanAgain|AFailingSourceIsAskedAtMostOnceAnHour|APlanWithoutAUsableProviderOrMapIsNotValidated|AnAnswerThatIsNoVerdictLeavesThePlanUnknown|AJobOfAnotherObjectIsNotTheAnswer|ReadErrorsAreReturned|PlansOutsideTheNamespaceOrBeingDeletedAreLeftAlone|PlansOfAnObject|ThePlanControllerWatchesWhatItsPlansName|AskWithoutAnOwner|PodLogsReadsTheContainerLog|SetupNeedsReaders|CutKeepsWholeRunes)$' ./internal/controller/plan/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 14 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A3
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(MachinesRefusesABadQuery|MachinesOfAProviderThatCannotBeListed|MachinesWaitsForItsJobThenTimesOut|MachinesStopsWaitingWhenTheRequestEnds|MachinesListsTheAnswerOfTheJob|MachinesAnswersAnEmptyList|MachinesRefusesAnAnswerItCannotRead|MachinesAnswersAnInternalErrorWhenTheJobCannotBeRead|MachinesReusesTheJobOfTheSameQuestion|SleepEndsWithTheRequest|SetupManagerAddsTheChecksAndTheInternalServer|RegisterReconcilersAddsTheSourceProviderController|ControllerWatchesSourceProvidersAndTheirJobs|InternalEndpoint)$' ./cmd/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 14 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 CHART_TOOLS_REQUIRED=1 go test -count=1 -v -run '^Test(MachinesRefusesABadQuery|MachinesOfAProviderThatCannotBeListed|MachinesWaitsForItsJobThenTimesOut|MachinesAnswersATimeoutWhenTheRequestEndsDuringARead|MachinesStopsWaitingWhenTheRequestEnds|MachinesListsTheAnswerOfTheJob|MachinesAnswersAnEmptyList|MachinesRefusesAnAnswerItCannotRead|MachinesAnswersAnInternalErrorWhenTheJobCannotBeRead|MachinesReusesTheJobOfTheSameQuestion|SleepEndsWithTheRequest|LoadConfigReadsTheChartEnvironment|LoadConfigTrimsAndTakesTheOpenBaoOverride|LoadConfigRefuses|ChartCarriesTheDatabaseNamePattern|PlanReconcilerAndMachinesTakeTheConfiguration|SetupManagerAddsTheChecksAndTheInternalServer|RegisterReconcilersAddsTheSourceProviderController|ControllerWatchesSourceProvidersAndTheirJobs|InternalEndpoint)$' ./cmd/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 20 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A4
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(DescribePrintsTheFactsOfTheMachinesFound|DescribeFailures|ListMachinesPrintsTheMachinesByName|ListMachinesFailsWhenTheReadIsRefused|DescribeAndListUsageErrors|HelpListsDescribeAndList)$' ./cmd/vmcopy/ && NO_COLOR=1 go test -count=1 -v -run '^TestDiskOfNamesTheCompatibilityOfAMapping$' ./internal/vsphere/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(DescribePrintsTheFactsOfTheMachinesFound|DescribeFailures|ListMachinesPrintsTheMachinesByName|ListMachinesFailsWhenTheReadIsRefused|DescribeAndListUsageErrors|HelpListsDescribeAndList|RunNeedsItsWriters)$' ./cmd/vmcopy/ && NO_COLOR=1 go test -count=1 -v -run '^Test(DiskOfNamesTheCompatibilityOfAMapping|Pick)$' ./internal/vsphere/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -46452,7 +46456,7 @@ packages:
     files: 30
     lines: 4600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A plan is validated against the facts of its machines and carries, per machine, exactly the concerns of the closed list.
 - id: MIG-123
