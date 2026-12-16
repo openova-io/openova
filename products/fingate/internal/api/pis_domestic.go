@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -39,8 +41,164 @@ const (
 // maxBody is the largest request body a payment operation reads.
 const maxBody = 1 << 20
 
-// paymentKey is the key of the one operation whose call may repeat after its consent is consumed.
+// paymentKey is the key of the domestic payment operation. The payment operation of each kind is
+// the one call of the kind that may repeat after its consent is consumed.
 const paymentKey = "payment-initiation POST /domestic-payments"
+
+// paymentKind is what tells the domestic payments, the domestic scheduled payments and the
+// domestic standing orders apart; the operations of the three kinds share one code path.
+//
+// A call is refused in this order, and the first refusal is the answer: the token by rules T1 to
+// T9 (401 or 403); an installation that is not ready (503); the x-idempotency-key (400); a body
+// that cannot be read (400), a key set of the partner that cannot be read or parsed (500) and the
+// partner's signature (400); a body that does not fit the document (400); the checks of a consent
+// request (400). A payment then checks its Data.ConsentId against the token (400), that the
+// consent is the client's and of the kind (400, as a consent that does not exist), that it is
+// authorised (403), its initiation and its risk against the consent (400), a consent paid already
+// (409) and a key used with another body (400). A repeated payment that rule T9 refused gets that
+// refusal before any of these.
+type paymentKind struct {
+	// consentOp and paymentOp are the operations of the idempotency keys, and the prefixes of the
+	// identifiers they create; an identifier with another prefix is not of the kind.
+	consentOp, paymentOp string
+	// consentPath and paymentPath are the paths of the resources in the document.
+	consentPath, paymentPath string
+	// consentNoun and paymentNoun name the resources in a refusal.
+	consentNoun, paymentNoun string
+	// paymentKey is the key of the payment operation of the kind.
+	paymentKey string
+	// consentRequest decodes and checks a consent request, and returns the request as stored.
+	consentRequest func(body []byte) ([]byte, error)
+	// paymentRequest decodes a payment request, and returns its Data.ConsentId and the request as
+	// it is compared with its consent and digested for its idempotency key.
+	paymentRequest func(body []byte) (string, []byte, error)
+	// order is the ledger's order of the payment of a stored consent request, without the
+	// idempotency key, the customer and the debtor account.
+	order func(request []byte) (*ledgerv1.SubmitPaymentRequest, error)
+	// consentAnswer is the document's answer about a consent, with its status code and address.
+	consentAnswer func(c store.Consent, code, self string) (any, error)
+	// paymentAnswer is the document's answer about a payment, with the initiation of its consent
+	// and its address.
+	paymentAnswer func(pay store.Payment, initiation json.RawMessage, self string) (any, error)
+}
+
+// domestic is the kind of the domestic payments.
+var domestic = &paymentKind{
+	consentOp: consentOperation, paymentOp: paymentOperation,
+	consentPath: "/domestic-payment-consents", paymentPath: "/domestic-payments",
+	consentNoun: "payment consent", paymentNoun: "domestic payment", paymentKey: paymentKey,
+	consentRequest: func(body []byte) ([]byte, error) {
+		var req paymentinitiation.OBWriteDomesticConsent4
+		if err := decode(body, &req); err != nil {
+			return nil, err
+		}
+		in := req.Data.Initiation
+		if why := checkInitiation(in.InstructionIdentification, &in.EndToEndIdentification, in.InstructedAmount.Amount,
+			in.InstructedAmount.Currency, in.CreditorAccount.SchemeName, in.CreditorAccount.Identification, in.CreditorAccount.Name); why != "" {
+			return nil, badRequest("%s", why)
+		}
+		return json.Marshal(req)
+	},
+	paymentRequest: paymentRequest(func(req *paymentinitiation.OBWriteDomestic2) string { return req.Data.ConsentId }),
+	order: func(request []byte) (*ledgerv1.SubmitPaymentRequest, error) {
+		var req paymentinitiation.OBWriteDomesticConsent4
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		in := req.Data.Initiation
+		return &ledgerv1.SubmitPaymentRequest{Type: "domestic",
+			Amount:       &ledgerv1.Money{Amount: in.InstructedAmount.Amount, Currency: in.InstructedAmount.Currency},
+			CreditorName: in.CreditorAccount.Name, CreditorSchemeName: in.CreditorAccount.SchemeName,
+			CreditorIdentification: in.CreditorAccount.Identification, EndToEndId: in.EndToEndIdentification,
+			Reference: reference(in.RemittanceInformation)}, nil
+	},
+	consentAnswer: func(c store.Consent, code, self string) (any, error) {
+		var out paymentinitiation.OBWriteDomesticConsentResponse5
+		if err := json.Unmarshal(c.Request, &out); err != nil {
+			return nil, fmt.Errorf("api: stored consent %s: %w", c.ID, err)
+		}
+		out.Data.ConsentId = c.ID
+		out.Data.CreationDateTime = c.CreatedAt
+		out.Data.Status = paymentinitiation.OBWriteDomesticConsentResponse5DataStatus(code)
+		out.Data.StatusUpdateDateTime = c.StateAt
+		out.Links = &paymentinitiation.Links{Self: self}
+		out.Meta = &paymentinitiation.Meta{}
+		return out, nil
+	},
+	paymentAnswer: func(pay store.Payment, initiation json.RawMessage, self string) (any, error) {
+		var out paymentinitiation.OBWriteDomesticResponse5
+		if err := json.Unmarshal(initiation, &out.Data.Initiation); err != nil {
+			return nil, fmt.Errorf("api: stored consent %s: %w", pay.ConsentID, err)
+		}
+		code, ok := paymentCodes[pay.Status]
+		if !ok {
+			return nil, fmt.Errorf("api: payment %s has the status %q", pay.ID, pay.Status)
+		}
+		out.Data.ConsentId = pay.ConsentID
+		out.Data.DomesticPaymentId = pay.ID
+		out.Data.CreationDateTime = pay.CreatedAt
+		out.Data.Status = code
+		out.Data.StatusUpdateDateTime = pay.StatusAt
+		out.Data.StatusReason = statusReason(pay)
+		out.Links = &paymentinitiation.Links{Self: self}
+		out.Meta = &paymentinitiation.Meta{}
+		return out, nil
+	},
+}
+
+// kinds are the kinds of payment the operations implement.
+var kinds = []*paymentKind{domestic, scheduled, standing}
+
+// replays reports whether the operation of key is the payment operation of a kind, the one call
+// of the kind that may repeat after its consent is consumed.
+func replays(key string) bool {
+	return paying(key) != nil
+}
+
+// paying returns the kind whose payment operation is of key, or nil.
+func paying(key string) *paymentKind {
+	for _, k := range kinds {
+		if k.paymentKey == key {
+			return k
+		}
+	}
+	return nil
+}
+
+// anotherKind returns the refusal of rule T9 for a consent that does not exist when the token of a call of kind k
+// carries a consent of another kind, by the prefix of its identifier, or nil. Such a consent answers byte for byte
+// as an unknown one, before the installation, the body or the partner's key set is looked at.
+func anotherKind(ctx context.Context, k *paymentKind) error {
+	id := claimsOf(ctx).ConsentID
+	for _, o := range kinds {
+		if o != k && strings.HasPrefix(id, o.consentOp+"-") {
+			return token.UnknownConsent(id)
+		}
+	}
+	return nil
+}
+
+// paymentRequest is the paymentRequest of a kind whose payment request is T, and consentID reads
+// its Data.ConsentId.
+func paymentRequest[T any](consentID func(*T) string) func([]byte) (string, []byte, error) {
+	return func(body []byte) (string, []byte, error) {
+		var req T
+		if err := decode(body, &req); err != nil {
+			return "", nil, err
+		}
+		normal, err := json.Marshal(req)
+		return consentID(&req), normal, err
+	}
+}
+
+// statusReason is the reason of the status of a payment as the documents write it, or nil.
+func statusReason(pay store.Payment) *[]paymentinitiation.OBStatusReason {
+	if pay.StatusReason == "" {
+		return nil
+	}
+	reason := cut(pay.StatusReason, 500)
+	return &[]paymentinitiation.OBStatusReason{{StatusReasonDescription: &reason}}
+}
 
 var (
 	amountRE   = regexp.MustCompile(`^\d{1,13}$|^\d{1,13}\.\d{1,5}$`)
@@ -55,12 +213,55 @@ var paymentCodes = map[string]paymentinitiation.OBWriteDomesticResponse5DataStat
 	store.PaymentRejected: paymentinitiation.OBWriteDomesticResponse5DataStatusRJCT,
 }
 
-// payments implements the six domestic operations of the payment-initiation document. Every
-// other operation of the document is listed in unimplemented.txt and answers before it reaches
-// the embedded interface.
+// payments implements the six domestic operations of the payment-initiation document, and the
+// ten of its domestic scheduled payments and domestic standing orders. Every other operation of
+// the document is listed in unimplemented.txt and answers before it reaches the embedded
+// interface.
 type payments struct {
 	paymentinitiation.ServerInterface
 	s *Server
+	// mu guards turns, the payments of this process that a call is submitting to the ledger; a
+	// refusal is written by a payments made on the spot, so turns is made when it is first used.
+	mu    sync.Mutex
+	turns map[string]chan struct{}
+}
+
+// waitTurn waits until held is closed or ctx ends. A test replaces it to see that a call waits.
+var waitTurn = func(ctx context.Context, held <-chan struct{}) error {
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// turn waits until no other call of this process submits the payment id, and returns the release
+// of the turn. Two calls with one key in one process so reach the ledger once; across processes
+// the ledger's idempotency key is what keeps the payment single.
+func (p *payments) turn(ctx context.Context, id string) (func(), error) {
+	for {
+		p.mu.Lock()
+		if p.turns == nil {
+			p.turns = map[string]chan struct{}{}
+		}
+		held, busy := p.turns[id]
+		if !busy {
+			done := make(chan struct{})
+			p.turns[id] = done
+			p.mu.Unlock()
+			return func() {
+				p.mu.Lock()
+				delete(p.turns, id)
+				p.mu.Unlock()
+				close(done)
+			}, nil
+		}
+		p.mu.Unlock()
+		if err := waitTurn(ctx, held); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // canSign reports whether the installation can sign an answer: a signer, the issuer and the trust
@@ -136,6 +337,13 @@ func (p *payments) fail(w http.ResponseWriter, r *http.Request, err error) {
 func (p *payments) badParam(w http.ResponseWriter, r *http.Request, err error) {
 	// The token rules of the route come first, as on every call that reaches an operation.
 	p.s.check(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A payment on a consent of another kind answers as one on an unknown consent.
+		if k := paying(p.s.ops[r.Pattern].Key); k != nil {
+			if refused := anotherKind(r.Context(), k); refused != nil {
+				p.fail(w, r, refused)
+				return
+			}
+		}
 		if !p.ready(w, r) {
 			return
 		}
@@ -160,19 +368,24 @@ func (p *payments) self(path string) string {
 
 // CreateDomesticPaymentConsents creates a payment consent once for each idempotency key.
 func (p *payments) CreateDomesticPaymentConsents(w http.ResponseWriter, r *http.Request, params paymentinitiation.CreateDomesticPaymentConsentsParams) {
+	p.postConsent(w, r, domestic, params.XIdempotencyKey, params.XJwsSignature)
+}
+
+// postConsent creates a consent of the kind once for each idempotency key.
+func (p *payments) postConsent(w http.ResponseWriter, r *http.Request, k *paymentKind, key, signature string) {
 	if !p.ready(w, r) {
 		return
 	}
-	c, err := p.createConsent(w, r, params.XIdempotencyKey, params.XJwsSignature)
+	c, err := p.createConsent(w, r, k, key, signature)
 	if err == nil {
-		err = p.answerConsent(w, r, http.StatusCreated, c)
+		err = p.answerConsent(w, r, http.StatusCreated, k, c)
 	}
 	if err != nil {
 		p.fail(w, r, err)
 	}
 }
 
-func (p *payments) createConsent(w http.ResponseWriter, r *http.Request, key, signature string) (store.Consent, error) {
+func (p *payments) createConsent(w http.ResponseWriter, r *http.Request, k *paymentKind, key, signature string) (store.Consent, error) {
 	ctx := r.Context()
 	if why := idempotencyKey(key); why != "" {
 		return store.Consent{}, badRequest("%s", why)
@@ -181,21 +394,12 @@ func (p *payments) createConsent(w http.ResponseWriter, r *http.Request, key, si
 	if err != nil {
 		return store.Consent{}, err
 	}
-	var req paymentinitiation.OBWriteDomesticConsent4
-	if err := decode(body, &req); err != nil {
-		return store.Consent{}, err
-	}
-	in := req.Data.Initiation
-	if why := checkInitiation(in.InstructionIdentification, in.EndToEndIdentification, in.InstructedAmount.Amount,
-		in.InstructedAmount.Currency, in.CreditorAccount.SchemeName, in.CreditorAccount.Identification, in.CreditorAccount.Name); why != "" {
-		return store.Consent{}, badRequest("%s", why)
-	}
-	normal, err := json.Marshal(req)
+	normal, err := k.consentRequest(body)
 	if err != nil {
 		return store.Consent{}, err
 	}
 	cl := claimsOf(ctx)
-	rec, fresh, err := p.s.cfg.Payments.Reserve(ctx, p.record(cl.ClientID, consentOperation, key, digest(normal)))
+	rec, fresh, err := p.s.cfg.Payments.Reserve(ctx, p.record(cl.ClientID, k.consentOp, key, digest(normal)))
 	if err != nil {
 		return store.Consent{}, err
 	}
@@ -230,45 +434,45 @@ func (p *payments) record(clientID, operation, key, hash string) store.Idempoten
 
 // GetDomesticPaymentConsentsConsentId answers a payment consent of the client.
 func (p *payments) GetDomesticPaymentConsentsConsentId(w http.ResponseWriter, r *http.Request, consentID string, _ paymentinitiation.GetDomesticPaymentConsentsConsentIdParams) {
+	p.getConsent(w, r, domestic, consentID)
+}
+
+// getConsent answers a consent of the kind and of the client.
+func (p *payments) getConsent(w http.ResponseWriter, r *http.Request, k *paymentKind, id string) {
 	if !p.ready(w, r) {
 		return
 	}
-	c, err := p.ownConsent(r.Context(), consentID)
+	c, err := p.ownConsent(r.Context(), k, id)
 	if err == nil {
-		err = p.answerConsent(w, r, http.StatusOK, c)
+		err = p.answerConsent(w, r, http.StatusOK, k, c)
 	}
 	if err != nil {
 		p.fail(w, r, err)
 	}
 }
 
-// ownConsent reads a payment consent of the client of the call.
-func (p *payments) ownConsent(ctx context.Context, id string) (store.Consent, error) {
+// ownConsent reads a consent of the kind and of the client of the call. A consent of another
+// client or of another kind answers as one that does not exist.
+func (p *payments) ownConsent(ctx context.Context, k *paymentKind, id string) (store.Consent, error) {
 	c, ok, err := p.s.cfg.Store.Get(ctx, id)
 	if err != nil {
 		return store.Consent{}, err
 	}
-	if !ok || c.Family != consent.Payment || c.ClientID != claimsOf(ctx).ClientID {
-		return store.Consent{}, badRequest("payment consent %q does not exist", id)
+	if !ok || c.Family != consent.Payment || c.ClientID != claimsOf(ctx).ClientID || !strings.HasPrefix(c.ID, k.consentOp+"-") {
+		return store.Consent{}, badRequest("%s %q does not exist", k.consentNoun, id)
 	}
 	return c, nil
 }
 
-func (p *payments) answerConsent(w http.ResponseWriter, r *http.Request, status int, c store.Consent) error {
-	var out paymentinitiation.OBWriteDomesticConsentResponse5
-	if err := json.Unmarshal(c.Request, &out); err != nil {
-		return fmt.Errorf("api: stored consent %s: %w", c.ID, err)
-	}
+func (p *payments) answerConsent(w http.ResponseWriter, r *http.Request, status int, k *paymentKind, c store.Consent) error {
 	code, err := consent.Wire(*p.s.cfg.Profile, c.Family, c.State)
 	if err != nil {
 		return err
 	}
-	out.Data.ConsentId = c.ID
-	out.Data.CreationDateTime = c.CreatedAt
-	out.Data.Status = paymentinitiation.OBWriteDomesticConsentResponse5DataStatus(code)
-	out.Data.StatusUpdateDateTime = c.StateAt
-	out.Links = &paymentinitiation.Links{Self: p.self("/domestic-payment-consents/" + c.ID)}
-	out.Meta = &paymentinitiation.Meta{}
+	out, err := k.consentAnswer(c, string(code), p.self(k.consentPath+"/"+c.ID))
+	if err != nil {
+		return err
+	}
 	p.write(w, r, status, out)
 	return nil
 }
@@ -289,7 +493,7 @@ func (p *payments) GetDomesticPaymentConsentsConsentIdFundsConfirmation(w http.R
 
 func (p *payments) funds(ctx context.Context, id string) (paymentinitiation.OBWriteFundsConfirmationResponse1, error) {
 	var none paymentinitiation.OBWriteFundsConfirmationResponse1
-	c, err := p.ownConsent(ctx, id)
+	c, err := p.ownConsent(ctx, domestic, id)
 	if err != nil {
 		return none, err
 	}
@@ -320,14 +524,20 @@ func authorised(c store.Consent) (paymentinitiation.OBWriteDomesticConsent4, str
 	if err := json.Unmarshal(c.Request, &req); err != nil {
 		return req, "", fmt.Errorf("api: stored consent %s: %w", c.ID, err)
 	}
+	account, err := allowed(domestic, c)
+	return req, account, err
+}
+
+// allowed returns the one account of an authorised consent of the kind.
+func allowed(k *paymentKind, c store.Consent) (string, error) {
 	if c.State != consent.Authorised {
 		// Rule T9 refuses such a call before it gets here; the operation holds the rule itself.
-		return req, "", &answer{status: http.StatusForbidden, message: fmt.Sprintf("payment consent %q is not authorised", c.ID)}
+		return "", &answer{status: http.StatusForbidden, message: fmt.Sprintf("%s %q is not authorised", k.consentNoun, c.ID)}
 	}
 	if len(c.Accounts) != 1 {
-		return req, "", fmt.Errorf("api: payment consent %s holds %d accounts, not one", c.ID, len(c.Accounts))
+		return "", fmt.Errorf("api: %s %s holds %d accounts, not one", k.consentNoun, c.ID, len(c.Accounts))
 	}
-	return req, c.Accounts[0], nil
+	return c.Accounts[0], nil
 }
 
 // refusal maps a definitive refusal of the ledger to a 400; any other error passes.
@@ -344,29 +554,39 @@ func refusal(err error, account string) error {
 // CreateDomesticPayments submits the payment of an authorised consent once for each
 // idempotency key, and consumes the consent.
 func (p *payments) CreateDomesticPayments(w http.ResponseWriter, r *http.Request, params paymentinitiation.CreateDomesticPaymentsParams) {
+	p.postPayment(w, r, domestic, params.XIdempotencyKey, params.XJwsSignature)
+}
+
+// postPayment submits the payment of an authorised consent of the kind once for each
+// idempotency key, and consumes the consent.
+func (p *payments) postPayment(w http.ResponseWriter, r *http.Request, k *paymentKind, key, signature string) {
+	if refused := anotherKind(r.Context(), k); refused != nil {
+		p.fail(w, r, refused)
+		return
+	}
 	if !p.ready(w, r) {
 		return
 	}
-	pay, c, err := p.createPayment(w, r, params.XIdempotencyKey, params.XJwsSignature)
+	pay, c, err := p.createPayment(w, r, k, key, signature)
 	if err == nil {
-		err = p.answerPayment(w, r, http.StatusCreated, pay, c)
+		err = p.answerPayment(w, r, http.StatusCreated, k, pay, c)
 	}
 	if err != nil {
 		p.fail(w, r, err)
 	}
 }
 
-func (p *payments) createPayment(w http.ResponseWriter, r *http.Request, key, signature string) (store.Payment, store.Consent, error) {
+func (p *payments) createPayment(w http.ResponseWriter, r *http.Request, k *paymentKind, key, signature string) (store.Payment, store.Consent, error) {
 	ctx := r.Context()
 	cl := claimsOf(ctx)
 	refused, replay := ctx.Value(replayKey).(error)
 	if replay {
-		// Only a call on a consent this client's payment consumed may repeat.
+		// Only a call on a consent of the kind this client's payment consumed may repeat.
 		c, ok, err := p.s.cfg.Store.Get(ctx, cl.ConsentID)
 		if err != nil {
 			return store.Payment{}, store.Consent{}, err
 		}
-		if !ok || c.Family != consent.Payment || c.ClientID != cl.ClientID || c.State != consent.Consumed {
+		if !ok || c.Family != consent.Payment || c.ClientID != cl.ClientID || c.State != consent.Consumed || !strings.HasPrefix(c.ID, k.consentOp+"-") {
 			return store.Payment{}, store.Consent{}, refused
 		}
 	}
@@ -385,36 +605,40 @@ func (p *payments) createPayment(w http.ResponseWriter, r *http.Request, key, si
 	if err != nil {
 		return bad(err)
 	}
-	var req paymentinitiation.OBWriteDomestic2
-	if err := decode(body, &req); err != nil {
+	consentID, normal, err := k.paymentRequest(body)
+	if err != nil {
 		return bad(err)
 	}
-	if req.Data.ConsentId != cl.ConsentID {
-		return bad(badRequest("Data.ConsentId %q is not the consent %q of the token", req.Data.ConsentId, cl.ConsentID))
-	}
-	normal, err := json.Marshal(req)
-	if err != nil {
-		return store.Payment{}, store.Consent{}, err
+	if consentID != cl.ConsentID {
+		return bad(badRequest("Data.ConsentId %q is not the consent %q of the token", consentID, cl.ConsentID))
 	}
 	hash := digest(normal)
 	if replay {
-		return p.repeated(ctx, cl, key, hash, refused)
+		return p.repeated(ctx, k, cl, key, hash, refused)
 	}
-	c, err := p.ownConsent(ctx, cl.ConsentID)
+	c, err := p.ownConsent(ctx, k, cl.ConsentID)
 	if err != nil {
 		return store.Payment{}, store.Consent{}, err
 	}
-	stored, account, err := authorised(c)
+	account, err := allowed(k, c)
+	if err != nil {
+		return store.Payment{}, store.Consent{}, err
+	}
+	stored, err := parts(c.Request)
+	if err != nil {
+		return store.Payment{}, store.Consent{}, fmt.Errorf("api: stored consent %s: %w", c.ID, err)
+	}
+	asked, err := parts(normal)
 	if err != nil {
 		return store.Payment{}, store.Consent{}, err
 	}
 	switch {
-	case !sameJSON(stored.Data.Initiation, req.Data.Initiation):
+	case !reflect.DeepEqual(stored.Data.Initiation, asked.Data.Initiation):
 		return store.Payment{}, store.Consent{}, badRequest("Data.Initiation is not the initiation of consent %q", c.ID)
-	case !sameJSON(stored.Risk, req.Risk):
+	case !reflect.DeepEqual(stored.Risk, asked.Risk):
 		return store.Payment{}, store.Consent{}, badRequest("Risk is not the risk of consent %q", c.ID)
 	}
-	rec := p.record(cl.ClientID, paymentOperation, key, hash)
+	rec := p.record(cl.ClientID, k.paymentOp, key, hash)
 	rec, _, err = p.s.cfg.Payments.AddPayment(ctx, rec, store.Payment{ID: rec.Resource, ConsentID: c.ID, ClientID: cl.ClientID,
 		Status: store.PaymentPending, StatusAt: rec.CreatedAt, CreatedAt: rec.CreatedAt})
 	var paid *store.PaidError
@@ -428,6 +652,13 @@ func (p *payments) createPayment(w http.ResponseWriter, r *http.Request, key, si
 	case rec.Hash != hash:
 		return store.Payment{}, store.Consent{}, badRequest("x-idempotency-key %q was used with another body", key)
 	}
+	// A call with the same key in this process waits until the other has its ledger answer, and
+	// then reads it instead of submitting the payment a second time.
+	release, err := p.turn(ctx, rec.Resource)
+	if err != nil {
+		return store.Payment{}, store.Consent{}, err
+	}
+	defer release()
 	pay, ok, err := p.s.cfg.Payments.Payment(ctx, rec.Resource)
 	if err != nil || !ok {
 		return store.Payment{}, store.Consent{}, errors.Join(fmt.Errorf("api: payment %s of key %q is not stored", rec.Resource, key), err)
@@ -435,7 +666,7 @@ func (p *payments) createPayment(w http.ResponseWriter, r *http.Request, key, si
 	if pay.LedgerID == "" && pay.Status == store.PaymentPending {
 		// A new payment, or one whose submission failed before the ledger answered: the ledger
 		// takes the payment identifier as its idempotency key, so a second submission is safe.
-		if pay, err = p.submit(ctx, pay, c, stored, account); err != nil {
+		if pay, err = p.submit(ctx, k, pay, c, account); err != nil {
 			return store.Payment{}, store.Consent{}, err
 		}
 	}
@@ -447,15 +678,13 @@ func (p *payments) createPayment(w http.ResponseWriter, r *http.Request, key, si
 
 // submit hands the payment to the ledger and stores its answer. A definitive refusal rejects
 // the payment; any other error leaves it pending for the same key to submit again.
-func (p *payments) submit(ctx context.Context, pay store.Payment, c store.Consent, req paymentinitiation.OBWriteDomesticConsent4, account string) (store.Payment, error) {
-	in := req.Data.Initiation
-	res, err := p.s.cfg.Ledger.SubmitPayment(ctx, &ledgerv1.SubmitPaymentRequest{
-		IdempotencyKey: pay.ID, CustomerId: c.CustomerID, DebtorAccountId: account, Type: "domestic",
-		Amount:       &ledgerv1.Money{Amount: in.InstructedAmount.Amount, Currency: in.InstructedAmount.Currency},
-		CreditorName: in.CreditorAccount.Name, CreditorSchemeName: in.CreditorAccount.SchemeName,
-		CreditorIdentification: in.CreditorAccount.Identification, EndToEndId: in.EndToEndIdentification,
-		Reference: reference(in.RemittanceInformation),
-	})
+func (p *payments) submit(ctx context.Context, k *paymentKind, pay store.Payment, c store.Consent, account string) (store.Payment, error) {
+	order, err := k.order(c.Request)
+	if err != nil {
+		return store.Payment{}, fmt.Errorf("api: stored consent %s: %w", c.ID, err)
+	}
+	order.IdempotencyKey, order.CustomerId, order.DebtorAccountId = pay.ID, c.CustomerID, account
+	res, err := p.s.cfg.Ledger.SubmitPayment(ctx, order)
 	switch {
 	case err == nil:
 		if pay, err = fromLedger(pay, res); err != nil {
@@ -526,7 +755,7 @@ func (p *payments) consume(ctx context.Context, id string) error {
 // repeated answers a call that rule T9 refused because its consent is consumed: the payment the
 // same client made with the same key and body on that consent, while the key lives. Anything
 // else is refused as check would have refused it.
-func (p *payments) repeated(ctx context.Context, cl token.Claims, key, hash string, refused error) (store.Payment, store.Consent, error) {
+func (p *payments) repeated(ctx context.Context, k *paymentKind, cl token.Claims, key, hash string, refused error) (store.Payment, store.Consent, error) {
 	c, ok, err := p.s.cfg.Store.Get(ctx, cl.ConsentID)
 	if err != nil {
 		return store.Payment{}, store.Consent{}, err
@@ -534,7 +763,7 @@ func (p *payments) repeated(ctx context.Context, cl token.Claims, key, hash stri
 	if !ok {
 		return store.Payment{}, store.Consent{}, refused
 	}
-	rec, found, err := p.s.cfg.Payments.Key(ctx, cl.ClientID, paymentOperation, key)
+	rec, found, err := p.s.cfg.Payments.Key(ctx, cl.ClientID, k.paymentOp, key)
 	if err != nil {
 		return store.Payment{}, store.Consent{}, err
 	}
@@ -553,12 +782,17 @@ func (p *payments) repeated(ctx context.Context, cl token.Claims, key, hash stri
 
 // GetDomesticPaymentsDomesticPaymentId answers a payment of the client.
 func (p *payments) GetDomesticPaymentsDomesticPaymentId(w http.ResponseWriter, r *http.Request, paymentID string, _ paymentinitiation.GetDomesticPaymentsDomesticPaymentIdParams) {
+	p.getPayment(w, r, domestic, paymentID)
+}
+
+// getPayment answers a payment of the kind and of the client.
+func (p *payments) getPayment(w http.ResponseWriter, r *http.Request, k *paymentKind, id string) {
 	if !p.ready(w, r) {
 		return
 	}
-	pay, c, err := p.readPayment(r.Context(), paymentID)
+	pay, c, err := p.readPayment(r.Context(), k, id)
 	if err == nil {
-		err = p.answerPayment(w, r, http.StatusOK, pay, c)
+		err = p.answerPayment(w, r, http.StatusOK, k, pay, c)
 	}
 	if err != nil {
 		p.fail(w, r, err)
@@ -567,10 +801,15 @@ func (p *payments) GetDomesticPaymentsDomesticPaymentId(w http.ResponseWriter, r
 
 // GetDomesticPaymentsDomesticPaymentIdPaymentDetails answers the status of a payment of the client.
 func (p *payments) GetDomesticPaymentsDomesticPaymentIdPaymentDetails(w http.ResponseWriter, r *http.Request, paymentID string, _ paymentinitiation.GetDomesticPaymentsDomesticPaymentIdPaymentDetailsParams) {
+	p.paymentDetails(w, r, domestic, paymentID)
+}
+
+// paymentDetails answers the status of a payment of the kind and of the client.
+func (p *payments) paymentDetails(w http.ResponseWriter, r *http.Request, k *paymentKind, id string) {
 	if !p.ready(w, r) {
 		return
 	}
-	pay, _, err := p.readPayment(r.Context(), paymentID)
+	pay, _, err := p.readPayment(r.Context(), k, id)
 	if err != nil {
 		p.fail(w, r, err)
 		return
@@ -582,20 +821,21 @@ func (p *payments) GetDomesticPaymentsDomesticPaymentIdPaymentDetails(w http.Res
 	var out paymentinitiation.OBWritePaymentDetailsResponse1
 	out.Data.PaymentStatus = &[]paymentinitiation.OBWritePaymentDetails1{{PaymentTransactionId: tx,
 		Status: paymentinitiation.OBWritePaymentDetails1Status(paymentCodes[pay.Status]), StatusUpdateDateTime: pay.StatusAt}}
-	out.Links = &paymentinitiation.Links{Self: p.self("/domestic-payments/" + pay.ID + "/payment-details")}
+	out.Links = &paymentinitiation.Links{Self: p.self(k.paymentPath + "/" + pay.ID + "/payment-details")}
 	out.Meta = &paymentinitiation.Meta{}
 	p.write(w, r, http.StatusOK, out)
 }
 
-// readPayment reads a payment of the client of the call and its consent. A payment the ledger
-// has not settled or rejected yet takes the ledger's current status.
-func (p *payments) readPayment(ctx context.Context, id string) (store.Payment, store.Consent, error) {
+// readPayment reads a payment of the kind and of the client of the call, and its consent; a
+// payment of another client or of another kind answers as one that does not exist. A payment the
+// ledger has not settled or rejected yet takes the ledger's current status.
+func (p *payments) readPayment(ctx context.Context, k *paymentKind, id string) (store.Payment, store.Consent, error) {
 	pay, ok, err := p.s.cfg.Payments.Payment(ctx, id)
 	if err != nil {
 		return store.Payment{}, store.Consent{}, err
 	}
-	if !ok || pay.ClientID != claimsOf(ctx).ClientID {
-		return store.Payment{}, store.Consent{}, badRequest("domestic payment %q does not exist", id)
+	if !ok || pay.ClientID != claimsOf(ctx).ClientID || !strings.HasPrefix(pay.ID, k.paymentOp+"-") {
+		return store.Payment{}, store.Consent{}, badRequest("%s %q does not exist", k.paymentNoun, id)
 	}
 	if pay.LedgerID != "" && pay.Status != store.PaymentSettled && pay.Status != store.PaymentRejected {
 		res, err := p.s.cfg.Ledger.Payment(ctx, pay.LedgerID)
@@ -616,32 +856,17 @@ func (p *payments) readPayment(ctx context.Context, id string) (store.Payment, s
 	return pay, c, nil
 }
 
-func (p *payments) answerPayment(w http.ResponseWriter, r *http.Request, status int, pay store.Payment, c store.Consent) error {
+func (p *payments) answerPayment(w http.ResponseWriter, r *http.Request, status int, k *paymentKind, pay store.Payment, c store.Consent) error {
 	var req struct {
 		Data struct{ Initiation json.RawMessage }
 	}
-	var out paymentinitiation.OBWriteDomesticResponse5
 	if err := json.Unmarshal(c.Request, &req); err != nil {
 		return fmt.Errorf("api: stored consent %s: %w", c.ID, err)
 	}
-	if err := json.Unmarshal(req.Data.Initiation, &out.Data.Initiation); err != nil {
-		return fmt.Errorf("api: stored consent %s: %w", c.ID, err)
+	out, err := k.paymentAnswer(pay, req.Data.Initiation, p.self(k.paymentPath+"/"+pay.ID))
+	if err != nil {
+		return err
 	}
-	code, ok := paymentCodes[pay.Status]
-	if !ok {
-		return fmt.Errorf("api: payment %s has the status %q", pay.ID, pay.Status)
-	}
-	out.Data.ConsentId = pay.ConsentID
-	out.Data.DomesticPaymentId = pay.ID
-	out.Data.CreationDateTime = pay.CreatedAt
-	out.Data.Status = code
-	out.Data.StatusUpdateDateTime = pay.StatusAt
-	if pay.StatusReason != "" {
-		reason := cut(pay.StatusReason, 500)
-		out.Data.StatusReason = &[]paymentinitiation.OBStatusReason{{StatusReasonDescription: &reason}}
-	}
-	out.Links = &paymentinitiation.Links{Self: p.self("/domestic-payments/" + pay.ID)}
-	out.Meta = &paymentinitiation.Meta{}
 	p.write(w, r, status, out)
 	return nil
 }
@@ -723,17 +948,36 @@ func idempotencyKey(k string) string {
 	return ""
 }
 
-// checkInitiation returns why the initiation of a consent request is refused, or "".
-func checkInitiation(instruction, endToEnd, amount, currency, scheme, identification, name string) string {
+// checkInitiation returns why the initiation of a consent request is refused, or "". An
+// endToEnd of nil is an EndToEndIdentification the document lets the request leave out.
+func checkInitiation(instruction string, endToEnd *string, amount, currency, scheme, identification, name string) string {
 	switch {
 	case !between(instruction, 1, 35):
 		return "Data.Initiation.InstructionIdentification must have 1 to 35 characters"
-	case !between(endToEnd, 1, 35):
+	case endToEnd != nil && !between(*endToEnd, 1, 35):
 		return "Data.Initiation.EndToEndIdentification must have 1 to 35 characters"
+	}
+	if why := checkMoney("Data.Initiation.InstructedAmount", amount, currency); why != "" {
+		return why
+	}
+	return checkCreditor(scheme, identification, name)
+}
+
+// checkMoney returns why an amount and its currency are refused, or "". The amount is compared
+// as the text the request holds, never as a number.
+func checkMoney(field, amount, currency string) string {
+	switch {
 	case !amountRE.MatchString(amount):
-		return fmt.Sprintf("Data.Initiation.InstructedAmount.Amount %q is not an amount", amount)
+		return fmt.Sprintf("%s.Amount %q is not an amount", field, amount)
 	case !currencyRE.MatchString(currency):
-		return fmt.Sprintf("Data.Initiation.InstructedAmount.Currency %q is not a currency code", currency)
+		return fmt.Sprintf("%s.Currency %q is not a currency code", field, currency)
+	}
+	return ""
+}
+
+// checkCreditor returns why the creditor account of an initiation is refused, or "".
+func checkCreditor(scheme, identification, name string) string {
+	switch {
 	case scheme == "":
 		return "Data.Initiation.CreditorAccount.SchemeName is empty"
 	case identification == "":
@@ -762,17 +1006,26 @@ func digest(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func sameJSON(a, b any) bool {
-	x, errA := json.Marshal(a)
-	y, errB := json.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(x, y)
+// request holds the two parts of a consent request and of its payment request that must agree.
+type request struct {
+	Data struct{ Initiation any }
+	Risk any
+}
+
+// parts reads the parts of a request that must agree, keeping every number as it is written.
+func parts(b []byte) (request, error) {
+	var req request
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	err := d.Decode(&req)
+	return req, err
 }
 
 // replayable returns the claims of a call that rule T9 refused and that may repeat a payment:
 // rules T1 to T8 passed, and the token carries a consent.
 func (s *Server) replayable(r *http.Request, op *Operation, err error) (token.Claims, bool) {
 	var te *token.Error
-	if op.Key != paymentKey || !errors.As(err, &te) || te.Rule != "T9" {
+	if !replays(op.Key) || !errors.As(err, &te) || te.Rule != "T9" {
 		return token.Claims{}, false
 	}
 	claims, verr := s.cfg.Checker.Verify(r.Context(), bearer(r))
