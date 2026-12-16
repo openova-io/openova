@@ -82,7 +82,11 @@ func TestDecideOrgNamesIsLocalExactlyWhenTheZoneIsDelegated(t *testing.T) {
 	}
 	// The handler decides the zone first, from the request; one region of the
 	// legacy fields and DNS_MODE delegated is a local decision.
-	req.ZoneDelegation = DecideZoneDelegation(req)
+	req.OwnDoc = &OwnDocResult{} // the handler's one read: no document
+	var err error
+	if req.ZoneDelegation, err = DecideZoneDelegation(req); err != nil {
+		t.Fatal(err)
+	}
 	if got := DecideOrgNames(req); !got.Local {
 		t.Errorf("one region, decided by DecideZoneDelegation: %+v, want local", got)
 	}
@@ -454,5 +458,43 @@ func TestRemovePoolZoneDelegationGivesBackAZoneUsedCentrallyAndOnlyForgetsOneHel
 	delegationRunsMu.Unlock()
 	if !still {
 		t.Error("the delegation run of omani.homes, a zone another deployment holds locally, was ended")
+	}
+}
+
+// DecideCreate answers each cause a create is refused for with its own status,
+// error and detail, and a create decided from a mothership's document with
+// none: the read failed, no read was passed on, the parent is a Sovereign
+// (SOV-810), an Organization pool domain is another's (SOV-330).
+func TestDecideCreateAnswersEachRefusalWithItsOwnStatus(t *testing.T) {
+	t.Setenv("CATALYST_API_PUBLIC_URL", ownAPIURL)
+	req := Request{SovereignFQDN: "t31.omani.works", Region: "me-east-215",
+		ParentDomains: []ParentDomain{{Name: "omani.homes", Role: ParentDomainRoleOrgPool}}}
+	mothership := &OwnDocResult{Own: ownDocument(t, "mothership"), Found: true}
+	sovereign := &OwnDocResult{Own: ownDocument(t, "sovereign"), Found: true}
+	held := []Holder{holder("L", false, byoRequest("b.io", localNames("omani.homes"), "omani.homes"))}
+	for name, c := range map[string]struct {
+		own     *OwnDocResult
+		readErr error
+		others  []Holder
+		status  int
+		err     string
+		detail  string
+	}{
+		"the read failed":           {nil, errors.New("the API server is not reachable"), nil, 503, "variables-document-unreadable", "the API server is not reachable"},
+		"no read passed on":         {nil, nil, nil, 500, "variables-document-not-built", "Request.OwnDoc"},
+		"the parent is a Sovereign": {sovereign, nil, nil, 409, "parent-not-a-mothership", ErrNotAMothership.Error()},
+		"the pool domain is held":   {mothership, nil, held, 409, "org-pool-domain-taken", "the domain omani.homes is held locally by the deployment L: an Organization pool domain is given whole to one Sovereign"},
+		"decided":                   {mothership, nil, nil, 0, "", ""},
+	} {
+		decided, refusal := DecideCreate(req, c.own, c.readErr, c.others, []string{"omani.homes"})
+		if c.status == 0 {
+			if refusal != nil || !decided.ZoneDelegation.Delegated() || !reflect.DeepEqual(decided.OrgNames, localNames("omani.homes")) {
+				t.Errorf("%s: refused %+v, decided %+v and %+v, want a delegated zone and local names", name, refusal, decided.ZoneDelegation, decided.OrgNames)
+			}
+			continue
+		}
+		if refusal == nil || refusal.Status != c.status || refusal.Error != c.err || !strings.Contains(refusal.Detail, c.detail) {
+			t.Errorf("%s: refused %+v, want %d %s naming %q", name, refusal, c.status, c.err, c.detail)
+		}
 	}
 }

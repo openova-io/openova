@@ -30,11 +30,19 @@
 // writeTfvars reads from the environment (the parent address, the repository
 // address, and the branch and the address lists when the kept file has none)
 // come from this process's environment: run the command where the engine runs.
+// So does the parent's own variables document (the ConfigMap
+// flux-system/sovereign-variables, SOV-810): the command reads it ONCE, with
+// the same reader and the same in-cluster client as the engine, and writes
+// the file from that one read, as the engine does for a run. The reader is
+// wired at start; a process that cannot build the client refuses to run and
+// says what is missing, it never writes the file of a parent without a
+// document.
 //
 // Standard output gets one line per top-level key whose value differs from the
 // kept file, sorted: "changed <key>", "added <key>" or "removed <key>". No
 // value is printed, because the file holds credentials. Exit codes: 0 the file
-// was written; 2 usage error, or the record or the kept file cannot be read;
+// was written; 2 usage error, the reader of the parent's variables document is
+// not wired, or the record, the kept file or that document cannot be read;
 // 3 the engine refused the request or could not write the file.
 package main
 
@@ -50,6 +58,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
@@ -86,10 +96,22 @@ type kept struct {
 }
 
 func main() {
+	os.Exit(start(jobauth.InCluster, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// start wires the two readers of the parent the engine wires (cmd/api), over
+// the one in-cluster client newClient gives, and runs the command. A reader
+// that cannot be wired is exit code 2 with what is missing: the command never
+// runs as if the parent had no variables document (SOV-810).
+func start(newClient func() (kubernetes.Interface, error), args []string, stdout, stderr io.Writer) int {
 	// CLD-162: the installation documents of the parent, read as the engine
-	// reads them (cmd/api): the command runs where the engine runs.
-	provisioner.WireInstallations(providersapi.FromCluster(jobauth.InCluster))
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	// reads them: the command runs where the engine runs.
+	provisioner.WireInstallations(providersapi.FromCluster(newClient))
+	if err := provisioner.WireOwnVariablesFrom(newClient); err != nil {
+		_, _ = fmt.Fprintf(stderr, "tfvars-regenerate: refuses to run: %v\n", err)
+		return 2
+	}
+	return run(args, stdout, stderr)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -97,6 +119,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "tfvars-regenerate: "+format+"\n", a...)
 		return code
 	}
+	// ctx is the command's root: one invocation, no deadline of its own (the
+	// read of the parent's document has its own bound).
+	ctx := context.Background()
 	fs := flag.NewFlagSet("tfvars-regenerate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	recordPath := fs.String("record", "", "the deployment record, <id>.json of the deployments directory")
@@ -125,11 +150,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := readJSON(path, &k); err != nil {
 		return fail(2, "kept file: %v", err)
 	}
-	req, err := rebuild(rec, k, before)
+	// The parent's own variables document, read once: every write below, the
+	// probe files of credentialKeys included, is made from this one read.
+	own, found, err := provisioner.ReadParentDocument(ctx)
+	if err != nil {
+		return fail(2, "the parent's variables document: %v", err)
+	}
+	req, err := rebuild(ctx, rec, k, before, &provisioner.OwnDocResult{Own: own, Found: found})
 	if err != nil {
 		return fail(3, "%v", err)
 	}
-	if err := provisioner.WriteTfvars(*dir, req); err != nil {
+	if err := provisioner.WriteTfvars(ctx, *dir, req); err != nil {
 		return fail(3, "write %s: %v", path, err)
 	}
 	var after map[string]any
@@ -143,21 +174,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // rebuild is the request that the command writes the file for: the record's,
-// completed from the kept file, validated as Provision validates it.
-func rebuild(rec store.Record, k kept, file map[string]any) (provisioner.Request, error) {
+// completed from the kept file, validated as Provision validates it. doc is
+// the one read of the parent's own variables document that every file of the
+// request is written from.
+func rebuild(ctx context.Context, rec store.Record, k kept, file map[string]any, doc *provisioner.OwnDocResult) (provisioner.Request, error) {
 	req := fromRecord(rec)
 	fill(&req, k)
+	req.OwnDoc = doc
 	if strings.TrimSpace(req.Installation) == "" {
 		// CLD-162: a record from before the installation values became inputs
 		// of the module names none: the one the server's configuration names,
 		// else the single document of the pack on the parent.
-		name, _, err := provisioner.DeploymentInstallation(context.Background(), provisioner.ResolveProvider(&req), "")
+		name, _, err := provisioner.DeploymentInstallation(ctx, provisioner.ResolveProvider(&req), "")
 		if err != nil {
 			return req, fmt.Errorf("the installation of the record: %v", err)
 		}
 		req.Installation = name
 	}
-	if err := credentials(&req, file); err != nil {
+	if err := credentials(ctx, &req, file); err != nil {
 		return req, fmt.Errorf("find the keys of the credentials: %v", err)
 	}
 	if err := req.Validate(); err != nil {
@@ -226,8 +260,8 @@ type credential struct {
 // record's credentials map holds the keys with markers only, so it is
 // dropped: it gets only the keys the kept file holds (a marker left in it
 // would be sent to the cloud as a credential).
-func credentials(req *provisioner.Request, file map[string]any) error {
-	keys, err := credentialKeys(*req)
+func credentials(ctx context.Context, req *provisioner.Request, file map[string]any) error {
+	keys, err := credentialKeys(ctx, *req)
 	if err != nil {
 		return err
 	}
@@ -277,7 +311,7 @@ func mapKeys(req provisioner.Request) []string {
 // of a credential is its key (the first in sorted order, when several hold
 // it). The probe file holds no credential, because a probe value stands in
 // for each one, and it is removed.
-func credentialKeys(req provisioner.Request) (map[credential]string, error) {
+func credentialKeys(ctx context.Context, req provisioner.Request) (map[credential]string, error) {
 	fields := unheld()
 	names := mapKeys(req)
 	pv := reflect.ValueOf(&req).Elem()
@@ -293,7 +327,7 @@ func credentialKeys(req provisioner.Request) (map[credential]string, error) {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	if err := provisioner.WriteTfvars(tmp, req); err != nil {
+	if err := provisioner.WriteTfvars(ctx, tmp, req); err != nil {
 		return nil, err
 	}
 	var written map[string]any

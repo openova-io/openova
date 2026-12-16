@@ -86,17 +86,22 @@ func (z ZoneDelegation) Delegated() bool { return z.Decision == ZoneDelegated }
 func (z ZoneDelegation) Completed() bool { return z.WrittenInto != "" }
 
 // DecideZoneDelegation decides for the Sovereign of req: from the DNS_MODE of
-// its variables document and its number of regions (zoneDelegationOf).
-func DecideZoneDelegation(req Request) ZoneDelegation {
+// its variables document and its number of regions (zoneDelegationOf). The
+// parent's own document is req.OwnDoc, the one read of the create (SOV-810);
+// a req without it is refused, never read again here.
+func DecideZoneDelegation(req Request) (ZoneDelegation, error) {
+	if req.OwnDoc == nil {
+		return ZoneDelegation{}, errors.New("the parent's variables document was not read for this create (Request.OwnDoc)")
+	}
 	doc, err := childVariables(req, parentAPIURL())
 	if err != nil {
-		return ZoneDelegation{Decision: "the variables document cannot be built: " + err.Error()}
+		return ZoneDelegation{}, fmt.Errorf("the variables document cannot be built: %w", err)
 	}
 	mode := doc["DNS_MODE"]
 	if DNSModeOf != nil {
 		mode = DNSModeOf(req)
 	}
-	return ZoneDelegation{Decision: zoneDelegationOf(mode, len(moduleRegions(req)))}
+	return ZoneDelegation{Decision: zoneDelegationOf(mode, len(moduleRegions(req)))}, nil
 }
 
 // DNSModeOf, when set, is the DNS_MODE DecideZoneDelegation reads in place of

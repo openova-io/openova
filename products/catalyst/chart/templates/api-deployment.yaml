@@ -19,6 +19,12 @@
 */}}
 {{- $janitor := (.Values.catalystApi.janitor | default dict) }}
 {{- $cloudCredentials := (.Values.catalystApi.cloudCredentials | default dict).secretProviderClass }}
+{{- /* SOV-810: a mothership provisions Sovereigns, so it always mounts its
+  cloud credentials; without a class named it takes the class of the
+  mothership's literal manifest. */}}
+{{- if and (not $cloudCredentials) (eq (.Values.global.sovereignMode | default "sovereign") "mothership") }}
+{{- $cloudCredentials = "catalyst-api-cloud-credentials" }}
+{{- end }}
 {{- if $janitor.destructive }}
 {{- if not (trim (toString ($janitor.activeDeploymentIds | default ""))) }}
 {{- fail "catalystApi.janitor.destructive=true requires a non-empty catalystApi.janitor.activeDeploymentIds — arming the janitor's cloud-resource deletes with no explicit protect-list leaves the live Sovereign's survival dependent on status inference alone (#4466). Set activeDeploymentIds to the deployment id(s) that must never be reaped, or leave destructive unset for log-only mode." }}
@@ -1878,7 +1884,12 @@ spec:
             # catalyst-api's flag --cloud-credentials-dir. No Secret object and
             # no environment variable carries them. Only when
             # catalystApi.cloudCredentials.secretProviderClass names a
-            # SecretProviderClass (values.yaml); a Sovereign mounts none.
+            # SecretProviderClass (values.yaml) or global.sovereignMode is
+            # mothership (class catalyst-api-cloud-credentials, SOV-810); a
+            # Sovereign mounts none. A mothership with a variables document
+            # of its own also reads here registry-pull-config.json, the pull
+            # credential of its own OpenTofu provider mirror
+            # (provisioner.RegistryPullConfigFile).
             {{- if $cloudCredentials }}
             - name: cloud-credentials
               mountPath: /var/run/secrets/openova
