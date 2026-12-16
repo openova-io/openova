@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T18:30:06Z` |
+| Last refreshed | `2026-12-16T18:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -336,7 +336,7 @@ flowchart LR
 | 2026-12-16T12:44 | [#10676](https://github.com/openova-io/openova/pull/10676) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:34 | [#10675](https://github.com/openova-io/openova/pull/10675) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:20 | [#10672](https://github.com/openova-io/openova/pull/10672) | #7087 | docs(ledger): plan update |
-| 2026-12-16T12:15 | [#10670](https://github.com/openova-io/openova/pull/10670) | #7087 | docs(ledger): plan update |
+| 2026-12-16T18:39 | [#10671](https://github.com/openova-io/openova/pull/10671) | #10669 | feat(access): fill a web target's sign-in once over the brow |
 
 ---
 
