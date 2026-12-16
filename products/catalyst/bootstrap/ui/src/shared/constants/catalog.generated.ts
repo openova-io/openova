@@ -3755,45 +3755,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-sigstore",
-    "slug": "sigstore",
-    "title": "Sigstore Policy Controller",
-    "summary": "",
-    "icon": "sigstore.svg",
-    "tagline": null,
-    "tags": [],
-    "visibility": "unlisted",
-    "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.3",
-    "depends": [],
-    "shareable": false,
-    "contextSchema": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": null,
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A"
-            ],
-            "roles": {
-              "A": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": false
-  },
-  {
     "id": "bp-sovereign-tls-vars",
     "slug": "sovereign-tls-vars",
     "title": "Sovereign TLS Vars",
@@ -4848,7 +4809,6 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/seaweedfs/blueprint.yaml",
   "platform/secrets-store-csi/blueprint.yaml",
   "platform/self-sovereign-cutover/blueprint.yaml",
-  "platform/sigstore/blueprint.yaml",
   "platform/sovereign-tls-vars/blueprint.yaml",
   "platform/speech/blueprint.yaml",
   "platform/sso-bridge/blueprint.yaml",
@@ -5122,14 +5082,6 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "falco",
     "file": "31-falco.yaml",
     "order": 31,
-    "ring": "security-scanning"
-  },
-  {
-    "id": "bp-sigstore",
-    "slug": "sigstore",
-    "label": "sigstore",
-    "file": "32-sigstore.yaml",
-    "order": 32,
     "ring": "security-scanning"
   },
   {

@@ -70,7 +70,6 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 29 | 29-vpa.yaml | bp-vpa | vpa | vpa | bp-vpa | - | - | same |
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
-| 32 | 32-sigstore.yaml | bp-sigstore | sigstore | sigstore-system | bp-sigstore | bp-cert-manager | - | same |
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | bp-external-secrets-stores | - | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.vllm.enabled=${SOVEREIGN_VLLM_ENABLED:-false}` | same |
 | 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |

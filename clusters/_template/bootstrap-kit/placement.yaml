@@ -126,8 +126,6 @@ spec:
        namespace: trivy-system, justification: "HOST-MINIMUM §4 — image-scanning substrate"}
     - {file: 31-falco.yaml, hr: bp-falco, vcluster: host, target: host,
        namespace: falco, justification: "HOST-MINIMUM §4 — kernel-level runtime security (node access)"}
-    - {file: 32-sigstore.yaml, hr: bp-sigstore, vcluster: host, target: host,
-       namespace: sigstore-system, justification: "HOST-MINIMUM §4 — signature verification substrate"}
     - {file: 34-velero.yaml, hr: bp-velero, vcluster: host, target: host,
        namespace: velero, justification: "HOST-MINIMUM §4 — cluster backup substrate"}
     - {file: 49-bp-cert-manager-powerdns-webhook.yaml, hr: bp-cert-manager-powerdns-webhook, vcluster: host, target: host,

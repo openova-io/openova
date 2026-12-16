@@ -467,3 +467,7 @@ platform/postgres/chart/templates/failover-readiness.yaml
 clusters/_template/bootstrap-secrets/sovereign-tls-secrets.yaml
 clusters/_template/sovereign-tls/powerdns-api-credentials.yaml
 products/catalyst/chart/templates/pool-powerdns-credentials-host-bridge.yaml
+clusters/_template/bootstrap-kit/32-sigstore.yaml
+platform/sigstore
+platform/network-policies/chart/templates/allow/sigstore-system.yaml
+products/catalyst/bootstrap/ui/public/component-logos/sigstore.svg
