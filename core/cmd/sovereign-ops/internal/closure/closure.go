@@ -97,24 +97,9 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 	if o.VerifyOnly {
 		src = o.To
 	}
-	tag := o.Version
-	if tag == "" {
-		tag = o.Channel
-	}
 	bomRepo := o.ReleasePath + "/catalyst-bom"
-	rel, bomDigest, err := readBom(ctx, src, bomRepo, tag, o.Key)
+	rel, bomDigest, err := o.readRelease(ctx, src)
 	if err != nil {
-		return nil, err
-	}
-	switch {
-	case o.Version != "" && rel.Version != o.Version:
-		return nil, fmt.Errorf("%s/%s:%s holds the release %s, not %s: refused", src, bomRepo, tag, rel.Version, o.Version)
-	case o.Version == "" && rel.Channel != o.Channel:
-		return nil, fmt.Errorf("%s/%s:%s holds a release of the channel %s: refused", src, bomRepo, tag, rel.Channel)
-	case o.SetChannel != "" && rel.Channel != o.SetChannel:
-		return nil, fmt.Errorf("--set-channel %s: the release %s is of the channel %s, so the channel tag %s is not moved to it: refused", o.SetChannel, rel.Version, rel.Channel, o.SetChannel)
-	}
-	if err := verifySigned(ctx, src, rel.Kit.Path, rel.Kit.Digest, o.Key); err != nil {
 		return nil, err
 	}
 	if o.ListCharts != "" {
@@ -158,12 +143,46 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 	return ev, nil
 }
 
+// readRelease reads the bill of materials at the tag of the run (Version,
+// else Channel) on src, refuses a bill that is not of that version or
+// channel, or not of the channel SetChannel names, and verifies the signature
+// of the kit the bill names. It returns the release and the bill's digest and
+// writes nothing.
+func (o Options) readRelease(ctx context.Context, src *registry) (*release.Release, string, error) {
+	tag := o.Version
+	if tag == "" {
+		tag = o.Channel
+	}
+	bomRepo := o.ReleasePath + "/catalyst-bom"
+	rel, bomDigest, err := readBom(ctx, src, bomRepo, tag, o.Key)
+	if err != nil {
+		return nil, "", err
+	}
+	switch {
+	case o.Version != "" && rel.Version != o.Version:
+		return nil, "", fmt.Errorf("%s/%s:%s holds the release %s, not %s: refused", src, bomRepo, tag, rel.Version, o.Version)
+	case o.Version == "" && rel.Channel != o.Channel:
+		return nil, "", fmt.Errorf("%s/%s:%s holds a release of the channel %s: refused", src, bomRepo, tag, rel.Channel)
+	case o.SetChannel != "" && rel.Channel != o.SetChannel:
+		return nil, "", fmt.Errorf("--set-channel %s: the release %s is of the channel %s, so the channel tag %s is not moved to it: refused", o.SetChannel, rel.Version, rel.Channel, o.SetChannel)
+	}
+	if err := verifySigned(ctx, src, rel.Kit.Path, rel.Kit.Digest, o.Key); err != nil {
+		return nil, "", err
+	}
+	return rel, bomDigest, nil
+}
+
+// ErrNoRelease marks a read whose tag of the bill of materials does not exist
+// on the registry: no release is there. Every other failed read, a bill that
+// exists but cannot be read or verified, is another error.
+var ErrNoRelease = errors.New("does not exist")
+
 // readBom reads repo:tag on r, verifies its signature with key and parses
 // its one layer, release.yaml.
 func readBom(ctx context.Context, r *registry, repo, tag string, key crypto.PublicKey) (*release.Release, string, error) {
 	b, _, d, err := r.manifest(ctx, repo, tag)
 	if errors.Is(err, errNotFound) {
-		return nil, "", fmt.Errorf("%s/%s:%s does not exist: the release is not on %s", r, repo, tag, r)
+		return nil, "", fmt.Errorf("%s/%s:%s %w: the release is not on %s", r, repo, tag, ErrNoRelease, r)
 	}
 	if err != nil {
 		return nil, "", err

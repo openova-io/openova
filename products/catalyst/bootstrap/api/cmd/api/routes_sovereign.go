@@ -5,7 +5,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 )
@@ -118,7 +117,9 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// Release delivery after cutover (#7922): a sovereign-admin asks for a later
 	// release candidate; one Job merges it into every region's main, prewarms
 	// what it pins with step 03, then fast-forwards main. See internal/lifecycle.
-	release := lifecycle.NewReleaseRoute(d.log)
+	// Its version form sets the release keys of every region's variables
+	// document by one commit (SOV-520).
+	release := newReleaseRoute(d.log, os.Getenv)
 	rg.Put("/api/v1/sovereign/release", release.Request)
 	rg.Get("/api/v1/sovereign/release", release.Status)
 	// A kit key of the variables document, set by one commit to the regions'

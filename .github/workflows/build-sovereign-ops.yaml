@@ -7,8 +7,11 @@ name: Build sovereign-ops
 # as ghcr.io/openova-io/openova/sovereign-ops:<short SHA> and signs it with
 # cosign (keyless). Then it writes that tag into the one pin of the image,
 # the images entry of the Kustomization sovereign-object in
-# clusters/_template/bootstrap-kit/12b-sovereign-object.yaml (SOV-175), and
-# pushes the pin to main with the release-writer key.
+# clusters/_template/bootstrap-kit/12b-sovereign-object.yaml (SOV-175) and of
+# the Kustomization release-sync in 06c-release-sync.yaml (SOV-520), and
+# pushes the pin to main with the release-writer key. The pin of the harbor
+# chart (its Job release-sync-login) is released by a dispatch of
+# blueprint-release.yaml.
 
 on:
   push:
@@ -29,6 +32,7 @@ on:
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/upstream/**'
+      - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
       - '.github/workflows/build-sovereign-ops.yaml'
   workflow_dispatch:
 
@@ -45,6 +49,8 @@ jobs:
       packages: write
       # cosign keyless signing (Sigstore) needs the OIDC token.
       id-token: write
+      # The release of bp-harbor is started after its pin moves (SOV-520).
+      actions: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -110,6 +116,10 @@ jobs:
       # NET-254: the coraza-filter DaemonSet of bp-cilium runs its file-place
       # on the edge nodes; its pin in the cilium chart values moves with it,
       # one line marked sovereign-ops pin.
+      # SOV-520: the CronJob release-sync of slot 06c runs it in every region;
+      # its slot holds exactly one newTag line, like slot 12b. The Job
+      # release-sync-login of bp-harbor runs it too; its pin in the harbor
+      # chart values moves with it, one line marked sovereign-ops pin.
       - name: Pin the image in the slot of the Sovereign object writer
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -120,6 +130,10 @@ jobs:
           test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$f")" = 1
           sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$f"
           grep -x "      newTag: ${SHA_SHORT}" "$f"
+          r=clusters/_template/bootstrap-kit/06c-release-sync.yaml
+          test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$r")" = 1
+          sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$r"
+          grep -x "      newTag: ${SHA_SHORT}" "$r"
           v=platform/self-sovereign-cutover/chart/values.yaml
           test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$v")" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$v"
@@ -128,11 +142,30 @@ jobs:
           test "$(grep -c '^      tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$c")" = 1
           sed -i "s/^      tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/      tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$c"
           grep -x "      tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$c"
+          h=platform/harbor/chart/values.yaml
+          test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$h")" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$h"
+          grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$h"
 
       - name: Push the pin
+        id: deploy_commit
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, cutover step 05 and the Coraza filter placer (Refs SOV-175 SOV-240 NET-254)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05 and the Coraza filter placer (Refs SOV-175 SOV-520 SOV-240 NET-254)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+      # The pin commit is pushed with a key that starts no workflow, so the
+      # moved pin of the harbor chart reaches a Sovereign only through this
+      # release of bp-harbor (the Job release-sync-login, SOV-520).
+      - name: Dispatch blueprint-release for the harbor chart
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run blueprint-release.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f blueprint=harbor \
+            -f tree=platform

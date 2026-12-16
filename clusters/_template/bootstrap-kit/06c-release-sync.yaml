@@ -1,0 +1,45 @@
+# Slot 06c — release-sync, in every region (SOV-520).
+#
+# Applies clusters/_template/release-sync/ on every region's own cluster: the
+# CronJob's service account (it reads the nodes), the SecretProviderClass of
+# the local registry's login, and the CronJob that runs `sovereign-ops
+# release-sync` on RELEASE_SYNC_SCHEDULE (core/cmd/sovereign-ops/internal/
+# releasesync, whose package comment says what a run does).
+#
+# No suspend and no region condition: every region keeps its own registry.
+# Ring foundation, like slot 12b; wait: false, so a failing run never holds
+# bootstrap-kit. sovereign-variables is a required source: it exists once
+# bootstrap-secrets is ready, and a non-empty set of variables is what makes
+# Flux apply the ${NAME:=default} defaults of the folder (fluxcd/pkg
+# kustomize_varsub.go, `if len(vars) > 0`); sovereign-release is optional.
+# Guarded by scripts/tests/test-kit-flux-substitution.py. The image tag is
+# written by .github/workflows/build-sovereign-ops.yaml after every main build.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: release-sync
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "06c"
+    catalyst.openova.io/ring: foundation
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 2m
+  path: ./clusters/_template/release-sync
+  prune: true
+  wait: false
+  force: true
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+  images:
+    - name: ghcr.io/openova-io/openova/sovereign-ops
+      newTag: f6f603d
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true

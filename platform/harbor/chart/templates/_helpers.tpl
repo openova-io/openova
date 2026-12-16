@@ -92,7 +92,8 @@ one id: one region, no peer.
 {{- /*
 bp-harbor.adminReaders (SEC-343) — the service accounts of this chart's pods
 that read the admin password, as a JSON array: the sign-on configurer, the
-pull-robot Job, the registry-projects Job and the proxy-cache check. Each
+pull-robot Job, the registry-projects Job, the proxy-cache check and the Job
+release-sync-login (SOV-520). Each
 reads it as the file HARBOR_ADMIN_PASSWORD of its own copy below mounted/,
 which the library's birth Job writes from Secret harbor-admin for each name
 here (templates/generated-secrets.yaml passes them as mountedCopies). The
@@ -100,7 +101,7 @@ upstream Harbor core is no such pod: it reads Secret harbor-admin.
 */}}
 {{- define "bp-harbor.adminReaders" -}}
 {{- $r := .Release.Name -}}
-{{- list (printf "%s-sso-configure" $r) (printf "%s-pull-robot" $r) (printf "%s-registry-projects" $r) (printf "%s-proxy-cache-integrity" $r) | toJson -}}
+{{- list (printf "%s-sso-configure" $r) (printf "%s-pull-robot" $r) (printf "%s-registry-projects" $r) (printf "%s-proxy-cache-integrity" $r) (printf "%s-release-sync-login" $r) | toJson -}}
 {{- end -}}
 
 {{- /*

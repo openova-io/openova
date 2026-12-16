@@ -1,0 +1,16 @@
+# The folder that slot 06c (clusters/_template/bootstrap-kit/
+# 06c-release-sync.yaml) applies on every region's own cluster: release-sync,
+# the CronJob that copies a new release into the local registry before it
+# moves the local tag (SOV-520). The image tag comes from the images entry of
+# the Kustomization release-sync (slot 06c); the variables come from its
+# substituteFrom sources.
+#
+# The SecretProviderClass sits in this folder and not in the folder of
+# bootstrap-kit: until bp-secrets-store-csi (slot 15b) has installed its kind,
+# only this Kustomization fails its apply and retries, and bootstrap-kit goes on.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml
+  - secretproviderclass.yaml
+  - cronjob.yaml

@@ -1,0 +1,131 @@
+{{- /*
+SOV-520: the login of the release copy. The CronJob release-sync of
+clusters/_template/release-sync copies a release's closure into this region's
+registry and moves its channel tag there; it reads its login as a file mounted
+from OpenBao (its SecretProviderClass release-sync-registry, one path). This
+Job writes that one entry: `sovereign-ops release-login` keeps a system robot
+<releaseSyncLogin.name>-<pullRobot.regionKey> of this region's Harbor that may
+push and pull the release project (the first segment of
+registryProjects.paths.release) and nothing else, and writes its login, as
+the config.json of pullRobot.host, at releaseSyncLogin.openbaoPath. It logs in
+to OpenBao as the producer release-sync-login of bp-openbao, which may write
+that path and read its version, never a value. The login is held in the
+Job's memory only: no Secret, no log line, no environment variable.
+A second run with the robot at the entry's version changes nothing; a robot
+whose login the entry does not hold is rotated (PATCH /robots/{id}) and the
+entry written again. Rendered where the pull robot renders (pullRobot.host set
+and not originHost). A plain Job, not a hook (slot 19 installs with
+disableWait); the name hash re-runs it when an input or the chart version
+changes. It reads the admin password as a file mounted from OpenBao (SEC-343,
+bp-harbor.adminPasswordClass). tests/pull-robot-job.sh holds the path equal to
+the producer's and the SecretProviderClass's.
+*/ -}}
+{{- $pr := .Values.pullRobot }}
+{{- $rl := .Values.releaseSyncLogin }}
+{{- $host := toString ($pr.host | default "") | trim }}
+{{- $origin := toString ($pr.originHost | default "") | trim }}
+{{- if and $rl.enabled $pr.enabled $host (ne $host $origin) }}
+{{- $region := regexReplaceAll "[^a-z0-9]+" (lower (toString ($pr.regionKey | default ""))) "-" | trimAll "-" }}
+{{- $robot := $rl.name }}
+{{- if $region }}
+{{- $robot = printf "%s-%s" $rl.name $region }}
+{{- end }}
+{{- $project := first (splitList "/" .Values.registryProjects.paths.release) }}
+{{- $perms := list (dict "kind" "project" "namespace" $project "access" (list (dict "resource" "repository" "action" "push") (dict "resource" "repository" "action" "pull"))) | toJson }}
+{{- $image := printf "%s:%s" $rl.image.repository $rl.image.tag }}
+{{- $sa := printf "%s-release-sync-login" .Release.Name }}
+{{- $hash := printf "%s|%s|%s|%s|%s|%s" $host $robot $perms $rl.openbaoPath $image .Chart.Version | sha256sum | trunc 8 }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: release-sync-login
+automountServiceAccountToken: false
+---
+{{ include "bp-harbor.adminPasswordClass" (dict "ctx" . "serviceAccount" $sa) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-release-sync-login-{{ $hash }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: release-sync-login
+spec:
+  backoffLimit: 12
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/blueprint: bp-harbor
+        catalyst.openova.io/component: release-sync-login
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $sa }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: release-login
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["release-login"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: HARBOR_CORE_URL
+              value: "http://{{ .Release.Name }}-core.{{ .Release.Namespace }}.svc.cluster.local"
+            - name: LOCAL_REGISTRY_HOST
+              value: {{ $host | quote }}
+            - name: ROBOT_NAME
+              value: {{ $robot | quote }}
+            - name: ROBOT_PERMISSIONS
+              value: {{ $perms | quote }}
+            - name: OPENBAO_ADDR
+              value: {{ $bao | quote }}
+            - name: OPENBAO_ROLE
+              value: producer-release-sync-login
+            - name: OPENBAO_JWT_PATH
+              value: /var/run/secrets/openbao/token
+            - name: OPENBAO_PATH
+              value: {{ $rl.openbaoPath | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          volumeMounts:
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+            - name: harbor-admin
+              mountPath: /etc/harbor-admin
+              readOnly: true
+      volumes:
+        {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 8 }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 3600
+                  path: token
+{{- end }}
