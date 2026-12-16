@@ -24,7 +24,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -173,18 +172,12 @@ func tool(t *testing.T, name string, args ...string) string {
 // name: without the udev rule it would be named after its slot.
 func boot(t *testing.T, raw string) {
 	t.Helper()
-	accel := "tcg"
-	if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
-		_ = f.Close()
-		accel = "kvm"
-	}
+	plan := planGuestBoot(openKVM())
+	t.Logf("ACCELERATOR %s: %s", plan.accel, plan.why)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// #nosec G204 -- the program is fixed; the disk is the test's own temporary file, passed in an argument vector, never a shell line
-	cmd := exec.CommandContext(ctx, "qemu-system-x86_64", "-machine", "q35,accel="+accel, "-m", "1024",
-		"-display", "none", "-serial", "stdio", "-monitor", "none",
-		"-nic", "user,model=virtio-net-pci,mac="+newMAC,
-		"-drive", "file="+raw+",format=raw,if=virtio")
+	cmd := exec.CommandContext(ctx, "qemu-system-x86_64", plan.qemuArgs(raw, newMAC)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -199,37 +192,28 @@ func boot(t *testing.T, raw string) {
 		_ = cmd.Wait()
 		t.Logf("the serial console:\n%s", console.String())
 	}()
-	console.wait(t, regexp.MustCompile(`login: ?$`), 20*time.Minute)
+	console.wait(t, loginPrompt, plan.login)
 	say(stdin, "root\n")
-	console.wait(t, regexp.MustCompile(`root@[^\n]*# ?$`), 5*time.Minute)
+	console.wait(t, shellPrompt, plan.shell)
 	say(stdin, "ip -o link show\n")
-	console.wait(t, regexp.MustCompile(`\d+: `+keptName+`: [^\n]*link/ether `+newMAC), 2*time.Minute)
+	console.wait(t, linkLine(keptName, newMAC), plan.link)
 	say(stdin, "poweroff\n")
 }
 
-// console is the output of the serial console, read while the guest runs.
-type console struct {
-	mu  sync.Mutex
-	out bytes.Buffer
+// openKVM opens /dev/kvm for reading and writing, as qemu does, and closes it.
+func openKVM() error {
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
-func (c *console) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.out.Write(p)
-}
-
-func (c *console) String() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.out.String()
-}
-
-// wait waits until the console output, with carriage returns removed, matches re.
+// wait waits until the console output after the previous wait's match shows re.
 func (c *console) wait(t *testing.T, re *regexp.Regexp, limit time.Duration) {
 	t.Helper()
 	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(time.Second) {
-		if re.MatchString(strings.ReplaceAll(c.String(), "\r", "")) {
+		if c.next(re) {
 			return
 		}
 	}
