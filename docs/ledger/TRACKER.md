@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T20:15:04Z` |
+| Last refreshed | `2026-12-16T20:30:10Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T20:25 | [#10716](https://github.com/openova-io/openova/pull/10716) | #7087 | docs(ledger): plan update |
 | 2026-12-16T20:02 | [#10714](https://github.com/openova-io/openova/pull/10714) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:55 | [#10713](https://github.com/openova-io/openova/pull/10713) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:32 | [#10712](https://github.com/openova-io/openova/pull/10712) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T17:33 | [#10686](https://github.com/openova-io/openova/pull/10686) | #10682 | feat(fingate): outbox relay and the events operations (PRD-6 |
 | 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
-| 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
 
 ---
 
