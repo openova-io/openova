@@ -2,11 +2,17 @@
 # bp-conformance chart test: bash platform/conformance/chart/tests/render.sh <chart dir>
 #
 # C  The render (helm template, yq). The chart's defaults render nothing. A Sovereign's values
-#    render one Job and nothing else (no account, no ClusterRole, no binding): its name is
+#    render one Job and the hourly firewall proof (W) and nothing else: the Job's name is
 #    conformance-<10 hex>, it runs as catalyst-conformance with the image by tag and digest, and
 #    every input reaches the suite as an environment variable with the value given. A new release,
 #    image or region renders a Job of another name, each at the same release; the same values
 #    render the same name.
+# W  The hourly proof of the firewalls: a CronJob that runs every hour on the hour and never
+#    twice at once, the subcommand waf-proof as its command without a shell, as its own account,
+#    whose ClusterRole admits a patch of a firewall's status subresource and refuses any write of
+#    the firewall itself, each verb checked the way RBAC matches a rule. The Job each run creates
+#    carries managed-by flux, as the Kyverno policy flux-managed requires of every Job. Its start
+#    and run deadlines, its security context and its writable HOME (an emptyDir at /tmp) are pinned.
 # R  The values the chart refuses, each with its message.
 # F  The rendered command, run with a stub in place of sovereign-acceptance: it prints the record
 #    between its two marker lines and exits with the suite's exit code.
@@ -37,8 +43,9 @@ echo "C  render"
 helm template conformance "$CHART" --namespace catalyst-system >"$TMP/default.yaml"
 check "C1 the defaults render no document" test "$(yq ea '[select(. != null)] | length' "$TMP/default.yaml")" = 0
 render "$TMP/job.yaml"
-check "C2 a Sovereign's values render one Job and no other kind" \
-  test "$(yq ea '[select(. != null) | .kind] | join(",")' "$TMP/job.yaml")" = Job
+KINDS=ClusterRole,ClusterRoleBinding,CronJob,Job,ServiceAccount
+check "C2 a Sovereign's values render one Job, the proof's CronJob and account, and no other kind" \
+  test "$(yq ea '[select(. != null) | .kind] | sort | join(",")' "$TMP/job.yaml")" = "$KINDS"
 check "C3 the Job is conformance-<10 hex> in catalyst-system" \
   grep -q -x -E 'conformance-[0-9a-f]{10} catalyst-system' <<<"$(job '.metadata.name + " " + .metadata.namespace' "$TMP/job.yaml")"
 check "C4 it runs once, as catalyst-conformance, within 7200 seconds" \
@@ -73,8 +80,62 @@ check "C18 a new region at the same release renders a Job of another name" test 
 check "C19 without a release the Job runs and ACCEPT_RELEASE is empty" \
   test "$(job '.kind + " [" + (.spec.template.spec.containers[0].env[] | select(.name == "ACCEPT_RELEASE") | .value) + "]"' "$TMP/none.yaml")" = "Job []"
 helm template conformance "$CHART" --namespace catalyst-system -f "$CHART/ci/nodeport-render-values.yaml" >"$TMP/ci.yaml"
-check "C20 the values of the NodePort sweep render the Job and no Service" \
-  test "$(yq ea '[select(. != null) | .kind] | join(",")' "$TMP/ci.yaml")" = Job
+check "C20 the values of the NodePort sweep render the Job, the proof and no Service" \
+  test "$(yq ea '[select(. != null) | .kind] | sort | join(",")' "$TMP/ci.yaml")" = "$KINDS"
+
+echo "W  the hourly proof of the firewalls"
+cron() { yq ea "select(.kind == \"CronJob\") | $1" "$2"; }
+cpod=.spec.jobTemplate.spec.template.spec
+# admits <group> <resource> <verb>: the ClusterRole has a rule matching all three, as RBAC
+# matches them (a listed value or "*"). The matching is done here rather than in yq: yq 4.44
+# evaluates `. == "a" or . == "b"` inside any_c and select as true for every element.
+yq ea 'select(.kind == "ClusterRole") | .rules[] | [(.apiGroups | join(",")), (.resources | join(",")), (.verbs | join(","))] | join(";")' \
+  "$TMP/job.yaml" >"$TMP/rules.txt"
+listed() { case ",$2," in *",$1,"* | *",*,"*) return 0 ;; esac; return 1; }
+admits() {
+  local g r v
+  while IFS=';' read -r g r v; do
+    if listed "$1" "$g" && listed "$2" "$r" && listed "$3" "$v"; then return 0; fi
+  done <"$TMP/rules.txt"
+  return 1
+}
+role() { yq ea "select(.kind == \"ClusterRole\") | .rules[] | $1" "$TMP/job.yaml"; }
+check "W1 the proof runs every hour on the hour and never twice at once" \
+  test "$(cron '.metadata.name + " " + .metadata.namespace + " " + .spec.schedule + " " + .spec.concurrencyPolicy' "$TMP/job.yaml")" = "conformance-waf-proof catalyst-system 0 * * * * Forbid"
+check "W2 each run starts within 600 s of the hour or not at all, is tried once, as catalyst-waf-proof, and stops after 3000 s" \
+  test "$(cron "[.spec.startingDeadlineSeconds, .spec.jobTemplate.spec.backoffLimit, .spec.jobTemplate.spec.activeDeadlineSeconds, $cpod.restartPolicy, $cpod.serviceAccountName] | join(\" \")" "$TMP/job.yaml")" = "600 0 3000 Never catalyst-waf-proof"
+check "W3 its command is the subcommand waf-proof itself, with no shell and no argument" \
+  test "$(cron "($cpod.containers[0].command | join(\" \")) + \" [\" + (($cpod.containers[0].args // []) | join(\" \")) + \"]\"" "$TMP/job.yaml")" = "/usr/local/bin/sovereign-acceptance waf-proof []"
+check "W4 it runs the Job's image by tag and digest, pulled with ghcr-pull" \
+  test "$(cron "$cpod.containers[0].image + \" \" + $cpod.imagePullSecrets[0].name" "$TMP/job.yaml")" = "ghcr.io/openova-io/openova/conformance:abc1234@$D ghcr-pull"
+check "W5 ACCEPT_REGION_A is the region, and the region moves with the values" \
+  test "$(cron "$cpod.containers[0].env[] | select(.name == \"ACCEPT_REGION_A\") | .value" "$TMP/job.yaml") $(cron "$cpod.containers[0].env[] | select(.name == \"ACCEPT_REGION_A\") | .value" "$TMP/region.yaml")" = "region-x region-y"
+check "W6 it runs as 65534:65534, non-root, seccomp RuntimeDefault, read-only, no escalation, every capability dropped" \
+  test "$(cron "[$cpod.securityContext.runAsNonRoot, $cpod.securityContext.runAsUser, $cpod.securityContext.runAsGroup, $cpod.securityContext.seccompProfile.type, $cpod.containers[0].securityContext.readOnlyRootFilesystem, $cpod.containers[0].securityContext.allowPrivilegeEscalation, $cpod.containers[0].securityContext.capabilities.drop[0]] | join(\" \")" "$TMP/job.yaml")" \
+  = "true 65534 65534 RuntimeDefault true false ALL"
+check "W7 the account is in the release's namespace and the binding gives it the ClusterRole" \
+  test "$(yq ea 'select(.kind == "ServiceAccount") | [.metadata.name, .metadata.namespace] | join(" ")' "$TMP/job.yaml") | $(yq ea 'select(.kind == "ClusterRoleBinding") | [.roleRef.kind, .roleRef.name, (.subjects | length), .subjects[0].kind, .subjects[0].namespace, .subjects[0].name] | join(" ")' "$TMP/job.yaml")" \
+  = "catalyst-waf-proof catalyst-system | ClusterRole catalyst-waf-proof 1 ServiceAccount catalyst-system catalyst-waf-proof"
+check "W8 the ClusterRole admits a patch of a firewall's status subresource" admits compose.openova.io webapplicationfirewalls/status patch
+check "W9 it admits get and list of the firewalls, Gateways and HTTPRoutes" \
+  eval 'admits compose.openova.io webapplicationfirewalls get && admits compose.openova.io webapplicationfirewalls list &&
+    admits gateway.networking.k8s.io gateways list && admits gateway.networking.k8s.io httproutes list'
+for verb in patch update create delete deletecollection; do
+  check "W10 it refuses $verb of a firewall itself (its spec)" eval "! admits compose.openova.io webapplicationfirewalls $verb"
+done
+for verb in update get create; do
+  check "W11 it refuses $verb of a firewall's status subresource" eval "! admits compose.openova.io webapplicationfirewalls/status $verb"
+done
+check "W12 it refuses a patch of a Gateway, an HTTPRoute, and any read of a Secret" \
+  eval '! admits gateway.networking.k8s.io gateways patch && ! admits gateway.networking.k8s.io httproutes patch && ! admits "" secrets get'
+check "W13 the ClusterRole names only the verbs get, list and patch, two groups, four resources, and no *" \
+  test "$(role '.verbs[]' | LC_ALL=C sort -u | tr '\n' ' ')| $(role '(.apiGroups[], .resources[])' | LC_ALL=C sort -u | tr '\n' ' ')" \
+  = "get list patch | compose.openova.io gateway.networking.k8s.io gateways httproutes webapplicationfirewalls webapplicationfirewalls/status "
+check "W14 the Job each run creates is labelled managed-by flux, which the policy flux-managed requires of it" \
+  test "$(cron '.spec.jobTemplate.metadata.labels["app.kubernetes.io/managed-by"]' "$TMP/job.yaml")" = "flux"
+check "W15 HOME is /tmp, an emptyDir, the one place it can write" \
+  test "$(cron "[($cpod.containers[0].env[] | select(.name == \"HOME\") | .value), $cpod.containers[0].volumeMounts[0].name, $cpod.containers[0].volumeMounts[0].mountPath, $cpod.volumes[0].name, ($cpod.volumes[0].emptyDir | tag)] | join(\" \")" "$TMP/job.yaml")" \
+  = "/tmp tmp /tmp tmp !!map"
 
 echo "R  refusals"
 check "R1 a Sovereign without a region" refused "region is required" --set region=

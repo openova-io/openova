@@ -3,6 +3,7 @@
 //	sovereign-acceptance run      [flags]   drive J1..J5 against a live Sovereign
 //	sovereign-acceptance discover [flags]   read-only: resolve Org/Env/Regions + probe every endpoint the run uses
 //	sovereign-acceptance mint-session --key <pem|-> --issuer <url> [--email e]
+//	sovereign-acceptance waf-proof [--region id]  the hourly firewall proof: WAF-1 and WAF-2 for each WebApplicationFirewall, written to its status
 //
 // Exit codes of run and discover: 0 PASS, 1 FAIL, 2 usage or a gate manifest
 // that cannot be used, 3 harness error, 4 NOT-MEASURED (the discovery could not
@@ -21,6 +22,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/session"
@@ -28,23 +30,54 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 {
+	os.Exit(dispatch(os.Args[1:]))
+}
+
+// dispatch runs the subcommand args[0] with the rest of args and returns the
+// exit code.
+func dispatch(args []string) int {
+	if len(args) < 1 {
 		usage()
-		os.Exit(2)
+		return 2
 	}
-	switch os.Args[1] {
+	switch args[0] {
 	case "mint-session":
-		os.Exit(mint(os.Args[2:]))
+		return mint(args[1:])
 	case "run", "discover":
-		os.Exit(run(os.Args[1], os.Args[2:]))
+		return run(args[0], args[1:])
+	case "waf-proof":
+		return wafProof(args[1:])
 	default:
 		usage()
-		os.Exit(2)
+		return 2
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance run|discover|mint-session [flags]  (see README.md)")
+	fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)")
+}
+
+// proveWAFs is the hourly firewall proof; a test replaces it.
+var proveWAFs = suite.ProveWAFs
+
+// wafProof runs the hourly firewall proof once in the cluster of the Pod's own
+// account: WAF-1 and WAF-2 for each WebApplicationFirewall, whose status it
+// writes. It exits 0 when every firewall was proven and written, whatever the
+// proof gave, and 1 when the firewalls could not be read or a status could not
+// be written.
+func wafProof(args []string) int {
+	fs := flag.NewFlagSet("waf-proof", flag.ContinueOnError)
+	region := fs.String("region", env("ACCEPT_REGION_A", "self"), "the id of the region the proof runs in, for its log")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := proveWAFs(ctx, *region, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "waf-proof:", err)
+		return 1
+	}
+	return 0
 }
 
 func mint(args []string) int {

@@ -12,8 +12,9 @@ wait for it (kit slot 99 sets disableWait), as the run itself waits for the
 releases.
 
 It runs as catalyst-system/catalyst-conformance, the account that
-bp-catalyst-platform creates with its ClusterRole and binding; this chart
-creates no account. The suite exits 0 when it ran, whatever its checks gave,
+bp-catalyst-platform creates with its ClusterRole and binding; the only
+account this chart creates is the hourly firewall proof's (waf-proof.yaml).
+The suite exits 0 when it ran, whatever its checks gave,
 and the Job fails only when the suite could not run. The record goes into the
 Job's log, between the lines "--- record <file>" and "--- end of record".
 Every input reaches the suite as an environment variable, never inside the

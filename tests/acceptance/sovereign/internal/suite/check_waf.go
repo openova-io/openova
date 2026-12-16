@@ -57,13 +57,18 @@ type wafCheck struct {
 }
 
 func init() {
-	RegisterCheck(wafCheck{kubectl: kube.Region.Run, now: time.Now, lookup: net.DefaultResolver.LookupHost, dial: func(ctx context.Context, addr string) error {
+	RegisterCheck(newWAFCheck())
+}
+
+// newWAFCheck is the check with the cluster, network and clock of the run.
+func newWAFCheck() wafCheck {
+	return wafCheck{kubectl: kube.Region.Run, now: time.Now, lookup: net.DefaultResolver.LookupHost, dial: func(ctx context.Context, addr string) error {
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", addr)
 		if err == nil {
 			_ = conn.Close()
 		}
 		return err
-	}})
+	}}
 }
 
 func (wafCheck) ID() string { return wafID }
@@ -107,59 +112,24 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 	ns, gw, impl := o.Namespace(), o.Str("spec", "gatewayRef", "name"), o.Str("status", "implementation")
 	of := " (WebApplicationFirewall " + ns + "/" + o.Name() + ", region " + region.ID + ")"
 	var hosts []string
-	modes, ports := map[string]string{}, []int{}
+	var modes map[string]string
+	var ports []int
 	n++
 	if !checkStep(rec, wafID, n, "the Gateway "+ns+"/"+gw+" and its public hosts are read"+of, func(ev Evidence) error {
 		ev["implementation"], ev["mode"], ev["level"], ev["rule_set"] = impl, o.Str("spec", "mode"), o.Get("spec", "level"), o.Str("spec", "ruleSet", "version")
-		gws, err := c.list(ctx, region, "gateways.gateway.networking.k8s.io", "-n", ns)
-		if err != nil {
+		var err error
+		if hosts, modes, ports, err = c.gatewayHosts(ctx, region, o); err != nil {
 			return err
 		}
-		for _, g := range gws {
-			for _, l := range g.Objects("spec", "listeners") {
-				if g.Name() == gw {
-					ports = append(ports, l.Int("port"))
-				}
-			}
-		}
-		routes, err := c.list(ctx, region, "httproutes.gateway.networking.k8s.io", "-A")
-		if err != nil {
-			return err
-		}
-		for _, r := range routes {
-			for _, p := range r.Objects("spec", "parentRefs") {
-				names, _ := r.Get("spec", "hostnames").([]any)
-				for _, h := range names {
-					if s, _ := h.(string); p.Str("name") == gw && nonEmpty(p.Str("namespace"), r.Namespace()) == ns && s != "" && !strings.Contains(s, "*") && modes[s] == "" {
-						hosts, modes[s] = append(hosts, s), o.Str("spec", "mode")
-					}
-				}
-			}
-		}
-		for _, h := range o.Objects("spec", "hostOverrides") {
-			if modes[h.Str("host")] != "" && h.Str("mode") != "" {
-				modes[h.Str("host")] = h.Str("mode")
-			}
-		}
-		sort.Strings(hosts)
 		ev["listener_ports"], ev["hosts"] = ports, modes
-		if len(ports) == 0 || len(hosts) == 0 {
-			return fmt.Errorf("the Gateway %s/%s has %d listeners and %d public hosts; nothing to measure", ns, gw, len(ports), len(hosts))
-		}
-		return nil
+		return nothingToMeasure(ns, gw, ports, hosts)
 	}) {
 		return n, numbered
 	}
-	client := &http.Client{Transport: c.transport, Timeout: 20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := c.client()
 	n++
 	checkStep(rec, wafID, n, "WAF-1: a benign GET / of every public host answers 200 or a redirect"+of, func(ev Evidence) error {
-		var bad []string
-		for _, h := range hosts {
-			if code, err := c.ask(ctx, client, h, wafEntry{Method: http.MethodGet, Target: "/"}, ""); err != nil || !slices.Contains(openCodes, code) {
-				bad = append(bad, fmt.Sprintf("%s: HTTP %d %v", h, code, err))
-			}
-		}
+		bad, _ := c.benign(ctx, client, hosts)
 		ev["hosts"], ev["failed"] = len(hosts), bad
 		return joinFailures(bad)
 	})
@@ -168,28 +138,9 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 		start := c.now()
 		checkStep(rec, wafID, n, map[string]string{"block": "WAF-2: every corpus request to a host in mode block answers 403",
 			"detect": "WAF-3: every corpus request to a host in mode detect passes and is logged"}[mode]+of, func(ev Evidence) error {
-			var bad []string
-			markers := map[string]string{}
-		nextHost:
-			for i, h := range hosts {
-				for j, e := range corpus {
-					if modes[h] != mode {
-						break
-					}
-					marker, what := fmt.Sprintf("net-g15=%s-%d-%d-", run, numbered+i+1, j+1), fmt.Sprintf("%s rule %d test %d", h, e.Rule, e.Test)
-					switch code, err := c.ask(ctx, client, h, e, marker); {
-					case err != nil: // the host does not answer: its other requests are not sent
-						bad = append(bad, what+": "+err.Error())
-						continue nextHost
-					case mode == "block" && code != http.StatusForbidden:
-						bad = append(bad, fmt.Sprintf("%s: HTTP %d, not denied", what, code))
-					case mode == "detect" && code == http.StatusForbidden:
-						bad = append(bad, what+": HTTP 403, denied in mode detect")
-					default:
-						markers[marker] = what
-					}
-				}
-			}
+			markers, bad, _ := c.corpusRound(ctx, client, hosts, modes, mode, corpus, func(i, j int) string {
+				return fmt.Sprintf("net-g15=%s-%d-%d-", run, numbered+i+1, j+1)
+			})
 			ev["requests"] = len(markers) + len(bad)
 			if len(markers)+len(bad) == 0 {
 				return fmt.Errorf("no public host is in mode %s; nothing was measured", mode)
@@ -266,6 +217,106 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 		return nil
 	})
 	return n, numbered + len(hosts)
+}
+
+// gatewayHosts reads the listener ports of the Gateway of o and the public
+// hosts of the HTTPRoutes attached to it, sorted, each with its mode: the
+// mode of its hostOverrides entry, else spec.mode.
+func (c wafCheck) gatewayHosts(ctx context.Context, region kube.Region, o kube.Object) (hosts []string, modes map[string]string, ports []int, err error) {
+	ns, gw := o.Namespace(), o.Str("spec", "gatewayRef", "name")
+	modes, ports = map[string]string{}, []int{}
+	gws, err := c.list(ctx, region, "gateways.gateway.networking.k8s.io", "-n", ns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, g := range gws {
+		for _, l := range g.Objects("spec", "listeners") {
+			if g.Name() == gw {
+				ports = append(ports, l.Int("port"))
+			}
+		}
+	}
+	routes, err := c.list(ctx, region, "httproutes.gateway.networking.k8s.io", "-A")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, r := range routes {
+		for _, p := range r.Objects("spec", "parentRefs") {
+			names, _ := r.Get("spec", "hostnames").([]any)
+			for _, h := range names {
+				if s, _ := h.(string); p.Str("name") == gw && nonEmpty(p.Str("namespace"), r.Namespace()) == ns && s != "" && !strings.Contains(s, "*") && modes[s] == "" {
+					hosts, modes[s] = append(hosts, s), o.Str("spec", "mode")
+				}
+			}
+		}
+	}
+	for _, h := range o.Objects("spec", "hostOverrides") {
+		if modes[h.Str("host")] != "" && h.Str("mode") != "" {
+			modes[h.Str("host")] = h.Str("mode")
+		}
+	}
+	sort.Strings(hosts)
+	return hosts, modes, ports, nil
+}
+
+// nothingToMeasure is the refusal of a Gateway without a listener or a public host.
+func nothingToMeasure(ns, gw string, ports []int, hosts []string) error {
+	if len(ports) == 0 || len(hosts) == 0 {
+		return fmt.Errorf("the Gateway %s/%s has %d listeners and %d public hosts; nothing to measure", ns, gw, len(ports), len(hosts))
+	}
+	return nil
+}
+
+// client is the HTTP client of the requests of WAF-1 to WAF-3: it does not
+// follow a redirect.
+func (c wafCheck) client() *http.Client {
+	return &http.Client{Transport: c.transport, Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// benign sends the GET / of WAF-1 to every host and returns the hosts that did
+// not answer 200 or a redirect, and how many of them did not answer at all.
+func (c wafCheck) benign(ctx context.Context, client *http.Client, hosts []string) (bad []string, unreached int) {
+	for _, h := range hosts {
+		code, err := c.ask(ctx, client, h, wafEntry{Method: http.MethodGet, Target: "/"}, "")
+		if err != nil {
+			unreached++
+		}
+		if err != nil || !slices.Contains(openCodes, code) {
+			bad = append(bad, fmt.Sprintf("%s: HTTP %d %v", h, code, err))
+		}
+	}
+	return bad, unreached
+}
+
+// corpusRound sends every corpus request to each host in mode, request j to
+// host i with the marker mark(i, j) in its query: in mode block it must answer
+// 403, in mode detect anything else. It returns the requests that answered so
+// by marker, the failures, and how many hosts did not answer: a host that does
+// not answer is sent none of its other requests.
+func (c wafCheck) corpusRound(ctx context.Context, client *http.Client, hosts []string, modes map[string]string, mode string, corpus []wafEntry, mark func(i, j int) string) (markers map[string]string, bad []string, unreached int) {
+	markers = map[string]string{}
+nextHost:
+	for i, h := range hosts {
+		for j, e := range corpus {
+			if modes[h] != mode {
+				break
+			}
+			marker, what := mark(i, j), fmt.Sprintf("%s rule %d test %d", h, e.Rule, e.Test)
+			switch code, err := c.ask(ctx, client, h, e, marker); {
+			case err != nil: // the host does not answer: its other requests are not sent
+				bad, unreached = append(bad, what+": "+err.Error()), unreached+1
+				continue nextHost
+			case mode == "block" && code != http.StatusForbidden:
+				bad = append(bad, fmt.Sprintf("%s: HTTP %d, not denied", what, code))
+			case mode == "detect" && code == http.StatusForbidden:
+				bad = append(bad, what+": HTTP 403, denied in mode detect")
+			default:
+				markers[marker] = what
+			}
+		}
+	}
+	return markers, bad, unreached
 }
 
 // ask sends one request to host and returns the HTTP code. A marker is added
@@ -359,18 +410,30 @@ func loadWAFCorpus(root string) ([]wafEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		for i, line := range strings.Split(string(text), "\n") {
-			var e wafEntry
-			if t := strings.TrimSpace(line); t == "" || strings.HasPrefix(t, "#") {
-				continue
-			} else if err := json.Unmarshal([]byte(t), &e); err != nil || e.Rule <= 0 || e.Method == "" || !strings.HasPrefix(e.Target, "/") {
-				return nil, fmt.Errorf("%s line %d is not a corpus entry with rule, method and target: %v", name, i+1, err)
-			}
-			corpus = append(corpus, e)
+		entries, err := parseWAFCorpus(name, text)
+		if err != nil {
+			return nil, err
 		}
+		corpus = append(corpus, entries...)
 	}
 	if len(corpus) == 0 {
 		return nil, fmt.Errorf("the corpus %s holds no request", wafCorpus)
+	}
+	return corpus, nil
+}
+
+// parseWAFCorpus reads the requests of one corpus file named name: one JSON
+// object a line; a blank line or one that starts with # is skipped.
+func parseWAFCorpus(name string, text []byte) ([]wafEntry, error) {
+	var corpus []wafEntry
+	for i, line := range strings.Split(string(text), "\n") {
+		var e wafEntry
+		if t := strings.TrimSpace(line); t == "" || strings.HasPrefix(t, "#") {
+			continue
+		} else if err := json.Unmarshal([]byte(t), &e); err != nil || e.Rule <= 0 || e.Method == "" || !strings.HasPrefix(e.Target, "/") {
+			return nil, fmt.Errorf("%s line %d is not a corpus entry with rule, method and target: %v", name, i+1, err)
+		}
+		corpus = append(corpus, e)
 	}
 	return corpus, nil
 }

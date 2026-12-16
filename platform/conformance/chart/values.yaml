@@ -1,4 +1,5 @@
-# bp-conformance: the Job that runs the conformance suite in the run mode self.
+# bp-conformance: the Job that runs the conformance suite in the run mode self,
+# and the hourly CronJob that proves each firewall and writes its status.
 # Kit slot 99 sets every value below; at these defaults the chart renders nothing.
 
 # The Sovereign's domain: the run's --env, and https://console.<sovereignFQDN>
