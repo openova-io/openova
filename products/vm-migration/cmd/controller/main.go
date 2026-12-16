@@ -38,6 +38,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
 )
 
@@ -133,7 +134,23 @@ func registerReconcilers(mgr ctrl.Manager, cfg config) error {
 	if err := providerReconciler(mgr.GetClient(), cfg).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("source provider reconciler: %w", err)
 	}
+	networkMaps, storageMaps := mapReconcilers(mgr, cfg)
+	if err := networkMaps.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("network map reconciler: %w", err)
+	}
+	if err := storageMaps.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("storage map reconciler: %w", err)
+	}
 	return nil
+}
+
+// mapReconcilers check NetworkMaps and StorageMaps. They read the pods of
+// their helper Jobs through the API reader, so the pod of a Job seen finished
+// is read as the API server has it, never from a cache that lags the Job.
+func mapReconcilers(mgr ctrl.Manager, cfg config) (*maps.NetworkMapReconciler, *maps.StorageMapReconciler) {
+	mc := maps.Config{Namespace: cfg.Namespace, WorkerImage: cfg.WorkerImage, WorkerPool: cfg.WorkerPool}
+	return &maps.NetworkMapReconciler{Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Config: mc},
+		&maps.StorageMapReconciler{Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Config: mc}
 }
 
 func providerReconciler(c client.Client, cfg config) *provider.Reconciler {

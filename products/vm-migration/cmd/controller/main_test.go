@@ -17,8 +17,10 @@ import (
 	"github.com/go-logr/logr/funcr"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
@@ -33,6 +35,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
 )
 
@@ -307,13 +310,18 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	skip := true
-	// A manager that is never started, as in the test above.
+	informers := &lockedInformers{FakeInformers: &informertest.FakeInformers{Scheme: scheme}}
+	// A manager that is never started, as in the test above, on a fake cache:
+	// a field index asks the cache for its informer when it is added.
 	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             ctrlconfig.Controller{SkipNameValidation: &skip},
 		Logger:                 funcr.New(func(_, _ string) {}, funcr.Options{}),
+		NewCache: func(*rest.Config, cache.Options) (cache.Cache, error) {
+			return informers, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -351,9 +359,9 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 			controllers = append(controllers, c)
 		}
 	}
-	// setupManager registers the source provider reconciler itself.
-	if len(controllers) != 1 {
-		t.Errorf("%d controllers added by setupManager, want the source provider controller", len(controllers))
+	// setupManager registers the reconcilers itself.
+	if len(controllers) != 3 {
+		t.Errorf("%d controllers added by setupManager, want the source provider, network map and storage map controllers", len(controllers))
 	}
 	if len(servers) != 1 {
 		t.Fatalf("%d internal servers added, want 1", len(servers))
@@ -374,6 +382,8 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 	}
 }
 
+// TestRegisterReconcilersAddsTheSourceProviderController keeps its name: the
+// map controllers it now also checks are added next to the provider one.
 func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 	scheme, err := newScheme()
 	if err != nil {
@@ -381,14 +391,18 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 	}
 	var logged []string
 	skip := true
+	informers := &lockedInformers{FakeInformers: &informertest.FakeInformers{Scheme: scheme}}
 	// A manager that is never started: its address is unroutable, it binds
-	// no port and it contacts no cluster.
+	// no port and it contacts no cluster; its cache is the fake one.
 	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             ctrlconfig.Controller{SkipNameValidation: &skip},
 		Logger:                 funcr.New(func(_, args string) { logged = append(logged, args) }, funcr.Options{}),
+		NewCache: func(*rest.Config, cache.Options) (cache.Cache, error) {
+			return informers, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -407,33 +421,142 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 			controllers = append(controllers, c)
 		}
 	}
-	if len(controllers) != 1 {
-		t.Fatalf("%d controllers added, want 1", len(controllers))
+	want := [][2]string{{"sourceprovider", "SourceProvider"}, {"networkmap", "NetworkMap"}, {"storagemap", "StorageMap"}}
+	if len(controllers) != len(want) {
+		t.Fatalf("%d controllers added, want %d", len(controllers), len(want))
 	}
-	controllers[0].GetLogger().Info("probe")
-	if len(logged) != 1 || !strings.Contains(logged[0], `"controller"="sourceprovider"`) ||
-		!strings.Contains(logged[0], `"controllerKind"="SourceProvider"`) {
-		t.Fatalf("controller logger values = %q, want the sourceprovider controller of SourceProvider", logged)
+	for i, c := range controllers {
+		c.GetLogger().Info("probe")
+		if len(logged) != i+1 || !strings.Contains(logged[i], `"controller"="`+want[i][0]+`"`) ||
+			!strings.Contains(logged[i], `"controllerKind"="`+want[i][1]+`"`) {
+			t.Fatalf("controller %d logger values = %q, want the %s controller of %s", i, logged, want[i][0], want[i][1])
+		}
+	}
+
+	// The map controllers find the maps that name a provider or a storage
+	// class through these indexes; each must extract the value it is named by.
+	nm := &migrationv1alpha1.NetworkMap{Spec: migrationv1alpha1.NetworkMapSpec{Provider: "vc"}}
+	sm := &migrationv1alpha1.StorageMap{Spec: migrationv1alpha1.StorageMapSpec{Provider: "vc", Map: []migrationv1alpha1.StorageMapEntry{
+		{Destination: migrationv1alpha1.StorageDestination{StorageClass: "fast"}},
+		{Destination: migrationv1alpha1.StorageDestination{StorageClass: "slow"}},
+		{Destination: migrationv1alpha1.StorageDestination{StorageClass: "fast"}},
+	}}}
+	wantIndexes := map[string][]string{
+		"NetworkMap " + maps.ProviderField:     {"vc"},
+		"StorageMap " + maps.ProviderField:     {"vc"},
+		"StorageMap " + maps.StorageClassField: {"fast", "slow"},
+	}
+	samples := map[string]client.Object{"NetworkMap": nm, "StorageMap": sm}
+	indexes := informers.fieldIndexes()
+	got := map[string][]string{}
+	for key, extract := range indexes {
+		got[key] = extract(samples[strings.Fields(key)[0]])
+	}
+	if !reflect.DeepEqual(got, wantIndexes) {
+		t.Fatalf("field indexes extract %q, want %q", got, wantIndexes)
+	}
+}
+
+func TestMapReconcilersReadPodsThroughTheAPIReader(t *testing.T) {
+	scheme, err := newScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Logger:                 funcr.New(func(_, _ string) {}, funcr.Options{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(getenv(fullEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nm, sm := mapReconcilers(mgr, cfg)
+	want := maps.Config{Namespace: "vm-migration-system", WorkerImage: testWorker, WorkerPool: "migration"}
+	if nm.Config != want || sm.Config != want {
+		t.Errorf("configuration %+v and %+v, want %+v", nm.Config, sm.Config, want)
+	}
+	if nm.Client != mgr.GetClient() || sm.Client != mgr.GetClient() {
+		t.Error("a map reconciler does not write through the manager's client")
+	}
+	// A cached pod can lag the Job seen finished; the API reader cannot.
+	if nm.Pods != mgr.GetAPIReader() || sm.Pods != mgr.GetAPIReader() {
+		t.Error("a map reconciler does not read pods through the manager's API reader")
+	}
+	if nm.Now != nil || sm.Now != nil {
+		t.Error("a map reconciler runs on a clock other than the wall clock")
 	}
 }
 
 // lockedInformers is the fake cache of controller-runtime behind a lock, so
 // the test reads the informers the controller asked for without a data race.
+// Unlike the fake cache it keeps the field indexes added to it.
 type lockedInformers struct {
 	*informertest.FakeInformers
-	mu sync.Mutex
+	mu      sync.Mutex
+	indexes map[string]client.IndexerFunc
+}
+
+func (c *lockedInformers) IndexField(ctx context.Context, obj client.Object, field string, extract client.IndexerFunc) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme)
+	if err != nil {
+		return err
+	}
+	if c.indexes == nil {
+		c.indexes = map[string]client.IndexerFunc{}
+	}
+	c.indexes[gvk.Kind+" "+field] = extract
+	return c.FakeInformers.IndexField(ctx, obj, field, extract)
+}
+
+func (c *lockedInformers) fieldIndexes() map[string]client.IndexerFunc {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	indexes := map[string]client.IndexerFunc{}
+	for key, extract := range c.indexes {
+		indexes[key] = extract
+	}
+	return indexes
 }
 
 func (c *lockedInformers) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.FakeInformers.GetInformer(ctx, obj, opts...)
+	i, err := c.FakeInformers.GetInformer(ctx, obj, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return lockedInformer{Informer: i, mu: &c.mu}, nil
 }
 
 func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.GroupVersionKind, opts ...cache.InformerGetOption) (cache.Informer, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.FakeInformers.GetInformerForKind(ctx, gvk, opts...)
+	i, err := c.FakeInformers.GetInformerForKind(ctx, gvk, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return lockedInformer{Informer: i, mu: &c.mu}, nil
+}
+
+// lockedInformer is a fake informer behind the lock of its cache: controllers
+// that watch the same kind add their event handlers to its one informer at the
+// same time, and the fake informer appends them without a lock of its own.
+type lockedInformer struct {
+	cache.Informer
+	mu *sync.Mutex
+}
+
+func (i lockedInformer) AddEventHandler(h toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.Informer.AddEventHandler(h)
 }
 
 func (c *lockedInformers) kinds() map[schema.GroupVersionKind]bool {
@@ -446,10 +569,13 @@ func (c *lockedInformers) kinds() map[schema.GroupVersionKind]bool {
 	return kinds
 }
 
-// TestControllerWatchesSourceProvidersAndTheirJobs starts the manager on a
-// fake cache, with no cluster: the started controller watches SourceProvider
-// (its For kind) and batch/v1 Job (its Owns kind), so the end of a ping Job,
-// or its deletion when the Job's time to live runs out, triggers a reconcile.
+// TestControllerWatchesSourceProvidersAndTheirJobs starts the manager on
+// a fake cache, with no cluster. The started controllers watch SourceProvider
+// and the two map kinds (their For kinds) and batch/v1 Job (their Owns kind),
+// so the end of a helper Job, or its deletion when the Job's time to live
+// runs out, triggers a reconcile; the map controllers also watch
+// SourceProvider and StorageClass, so a change of either checks the maps that
+// name it again. No controller watches pods.
 func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 	scheme, err := newScheme()
 	if err != nil {
@@ -477,11 +603,12 @@ func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 	if err := registerReconcilers(mgr, cfg); err != nil {
 		t.Fatal(err)
 	}
-	providerKind, err := apiutil.GVKForObject(&migrationv1alpha1.SourceProvider{}, scheme)
-	if err != nil {
-		t.Fatal(err)
+	kind := migrationv1alpha1.GroupVersion.WithKind
+	want := map[schema.GroupVersionKind]bool{
+		kind("SourceProvider"): true, kind("NetworkMap"): true, kind("StorageMap"): true,
+		batchv1.SchemeGroupVersion.WithKind("Job"):            true,
+		storagev1.SchemeGroupVersion.WithKind("StorageClass"): true,
 	}
-	want := map[schema.GroupVersionKind]bool{providerKind: true, batchv1.SchemeGroupVersion.WithKind("Job"): true}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
