@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T17:15:05Z` |
+| Last refreshed | `2026-12-16T17:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T17:28 | [#10708](https://github.com/openova-io/openova/pull/10708) | #7087 | docs(ledger): plan update |
 | 2026-12-16T16:54 | [#10707](https://github.com/openova-io/openova/pull/10707) | #7087 | docs(ledger): plan update |
 | 2026-12-16T16:20 | [#10706](https://github.com/openova-io/openova/pull/10706) | #7087 | docs(ledger): plan update |
 | 2026-12-16T15:39 | [#10705](https://github.com/openova-io/openova/pull/10705) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T11:51 | [#10665](https://github.com/openova-io/openova/pull/10665) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:29 | [#10662](https://github.com/openova-io/openova/pull/10662) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:07 | [#10661](https://github.com/openova-io/openova/pull/10661) | #7087 | docs(ledger): plan update |
-| 2026-12-16T11:25 | [#10660](https://github.com/openova-io/openova/pull/10660) | #10644 | fix(vm-migration): the guest-boot proof of the worker image  |
 
 ---
 
