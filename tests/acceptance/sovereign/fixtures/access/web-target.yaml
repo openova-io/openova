@@ -1,0 +1,159 @@
+# Fixture of check ACC-G11 (products/catalyst/bootstrap/ui/e2e/gate/access/acc-g11.spec.ts); the check fills in
+# ${NAMESPACE} and ${IMAGE} (a socat image) and applies the part site before the part target.
+#
+# Two sites, acc-g11-site (the target's page, its one allowed host) and acc-g11-other (a host the target does not
+# allow): each a listener on port 443 behind a Service on port 443 that logs the address of every connection it
+# accepts (socat -d -d) and reads what it is sent. They serve no page: the session's browser trusts the public
+# authorities alone, so no page of a site inside the cluster renders, and the check proves the browser's way to a
+# site by the connection the site logs from the session pod's address.
+#
+# The fixture holds no egress policy. The allowed host is a Service of the target's namespace, so the egress the
+# controller writes for it (core/controllers/access/internal/kinds/web.go, Plan) is the pods of that namespace on
+# 443; Cilium judges the connection after the Service is translated, so each site's pod listens on 443 itself
+# (the pod's sysctl net.ipv4.ip_unprivileged_port_start lets its user 10001 bind it). The same rule admits
+# acc-g11-other too: what keeps the browser from it is the browser's resolver and proxy rules, which the check
+# proves by the second site's empty log.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: acc-g11-site
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g11-site
+    acc-g11/site: "true"
+    acc-g11/part: site
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+    sysctls:
+      - {name: net.ipv4.ip_unprivileged_port_start, value: "0"}
+  containers:
+    - name: site
+      image: ${IMAGE}
+      command: [socat, -d, -d, -u, "TCP-LISTEN:443,fork,reuseaddr", "OPEN:/dev/null"]
+      ports:
+        - {name: https, containerPort: 443, protocol: TCP}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      readinessProbe:
+        tcpSocket: {port: 443}
+        periodSeconds: 5
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acc-g11-site
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g11-site
+    acc-g11/part: site
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: acc-g11-site
+  ports:
+    - {name: https, port: 443, targetPort: 443, protocol: TCP}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: acc-g11-other
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g11-other
+    acc-g11/site: "true"
+    acc-g11/part: site
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+    sysctls:
+      - {name: net.ipv4.ip_unprivileged_port_start, value: "0"}
+  containers:
+    - name: site
+      image: ${IMAGE}
+      command: [socat, -d, -d, -u, "TCP-LISTEN:443,fork,reuseaddr", "OPEN:/dev/null"]
+      ports:
+        - {name: https, containerPort: 443, protocol: TCP}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      readinessProbe:
+        tcpSocket: {port: 443}
+        periodSeconds: 5
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acc-g11-other
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g11-other
+    acc-g11/part: site
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: acc-g11-other
+  ports:
+    - {name: https, port: 443, targetPort: 443, protocol: TCP}
+---
+# Ingress alone: the session pods into both sites on 443, so that only the
+# session's egress decides which site a session pod reaches.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: acc-g11-sites-from-session
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g11/part: site
+spec:
+  endpointSelector:
+    matchLabels:
+      acc-g11/site: "true"
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            access.openova.io/session: "true"
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: g11-web
+  namespace: ${NAMESPACE}
+  labels:
+    acc-g11/part: target
+spec:
+  kind: web
+  displayName: Gate check ACC-G11
+  web:
+    url: https://acc-g11-site.${NAMESPACE}.svc.cluster.local/
+    allowedHosts:
+      - acc-g11-site.${NAMESPACE}.svc.cluster.local
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 1h

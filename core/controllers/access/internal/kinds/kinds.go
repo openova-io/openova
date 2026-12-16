@@ -44,7 +44,7 @@ type Env struct {
 	AccessNamespace string            // the controller's namespace, guacamole
 	ProxyHost       string            // the exec proxy's Service DNS name
 	ProxyPort       int               // 8443
-	Images          map[string]string // "guacd", "agent" -> repository@digest
+	Images          map[string]string // "guacd", "agent", "dbProxy", "toolPsql", "browser" -> repository@digest
 	Ingest          string            // the base address of the controller's internal port
 	RecordingLimit  resource.Quantity // access.session.recordingVolumeSizeLimit
 	// ProxyCA is the public certificate of the exec proxy's own authority
@@ -107,7 +107,7 @@ func Get(name string) (Kind, bool) {
 
 // Name is the name of every object of a session: access-<session UID>. The
 // objects of a session live in its plan's PodNamespace (the controller's
-// namespace for kind pod, the target's for kinds ssh and database), and two sessions never
+// namespace for kind pod, the target's for kinds ssh, rdp, database and web), and two sessions never
 // share a UID, so an object found under this name is always the session's own.
 func Name(s *accessv1.AccessSession) string { return "access-" + string(s.UID) }
 

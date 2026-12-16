@@ -8,11 +8,12 @@
 // (k8s.io/apiserver pkg/admission/plugin/policy/validating, compilePolicy).
 // It decides which requests the policy matches with the API server's matcher
 // (pkg/admission/plugin/policy/matching), and evaluates one table of requests
-// on pods. The admitted pods are testdata/session-pod.json and, for a session
-// of kind database (ACC-132), testdata/session-pod-database.json, which
-// TestPodShape_IsTheAdmittedShape and TestDatabasePodShape_IsTheAdmittedShape
-// of core/controllers/access/internal/kinds hold equal to the pods the access
-// controller builds. Each other row changes
+// on pods. The admitted pods are testdata/session-pod.json, for a session of
+// kind database (ACC-132) testdata/session-pod-database.json and for a session
+// of kind web (ACC-211) testdata/session-pod-web.json, which
+// TestPodShape_IsTheAdmittedShape, TestDatabasePodShape_IsTheAdmittedShape and
+// TestWebPodShape_IsTheAdmittedShape of core/controllers/access/internal/kinds
+// hold equal to the pods the access controller builds. Each other row changes
 // one thing and names the one sentence that refuses it; every other rule of
 // the policy must admit that row, and no rule may fail to evaluate.
 // TestEveryRuleHasARow drops each validation in turn and requires a row to
@@ -72,6 +73,8 @@ const (
 	fixture  = "testdata/session-pod.json"
 	// dbFixture is the session pod of kind database (ACC-132).
 	dbFixture = "testdata/session-pod-database.json"
+	// webFixture is the session pod of kind web (ACC-211).
+	webFixture = "testdata/session-pod-web.json"
 
 	controller   = "system:serviceaccount:guacamole:access-controller"
 	admin        = "system:admin"
@@ -79,10 +82,12 @@ const (
 	agentSHA     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	dbProxySHA   = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
 	psqlSHA      = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+	browserSHA   = "sha256:7777777777777777777777777777777777777777777777777777777777777777"
 	guacdImage   = "ghcr.io/openova-io/openova/guacd@" + guacdSHA
 	agentImage   = "ghcr.io/openova-io/openova/access-session-agent@" + agentSHA
 	dbProxyImage = "ghcr.io/openova-io/openova/access-db-proxy@" + dbProxySHA
 	psqlImage    = "ghcr.io/openova-io/openova/access-tool-psql@" + psqlSHA
+	browserImage = "ghcr.io/openova-io/openova/access-browser@" + browserSHA
 )
 
 // The sentences of the policy, one per validation, in its order.
@@ -92,12 +97,13 @@ const (
 	sayOwnLabels  = "a pod of the access controller carries the session label true and its session's UID"
 	sayAccount    = "a session pod runs as the service account access-session and mounts no token"
 	sayHost       = "a session pod shares no namespace with its node or between its containers"
-	sayContainers = "a session pod has exactly the containers guacd and agent, and one of kind database also db-proxy and tool"
+	sayContainers = "a session pod has exactly the containers guacd and agent, one of kind database also db-proxy and tool, and one of kind web also browser"
 	sayImages     = "every container of a session pod runs the image the chart names for it"
 	sayHardened   = "no container of a session pod is privileged, may gain privileges or writes its root file system"
 	sayCaps       = "every container of a session pod drops all capabilities and adds none"
 	sayVolumes    = "a session pod has the volumes rec and tmp (emptyDir), creds (the mount driver and its own mount class) and config (its own annotations), and no other"
 	sayCredsMount = "only the agent, and the db-proxy of a pod of kind database, mount the credential volume creds"
+	sayBrowserTmp = "the browser of a pod of kind web mounts tmp at /tmp and nothing else"
 	sayNode       = "a session pod names no node: no node name, node selector or affinity"
 	sayTolerates  = "a session pod tolerates only a not-ready or unreachable node, as the API server adds to every pod"
 	sayRunning    = "the containers and tolerations of a session pod do not change"
@@ -107,7 +113,7 @@ const (
 )
 
 var sentences = []string{sayCreator, sayLabels, sayOwnLabels, sayAccount, sayHost, sayContainers, sayImages, sayHardened, sayCaps,
-	sayVolumes, sayCredsMount, sayNode, sayTolerates, sayRunning, sayEphMount, sayEphTarget, sayEphPriv}
+	sayVolumes, sayCredsMount, sayBrowserTmp, sayNode, sayTolerates, sayRunning, sayEphMount, sayEphTarget, sayEphPriv}
 
 var (
 	depsOnce sync.Once
@@ -115,7 +121,7 @@ var (
 	depsErr  error
 )
 
-// render renders the template with the four session images set and returns
+// render renders the template with the five session images set and returns
 // the policy and its binding.
 func render(t *testing.T, extra ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
@@ -137,7 +143,8 @@ func renderPolicy(t *testing.T, tmpl, name string, extra ...string) (*admissionr
 	}
 	args := append([]string{"template", release, chartDir, "--namespace", releaseNS, "--show-only", tmpl,
 		"--set", "access.session.images.guacd.digest=" + guacdSHA, "--set", "access.session.images.agent.digest=" + agentSHA,
-		"--set", "access.session.images.dbProxy.digest=" + dbProxySHA, "--set", "access.session.images.toolPsql.digest=" + psqlSHA}, extra...)
+		"--set", "access.session.images.dbProxy.digest=" + dbProxySHA, "--set", "access.session.images.toolPsql.digest=" + psqlSHA,
+		"--set", "access.session.images.browser.digest=" + browserSHA}, extra...)
 	cmd := exec.Command("helm")
 	cmd.Args = append(cmd.Args, args...)
 	if cmd.Err != nil {
@@ -292,7 +299,8 @@ func refusals(t *testing.T, c compiled, r request) ([]string, error) {
 }
 
 // loaded is the pod the access controller builds, with the chart's images;
-// loadedDatabase the same for a session of kind database.
+// loadedDatabase and loadedWeb the same for a session of kind database and of
+// kind web.
 func loaded(t *testing.T) *corev1.Pod {
 	t.Helper()
 	return load(t, fixture)
@@ -301,6 +309,11 @@ func loaded(t *testing.T) *corev1.Pod {
 func loadedDatabase(t *testing.T) *corev1.Pod {
 	t.Helper()
 	return load(t, dbFixture)
+}
+
+func loadedWeb(t *testing.T) *corev1.Pod {
+	t.Helper()
+	return load(t, webFixture)
 }
 
 func load(t *testing.T, path string) *corev1.Pod {
@@ -313,7 +326,7 @@ func load(t *testing.T, path string) *corev1.Pod {
 	if err := json.Unmarshal(b, p); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
-	images := map[string]string{"guacd": guacdImage, "agent": agentImage, "db-proxy": dbProxyImage, "tool": psqlImage}
+	images := map[string]string{"guacd": guacdImage, "agent": agentImage, "db-proxy": dbProxyImage, "tool": psqlImage, "browser": browserImage}
 	for i, c := range p.Spec.Containers {
 		if images[c.Name] == "" {
 			t.Fatalf("%s: a container %s the test names no image for", path, c.Name)
@@ -325,7 +338,8 @@ func load(t *testing.T, path string) *corev1.Pod {
 
 // stored is the pod as the API server holds it when the policy sees it: the
 // two tolerations of its admission plugin DefaultTolerationSeconds added.
-// storedDatabase the same for a session of kind database.
+// storedDatabase and storedWeb the same for a session of kind database and of
+// kind web.
 func stored(t *testing.T) *corev1.Pod {
 	t.Helper()
 	return tolerated(loaded(t))
@@ -334,6 +348,11 @@ func stored(t *testing.T) *corev1.Pod {
 func storedDatabase(t *testing.T) *corev1.Pod {
 	t.Helper()
 	return tolerated(loadedDatabase(t))
+}
+
+func storedWeb(t *testing.T) *corev1.Pod {
+	t.Helper()
+	return tolerated(loadedWeb(t))
 }
 
 func tolerated(p *corev1.Pod) *corev1.Pod {
@@ -579,6 +598,64 @@ func rows(t *testing.T) []row {
 		})), sayCaps},
 		row{"the tool's image changed on a running database pod", update("", admin, db, func(p *corev1.Pod) { container(p, "tool").Image = agentImage }), sayRunning},
 	)
+	// A session of kind web (ACC-211): the three containers, by the label
+	// access.openova.io/kind web alone; the browser mounts no credential.
+	wb := storedWeb(t)
+	out = append(out,
+		row{"the web shape, created by the access controller, as the API server holds it", create(controller, wb), ""},
+		row{"the web shape, created by the access controller, before the API server adds its tolerations", create(controller, loadedWeb(t)), ""},
+		row{"the web shape, created by a cluster administrator", create(admin, wb), sayCreator},
+		row{"the web shape labelled kind pod", create(controller, edit(wb, func(p *corev1.Pod) { p.Labels["access.openova.io/kind"] = "pod" })), sayContainers},
+		row{"the web shape labelled kind database", create(controller, edit(wb, func(p *corev1.Pod) { p.Labels["access.openova.io/kind"] = "database" })), sayContainers},
+		row{"the web shape without the kind label", create(controller, edit(wb, func(p *corev1.Pod) { delete(p.Labels, "access.openova.io/kind") })), sayContainers},
+		row{"the fixed shape labelled kind web", create(controller, edit(fixed, func(p *corev1.Pod) { p.Labels["access.openova.io/kind"] = "web" })), sayContainers},
+		row{"the database shape labelled kind web, db-proxy mounting nothing", create(controller, edit(db, func(p *corev1.Pod) {
+			p.Labels["access.openova.io/kind"] = "web"
+			container(p, "db-proxy").VolumeMounts = nil
+		})), sayContainers},
+		row{"the web shape with the browser renamed shell (the agent's image)", create(controller, edit(wb, func(p *corev1.Pod) {
+			c := container(p, "browser")
+			c.Name, c.Image = "shell", agentImage
+		})), sayContainers},
+		row{"a fourth container in the web shape (the agent's image)", create(controller, edit(wb, func(p *corev1.Pod) {
+			c := container(p, "browser").DeepCopy()
+			c.Name, c.Image = "browser2", agentImage
+			p.Spec.Containers = append(p.Spec.Containers, *c)
+		})), sayContainers},
+		row{"the browser by the agent's image", create(controller, edit(wb, func(p *corev1.Pod) { container(p, "browser").Image = agentImage })), sayImages},
+		row{"the browser by the tool's image", create(controller, edit(wb, func(p *corev1.Pod) { container(p, "browser").Image = psqlImage })), sayImages},
+		row{"the browser by another digest of its repository", create(controller, edit(wb, func(p *corev1.Pod) {
+			container(p, "browser").Image = "ghcr.io/openova-io/openova/access-browser@sha256:" + strings.Repeat("8", 64)
+		})), sayImages},
+		row{"the agent by the browser's image", create(controller, edit(wb, func(p *corev1.Pod) { container(p, "agent").Image = browserImage })), sayImages},
+		// The browser mounts tmp at /tmp and nothing else (ACC-211): a page it
+		// renders reads no recording and no configuration. The browser that
+		// mounts creds is refused twice (TestBrowserMountingCreds).
+		row{"the browser mounts rec", create(controller, edit(wb, func(p *corev1.Pod) {
+			c := container(p, "browser")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "rec", MountPath: "/rec", ReadOnly: true})
+		})), sayBrowserTmp},
+		row{"the browser mounts config", create(controller, edit(wb, func(p *corev1.Pod) {
+			c := container(p, "browser")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "config", MountPath: "/etc/access", ReadOnly: true})
+		})), sayBrowserTmp},
+		row{"the browser mounts config at /tmp in place of tmp", create(controller, edit(wb, func(p *corev1.Pod) {
+			container(p, "browser").VolumeMounts[0].Name = "config"
+		})), sayBrowserTmp},
+		row{"the browser mounts tmp at /home", create(controller, edit(wb, func(p *corev1.Pod) {
+			container(p, "browser").VolumeMounts[0].MountPath = "/home"
+		})), sayBrowserTmp},
+		row{"the browser that may gain privileges", create(controller, edit(wb, func(p *corev1.Pod) {
+			container(p, "browser").SecurityContext.AllowPrivilegeEscalation = &yes
+		})), sayHardened},
+		row{"the browser writes its root file system", create(controller, edit(wb, func(p *corev1.Pod) {
+			container(p, "browser").SecurityContext.ReadOnlyRootFilesystem = &no
+		})), sayHardened},
+		row{"the browser adds a capability", create(controller, edit(wb, func(p *corev1.Pod) {
+			container(p, "browser").SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_ADMIN"}
+		})), sayCaps},
+		row{"the browser's image changed on a running web pod", update("", admin, wb, func(p *corev1.Pod) { container(p, "browser").Image = agentImage }), sayRunning},
+	)
 	for _, src := range []string{"serviceAccountToken", "secret", "configMap", "clusterTrustBundle"} {
 		proj := map[string]corev1.VolumeProjection{
 			"serviceAccountToken": {ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}},
@@ -712,6 +789,21 @@ func TestSessionPodsEvaluates(t *testing.T) {
 	}
 }
 
+// TestBrowserMountingCreds: the browser of a pod of kind web that mounts the
+// credential volume is refused by both rules, the one of creds and the one of
+// the browser's mounts (ACC-211).
+func TestBrowserMountingCreds(t *testing.T) {
+	pol, _ := render(t)
+	req := create(controller, edit(storedWeb(t), func(p *corev1.Pod) {
+		c := container(p, "browser")
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
+	}))
+	got, err := refusals(t, compile(pol, true), req)
+	if want := []string{sayCredsMount, sayBrowserTmp}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the browser mounting creds is refused by %q (%v), want %q", got, err, want)
+	}
+}
+
 // TestSessionPodsMatches: the API server's matcher sends to the policy every
 // request that creates or changes a pod, through each subresource that takes
 // a pod, in every namespace; not a delete, a binding or an eviction (whose
@@ -749,10 +841,10 @@ func TestSessionPodsMatches(t *testing.T) {
 }
 
 // TestSessionPodsImages: the images are literals of the render, the ones
-// ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT, ACCESS_IMAGE_DB_PROXY and
-// ACCESS_IMAGE_TOOL_PSQL of the controller name, moved by
-// global.imageRegistry; with a digest unset no pod of the controller that runs
-// that image passes.
+// ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT, ACCESS_IMAGE_DB_PROXY,
+// ACCESS_IMAGE_TOOL_PSQL and ACCESS_IMAGE_BROWSER of the controller name, moved
+// by global.imageRegistry; with a digest unset no pod of the controller that
+// runs that image passes.
 func TestSessionPodsImages(t *testing.T) {
 	const reg = "registry.t1.omani.works/openova-io/openova/"
 	pol, _ := render(t, "--set", "global.imageRegistry=registry.t1.omani.works")
@@ -766,7 +858,16 @@ func TestSessionPodsImages(t *testing.T) {
 		container(p, "db-proxy").Image = reg + "access-db-proxy@" + dbProxySHA
 		container(p, "tool").Image = reg + "access-tool-psql@" + psqlSHA
 	})
+	movedWeb := edit(storedWeb(t), func(p *corev1.Pod) {
+		container(p, "guacd").Image = reg + "guacd@" + guacdSHA
+		container(p, "agent").Image = reg + "access-session-agent@" + agentSHA
+		container(p, "browser").Image = reg + "access-browser@" + browserSHA
+	})
 	checkRows(t, compile(pol, true), []row{
+		{"the web images of the Sovereign's registry", create(controller, movedWeb), ""},
+		{"the web shape with the browser of ghcr.io after the registry moved", create(controller, edit(movedWeb, func(p *corev1.Pod) {
+			container(p, "browser").Image = browserImage
+		})), sayImages},
 		{"the images of the Sovereign's registry", create(controller, moved), ""},
 		{"the images of ghcr.io after the registry moved", create(controller, stored(t)), sayImages},
 		{"the database images of the Sovereign's registry", create(controller, movedDB), ""},
@@ -787,8 +888,15 @@ func TestSessionPodsImages(t *testing.T) {
 		checkRows(t, compile(pol, true), []row{
 			{"the database shape while " + c.name + " digest is unset", create(controller, storedDatabase(t)), sayImages},
 			{"the fixed shape while " + c.name + " digest is unset", create(controller, stored(t)), ""},
+			{"the web shape while " + c.name + " digest is unset", create(controller, storedWeb(t)), ""},
 		})
 	}
+	pol, _ = render(t, "--set", "access.session.images.browser.digest=")
+	checkRows(t, compile(pol, true), []row{
+		{"the web shape while the browser's digest is unset", create(controller, storedWeb(t)), sayImages},
+		{"the fixed shape while the browser's digest is unset", create(controller, stored(t)), ""},
+		{"the database shape while the browser's digest is unset", create(controller, storedDatabase(t)), ""},
+	})
 }
 
 // TestEveryRuleHasARow drops each validation in turn: a row of the table must

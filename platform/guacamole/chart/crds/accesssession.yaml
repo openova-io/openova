@@ -93,7 +93,7 @@ spec:
                 endedAt: {type: string, format: date-time}
                 endReason:
                   type: string
-                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant, pooler-ended, tool-ended]
+                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant, pooler-ended, tool-ended, browser-ended]
                 connections: {type: integer, minimum: 0}
                 # ACC-111: where the recording is kept and how far it got; the manifest's digest once sealed.
                 recording:

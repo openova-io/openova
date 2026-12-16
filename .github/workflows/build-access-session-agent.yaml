@@ -22,6 +22,18 @@ name: Build access-session-agent
 # build pushes, signs and attests them and writes their digests into
 # access.session.images.dbProxy and access.session.images.toolPsql
 # (ACCESS_IMAGE_DB_PROXY and ACCESS_IMAGE_TOOL_PSQL of the controller).
+#
+# A session of kind web (ACC-211) runs one more image, access-browser (xinit,
+# Xvnc and Chromium from Alpine, with the managed policy
+# images/browser/session.json), from images/browser. The job images builds it
+# on every change and starts it as in a session pod (user 10001, a read-only
+# root, a memory /tmp, no capability, no network but the loopback) with the
+# arguments the controller's plan writes (TestBrowserArgs prints them): a
+# second container in its network namespace polls the display on
+# 127.0.0.1:5900 until its RFB greeting, then the step polls until Chromium
+# runs a renderer with every switch of the plan. On main the job
+# build pushes, signs and attests it and writes its digest into
+# access.session.images.browser (ACCESS_IMAGE_BROWSER of the controller).
 
 on:
   push:
@@ -32,6 +44,8 @@ on:
   pull_request:
     paths:
       - 'core/cmd/access-session-agent/**'
+      - 'core/controllers/access/internal/kinds/web.go'
+      - 'core/controllers/access/internal/kinds/web_test.go'
       - '.github/workflows/build-access-session-agent.yaml'
   workflow_dispatch:
 
@@ -39,6 +53,7 @@ env:
   IMAGE: ghcr.io/openova-io/openova/access-session-agent
   IMAGE_DB_PROXY: ghcr.io/openova-io/openova/access-db-proxy
   IMAGE_TOOL_PSQL: ghcr.io/openova-io/openova/access-tool-psql
+  IMAGE_BROWSER: ghcr.io/openova-io/openova/access-browser
   VALUES: platform/guacamole/chart/values.yaml
 
 jobs:
@@ -139,6 +154,67 @@ jobs:
           ACCESS_IMAGES_CLI=docker ACCESS_IMAGES_PG="${pg}" ACCESS_IMAGES_PROXY="${proxy}" ACCESS_IMAGES_TOOL="${tool}" \
             ACCESS_IMAGES_DB_PROXY=access-db-proxy:check ACCESS_IMAGES_DATABASE="${db}" ACCESS_IMAGES_CREDS="${PWD}/creds" \
             go -C core/cmd/access-session-agent test -count=1 -v -run '^TestImagesTogether$' ./internal/dbproxy/
+      - name: Build access-browser
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/browser/Containerfile
+          load: true
+          push: false
+          tags: access-browser:check
+          provenance: false
+      # As in a session pod of kind web, with the command and the arguments the
+      # controller's plan writes for https://example.com allowing example.com:
+      # TestBrowserArgs of the controller's module prints them (and holds them
+      # equal to the plan's), so this step keeps no copy. xinit starts Xvnc on
+      # 127.0.0.1:5900 and Chromium on its display, as user 10001, with a
+      # read-only root, a memory /tmp, no capability and no network but the
+      # loopback. The step waits on readiness, never on a fixed time: a second
+      # container in the same network namespace polls the display until it
+      # gives its RFB greeting, then the step polls the container's processes
+      # until Chromium has started a renderer, each poll bounded by a deadline;
+      # the container still runs and every switch of the plan is on its
+      # processes (xinit ends both when Chromium ends). docker top is asked
+      # for the columns pid,args: the daemon refuses ps output without a PID
+      # column, and the step shows what docker top gave when the wait fails.
+      - name: Run the browser with the plan's arguments and wait for its display
+        env:
+          PROBE_IMAGE: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+        run: |
+          set -euo pipefail
+          ACCESS_WEB_ARGS="${RUNNER_TEMP}/browser-args" ACCESS_WEB_URL=https://example.com ACCESS_WEB_HOSTS=example.com \
+            go -C core/controllers test -count=1 -run '^TestBrowserArgs$' ./access/internal/kinds/
+          mapfile -t plan < "${RUNNER_TEMP}/browser-args"
+          [ "${plan[0]}" = /usr/bin/xinit ] || { echo "::error::the plan's command is '${plan[0]}'"; exit 1; }
+          browser="browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm_browser() { docker rm -f -v "${browser}" > /dev/null 2>&1 || true; }
+          rm_browser
+          trap rm_browser EXIT
+          docker run -d --name "${browser}" --network none --user 10001:10001 --read-only --tmpfs /tmp:mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -e XDG_CACHE_HOME=/tmp/.cache \
+            access-browser:check "${plan[@]}" > /dev/null
+          fail() { docker logs "${browser}" 2>&1 | tail -n 50 || true; echo "::error::$1"; exit 1; }
+          running() { [ "$(docker inspect -f '{{.State.Running}}' "${browser}")" = true ] || fail "the browser container ended"; }
+          greeting=""
+          deadline=$((SECONDS + 90))
+          until case "${greeting}" in "RFB 003."*) true ;; *) false ;; esac; do
+            [ "${SECONDS}" -lt "${deadline}" ] || fail "the display of the browser gave no RFB greeting on 127.0.0.1:5900: '${greeting}'"
+            running
+            greeting="$(timeout 10 docker run --rm --network "container:${browser}" "${PROBE_IMAGE}" nc -w 2 127.0.0.1 5900 2> /dev/null | head -c 12 || true)"
+          done
+          deadline=$((SECONDS + 90))
+          top="$(docker top "${browser}" -o pid,args 2>&1 || true)"
+          until grep -q -- '--type=renderer' <<< "${top}"; do
+            [ "${SECONDS}" -lt "${deadline}" ] || fail "Chromium started no renderer on the display; docker top gave: ${top}"
+            running
+            timeout 5 docker wait --condition=not-running "${browser}" > /dev/null 2>&1 || true
+            top="$(docker top "${browser}" -o pid,args 2>&1 || true)"
+          done
+          running
+          procs="$(docker top "${browser}" -o pid,args)"
+          for a in "${plan[@]:1}"; do
+            case "${a}" in --*=*|--kiosk|--no-sandbox) grep -qF -- "${a}" <<< "${procs}" || fail "the browser runs without the plan's ${a}" ;; esac
+          done
 
   build:
     needs: [test, images]
@@ -229,17 +305,40 @@ jobs:
           digest: ${{ steps.build_tool_psql.outputs.digest }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Build and push access-browser
+        id: build_browser
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/browser/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_BROWSER }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_BROWSER }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-browser
+          provenance: false
+      - name: Sign and attest access-browser
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_BROWSER }}
+          digest: ${{ steps.build_browser.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
       - name: Write the digests of access.session.images into values.yaml
         if: github.ref == 'refs/heads/main'
         env:
           AGENT: ${{ steps.build.outputs.digest }}
           DB_PROXY: ${{ steps.build_db_proxy.outputs.digest }}
           TOOL_PSQL: ${{ steps.build_tool_psql.outputs.digest }}
+          BROWSER: ${{ steps.build_browser.outputs.digest }}
         run: |
           set -euo pipefail
           sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
           sudo chmod +x /usr/local/bin/yq
-          for pair in agent=AGENT dbProxy=DB_PROXY toolPsql=TOOL_PSQL; do
+          for pair in agent=AGENT dbProxy=DB_PROXY toolPsql=TOOL_PSQL browser=BROWSER; do
             key="${pair%%=*}"
             var="${pair#*=}"
             digest="${!var}"

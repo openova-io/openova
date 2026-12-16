@@ -118,12 +118,13 @@ checks:
 - id: ACC-G11
   title: Web session
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Web session
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-211
 - id: ACC-G12
   title: RDP session

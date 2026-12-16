@@ -67,7 +67,7 @@ func TestParseRefuses(t *testing.T) {
 		{"not an object", []byte(`[1]`), "not a JSON object"},
 		{"schema", edit(t, func(m map[string]any) { m["schema"] = "openova.io/access-session-config/v2" }), "schema is"},
 		{"uid", edit(t, func(m map[string]any) { m["sessionUID"] = "5B0F6F0E-6F1E-4C58-9D0C-0D6B1F1F3A11" }), "not a lower-case UUID"},
-		{"kind", edit(t, func(m map[string]any) { m["kind"] = "web" }), `kind "web" is not one of`},
+		{"kind", edit(t, func(m map[string]any) { m["kind"] = "desktop" }), `kind "desktop" is not one of`},
 		{"subject", edit(t, func(m map[string]any) { m["subject"] = "jane roe" }), "not an e-mail address"},
 		{"protocol", edit(t, func(m map[string]any) { m["protocol"] = "http" }), `protocol "http"`},
 		{"agent parameter", edit(t, func(m map[string]any) { m["params"].(map[string]any)["recording-path"] = "/tmp" }), `names "recording-path"`},
@@ -105,6 +105,22 @@ func TestParseRDP(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Kind != "rdp" || c.Protocol != "rdp" || c.Params["domain"] != "ACME" || c.ParamFiles["password"] != "rdp-password" {
+		t.Fatalf("parsed %+v", c)
+	}
+}
+
+// TestParseWeb: a session of kind web (ACC-211) speaks protocol vnc to the
+// display of its own browser on the loopback, with no parameter file.
+func TestParseWeb(t *testing.T) {
+	c, err := Parse(edit(t, func(m map[string]any) {
+		m["kind"], m["protocol"], m["terminal"] = "web", "vnc", false
+		m["params"] = map[string]any{"hostname": "127.0.0.1", "port": "5900"}
+		m["paramFiles"] = map[string]any{}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != "web" || c.Protocol != "vnc" || c.Params["port"] != "5900" || len(c.ParamFiles) != 0 {
 		t.Fatalf("parsed %+v", c)
 	}
 }

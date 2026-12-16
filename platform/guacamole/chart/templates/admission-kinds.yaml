@@ -5,7 +5,11 @@ create, update or delete of a target or a grant passes when it comes from
 Flux, leaves spec unchanged, or is a delete by the garbage or namespace
 collector; a session (its kind arrives later) is written by the access
 controller only. No rule names /status, so the controller's status writes are
-not matched. Rendered in every region with access.enabled.
+not matched. A target of kind web that names a host of the cluster's domain
+names a Service of its own namespace (the architect's decision of 14
+December): the definition cannot see the namespace, so this policy and the
+controller's Validate refuse a Service of another namespace. Rendered in every
+region with access.enabled.
 */ -}}
 {{- if .Values.access.enabled }}
 apiVersion: admissionregistration.k8s.io/v1
@@ -49,6 +53,13 @@ spec:
       messageExpression: >-
         request.kind.kind + ' may be written only by ' + (variables.isSession ? 'the access controller' : 'Git through the Catalyst API')
       reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'accesstargets' || request.operation == 'DELETE' || variables.specUnchanged ||
+        !has(object.spec) || !has(object.spec.web) || !has(object.spec.web.allowedHosts) ||
+        object.spec.web.allowedHosts.all(h, !(h.endsWith('.svc') || h.endsWith('.svc.cluster.local')) ||
+          h.endsWith('.' + request.namespace + '.svc') || h.endsWith('.' + request.namespace + '.svc.cluster.local'))
+      message: "a target of kind web names a Service of its own namespace alone"
+      reason: Invalid
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

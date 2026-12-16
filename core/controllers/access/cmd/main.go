@@ -211,7 +211,7 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 	}
 	env := kinds.Env{AccessNamespace: sessionNS, ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: limit,
 		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT"),
-			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL")},
+			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL"), "browser": getenv("ACCESS_IMAGE_BROWSER")},
 		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
 	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals, Internal: internal,
 		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}

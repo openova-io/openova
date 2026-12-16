@@ -660,7 +660,7 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 	}
 	cases := map[string]func(*sessRig){"user": report("user"), "idle": report("idle"), "credential-expired": report("credential-expired"),
 		"recording-failed": report("recording-failed"), "recording-volume-full": report("recording-volume-full"), "review": report("review"),
-		"pooler-ended": report("pooler-ended"), "tool-ended": report("tool-ended"),
+		"pooler-ended": report("pooler-ended"), "tool-ended": report("tool-ended"), "browser-ended": report("browser-ended"),
 		"expired": func(g *sessRig) { g.now = t0.Add(30 * time.Minute) },
 		"grant-suspended": func(g *sessRig) {
 			g.update(t, &accessv1.AccessGrant{}, types.NamespacedName{Namespace: "acme", Name: "g"}, func(o client.Object) {

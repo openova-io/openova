@@ -60,6 +60,9 @@ spec:
                 # checked in when that login is revoked; a longer session would outlive its account.
                 - rule: "self.kind != 'rdp' || duration(self.policy.maxDuration) <= duration('55m')"
                   message: spec.policy.maxDuration must be at most 55m when spec.kind is rdp
+                # ACC-211: a target of kind web names its page and the hosts its browser may reach.
+                - rule: "(self.kind == 'web') == has(self.web)"
+                  message: spec.web is required when spec.kind is web, and forbidden otherwise
                 # ACC-202: a review that acts on what is typed needs the key strokes; the defaults
                 # (review mode advisory, recording keystrokes false) are filled before this rule runs.
                 - rule: "self.policy.review.mode != 'enforce' || self.policy.recording.keystrokes"
@@ -67,8 +70,8 @@ spec:
               properties:
                 kind:
                   type: string
-                  enum: [pod, ssh, database, rdp]
-                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session; database is a database entered with its command-line client, as a user made for the session alone; rdp is a Windows machine entered over RDP as a directory account checked out for the session alone.
+                  enum: [pod, ssh, database, rdp, web]
+                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session; database is a database entered with its command-line client, as a user made for the session alone; rdp is a Windows machine entered over RDP as a directory account checked out for the session alone; web is a web application opened in a browser that runs in the session's pod, keeps no profile and is shown over VNC.
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.kind is immutable}
                 displayName: {type: string, minLength: 1, maxLength: 80, description: The name the console shows. Default the object's name.}
@@ -194,6 +197,54 @@ spec:
                           message: spec.rdp.library names each account once, regardless of case
                       items: {type: string, maxLength: 20, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$'}
                       description: The directory accounts (sAMAccountName) a session may be given; as many sessions run at once as the library holds accounts.
+                # ACC-211: the controller writes a session's egress from it on 443: toFQDNs of the public hosts, and the
+                # pods of the target's namespace when a host is a Service of it.
+                web:
+                  type: object
+                  required: [url, allowedHosts]
+                  description: |
+                    A web application a session opens in a browser that runs in the session's pod
+                    and is shown and recorded over VNC. The browser keeps no profile, and the pod
+                    reaches the allowed hosts over HTTPS (443) and no other host. A grant names no
+                    account.
+                  # A page off the allowed hosts would open on a host the pod cannot reach. The host is what follows
+                  # https:// up to the first /, ? or # (the pattern of url), read from the string itself: a parse
+                  # refuses some addresses the pattern takes (https://a.example#x), which would pass a parsed rule.
+                  x-kubernetes-validations:
+                    - rule: "self.allowedHosts.exists(h, self.url == 'https://' + h || self.url.startsWith('https://' + h + '/') || self.url.startsWith('https://' + h + '?') || self.url.startsWith('https://' + h + '#'))"
+                      message: spec.web.url is on a host of spec.web.allowedHosts
+                  properties:
+                    url:
+                      type: string
+                      maxLength: 2048
+                      # https, a host of the form of allowedHosts, no account, no port, then printable ASCII without a
+                      # backslash, which a browser reads as a slash and a URL parser does not, each % opening an escape
+                      # of two hex digits.
+                      pattern: '^https://([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?([/?#]([!-$&-\[\]-~]|%[0-9A-Fa-f]{2})*)?$'
+                      description: The page the session opens, an https address on one of the allowed hosts, on port 443.
+                    allowedHosts:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: set
+                      # A page chosen by an Organization never reaches the platform. A host is a public DNS name: two
+                      # labels or more of at most 63 characters, the last opening on a letter (no address literal in any
+                      # written form, no name of one label such as localhost), nothing under localhost, no pod's name,
+                      # nothing of the cluster's domain; or a Service written <service>.<namespace>.svc[.cluster.local].
+                      # The namespace is the target's own: the controller checks it (kinds.HostRule), and so does the
+                      # admission policy access-kinds-writers, since a definition cannot read the object's namespace.
+                      items:
+                        type: string
+                        maxLength: 253
+                        pattern: '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+                        x-kubernetes-validations:
+                          - rule: "!self.endsWith('.localhost')"
+                            message: a host is never localhost or a name under it
+                          - rule: "!self.endsWith('.pod') && !self.contains('.pod.')"
+                            message: a host is never the name of a pod
+                          - rule: "!(self.endsWith('.svc') || self == 'cluster.local' || self.endsWith('.cluster.local')) || self.matches('^[a-z]([-a-z0-9]{0,61}[a-z0-9])?\\\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\\\.svc(\\\\.cluster\\\\.local)?$')"
+                            message: a host of the cluster's domain is a Service, written <service>.<namespace>.svc or <service>.<namespace>.svc.cluster.local
+                      description: The lower-case DNS names the session's browser may reach, each on port 443 alone; a link to any other host does not open.
                 policy:
                   type: object
                   default: {}
