@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T21:00:06Z` |
+| Last refreshed | `2026-12-16T21:15:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T21:07 | [#10718](https://github.com/openova-io/openova/pull/10718) | #7087 | docs(ledger): plan update |
+| 2026-12-16T21:00 | [#10717](https://github.com/openova-io/openova/pull/10717) | #7087 | docs(ledger): plan update |
 | 2026-12-16T20:25 | [#10716](https://github.com/openova-io/openova/pull/10716) | #7087 | docs(ledger): plan update |
 | 2026-12-16T20:02 | [#10714](https://github.com/openova-io/openova/pull/10714) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:55 | [#10713](https://github.com/openova-io/openova/pull/10713) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-16T19:08 | [#10688](https://github.com/openova-io/openova/pull/10688) | #10683 | feat(kyverno-policies): image verification denies by default |
 | 2026-12-16T14:30 | [#10687](https://github.com/openova-io/openova/pull/10687) | #10656 | fix(gate): the policy-window check reads the image-signature |
 | 2026-12-16T17:33 | [#10686](https://github.com/openova-io/openova/pull/10686) | #10682 | feat(fingate): outbox relay and the events operations (PRD-6 |
-| 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
-| 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 
 ---
 
