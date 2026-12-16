@@ -20221,12 +20221,16 @@ packages:
   depends_on: [FND-032, FND-062, FND-141, SEC-272]
   after: [FND-011]
   touches:
+  - .github/workflows/build-docrender.yaml
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/SEC-273.yaml
   - docs/ledger/plan/found/SEC-273.md
+  - platform/kyverno-policies/chart/templates/_helpers.tpl
+  - platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml
   - platform/kyverno-policies/chart/tests/bootstrap-window.sh
   - platform/kyverno-policies/chart/tests/image-verification-render.sh
   - platform/kyverno-policies/chart/values.yaml
+  - products/chargeback/docrender/chart/tests/kyverno-policies.sh
   - tests/acceptance/sovereign/internal/suite/check_policy_window.go
   - tests/acceptance/sovereign/internal/suite/check_policy_window_test.go
   - tests/acceptance/sovereign/internal/suite/check_sec_image.go
@@ -20242,11 +20246,11 @@ packages:
   - id: A1
     run: "bash scripts/helm-dep.sh build platform/kyverno-policies/chart > /dev/null && bash platform/kyverno-policies/chart/tests/image-verification-render.sh platform/kyverno-policies/chart && a=\"$(yq '.imageVerification.action' platform/kyverno-policies/chart/values.yaml)\" && test \"$a\" = Deny"
   - id: A2
-    run: "bash scripts/helm-dep.sh build platform/kyverno-policies/chart > /dev/null && bash platform/kyverno-policies/chart/tests/bootstrap-window.sh platform/kyverno-policies/chart && out=\"$(helm template t platform/kyverno-policies/chart --set compliancePolicies.bootstrapMode=false)\" && m=\"$(printf '%s\\n' \"$out\" | yq 'select(.kind == \"ClusterPolicy\" and .metadata.name == \"cosign-verified\") | .spec.validationFailureAction')\" && test \"$m\" = Enforce"
+    run: "bash scripts/helm-dep.sh build platform/kyverno-policies/chart > /dev/null && bash platform/kyverno-policies/chart/tests/bootstrap-window.sh platform/kyverno-policies/chart && out=\"$(helm template t platform/kyverno-policies/chart --set compliancePolicies.bootstrapMode=false)\" && m=\"$(printf '%s\\n' \"$out\" | yq 'select(.kind == \"ClusterPolicy\" and .metadata.name == \"cosign-verified\") | .spec.validationFailureAction')\" && test \"$m\" = Enforce && loc=\"$(helm template t platform/kyverno-policies/chart --set compliancePolicies.sovereignConsume=local)\" && l=\"$(printf '%s\\n' \"$loc\" | yq 'select(.kind == \"ClusterPolicy\" and .metadata.name == \"cosign-verified\") | .spec.validationFailureAction + \"/\" + .spec.webhookConfiguration.failurePolicy')\" && test \"$l\" = Audit/Ignore"
   - id: A3
-    run: "cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^(TestSecImage|TestPolicyWindow)' ./internal/suite/ && test -f internal/suite/check_sec_image_test.go"
+    run: "cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^(TestSecImage|TestPolicyWindow|TestPolicyTemplateEnforces)' ./internal/suite/ && test -f internal/suite/check_sec_image_test.go"
   - id: A4
-    run: "s=\"$(yq '.checks[] | select(.id == \"SEC-G14\") | .state' docs/ledger/gates.yaml)\" && i=\"$(yq '.checks[] | select(.id == \"SEC-G14\") | .implementation' docs/ledger/gates.yaml)\" && r=\"$(yq '.checks[] | select(.id == \"SEC-G14\") | .runs_in | join(\",\")' docs/ledger/gates.yaml)\" && test \"$s\" = required && test \"$i\" = tests/acceptance/sovereign/internal/suite/check_sec_image.go && test \"$r\" = cloud && test -f \"$i\""
+    run: "s=\"$(yq '.checks[] | select(.id == \"SEC-G14\") | .state' docs/ledger/gates.yaml)\" && i=\"$(yq '.checks[] | select(.id == \"SEC-G14\") | .implementation' docs/ledger/gates.yaml)\" && r=\"$(yq '.checks[] | select(.id == \"SEC-G14\") | .runs_in | join(\",\")' docs/ledger/gates.yaml)\" && test \"$s\" = expected-fail && test \"$i\" = tests/acceptance/sovereign/internal/suite/check_sec_image.go && test \"$r\" = cloud && test -f \"$i\""
   rollback: revert
   adr: null
   due: null
@@ -20254,9 +20258,9 @@ packages:
     files: 18
     lines: 1800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The image-signature rule cosign-verified of the policy chart has the default action Deny, which becomes Enforce once the bootstrap window closes, and the new cloud gate check SEC-G14 proves on each region that the policy engine refuses an unsigned platform image at admission and admits a signed one; SEC-G14 is required in the gate manifest.
+  delivers: 'The image-signature rule cosign-verified of the policy chart has the default action Deny, which becomes Enforce where the verifier can reach what it verifies: once the bootstrap window closes on a Sovereign that still consumes from the origin registry. After the cutover (sovereignConsume local) the rule reports, in Audit with failurePolicy Ignore. The new cloud gate check SEC-G14 reads the consume mode of each region: with origin it proves that the policy engine refuses an unsigned platform image at admission and admits a signed one; with local it proves the rule reports, fails open and admits the signed image. SEC-G14 is expected-fail in the gate manifest until the kit pins a chart version that carries Deny.'
 - id: SEC-274
   title: 'Delete the second image verifier: kit slot 32 and platform/sigstore'
   area: SEC
