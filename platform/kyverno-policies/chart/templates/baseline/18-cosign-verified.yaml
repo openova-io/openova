@@ -20,8 +20,12 @@ imageVerification of values.yaml.
 - The registry credential is the Secret imageVerification.registryPullSecret
   (the kit's pull Secret ${REGISTRY_PULL_SECRET}), read in the Kyverno
   namespace.
-- imageVerification.action is Audit or Deny. Deny is Enforce, and the
-  bootstrap window (compliancePolicies.bootstrapMode) still holds it at Audit.
+- imageVerification.action is Audit or Deny. The helper
+  bp-kyverno-policies.imageAction decides the mode: Deny is Enforce only when
+  the bootstrap window (compliancePolicies.bootstrapMode) is closed and
+  compliancePolicies.sovereignConsume is origin. With sovereignConsume local
+  the rule reports: the verifier reads the registry named in the image, which
+  a Sovereign no longer reaches after its cutover.
   In Audit the policy fails open (webhookConfiguration.failurePolicy Ignore):
   a registry error is a rule error, and with the default failurePolicy Fail
   Kyverno blocks the request on a rule error whatever the action, so an
@@ -53,7 +57,7 @@ imageVerification of values.yaml.
 {{- if not $key -}}
 {{- fail "imageVerification.publicKey is empty and files/release-cosign.pub is missing" -}}
 {{- end -}}
-{{- $mode := include "bp-kyverno-policies.action" (dict "ctx" . "policy" (ternary "Enforce" "Audit" (eq $action "Deny"))) -}}
+{{- $mode := include "bp-kyverno-policies.imageAction" (dict "ctx" . "policy" (ternary "Enforce" "Audit" (eq $action "Deny"))) -}}
 {{- $refs := list -}}
 {{- range $ref := $iv.imageReferences }}{{ $refs = append $refs $ref }}{{ end -}}
 {{- with $iv.localRegistryHost }}{{ $refs = append $refs (printf "%s/openova-io/openova/*" .) }}{{ end -}}

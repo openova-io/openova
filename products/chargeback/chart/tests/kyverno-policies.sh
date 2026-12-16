@@ -5,8 +5,9 @@
 # WHAT
 #   Renders this chart the way the bootstrap-kit slot 13f and a per-Org install
 #   do (enforcement off AND over events on the bus; adapter.billingHook.callbackSecret set),
-#   renders EVERY ClusterPolicy and ValidatingPolicy of platform/kyverno-policies/chart at its
-#   canonical action (compliancePolicies.bootstrapMode=false), and runs
+#   renders every ClusterPolicy and ValidatingPolicy of platform/kyverno-policies/chart but
+#   the image rule cosign-verified at its canonical action
+#   (compliancePolicies.bootstrapMode=false), and runs
 #   `kyverno apply <policies> --resource <render>` with the kyverno CLI. Any
 #   `fail` or `error` result fails this gate.
 #
@@ -121,7 +122,12 @@ if ! ls "$policies_chart"/charts/kube-access-lib-*.tgz >/dev/null 2>&1; then
   "$helm" dependency build "$policies_chart" >/dev/null 2>&1 \
     || fail "could not resolve the kube-access-lib dependency of $policies_chart"
 fi
-"$helm" template kp "$policies_chart" --set compliancePolicies.bootstrapMode=false > "$work/policies-all.yaml" 2>"$work/policies.err" \
+# imageVerification.enabled=false leaves cosign-verified out: the image rule
+# verifies at the registry named in the image (ghcr.io), which a render-time
+# gate cannot reach for an unpublished image tag, and the CLI reports a fail
+# then whatever the action. Gate check SEC-G14 proves the rule on a Sovereign.
+"$helm" template kp "$policies_chart" --set compliancePolicies.bootstrapMode=false \
+  --set imageVerification.enabled=false > "$work/policies-all.yaml" 2>"$work/policies.err" \
   || fail "rendering $policies_chart failed: $(head -3 "$work/policies.err")"
 # ClusterPolicy and ValidatingPolicy documents ONLY — the CLI loads zero policies from a file that
 # also carries the chart's ClusterRoles (see VACUITY GUARDS).

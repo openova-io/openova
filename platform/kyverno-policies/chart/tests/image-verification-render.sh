@@ -18,11 +18,32 @@ render() { local out="$1"; shift; helm template kyverno-policies "$CHART_DIR" --
 # entry <file> <path below the verifyImages entry>
 entry() { yq ".spec.rules[0].verifyImages[0]$2" "$1"; }
 
-echo "[image-verification] Case 1: the default render is one verify-only rule, in Audit, with the release key, offline"
+echo "[image-verification] Case 1: the default render is one verify-only rule, action Deny held at Audit by the bootstrap window, with the release key, offline; Deny enforces only with the window closed and consume origin"
+[ "$(yq '.imageVerification.action' "$CHART_DIR/values.yaml")" = "Deny" ] || fail "the default imageVerification.action of values.yaml is not Deny (SEC-273)"
 render "$TMP/default.yaml" || fail "the default values render no image-signature policy"
 [ "$(yq '.kind + " " + .apiVersion + " " + .metadata.name' "$TMP/default.yaml")" = "ClusterPolicy kyverno.io/v1 cosign-verified" ] || fail "the template does not render the legacy ClusterPolicy cosign-verified"
-[ "$(yq '.spec.validationFailureAction' "$TMP/default.yaml")" = "Audit" ] || fail "the default action is not Audit"
+[ "$(yq '.spec.validationFailureAction' "$TMP/default.yaml")" = "Audit" ] || fail "the default render inside the bootstrap window is not Audit"
 [ "$(yq '.spec.webhookConfiguration.failurePolicy' "$TMP/default.yaml")" = "Ignore" ] || fail "in Audit the policy does not fail open (webhookConfiguration.failurePolicy Ignore), so an unreachable registry blocks a create"
+# One row per combination: action, bootstrapMode, sovereignConsume, the mode and
+# the failurePolicy of webhookConfiguration (none: no webhookConfiguration, so
+# Kyverno's default Fail). The verifier reads the registry named in the image,
+# which a Sovereign no longer reaches after its cutover (consume local): only
+# the closed window with consume origin may enforce.
+enforcing=0
+while read -r action boot consume want; do
+  render "$TMP/row.yaml" --set imageVerification.action="$action" --set compliancePolicies.bootstrapMode="$boot" --set compliancePolicies.sovereignConsume="$consume"
+  got="$(yq '.spec.validationFailureAction' "$TMP/row.yaml")/$(yq '.spec.webhookConfiguration.failurePolicy // "none"' "$TMP/row.yaml")"
+  [ "$got" = "$want" ] || fail "action $action, bootstrapMode $boot, sovereignConsume $consume renders $got, not $want"
+  if [ "${want#*/}" = none ] && [ "$(yq '.spec | has("webhookConfiguration")' "$TMP/row.yaml")" != "false" ]; then fail "action $action, bootstrapMode $boot, sovereignConsume $consume renders a webhookConfiguration in Enforce, not the default failurePolicy Fail"; fi
+  if [ "${got%%/*}" = Enforce ]; then enforcing=$((enforcing + 1)); fi
+done <<'ROWS'
+Deny true origin Audit/Ignore
+Deny true local Audit/Ignore
+Deny false origin Enforce/none
+Deny false local Audit/Ignore
+Audit false origin Audit/Ignore
+ROWS
+[ "$enforcing" = 1 ] || fail "$enforcing rows of the window and consume table render Enforce, not exactly one"
 [ "$(yq '.spec | has("failurePolicy")' "$TMP/default.yaml")" = "false" ] || fail "the policy sets the deprecated spec.failurePolicy"
 [ "$(yq '.spec.rules | length' "$TMP/default.yaml")" = "1" ] || fail "the policy does not hold exactly one rule"
 [ "$(yq '.spec.rules[0].name' "$TMP/default.yaml")" = "cosign-verify" ] || fail "the rule is not named cosign-verify"
@@ -48,20 +69,7 @@ render "$TMP/kit.yaml" --set imageVerification.localRegistryHost=registry.t01.om
 render "$TMP/host-only.yaml" --set imageVerification.imageReferences=null --set imageVerification.localRegistryHost=registry.t01.omani.works || fail "no imageReferences with the own registry host set does not render"
 [ "$(entry "$TMP/host-only.yaml" '.imageReferences | join(",")')" = "registry.t01.omani.works/openova-io/openova/*" ] || fail "with no imageReferences the own registry host does not render exactly <host>/openova-io/openova/*"
 
-echo "[image-verification] Case 3: the action maps Deny to Enforce outside the bootstrap window only; only Audit fails open"
-render "$TMP/deny.yaml" --set imageVerification.action=Deny --set compliancePolicies.bootstrapMode=false
-[ "$(yq '.spec.validationFailureAction' "$TMP/deny.yaml")" = "Enforce" ] || fail "action Deny does not render Enforce"
-[ "$(yq '.spec | has("webhookConfiguration")' "$TMP/deny.yaml")" = "false" ] || fail "in Enforce the policy does not keep the default failurePolicy Fail"
-render "$TMP/deny-boot.yaml" --set imageVerification.action=Deny --set compliancePolicies.bootstrapMode=true
-[ "$(yq '.spec.validationFailureAction' "$TMP/deny-boot.yaml")" = "Audit" ] || fail "the bootstrap window does not hold action Deny at Audit"
-[ "$(yq '.spec.webhookConfiguration.failurePolicy' "$TMP/deny-boot.yaml")" = "Ignore" ] || fail "action Deny held at Audit by the bootstrap window does not fail open"
-render "$TMP/deny-local.yaml" --set imageVerification.action=Deny --set compliancePolicies.bootstrapMode=true --set compliancePolicies.sovereignConsume=local
-[ "$(yq '.spec.validationFailureAction' "$TMP/deny-local.yaml")" = "Enforce" ] || fail "action Deny does not render Enforce once the Sovereign consumes locally (sovereignConsume local closes the bootstrap window)"
-render "$TMP/audit.yaml" --set compliancePolicies.bootstrapMode=false
-[ "$(yq '.spec.validationFailureAction' "$TMP/audit.yaml")" = "Audit" ] || fail "action Audit does not render Audit outside the bootstrap window"
-[ "$(yq '.spec.webhookConfiguration.failurePolicy' "$TMP/audit.yaml")" = "Ignore" ] || fail "action Audit outside the bootstrap window does not fail open"
-
-echo "[image-verification] Case 4: a set key replaces the file; a bad or empty action, no pattern, no key, a blank key or an exemption without a reason or an owner fail the render"
+echo "[image-verification] Case 3: a set key replaces the file; a bad or empty action, no pattern, no key, a blank key or an exemption without a reason or an owner fail the render"
 printf -- '-----BEGIN PUBLIC KEY-----\nOTHER\n-----END PUBLIC KEY-----\n' > "$TMP/other.pub"
 render "$TMP/other.yaml" --set-file imageVerification.publicKey="$TMP/other.pub"
 [ "$(entry "$TMP/other.yaml" '.attestors[0].entries[0].keys.publicKeys')" = "$(cat "$TMP/other.pub")" ] || fail "imageVerification.publicKey does not replace the file"
@@ -88,14 +96,14 @@ rm -f "$TMP/nokey/files/release-cosign.pub"
 if helm template kyverno-policies "$TMP/nokey" --namespace kyverno --show-only "$TEMPLATE" > "$TMP/nokey.yaml" 2> "$TMP/nokey.err"; then fail "no key renders"; fi
 grep -q 'files/release-cosign.pub is missing' "$TMP/nokey.err" || fail "no key fails for another reason: $(cat "$TMP/nokey.err")"
 
-echo "[image-verification] Case 5: turned off, the chart renders no image verifier"
+echo "[image-verification] Case 4: turned off, the chart renders no image verifier"
 helm template kyverno-policies "$CHART_DIR" --namespace kyverno --set imageVerification.enabled=false > "$TMP/off.yaml"
 [ -z "$(yq ea 'select(.kind == "ClusterPolicy" and .metadata.name == "cosign-verified") | .metadata.name' "$TMP/off.yaml")" ] || fail "imageVerification.enabled=false still renders cosign-verified"
 
-echo "[image-verification] Case 6: the chart's key copy is byte-equal to keys/release-cosign.pub"
+echo "[image-verification] Case 5: the chart's key copy is byte-equal to keys/release-cosign.pub"
 cmp -s "$ROOT/keys/release-cosign.pub" "$CHART_DIR/files/release-cosign.pub" || fail "files/release-cosign.pub differs from keys/release-cosign.pub"
 
-echo "[image-verification] Case 7: kit slot 27a passes the own registry host and the pull Secret"
+echo "[image-verification] Case 6: kit slot 27a passes the own registry host and the pull Secret"
 yq 'select(.kind == "HelmRelease") | .spec.values.imageVerification' "$SLOT" > "$TMP/slot.yaml"
 want_host="localRegistryHost: \"\${LOCAL_REGISTRY_HOST:=}\""
 want_secret="registryPullSecret: \${REGISTRY_PULL_SECRET:=ghcr-pull}"

@@ -33,6 +33,8 @@ on:
     paths:
       - 'products/chargeback/docrender/**'
       - 'products/chargeback/chart/**'
+      # The docrender policy gate renders this chart, so a policy change runs it.
+      - 'platform/kyverno-policies/chart/**'
       - '.github/workflows/build-docrender.yaml'
   push:
     branches: [main]

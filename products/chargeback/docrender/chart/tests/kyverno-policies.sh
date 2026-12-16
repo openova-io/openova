@@ -111,12 +111,18 @@ PYEOF
 # ── the policies, at their CANONICAL actions ──────────────────────────────
 # bootstrapMode=false is the post-handover posture: probes-present,
 # resource-requests, cilium-l7-mtls, flux-managed, harbor-proxy-pull,
-# image-tag-pinned, substrate-stays-on-host, forbid-local-path-storage and
-# forbid-nodeport-service all sit at Enforce. Rendering with the default
+# image-tag-pinned, substrate-stays-on-host, forbid-local-path-storage,
+# forbid-nodeport-service and cosign-verified sit at Enforce (cosign-verified
+# only with sovereignConsume origin). Rendering with the default
 # (bootstrapMode=true) would force every one of them to Audit and this gate
 # would pass on anything at all.
+# imageVerification.enabled=false leaves cosign-verified out: the image rule
+# verifies at the registry named in the image (ghcr.io), which a render-time
+# gate cannot reach for an unpublished image tag, and the CLI reports a fail
+# then whatever the action. Gate check SEC-G14 proves the rule on a Sovereign.
 "$helm" template kyverno-policies "$POLICY_CHART" \
-  --set compliancePolicies.bootstrapMode=false > "$work/policies-all.yaml" 2>/dev/null \
+  --set compliancePolicies.bootstrapMode=false \
+  --set imageVerification.enabled=false > "$work/policies-all.yaml" 2>/dev/null \
   || die "could not render $POLICY_CHART"
 policy_count="$(python3 "$work/filter.py" policies "$work/policies-all.yaml" "$work/policies.yaml")"
 
