@@ -46239,6 +46239,7 @@ packages:
   - products/vm-migration/internal/landing/landing_test.go
   - products/vm-migration/internal/landing/landingtest/landingtest.go
   - products/vm-migration/internal/landing/landingtest/landingtest_test.go
+  - docs/ledger/plan/found/MIG-120.md
   resources: []
   flips: []
   implements: []
@@ -46248,9 +46249,9 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(NameIsTheHashOfMigrationAndMachine|RenderWritesTheWorkspaceAtStagePort|RenderRehearsalHasItsOwnNameAndNoAddress|RenderWritesTheImageCatalogue|RenderRejectsIncompleteInputs|RenderWritesTheVariablesOfEveryLandingModule|Observe|ObserveReturnsOutputsThatAreNotStringsAsJSON|ToServerMovesTheSameWorkspaceToStageServer|ToServerRejectsBadInputs|ToServerPatchFailsWhenTheWorkspaceChanged|ReleaseKeepsTheMachineOnAcceptance|ReleaseWaitsWhileTheProviderRefusesObserveOnly|ReleaseDestroys|ReleaseDestroysAfterObserveOnly|ReleaseOfAnAbsentWorkspace|ReleaseDoesNotDeleteAWorkspaceThatChanged|ReleaseReportsAReadFailure|ReleaseKeepsTheMachineUnderPoliciesThatAllowDelete|ReleaseDestroysUnderPoliciesThatAllowDelete|ReleaseWithoutDestroyLeavesADestroyInProgress|ReleaseDeletesOnce|ReleaseDoesNotSetPoliciesOnAWorkspaceThatChanged)$' ./internal/landing/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 23 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(NameIsTheHashOfMigrationAndMachine|RenderWritesTheWorkspaceAtStagePort|RenderRehearsalHasItsOwnNameAndNoAddress|RenderWritesTheImageCatalogue|RenderRejectsIncompleteInputs|RenderWritesTheVariablesOfEveryLandingModule|Observe|ObserveReturnsOutputsThatAreNotStringsAsJSON|ToServerMovesTheSameWorkspaceToStageServer|ToServerRejectsBadInputs|ToServerPatchFailsWhenTheWorkspaceChanged|ReleaseKeepsTheMachineOnAcceptance|ReleaseWaitsWhileTheProviderRefusesObserveOnly|ReleaseDestroys|ReleaseDestroysAfterObserveOnly|ReleaseOfAnAbsentWorkspace|ReleaseDoesNotDeleteAWorkspaceThatChanged|ReleaseReportsAReadFailure|ReleaseKeepsTheMachineUnderPoliciesThatAllowDelete|ReleaseDestroysUnderPoliciesThatAllowDelete|ReleaseWithoutDestroyLeavesADestroyInProgress|ReleaseDeletesOnce|ReleaseDoesNotSetPoliciesOnAWorkspaceThatChanged|ReleaseOfADeletionThatFails|ReleaseOfAPolicyPatchThatFails|ReleaseOfEachRequestAfterEachStart)$' ./internal/landing/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 26 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(TheClientCountsTheGenerationOfTheSpec|ProviderAppliesAndStampsTheGeneration|ProviderFailsAtTheCurrentGeneration|ProviderUnderObserveOnlyKeepsTheOutputs|ProviderDeletion)$' ./internal/landing/landingtest/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 5 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(TheClientCountsTheGenerationOfTheSpec|TheClientDeletesWhatHoldsNoFinalizer|ProviderAppliesAndStampsTheGeneration|ProviderFailsAtTheCurrentGeneration|ProviderUnderObserveOnlyKeepsTheOutputs|ProviderDeletion)$' ./internal/landing/landingtest/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A3
     run: "test -f products/vm-migration/internal/landing/landing.go && test \"$(grep -r -n -i -E 'huawei|hetzner|sigv[0-9]|X-Sdk-Date|cloud-credentials' products/vm-migration --include='*.go' | wc -l)\" = 0"
   rollback: revert
@@ -46260,7 +46261,7 @@ packages:
     files: 8
     lines: 3000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The controller can render a landing Workspace, read its outputs, move it to stage `server`, and end it by destroying or by observing and releasing.
 - id: MIG-121
@@ -46392,7 +46393,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 30
+    lines: 4600
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -49153,7 +49156,7 @@ packages:
   due: null
   budget:
     files: 38
-    lines: 4200
+    lines: 4700
   repeatable: false
   ticket_rev: 1
   dropped: false
