@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T20:00:07Z` |
+| Last refreshed | `2026-12-16T20:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10223](https://github.com/openova-io/openova/issues/10223) | NET-254 The Coraza filter file on every edge node, read by cilium-envoy from a r | Other |
 | [#10227](https://github.com/openova-io/openova/issues/10227) | INF-240 Blueprint bp-virtual-machine; flip INF-G03 | Other |
 | [#10234](https://github.com/openova-io/openova/issues/10234) | CLD-152 cloud-controller: load-balancer members and route runs follow Node event | Other |
 | [#10245](https://github.com/openova-io/openova/issues/10245) | AIP-181 Remove the per-Organization gateway and the proxy shell from the funnel | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
 | [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
+| [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T20:02 | [#10714](https://github.com/openova-io/openova/pull/10714) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:55 | [#10713](https://github.com/openova-io/openova/pull/10713) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:32 | [#10712](https://github.com/openova-io/openova/pull/10712) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:28 | [#10711](https://github.com/openova-io/openova/pull/10711) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
-| 2026-12-16T15:45 | [#10678](https://github.com/openova-io/openova/pull/10678) | #10677 | feat(vm-migration): package landing renders, reads, moves an |
 
 ---
 
