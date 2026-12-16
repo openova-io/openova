@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T11:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-16T12:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10183](https://github.com/openova-io/openova/issues/10183) | SVC-330 Native PostgreSQL | Other |
 | [#10187](https://github.com/openova-io/openova/issues/10187) | AIP-228 Console pages: incident list, incident with timeline and actions, judgem | Other |
 | [#10197](https://github.com/openova-io/openova/issues/10197) | BSS-122 On a Sovereign the engine settles invoices from the wallet | Other |
 | [#10200](https://github.com/openova-io/openova/issues/10200) | ACC-131 Kind ssh with signed certificates | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10651](https://github.com/openova-io/openova/issues/10651) | MIG-124 Landing contract on the local pack | Other |
 | [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
 | [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
+| [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T11:51 | [#10665](https://github.com/openova-io/openova/pull/10665) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:29 | [#10662](https://github.com/openova-io/openova/pull/10662) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:07 | [#10661](https://github.com/openova-io/openova/pull/10661) | #7087 | docs(ledger): plan update |
 | 2026-12-16T11:25 | [#10660](https://github.com/openova-io/openova/pull/10660) | #10644 | fix(vm-migration): the guest-boot proof of the worker image  |
@@ -318,6 +319,7 @@ flowchart LR
 | 2026-12-16T09:18 | [#10650](https://github.com/openova-io/openova/pull/10650) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:06 | [#10648](https://github.com/openova-io/openova/pull/10648) | #7087 | docs(ledger): plan update |
 | 2026-12-16T08:39 | [#10646](https://github.com/openova-io/openova/pull/10646) | #7087 | docs(ledger): plan update |
+| 2026-12-16T11:45 | [#10645](https://github.com/openova-io/openova/pull/10645) | #10644 | feat(vm-migration): network map and storage map reconcilers  |
 | 2026-12-16T08:34 | [#10643](https://github.com/openova-io/openova/pull/10643) | #7087 | docs(ledger): plan update |
 | 2026-12-16T08:06 | [#10642](https://github.com/openova-io/openova/pull/10642) | #7087 | docs(ledger): plan update |
 | 2026-12-16T07:53 | [#10641](https://github.com/openova-io/openova/pull/10641) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-14T23:18 | [#10626](https://github.com/openova-io/openova/pull/10626) | #10248 | fix(self-sovereign-cutover): the chart test checks the three |
 | 2026-12-15T00:53 | [#10625](https://github.com/openova-io/openova/pull/10625) | #10624 | chore: delete the pivot branch of the placement renderer and |
 | 2026-12-14T22:18 | [#10623](https://github.com/openova-io/openova/pull/10623) | #7087 | docs(ledger): plan update |
-| 2026-12-14T22:04 | [#10622](https://github.com/openova-io/openova/pull/10622) | #7087 | docs(ledger): plan update |
-| 2026-12-14T21:41 | [#10621](https://github.com/openova-io/openova/pull/10621) | #7087 | docs(ledger): plan update |
 
 ---
 
