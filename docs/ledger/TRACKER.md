@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T18:00:04Z` |
+| Last refreshed | `2026-12-16T18:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -323,6 +323,7 @@ flowchart LR
 | 2026-12-16T14:16 | [#10694](https://github.com/openova-io/openova/pull/10694) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:49 | [#10693](https://github.com/openova-io/openova/pull/10693) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:46 | [#10692](https://github.com/openova-io/openova/pull/10692) | #7087 | docs(ledger): plan update |
+| 2026-12-16T18:13 | [#10691](https://github.com/openova-io/openova/pull/10691) | #10690 | feat(vm-migration): validate a plan against the facts of its |
 | 2026-12-16T13:30 | [#10689](https://github.com/openova-io/openova/pull/10689) | #7087 | docs(ledger): plan update |
 | 2026-12-16T14:30 | [#10687](https://github.com/openova-io/openova/pull/10687) | #10656 | fix(gate): the policy-window check reads the image-signature |
 | 2026-12-16T17:33 | [#10686](https://github.com/openova-io/openova/pull/10686) | #10682 | feat(fingate): outbox relay and the events operations (PRD-6 |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T12:15 | [#10670](https://github.com/openova-io/openova/pull/10670) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:10 | [#10668](https://github.com/openova-io/openova/pull/10668) | #7087 | docs(ledger): plan update |
 | 2026-12-16T15:05 | [#10667](https://github.com/openova-io/openova/pull/10667) | #10657 | feat(conformance): an hourly proof of WAF-1 and WAF-2 for ea |
-| 2026-12-16T11:51 | [#10665](https://github.com/openova-io/openova/pull/10665) | #7087 | docs(ledger): plan update |
 
 ---
 
