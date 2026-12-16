@@ -4932,7 +4932,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.1
+  version: 0.1.2
   class: infrastructure
   lifecycle: experimental
   visibility: unlisted
@@ -4946,7 +4946,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-vm-migration
-    version: 0.1.1
+    version: 0.1.2
   topology:
     supported: [singleton]
     defaults:
