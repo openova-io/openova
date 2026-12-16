@@ -45450,11 +45450,15 @@ packages:
   wave: W4
   size: M
   lane: CONTROL
-  depends_on: [INF-320, MIG-113]
-  after: [FND-011]
+  depends_on: [INF-320, MIG-113, MIG-122]
+  after: [FND-011, CMP-156, INF-140, INF-250, INF-330, INF-420, INF-430, INF-440, INF-450, INF-512, INF-513]
   touches:
   - platform/machine-operations/chart/crds/machinesources.yaml
   - products/catalyst/bootstrap/api/internal/machines/source/hypervisor.go
+  - products/vm-migration/chart/templates/networkpolicy.yaml
+  - products/vm-migration/chart/tests/**
+  - platform/machine-operations/chart/templates/**
+  - products/catalyst/bootstrap/api/internal/machines/**
   resources: []
   flips: [INF-G15]
   implements: []
