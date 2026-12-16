@@ -480,7 +480,7 @@ epics:
 - id: ACC-210
   title: 'Epic: web and graphical workbenches (order: ACC-211, ACC-212, ACC-213)'
   wave: W3
-  packages: [ACC-211, ACC-212, ACC-213]
+  packages: [ACC-211, ACC-213, ACC-212]
 - id: ACC-220
   title: 'Epic: Windows and RDP (order: ACC-221, ACC-222)'
   wave: W3
@@ -48838,7 +48838,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [ACC-211]
-  after: [FND-011, ACC-121, ACC-202, ACC-203, ACC-222, ACC-245]
+  after: [FND-011, FND-096, FND-099, CLD-114, SOV-035, SEC-103, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, NET-259, SVC-185, SVC-300, SVC-360, CTL-160, CTL-172, CTL-176, CTL-208, CMP-072, BSS-103, BSS-141, BSS-201, AIP-115, AIP-141, AIP-204, AIP-226, INF-160, INF-450, ACC-010, ACC-050, ACC-114, ACC-121, ACC-122, ACC-202, ACC-203, ACC-204, ACC-222, ACC-230, ACC-245, ACC-260, PRD-208, PRD-504]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -48846,6 +48846,13 @@ packages:
   - core/controllers/access/internal/kinds/web.go
   - products/catalyst/bootstrap/ui/e2e/gate/access/acc-g21.spec.ts
   - docs/ledger/gates.yaml
+  - core/cmd/access-session-agent/**
+  - core/controllers/access/**
+  - platform/guacamole/chart/**
+  - .github/workflows/build-access-session-agent.yaml
+  - tests/acceptance/sovereign/fixtures/access/**
+  - products/catalyst/bootstrap/ui/e2e/gate/access/**
+  - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   resources: []
   flips: [ACC-G21]
   implements: []
@@ -48855,7 +48862,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 32
+    lines: 2800
   repeatable: false
   ticket_rev: 0
   dropped: false
