@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T15:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-16T16:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -324,6 +324,7 @@ flowchart LR
 | 2026-12-16T13:28 | [#10685](https://github.com/openova-io/openova/pull/10685) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:17 | [#10681](https://github.com/openova-io/openova/pull/10681) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:12 | [#10679](https://github.com/openova-io/openova/pull/10679) | #7087 | docs(ledger): plan update |
+| 2026-12-16T15:45 | [#10678](https://github.com/openova-io/openova/pull/10678) | #10677 | feat(vm-migration): package landing renders, reads, moves an |
 | 2026-12-16T12:44 | [#10676](https://github.com/openova-io/openova/pull/10676) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:34 | [#10675](https://github.com/openova-io/openova/pull/10675) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:20 | [#10672](https://github.com/openova-io/openova/pull/10672) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T11:25 | [#10660](https://github.com/openova-io/openova/pull/10660) | #10644 | fix(vm-migration): the guest-boot proof of the worker image  |
 | 2026-12-16T10:45 | [#10659](https://github.com/openova-io/openova/pull/10659) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:57 | [#10658](https://github.com/openova-io/openova/pull/10658) | #7087 | docs(ledger): plan update |
-| 2026-12-16T11:38 | [#10657](https://github.com/openova-io/openova/pull/10657) | #10656 | feat(kyverno-policies): image-signature rule in audit, verif |
 
 ---
 
