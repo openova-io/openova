@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T22:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-16T22:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T22:43 | [#10723](https://github.com/openova-io/openova/pull/10723) | #7087 | docs(ledger): plan update |
 | 2026-12-16T22:24 | [#10720](https://github.com/openova-io/openova/pull/10720) | #7087 | docs(ledger): plan update |
 | 2026-12-16T21:07 | [#10718](https://github.com/openova-io/openova/pull/10718) | #7087 | docs(ledger): plan update |
 | 2026-12-16T21:00 | [#10717](https://github.com/openova-io/openova/pull/10717) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T18:13 | [#10691](https://github.com/openova-io/openova/pull/10691) | #10690 | feat(vm-migration): validate a plan against the facts of its |
 | 2026-12-16T13:30 | [#10689](https://github.com/openova-io/openova/pull/10689) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:08 | [#10688](https://github.com/openova-io/openova/pull/10688) | #10683 | feat(kyverno-policies): image verification denies by default |
-| 2026-12-16T14:30 | [#10687](https://github.com/openova-io/openova/pull/10687) | #10656 | fix(gate): the policy-window check reads the image-signature |
 
 ---
 
