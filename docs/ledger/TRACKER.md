@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T12:30:06Z` |
+| Last refreshed | `2026-12-16T12:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10200](https://github.com/openova-io/openova/issues/10200) | ACC-131 Kind ssh with signed certificates | Other |
 | [#10204](https://github.com/openova-io/openova/issues/10204) | PRD-505 Authorisation conformance workflow | Other |
 | [#10207](https://github.com/openova-io/openova/issues/10207) | AIP-242 Investigator | Other |
 | [#10210](https://github.com/openova-io/openova/issues/10210) | PRD-506 Gate checks for slice B1 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
 | [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
 | [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
+| [#10677](https://github.com/openova-io/openova/issues/10677) | MIG-120 Package landing: the landing Workspace in Go | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T12:44 | [#10676](https://github.com/openova-io/openova/pull/10676) | #7087 | docs(ledger): plan update |
+| 2026-12-16T12:34 | [#10675](https://github.com/openova-io/openova/pull/10675) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:20 | [#10672](https://github.com/openova-io/openova/pull/10672) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:15 | [#10670](https://github.com/openova-io/openova/pull/10670) | #7087 | docs(ledger): plan update |
 | 2026-12-16T12:10 | [#10668](https://github.com/openova-io/openova/pull/10668) | #7087 | docs(ledger): plan update |
@@ -319,6 +321,7 @@ flowchart LR
 | 2026-12-16T11:38 | [#10657](https://github.com/openova-io/openova/pull/10657) | #10656 | feat(kyverno-policies): image-signature rule in audit, verif |
 | 2026-12-16T09:40 | [#10655](https://github.com/openova-io/openova/pull/10655) | #7087 | docs(ledger): plan update |
 | 2026-12-16T10:36 | [#10654](https://github.com/openova-io/openova/pull/10654) | #10651 | feat(local): the landing contract on the local pack (MIG-124 |
+| 2026-12-16T12:32 | [#10652](https://github.com/openova-io/openova/pull/10652) | #10647 | feat(fingate): domestic scheduled payments and standing orde |
 | 2026-12-16T09:18 | [#10650](https://github.com/openova-io/openova/pull/10650) | #7087 | docs(ledger): plan update |
 | 2026-12-16T09:06 | [#10648](https://github.com/openova-io/openova/pull/10648) | #7087 | docs(ledger): plan update |
 | 2026-12-16T08:39 | [#10646](https://github.com/openova-io/openova/pull/10646) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-16T11:42 | [#10634](https://github.com/openova-io/openova/pull/10634) | #10633 | feat(catalyst-api): mothership mode reads its own variables  |
 | 2026-12-14T23:57 | [#10632](https://github.com/openova-io/openova/pull/10632) | #7087 | docs(ledger): plan update |
 | 2026-12-15T01:38 | [#10631](https://github.com/openova-io/openova/pull/10631) | #10630 | feat(fingate): release the portal in the chart with check PR |
-| 2026-12-14T23:29 | [#10629](https://github.com/openova-io/openova/pull/10629) | #7087 | docs(ledger): plan update |
-| 2026-12-14T23:27 | [#10628](https://github.com/openova-io/openova/pull/10628) | #7087 | docs(ledger): plan update |
-| 2026-12-14T22:52 | [#10627](https://github.com/openova-io/openova/pull/10627) | #7087 | docs(ledger): plan update |
 
 ---
 
