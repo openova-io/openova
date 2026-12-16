@@ -18,7 +18,13 @@
 #   defaults                                        2 (forbid-local-path-storage and
 #                                                     forbid-nodeport-service, fixed Deny)
 #   --set compliancePolicies.sovereignConsume=local 9
-#   --set compliancePolicies.bootstrapMode=false    9
+#   --set compliancePolicies.bootstrapMode=false    10
+#
+# The tenth is cosign-verified, whose imageVerification.action is Deny by
+# default since SEC-273. It enforces only with consume origin: under local
+# the helper bp-kyverno-policies.imageAction holds it at Audit, because the
+# verifier reads the registry named in the image, which a Sovereign no longer
+# reaches after its cutover.
 #
 # Usage:
 #   bash bootstrap-window.sh              run the test on the chart above this file
@@ -83,7 +89,7 @@ check() {
 run_test() {
   check "defaults" 2
   check "sovereignConsume=local" 9 --set compliancePolicies.sovereignConsume=local
-  check "bootstrapMode=false" 9 --set compliancePolicies.bootstrapMode=false
+  check "bootstrapMode=false" 10 --set compliancePolicies.bootstrapMode=false
   echo "$TAG ALL PASS"
 }
 

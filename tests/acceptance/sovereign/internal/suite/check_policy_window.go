@@ -43,12 +43,15 @@ const (
 	policyWindowConsume   = "local"
 )
 
-// policyWindowEnforced are the policies of the chart whose default is
-// enforce: the ones whose values block sets action Enforce, which the window
-// holds at audit, and the two whose template denies outside the window too
-// (forbid-local-path-storage, forbid-nodeport-service). cosign-verified reads
-// its own switch, imageVerification, and enforces only when its action is
-// Deny; the default is Audit, so it is not listed.
+// policyWindowEnforced are the policies of the chart that enforce in the
+// posture this check measures, the window closed by sovereignConsume local: the
+// ones whose values block sets action Enforce, which the window holds at
+// audit, and the two whose template denies outside the window too
+// (forbid-local-path-storage, forbid-nodeport-service). cosign-verified is not
+// listed: its mode is the helper bp-kyverno-policies.imageAction, which holds
+// it at Audit under sovereignConsume local whatever its action, because the
+// verifier reads the registry named in the image and a Sovereign after its
+// cutover keeps the images' original names.
 // TestPolicyWindowEnforcedIsTheChartsList ties the list to the chart.
 var policyWindowEnforced = []string{
 	"cilium-l7-mtls", "flux-managed", "forbid-local-path-storage", "forbid-nodeport-service", "harbor-proxy-pull",

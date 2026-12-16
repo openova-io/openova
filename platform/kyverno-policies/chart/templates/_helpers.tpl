@@ -46,6 +46,29 @@ Audit
 {{- end -}}
 
 {{- /*
+bp-kyverno-policies.imageAction — the validationFailureAction of the
+image-signature rule (cosign-verified). It enforces only where the verifier
+can reach what it verifies:
+
+  - When `.Values.compliancePolicies.sovereignConsume` is "local" (after the
+    cutover), returns "Audit" whatever the per-policy action. The verifier
+    reads the image and its signature at the registry named in the image;
+    Pods keep their ghcr.io names after the cutover, and the deny-egress hold
+    cuts that registry, so an Enforce rule would refuse every platform create.
+  - Otherwise returns bp-kyverno-policies.action: Audit while the bootstrap
+    window is open, else the per-policy action.
+
+Usage: the same arguments as bp-kyverno-policies.action.
+*/ -}}
+{{- define "bp-kyverno-policies.imageAction" -}}
+{{- if eq (.ctx.Values.compliancePolicies.sovereignConsume | default "origin") "local" -}}
+Audit
+{{- else -}}
+{{- include "bp-kyverno-policies.action" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 bp-kyverno-policies.actions — the validationActions of a ValidatingPolicy
 (policies.kyverno.io). The same rule as bp-kyverno-policies.action above:
 [Audit] while the bootstrap window is open, else [Deny] when the per-policy

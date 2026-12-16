@@ -2356,12 +2356,13 @@ checks:
 - id: SEC-G14
   title: Unsigned platform image refused at admission
   owner: SEC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: An unsigned platform image is refused at admission and a signed platform image is admitted.
+  implementation: tests/acceptance/sovereign/internal/suite/check_sec_image.go
   delivered_by: SEC-273
 - id: SEC-G15
   title: A first-party service connects with a database user issued by OpenBao

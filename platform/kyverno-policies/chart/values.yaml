@@ -596,10 +596,16 @@ compliancePolicies:
 # Every image matching a pattern must carry a cosign signature made with the
 # OpenOva release key, checked offline (no public transparency log).
 #   enabled            renders the policy.
-#   action             Audit (report only) or Deny (Enforce; the bootstrap
-#                      window still holds it at Audit). In Audit the policy
-#                      fails open (failurePolicy Ignore): a registry it
-#                      cannot reach never blocks a create.
+#   action             Deny (the default) or Audit (report only). Deny is
+#                      Enforce, an image without a valid signature refused
+#                      at admission, only when bootstrapMode is false and
+#                      sovereignConsume is origin. With sovereignConsume
+#                      local the rule reports (Audit, failurePolicy Ignore):
+#                      the verifier reads the registry named in the image,
+#                      which a Sovereign no longer reaches after its
+#                      cutover. In Audit the policy fails open: a registry
+#                      it cannot reach never blocks a create. Check SEC-G14
+#                      proves the refusal (origin) and the report (local).
 #   publicKey          PEM; empty means files/release-cosign.pub, the byte
 #                      copy of keys/release-cosign.pub (guard G12).
 #   imageReferences    the image name patterns that are verified.
@@ -613,7 +619,7 @@ compliancePolicies:
 #                      an owner in model/exemptions.yaml or the render fails.
 imageVerification:
   enabled: true
-  action: Audit
+  action: Deny
   publicKey: ""
   imageReferences:
     - "ghcr.io/openova-io/openova/*"
