@@ -203,6 +203,8 @@ on:
       - 'docs/adr/**'
       # The suite's unit tests read the Workspaces of the provider packs (TestCLDG04Free): a change to them must meet those tests.
       - 'infra/providers/*/workspaces/**'
+      # The suite's unit tests read the policy chart (TestPolicyWindowEnforcedIsTheChartsList): a change to it must meet those tests.
+      - 'platform/kyverno-policies/chart/**'
   merge_group:
   schedule:
     - cron: '0 23 * * *' # the nightly record (AIP-135), 03:00 in Muscat (UTC+4)
