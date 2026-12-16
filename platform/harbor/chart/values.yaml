@@ -561,6 +561,23 @@ pullRobot:
   name: local-pull
   regionKey: ""
 
+# ─── The login of the release copy (SOV-520) ─────────────────────────────
+# templates/release-sync-login-job.yaml runs `sovereign-ops release-login`:
+# it keeps a system robot <name>-<regionKey> (named like the pull robot) that
+# may push and pull the release project (the first segment of
+# registryProjects.paths.release) and nothing else, and writes its login as
+# the config.json of pullRobot.host into OpenBao at openbaoPath, logging in
+# as producer release-sync-login of bp-openbao. The SecretProviderClass of
+# the CronJob release-sync (clusters/_template/release-sync) reads that one
+# path. It renders where the pull robot renders.
+releaseSyncLogin:
+  enabled: true
+  name: release-sync
+  openbaoPath: "flux-system/sa/release-sync/registry-login/e1"
+  image:
+    repository: "ghcr.io/openova-io/openova/sovereign-ops"
+    tag: "f6f603d"  # sovereign-ops pin
+
 # ─── Proxy-cache integrity check (SOV-162) ────────────────────────────────
 # templates/proxy-cache-integrity.yaml: on schedule a CronJob reads, for each
 # tagged image index of each pull-through project (a project with a

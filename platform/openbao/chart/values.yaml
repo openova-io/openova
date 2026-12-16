@@ -395,6 +395,12 @@ transitKeys: []
 #                 in the ObjectBucket's namespace (CLD-221). One service
 #                 account serves every Workspace of the pod; the admission
 #                 rule of Workspaces admits only the kit's modules.
+#   release-sync-login
+#                 the Job release-sync-login of bp-harbor (platform/harbor):
+#                 the login of the robot that pushes and pulls the release
+#                 project only, as the config.json the copy of release-sync
+#                 reads, at the one path its SecretProviderClass reads
+#                 (clusters/_template/release-sync, SOV-520).
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -431,6 +437,11 @@ producers:
     namespace: crossplane-system
     paths:
       - "+/shared/binding-*"
+  - name: release-sync-login
+    serviceAccount: harbor-release-sync-login
+    namespace: harbor
+    paths:
+      - "flux-system/sa/release-sync/registry-login/e1"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot

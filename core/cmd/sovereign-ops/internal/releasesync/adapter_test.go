@@ -1,0 +1,364 @@
+package releasesync
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/release"
+	"sigs.k8s.io/yaml"
+)
+
+var registryEnv = map[string]string{"ORIGIN_REGISTRY_HOST": "registry.origin.example", "ORIGIN_REGISTRY_SCHEME": "https",
+	"LOCAL_REGISTRY_HOST": "harbor.region.example", "REGISTRY_PATH_RELEASE": "openova-io/release"}
+
+func TestRegistryFlags(t *testing.T) {
+	get := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	dir := t.TempDir()
+	noChain := filepath.Join(dir, "no-chain", "ca.crt")
+	flags, err := registryFlags(get(registryEnv), AuthFile, noChain, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--from", "registry.origin.example", "--from-scheme", "https", "--to", "harbor.region.example",
+		"--release-path", "openova-io/release", "--auth-file", AuthFile}
+	if !reflect.DeepEqual(flags, want) {
+		t.Fatalf("flags %q", flags)
+	}
+	// The chain of the region's registry: trusted when the cutover wrote it,
+	// left out while it is absent or empty (before the cutover).
+	chain := filepath.Join(dir, "chain.crt")
+	if err := os.WriteFile(chain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if flags, err := registryFlags(get(registryEnv), AuthFile, chain, dir); err != nil || !reflect.DeepEqual(flags, want) {
+		t.Fatalf("empty chain: flags %q err %v", flags, err)
+	}
+	if err := os.WriteFile(chain, []byte("PEM"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if flags, err := registryFlags(get(registryEnv), AuthFile, chain, dir); err != nil ||
+		!reflect.DeepEqual(flags, append(slices.Clone(want), "--to-ca", chain)) {
+		t.Fatalf("chain: flags %q err %v", flags, err)
+	}
+	if _, err := registryFlags(get(registryEnv), AuthFile, filepath.Join(chain, "ca.crt"), dir); err == nil {
+		t.Fatal("a chain path under a file is not an error")
+	}
+	for k := range registryEnv {
+		env := map[string]string{}
+		for kk, v := range registryEnv {
+			env[kk] = v
+		}
+		env[k] = ""
+		if _, err := registryFlags(get(env), AuthFile, noChain, dir); err == nil || !strings.Contains(err.Error(), k+" is empty") {
+			t.Fatalf("without %s: %v", k, err)
+		}
+	}
+	env := map[string]string{"ORIGIN_REGISTRY_CA_B64": base64.StdEncoding.EncodeToString([]byte("PEM"))}
+	for k, v := range registryEnv {
+		env[k] = v
+	}
+	flags, err = registryFlags(get(env), AuthFile, noChain, dir)
+	ca := filepath.Join(dir, "origin-ca.pem")
+	if err != nil || !reflect.DeepEqual(flags, append(want, "--from-ca", ca)) {
+		t.Fatalf("flags %q err %v", flags, err)
+	}
+	if b, err := os.ReadFile(filepath.Clean(ca)); err != nil || string(b) != "PEM" {
+		t.Fatalf("CA file %q %v", b, err)
+	}
+	env["ORIGIN_REGISTRY_CA_B64"] = "not base64!"
+	if _, err := registryFlags(get(env), AuthFile, noChain, dir); err == nil || !strings.Contains(err.Error(), "not base64") {
+		t.Fatalf("bad CA: %v", err)
+	}
+
+	// The CronJob mounts AuthFile from the SecretProviderClass and ChainFile
+	// from the key ca.crt of the optional Secret cutover-harbor-ca. Field names
+	// match the manifests' keys case-insensitively.
+	type podSpec struct {
+		Containers []struct {
+			VolumeMounts []struct{ Name, MountPath string }
+		}
+		Volumes []struct {
+			Name   string
+			Secret struct {
+				SecretName string
+				Optional   bool
+				Items      []struct{ Key, Path string }
+			}
+			CSI      struct{ VolumeAttributes map[string]string }
+			EmptyDir *struct{ SizeLimit string }
+		}
+	}
+	var cron struct {
+		Spec struct {
+			JobTemplate struct {
+				Spec struct{ Template struct{ Spec podSpec } }
+			}
+		}
+	}
+	var spc struct {
+		Metadata struct{ Name string }
+		Spec     struct{ Parameters struct{ Objects string } }
+	}
+	tmpl := filepath.Join("..", "..", "..", "..", "..", "clusters", "_template", "release-sync")
+	for f, v := range map[string]any{"cronjob.yaml": &cron, "secretproviderclass.yaml": &spc} {
+		b, err := os.ReadFile(filepath.Clean(filepath.Join(tmpl, f)))
+		if err == nil {
+			err = yaml.Unmarshal(b, v)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var objects []struct{ ObjectName string }
+	if err := yaml.Unmarshal([]byte(spc.Spec.Parameters.Objects), &objects); err != nil {
+		t.Fatal(err)
+	}
+	pod := cron.Spec.JobTemplate.Spec.Template.Spec
+	if len(pod.Containers) != 1 {
+		t.Fatalf("the CronJob has %d containers", len(pod.Containers))
+	}
+	mounted := map[string]string{}
+	for _, m := range pod.Containers[0].VolumeMounts {
+		for _, v := range pod.Volumes {
+			switch {
+			case v.Name != m.Name:
+			case v.EmptyDir != nil:
+				mounted[m.MountPath] = "an emptyDir of " + v.EmptyDir.SizeLimit
+			case v.CSI.VolumeAttributes["secretProviderClass"] == spc.Metadata.Name:
+				for _, o := range objects {
+					mounted[filepath.Join(m.MountPath, o.ObjectName)] = "the SecretProviderClass"
+				}
+			case v.Secret.SecretName == "cutover-harbor-ca" && v.Secret.Optional:
+				for _, it := range v.Secret.Items {
+					if it.Key == "ca.crt" {
+						mounted[filepath.Join(m.MountPath, it.Path)] = "cutover-harbor-ca"
+					}
+				}
+			}
+		}
+	}
+	if mounted[AuthFile] != "the SecretProviderClass" || mounted[ChainFile] != "cutover-harbor-ca" {
+		t.Fatalf("the CronJob mounts %v; want %s from the SecretProviderClass and %s from cutover-harbor-ca", mounted, AuthFile, ChainFile)
+	}
+	// The blobs of a copy land in TMPDIR: a bounded emptyDir, so a run never
+	// fills the node's disk.
+	if mounted["/tmp"] != "an emptyDir of 8Gi" {
+		t.Fatalf("the CronJob's /tmp is %q, want an emptyDir of 8Gi", mounted["/tmp"])
+	}
+}
+
+func TestRegistryClosure(t *testing.T) {
+	var reads, copies [][]string
+	var readErr error
+	log := &bytes.Buffer{}
+	r := registryClosure{flags: []string{"--to", "l"}, log: log,
+		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
+			reads = append(reads, args)
+			if readErr != nil {
+				return nil, readErr
+			}
+			return rel002(), nil
+		},
+		copy: func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
+			copies = append(copies, args)
+			if len(copies) == 2 {
+				return []string{"verified 2 artifacts"}, errors.New("tag failed")
+			}
+			return []string{"copied 2 artifacts"}, nil
+		}}
+	if rel, err := r.Read(context.Background(), "edge"); err != nil || rel.Version != "0.0.2" {
+		t.Fatal(rel, err)
+	}
+	if err := r.Copy(context.Background(), "0.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MoveChannel(context.Background(), "0.0.2", "edge"); err == nil || err.Error() != "tag failed" {
+		t.Fatalf("the copy's error is lost: %v", err)
+	}
+	// Local reads the region's own tag: present, absent (the tag does not
+	// exist) and unreadable (an error, never absent).
+	if v, ok, err := r.Local(context.Background(), "edge"); v != "0.0.2" || !ok || err != nil {
+		t.Fatalf("present: %q %v %v", v, ok, err)
+	}
+	readErr = fmt.Errorf("l/openova-io/release/bom:edge %w: the release is not on l", closure.ErrNoRelease)
+	if v, ok, err := r.Local(context.Background(), "edge"); v != "" || ok || err != nil {
+		t.Fatalf("absent: %q %v %v", v, ok, err)
+	}
+	readErr = errors.New("the signature does not verify")
+	if v, ok, err := r.Local(context.Background(), "edge"); v != "" || ok || !errors.Is(err, readErr) ||
+		err.Error() != "the channel tag edge of the region's registry: the signature does not verify" {
+		t.Fatalf("unreadable: %q %v %v", v, ok, err)
+	}
+	local := []string{"--verify-only", "--channel", "edge", "--to", "l"}
+	if want := [][]string{{"--channel", "edge", "--to", "l"}, local, local, local}; !reflect.DeepEqual(reads, want) {
+		t.Fatalf("reads %q", reads)
+	}
+	if want := [][]string{{"--version", "0.0.2", "--to", "l"}, {"--version", "0.0.2", "--set-channel", "edge", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
+		t.Fatalf("copies %q", copies)
+	}
+	if want := "release-sync: closure-copy: copied 2 artifacts\nrelease-sync: closure-copy: verified 2 artifacts\n"; log.String() != want {
+		t.Fatalf("log %q", log.String())
+	}
+	if want := []string{"--to", "l"}; !reflect.DeepEqual(r.flags, want) {
+		t.Fatalf("a call changed the shared flags: %q", r.flags)
+	}
+}
+
+func TestNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		code       int
+		want       []Node
+		err        string
+		transient  bool
+	}{
+		{"two nodes", `{"items":[{"metadata":{"name":"a"},"status":{"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1"}}},` +
+			`{"metadata":{"name":"b"},"status":{"nodeInfo":{"kubeletVersion":"v1.31.5+k3s1"}}}]}`, 200,
+			[]Node{{"a", "v1.31.4+k3s1"}, {"b", "v1.31.5+k3s1"}}, "", false},
+		{"no node", `{"items":[]}`, 200, nil, "lists no node", false},
+		{"not found", `{"message":"the server could not find the requested resource"}`, 404, nil, "HTTP 404 the server could not find", false},
+		{"forbidden", `{"message":"nodes is forbidden"}`, 403, nil, "HTTP 403 nodes is forbidden", false},
+		{"unavailable", ``, 503, nil, "HTTP 503", true},
+		{"throttled", ``, 429, nil, "HTTP 429", true},
+		{"not JSON", `<html>`, 200, nil, "invalid character", false},
+		{"too large", `{"items":[` + strings.Repeat(" ", nodeListLimit) + `]}`, 200, nil, "larger than", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/nodes" || r.Header.Get("Authorization") != "Bearer tok" {
+					http.Error(w, "unexpected", http.StatusTeapot)
+					return
+				}
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			a := &apiServer{base: srv.URL, token: "tok", client: srv.Client()}
+			got, err := a.Nodes(context.Background())
+			if tc.err == "" {
+				if err != nil || !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("nodes %v err %v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.err) || got != nil {
+				t.Fatalf("nodes %v err %v, want %q", got, err, tc.err)
+			}
+			if errors.Is(err, ops.ErrTransient) != tc.transient {
+				t.Fatalf("transient %v for %v", !tc.transient, err)
+			}
+		})
+	}
+	a := &apiServer{base: "https://127.0.0.1:1", token: "tok", client: http.DefaultClient}
+	if _, err := a.Nodes(context.Background()); !errors.Is(err, ops.ErrTransient) {
+		t.Fatalf("an unreachable API server: %v", err)
+	}
+}
+
+func TestMainWiring(t *testing.T) {
+	ctx := context.Background()
+	if _, err := Main(ctx, []string{"--channel", "stable"}, io.Discard); err == nil || err.Error() != "usage: release-sync" {
+		t.Fatalf("arguments: %v", err)
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	for k, v := range registryEnv {
+		t.Setenv(k, v)
+	}
+	t.Setenv("RELEASE_CHANNEL", "stable")
+	t.Setenv("RELEASE_AUTO", "true")
+	t.Setenv("RELEASE_RUNNING_VERSION", "0.0.1")
+
+	t.Setenv("SOVEREIGN_CONSUME", "origin")
+	if ev, err := Main(ctx, nil, io.Discard); err != nil || len(ev) != 1 || !strings.Contains(ev[0], "SOVEREIGN_CONSUME is origin") {
+		t.Fatalf("origin: %q %v", ev, err)
+	}
+	t.Setenv("SOVEREIGN_CONSUME", "elsewhere")
+	if _, err := Main(ctx, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "SOVEREIGN_CONSUME") {
+		t.Fatalf("unknown consume: %v", err)
+	}
+	t.Setenv("SOVEREIGN_CONSUME", "local")
+	t.Setenv("LOCAL_REGISTRY_HOST", "")
+	if _, err := Main(ctx, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "LOCAL_REGISTRY_HOST is empty") {
+		t.Fatalf("no local registry: %v", err)
+	}
+	t.Setenv("LOCAL_REGISTRY_HOST", registryEnv["LOCAL_REGISTRY_HOST"])
+	if _, err := Main(ctx, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "runs in a Pod of the region's cluster") {
+		t.Fatalf("outside a cluster: %v", err)
+	}
+	t.Setenv("ORIGIN_REGISTRY_HOST", "")
+	if ev, err := Main(ctx, nil, io.Discard); err != nil || len(ev) != 1 || !strings.Contains(ev[0], "ORIGIN_REGISTRY_HOST is empty") {
+		t.Fatalf("no origin: %q %v", ev, err)
+	}
+}
+
+// The CronJob's wiring: the process environment, the Pod's cluster, the
+// reader and the copier of closure-copy and the mounted files; and a run
+// hands each of them on, the flags of the variables to every call.
+func TestRunWiring(t *testing.T) {
+	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
+	if ptr(production.getenv) != ptr(os.Getenv) || ptr(production.cluster) != ptr(regionCluster) ||
+		ptr(production.read) != ptr(closure.ReadRelease) || ptr(production.copy) != ptr(closure.Main) ||
+		production.auth != AuthFile || production.chainFile != ChainFile {
+		t.Fatalf("the production wiring is not the CronJob's: %+v", production)
+	}
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	if k, err := regionCluster(); k != nil || err == nil {
+		t.Fatalf("outside a cluster: %v %v", k, err)
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	env := map[string]string{"SOVEREIGN_CONSUME": "local", "RELEASE_CHANNEL": "stable", "RELEASE_AUTO": "true", "RELEASE_RUNNING_VERSION": "0.0.1"}
+	for k, v := range registryEnv {
+		env[k] = v
+	}
+	var reads, copies [][]string
+	nodes := cluster()
+	w := wiring{getenv: func(k string) string { return env[k] },
+		cluster: func() (Cluster, error) { return nodes, nil },
+		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
+			reads = append(reads, args)
+			if args[0] == "--verify-only" {
+				return nil, fmt.Errorf("bom:stable %w", closure.ErrNoRelease)
+			}
+			return rel002(), nil
+		},
+		copy: func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
+			copies = append(copies, args)
+			return nil, nil
+		},
+		auth: "/mounted/config.json", chainFile: filepath.Join(t.TempDir(), "ca.crt")}
+	ev, err := w.main(context.Background(), nil, io.Discard)
+	if err != nil || len(ev) != 2 || !strings.Contains(ev[1], "moved the channel tag stable of the region's registry to the release 0.0.2") {
+		t.Fatalf("evidence %q err %v", ev, err)
+	}
+	flags := []string{"--from", "registry.origin.example", "--from-scheme", "https", "--to", "harbor.region.example",
+		"--release-path", "openova-io/release", "--auth-file", "/mounted/config.json"}
+	with := func(lead ...string) []string { return append(lead, flags...) }
+	if want := [][]string{with("--channel", "stable"), with("--verify-only", "--channel", "stable")}; !reflect.DeepEqual(reads, want) {
+		t.Fatalf("reads %q", reads)
+	}
+	if want := [][]string{with("--version", "0.0.2"), with("--version", "0.0.2", "--set-channel", "stable")}; !reflect.DeepEqual(copies, want) {
+		t.Fatalf("copies %q", copies)
+	}
+	if nodes.reads != 1 {
+		t.Fatalf("the cluster's nodes were read %d times", nodes.reads)
+	}
+	w.cluster = func() (Cluster, error) { return nil, errors.New("no cluster") }
+	if _, err := w.main(context.Background(), nil, io.Discard); err == nil || err.Error() != "no cluster" {
+		t.Fatalf("a cluster that cannot be reached: %v", err)
+	}
+}

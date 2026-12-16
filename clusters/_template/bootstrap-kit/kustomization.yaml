@@ -223,6 +223,9 @@ resources:
   # bp-harbor (slot 19). Chart installs DORMANT — catalyst-api stamps
   # Jobs only on operator-driven cutover trigger.
   - 06a-bp-self-sovereign-cutover.yaml
+  # 06c — release-sync (SOV-520): a CronJob in every region that copies a
+  # new release into the local registry before it moves the local tag.
+  - 06c-release-sync.yaml
   # bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split (#2227).
   # Installs Operator + Instrumentation CRD BEFORE bp-opentelemetry (slot
   # 20) creates the Catalyst default Instrumentation CR. Eliminates the

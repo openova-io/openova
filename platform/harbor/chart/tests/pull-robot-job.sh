@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Render and run test of templates/pull-robot-job.yaml (SOV-161). CI runs every
 # chart/tests/*.sh as `bash <script> <chart dir>`. Each case is named where it runs.
-# Cases 1 to 6 render the chart and need bash, helm and Python with PyYAML only.
-# Case 7 runs the Job's script against stand-ins for curl (Harbor) and kubectl
-# (the pull Secret), so it needs jq and base64 too.
-# `bash <script> <chart dir> render` runs cases 1 to 6 only, for a place without
+# Cases 1 to 6 and 8 render the chart and need bash, helm, yq and Python with
+# PyYAML only. Case 7 runs the Job's script against stand-ins for curl (Harbor)
+# and kubectl (the pull Secret), so it needs jq and base64 too.
+# `bash <script> <chart dir> render` runs cases 1 to 6 and 8 only, for a place without
 # jq. Without that word every case runs, and a missing jq fails the test: case 7
 # is never left out silently.
 set -euo pipefail
@@ -158,6 +158,38 @@ grep -q -x -F '  host: null' "$TMP/6-kit-null-values.yaml" || fail "the set kit-
 render -f "$TMP/6-host-null-values.yaml" > "$TMP/6-host-null.yaml"
 r6n="$(inspect "$TMP/6-host-null.yaml" "$TMP/6n.sh")"
 [ "${r6n#* | }" = "local-pull | $HOST | flux-system/ghcr-pull" ] || fail "slot 19 with a host and a null origin host and region key: $r6n"
+
+echo "[pull-robot] Case 8: the release-sync login Job (SOV-520)"
+# The Job writes the push and pull login of the release project to one OpenBao
+# entry; the CronJob release-sync mounts it, and the producer release-sync-login
+# of bp-openbao may write only that path. The one path is compared across the
+# three files here, so they cannot drift.
+LJ=templates/release-sync-login-job.yaml
+LMARK="# Source: bp-harbor/$LJ"
+helm template harbor . --namespace harbor --show-only $LJ --set pullRobot.host=$HOST --set pullRobot.regionKey=Fsn1 > "$TMP/8.yaml"
+[ "$(yq -N '.kind' "$TMP/8.yaml" | tr '\n' ' ')" = "ServiceAccount Job SecretProviderClass " ] || fail "release-sync login: the objects are $(yq -N '.kind' "$TMP/8.yaml" | tr '\n' ' ')"
+lenv() { yq -N "select(.kind == \"Job\") | .spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$TMP/8.yaml"; }
+want_perms='[{"access":[{"action":"push","resource":"repository"},{"action":"pull","resource":"repository"}],"kind":"project","namespace":"openova-io"}]'
+[ "$(lenv ROBOT_PERMISSIONS)" = "$want_perms" ] || fail "release-sync login: the robot's permissions are $(lenv ROBOT_PERMISSIONS)"
+[ "$(lenv ROBOT_NAME)" = release-sync-fsn1 ] || fail "release-sync login: the robot is $(lenv ROBOT_NAME), not one per region"
+[ "$(lenv LOCAL_REGISTRY_HOST)" = "$HOST" ] || fail "release-sync login: the host is $(lenv LOCAL_REGISTRY_HOST)"
+[ "$(yq -N 'select(.kind == "Job") | .spec.template.spec.serviceAccountName' "$TMP/8.yaml")" = harbor-release-sync-login ] || fail "release-sync login: the Job runs as another ServiceAccount"
+OB_VALUES="$REPO/platform/openbao/chart/values.yaml"
+SPC_FILE="$REPO/clusters/_template/release-sync/secretproviderclass.yaml"
+producer="$(yq -N -o=json -I=0 '[.producers[] | select(.name == "release-sync-login")]' "$OB_VALUES")"
+[ "$(yq -N '.[0].serviceAccount + " " + .[0].namespace + " " + (length | tostring) + " " + (.[0].paths | length | tostring)' <<<"$producer")" = "harbor-release-sync-login harbor 1 1" ] \
+  || fail "release-sync login: bp-openbao's producer is not the one pattern of the Job's ServiceAccount: $producer"
+[ "$(lenv OPENBAO_ROLE)" = "producer-release-sync-login" ] || fail "release-sync login: the OpenBao role is $(lenv OPENBAO_ROLE)"
+job_path="$(lenv OPENBAO_PATH)"
+producer_path="$(yq -N '.[0].paths[0]' <<<"$producer")"
+spc_path="$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects' "$SPC_FILE" | yq -N '.[] | select(.objectName == "config.json") | .secretPath')"
+[ -n "$job_path" ] && [ "mounted/data/$job_path" = "$spc_path" ] && [ "$job_path" = "$producer_path" ] \
+  || fail "release-sync login: one path in three files differs: Job '$job_path', producer '$producer_path', SecretProviderClass '$spc_path'"
+nothing "$TMP/8b.yaml" --set pullRobot.host=$HOST --set pullRobot.originHost=$HOST || fail "release-sync login: the template was checked on a failed render"
+! grep -q -x -F "$LMARK" "$TMP/8b.yaml" || fail "release-sync login: a Job rendered for the origin host"
+helm template harbor . --namespace harbor --set pullRobot.host=$HOST --set releaseSyncLogin.enabled=false > "$TMP/8c.yaml"
+! grep -q -x -F "$LMARK" "$TMP/8c.yaml" || fail "release-sync login: a Job rendered with releaseSyncLogin.enabled=false"
+grep -q -x -F "$LMARK" "$TMP/2c.yaml" || fail "release-sync login: no Job renders with a host"
 
 if [ "$MODE" = render ]; then
   echo "pull-robot-job: the render cases passed (mode render: case 7 did not run)"

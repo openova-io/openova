@@ -25,8 +25,10 @@ func TestDispatch(t *testing.T) {
 		code int
 		line string
 	}{
-		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [closure-copy file-place ownership-pivot probe release-build release-refs seed-repo sovereign-object upstream-flip]"}`},
-		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [closure-copy file-place ownership-pivot probe release-build release-refs seed-repo sovereign-object upstream-flip]"}`},
+		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [closure-copy file-place ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [closure-copy file-place ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"release-sync", "--channel", "stable"}, 1, `{"command":"release-sync","result":"failed","evidence":[],"error":"usage: release-sync"}`},
+		{[]string{"release-login", "x"}, 1, `{"command":"release-login","result":"failed","evidence":[],"error":"usage: release-login"}`},
 		{[]string{"seed-repo"}, 1, `{"command":"seed-repo","result":"failed","evidence":[],"error":"usage: seed-repo --region <id> --git-url <url> --git-token-file <file> [--repo <owner>/<name>]"}`},
 		{[]string{"closure-copy", "--version", "1.0.0"}, 1, `{"command":"closure-copy","result":"failed","evidence":[],"error":"usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> (--from <host> [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"}`},
 		{[]string{"upstream-flip", "--fqdn", "t1.example.invalid"}, 1, `{"command":"upstream-flip","result":"failed","evidence":[],"error":"usage: upstream-flip --fqdn <fqdn> --git-url <url> --git-token-file <file> [--repo <owner>/<name>] [--kubeconfig-dir <dir>] [--timeout <d>] [--interval <d>]"}`},

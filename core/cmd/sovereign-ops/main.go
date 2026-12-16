@@ -20,6 +20,8 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasesync"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/sovereignobject"
 )
@@ -32,7 +34,9 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"file-place":       fileplace.Main,
 	"ownership-pivot":  pivot.Main,
 	"release-build":    releasebuild.Main,
+	"release-login":    releaselogin.Main,
 	"release-refs":     releasebuild.KitRefs,
+	"release-sync":     releasesync.Main,
 	"seed-repo":        seedrepo.Main,
 	"sovereign-object": sovereignobject.Main,
 	"upstream-flip":    flip.Main,

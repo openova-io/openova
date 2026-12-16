@@ -60,6 +60,7 @@ resources:
   - ../../../../bootstrap-kit/18-seaweedfs.yaml
   - ../../../../bootstrap-kit/19-harbor.yaml
   - ../../../../bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - ../../../../bootstrap-kit/06c-release-sync.yaml
   - ../../../../bootstrap-kit/19c-opentelemetry-operator.yaml
   - ../../../../bootstrap-kit/20-opentelemetry.yaml
   - ../../../../bootstrap-kit/22-loki.yaml

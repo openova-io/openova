@@ -1,0 +1,130 @@
+# release-sync (SOV-520): `sovereign-ops release-sync` on the schedule
+# RELEASE_SYNC_SCHEDULE (UTC; default every day at 03:00), in every region.
+#
+# One run reads the channel tag of the release at origin, verifies the
+# release's signature with RELEASE_PUBLIC_KEY_B64, refuses a release it may not
+# take (not higher than RELEASE_RUNNING_VERSION, no upgradeFrom range that holds
+# it, a node outside the Kubernetes range, a running candidate), copies the
+# release's closure into LOCAL_REGISTRY_HOST, verifies the copy, and only then,
+# when RELEASE_AUTO is true, moves the local channel tag. It moves the tag
+# only when the local channel is absent or lower: a local channel equal to the
+# origin's is the normal state (the line "nothing to do"), a higher one is held
+# (the line "held: the local channel is at X, the origin offers Y"); neither
+# copies. A refusal, a hold and nothing to do are a logged line and exit 0; a
+# local bill that cannot be read, or a channel the origin does not publish, is
+# exit 1. While SOVEREIGN_CONSUME is origin, or no origin registry is set, the
+# run does nothing.
+#
+# The variables reach the pod as its environment, from the ConfigMaps
+# flux-system/sovereign-variables and flux-system/sovereign-release (written by
+# the kit; absent until then, so optional). The registry logins reach it as a
+# mounted file (secretproviderclass.yaml); the chain of LOCAL_REGISTRY_HOST
+# (--to-ca) as the key ca.crt of the Secret cutover-harbor-ca the cutover flip
+# writes, optional since it is absent before. The image tag comes from
+# the images entry of the Kustomization release-sync (slot 06c).
+#
+# Exit code 1 is a failure that a retry does not change: the Job fails at once.
+# Any other failure (75, transient) is retried up to backoffLimit. Forbid: a
+# run never starts while another copies, so two runs never move the tag at
+# once; a run that a deadline stops copied what it copied, and the next run
+# copies the rest before it moves the tag.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: release-sync
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: release-sync
+    app.kubernetes.io/part-of: sovereign-ops
+spec:
+  schedule: "${RELEASE_SYNC_SCHEDULE:=0 3 * * *}"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: release-sync
+        app.kubernetes.io/part-of: sovereign-ops
+    spec:
+      backoffLimit: 6
+      activeDeadlineSeconds: 14400
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: release-sync
+              operator: In
+              values: [1]
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: release-sync
+            app.kubernetes.io/part-of: sovereign-ops
+        spec:
+          serviceAccountName: release-sync
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: release-sync
+              image: ghcr.io/openova-io/openova/sovereign-ops
+              args: [release-sync]
+              envFrom:
+                - configMapRef:
+                    name: sovereign-variables
+                - configMapRef:
+                    name: sovereign-release
+                    optional: true
+              env:
+                - name: TMPDIR
+                  value: /tmp
+              resources:
+                # The copy streams blobs from registry to registry and needs
+                # memory for its buffers, as the copy of cutover step 03 does.
+                requests:
+                  cpu: 100m
+                  memory: 512Mi
+                limits:
+                  memory: 2Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              terminationMessagePolicy: FallbackToLogsOnError
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: registry
+                  mountPath: /var/run/release-sync/registry
+                  readOnly: true
+                - name: registry-chain
+                  mountPath: /var/run/release-sync/registry-chain
+                  readOnly: true
+          volumes:
+            # The copy holds one blob at a time under /tmp and removes it after
+            # its push, so the largest layer of the closure bounds the volume;
+            # a run past the limit is evicted, never filling the node's disk.
+            - name: tmp
+              emptyDir:
+                sizeLimit: 8Gi
+            - name: registry
+              csi:
+                driver: secrets-store.csi.k8s.io
+                readOnly: true
+                volumeAttributes:
+                  secretProviderClass: release-sync-registry
+            - name: registry-chain
+              secret:
+                secretName: cutover-harbor-ca
+                optional: true
+                items:
+                  - key: ca.crt
+                    path: ca.crt
