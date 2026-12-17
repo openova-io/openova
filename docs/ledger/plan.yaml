@@ -15116,6 +15116,7 @@ packages:
   - clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
   - clusters/_template/bootstrap-kit/placement.yaml
+  - clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
   - docs/contracts/C9-mutating-routes.yaml
   - docs/generated/bootstrap-slots.md
   - docs/generated/components.md
@@ -15144,6 +15145,7 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/expected-bootstrap-deps.yaml
+  - scripts/upstream-literals-baseline.txt
   - tests/acceptance/sovereign/internal/suite/check_kubernetes_upgrade.go
   - tests/acceptance/sovereign/internal/suite/check_kubernetes_upgrade_test.go
   resources: []
@@ -15173,7 +15175,7 @@ packages:
     files: 60
     lines: 4200
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'As in the body, plus: both Plans carry spec.window in the Sovereign''s own time zone (the key of INF-054), default 23:00 to 00:30, which ends 30 minutes before kured''s default reboot span opens (01:00), the minimum gap check INF-G01 asserts, and both read the sovereign-admin''s setting when it is changed. The ticket quotes the four steps of a new kit slot in place of the git-log instruction.'
 - id: SOV-721
