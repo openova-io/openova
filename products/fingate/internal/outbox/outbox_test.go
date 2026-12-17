@@ -797,6 +797,7 @@ func TestLink(t *testing.T) {
 		{store.RTYPayment, "pay-1", base, base + "/pisp/domestic-payments/pay-1"},
 		{store.RTYFundsConfirmationConsent, "fcc-1", base, base + "/cbpii/funds-confirmation-consents/fcc-1"},
 		{store.RTYVRPConsent, "vrp-1", base, base + "/pisp/domestic-vrp-consents/vrp-1"},
+		{store.RTYVRPPayment, "vrpp-1", base, base + "/pisp/domestic-vrps/vrpp-1"},
 		{store.RTYAccountAccessConsent, "a/b c", base + "/", base + "/aisp/account-access-consents/a%2Fb%20c"},
 	} {
 		if got, err := Link(tc.base, store.Event{JTI: "j", RTY: tc.rty, RID: tc.rid}); err != nil || got != tc.want {

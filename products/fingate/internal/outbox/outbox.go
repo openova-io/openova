@@ -68,6 +68,7 @@ var resourcePaths = map[string]string{
 	store.RTYPayment:                  "/pisp/domestic-payments/",
 	store.RTYFundsConfirmationConsent: "/cbpii/funds-confirmation-consents/",
 	store.RTYVRPConsent:               "/pisp/domestic-vrp-consents/",
+	store.RTYVRPPayment:               "/pisp/domestic-vrps/",
 }
 
 // Link returns the address of the resource of an event under base, the https address of the

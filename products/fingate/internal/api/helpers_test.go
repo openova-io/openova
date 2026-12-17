@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,9 +186,9 @@ func newFixtureOn(t *testing.T, led ledgerv1.LedgerServer) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	var n atomic.Int64 // concurrent requests draw identifiers
 	f.srv, err = New(Config{Profile: p, Documents: os.DirFS(profileDir), Definitions: f.holder, Checker: checker,
-		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { n++; return fmt.Sprintf("%032d", n) },
+		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { return fmt.Sprintf("%032d", n.Add(1)) },
 		Payments: f.store, Signer: testSigner{kid: bankKeyID}, SigningIssuer: bankIssuer, TrustAnchor: trustAnchor,
 		Outbox: f.store, PartnerKeys: func(_ context.Context, uri string) ([]byte, error) { f.keysAt = append(f.keysAt, uri); return doc, nil }})
 	if err != nil {

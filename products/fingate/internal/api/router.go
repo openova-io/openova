@@ -107,15 +107,6 @@ type Operation struct {
 	Served     bool // implemented here: neither under a notOffered prefix nor listed in unimplemented.txt
 }
 
-// The documents of which this package implements no operation yet. Every one of their
-// operations is listed in unimplemented.txt, so its route answers before it reaches them.
-type (
-	vrpPending   struct{ vrp.ServerInterface }
-	fundsPending struct {
-		confirmationfunds.ServerInterface
-	}
-)
-
 // Server is the resource server. It is an http.Handler for every path under the profile's basePath.
 type Server struct {
 	cfg   Config
@@ -208,10 +199,11 @@ func New(cfg Config) (*Server, error) {
 			paymentinitiation.HandlerWithOptions(pis, paymentinitiation.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
 				Middlewares: []paymentinitiation.MiddlewareFunc{s.check}, ErrorHandlerFunc: pis.badParam})
 		case "vrp":
-			vrp.HandlerWithOptions(vrpPending{}, vrp.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
-				Middlewares: []vrp.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
+			pis := &payments{s: s}
+			vrp.HandlerWithOptions(&vrps{p: pis}, vrp.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+				Middlewares: []vrp.MiddlewareFunc{s.check}, ErrorHandlerFunc: pis.badParam})
 		case "confirmation-funds":
-			confirmationfunds.HandlerWithOptions(fundsPending{}, confirmationfunds.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+			confirmationfunds.HandlerWithOptions(&funds{s: s}, confirmationfunds.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
 				Middlewares: []confirmationfunds.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
 		case "events":
 			ev := &eventsAPI{s: s}
@@ -321,7 +313,7 @@ func (s *Server) check(next http.Handler) http.Handler {
 				var te *token.Error
 				p := &payments{s: s}
 				switch {
-				case !strings.HasPrefix(op.Key, "payment-initiation "):
+				case !strings.HasPrefix(op.Key, "payment-initiation ") && !strings.HasPrefix(op.Key, "vrp "):
 					s.refuse(w, err)
 				case errors.As(err, &te):
 					p.refuse(w, r, te)

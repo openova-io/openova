@@ -36,7 +36,17 @@ const (
 	RTYFundsConfirmationConsent = "funds-confirmation-consent"
 	RTYVRPConsent               = "domestic-vrp-consent"
 	RTYPayment                  = "domestic-payment"
+	RTYVRPPayment               = "domestic-vrp"
 )
+
+// paymentRTY returns the resource type of the events of a payment: a recurring payment is a
+// payment of a VRP consent, read under its own address.
+func paymentRTY(recurring bool) string {
+	if recurring {
+		return RTYVRPPayment
+	}
+	return RTYPayment
+}
 
 // PollLimit is the most events one poll returns.
 const PollLimit = 100

@@ -259,6 +259,39 @@ func RunOutbox(t *testing.T, open func(t *testing.T, now func() time.Time) Outbo
 			}
 		}
 	})
+	t.Run("RecurringPaymentStatusEvents", func(t *testing.T) {
+		s, _ := setup(t)
+		create(t, s, "v1", consent.VRP, clientA)
+		recurring := func(id string) store.Payment {
+			p := payment(id, "v1")
+			p.Amount, p.Currency, p.Request = "10.00", "GBP", []byte(`{}`)
+			return p
+		}
+		refused := errors.New("over the limit")
+		if _, _, err := s.AddRecurring(ctx, record("k0", "vp0"), recurring("vp0"), func(consent.State, []store.Payment) error { return refused }); !errors.Is(err, refused) {
+			t.Fatalf("refused: %v", err)
+		}
+		if _, _, err := s.AddRecurring(ctx, record("k1", "vp1"), recurring("vp1"), func(consent.State, []store.Payment) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got := events(t, s, clientA); len(got) != 0 {
+			t.Fatalf("a refused and a made recurring payment appended %d events, want none", len(got))
+		}
+		for i, status := range []string{store.PaymentPending, store.PaymentAccepted, store.PaymentSettled} {
+			if _, err := s.SetPayment(ctx, store.Payment{ID: "vp1", LedgerID: "pay-000001", Status: status, StatusAt: t0}); err != nil {
+				t.Fatalf("status %s: %v", status, err)
+			}
+			got := events(t, s, clientA)
+			if len(got) != i {
+				t.Fatalf("after the status %s: %d events, want %d", status, len(got), i)
+			}
+			for _, e := range got {
+				if e.RID != "vp1" || e.RTY != store.RTYVRPPayment || e.ClientID != clientA {
+					t.Fatalf("event %+v, want vp1 %s of %s", e, store.RTYVRPPayment, clientA)
+				}
+			}
+		}
+	})
 
 	t.Run("DeliveryOnlyWithACallback", func(t *testing.T) {
 		s, _ := setup(t)

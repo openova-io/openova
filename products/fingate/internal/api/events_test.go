@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	ledgerv1 "github.com/openova-io/openova/products/fingate/api/ledger/v1"
 	"github.com/openova-io/openova/products/fingate/internal/consent"
 	"github.com/openova-io/openova/products/fingate/internal/definitions"
 	"github.com/openova-io/openova/products/fingate/internal/gen/events"
@@ -58,7 +59,13 @@ func eventsDefs(t *testing.T) string {
 // the key of the second, other.app.bank.
 func newEvents(t *testing.T) (*fixture, *rsa.PrivateKey) {
 	t.Helper()
-	f := newPIS(t, sandbox.New())
+	return newEventsOn(t, sandbox.New())
+}
+
+// newEventsOn is newEvents on the ledger led.
+func newEventsOn(t *testing.T, led ledgerv1.LedgerServer) (*fixture, *rsa.PrivateKey) {
+	t.Helper()
+	f := newPIS(t, led)
 	definitions.Released = []string{"accounts", "payments", "events"}
 	f.setDefs(t, eventsDefs(t))
 	k, err := rsa.GenerateKey(rand.Reader, 2048)

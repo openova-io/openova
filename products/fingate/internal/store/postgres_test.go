@@ -235,8 +235,8 @@ func TestPostgresMigrationsCreateOnlyTheirTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(applied, want) || !slices.Equal(want, []int{1, 2, 3}) {
-		t.Fatalf("applied %v, the package holds %v, want [1 2 3]", applied, want)
+	if !slices.Equal(applied, want) || !slices.Equal(want, []int{1, 2, 3, 4}) {
+		t.Fatalf("applied %v, the package holds %v, want [1 2 3 4]", applied, want)
 	}
 }
 
