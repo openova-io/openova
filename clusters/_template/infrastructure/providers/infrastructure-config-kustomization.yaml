@@ -52,6 +52,16 @@ spec:
     - name: infrastructure-admission
   wait: false
   timeout: 5m
+  # SOV-730: a Job's pod template cannot change in place; a new image tag
+  # replaces the Job of the rotation request, whose rerun of a finished request
+  # does nothing.
+  force: true
+  # SOV-730: the image of the rotation's CronJob and Job
+  # (../base/credential-rotation.yaml). The tag below is written by
+  # .github/workflows/build-sovereign-ops.yaml after every main build.
+  images:
+    - name: ghcr.io/openova-io/openova/sovereign-ops
+      newTag: f6f603d
   postBuild:
     substituteFrom:
       - kind: ConfigMap

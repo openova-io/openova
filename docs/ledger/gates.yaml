@@ -2535,12 +2535,13 @@ checks:
 - id: SOV-G13
   title: Credential rotation
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Credential rotation
+  implementation: tests/acceptance/sovereign/internal/suite/check_credential_rotation.go
   delivered_by: SOV-730
 - id: SOV-G14
   title: Offline bundle

@@ -192,6 +192,8 @@ type deps struct {
 	git func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error)
 	// peer logs in to the OpenBao of the peer region id with the own one.
 	peer func(ctx context.Context, own store, self, id string) (store, string, error)
+	// leases holds the Lease one rotation of the cloud key holds at a time.
+	leases leases
 }
 
 // usage is the error of a run with wrong flags.
@@ -396,45 +398,12 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		}
 		err = red.error(err)
 	}()
-	status, err := d.cluster.configMap(ctx, cfg.statusNS, cfg.statusName)
-	if err != nil {
-		return nil, fmt.Errorf("read the status ConfigMap %s/%s: %w", cfg.statusNS, cfg.statusName, err)
-	}
-	if status == nil {
-		return nil, fmt.Errorf("the status ConfigMap %s/%s does not exist: the cutover creates it before its first step", cfg.statusNS, cfg.statusName)
-	}
-	k, err := readKit(ctx, d.cluster)
-	if err != nil {
-		return nil, err
-	}
-	// In mode minted credential-install runs provider-identity: a run whose
-	// image lacks it stops here, before it changes anything.
-	if k.mode == "minted" {
-		if _, err := d.lookPath(d.identityBin); err != nil {
-			return nil, fmt.Errorf("CLOUD_CREDENTIAL_MODE is minted and the binary %s (--provider-identity) is not on PATH: %w", d.identityBin, err)
-		}
-	}
-	p := &pivot{cfg: cfg, d: d, kit: k, status: status, red: red}
-	if p.bucket, err = readCreds(ctx, d.cluster, "bucket-credentials-secret", cfg.bucketSecret, cfg.bucketCreds, bucketSecretKeys, []string{"access-key", "secret-key"}); err != nil {
-		return nil, fmt.Errorf("read the bucket's key pair: %w", err)
-	}
-	red.add(values(p.bucket)...)
-	for _, v := range p.bucket {
-		if strings.ContainsAny(v, " \t\r\n") {
-			return nil, errors.New("the bucket's key pair holds a space or a line break")
-		}
-	}
-	if !safe.MatchString(cfg.baoAddr) {
-		return nil, fmt.Errorf("the OpenBao address %q holds a character a run does not write into an OpenTofu file", cfg.baoAddr)
-	}
-	cleanup, err := p.workFolder()
+	p, cleanup, err := openRun(ctx, cfg, d, red)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
-	if err := writeSecretFile(filepath.Join(p.work, "s3-credentials"), []byte("[default]\naws_access_key_id = "+p.bucket["access-key"]+"\naws_secret_access_key = "+p.bucket["secret-key"]+"\n")); err != nil {
-		return nil, err
-	}
+	k, status := p.kit, p.status
 	// From a Secret, the keys of the bootstrap cloud key are the ones the
 	// pack's own module writes there: the run reads them from the pack of the
 	// tree it fetches, the tree the plan gate runs.
@@ -494,6 +463,53 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		evidence = append(evidence, s.name+": "+ev)
 	}
 	return evidence, nil
+}
+
+// openRun reads what every run of the package needs before it changes
+// anything: the status ConfigMap, the kit and the bucket's key pair, which it
+// writes into the run's folder in memory. It returns the run and the function
+// that removes that folder.
+func openRun(ctx context.Context, cfg config, d deps, red *redactor) (*pivot, func(), error) {
+	status, err := d.cluster.configMap(ctx, cfg.statusNS, cfg.statusName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the status ConfigMap %s/%s: %w", cfg.statusNS, cfg.statusName, err)
+	}
+	if status == nil {
+		return nil, nil, fmt.Errorf("the status ConfigMap %s/%s does not exist: the cutover creates it before its first step", cfg.statusNS, cfg.statusName)
+	}
+	k, err := readKit(ctx, d.cluster)
+	if err != nil {
+		return nil, nil, err
+	}
+	// In mode minted credential-install runs provider-identity: a run whose
+	// image lacks it stops here, before it changes anything.
+	if k.mode == "minted" {
+		if _, err := d.lookPath(d.identityBin); err != nil {
+			return nil, nil, fmt.Errorf("CLOUD_CREDENTIAL_MODE is minted and the binary %s (--provider-identity) is not on PATH: %w", d.identityBin, err)
+		}
+	}
+	p := &pivot{cfg: cfg, d: d, kit: k, status: status, red: red}
+	if p.bucket, err = readCreds(ctx, d.cluster, "bucket-credentials-secret", cfg.bucketSecret, cfg.bucketCreds, bucketSecretKeys, []string{"access-key", "secret-key"}); err != nil {
+		return nil, nil, fmt.Errorf("read the bucket's key pair: %w", err)
+	}
+	red.add(values(p.bucket)...)
+	for _, v := range p.bucket {
+		if strings.ContainsAny(v, " \t\r\n") {
+			return nil, nil, errors.New("the bucket's key pair holds a space or a line break")
+		}
+	}
+	if !safe.MatchString(cfg.baoAddr) {
+		return nil, nil, fmt.Errorf("the OpenBao address %q holds a character a run does not write into an OpenTofu file", cfg.baoAddr)
+	}
+	cleanup, err := p.workFolder()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := writeSecretFile(filepath.Join(p.work, "s3-credentials"), []byte("[default]\naws_access_key_id = "+p.bucket["access-key"]+"\naws_secret_access_key = "+p.bucket["secret-key"]+"\n")); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return p, cleanup, nil
 }
 
 // logIn logs in to OpenBao with the service account and writes the token it
