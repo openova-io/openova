@@ -2586,12 +2586,13 @@ checks:
 - id: SOV-G18
   title: Ring switch by commit
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Ring switch by commit
+  implementation: tests/acceptance/sovereign/internal/suite/check_ring_switch.go
   delivered_by: SOV-765
 - id: SOV-G19
   title: The Sovereign's zone resolves by delegation from outside

@@ -1410,6 +1410,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "RELEASE_PUBLIC_KEY_B64"             = "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KNVdqS2Z0dVR5eGRwUnZ3Z2xPVFc2N0VhTTF1ZGZXbE9kUHg4ZTk2WXREeFR5NnpRT2w2RVgwWXlGUmQydFJIZgpPTFQ2dDVwWm1CSDFDaXJGMmtldklJNUJMU2YwaG9nRm03aU0wNEFqQUhERXdmU2FCcHR0Q2gwaFl6WDA9PQotLS0tLUVORCBQVUJMSUMgS0VZLS0tLS0K"
       "RELEASE_SYNC_SCHEDULE"              = "0 3 * * *"
       "RELEASE_VERSION"                    = ""
+      "RINGS_DISABLED_JSON"                = "[\"access\",\"ai\",\"commerce\",\"observability\",\"operations\",\"security-scanning\"]"
       "SOVEREIGN_CONSUME"                  = "origin"
       "SOVEREIGN_MODE"                     = "sovereign"
       "SOVEREIGN_TIME_ZONE"                = "America/Argentina/ComodRivadavia"

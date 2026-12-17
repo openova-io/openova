@@ -39,6 +39,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -301,6 +302,7 @@ type RedactedRequest struct {
 	GitopsBranch            string                     `json:"gitopsBranch,omitempty"`
 	ReleaseVersion          string                     `json:"releaseVersion,omitempty"`
 	KitKeys                 map[string]string          `json:"kitKeys,omitempty"`       // kit keys of the variables document; none holds a secret (contract C5, rule 5)
+	RingsDisabled           []string                   `json:"ringsDisabled,omitempty"` // SOV-765: the kit's rings switched off at provisioning; names, no secret
 	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
 	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
@@ -358,6 +360,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		GitopsBranch:            req.GitopsBranch,
 		ReleaseVersion:          req.ReleaseVersion,
 		KitKeys:                 maps.Clone(req.KitKeys),
+		RingsDisabled:           slices.Clone(req.RingsDisabled),
 		ZoneDelegation:          req.ZoneDelegation,
 		OrgNames:                req.OrgNames,
 		CloudCredentialMode:     req.CloudCredentialMode,
@@ -456,6 +459,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		GitopsBranch:            r.GitopsBranch,
 		ReleaseVersion:          r.ReleaseVersion,
 		KitKeys:                 maps.Clone(r.KitKeys),
+		RingsDisabled:           slices.Clone(r.RingsDisabled),
 		ZoneDelegation:          r.ZoneDelegation,
 		OrgNames:                r.OrgNames,
 		CloudCredentialMode:     r.CloudCredentialMode,

@@ -36,6 +36,7 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/rings"
 	"sigs.k8s.io/yaml"
 )
 
@@ -155,7 +156,13 @@ func Seed(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwrite.
 		if _, inline := postBuild["substitute"]; inline {
 			return nil, fmt.Errorf("the Kustomization flux-system/%s carries an inline postBuild.substitute map; nothing is committed", name)
 		}
-		if err := add(name+".yaml", clean(obj, changeID)); err != nil {
+		out := clean(obj, changeID)
+		if name == "bootstrap-kit" {
+			if err := applyRings(out, data); err != nil {
+				return nil, err
+			}
+		}
+		if err := add(name+".yaml", out); err != nil {
 			return nil, err
 		}
 	}
@@ -222,6 +229,31 @@ func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
 	meta["labels"], meta["annotations"] = labels, annotations
 	out["metadata"] = meta
 	return out
+}
+
+// applyRings sets on the committed Kustomization bootstrap-kit one delete
+// patch per ring that the key RINGS_DISABLED_JSON of the ConfigMap lists
+// (SOV-765), and drops the ring patches the key no longer lists, so the
+// committed kit switches off what the first boot switched off. A value that
+// is not a list of switchable rings fails and nothing is committed. The spec
+// is copied first: the object read from the cluster is never changed.
+func applyRings(kit map[string]interface{}, data map[string]interface{}) error {
+	raw, _ := data[rings.Key].(string)
+	disabled, err := rings.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("ConfigMap flux-system/sovereign-variables: %w; nothing is committed", err)
+	}
+	spec := map[string]interface{}{}
+	if s, ok := kit["spec"].(map[string]interface{}); ok {
+		for k, v := range s {
+			spec[k] = v
+		}
+	}
+	kit["spec"] = spec
+	if err := rings.Apply(kit, disabled); err != nil {
+		return fmt.Errorf("the Kustomization flux-system/bootstrap-kit: %w; nothing is committed", err)
+	}
+	return nil
 }
 
 // gitError describes a failed call to the commit library. A Git server that
