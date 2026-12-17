@@ -126,6 +126,11 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// documents (SOV-760). See internal/lifecycle/kitkeys.go.
 	kitKeys := newKitKeysRoute(d.log, os.Getenv)
 	rg.Put("/api/v1/sovereign/kit-keys/{key}", kitKeys.Put)
+	// The Kubernetes version, K3S_VERSION of every region's variables document,
+	// set by one commit; the upgrade Plans of bp-system-upgrade-controller read
+	// it (SOV-720). See internal/lifecycle/kubernetes_version.go.
+	kubeVersion := newKubernetesVersionRoute(d.log, os.Getenv)
+	rg.Put("/api/v1/sovereign/kubernetes/version", kubeVersion.Put)
 	// The image catalogue of the virtual machines (INF-250), changed by one
 	// commit to every region's file. See internal/machines/routes.
 	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)

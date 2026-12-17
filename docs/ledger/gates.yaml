@@ -2506,12 +2506,13 @@ checks:
 - id: SOV-G11
   title: Kubernetes upgrade
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Kubernetes upgrade
+  implementation: tests/acceptance/sovereign/internal/suite/check_kubernetes_upgrade.go
   delivered_by: SOV-720
 - id: SOV-G12
   title: Platform upgrade

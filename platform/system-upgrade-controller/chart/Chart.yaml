@@ -1,0 +1,22 @@
+apiVersion: v2
+name: bp-system-upgrade-controller
+description: |
+  Catalyst Blueprint for the Rancher system-upgrade-controller. It upgrades
+  the k3s Kubernetes version of every node of a cluster through two Plans
+  (control-plane nodes, then agent nodes), one node at a time by default and
+  only inside the upgrade window, which ends before kured's reboot span opens.
+type: application
+version: 0.1.0
+appVersion: "v0.21.0"
+keywords:
+  - kubernetes-upgrade
+  - k3s
+  - system-upgrade-controller
+  - catalyst
+annotations:
+  # Every template is Catalyst-authored (the controller, its RBAC, the two
+  # Plans and the CRD of the pinned release): no upstream subchart.
+  catalyst.openova.io/no-upstream: "true"
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

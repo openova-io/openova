@@ -1,0 +1,82 @@
+{{- /*
+The two upgrade Plans of k3s. Both carry the version every node must run and
+the upgrade window in the Sovereign's own time zone; the controller starts a
+node only inside that window. The control-plane nodes go first, one at a time
+and cordoned; the agent nodes wait for them (the prepare step), are drained and
+go agentConcurrency at a time. With no version chosen, no Plan is rendered and
+nothing is upgraded; with every node already at the version and no Plan yet,
+none is rendered either (system-upgrade-controller.plansWanted).
+*/ -}}
+{{- if .Values.k3s.version }}
+{{- $concurrency := int .Values.k3s.agentConcurrency }}
+{{- if lt $concurrency 1 }}
+{{- fail (printf "k3s.agentConcurrency must be a whole number of at least 1, not %q" (toString .Values.k3s.agentConcurrency)) }}
+{{- end }}
+{{- if not (regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$" (toString .Values.k3s.version)) }}
+{{- fail (printf "k3s.version must be a k3s release such as v1.31.4+k3s1, not %q" (toString .Values.k3s.version)) }}
+{{- end }}
+{{- $window := .Values.k3s.window }}
+{{- if not $window.days }}
+{{- fail "k3s.window.days must name at least one day: a window without a day never opens" }}
+{{- end }}
+{{- if include "system-upgrade-controller.plansWanted" . }}
+---
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: k3s-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+spec:
+  concurrency: 1
+  cordon: true
+  nodeSelector:
+    matchExpressions:
+      - key: node-role.kubernetes.io/control-plane
+        operator: In
+        values: ["true"]
+  tolerations:
+    - operator: Exists
+  serviceAccountName: system-upgrade
+  window:
+    days: {{ toJson $window.days }}
+    startTime: {{ $window.startTime | quote }}
+    endTime: {{ $window.endTime | quote }}
+    timeZone: {{ $window.timeZone | quote }}
+  upgrade:
+    image: {{ .Values.image.k3sUpgrade }}
+  version: {{ .Values.k3s.version | quote }}
+---
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: k3s-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+spec:
+  concurrency: {{ $concurrency }}
+  nodeSelector:
+    matchExpressions:
+      - key: node-role.kubernetes.io/control-plane
+        operator: DoesNotExist
+  tolerations:
+    - operator: Exists
+  serviceAccountName: system-upgrade
+  window:
+    days: {{ toJson $window.days }}
+    startTime: {{ $window.startTime | quote }}
+    endTime: {{ $window.endTime | quote }}
+    timeZone: {{ $window.timeZone | quote }}
+  prepare:
+    image: {{ .Values.image.k3sUpgrade }}
+    args: ["prepare", "k3s-server"]
+  drain:
+    force: {{ .Values.k3s.drain.force }}
+    skipWaitForDeleteTimeout: {{ int .Values.k3s.drain.skipWaitForDeleteTimeout }}
+  upgrade:
+    image: {{ .Values.image.k3sUpgrade }}
+  version: {{ .Values.k3s.version | quote }}
+{{- end }}
+{{- end }}

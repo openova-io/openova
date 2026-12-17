@@ -28,6 +28,7 @@ resources:
   - ../../../../bootstrap-kit/02a-bp-cert-manager-issuers.yaml
   - ../../../../bootstrap-kit/03-flux.yaml
   - ../../../../bootstrap-kit/04-crossplane.yaml
+  - ../../../../bootstrap-kit/04a-bp-system-upgrade-controller.yaml
   - ../../../../bootstrap-kit/04b-bp-kured.yaml
   - ../../../../bootstrap-kit/05a-reflector.yaml
   - ../../../../bootstrap-kit/06-bp-dragonfly.yaml
