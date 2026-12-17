@@ -45570,8 +45570,10 @@ packages:
   - infra/providers/_contract/cloudprofile.schema.json
   - infra/providers/huawei/day2/virtualmachinesnapshot/**
   - infra/providers/huawei/profile.yaml
+  - infra/providers/huawei/workspaces/virtualmachinesnapshot.yaml
   - infra/providers/local/day2/virtualmachinesnapshot/**
   - infra/providers/local/profile.yaml
+  - infra/providers/local/workspaces/virtualmachinesnapshot.yaml
   - platform/crossplane-claims/chart/templates/tests/function-test.yaml
   - platform/crossplane-claims/chart/templates/xrds/virtualmachinesnapshot.yaml
   - platform/crossplane-claims/chart/tests/composition-validate.sh
@@ -45617,7 +45619,7 @@ packages:
     files: 50
     lines: 3800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A second composite kind, VirtualMachineSnapshot, with one Composition and one OpenTofu day-2 module per provider pack, and the field preSnapshot of a PatchPolicy, with which the patch controller takes a snapshot of each machine a VirtualMachine owns before its patch Job and deletes the expired ones.
 - id: INF-480
