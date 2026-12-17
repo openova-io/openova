@@ -179,6 +179,11 @@ COPY --from=build /cloud-controller /usr/local/bin/cloud-controller
 COPY infra/providers/ /infra/providers/
 RUN ln -s /infra/providers/hetzner /infra/hetzner
 
+# The reference cluster classes (ADR-0037). internal/clusterclass reads them
+# beside the class files of each provider under /infra/providers/<name>/
+# cluster-classes/ to serve GET /api/v1/sovereign/cluster-classes.
+COPY platform/cluster-classes/ /platform/cluster-classes/
+
 # Pre-create the deployments-store directory with the runtime UID's
 # ownership so the catalyst-api process (UID 65534) can write to it.
 # In K8s the Pod template's securityContext.fsGroup=65534 chown-walks
