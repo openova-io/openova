@@ -133,6 +133,10 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// each write recorded in the audit stream first. See internal/machines/routes.
 	machineroutes.RegisterRuns(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus())
 	machineroutes.RegisterAdoption(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus(), orgIntakeApps.deps)
+	// Set and remove the machine operations policies (INF-490): each a commit
+	// of the object's file to every region folder of the fleet repository,
+	// an add refused while a region cluster still holds the name.
+	machineroutes.RegisterIntent(rg, d.log, newMachineIntentDeps(h.K8sCache, os.Getenv), h.K8sCache)
 	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
 	// back as the stored version and Axon's state. See internal/modelsim.
 	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))

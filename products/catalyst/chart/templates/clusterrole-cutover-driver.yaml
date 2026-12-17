@@ -416,6 +416,13 @@ rules:
   - apiGroups: ["machines.openova.io"]
     resources: ["patchpolicies", "maintenancewindows"]
     verbs: ["get", "list", "watch"]
+  # INF-490 — the scan policies and hardening baselines (k8scache kinds
+  # scanpolicy and hardeningbaseline) the policy screens list and the intent
+  # routes await a change on. Read-only: the routes write them through Git and
+  # Flux applies them.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["scanpolicies", "hardeningbaselines"]
+    verbs: ["get", "list", "watch"]
   # INF-260 — the VirtualMachine claims of bp-crossplane-claims (k8scache kind
   # virtualmachine). The Virtual machines page reads them through the state
   # stream; without this rule the informer is refused and the page stays empty.

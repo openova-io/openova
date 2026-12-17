@@ -145,6 +145,14 @@ const (
 	KindMaintenanceWindow = "maintenancewindow"
 )
 
+// The registry names of the scan kinds of the machine operations Blueprint
+// the intent routes write (INF-490): the screens list them, and a change
+// written through the routes is awaited on them.
+const (
+	KindScanPolicy        = "scanpolicy"
+	KindHardeningBaseline = "hardeningbaseline"
+)
+
 // KindVirtualMachine is the registry name of the VirtualMachine claim of
 // bp-virtual-machine (INF-240). The Virtual machines page of the console
 // reads it from the cache (INF-260).
@@ -429,6 +437,12 @@ var DefaultKinds = []Kind{
 	// TestMachineKindsGrantedToTheCatalystAPI fails a kind added without it.
 	{Name: KindPatchPolicy, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "patchpolicies"}, Namespaced: true, Optional: true},
 	{Name: KindMaintenanceWindow, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "maintenancewindows"}, Namespaced: true, Optional: true},
+	// INF-490 — ScanPolicy and HardeningBaseline of bp-machine-operations,
+	// written by the intent routes and listed by the policy screens.
+	// Optional for the same reason; not sensitive: selectors, schedules and
+	// the names of profiles of a published benchmark.
+	{Name: KindScanPolicy, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "scanpolicies"}, Namespaced: true, Optional: true},
+	{Name: KindHardeningBaseline, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "hardeningbaselines"}, Namespaced: true, Optional: true},
 	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
 	// cluster without the Blueprint has no definition of the kind.
 	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},

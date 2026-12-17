@@ -35,11 +35,15 @@ import (
 //     no Machine of the gate's label the check is skipped with that reason: it
 //     never picks another machine. With one or more but none of them fit to
 //     patch, the step fails and names each and why;
-//  2. creates a MaintenanceWindow inf-g06-<run> open every day of the week from
-//     00:00 for 24 hours (UTC) and a PatchPolicy inf-g06-<run> that selects the
-//     class label and the gate's label, has the one ring canary of the same two
-//     labels, reboots when the machine requires it and requires the approval of
-//     one approver, a second e-mail of the run's domain;
+//  2. commits through the console's intent routes, PUT
+//     /api/v1/sovereign/machine-ops/<plural>/catalyst-infra/inf-g06-<run> with
+//     the spec as its body, a MaintenanceWindow open every day of the week from
+//     00:00 for 24 hours (UTC) with a freeze from two hours after the check
+//     starts, and a PatchPolicy that selects the class label and
+//     the gate's label, has the one ring canary of the same two labels, reboots
+//     when the machine requires it and requires the approval of one approver, a
+//     second e-mail of the run's domain: each 202 and committed. Then it waits,
+//     at most 11 minutes, until Flux has applied both in the first region;
 //  3. requests through the console a run of the ring canary that names the one
 //     machine as its target, again while the console's cache has not yet seen
 //     the policy or its window, at most 2 minutes: 201, the run needs an
@@ -53,15 +57,20 @@ import (
 //  6. waits, at most 15 minutes, until the run has a final phase: Succeeded, its
 //     target Succeeded, the Machine's status.patch names the run as its last and
 //     no reboot is pending; the evidence says whether the machine rebooted;
-//  7. deletes the policy and the window, then every MachineRun of the policy, each
-//     by its own name, also when a create returned an error, whatever happened
-//     before. The controller starts a run of the ring itself when the window
-//     opens; with no approval it patches nothing, and it is deleted with the
-//     check's own runs. The controller may start one from the policy it still
-//     holds in its cache after the runs were listed, so the runs are listed
-//     again, 10 seconds apart, and each run of the policy deleted, until a list
-//     taken after such a wait shows none, at most 5 lists: a run of the policy
-//     still listed by the fifth fails the step.
+//  7. removes the policy, then the window, through the console's intent routes,
+//     DELETE of the same paths: 202, or 404 not-found when no region holds it,
+//     also when a commit returned an error, whatever happened before; the window
+//     goes only once no policy names it. A removal that fails leaves both in
+//     the fleet repository, where the freeze keeps the window closed after the
+//     check. When both are removed it waits, at most 11 minutes, until Flux has
+//     pruned them from every region. Then in every region it deletes every MachineRun of the
+//     policy, each by its own name. The controller of each region starts a run
+//     of the ring itself when the window opens; with no approval it patches
+//     nothing, and it is deleted with the check's own runs. The controller may
+//     start one from the policy it still holds in its cache after the runs were
+//     listed, so the runs are listed again, 10 seconds apart, and each run of the
+//     policy deleted, until a list taken after such a wait shows none, at most 5
+//     lists: a run of the policy still listed by the fifth fails the step.
 //
 // The check does not write /var/run/reboot-required into the machine: the suite
 // has no command path into a virtual machine. A machine that requires a reboot
@@ -79,24 +88,58 @@ const (
 	infPatchSeen       = 2 * time.Minute
 	infPatchPoll       = 10 * time.Second
 	infPatchSweeps     = 5 // the lists of the runs in step 7, a poll apart
-	infPatchRuns       = "machineruns.machines.openova.io"
-	infPatchPolicies   = "patchpolicies.machines.openova.io"
-	infPatchWindows    = "maintenancewindows.machines.openova.io"
-	infPatchMachines   = "machines.machines.openova.io"
+	// infPatchApplied is the most step 2 waits for Flux to apply the commits and
+	// step 7 to prune them: Gitea's push notice starts it at once, and when the
+	// notice is lost the region's GitRepository polls every 10 minutes.
+	infPatchApplied  = 11 * time.Minute
+	infPatchIntent   = "/api/v1/sovereign/machine-ops/" // the console's intent routes of the machine operations
+	infPatchRuns     = "machineruns.machines.openova.io"
+	infPatchPolicies = "patchpolicies.machines.openova.io"
+	infPatchWindows  = "maintenancewindows.machines.openova.io"
+	infPatchMachines = "machines.machines.openova.io"
 )
 
-// infPatchWindow and infPatchPolicy are the objects the check creates: namespace
-// and name; for the policy also the inventory's class label and its value, the
-// gate's label and its value (selector and ring) and the approver.
-const infPatchWindow = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "MaintenanceWindow",
-  "metadata": {"namespace": %q, "name": %q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite"}},
-  "spec": {"timeZone": "UTC", "spans": [{"days": ["mo", "tu", "we", "th", "fr", "sa", "su"], "start": "00:00", "duration": "24h"}]}}`
+// infPatchBound is how long after the check starts the window it commits stays
+// open. The check's own bounds add up to about an hour, so the window is open
+// while the check runs. Its removal in step 7 goes through the console; when
+// that fails the window and the policy stay in the fleet repository, and from
+// this bound on a freeze holds the window closed for ten years, so the policy
+// left behind starts no run.
+const infPatchBound = 2 * time.Hour
 
-const infPatchPolicy = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "PatchPolicy",
-  "metadata": {"namespace": %[1]q, "name": %[2]q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite"}},
-  "spec": {"machineSelector": {"matchLabels": {%[3]q: %[4]q, %[5]q: %[6]q}}, "windowRef": {"name": %[2]q},
-    "classifications": ["security"], "rings": [{"name": "` + infPatchRing + `", "matchLabels": {%[3]q: %[4]q, %[5]q: %[6]q}}],
-    "reboot": "IfRequired", "approval": {"required": true, "approvers": [%[7]q]}}}`
+// infPatchWindow is the spec of the window the check commits, the body of its
+// PUT: open every day of the week from 00:00 for 24 hours (UTC), frozen from
+// infPatchBound after start.
+func infPatchWindow(start time.Time) string {
+	from := start.UTC().Add(infPatchBound).Truncate(time.Second)
+	return fmt.Sprintf(`{"timeZone": "UTC", "spans": [{"days": ["mo", "tu", "we", "th", "fr", "sa", "su"], "start": "00:00", "duration": "24h"}],
+  "freezes": [{"from": %q, "to": %q, "reason": %q}]}`, from.Format(time.RFC3339), from.AddDate(10, 0, 0).Format(time.RFC3339),
+		"gate check "+infPatchID+": the window is open only while the check runs")
+}
+
+// infPatchPolicy is the spec of the policy the check commits, the body of its
+// PUT: its name, which is its window's, the inventory's class label and its
+// value, the gate's label and its value (selector and ring) and the approver.
+const infPatchPolicy = `{"machineSelector": {"matchLabels": {%[2]q: %[3]q, %[4]q: %[5]q}}, "windowRef": {"name": %[1]q},
+  "classifications": ["security"], "rings": [{"name": "` + infPatchRing + `", "matchLabels": {%[2]q: %[3]q, %[4]q: %[5]q}}],
+  "reboot": "IfRequired", "approval": {"required": true, "approvers": [%[6]q]}}`
+
+// infPatchObject is an object the check commits: the plural of its intent
+// route, its resource for kubectl and its kind.
+type infPatchObject struct{ plural, resource, kind string }
+
+// infPatchWindowObject and infPatchPolicyObject are the window and the policy:
+// the window is committed first, as the policy names it, and removed last, as
+// the controller starts no run of a policy once its cache has seen the removal.
+var (
+	infPatchWindowObject = infPatchObject{"maintenancewindows", infPatchWindows, "MaintenanceWindow"}
+	infPatchPolicyObject = infPatchObject{"patchpolicies", infPatchPolicies, "PatchPolicy"}
+)
+
+// path is the object's intent route.
+func (o infPatchObject) path(name string) string {
+	return infPatchIntent + o.plural + "/" + infPatchNamespace + "/" + name
+}
 
 type infPatchCheck struct {
 	kubectl kubectlFunc
@@ -110,8 +153,9 @@ func init() {
 
 func (infPatchCheck) ID() string { return infPatchID }
 
-// infPatchAnswer is the console's answer to a request, an approval or a
-// cancellation. A field the console did not read is absent: nil, never false.
+// infPatchAnswer is the console's answer to a request, an approval, a
+// cancellation or a change of intent. A field the console did not read is
+// absent: nil, never false.
 type infPatchAnswer struct {
 	Namespace        string `json:"namespace"`
 	Name             string `json:"name"`
@@ -119,6 +163,8 @@ type infPatchAnswer struct {
 	Approved         *bool  `json:"approved"`
 	CancelRequested  bool   `json:"cancelRequested"`
 	WindowOpen       *bool  `json:"windowOpen"`
+	ChangeID         string `json:"changeId"`
+	State            string `json:"state"`
 	Error            string `json:"error"`
 }
 
@@ -152,6 +198,77 @@ func infPatchCall(ctx context.Context, c *api.Client, method, path string, body 
 		return a, fmt.Errorf("%s %s: HTTP %d with the code %q, not %q: %s", method, path, res.Status, a.Error, code, api.Snippet(res.Body))
 	}
 	return a, nil
+}
+
+// infPatchCommitted says whether the answer 202 to a change of intent names a
+// change that is committed.
+func infPatchCommitted(method, path string, a infPatchAnswer) error {
+	if a.State != "committed" || a.ChangeID == "" {
+		return fmt.Errorf("%s %s: HTTP 202 with the change id %q in the state %q, not a change id in the state committed", method, path, a.ChangeID, a.State)
+	}
+	return nil
+}
+
+// infPatchCommit sets the object's spec through its intent route: 202,
+// committed. It returns the change's id.
+func infPatchCommit(ctx context.Context, cl *api.Client, o infPatchObject, name, spec string) (string, error) {
+	a, err := infPatchCall(ctx, cl, http.MethodPut, o.path(name), json.RawMessage(spec), http.StatusAccepted, "")
+	if err != nil {
+		return "", err
+	}
+	return a.ChangeID, infPatchCommitted(http.MethodPut, o.path(name), a)
+}
+
+// infPatchRemove removes the object through its intent route: 202, committed,
+// or 404 not-found when no region's folder holds it.
+func infPatchRemove(ctx context.Context, cl *api.Client, o infPatchObject, name string) error {
+	a, err := infPatchCall(ctx, cl, http.MethodDelete, o.path(name), nil, http.StatusAccepted, "")
+	switch {
+	case err != nil && a.Error == "not-found":
+		return nil
+	case err != nil:
+		return err
+	}
+	return infPatchCommitted(http.MethodDelete, o.path(name), a)
+}
+
+// converge waits until every region holds the window and the policy of the
+// name, held, or holds neither, at most infPatchApplied: Flux applies the
+// region's folder of the fleet repository. A reading that fails is no
+// observation.
+func (c infPatchCheck) converge(ctx context.Context, regions []kube.Region, name string, held bool) error {
+	deadline := c.now().Add(infPatchApplied)
+	for {
+		var left []string
+		var last error
+		for _, region := range regions {
+			for _, o := range []infPatchObject{infPatchWindowObject, infPatchPolicyObject} {
+				out, err := c.kubectl(region, ctx, nil, "get", o.resource, name, "-n", infPatchNamespace, "--ignore-not-found", "-o", "name")
+				if err != nil {
+					last = err
+				}
+				if err != nil || (strings.TrimSpace(string(out)) != "") != held {
+					left = append(left, fmt.Sprintf("[%s] %s %s/%s", region.ID, o.kind, infPatchNamespace, name))
+				}
+			}
+		}
+		if len(left) == 0 {
+			return nil
+		}
+		if !c.now().Before(deadline) {
+			done, why := "applied", ""
+			if !held {
+				done = "pruned"
+			}
+			if last != nil {
+				why = fmt.Sprintf(" (the last reading that failed: %v)", last)
+			}
+			return fmt.Errorf("after %s Flux has not %s %s%s", infPatchApplied, done, strings.Join(left, ", "), why)
+		}
+		if err := c.wait(ctx, infPatchPoll); err != nil {
+			return err
+		}
+	}
 }
 
 // request requests a run, 201. The console reads the policy and its window from
@@ -281,7 +398,8 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 		return errors.New("the check needs one region, a session of the console and the deployment")
 	}
 	region := cc.Regions[0]
-	name := "inf-g06-" + strings.ToLower(NewRunID(c.now()))
+	start := c.now()
+	name := "inf-g06-" + strings.ToLower(NewRunID(start))
 	base := "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/machine-runs"
 	body := map[string]any{"namespace": infPatchNamespace, "policy": name, "ring": infPatchRing, "reason": "gate check INF-G06"}
 	var issuer, approver, cancelled, patched string
@@ -307,16 +425,22 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 		ev["machine"], ev["approver"] = machine, approver
 		return nil
 	})
-	ok = ok && checkStep(rec, infPatchID, 2, "a MaintenanceWindow and a PatchPolicy that requires an approval are created", func(ev Evidence) error {
-		created = true // a create whose answer is lost may still have written: step 7 deletes
-		for _, o := range [][2]string{{"MaintenanceWindow", fmt.Sprintf(infPatchWindow, infPatchNamespace, name)},
-			{"PatchPolicy", fmt.Sprintf(infPatchPolicy, infPatchNamespace, name, infPatchClassLabel, infPatchClass, infPatchGateLabel, infPatchGateValue, approver)}} {
-			if _, err := c.kubectl(region, ctx, strings.NewReader(o[1]), "create", "-f", "-"); err != nil {
-				return fmt.Errorf("[%s] create %s %s/%s: %w", region.ID, o[0], infPatchNamespace, name, err)
+	ok = ok && checkStep(rec, infPatchID, 2, "a MaintenanceWindow and a PatchPolicy that requires an approval are committed through the console and applied in "+region.ID, func(ev Evidence) error {
+		created = true // a commit whose answer is lost may still have written: step 7 removes
+		changes := []string{}
+		for _, o := range []struct {
+			object infPatchObject
+			spec   string
+		}{{infPatchWindowObject, infPatchWindow(start)},
+			{infPatchPolicyObject, fmt.Sprintf(infPatchPolicy, name, infPatchClassLabel, infPatchClass, infPatchGateLabel, infPatchGateValue, approver)}} {
+			id, err := infPatchCommit(ctx, cc.API, o.object, name, o.spec)
+			if err != nil {
+				return err
 			}
+			changes = append(changes, id)
 		}
-		ev["policy"] = name
-		return nil
+		ev["policy"], ev["changes"] = name, changes
+		return c.converge(ctx, []kube.Region{region}, name, true)
 	})
 	ok = ok && checkStep(rec, infPatchID, 3, "a requested run waits for its approval and a cancelled one ends Cancelled", func(ev Evidence) error {
 		a, err := c.request(ctx, cc.API, base, body, ev)
@@ -418,30 +542,61 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 		})
 	}
 	if created {
-		checkStep(rec, infPatchID, 7, "the policy, the window and every run of the policy are deleted", func(ev Evidence) error {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		checkStep(rec, infPatchID, 7, "the policy and the window are removed through the console and from every region, and every run of the policy is deleted", func(ev Evidence) error {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), infPatchApplied+3*time.Minute)
 			defer cancel()
-			return c.cleanup(cleanup, region, name, []string{cancelled, patched}, ev)
+			return c.cleanup(cleanup, cc, name, []string{cancelled, patched}, ev)
 		})
 	}
 	return nil
 }
 
-// cleanup deletes the policy and the window, then every MachineRun of the
-// policy: the runs the check requested and each run of the policy a list shows.
-// The controller may start a run from the policy it still holds in its cache
-// after a list was taken, so the runs are listed again, a poll apart, until a
-// list taken after a wait shows no run of the policy, at most infPatchSweeps
-// lists. A list that fails ends the sweeps.
-func (c infPatchCheck) cleanup(ctx context.Context, region kube.Region, name string, known []string, ev Evidence) error {
+// cleanup removes the policy, then the window, through their intent routes and,
+// when both removals passed, waits until Flux has pruned both from every region.
+// Then in every region it deletes every MachineRun of the policy, known names
+// the runs the check requested in the first region. A removal or a wait that
+// failed ends no sweep: the runs are deleted whatever happened before.
+func (c infPatchCheck) cleanup(ctx context.Context, cc *CheckContext, name string, known []string, ev Evidence) error {
 	failed := []string{}
-	// The policy goes first, so the controller starts no run of it once its cache has seen the deletion.
-	for _, d := range [][2]string{{infPatchPolicies, name}, {infPatchWindows, name}} {
-		if _, err := c.kubectl(region, ctx, nil, "delete", d[0], d[1], "-n", infPatchNamespace, "--wait=false", "--ignore-not-found"); err != nil {
-			failed = append(failed, fmt.Sprintf("delete %s %s/%s: %v", d[0], infPatchNamespace, d[1], err))
+	removed := true
+	// The policy goes first, so the controller starts no run of it once its cache has seen the removal.
+	for _, o := range []infPatchObject{infPatchPolicyObject, infPatchWindowObject} {
+		if err := infPatchRemove(ctx, cc.API, o, name); err != nil {
+			failed, removed = append(failed, err.Error()), false
 		}
 	}
-	deleted := []string{}
+	if removed {
+		if err := c.converge(ctx, cc.Regions, name, false); err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	runs := map[string][]string{}
+	for i, region := range cc.Regions {
+		var mine []string
+		if i == 0 {
+			mine = known // the check requested its runs in the first region
+		}
+		deleted, errs := c.sweep(ctx, region, name, mine)
+		runs[region.ID] = deleted
+		for _, e := range errs {
+			failed = append(failed, "["+region.ID+"] "+e)
+		}
+	}
+	ev["runs"] = runs
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// sweep deletes in the region every MachineRun of the policy: the runs known
+// and each run of the policy a list shows. The controller may start a run from
+// the policy it still holds in its cache after a list was taken, so the runs
+// are listed again, a poll apart, until a list taken after a wait shows no run
+// of the policy, at most infPatchSweeps lists. A list that fails ends the
+// sweeps. It returns the runs it deleted, sorted, and what failed.
+func (c infPatchCheck) sweep(ctx context.Context, region kube.Region, name string, known []string) (deleted, failed []string) {
+	deleted, failed = []string{}, []string{}
 	runs := slices.DeleteFunc(slices.Clone(known), func(r string) bool { return r == "" })
 	for sweep := 1; ; sweep++ {
 		list, err := c.get(ctx, region, infPatchRuns, "-n", infPatchNamespace)
@@ -475,9 +630,5 @@ func (c infPatchCheck) cleanup(ctx context.Context, region kube.Region, name str
 		runs = []string{}
 	}
 	sort.Strings(deleted)
-	ev["runs"] = slices.Compact(deleted)
-	if len(failed) > 0 {
-		return fmt.Errorf("[%s] %s", region.ID, strings.Join(failed, "; "))
-	}
-	return nil
+	return slices.Compact(deleted), failed
 }

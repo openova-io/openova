@@ -22,3 +22,13 @@ spec:
     defaults:
       multi-region: singleton
       single-region: singleton
+  # INF-490: the machine-operation pages of the console (/machine-operations:
+  # maintenance windows, patch policies, scan policies, hardening baselines,
+  # runs, machine sources) as ONE menu candidate, off by default; the
+  # sovereign-admin switches it on in Settings, Menu.
+  consoleUI:
+    sidebarEntry: false
+    sidebarLabel: "Machine operations"
+    sidebarRoute: "/machine-operations"
+    sidebarOrder: 50
+    sidebarIcon: "M4 5h16v10H4zM8 19h8M12 15v4M9 9l2 2 4-4"

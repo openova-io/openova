@@ -12,6 +12,7 @@ DELETE /api/v1/org/users/{uuid} handler.(*Handler).HandleDeleteOrgUser-fm 2
 DELETE /api/v1/organizations/{id} handler.(*Handler).HandleDeleteOrganization-fm 2
 DELETE /api/v1/organizations/{id}/model-keys/{name} modelkeys.(*Route).Delete-fm 2
 DELETE /api/v1/sovereign/machine-images/{name} routes.(*Images).Delete-fm 2
+DELETE /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Delete-fm 2
 DELETE /api/v1/sovereign/parent-domains/{name} handler.(*Handler).DeleteParentDomain-fm 2
 DELETE /api/v1/sovereigns/{id}/access/grants/{namespace}/{name} accessintent.(*Routes).remove-fm 2
 DELETE /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).deleteTarget-fm 2
@@ -294,6 +295,7 @@ PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 2
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
 PUT /api/v1/sovereign/machine-images/{name} routes.(*Images).Put-fm 2
+PUT /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
 PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2
 PUT /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).putTarget-fm 2

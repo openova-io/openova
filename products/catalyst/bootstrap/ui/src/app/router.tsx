@@ -91,6 +91,7 @@ import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/Cura
 import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { AccessLayout } from '@/pages/sovereign/access/AccessLayout'
+import { MachineOpsLayout } from '@/pages/sovereign/machine-operations/MachineOpsLayout'
 import { SessionReviewPage } from '@/pages/sovereign/access/SessionReviewPage'
 import { IncidentListPage } from '@/pages/sovereign/ops/IncidentListPage'
 import { IncidentRoute } from '@/pages/sovereign/ops/IncidentPage'
@@ -1777,6 +1778,40 @@ const consoleAccessSessionReviewRoute = createRoute({
     return <SessionReviewPage namespace={namespace} name={name} />
   },
 })
+// INF-490 — Machine operations: the maintenance windows, patch and scan
+// policies, hardening baselines, runs and machine sources of
+// bp-machine-operations. One tab strip, one address a tab; a change is a
+// commit into the folder of every region.
+const consoleMachineOpsWindowsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations',
+  component: () => <MachineOpsLayout tab="windows" />,
+})
+const consoleMachineOpsPatchPoliciesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/patch-policies',
+  component: () => <MachineOpsLayout tab="patch-policies" />,
+})
+const consoleMachineOpsScanPoliciesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/scan-policies',
+  component: () => <MachineOpsLayout tab="scan-policies" />,
+})
+const consoleMachineOpsBaselinesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/baselines',
+  component: () => <MachineOpsLayout tab="baselines" />,
+})
+const consoleMachineOpsRunsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/runs',
+  component: () => <MachineOpsLayout tab="runs" />,
+})
+const consoleMachineOpsSourcesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/sources',
+  component: () => <MachineOpsLayout tab="sources" />,
+})
 // AIP-228 — Operations: the incidents of ops-records, one incident with its
 // timeline, its signals and the actions on it, and the judgements.
 const consoleOpsIncidentsRoute = createRoute({
@@ -2490,6 +2525,12 @@ const routeTree = rootRoute.addChildren([
     consoleAccessMineRoute,
     consoleAccessSessionListRoute,
     consoleAccessSessionReviewRoute,
+    consoleMachineOpsWindowsRoute,
+    consoleMachineOpsPatchPoliciesRoute,
+    consoleMachineOpsScanPoliciesRoute,
+    consoleMachineOpsBaselinesRoute,
+    consoleMachineOpsRunsRoute,
+    consoleMachineOpsSourcesRoute,
     consoleOpsIncidentsRoute,
     consoleOpsIncidentRoute,
     consoleOpsJudgementsRoute,
