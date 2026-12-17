@@ -25,6 +25,9 @@
 # ---------- Stage 1: the vmcopy program ----------
 FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS vmcopy
 WORKDIR /src
+# go.mod replaces core/controllers with ../../core/controllers, which is /core/controllers here.
+COPY core/controllers/go.mod core/controllers/go.sum /core/controllers/
+COPY core/controllers/pkg/ /core/controllers/pkg/
 COPY products/vm-migration/go.mod products/vm-migration/go.sum ./
 RUN go mod download
 COPY products/vm-migration/ ./
