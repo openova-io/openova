@@ -93,7 +93,11 @@ access:
     # digest is empty a session of kind database does not start. A session of
     # kind web (ACC-211) adds one more, by the same workflow: browser, the
     # container browser the session records (ACCESS_IMAGE_BROWSER); while its
-    # digest is empty a session of kind web does not start.
+    # digest is empty a session of kind web does not start. The graphical
+    # client of a database (ACC-213) adds one more, by the same workflow:
+    # toolDbDesktop, pgweb shown in a recorded browser
+    # (ACCESS_IMAGE_TOOL_DB_DESKTOP); while its digest is empty a target that
+    # asks for tools [desktop] does not start, and psql is unchanged.
     images:
       guacd:
         repository: ghcr.io/openova-io/openova/guacd
@@ -109,6 +113,9 @@ access:
         digest: ""
       browser:
         repository: ghcr.io/openova-io/openova/access-browser
+        digest: ""
+      toolDbDesktop:
+        repository: ghcr.io/openova-io/openova/access-tool-db-desktop
         digest: ""
     # A target of kind pod in one of these namespaces is not Ready
     # (reason NamespaceNotAllowed).

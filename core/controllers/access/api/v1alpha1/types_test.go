@@ -26,3 +26,23 @@ func TestWebTargetOffersNoAccountAndCopies(t *testing.T) {
 		t.Errorf("the copy shares its web block with the original: %+v", w)
 	}
 }
+
+// TestDatabaseToolDefaultsAndCopies proves a target of kind database names
+// psql as its tool when it names none (ACC-213), the desktop when it names it,
+// and that a copy shares no tool with the original.
+func TestDatabaseToolDefaultsAndCopies(t *testing.T) {
+	in := &accessv1.AccessTarget{Spec: accessv1.AccessTargetSpec{Kind: accessv1.KindDatabase,
+		Database: &accessv1.DatabaseTarget{Cluster: "pg", Database: "app", Modes: []string{"ro"}}}}
+	if got := in.Spec.Database.Tool(); got != accessv1.ToolPsql {
+		t.Errorf("the tool of a target that names none = %q, want psql", got)
+	}
+	in.Spec.Database.Tools = []string{accessv1.ToolDesktop}
+	if got := in.Spec.Database.Tool(); got != accessv1.ToolDesktop {
+		t.Errorf("the tool of a target that names desktop = %q", got)
+	}
+	out := in.DeepCopy()
+	out.Spec.Database.Tools[0] = accessv1.ToolPsql
+	if got := in.Spec.Database.Tool(); got != accessv1.ToolDesktop {
+		t.Errorf("the copy shares its tools with the original: %q", got)
+	}
+}

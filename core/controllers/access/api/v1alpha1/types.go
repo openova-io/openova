@@ -156,11 +156,30 @@ type DatabaseTarget struct {
 	Cluster  string   `json:"cluster"`
 	Database string   `json:"database"`
 	Modes    []string `json:"modes"`
+	// Tools names the session's tool, at most one: ToolPsql (the default) or
+	// ToolDesktop (ACC-213).
+	Tools []string `json:"tools,omitempty"`
 }
+
+// The tools of a target of kind database: psql in a terminal, or a graphical
+// client in a browser on the session pod's loopback.
+const (
+	ToolPsql    = "psql"
+	ToolDesktop = "desktop"
+)
 
 // Allows reports whether account is one of the target's modes.
 func (d *DatabaseTarget) Allows(account string) bool {
 	return account != "" && slices.Contains(d.Modes, account)
+}
+
+// Tool returns the target's tool: the first of Tools, or ToolPsql when none is
+// named.
+func (d *DatabaseTarget) Tool() string {
+	if len(d.Tools) == 0 {
+		return ToolPsql
+	}
+	return d.Tools[0]
 }
 
 // PodTarget names the pods of the target's own namespace that may be entered.
@@ -500,6 +519,7 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 	if in.Spec.Database != nil {
 		d := *in.Spec.Database
 		d.Modes = slices.Clone(d.Modes)
+		d.Tools = slices.Clone(d.Tools)
 		out.Spec.Database = &d
 	}
 	if in.Spec.RDP != nil {

@@ -32,6 +32,18 @@ const (
 	proxyUser = "session"
 )
 
+// The desktop tool (ACC-213): access-db-desktop starts pgweb, an open-source
+// web client of PostgreSQL, on the pod's loopback at desktopPort, connected to
+// the proxy as proxyUser, then the browser launcher with Chromium on that page
+// alone, under Xvnc on 5900 of the loopback, which guacd shows. The policy
+// file is the image's (core/cmd/access-session-agent/images/tool-db-desktop).
+const (
+	desktopPort      = "6434"
+	desktopSupervise = "/usr/local/bin/access-db-desktop"
+	desktopClient    = "/usr/local/bin/pgweb"
+	desktopPolicy    = "/etc/access-tool-db-desktop/session.json"
+)
+
 // DatabaseRole is the OpenBao Kubernetes login role of a database session's
 // pod (platform/openbao/chart/templates/_config.tpl). The controller revokes a
 // token at a session's close only when OpenBao names it a login of this role,
@@ -64,7 +76,8 @@ func DatabaseCredsPath(t *accessv1.AccessTarget, mode string) string {
 
 // Validate wants the database block: the engine postgresql or none, a cluster
 // that is a DNS label of at most 50 characters, a database name of the
-// binder's form, one or two distinct modes of ro and rw; and a policy whose
+// binder's form, one or two distinct modes of ro and rw, at most one tool of
+// psql and desktop; and a policy whose
 // longest window is at most DatabaseMaxDuration, since a session's database
 // user lives under a login to OpenBao of at most 55 minutes.
 func (database) Validate(t *accessv1.AccessTarget) field.ErrorList {
@@ -97,6 +110,14 @@ func (database) Validate(t *accessv1.AccessTarget) field.ErrorList {
 			errs = append(errs, field.Duplicate(at.Child("modes").Index(i), m))
 		}
 	}
+	if n := len(d.Tools); n > 1 {
+		errs = append(errs, field.TooMany(at.Child("tools"), n, 1))
+	}
+	for i, tool := range d.Tools {
+		if tool != accessv1.ToolPsql && tool != accessv1.ToolDesktop {
+			errs = append(errs, field.NotSupported(at.Child("tools").Index(i), tool, []string{accessv1.ToolPsql, accessv1.ToolDesktop}))
+		}
+	}
 	maxAt := field.NewPath("spec", "policy", "maxDuration")
 	switch longest, err := t.MaxDuration(); {
 	case err != nil:
@@ -118,6 +139,11 @@ func (database) Validate(t *accessv1.AccessTarget) field.ErrorList {
 // of pki/issue/access-exec-self, whose URI name opens that container of this
 // pod alone. The pod may send to the cluster's pods on 5432 and to the exec
 // proxy on its TLS port.
+//
+// With the tool desktop (ACC-213) tool is instead the desktop image, which
+// mounts tmp alone: pgweb, preconfigured for the proxy's user with no
+// password, in Chromium on Xvnc, which guacd shows over VNC on the loopback.
+// The pod then needs no exec certificate and sends to the cluster alone.
 func (k database) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod, env Env) (Plan, error) {
 	if errs := k.Validate(t); len(errs) > 0 {
 		return Plan{}, fmt.Errorf("target %s/%s: %w", t.Namespace, t.Name, errs.ToAggregate())
@@ -126,11 +152,18 @@ func (k database) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ Ho
 	if !d.Allows(s.Spec.Account) {
 		return Plan{}, fmt.Errorf("target %s/%s: account %q is not one of its modes %s", t.Namespace, t.Name, s.Spec.Account, strings.Join(d.Modes, ", "))
 	}
-	if err := publicCertificate(env.ProxyCA); err != nil {
-		return Plan{}, fmt.Errorf("the exec proxy's authority: %w", err)
-	}
-	if env.Images["dbProxy"] == "" || env.Images["toolPsql"] == "" {
-		return Plan{}, errors.New("the images of the database proxy and of psql are not set (ACCESS_IMAGE_DB_PROXY, ACCESS_IMAGE_TOOL_PSQL)")
+	desktop := d.Tool() == accessv1.ToolDesktop
+	if desktop {
+		if env.Images["dbProxy"] == "" || env.Images["toolDbDesktop"] == "" {
+			return Plan{}, errors.New("the images of the database proxy and of the desktop client are not set (ACCESS_IMAGE_DB_PROXY, ACCESS_IMAGE_TOOL_DB_DESKTOP)")
+		}
+	} else {
+		if err := publicCertificate(env.ProxyCA); err != nil {
+			return Plan{}, fmt.Errorf("the exec proxy's authority: %w", err)
+		}
+		if env.Images["dbProxy"] == "" || env.Images["toolPsql"] == "" {
+			return Plan{}, errors.New("the images of the database proxy and of psql are not set (ACCESS_IMAGE_DB_PROXY, ACCESS_IMAGE_TOOL_PSQL)")
+		}
 	}
 	creds := DatabaseCredsPath(t, s.Spec.Account)
 	args := map[string]string{"common_name": "session-" + string(s.UID), "ttl": "5m",
@@ -142,8 +175,10 @@ func (k database) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ Ho
 		// controller revokes at the close, the user's lease with it (ACC-132).
 		{Name: "db-accessor", Path: "auth/token/lookup-self", Method: "GET", Key: "accessor"},
 	}
-	for _, f := range [][2]string{{"exec-cert", "certificate"}, {"exec-key", "private_key"}} {
-		objects = append(objects, Object{Name: f[0], Path: "pki/issue/access-exec-self", Method: "PUT", Key: f[1], Args: args})
+	if !desktop {
+		for _, f := range [][2]string{{"exec-cert", "certificate"}, {"exec-key", "private_key"}} {
+			objects = append(objects, Object{Name: f[0], Path: "pki/issue/access-exec-self", Method: "PUT", Key: f[1], Args: args})
+		}
 	}
 	res := func(cpu, mem, limit string) corev1.ResourceRequirements {
 		return corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(mem)},
@@ -170,6 +205,19 @@ func (k database) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ Ho
 				"HOME", "/nonexistent", "TERM", "linux"),
 			Resources: res("10m", "32Mi", "256Mi")},
 	}
+	if desktop {
+		extra[1] = desktopTool(env.Images["toolDbDesktop"], d.Database, Name(s), res("100m", "256Mi", "1Gi"))
+		return Plan{
+			PodNamespace: t.Namespace,
+			RoleName:     DatabaseRole,
+			Objects:      objects,
+			Protocol:     "vnc",
+			Params:       map[string]string{"hostname": "127.0.0.1", "port": "5900"},
+			ParamFiles:   map[string]string{},
+			Extra:        extra,
+			Egress:       []EgressRule{Rule(t.Namespace, "cnpg.io/cluster", d.Cluster, "5432")},
+		}, nil
+	}
 	return Plan{
 		PodNamespace: t.Namespace,
 		RoleName:     DatabaseRole,
@@ -185,4 +233,34 @@ func (k database) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ Ho
 			Rule("catalyst-system", "app.kubernetes.io/instance", "k8s-ws-proxy", strconv.Itoa(env.ProxyPort)),
 		},
 	}, nil
+}
+
+// desktopTool is the container tool of the desktop: xinit starts Xvnc, then
+// access-db-desktop, which starts pgweb on the loopback, waits until it
+// serves, starts the browser launcher with Chromium on pgweb's page and holds
+// the tool's port for the agent (dbproxy.ToolPort). pgweb connects to the
+// proxy as proxyUser with no password, retrying while the proxy starts, and
+// keeps that one connection (--lock-session). Chromium resolves no name and
+// sends everything but pgweb's port to a dead proxy; the image's policy allows
+// pgweb's page alone. The container mounts tmp alone, never creds.
+func desktopTool(image, db, app string, res corev1.ResourceRequirements) corev1.Container {
+	page := "127.0.0.1:" + desktopPort
+	args := []string{desktopSupervise, "-serve=" + page, desktopClient,
+		"--url=postgres://" + proxyUser + "@127.0.0.1:" + proxyPort + "/" + db + "?sslmode=disable&application_name=" + app,
+		"--bind=127.0.0.1", "--listen=" + desktopPort, "--skip-open", "--lock-session", "--no-ssh",
+		"--open-retry=50", "--open-retry-delay=1",
+		":::", webLauncher, "-policy=" + desktopPolicy, "-managed=/tmp/policies", "/usr/lib/chromium/chromium",
+		"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-quic", "--disable-background-networking",
+		"--kiosk", "--no-first-run", "--no-default-browser-check",
+		"--window-position=0,0", "--window-size=" + webWidth + "," + webHeight,
+		"--user-data-dir=/tmp/browser", "--disk-cache-size=67108864",
+		"--host-resolver-rules=MAP * ~NOTFOUND",
+		"--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>;" + page,
+		"http://" + page + "/",
+		"--", "/usr/bin/Xvnc", ":0", "-rfbport", "5900", "-localhost", "-SecurityTypes", "None", "-nolisten", "tcp",
+		"-geometry", webWidth + "x" + webHeight, "-depth", "24"}
+	return corev1.Container{Name: "tool", Image: image, Command: []string{"/usr/bin/xinit"}, Args: args,
+		Env:          []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}, {Name: "XDG_CACHE_HOME", Value: "/tmp/.cache"}},
+		Resources:    res,
+		VolumeMounts: []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}}
 }

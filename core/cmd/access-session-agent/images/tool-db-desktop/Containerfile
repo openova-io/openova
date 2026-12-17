@@ -1,0 +1,46 @@
+# access-tool-db-desktop (ADR-0033, ACC-213), the container tool of a session
+# of kind database whose target names the tool desktop, built only by
+# .github/workflows/build-access-session-agent.yaml. The session pod runs xinit
+# in it, which starts Xvnc on display :0, listening on 127.0.0.1:5900 alone,
+# and as its client access-db-desktop (internal/dbproxy/cmd/db-desktop). That
+# starts pgweb, the open-source (MIT) web client of PostgreSQL, on
+# 127.0.0.1:6434, connected to the session's db-proxy on 127.0.0.1:6432 as the
+# user session with no password; once pgweb serves, it starts the browser
+# launcher (internal/launcher/cmd/access-browser-launcher) with Chromium in
+# kiosk mode on pgweb's page and holds the tool's port 6433 for the agent.
+# Chromium reads its managed policy from /etc/chromium/policies/managed, a link
+# to /tmp/policies, where the launcher writes /etc/access-tool-db-desktop/
+# session.json: pgweb's page alone, no download, no developer tools, no
+# printing, no password manager, no sign-in. The image holds no credential and
+# its container never mounts the session's credential. It runs as the numeric
+# non-root user 10001 (the session pod's) and writes only to the pod's memory
+# /tmp. The build context is the repository root.
+
+FROM docker.io/library/golang:1.25.14-alpine3.24@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS build
+WORKDIR /workspace/core/cmd/access-session-agent
+COPY core/cmd/access-session-agent/go.mod core/cmd/access-session-agent/go.sum ./
+RUN go mod download
+COPY core/cmd/access-session-agent ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/usr/local/bin/access-browser-launcher ./internal/launcher/cmd/access-browser-launcher \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/usr/local/bin/access-db-desktop ./internal/dbproxy/cmd/db-desktop
+# pgweb at its release tag, verified against the Go checksum database.
+RUN CGO_ENABLED=0 GOOS=linux GOBIN=/out/usr/local/bin go install -trimpath -ldflags="-s -w" github.com/sosedoff/pgweb@v0.17.0
+
+FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# The packages are pinned to their versions in the base image's Alpine (3.24).
+RUN apk add --no-cache chromium=158.0.8127.107-r0 tigervnc=1.16.2-r0 xinit=1.4.4-r0 \
+      xkbcomp=1.5.0-r0 xkeyboard-config=2.47-r0 font-dejavu=2.37-r6 \
+    && test -x /usr/lib/chromium/chromium \
+    && test -x /usr/bin/Xvnc \
+    && test -x /usr/bin/xinit \
+    && mkdir -p /etc/chromium/policies \
+    && rm -rf /etc/chromium/policies/managed \
+    && ln -s /tmp/policies /etc/chromium/policies/managed \
+    && chown -h 10001:10001 /etc/chromium/policies/managed
+COPY core/cmd/access-session-agent/images/tool-db-desktop/session.json /etc/access-tool-db-desktop/session.json
+COPY --from=build /out/usr/local/bin/ /usr/local/bin/
+RUN test -x /usr/local/bin/access-browser-launcher \
+    && test -x /usr/local/bin/access-db-desktop \
+    && test -x /usr/local/bin/pgweb \
+    && test "$(readlink /etc/chromium/policies/managed)" = /tmp/policies
+USER 10001:10001
