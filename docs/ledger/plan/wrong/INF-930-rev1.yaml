@@ -1,0 +1,37 @@
+schema: openova.io/plan-wrong/v1
+id: INF-930
+ticket_rev: 1
+base_commit: 8098dba85580513f971400ff63f2cd2304107198
+stage: scope
+ref: changed paths
+command: |
+    cd products/catalyst/bootstrap/api && go test -count=1 -race -tags=integration ./internal/intent/... ./internal/machines/...
+expected: |
+    The run passes ./internal/machines/... (field 4) with the two CEL rules of
+    step 2 in platform/machine-operations/chart/crds/machinesources.yaml, and the
+    inventory controller in machine-ops reaches vm-migration-controller:8080,
+    changing only the paths of field 14.
+actual: |
+    --- FAIL: TestSchemasMatchSources (0.02s)
+        validate_test.go:172: crds/schemas.json differs from the definition files [... platform/machine-operations/chart/crds/machinesources.yaml ...]; run: INTENT_WRITE_SCHEMAS=1 go test ./internal/intent/ -run '^TestSchemasMatchSources$'
+    FAIL	github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent
+    --- FAIL: TestIntentCELRulesAreTheCRDs (0.01s)
+        intent_test.go:924: the CRDs' rules:
+            celRules: (lacks the two rules step 2 adds)
+              self.type != 'hypervisor' || (has(self.hypervisor) && self.hypervisor.provider != '')
+              self.type == 'hypervisor' || !has(self.hypervisor)
+    FAIL	github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes
+
+    Files the fix needs, none in field 14:
+    - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json (regenerate)
+    - products/catalyst/bootstrap/api/internal/machines/routes/intent.go (celRules
+      gets the two rules; the route still answers 422 for the type hypervisor)
+    - products/catalyst/bootstrap/api/internal/machines/routes/intent_test.go
+    - products/catalyst/bootstrap/ui/src/pages/sovereign/machine-operations/machineOps.test.tsx
+      (lists the source types without hypervisor)
+    - platform/network-policies/chart/templates/allow/machine-ops.yaml: machine-ops
+      is default-deny (clusters/_template/bootstrap-kit/26-network-policies.yaml)
+      and its egress lists only kube-apiserver, seaweedfs s3 8333 and the
+      registry host; nothing to vm-migration-controller 8080, so the hypervisor
+      source cannot call the controller.
+reported_at: 2026-12-17T10:43:13Z
