@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -84,6 +85,10 @@ metadata:
 // pfLocalKit is the local provider pack's values document, from the module
 // folder products/catalyst/bootstrap/api/internal/compliance.
 const pfLocalKit = "../../../../../../clusters/_template/providers/local/kit/policy-values.yaml"
+
+// pfChartValues is the values file of the chart bp-kyverno-policies, which
+// reads the pack's document, from the same module folder.
+const pfChartValues = "../../../../../../platform/kyverno-policies/chart/values.yaml"
 
 // TestPolicyFilesScope: the scope of the policy files accepts a path below
 // platform/policy/ of a listed region, refuses another region's orgs/
@@ -416,6 +421,94 @@ func pfObject(t *testing.T, name string, b []byte) *unstructured.Unstructured {
 	return &o
 }
 
+// pfLocalKitValues reads the local provider pack's values document: the
+// ConfigMap and the values it carries in data.values.yaml.
+func pfLocalKitValues(t *testing.T) (*unstructured.Unstructured, map[string]interface{}) {
+	t.Helper()
+	raw, err := os.ReadFile(pfLocalKit)
+	if err != nil {
+		t.Fatalf("the local pack's values document: %v", err)
+	}
+	kit := pfObject(t, pfLocalKit, raw)
+	text, found, err := unstructured.NestedString(kit.Object, "data", "values.yaml")
+	if err != nil || !found {
+		t.Fatalf("%s: data.values.yaml present %v, %v", pfLocalKit, found, err)
+	}
+	var values map[string]interface{}
+	if err := yaml.Unmarshal([]byte(text), &values); err != nil {
+		t.Fatalf("%s: parse data.values.yaml: %v", pfLocalKit, err)
+	}
+	return kit, values
+}
+
+// pfHeldAtAudit reports whether the pack's values hold the policy at path at
+// Audit, or switch it off with enabled false.
+func pfHeldAtAudit(values map[string]interface{}, path ...string) bool {
+	enabled := append(append([]string{}, path...), "enabled")
+	if on, found, err := unstructured.NestedBool(values, enabled...); err == nil && found && !on {
+		return true
+	}
+	action := append(append([]string{}, path...), "action")
+	v, _, _ := unstructured.NestedString(values, action...)
+	return v == "Audit"
+}
+
+// TestPolicyFilesLocalKitHoldsDefaultDenyAtAudit: the pack closes the
+// bootstrap window while SOVEREIGN_CONSUME stays origin, the one case in
+// which the chart bp-kyverno-policies renders a policy whose default action
+// is Enforce, and imageVerification whose default is Deny, as [Deny]. Its
+// document holds every one of them at Audit, other than the NodePort ban.
+// The list is the chart's own values, so a default that a chart change
+// turns to Enforce or Deny fails here before it refuses the kit's workloads
+// in the two-region bring-up. imageVerification is held at Audit only until
+// release-key-resign.yaml has run green on main: the release key was rotated
+// on 3 December, the charts and images built before then carry no signature
+// of the current key, and at Deny cosign-verified refused the catalyst
+// Deployments. When that run is green, the pack's line goes back to Deny and
+// the imageVerification check below is removed with it.
+func TestPolicyFilesLocalKitHoldsDefaultDenyAtAudit(t *testing.T) {
+	raw, err := os.ReadFile(pfChartValues)
+	if err != nil {
+		t.Fatalf("the chart's values: %v", err)
+	}
+	var chart map[string]interface{}
+	if err := yaml.Unmarshal(raw, &chart); err != nil {
+		t.Fatalf("%s: %v", pfChartValues, err)
+	}
+	_, values := pfLocalKitValues(t)
+
+	policies, ok := chart["compliancePolicies"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("%s has no compliancePolicies map", pfChartValues)
+	}
+	var loose []string
+	enforcing := 0
+	for name, v := range policies {
+		p, ok := v.(map[string]interface{})
+		if !ok || p["action"] != "Enforce" || name == "forbidNodePortService" {
+			continue
+		}
+		enforcing++
+		if !pfHeldAtAudit(values, "compliancePolicies", name) {
+			loose = append(loose, "compliancePolicies."+name+" (chart default Enforce)")
+		}
+	}
+	if enforcing == 0 {
+		t.Fatalf("%s: no compliance policy defaults to Enforce besides forbidNodePortService; the test reads the wrong file", pfChartValues)
+	}
+	image, ok := chart["imageVerification"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("%s has no imageVerification map", pfChartValues)
+	}
+	if image["action"] == "Deny" && !pfHeldAtAudit(values, "imageVerification") {
+		loose = append(loose, "imageVerification (chart default Deny)")
+	}
+	sort.Strings(loose)
+	if len(loose) > 0 {
+		t.Fatalf("%s denies on the pack where it must audit; hold each at action: Audit:\n%s", pfLocalKit, strings.Join(loose, "\n"))
+	}
+}
+
 // TestPolicyFilesLocalKitAgrees: the local provider pack's values document
 // and the empty document that EnsurePolicyFiles writes are the same
 // ConfigMap, and both are rendered once (kustomize.toolkit.fluxcd.io/ssa:
@@ -424,24 +517,12 @@ func pfObject(t *testing.T, name string, b []byte) *unstructured.Unstructured {
 // applied at boot) and it closes the bootstrap window and holds the NodePort
 // ban at Enforce, which check FND-G05 requires in every region.
 func TestPolicyFilesLocalKitAgrees(t *testing.T) {
-	raw, err := os.ReadFile(pfLocalKit)
-	if err != nil {
-		t.Fatalf("the local pack's values document: %v", err)
-	}
-	kit := pfObject(t, pfLocalKit, raw)
+	kit, values := pfLocalKitValues(t)
 	if kit.GetAPIVersion() != "v1" || kit.GetKind() != "ConfigMap" || kit.GetNamespace() != "flux-system" || kit.GetName() != "compliance-policy-values" {
 		t.Fatalf("%s holds %s %s %s/%s, want v1 ConfigMap flux-system/compliance-policy-values", pfLocalKit, kit.GetAPIVersion(), kit.GetKind(), kit.GetNamespace(), kit.GetName())
 	}
 	if v, ok := kit.GetAnnotations()["kustomize.toolkit.fluxcd.io/ssa"]; v != "IfNotPresent" {
 		t.Fatalf("%s: kustomize.toolkit.fluxcd.io/ssa = %q (present %v), want IfNotPresent", pfLocalKit, v, ok)
-	}
-	text, found, err := unstructured.NestedString(kit.Object, "data", "values.yaml")
-	if err != nil || !found {
-		t.Fatalf("%s: data.values.yaml present %v, %v", pfLocalKit, found, err)
-	}
-	var values map[string]interface{}
-	if err := yaml.Unmarshal([]byte(text), &values); err != nil {
-		t.Fatalf("%s: parse data.values.yaml: %v", pfLocalKit, err)
 	}
 	if open, found, err := unstructured.NestedBool(values, "compliancePolicies", "bootstrapMode"); err != nil || !found || open {
 		t.Fatalf("%s: compliancePolicies.bootstrapMode = %v (present %v, %v), want false", pfLocalKit, open, found, err)

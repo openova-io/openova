@@ -155,7 +155,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 
 - **Selection.** The paths the commit changed (first parent to it) against each workflow's
   `on.push` branches and paths (`ownci select -event push`). Those named in `push-run.txt` run, in
-  that order: `blueprint-release.yaml`, then the image builds with their deploy jobs. Every other
+  that order: `blueprint-release.yaml`, then the image builds with their deploy jobs.
+  `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
+  rotation of the release key, `docs/RUNBOOKS.md` 2.16). Every other
   selected workflow is listed with its reason; a workflow that writes nothing (a check) is not
   run in push mode.
 - **The run.** act plays the push event from a checkout of the commit (`GITHUB_REF`

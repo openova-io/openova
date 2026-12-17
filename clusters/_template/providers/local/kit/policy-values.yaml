@@ -16,8 +16,21 @@
 # forbid-local-path-storage is left out: the pack's only storage class is local-path
 # (local-path.yaml), and that policy denies every claim, class and volume of it.
 #
-# A policy that a later chart version adds with the default Enforce enforces on the pack
-# too, until it is listed here.
+# imageVerification is held at Audit, at its line below, until release-key-resign.yaml has run
+# green on main. The release key was rotated on 3 December 2026 (PR 9494). Charts and images
+# built before then carry no signature of the current key, so at Deny the ImageValidatingPolicy
+# cosign-verified refused the catalyst Deployments (Kyverno: "no matching signatures: invalid
+# signature when validating ASN.1 encoded signature") and bp-catalyst-platform never installed
+# in the two-region bring-up. They get a signature of the current key only when
+# .github/workflows/release-key-resign.yaml has run on main (docs/RUNBOOKS.md 2.16, step 5),
+# and that run needs a main whose every reference is published: its first start, on
+# 17 December, failed because main names images that the held release chain has not published.
+# The pack is where the chart renders cosign-verified as [Deny]: its default since SEC-273
+# (#10688), given when the window is closed and SOVEREIGN_CONSUME is origin. A Sovereign's
+# values are not read from this file.
+#
+# A policy that a later chart version adds with the default Enforce (or Deny) would enforce on
+# the pack too; the test named below reads the chart's values and fails until it is listed here.
 #
 # The same ConfigMap has a writer after first boot: catalyst-api aligns the policy folder of
 # every region of the fleet repository at start-up (compliance.EnsurePolicyFiles), and the
@@ -27,7 +40,9 @@
 # alignment's empty document never replaces it and the window stays closed. A
 # document that a policy route writes later replaces it, and this file does not write it
 # back. The test TestPolicyFilesLocalKitAgrees in
-# products/catalyst/bootstrap/api/internal/compliance/policyfiles_test.go holds both.
+# products/catalyst/bootstrap/api/internal/compliance/policyfiles_test.go holds both, and
+# TestPolicyFilesLocalKitHoldsDefaultDenyAtAudit beside it holds the Audit list above against
+# the chart's own defaults.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -57,3 +72,10 @@ data:
         action: Audit
       substrateOnHost:
         action: Audit
+    # Audit until release-key-resign.yaml has run green on main: the release key was rotated
+    # on 3 December, and charts and images built before then carry no signature of the current
+    # key until that run, which needs a main whose every reference is published. When it has
+    # run green, this line goes back to Deny, and the imageVerification check of
+    # TestPolicyFilesLocalKitHoldsDefaultDenyAtAudit is removed with it.
+    imageVerification:
+      action: Audit

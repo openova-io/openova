@@ -182,3 +182,33 @@ func TestWorkflowWiring(t *testing.T) {
 		"name": "release-key-resign | Tests of release-key-resign.yaml, a workflow started by hand that runs on no pull request: its refusals, its matrix, its last check and its wiring (every rule can fail)",
 		"if":   "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}", "run": "cd tools/guards && go test -count=1 ./cmd/release-key-resign"})
 }
+
+// TestTheRepositorysRunnerRunsIt holds that the repository's own runner can run this workflow,
+// the only runner while GitHub Actions is disabled for the organization. A dispatch of
+// scripts/ci-runner/run-push.sh selects the workflow and then runs only the workflows whose
+// name is the first word of a line of push-run.txt; a line "# <workflow> <reason>" says why one
+// is not run. Without the line, `run-push.sh -dispatch release-key-resign.yaml` ran nothing:
+// after the rotation of pull request 9494 no image built before it carried a signature of the
+// new key, and the local pack's policy cosign-verified refused them (pull request 10879).
+func TestTheRepositorysRunnerRunsIt(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "ci-runner", name)) // #nosec G304 -- a file of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	runs, notRun := 0, 0
+	for _, l := range strings.Split(read("push-run.txt"), "\n") {
+		f := strings.Fields(l)
+		switch {
+		case len(f) > 0 && f[0] == "release-key-resign.yaml":
+			runs++
+		case len(f) > 1 && f[0] == "#" && f[1] == "release-key-resign.yaml":
+			notRun++
+		}
+	}
+	same(t, "the lines of push-run.txt that run release-key-resign.yaml", runs, 1)
+	same(t, "the lines of push-run.txt that say why release-key-resign.yaml is not run", notRun, 0)
+	same(t, "the loops of run-push.sh over push-run.txt", strings.Count(read("run-push.sh"), `done < "$here/push-run.txt"`), 1)
+}
