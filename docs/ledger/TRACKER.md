@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T00:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-17T00:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10252](https://github.com/openova-io/openova/issues/10252) | ACC-132 Kind database: PostgreSQL command-line workbench | Other |
 | [#10256](https://github.com/openova-io/openova/issues/10256) | NET-171 Organization fence: two labelled exceptions for the open-banking product | Other |
 | [#10263](https://github.com/openova-io/openova/issues/10263) | PRD-308 Route that stores a user-supplied credential for an Application | Other |
 | [#10267](https://github.com/openova-io/openova/issues/10267) | AIP-204 The agent platform's cluster mode in the kit, and the writer of an Organ | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10725](https://github.com/openova-io/openova/issues/10725) | ACC-205 Frame tool for the review agents | Other |
 | [#10728](https://github.com/openova-io/openova/issues/10728) | INF-510 TestScope, scope rules, generated egress and kill handling | Other |
 | [#10731](https://github.com/openova-io/openova/issues/10731) | SEC-275 The image-signature rule moves to the newer policy kind | Other |
+| [#10737](https://github.com/openova-io/openova/issues/10737) | INF-490 Policy intent routes and screens | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T00:35 | [#10736](https://github.com/openova-io/openova/pull/10736) | #7087 | docs(ledger): plan update |
 | 2026-12-17T00:21 | [#10735](https://github.com/openova-io/openova/pull/10735) | #7087 | docs(ledger): plan update |
 | 2026-12-17T00:11 | [#10734](https://github.com/openova-io/openova/pull/10734) | #7087 | docs(ledger): plan update |
 | 2026-12-17T00:02 | [#10733](https://github.com/openova-io/openova/pull/10733) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T18:19 | [#10700](https://github.com/openova-io/openova/pull/10700) | #10653 | refactor(kit): delete the second image verifier, kit slot 32 |
 | 2026-12-16T14:45 | [#10698](https://github.com/openova-io/openova/pull/10698) | #7087 | docs(ledger): plan update |
 | 2026-12-16T14:30 | [#10697](https://github.com/openova-io/openova/pull/10697) | #7087 | docs(ledger): plan update |
-| 2026-12-16T14:25 | [#10696](https://github.com/openova-io/openova/pull/10696) | #7087 | docs(ledger): plan update |
 
 ---
 
