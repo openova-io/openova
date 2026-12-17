@@ -241,6 +241,10 @@ type Config struct {
 	RobotDomain string        // e-mail domain of robot identities; required; "robots.<sovereign-fqdn>"
 	HTTPTimeout time.Duration // default 15s
 	MaxRetries  int           // default 3; used only when no FileChange has IfMatch set
+	// Transport carries the requests to Gitea; nil means
+	// http.DefaultTransport. gitwrite/fake sets it to answer from its
+	// in-memory Gitea inside the process, without a socket.
+	Transport http.RoundTripper
 }
 
 // Client is the Writer that talks to Gitea.
@@ -269,7 +273,7 @@ func New(cfg Config) (*Client, error) {
 		cfg.MaxRetries = 3
 	}
 	_, shared := cfg.Tokens.(sharedTokenSource)
-	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout}, shared: shared}, nil
+	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout, Transport: cfg.Transport}, shared: shared}, nil
 }
 
 // crockford is the alphabet of a ULID.

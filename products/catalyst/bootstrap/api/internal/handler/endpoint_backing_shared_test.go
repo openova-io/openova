@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1253,8 +1254,9 @@ func (s *pointSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Resu
 	return res, err
 }
 
-// pairEnv is one fresh Sovereign of the pair test: its handler writes through ps.
+// pairEnv is one fresh Sovereign of the pair test: its handler writes through ps; t is the case that owns it.
 type pairEnv struct {
+	t   *testing.T
 	h   *Handler
 	sim *fluxSim
 	ps  *pointSim
@@ -1281,18 +1283,18 @@ type pairOp struct {
 func TestPair_EveryOrderedPairAtEveryPoint(t *testing.T) {
 	ctx := context.Background()
 	ada := gitwrite.Identity{Name: "Ada", Email: "ada@acme.omani.homes"}
-	answer := func(rec *httptest.ResponseRecorder) (int, string) {
+	answer := func(e *pairEnv, rec *httptest.ResponseRecorder) (int, string) {
 		if rec.Code < 400 {
 			return rec.Code, ""
 		}
-		return rec.Code, errorCode(t, rec)
+		return rec.Code, errorCode(e.t, rec)
 	}
 	create := func(n string) func(e *pairEnv) (int, string) {
-		return func(e *pairEnv) (int, string) { return answer(postAs(e.h, "acme", n, sharedObjects)) }
+		return func(e *pairEnv) (int, string) { return answer(e, postAs(e.h, "acme", n, sharedObjects)) }
 	}
 	remove := func(n string) func(e *pairEnv) (int, string) {
 		return func(e *pairEnv) (int, string) {
-			return answer(intentRequest(e.h, http.MethodDelete, "/api/v1/sovereigns/"+e.dep+"/applications/"+n+"?namespace=acme", nil, nil))
+			return answer(e, intentRequest(e.h, http.MethodDelete, "/api/v1/sovereigns/"+e.dep+"/applications/"+n+"?namespace=acme", nil, nil))
 		}
 	}
 	deleteOrg := func(e *pairEnv) (int, string) {
@@ -1321,7 +1323,7 @@ func TestPair_EveryOrderedPairAtEveryPoint(t *testing.T) {
 		{name: "remove blog", needs: "blog", run: remove("blog")},
 		{name: "delete acme", org: true, run: deleteOrg},
 	}
-	fresh := func(a, b pairOp) *pairEnv {
+	fresh := func(t *testing.T, a, b pairOp) *pairEnv {
 		h, sim, _, _ := newSharedTestHandler(t)
 		for _, n := range []string{"wiki", "blog"} {
 			if n != a.needs && n != b.needs {
@@ -1332,7 +1334,7 @@ func TestPair_EveryOrderedPairAtEveryPoint(t *testing.T) {
 			}
 		}
 		h.dynamicFactory = func(string) (dynamic.Interface, error) { return h.endpointDeps.DynamicClient() }
-		e := &pairEnv{h: h, sim: sim, ps: &pointSim{fluxSim: sim, at: func(string) {}}}
+		e := &pairEnv{t: t, h: h, sim: sim, ps: &pointSim{fluxSim: sim, at: func(string) {}}}
 		e.dep = installUserAccessDeployment(t, h, "dep-shared").ID
 		h.SetApplicationIntent(func(ctx context.Context, org string) (intent.Deps, error) {
 			d, err := sim.deps(ctx, org)
@@ -1358,88 +1360,117 @@ func TestPair_EveryOrderedPairAtEveryPoint(t *testing.T) {
 			return code == http.StatusOK || code == http.StatusAccepted
 		}
 	}
+	// Each combination is a parallel subtest with a Sovereign of its own (handler, simulated repositories, cluster and
+	// temporary directory), so the cores of the machine carry them, as many at once as -parallel allows; each ordered
+	// pair is a parallel subtest that finds the hook points of its first operation. The cases share the tallies below,
+	// under mu, and the region registry, set here once: t.Setenv cannot run in a parallel test, and setRefTestRegistry
+	// leaves the registry it finds set. Each iteration of a for loop has its own outer, inner and i (Go 1.22).
+	setRefTestRegistry(t)
+	var mu sync.Mutex
 	ran, halves, failed, answers, halfRows := 0, 0, 0, map[string]int{}, map[string]int{}
-	for _, outer := range ops {
-		for _, inner := range ops {
-			e := fresh(outer, inner)
-			var points []string
-			e.ps.at = func(p string) { points = append(points, p) }
-			outer.run(e)
-			for i := range points {
-				e := fresh(outer, inner)
-				e.ps.gone = func(app string) bool { // the Applications a call of the pair removes
-					return outer.org || inner.org || outer.needs == app || inner.needs == app
-				}
-				n, busy, fired := 0, false, false
-				var ic int
-				var ie string
-				e.ps.at = func(string) {
-					if busy {
-						return
-					}
-					if n == i {
-						busy = true
-						ic, ie = inner.run(e)
-						busy, fired = false, true
-					}
-					n++
-				}
-				oc, oe := outer.run(e)
-				e.ps.at = func(string) {}
-				ran++
-				row := fmt.Sprintf("row: %q with %q whole at point %d (%s): answers %d %s and %d %s", outer.name, inner.name, i, points[i], oc, oe, ic, ie)
-				fail := func(why string) {
-					if failed++; failed <= 20 {
-						t.Errorf("%s: %s", row, why)
-					}
-				}
-				if !fired {
-					fail("the point did not fire")
-					continue
-				}
-				if len(e.ps.dropped) > 0 {
-					fail("the order of the section commits: " + e.ps.dropped[0])
-				}
-				if !allowed(outer, inner, oc, oe) || !allowed(inner, outer, ic, ie) {
-					k := fmt.Sprintf("%q with %q: answers %d %s and %d %s", outer.name, inner.name, oc, oe, ic, ie)
-					if answers[k]++; answers[k] == 1 {
-						t.Errorf("row: %q with %q whole at point %d (%s): answers %d %s and %d %s: an answer the routes do not allow",
-							outer.name, inner.name, i, points[i], oc, oe, ic, ie)
-					}
-				}
-				deleted := func() map[string]bool {
-					_, _, err := e.sim.Read(ctx, gitwrite.FleetIntent(sharedSimFQDN), intent.OfferRepo, intent.OrganizationPath(sharedSimFQDN, "acme"))
-					return map[string]bool{"acme": errors.Is(err, gitwrite.ErrNotFound)}
-				}
-				end := endOf(e.h, e.sim)
-				if oc == http.StatusServiceUnavailable || ic == http.StatusServiceUnavailable {
-					halves++
-					if k := fmt.Sprintf("%q with %q", outer.name, inner.name); halfRows[k] == 0 {
-						t.Logf("a 503: %s", row)
-						halfRows[k]++
-					}
-					if err := end.check([]string{"acme"}, deleted(), "acme"); err != nil {
-						fail("the half state after a 503: " + err.Error())
-						continue
-					}
-					for _, p := range []struct {
-						op    pairOp
-						code  int
-						other pairOp
-					}{{outer, oc, inner}, {inner, ic, outer}} {
-						if p.code == http.StatusServiceUnavailable {
-							if c, ce := p.op.run(e); !allowed(p.op, p.other, c, ce) || c == http.StatusServiceUnavailable {
-								fail(fmt.Sprintf("the repeat of %s answered %d %s", p.op.name, c, ce))
+	t.Run("pairs", func(t *testing.T) {
+		for _, outer := range ops {
+			for _, inner := range ops {
+				t.Run(outer.name+" with "+inner.name, func(t *testing.T) {
+					t.Parallel()
+					e := fresh(t, outer, inner)
+					var points []string
+					e.ps.at = func(p string) { points = append(points, p) }
+					outer.run(e)
+					for i := range points {
+						t.Run(fmt.Sprintf("point %d", i), func(t *testing.T) {
+							t.Parallel()
+							e := fresh(t, outer, inner)
+							e.ps.gone = func(app string) bool { // the Applications a call of the pair removes
+								return outer.org || inner.org || outer.needs == app || inner.needs == app
 							}
-						}
+							n, busy, fired := 0, false, false
+							var ic int
+							var ie string
+							e.ps.at = func(string) {
+								if busy {
+									return
+								}
+								if n == i {
+									busy = true
+									ic, ie = inner.run(e)
+									busy, fired = false, true
+								}
+								n++
+							}
+							oc, oe := outer.run(e)
+							e.ps.at = func(string) {}
+							mu.Lock()
+							ran++
+							mu.Unlock()
+							row := fmt.Sprintf("row: %q with %q whole at point %d (%s): answers %d %s and %d %s", outer.name, inner.name, i, points[i], oc, oe, ic, ie)
+							fail := func(why string) {
+								mu.Lock()
+								failed++
+								report := failed <= 20
+								mu.Unlock()
+								if report {
+									t.Errorf("%s: %s", row, why)
+								}
+							}
+							if !fired {
+								fail("the point did not fire")
+								return
+							}
+							if len(e.ps.dropped) > 0 {
+								fail("the order of the section commits: " + e.ps.dropped[0])
+							}
+							if !allowed(outer, inner, oc, oe) || !allowed(inner, outer, ic, ie) {
+								k := fmt.Sprintf("%q with %q: answers %d %s and %d %s", outer.name, inner.name, oc, oe, ic, ie)
+								mu.Lock()
+								answers[k]++
+								first := answers[k] == 1
+								mu.Unlock()
+								if first {
+									t.Errorf("row: %q with %q whole at point %d (%s): answers %d %s and %d %s: an answer the routes do not allow",
+										outer.name, inner.name, i, points[i], oc, oe, ic, ie)
+								}
+							}
+							deleted := func() map[string]bool {
+								_, _, err := e.sim.Read(ctx, gitwrite.FleetIntent(sharedSimFQDN), intent.OfferRepo, intent.OrganizationPath(sharedSimFQDN, "acme"))
+								return map[string]bool{"acme": errors.Is(err, gitwrite.ErrNotFound)}
+							}
+							end := endOf(e.h, e.sim)
+							if oc == http.StatusServiceUnavailable || ic == http.StatusServiceUnavailable {
+								k := fmt.Sprintf("%q with %q", outer.name, inner.name)
+								mu.Lock()
+								halves++
+								first := halfRows[k] == 0
+								halfRows[k]++
+								mu.Unlock()
+								if first {
+									t.Logf("a 503: %s", row)
+								}
+								if err := end.check([]string{"acme"}, deleted(), "acme"); err != nil {
+									fail("the half state after a 503: " + err.Error())
+									return
+								}
+								for _, p := range []struct {
+									op    pairOp
+									code  int
+									other pairOp
+								}{{outer, oc, inner}, {inner, ic, outer}} {
+									if p.code == http.StatusServiceUnavailable {
+										if c, ce := p.op.run(e); !allowed(p.op, p.other, c, ce) || c == http.StatusServiceUnavailable {
+											fail(fmt.Sprintf("the repeat of %s answered %d %s", p.op.name, c, ce))
+										}
+									}
+								}
+							}
+							if err := end.check([]string{"acme"}, deleted(), ""); err != nil {
+								fail("the end state: " + err.Error())
+							}
+						})
 					}
-				}
-				if err := end.check([]string{"acme"}, deleted(), ""); err != nil {
-					fail("the end state: " + err.Error())
-				}
+				})
 			}
 		}
-	}
+	})
 	t.Logf("the pair test ran %d combinations of %d ordered pairs; %d ended in the half state after a 503; %d failed", ran, len(ops)*len(ops), halves, failed)
 	if failed > 20 {
 		t.Errorf("%d more combinations failed", failed-20)

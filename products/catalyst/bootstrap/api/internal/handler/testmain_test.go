@@ -13,18 +13,57 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/hetzner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 )
 
 // pvcDirEnvs are the folders New() reads from the environment and, unset, puts under
 // /var/lib/catalyst: the deployment store, the kubeconfigs and the jobs store.
 var pvcDirEnvs = []string{"CATALYST_DEPLOYMENTS_DIR", "CATALYST_KUBECONFIGS_DIR", jobs.EnvDir}
+
+// hetznerRoundTrip is how long the Hetzner refusal takes, as a round trip does. It
+// keeps TestWipeDeployment_PurgeSurvivesRequestContextCancellation meaningful: a purge
+// that ran on the cancelled request context ends at once, with the context's error.
+const hetznerRoundTrip = 10 * time.Millisecond
+
+// hetznerRefusesTheTestToken answers a call of the Hetzner purge as Hetzner answers a
+// token it does not know: 401 from the Cloud API, 403 InvalidAccessKeyId from Object
+// Storage. It waits on the request's context, so a cancelled purge sees the cancellation.
+func hetznerRefusesTheTestToken(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	select {
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	case <-time.After(hetznerRoundTrip):
+	}
+	status, kind, body := http.StatusUnauthorized, "application/json",
+		`{"error":{"code":"unauthorized","message":"unable to authenticate"}}`
+	if r.URL.Hostname() != "api.hetzner.cloud" {
+		status, kind = http.StatusForbidden, "application/xml"
+		body = `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidAccessKeyId</Code>` +
+			`<Message>The Access Key Id you provided does not exist in our records.</Message></Error>`
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Content-Type": {kind}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       r,
+	}, nil
+}
 
 // The network seam TestMain sets for every test of the package.
 const (
@@ -54,6 +93,10 @@ const (
 // itself); a call from any other test, or from a goroutine no test runs on, is written
 // down with the seam's name and the test's, and the run fails with every such call
 // listed after the tests. A test that needs another answer installs its own stub.
+//
+// The wipe tests of a Hetzner deployment purge with a token that is not a real one: the
+// Cloud API and Object Storage reached over the internet refused it, after a round trip
+// of seconds per call. hetznerRefusesTheTestToken gives the same refusal inside the process.
 func TestMain(m *testing.M) {
 	for _, name := range pvcDirEnvs {
 		if err := os.Setenv(name, "/dev/null/handler-tests/"+name); err != nil {
@@ -76,6 +119,7 @@ func TestMain(m *testing.M) {
 	})
 	chartBase = noDocument.ChartBase
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
+	hetzner.Transport = seamRoundTrip(hetznerRefusesTheTestToken)
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d calls reached a network seam of TestMain that their test did not ask for (askSeam):\n", len(trips))

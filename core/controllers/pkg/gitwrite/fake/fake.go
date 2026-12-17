@@ -1,8 +1,8 @@
 // Package fake provides an in-memory gitwrite.Writer for tests.
 //
-// fake.New() runs the real gitwrite client against an in-memory Gitea
-// served on a loopback listener of the test process, so its behaviour is
-// the library's own: the field checks, the path policy, the Secret
+// fake.New() runs the real gitwrite client against an in-memory Gitea that
+// answers its HTTP requests inside the test process, without a socket, so
+// its behaviour is the library's own: the field checks, the path policy, the Secret
 // refusal, compare-and-swap, the no-op and the commit message. Every
 // repository and branch exists and starts empty. The committer of a
 // commit is the robot of its scope, with the e-mail domain
@@ -12,7 +12,10 @@ package fake
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/internal/giteadouble"
@@ -20,6 +23,14 @@ import (
 
 // RobotDomain is the e-mail domain of the robot identities of the fake.
 const RobotDomain = "robots.fake.invalid"
+
+// baseURL is the Gitea URL the client of the fake is given. No request to
+// it leaves the process: the transport answers it from the double.
+const baseURL = "http://gitea.fake.invalid"
+
+// errClosed is the answer to a request made after Close; the client
+// reports it as an unreachable Gitea, as it did a closed listener.
+var errClosed = errors.New("gitwrite/fake: the Writer is closed")
 
 // Commit is one commit the fake made.
 type Commit struct {
@@ -34,8 +45,8 @@ type Commit struct {
 // Writer is the in-memory gitwrite.Writer.
 type Writer struct {
 	double *giteadouble.Server
-	server *httptest.Server
 	client *gitwrite.Client
+	closed atomic.Bool
 }
 
 var _ gitwrite.Writer = (*Writer)(nil)
@@ -50,19 +61,46 @@ func (robotTokens) Token(_ context.Context, robot string) (string, error) {
 
 // New returns an empty Writer. Call Close when the test ends.
 func New() *Writer {
-	d := giteadouble.New()
-	srv := httptest.NewServer(d)
-	c, err := gitwrite.New(gitwrite.Config{BaseURL: srv.URL, Tokens: robotTokens{}, RobotDomain: RobotDomain})
+	w := &Writer{double: giteadouble.New()}
+	c, err := gitwrite.New(gitwrite.Config{BaseURL: baseURL, Tokens: robotTokens{}, RobotDomain: RobotDomain, Transport: inProcess{w: w}})
 	if err != nil {
-		srv.Close()
 		panic("gitwrite/fake: " + err.Error())
 	}
-	return &Writer{double: d, server: srv, client: c}
+	w.client = c
+	return w
 }
 
-// Close stops the loopback listener.
+// Close ends the Writer: every later Commit, Read or List fails as an
+// unreachable Gitea does, with gitwrite.ErrUnavailable.
 func (w *Writer) Close() {
-	w.server.Close()
+	w.closed.Store(true)
+}
+
+// inProcess is the http.RoundTripper of the client of a Writer. It hands
+// each request to the in-memory Gitea and returns its answer, so a call
+// costs no listener, connection or goroutine. A request whose context has
+// ended, or one made after Close, fails before it reaches the double.
+type inProcess struct{ w *Writer }
+
+func (t inProcess) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer func() { _ = req.Body.Close() }()
+	}
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	if t.w.closed.Load() {
+		return nil, errClosed
+	}
+	in := req.Clone(req.Context())
+	if in.Body == nil {
+		in.Body = http.NoBody
+	}
+	rec := httptest.NewRecorder()
+	t.w.double.ServeHTTP(rec, in)
+	resp := rec.Result()
+	resp.Request = req
+	return resp, nil
 }
 
 // Commit applies all files in one commit or none.
