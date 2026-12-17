@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T16:00:05Z` |
+| Last refreshed | `2026-12-17T16:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10405](https://github.com/openova-io/openova/issues/10405) | PRD-510 The release train installs open banking and declares product-open-bankin | Other |
 | [#10409](https://github.com/openova-io/openova/issues/10409) | BSS-301 Instance identity and the usage statement intake (parent side) | Other |
 | [#10421](https://github.com/openova-io/openova/issues/10421) | ACC-221 Spike: RDP with a directory account checked out for the session | Other |
 | [#10422](https://github.com/openova-io/openova/issues/10422) | AIP-184 Delete the charts, the bridge sidecar and their builds | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10870](https://github.com/openova-io/openova/issues/10870) | SOV-730 Cloud credential rotation on schedule and on request | Other |
 | [#10873](https://github.com/openova-io/openova/issues/10873) | SOV-710 Node scaling by Git commit | Other |
 | [#10875](https://github.com/openova-io/openova/issues/10875) | SOV-436 No static SSH key on a Sovereign's nodes | Other |
+| [#10882](https://github.com/openova-io/openova/issues/10882) | SOV-450 Read-only adoption and the parent's post-hand-over hooks are deleted | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T16:09 | [#10881](https://github.com/openova-io/openova/pull/10881) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:57 | [#10880](https://github.com/openova-io/openova/pull/10880) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:30 | [#10878](https://github.com/openova-io/openova/pull/10878) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:22 | [#10877](https://github.com/openova-io/openova/pull/10877) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T11:49 | [#10838](https://github.com/openova-io/openova/pull/10838) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:40 | [#10836](https://github.com/openova-io/openova/pull/10836) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:38 | [#10834](https://github.com/openova-io/openova/pull/10834) | #10825 | feat(vm-migration): a migration prepares its machines, makes |
-| 2026-12-17T11:29 | [#10833](https://github.com/openova-io/openova/pull/10833) | #7087 | docs(ledger): plan update |
 
 ---
 
