@@ -11683,6 +11683,7 @@ packages:
   - infra/providers/_shared/tests/render.tf
   - infra/providers/_shared/tests/golden.auto.tfvars.json
   - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - scripts/update-cloudinit-golden.sh
   - clusters/_template/bootstrap-kit/10-gitea.yaml
   - clusters/_template/bootstrap-kit/11-powerdns.yaml
   - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
