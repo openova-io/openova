@@ -24,6 +24,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§10 — UI regression test catalog](#10--ui-regression-test-catalog)
 - [§11 — Phase-by-phase provisioning plan (Catalyst-Zero waterfall)](#11--phase-by-phase-provisioning-plan-catalyst-zero-waterfall)
 - [§12 — Debugging cookbook — hard-won lessons](#12--debugging-cookbook--hard-won-lessons)
+- [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 
 ---
 
@@ -3265,6 +3266,74 @@ If the `roleRef` is weaker than `cluster-admin` (no `secrets/{get,list,update,de
 **Root cause**: bp-catalyst-platform emits the ConfigMap with literal data key `fqdn`, but the bp-sso-bridge chart default for the key-name env var was `sovereignFqdn` — a one-character contract drift that produced an SSO-stack-wide outage with no obvious blame.
 
 **Fix**: Whenever a chart consumer reads a ConfigMap data key by name, add a cross-chart contract test that pins the consumer's default to the emitter's literal key (`tests/g117-e2e-a1-sovereign-fqdn-key-contract.sh` compares both sides; either-side drift fails CI). Don't trust reviewer attention to catch one silent log line per 6 minutes — it didn't, for a week. (Refs #2816 #2820 #2683)
+
+---
+
+## §13 — Rules of engagement for light testing
+
+> State: rule. Enforced by: platform/machine-operations/chart/values.yaml, platform/machine-operations/chart/crds/testscopes.yaml, products/catalyst/bootstrap/api/internal/machines/operations/test.go, products/catalyst/bootstrap/api/internal/machines/runner/test.go, INF-G07
+
+A light test is a MachineRun of kind `test` of the machine operations Blueprint (`platform/machine-operations`): one Job per selected machine runs passive checks against that machine's own address, under a TestScope (`machines.openova.io/v1alpha1`). These are its rules of engagement: when testing may be switched on at all, what a scope must contain, who approves, the cloud terms every run keeps, and how a test is stopped. The controller holds every rule that names a field. The rules that name a person or a provider are held by the people who change Git.
+
+### 13.1 Testing stays off on a provider pack until its provider question is answered
+
+The chart value `testing.enabled` (`platform/machine-operations/chart/values.yaml`) is `false`. While it is `false`, the operations controller (flag `--testing-enabled`) refuses every test run with `testing-disabled` and starts no Job, whatever a TestScope says, and the condition `Ready` of every scope has the reason `TestingDisabled`.
+
+- `testing.enabled` stays `false` on every Sovereign of a provider pack ([`docs/generated/providers.md`](generated/providers.md)) until the open decision on providers whose terms restrict scanning is answered. The proposed default of that decision: test runs stay off on that pack until the provider confirms in writing that the tests are allowed. The other option is to allow tests of the Organization's own addresses without that confirmation. Neither is decided.
+- No file in this repository sets `testing.enabled` to `true`. A change that sets it on a Sovereign states in its pull request which pack the Sovereign runs on and the answer that allows it.
+- Nothing in the platform reads a provider's terms. The default `false` and this rule are the only guard.
+
+### 13.2 What a scope must contain
+
+A TestScope is changed in Git. Nothing is allowed by leaving a field out. The fields `machineSelector`, `profiles`, `windowRef`, `expiresAt` and `approvers` are required.
+
+| Field | Rule |
+|---|---|
+| `enabled` | Default `false`: every run of the scope fails with `scope-disabled`. |
+| `machineSelector` | At least one `matchLabels` or `matchExpressions` entry, and never the class `node` (`machines.openova.io/class: node`). Only Machines of the inventory are targets: no field takes a host name, a URL, an address or a range. |
+| `namespaces` | Empty: the scope's own namespace. A list is honoured only for a scope in `catalyst-infra`; elsewhere a list that names another namespace makes the scope invalid (`scope-invalid`). |
+| `ports` | Default `80` and `443`, 1 to 20 ports, never `22` and never `8200` (OpenBao). |
+| `profiles` | One or both of `web-passive` and `network-passive` (13.4). |
+| `windowRef.name` | A MaintenanceWindow in the scope's namespace. A target starts only while it is open. |
+| `expiresAt` | After it the scope starts nothing (`scope-expired`). |
+| `maxRunDuration` | Default `1h`, at most `4h`. Each Job ends at it, and never after `expiresAt`. |
+| `rateLimit.requestsPerSecond` | 1 to 50 requests a second to one machine, default 10. |
+| `approvers` | 1 to 50 e-mail addresses of sovereign-admin users (13.3). |
+| `rearmAfter` | Set only to re-arm the scope after a kill (13.5). |
+
+The controller tests only a Machine of class virtual machine or host, in phase `Active`, with a primary address, and not quarantined. A Machine whose operating system is not known is refused with the reason `OSUnknown`.
+
+### 13.3 Who approves
+
+- Every test run waits in `AwaitingApproval` until one person on the scope's `approvers` who is not the requester (`spec.requestedBy`) approves it. One approval is enough. The requester's own approval never counts.
+- An approval is an entry `{by, at}` in `spec.approvals` of the MachineRun. The controller counts it only when `by` is a listed approver who is not `spec.requestedBy`. The approvals route of the run routes serves patch runs only, so a test run has no approval route yet (13.6).
+- The list of approvers changes in Git, by review, like the rest of the scope.
+
+### 13.4 The cloud terms every run keeps
+
+| Term | How a run keeps it |
+|---|---|
+| No denial of service | Profile `network-passive` is Nuclei with the templates of its image only, signed templates only, the protocols tcp, ssl, dns and http, the tags `tech,detect,ssl,tls,dns` and never `intrusive,dos,fuzz,bruteforce,default-login,vuln`: no code, headless or fuzzing template and no out-of-band server. Profile `web-passive` is the ZAP baseline: a spider capped at one minute and passive rules, with no active scan. No profile runs an exploitation or command-and-control tool. |
+| No flooding | `rateLimit.requestsPerSecond` is passed to Nuclei (`-rl`), and each Job ends at `maxRunDuration`. |
+| No other customers' addresses | The target list of a Job holds only `<address>:<port>` lines of its machine's primary address and the scope's ports, and the runner refuses a list that holds anything else. Each Job has an egress policy that reaches its machine only at that address and on those ports; besides it, only the evidence store and the cluster DNS. |
+| No scanning of foreign addresses from a provider that forbids it | 13.1: testing stays off on that pack. The platform does not prove who holds a Machine's address, so the requester makes sure every Machine the scope selects is the Organization's own. |
+
+### 13.5 Kill and re-arm
+
+- A sovereign-admin of tier admin or owner kills a scope with `POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill`. The route records the request in the audit stream, then writes its time to the annotation `machines.openova.io/kill-requested-at`. The controller deletes the Jobs and egress policies of every unfinished run of the scope, the runs end `Killed`, and `status.killedAt` holds the time. A run made while the scope is killed ends `Killed` without a Job.
+- The kill holds until a Git commit sets `spec.rearmAfter` to a time later than the kill and that time has passed. The annotation is the only field the route writes, and Git never sets it: Flux would replace the route's value with the Git value at the next reconcile.
+- One test run is cancelled by setting `spec.cancelRequested` of the MachineRun. The kill route is the only route that stops test runs: the cancellation route of the run routes serves patch runs only.
+
+### 13.6 Proof and known limits
+
+Gate check INF-G07 (`tests/acceptance/sovereign/internal/suite/check_inf_g07.go`, state `expected-fail` in `docs/ledger/gates.yaml`) runs on a Machine of `catalyst-infra` with the label `acceptance.openova.io/inf-g07=true` and is skipped without one. Under the egress policy of a running test Job, a pod reaches the machine on port 443 and times out on port 22, on another Machine and on the Kubernetes API. A kill through the console ends the run `Killed` with its Job and egress policy gone within 2 minutes. A run made while the scope is killed starts no Job, and after the re-arm a new run waits for its approval.
+
+Known limits, not yet built:
+
+- There is no route to request a test run, no agent tool and no console screen for test runs and approvals (INF-520). Until then a test run is a MachineRun of kind `test` with `spec.policyRef` of kind `TestScope` and `spec.requestedBy`, made directly, and it is approved or cancelled by writing `spec.approvals` or `spec.cancelRequested` directly.
+- There is no approval route and no cancellation route for a test run (INF-520): the approvals and cancellation routes of the run routes answer `run-not-found` for every MachineRun that is not a patch run.
+- Profile `web-passive` takes no request-rate cap. Only its one-minute spider and passive rules bound it.
+- There is no bandwidth cap: the platform's Cilium values do not turn on the bandwidth manager. The request rate of `network-passive` is the only cap.
 
 ---
 
