@@ -445,7 +445,7 @@ func NewComplianceHandler(
 		lister = k8sCache
 	}
 	resolver := compliance.NewCacheResolver(lister)
-	model := decisions.NewSource(lister).Into(compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports) // the decisions also measure a remediation request on route R5 (CMP-085)
+	model := decisions.NewSource(lister).Into(compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}, adapters.PodSecurity{}).ReadModelsFrom(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports) // the decisions also measure a remediation request on route R5 (CMP-085)
 	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
 	c := &ComplianceHandler{
 		cfg:              cfg,
@@ -554,15 +554,13 @@ func (c *ComplianceHandler) Stop() {
 // is the only score-recompute trigger — there is NO time.Tick poll.
 func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	kinds := map[string]struct{}{}
-	for _, k := range c.cfg.SubscribeKinds {
+	for _, k := range slices.Concat(c.cfg.SubscribeKinds, c.cfg.WorkloadEnrichKinds) {
 		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
 	}
-	for _, k := range c.cfg.WorkloadEnrichKinds {
-		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
-	}
-	kinds["namespace"] = struct{}{} // a deleted namespace closes its runtime findings (CMP-101)
+	kinds["namespace"] = struct{}{} // a deleted namespace closes its runtime findings (CMP-101); an Organization namespace is judged on its pod security level (CMP-068)
 	ch, unsub := c.k8sCache.Subscribe(compliance.AggregatorSubscriber, kinds)
 	defer unsub()
+	reread := compliance.StartNamespaceReread(c.k8sCache, c.model, adapters.PodSecurity{}, adapters.CheckNamespacePodSecurityEnforced, c.resolver.Now, func(cl, kind string, cur, gone []compliance.Subject) { c.publishChanges(ctx, cl, kind, cur, gone) }) // the namespaces no event will show (CMP-068)
 
 	// Signal readiness — tests block on WaitReady so a Publish
 	// injected immediately after Start can't race the Subscribe.
@@ -582,6 +580,7 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 				return
 			}
 			c.onEvent(ctx, ev)
+			reread.Observe(len(ch)) // a dropped event makes a re-read owed, run when the loop is idle (CMP-068)
 			expiry.Observe(ev.Kind) // a waiver or a model can move the nearest end of a waiver (CMP-081)
 			if ev.Kind == k8scache.KindComplianceModel {
 				c.runtime.Arm() // openDays of the model sets the deadlines of rule R (CMP-101)
@@ -590,10 +589,10 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	}
 }
 
-// onEvent processes one SSE event. A report or ComplianceModel event goes to the
-// read model and every subject it touched is published; a workload event updates
-// the resolver and the facts of its subject; an event of a policy kind of the
-// engine (enginePolicyKinds) updates the policy metadata of its cluster.
+// onEvent processes one SSE event. A report, namespace or ComplianceModel event goes to
+// the read model and every subject it touched is published; a workload event updates the
+// resolver and the facts of its subject; an event of a policy kind of the engine
+// (enginePolicyKinds) updates the policy metadata of its cluster.
 //
 // #5352 — a DELETED report removes its findings, and a subject left with none
 // loses its gauge series: before, every churning Pod or Job left a series
@@ -601,6 +600,9 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 	if ev.Object == nil {
 		return
+	}
+	if ev.Kind == "namespace" && ev.Type == k8scache.EventDeleted { // before the switch: the read model's case also takes namespaces (adapters.PodSecurity, CMP-068)
+		c.runtime.ForgetNamespace(ev.Cluster, ev.Object.GetName()) // rule R closes the findings of a namespace that no longer exists (CMP-101)
 	}
 	sovereign := []compliance.ScopeRef{{Scope: compliance.ScopeSovereign}}
 	switch {
@@ -622,8 +624,6 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 		if ev.Type != k8scache.EventDeleted {
 			c.model.Refresh(compliance.SubjectKey{Cluster: ev.Cluster, Namespace: ev.Object.GetNamespace(), Kind: ev.Object.GetKind(), Name: ev.Object.GetName()})
 		}
-	case ev.Kind == "namespace" && ev.Type == k8scache.EventDeleted:
-		c.runtime.ForgetNamespace(ev.Cluster, ev.Object.GetName()) // rule R closes the findings of a namespace that no longer exists (CMP-101)
 	}
 }
 

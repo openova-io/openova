@@ -916,6 +916,14 @@ func (o PlatformStackOverhead) String() string {
 // Keep these inline (text/template) — the rendered output is YAML
 // that Flux applies via Kustomization. Per Inviolable Principle #4
 // no values are hardcoded inside; every knob comes from Inputs.
+//
+// The three pod-security.kubernetes.io labels make the API server's built-in
+// Pod Security admission refuse, in every Organization host namespace, a Pod
+// below the baseline level (privileged, host namespaces, host paths, added
+// capabilities) and warn on one below restricted. They are the same for every
+// Organization, so they are not an Inputs knob. Admission only judges new
+// Pods: a running Pod is never evicted when the labels land. Baseline admits a
+// Pod with an inline CSI volume, which is how a workload reads its secrets.
 const namespaceTemplate = `apiVersion: v1
 kind: Namespace
 metadata:
@@ -926,6 +934,9 @@ metadata:
     openova.io/sovereign: {{ .SovereignFQDN }}
     openova.io/managed-by: catalyst
     openova.io/tier: {{ .Tier }}
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
   annotations:
     openova.io/display-name: {{ .DisplayName | quote }}
 `

@@ -915,12 +915,13 @@ checks:
 - id: CMP-G07
   title: Privileged Pod refused; Pod with a CSI volume admitted
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A privileged Pod is refused in an Organization namespace; a Pod with a CSI volume and no token is admitted
+  implementation: tests/acceptance/sovereign/internal/suite/check_pod_security.go
   delivered_by: CMP-068
 - id: CMP-G08
   title: A mode change is a commit, reaches every region and shows by push

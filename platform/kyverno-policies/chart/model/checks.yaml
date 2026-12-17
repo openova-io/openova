@@ -480,6 +480,20 @@ checks:
     remediation: >-
       Read the Ready message of the HelmRelease or Kustomization, fix the chart,
       values or manifests it names in Git, and let Flux reconcile it again.
+  - id: namespace-pod-security-enforced
+    title: Organization namespaces enforce the baseline pod security level
+    source: evaluator
+    axis: hardening
+    severity: high
+    ownerSide: sovereign
+    description: >-
+      A namespace labelled openova.io/organization carries the label
+      pod-security.kubernetes.io/enforce with the level baseline or restricted,
+      so the API server refuses a privileged Pod there. A namespace of no
+      Organization is not measured.
+    remediation: >-
+      Restore the pod-security.kubernetes.io labels of the namespace from the
+      Organization's manifests in Git and let Flux reconcile it again.
   # configuration audit, secrets in images, risky roles (security; CMP-092:
   # one finding per workload or role, from the scanner's configuration audit,
   # exposed-secret and role assessment reports)

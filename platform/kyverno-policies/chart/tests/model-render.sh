@@ -24,7 +24,7 @@
 #   6  the model names exactly the kyverno checks whose policy the same render installs
 #      (CMP-042, check CMP-G03): in one full render, the ids of the checks of
 #      source kyverno in spec.checks (the two of source trivy-vulnerability,
-#      CMP-091, the six of source evaluator, CMP-111, CMP-113 and CMP-114, and the four of the
+#      CMP-091, the seven of source evaluator, CMP-068, CMP-111, CMP-113 and CMP-114, and the four of the
 #      sources trivy-configaudit, trivy-exposedsecret and trivy-rbac, CMP-092,
 #      and the five of the machine sources, CMP-156, have no policy)
 #      are the names of the validating policies (every
