@@ -318,8 +318,6 @@ func TestRestoreFromStore_KicksClusterMeshOnComponentCensusFailure6040(t *testin
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	h.clusterMeshRetryBudget = 20 * time.Second
 	h.clusterMeshAttemptTimeout = 5 * time.Second
-	h.consumerHubSyncVerifyBackoff = 20 * time.Millisecond
-	h.consumerHubSyncVerifyAttempts = 3
 
 	h.restoreFromStore()
 

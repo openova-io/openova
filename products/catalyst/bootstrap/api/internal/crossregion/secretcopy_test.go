@@ -7,6 +7,44 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// TestContentMatches covers the StringData/Type-aware comparison every copy
+// of this package and of the handler uses to skip a write, including the
+// API server's StringData→Data fold.
+func TestContentMatches(t *testing.T) {
+	base := func() *corev1.Secret {
+		return &corev1.Secret{
+			Type: corev1.SecretTypeTLS,
+			Data: map[string][]byte{"tls.crt": []byte("A"), "tls.key": []byte("B")},
+		}
+	}
+	if !ContentMatches(base(), base()) {
+		t.Errorf("identical Secrets must match")
+	}
+	// Type drift → no match.
+	a, b := base(), base()
+	b.Type = corev1.SecretTypeOpaque
+	if ContentMatches(a, b) {
+		t.Errorf("Type drift must NOT match")
+	}
+	// Data drift → no match.
+	a, b = base(), base()
+	b.Data["tls.crt"] = []byte("Z")
+	if ContentMatches(a, b) {
+		t.Errorf("Data drift must NOT match")
+	}
+	// StringData on the desired side folds into the effective data and must
+	// compare equal to a destination that already carries it under .Data.
+	desired := &corev1.Secret{Type: corev1.SecretTypeOpaque, StringData: map[string]string{"k": "v"}}
+	existing := &corev1.Secret{Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"k": []byte("v")}}
+	if !ContentMatches(existing, desired) {
+		t.Errorf("StringData(desired) vs folded Data(existing) must match (API server fold semantics)")
+	}
+	// nil guard.
+	if ContentMatches(nil, base()) || ContentMatches(base(), nil) {
+		t.Errorf("nil operand must never match")
+	}
+}
+
 // #7922: ApplyCopy orphans every write and writes an owned destination
 // even when its bytes already match.
 func TestApplyCopy_OrphansAndWritesOwnedDestination_7922(t *testing.T) {

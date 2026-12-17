@@ -2,8 +2,8 @@
 //
 // The step only observes the mesh the Cilium chart builds in every
 // region (meshstatus.Observe) and runs the cross-region work that waits
-// on it: the follower input sync, the shared-PG consumer hub Secrets and
-// the cnpg-pair gate flip once every region is fully meshed.
+// on it: the follower input sync, the replica-auth Secret copies and the
+// cnpg-pair gate flip once every region is fully meshed.
 //
 // Coverage:
 //   - happy path: 2 regions that declare each other as a peer
@@ -455,8 +455,8 @@ func defaultBootstrapKitSubstitute() map[string]any {
 }
 
 // newFakeKustomizationDynClient builds a fake dynamic client that knows
-// the Flux Kustomization GVR — plus the HelmRelease GVR, so the #5261
-// post-delivery stalled-HR scan can List flux-system HelmReleases against
+// the Flux Kustomization GVR — plus the HelmRelease GVR, so the follower-input
+// retry can List flux-system HelmReleases against
 // the same fake (an unregistered list GVR panics the dynamic fake) —
 // seeded with the given objects.
 func newFakeKustomizationDynClient(t *testing.T, objs ...runtime.Object) dynamic.Interface {
@@ -895,14 +895,6 @@ func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
 	h.clusterMeshRetryBudget = 20 * time.Second
 	h.clusterMeshAttemptTimeout = 5 * time.Second
-	// #5317: shrink the consumer-hub secret verify-retry backoff so the
-	// startup-kicked reconcile goroutine finishes within the test body.
-	// The default 3s×4 would keep the goroutine writing to t.TempDir()
-	// after the test returns, racing t.TempDir()'s RemoveAll cleanup
-	// ("directory not empty"). Same rationale as the clusterMeshRetry*
-	// overrides above.
-	h.consumerHubSyncVerifyBackoff = 20 * time.Millisecond
-	h.consumerHubSyncVerifyAttempts = 3
 
 	h.restoreFromStore()
 
@@ -2095,35 +2087,35 @@ func TestCopySecretAcrossClusters_SkipsUpdateWhenUnchanged(t *testing.T) {
 	}
 
 	// First copy creates the Secret (a Create, not an Update).
-	// #4878: the create path must report changed=true so the caller rolls the
-	// consumer that had booted against a divergent local password.
+	// The create path must report changed=true: the caller records the
+	// delivery, which restarts a follower release that stalled waiting for it.
 	changed, err := h.copySecretAcrossClusters(ctx, src, dst, sharedPGNamespace)
 	if err != nil {
 		t.Fatalf("first copy (create): %v", err)
 	}
 	if !changed {
-		t.Errorf("create path reported changed=false, want true — #4878 rollout-restart would never fire on a first-copy")
+		t.Errorf("create path reported changed=false, want true — the delivery of a first copy would never be recorded")
 	}
 	if updates != 0 {
 		t.Fatalf("create path issued %d Update(s), want 0", updates)
 	}
 
 	// Second copy with an IDENTICAL source must be a no-op — no Update, and
-	// #4878: changed=false so a steady-state heal pass never restart-thrashes.
+	// changed=false so a steady-state pass records no new delivery.
 	changed, err = h.copySecretAcrossClusters(ctx, src, dst, sharedPGNamespace)
 	if err != nil {
 		t.Fatalf("second copy (unchanged): %v", err)
 	}
 	if changed {
-		t.Errorf("unchanged re-copy reported changed=true, want false — #4878 rollout-restart would thrash the consumer every level-trigger pass")
+		t.Errorf("unchanged re-copy reported changed=true, want false — every level-trigger pass would record a new delivery")
 	}
 	if updates != 0 {
 		t.Errorf("unchanged re-copy issued %d Update(s), want 0 — write-elision regressed (a heal pass would churn the apiserver every interval)", updates)
 	}
 
 	// Now drift the source — the next copy MUST write (exactly one Update)
-	// so a genuine heal still lands, and #4878: changed=true so the consumer
-	// gets rolled onto the corrected credential.
+	// so a genuine heal still lands, and changed=true so the new bytes are
+	// recorded as a delivery.
 	drifted := src.DeepCopy()
 	drifted.Data["tls.crt"] = []byte("CRT-2-HEALED")
 	changed, err = h.copySecretAcrossClusters(ctx, drifted, dst, sharedPGNamespace)
@@ -2131,7 +2123,7 @@ func TestCopySecretAcrossClusters_SkipsUpdateWhenUnchanged(t *testing.T) {
 		t.Fatalf("third copy (drifted): %v", err)
 	}
 	if !changed {
-		t.Errorf("drifted re-copy reported changed=false, want true — #4878 rollout-restart would never fire on a genuine password rotation")
+		t.Errorf("drifted re-copy reported changed=false, want true — a genuine rotation would never be recorded as a delivery")
 	}
 	if updates != 1 {
 		t.Errorf("drifted re-copy issued %d Update(s), want exactly 1 — the heal Update never fired", updates)
@@ -2145,40 +2137,101 @@ func TestCopySecretAcrossClusters_SkipsUpdateWhenUnchanged(t *testing.T) {
 	}
 }
 
-// TestSecretContentMatches covers the StringData/Type-aware comparison the
-// write-elision relies on, including the apiserver's StringData→Data fold.
-func TestSecretContentMatches(t *testing.T) {
-	base := func() *corev1.Secret {
-		return &corev1.Secret{
-			Type: corev1.SecretTypeTLS,
-			Data: map[string][]byte{"tls.crt": []byte("A"), "tls.key": []byte("B")},
+// TestReplicaAuthCopyRecordsFollowerDelivery: the replication Secrets of the
+// database-pair switch are the one follower input the API still copies, so
+// the copy records its delivery for the follower heal
+// (crossregion.HealReleases reads it to restart a release that stalled
+// waiting for the Secret). A Create or a changed Update records the pass's
+// start under the replica's region key and the Secret's "<namespace>/<name>";
+// a replica that already holds the bytes records nothing.
+func TestReplicaAuthCopyRecordsFollowerDelivery(t *testing.T) {
+	ctx := context.Background()
+	kinds := []struct {
+		name      string
+		namespace string
+		secrets   []string
+		sync      func(h *Handler, dep *Deployment, slots []regionSlot) bool
+	}{
+		{"cnpg-pair", cnpgPairNamespace, cnpgPairReplicaAuthSecrets, func(h *Handler, dep *Deployment, slots []regionSlot) bool {
+			return h.syncCNPGPairReplicaAuthSecrets(ctx, dep, slots)
+		}},
+		{"shared-pg", sharedPGNamespace, sharedPGReplicaAuthSecrets, func(h *Handler, dep *Deployment, slots []regionSlot) bool {
+			return h.syncSharedPGReplicaAuthSecrets(ctx, dep, slots)
+		}},
+	}
+	seed := func(t *testing.T, cs *kfake.Clientset, namespace, name, payload string) {
+		t.Helper()
+		if _, err := cs.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Type:       corev1.SecretTypeOpaque,
+			Data:       map[string][]byte{"tls.crt": []byte(payload + "-crt")},
+		}, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("seed Secret %s/%s: %v", namespace, name, err)
 		}
 	}
-	if !secretContentMatches(base(), base()) {
-		t.Errorf("identical Secrets must match")
-	}
-	// Type drift → no match.
-	a, b := base(), base()
-	b.Type = corev1.SecretTypeOpaque
-	if secretContentMatches(a, b) {
-		t.Errorf("Type drift must NOT match")
-	}
-	// Data drift → no match.
-	a, b = base(), base()
-	b.Data["tls.crt"] = []byte("Z")
-	if secretContentMatches(a, b) {
-		t.Errorf("Data drift must NOT match")
-	}
-	// StringData on the desired side folds into the effective data and must
-	// compare equal to a destination that already carries it under .Data.
-	desired := &corev1.Secret{Type: corev1.SecretTypeOpaque, StringData: map[string]string{"k": "v"}}
-	existing := &corev1.Secret{Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"k": []byte("v")}}
-	if !secretContentMatches(existing, desired) {
-		t.Errorf("StringData(desired) vs folded Data(existing) must match (apiserver fold semantics)")
-	}
-	// nil guard.
-	if secretContentMatches(nil, base()) || secretContentMatches(base(), nil) {
-		t.Errorf("nil operand must never match")
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			primary := kfake.NewSimpleClientset()
+			empty := kfake.NewSimpleClientset()
+			same := kfake.NewSimpleClientset()
+			drifted := kfake.NewSimpleClientset()
+			for _, name := range k.secrets {
+				seed(t, primary, k.namespace, name, "A")
+				seed(t, same, k.namespace, name, "A")
+				payload := "A"
+				if name == k.secrets[0] {
+					payload = "B"
+				}
+				seed(t, drifted, k.namespace, name, payload)
+			}
+			h := &Handler{log: silentLogger()}
+			dep := &Deployment{ID: "dep-delivery"}
+			slots := []regionSlot{
+				{key: "", clientset: primary},
+				{key: "region-empty", clientset: empty},
+				{key: "region-same", clientset: same},
+				{key: "region-drifted", clientset: drifted},
+			}
+			before := time.Now().UTC()
+			if !k.sync(h, dep, slots) {
+				t.Fatalf("%s sync refused with every source present", k.name)
+			}
+			after := time.Now().UTC()
+			recorded := func(region, secret string) time.Time {
+				return h.followerDeliveries.At(dep.ID, region, secret)
+			}
+			wantPassStart := func(region, secret string) {
+				t.Helper()
+				at := recorded(region, secret)
+				if at.IsZero() || at.Before(before) || at.After(after) {
+					t.Errorf("delivery of %q to %s = %v, want the pass's start within [%v, %v]", secret, region, at, before, after)
+				}
+			}
+			wantNone := func(region, secret string) {
+				t.Helper()
+				if at := recorded(region, secret); !at.IsZero() {
+					t.Errorf("delivery of %q to %s recorded at %v, want none: nothing was written there", secret, region, at)
+				}
+			}
+
+			wantPassStart("region-empty", "")
+			for _, name := range k.secrets {
+				wantPassStart("region-empty", k.namespace+"/"+name)
+			}
+			wantNone("region-same", "")
+			for _, name := range k.secrets {
+				wantNone("region-same", k.namespace+"/"+name)
+			}
+			wantPassStart("region-drifted", "")
+			wantPassStart("region-drifted", k.namespace+"/"+k.secrets[0])
+			for _, name := range k.secrets[1:] {
+				wantNone("region-drifted", k.namespace+"/"+name)
+			}
+			wantNone("", "")
+			if first, last := recorded("region-empty", ""), recorded("region-drifted", ""); !first.Equal(last) {
+				t.Errorf("one pass recorded two start times (%v, %v), want one", first, last)
+			}
+		})
 	}
 }
 
@@ -2311,8 +2364,6 @@ func TestRunClusterMeshSteadyStateHeal_StopsImmediatelyWhenNotReady(t *testing.T
 	}
 }
 
-// ── #3629: cross-region consumer HUB Secret sync ────────────────────────
-
 // getSharedDataSecret reads a Secret from the shared-data namespace of a fake
 // clientset, returning (nil, false) when absent.
 func getSharedDataSecret(t *testing.T, cs kubernetes.Interface, name string) (*corev1.Secret, bool) {
@@ -2327,396 +2378,10 @@ func getSharedDataSecret(t *testing.T, cs kubernetes.Interface, name string) (*c
 	return s, true
 }
 
-// seedHubSecret creates a consumer hub Secret in shared-data on the given
-// clientset with the supplied host + password (mirrors what bp-postgres
-// role-secrets.yaml renders). Carries the reflector-auto annotations so the
-// copy is byte-identical to production.
-func seedHubSecret(t *testing.T, cs kubernetes.Interface, name, host, password string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: sharedPGNamespace},
-	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("create shared-data namespace: %v", err)
-	}
-	if _, err := cs.CoreV1().Secrets(sharedPGNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: sharedPGNamespace,
-			Annotations: map[string]string{
-				"reflector.v1.k8s.emberstack.com/reflection-allowed":      "true",
-				"reflector.v1.k8s.emberstack.com/reflection-auto-enabled": "true",
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"host":     []byte(host),
-			"password": []byte(password),
-			"uri":      []byte("postgresql://owner:" + password + "@" + host + ":5432/db"),
-		},
-	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("create hub Secret %s: %v", name, err)
-	}
-}
-
-// seedMangledHubSecret creates a vc-mgmt MANGLED hub Secret (role-secrets.yaml
-// Pass 4, #3878) in shared-data — same shape as seedHubSecret but carrying the
-// `reflection-auto-namespaces: mgmt` annotation the mangled copy uses to
-// auto-push into the vCluster host namespace `mgmt` (#4158).
-func seedMangledHubSecret(t *testing.T, cs kubernetes.Interface, name, host, password string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: sharedPGNamespace},
-	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("create shared-data namespace: %v", err)
-	}
-	if _, err := cs.CoreV1().Secrets(sharedPGNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: sharedPGNamespace,
-			Annotations: map[string]string{
-				"reflector.v1.k8s.emberstack.com/reflection-allowed":            "true",
-				"reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces": "mgmt",
-				"reflector.v1.k8s.emberstack.com/reflection-auto-enabled":       "true",
-				"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces":    "mgmt",
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"host":     []byte(host),
-			"password": []byte(password),
-			"uri":      []byte("postgresql://owner:" + password + "@" + host + ":5432/db"),
-		},
-	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("create mangled hub Secret %s: %v", name, err)
-	}
-}
-
-// TestSyncSharedPGConsumerHubSecrets covers the #3629 best-effort cross-region
-// consumer-hub Secret sync: (1) a `-mesh-rw` source propagates to the replica
-// (correct host + password, overwriting the replica's divergent copy); (2) a
-// region-local `-rw` source is DEFERRED (not pushed — it would NXDOMAIN on the
-// replica); (3) a missing source is skipped (consumer unconfigured); (4)
-// single-region is a no-op.
-func TestSyncSharedPGConsumerHubSecrets(t *testing.T) {
-	h := &Handler{log: silentLogger()}
-	dep := &Deployment{ID: "dep-3629"}
-
-	t.Run("mesh-rw-source-propagates-to-replica", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		replicaCS := kfake.NewSimpleClientset()
-		// Primary hub carries the topology-aware -mesh-rw host + the
-		// AUTHORITATIVE region-A password.
-		seedHubSecret(t, primaryCS, "grafana-database-env",
-			"shared-pg-b-mesh-rw.shared-data.svc.cluster.local", "E5WJ-region-A-pw")
-		// Replica starts with the DIVERGENT singleton-phase copy (region-local
-		// host + its OWN random password) — the exact hw147 region-B defect.
-		seedHubSecret(t, replicaCS, "grafana-database-env",
-			"shared-pg-b-rw.shared-data.svc.cluster.local", "RXq1-region-B-pw")
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-
-		got, ok := getSharedDataSecret(t, replicaCS, "grafana-database-env")
-		if !ok {
-			t.Fatalf("replica hub Secret missing after sync")
-		}
-		if h := string(got.Data["host"]); h != "shared-pg-b-mesh-rw.shared-data.svc.cluster.local" {
-			t.Errorf("replica host = %q, want the -mesh-rw host (region-local -rw would NXDOMAIN)", h)
-		}
-		if p := string(got.Data["password"]); p != "E5WJ-region-A-pw" {
-			t.Errorf("replica password = %q, want the authoritative region-A password (the replica's catalog has region-A's role pw)", p)
-		}
-		// The reflector-auto annotations carry over so the replica's reflector
-		// re-pushes the corrected Secret into the consumer namespace.
-		if got.Annotations["reflector.v1.k8s.emberstack.com/reflection-auto-enabled"] != "true" {
-			t.Errorf("replica hub Secret lost the reflection-auto annotation — consumer ns would not get the corrected copy")
-		}
-	})
-
-	t.Run("region-local-rw-source-is-deferred", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		replicaCS := kfake.NewSimpleClientset()
-		// Primary hub still carries the SINGLETON -rw host (region-A has not
-		// reconciled crossRegion=true yet) — must NOT be pushed.
-		seedHubSecret(t, primaryCS, "grafana-database-env",
-			"shared-pg-b-rw.shared-data.svc.cluster.local", "pw-A")
-		// Replica has its own divergent copy; it must be left UNTOUCHED.
-		seedHubSecret(t, replicaCS, "grafana-database-env",
-			"shared-pg-b-rw.shared-data.svc.cluster.local", "pw-B-stale")
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-
-		got, _ := getSharedDataSecret(t, replicaCS, "grafana-database-env")
-		if p := string(got.Data["password"]); p != "pw-B-stale" {
-			t.Errorf("replica password = %q, want it UNCHANGED (pw-B-stale) — a -rw source must be deferred, not pushed", p)
-		}
-	})
-
-	t.Run("missing-source-is-skipped", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset() // no hub Secrets at all
-		replicaCS := kfake.NewSimpleClientset()
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		// Must not panic / error — best-effort skip of every unconfigured
-		// consumer.
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-		if _, ok := getSharedDataSecret(t, replicaCS, "grafana-database-env"); ok {
-			t.Errorf("replica unexpectedly gained a hub Secret from an empty primary")
-		}
-	})
-
-	t.Run("single-region-is-noop", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, "grafana-database-env",
-			"shared-pg-b-rw.shared-data.svc.cluster.local", "pw")
-		// len(slots) == 1 → no replica → must return immediately, no panic.
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}})
-	})
-
-	// #4158: the vc-mgmt MANGLED hub copies (rendered primary-side only by
-	// role-secrets.yaml Pass 4 for the 4 in-vc-mgmt consumers) must cross the
-	// mesh too — otherwise region-B's mgmt-vCluster keycloak (and gitea/harbor/
-	// grafana) wedge at `FailedMount … secret "<…>-x-<ns>-x-mgmt-vcluster" not
-	// found`. The copy must carry the `reflection-auto-namespaces: mgmt`
-	// annotation through so the replica's own reflector re-pushes it into the
-	// replica's `mgmt` namespace (the object the in-vc pod actually mounts).
-	t.Run("mangled-vc-mgmt-copies-propagate-to-replica-with-mgmt-autoreflect", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		replicaCS := kfake.NewSimpleClientset()
-		// Seed all four mangled vc-mgmt hub copies on the primary, carrying the
-		// `-mesh-rw` host (readiness gate) + the `mgmt` auto-reflect annotation.
-		mangled := []string{
-			"keycloak-database-secret-x-keycloak-x-mgmt-vcluster",
-			"gitea-database-secret-x-gitea-x-mgmt-vcluster",
-			"harbor-database-secret-x-harbor-x-mgmt-vcluster",
-			"grafana-database-env-x-grafana-x-mgmt-vcluster",
-		}
-		for _, name := range mangled {
-			seedMangledHubSecret(t, primaryCS, name,
-				"shared-pg-mesh-rw.shared-data.svc.cluster.local", "region-A-pw")
-		}
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-
-		for _, name := range mangled {
-			got, ok := getSharedDataSecret(t, replicaCS, name)
-			if !ok {
-				t.Fatalf("replica missing mangled vc-mgmt hub Secret %q after sync — region-B mgmt-vCluster pod would FailedMount", name)
-			}
-			if p := string(got.Data["password"]); p != "region-A-pw" {
-				t.Errorf("%s: replica password = %q, want the authoritative region-A password", name, p)
-			}
-			// The `mgmt` auto-namespace annotation MUST carry over so the
-			// replica's reflector re-pushes the mangled object into `mgmt`.
-			if ns := got.Annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"]; ns != "mgmt" {
-				t.Errorf("%s: replica lost reflection-auto-namespaces=mgmt (got %q) — the in-vc pod's host Secret would never materialise in region-B", name, ns)
-			}
-		}
-	})
-}
-
-// ── CLD-168: one writer per hub Secret — the copy stops where External Secrets owns ──
-
-// esoOwnHubSecret makes an existing hub Secret what External Secrets v0.10.7 leaves on an
-// Owner target: its controller ownerReference, created-by label, data-hash and password.
-func esoOwnHubSecret(t *testing.T, cs kubernetes.Interface, name, password string) {
-	t.Helper()
-	ctx := context.Background()
-	s, err := cs.CoreV1().Secrets(sharedPGNamespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("get hub Secret %s to own it: %v", name, err)
-	}
-	controller := true
-	s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "external-secrets.io/v1beta1", Kind: "ExternalSecret", Name: name, UID: "uid-es", Controller: &controller}}
-	s.Labels = map[string]string{"reconcile.external-secrets.io/created-by": "hash-of-" + name}
-	s.Annotations["reconcile.external-secrets.io/data-hash"] = "data-hash-" + password
-	s.Data["password"] = []byte(password)
-	if _, err := cs.CoreV1().Secrets(sharedPGNamespace).Update(ctx, s, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("own hub Secret %s: %v", name, err)
-	}
-}
-
-// secretWrites counts the write actions on Secrets a fake clientset recorded.
-func secretWrites(cs *kfake.Clientset) int {
-	n := 0
-	for _, a := range cs.Actions() {
-		if a.GetResource().Resource == "secrets" && (a.GetVerb() == "create" || a.GetVerb() == "update" || a.GetVerb() == "patch" || a.GetVerb() == "delete") {
-			n++
-		}
-	}
-	return n
-}
-
-// assertESOOwned fails unless the hub Secret still carries the operator's owner and password.
-func assertESOOwned(t *testing.T, cs kubernetes.Interface, name, password string) {
-	t.Helper()
-	got, ok := getSharedDataSecret(t, cs, name)
-	if !ok {
-		t.Fatalf("%s: the ExternalSecret-owned Secret is gone — the copy must never delete an object the operator owns", name)
-	}
-	if len(got.OwnerReferences) != 1 || got.OwnerReferences[0].Kind != "ExternalSecret" {
-		t.Errorf("%s: ownerReferences = %v, want the ExternalSecret's still there — the copy orphaned an object the operator owns", name, got.OwnerReferences)
-	}
-	if p := string(got.Data["password"]); p != password {
-		t.Errorf("%s: password = %q, want the operator's %q — the copy overwrote an object the operator owns", name, p, password)
-	}
-}
-
-// TestSyncSharedPGConsumerHubSecrets_OneWriterPerSecret_CLD168 walks the states
-// a roll-out of SEC-231 passes through. Plain in every region → copied exactly
-// as before (TestSyncSharedPGConsumerHubSecrets, unchanged, proves it). Owned in
-// every region → the copy writes nothing. Mixed, owned on
-// the primary only → copied nowhere: the replica's plain Secret keeps the last
-// copied bytes and has no writer until its own ExternalSecret adopts it. Mixed,
-// owned on one replica only → that replica is left to its operator and a
-// replica still plain gets the copy. And the operator taking a replica's Secret
-// over between the copy's read and its write is never overwritten.
-func TestSyncSharedPGConsumerHubSecrets_OneWriterPerSecret_CLD168(t *testing.T) {
-	const name = "keycloak-database-secret"
-	const mangled = "keycloak-database-secret-x-keycloak-x-mgmt-vcluster"
-	const meshRW = "shared-pg-mesh-rw.shared-data.svc.cluster.local"
-	const esoV1beta1 = "external-secrets.io/v1beta1"
-	newHandler := func() *Handler {
-		return &Handler{log: silentLogger(), consumerHubSyncVerifyAttempts: 3, consumerHubSyncVerifyBackoff: time.Millisecond}
-	}
-
-	t.Run("owned-in-both-regions-is-not-written", func(t *testing.T) {
-		h, dep := newHandler(), &Deployment{ID: "dep-cld168-both"}
-		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-		for _, n := range []string{name, mangled} {
-			seedHubSecret(t, primaryCS, n, meshRW, "seed")
-			esoOwnHubSecret(t, primaryCS, n, "region-A-eso")
-			seedHubSecret(t, replicaCS, n, meshRW, "seed")
-			esoOwnHubSecret(t, replicaCS, n, "region-B-eso")
-		}
-		replicaCS.ClearActions()
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
-		if w := secretWrites(replicaCS); w != 0 {
-			t.Errorf("the copy wrote %d time(s) to replica Secrets that External Secrets owns in both regions; want 0 (one writer: the operator)", w)
-		}
-		for _, n := range []string{name, mangled} {
-			assertESOOwned(t, replicaCS, n, "region-B-eso")
-		}
-		if hasClusterMeshEvent(dep, "info", "synced") {
-			t.Errorf("Secrets the operator owns were reported synced by the copy; events:\n%s", dumpClusterMeshEvents(dep))
-		}
-	})
-
-	t.Run("owned-on-primary-only-copies-nothing", func(t *testing.T) {
-		h, dep := newHandler(), &Deployment{ID: "dep-cld168-primary-only"}
-		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, name, meshRW, "seed")
-		esoOwnHubSecret(t, primaryCS, name, "region-A-eso")
-		// The replica still holds the plain copy of an earlier pass.
-		seedHubSecret(t, replicaCS, name, meshRW, "last-copied")
-		replicaCS.ClearActions()
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
-		if w := secretWrites(replicaCS); w != 0 {
-			t.Errorf("the copy wrote %d time(s) from a primary Secret External Secrets owns; want 0 (the operator carries the value to the peers)", w)
-		}
-		got, ok := getSharedDataSecret(t, replicaCS, name)
-		if !ok || string(got.Data["password"]) != "last-copied" || len(got.OwnerReferences) != 0 {
-			t.Errorf("the replica's plain Secret must keep the last copied bytes untouched until its own ExternalSecret adopts it; got present=%v", ok)
-		}
-	})
-
-	t.Run("owned-on-one-replica-only-leaves-it-to-the-operator", func(t *testing.T) {
-		h, dep := newHandler(), &Deployment{ID: "dep-cld168-replica-only"}
-		primaryCS, ownedCS, plainCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, name, meshRW, "region-A-pw")
-		seedHubSecret(t, ownedCS, name, meshRW, "seed")
-		esoOwnHubSecret(t, ownedCS, name, "region-B-eso")
-		seedHubSecret(t, plainCS, name, "shared-pg-rw.shared-data.svc.cluster.local", "region-C-stale")
-		ownedCS.ClearActions()
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{
-			{key: "", clientset: primaryCS}, {key: "secondary", clientset: ownedCS}, {key: "tertiary", clientset: plainCS}})
-		if w := secretWrites(ownedCS); w != 0 {
-			t.Errorf("the copy wrote %d time(s) to a replica Secret External Secrets owns; want 0", w)
-		}
-		assertESOOwned(t, ownedCS, name, "region-B-eso")
-		got, ok := getSharedDataSecret(t, plainCS, name)
-		if !ok || string(got.Data["password"]) != "region-A-pw" {
-			t.Errorf("a replica whose Secret is still plain must still get the primary's copy; got present=%v", ok)
-		}
-		if hasClusterMeshEvent(dep, "info", "synced") {
-			t.Errorf("a Secret the copy did not deliver to every replica was reported synced; events:\n%s", dumpClusterMeshEvents(dep))
-		}
-	})
-
-	t.Run("operator-takeover-between-read-and-write-is-not-overwritten", func(t *testing.T) {
-		h, dep := newHandler(), &Deployment{ID: "dep-cld168-race"}
-		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, name, meshRW, "region-A-pw")
-		seedHubSecret(t, replicaCS, name, meshRW, "region-B-stale")
-		gvr := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
-		updates := 0
-		replicaCS.PrependReactor("update", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
-			updates++
-			if updates > 1 {
-				return false, nil, nil
-			}
-			// The operator adopts the Secret after the copy read it: its write
-			// lands first, so the copy's Update carries a stale resourceVersion.
-			obj, err := replicaCS.Tracker().Get(gvr, sharedPGNamespace, name)
-			if err != nil {
-				t.Fatalf("tracker get: %v", err)
-			}
-			s := obj.(*corev1.Secret).DeepCopy()
-			controller := true
-			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: esoV1beta1, Kind: "ExternalSecret", Name: name, UID: "uid-es", Controller: &controller}}
-			s.Data["password"] = []byte("region-B-eso")
-			if err := replicaCS.Tracker().Update(gvr, s, sharedPGNamespace); err != nil {
-				t.Fatalf("tracker update: %v", err)
-			}
-			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, name, fmt.Errorf("the object has been modified"))
-		})
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
-		if updates != 1 {
-			t.Errorf("the copy sent %d Update(s); want exactly the one that lost the race, and none after it read the operator's ownerReference", updates)
-		}
-		assertESOOwned(t, replicaCS, name, "region-B-eso")
-	})
-
-	t.Run("operator-creating-it-during-the-copy-is-not-overwritten", func(t *testing.T) {
-		h, dep := newHandler(), &Deployment{ID: "dep-cld168-create-race"}
-		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, name, meshRW, "region-A-pw")
-		replicaCS.PrependReactor("create", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
-			// The operator's Secret lands after the copy's Get found none, so the
-			// Create loses the race and the copy re-reads it.
-			s := action.(ktesting.CreateAction).GetObject().(*corev1.Secret).DeepCopy()
-			controller := true
-			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: esoV1beta1, Kind: "ExternalSecret", Name: name, UID: "uid-es", Controller: &controller}}
-			s.Data = map[string][]byte{"password": []byte("region-B-eso")}
-			if err := replicaCS.Tracker().Add(s); err != nil {
-				t.Fatalf("tracker add: %v", err)
-			}
-			return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: "secrets"}, name)
-		})
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
-		assertESOOwned(t, replicaCS, name, "region-B-eso")
-	})
-}
-
-// ── #5261 — cascade force-reconciles replica HRs stalled pre-delivery ──
+// ── flux-system HelmRelease fixtures ──
 
 // buildTestHelmRelease returns a flux-system HelmRelease (the unstructured
-// shape the #5261 stalled-HR scan reads) carrying the given status conditions.
+// shape the follower-input retry reads) carrying the given status conditions.
 func buildTestHelmRelease(name string, conds ...map[string]any) *unstructured.Unstructured {
 	condList := make([]any, 0, len(conds))
 	for _, c := range conds {
@@ -2753,610 +2418,6 @@ func getFluxSystemHelmRelease(t *testing.T, dyn dynamic.Interface, name string) 
 		t.Fatalf("Get HelmRelease %s: %v", name, err)
 	}
 	return hr
-}
-
-// TestForceReconcileStalledReplicaHelmReleases covers the #5261 close-the-loop
-// step (hw277 live evidence): replica-region SSO HRs exhaust their install
-// retries BEFORE the post-Phase-1 mesh cascade delivers the hub Secrets
-// (bp-keycloak Stalled=True at 13:26Z+2 attempts, keycloak-database-secret
-// only at 15:13Z), and Flux never retries a Stalled HR on its own — so after
-// the hub-secret delivery the cascade must force-reconcile exactly the HRs
-// whose failure PREDATES the delivery: (1) a pre-delivery stalled HR is
-// kicked with matching requestedAt+forceAt tokens (forceAt is what makes
-// helm-controller retry an exhausted install); (2) a healthy HR is untouched;
-// (3) an HR that failed AFTER the delivery is untouched (a genuine defect,
-// not a missing-input strand — kicking it would mask it and thrash retries);
-// (4) a wedged HR whose age cannot be proven is untouched; (5) a per-HR kick
-// failure is non-fatal and the scan continues to the next HR.
-func TestForceReconcileStalledReplicaHelmReleases(t *testing.T) {
-	h := &Handler{log: silentLogger()}
-	dep := &Deployment{ID: "dep-5261"}
-	syncRef := time.Now().UTC()
-	const kcPath = "kc-replica-5261"
-	slot := &regionSlot{key: "secondary", kubeconfigPath: kcPath}
-
-	install := func(t *testing.T, dyn dynamic.Interface) {
-		t.Helper()
-		restore := installClusterMeshDynamicClientFactory(map[string]dynamic.Interface{kcPath: dyn})
-		t.Cleanup(restore)
-	}
-	annotationsOf := func(t *testing.T, dyn dynamic.Interface, name string) map[string]string {
-		t.Helper()
-		return getFluxSystemHelmRelease(t, dyn, name).GetAnnotations()
-	}
-
-	t.Run("stalled-HR-predating-sync-gets-kicked", func(t *testing.T) {
-		// The exact hw277 shape: install retries exhausted (`Failed to install
-		// after 2 attempt(s)`) ~107min before the cascade delivered the secret.
-		dyn := newFakeKustomizationDynClient(t, buildTestHelmRelease("bp-keycloak",
-			hrCondition("Ready", "False", "InstallFailed", syncRef.Add(-107*time.Minute)),
-			hrCondition("Stalled", "True", "RetriesExceeded", syncRef.Add(-107*time.Minute)),
-		))
-		install(t, dyn)
-		h.forceReconcileStalledReplicaHelmReleases(context.Background(), dep, slot, syncRef)
-		ann := annotationsOf(t, dyn, "bp-keycloak")
-		req, force := ann[fluxReconcileRequestedAtAnnotation], ann[fluxReconcileForceAtAnnotation]
-		if req == "" || force == "" {
-			t.Fatalf("pre-delivery stalled HR was not kicked (requestedAt=%q forceAt=%q) — Flux never retries a Stalled HR on its own, so the region-b SSO tier stays wedged (#5261)", req, force)
-		}
-		if req != force {
-			t.Errorf("requestedAt=%q != forceAt=%q — helm-controller only force-retries an exhausted install when both tokens MATCH", req, force)
-		}
-	})
-
-	t.Run("healthy-HR-untouched", func(t *testing.T) {
-		dyn := newFakeKustomizationDynClient(t, buildTestHelmRelease("bp-grafana",
-			hrCondition("Ready", "True", "InstallSucceeded", syncRef.Add(-3*time.Hour)),
-		))
-		install(t, dyn)
-		h.forceReconcileStalledReplicaHelmReleases(context.Background(), dep, slot, syncRef)
-		if ann := annotationsOf(t, dyn, "bp-grafana"); len(ann) != 0 {
-			t.Errorf("healthy HR gained annotations %v — a Ready release must never be force-reconciled", ann)
-		}
-	})
-
-	t.Run("HR-failing-after-sync-untouched", func(t *testing.T) {
-		// Failure stamped AFTER the hub-secret delivery — a genuine defect, not
-		// a missing-input strand. Kicking it would mask the defect and put the
-		// release on an endless force-retry treadmill.
-		dyn := newFakeKustomizationDynClient(t, buildTestHelmRelease("bp-newapi",
-			hrCondition("Ready", "False", "UpgradeFailed", syncRef.Add(10*time.Minute)),
-		))
-		install(t, dyn)
-		h.forceReconcileStalledReplicaHelmReleases(context.Background(), dep, slot, syncRef)
-		if ann := annotationsOf(t, dyn, "bp-newapi"); len(ann) != 0 {
-			t.Errorf("post-delivery failing HR gained annotations %v — only failures PREDATING the sync are missing-input strands (#5261)", ann)
-		}
-	})
-
-	t.Run("wedged-HR-without-transition-time-untouched", func(t *testing.T) {
-		// No parseable lastTransitionTime → the failure cannot be proven to
-		// predate the delivery → conservative skip.
-		dyn := newFakeKustomizationDynClient(t, buildTestHelmRelease("bp-oidc-gate",
-			hrCondition("Stalled", "True", "RetriesExceeded", time.Time{}),
-		))
-		install(t, dyn)
-		h.forceReconcileStalledReplicaHelmReleases(context.Background(), dep, slot, syncRef)
-		if ann := annotationsOf(t, dyn, "bp-oidc-gate"); len(ann) != 0 {
-			t.Errorf("wedged HR with unprovable failure age gained annotations %v — must be skipped conservatively", ann)
-		}
-	})
-
-	t.Run("kick-error-non-fatal-and-continues", func(t *testing.T) {
-		dyn := newFakeKustomizationDynClient(t,
-			buildTestHelmRelease("bp-keycloak",
-				hrCondition("Ready", "False", "InstallFailed", syncRef.Add(-time.Hour)),
-				hrCondition("Stalled", "True", "RetriesExceeded", syncRef.Add(-time.Hour)),
-			),
-			buildTestHelmRelease("bp-gitea",
-				hrCondition("Ready", "False", "DependencyNotReady", syncRef.Add(-time.Hour)),
-			),
-		)
-		fd := dyn.(*dynamicfake.FakeDynamicClient)
-		fd.PrependReactor("patch", "helmreleases", func(action ktesting.Action) (bool, runtime.Object, error) {
-			if pa, ok := action.(ktesting.PatchAction); ok && pa.GetName() == "bp-keycloak" {
-				return true, nil, fmt.Errorf("injected patch failure")
-			}
-			return false, nil, nil
-		})
-		install(t, dyn)
-		// Must neither panic nor abort — the failed kick is logged (best-effort,
-		// matching the #4878 consumer rollout-restart idiom) and the scan
-		// continues to the remaining HRs.
-		h.forceReconcileStalledReplicaHelmReleases(context.Background(), dep, slot, syncRef)
-		if ann := annotationsOf(t, dyn, "bp-gitea"); ann[fluxReconcileRequestedAtAnnotation] == "" {
-			t.Errorf("kick failure on bp-keycloak stopped the scan — bp-gitea was never kicked (best-effort continue broke)")
-		}
-	})
-}
-
-// TestSyncSharedPGConsumerHubSecrets_KicksStalledHRsOnDeliveryPassOnly wires
-// the #5261 step through its real caller: the force-reconcile fires on the
-// pass that actually DELIVERS hub bytes to the replica (copy changed=true)
-// and NOT on a steady-state re-check pass (bytes already match) — the
-// #3241/#3583 no-thrash contract for the ~2-min level-trigger re-runs.
-func TestSyncSharedPGConsumerHubSecrets_KicksStalledHRsOnDeliveryPassOnly(t *testing.T) {
-	h := &Handler{log: silentLogger()}
-	dep := &Deployment{ID: "dep-5261-sync"}
-	const kcPath = "kc-replica-5261-sync"
-
-	primaryCS := kfake.NewSimpleClientset()
-	replicaCS := kfake.NewSimpleClientset()
-	// Region-A's authoritative hub (topology-aware -mesh-rw host) — the
-	// replica has NO copy yet, so pass 1 is the delivery pass.
-	seedHubSecret(t, primaryCS, "keycloak-database-secret",
-		"shared-pg-mesh-rw.shared-data.svc.cluster.local", "region-A-pw")
-
-	// bp-keycloak stalled long before the delivery (the hw277 wedge).
-	stalledSince := time.Now().UTC().Add(-2 * time.Hour)
-	dyn := newFakeKustomizationDynClient(t, buildTestHelmRelease("bp-keycloak",
-		hrCondition("Ready", "False", "InstallFailed", stalledSince),
-		hrCondition("Stalled", "True", "RetriesExceeded", stalledSince),
-	))
-	restore := installClusterMeshDynamicClientFactory(map[string]dynamic.Interface{kcPath: dyn})
-	defer restore()
-
-	slots := []regionSlot{
-		{key: "", clientset: primaryCS},
-		{key: "secondary", clientset: replicaCS, kubeconfigPath: kcPath},
-	}
-
-	// Pass 1 — DELIVERY: the replica gains the hub Secret → the pre-delivery
-	// stalled HR must be force-reconciled in the same pass.
-	h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-	ann := getFluxSystemHelmRelease(t, dyn, "bp-keycloak").GetAnnotations()
-	if ann[fluxReconcileRequestedAtAnnotation] == "" || ann[fluxReconcileForceAtAnnotation] == "" {
-		t.Fatalf("delivery pass did not kick the pre-delivery stalled HR (annotations=%v) — the hw277 wedge would persist (#5261)", ann)
-	}
-
-	// Simulate helm-controller consuming the kick: wipe the annotations.
-	hr := getFluxSystemHelmRelease(t, dyn, "bp-keycloak")
-	unstructured.RemoveNestedField(hr.Object, "metadata", "annotations")
-	if _, err := dyn.Resource(helmReleaseGVR).Namespace(fluxSystemNamespace).
-		Update(context.Background(), hr, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("reset HR annotations: %v", err)
-	}
-
-	// Pass 2 — STEADY STATE: replica bytes already match → no delivery → no
-	// kick, even though the HR still reads as stalled-before-now. Without the
-	// delivery gate this would re-kick on every ~2-min pass (retry treadmill).
-	h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-	ann = getFluxSystemHelmRelease(t, dyn, "bp-keycloak").GetAnnotations()
-	if ann[fluxReconcileRequestedAtAnnotation] != "" || ann[fluxReconcileForceAtAnnotation] != "" {
-		t.Errorf("steady-state pass (no byte change) re-kicked the HR (annotations=%v) — the #5261 anti-thrash gate broke", ann)
-	}
-}
-
-// ── #5317 — verify-and-retry: read-back before counting a Secret synced ──
-
-// TestSyncSharedPGConsumerHubSecrets_VerifyAndRetry locks in the #5317 fix for
-// the hw283 wedge (dep 101cd122d394af22): the consumer-hub sync logged
-// `synced 13` off the OPTIMISTIC copySecretAcrossClusters accept while
-// region-b's shared-data held ZERO consumer secrets — the replica's bp-postgres
-// flux Kustomization GC'd the not-yet-flux-owned Secret straight back out of
-// shared-data — so keycloak-0 sat Init:0/1 for 78min on
-// `secret "keycloak-database-secret" not found` and the whole replica SSO/app
-// tier wedged, failing the 2-region prov (#5263's force-reconcile could not
-// cover it because the Secret was NEVER delivered). The sync must now READ THE
-// SECRET BACK after each write and (a) re-assert a write the apiserver accepted
-// but did not persist until it lands, (b) NEVER count / NEVER kick a Secret a
-// read-back cannot confirm present, (c) tally an HONEST count of only the
-// read-back-verified Secrets.
-func TestSyncSharedPGConsumerHubSecrets_VerifyAndRetry(t *testing.T) {
-	const secretName = "keycloak-database-secret"
-	const meshRWHost = "shared-pg-mesh-rw.shared-data.svc.cluster.local"
-
-	// noPersistCreateReactor returns a "create" reactor that ACCEPTS the write
-	// (as the apiserver does) but does NOT store the object when gc() is true —
-	// the region-b flux GC flap. When gc() returns false the reactor falls
-	// through so the fake's tracker persists the Secret normally.
-	noPersistCreateReactor := func(gc func() bool) ktesting.ReactionFunc {
-		return func(action ktesting.Action) (bool, runtime.Object, error) {
-			if action.GetNamespace() != sharedPGNamespace {
-				return false, nil, nil
-			}
-			if gc() {
-				return true, action.(ktesting.CreateAction).GetObject(), nil // accepted, not stored
-			}
-			return false, nil, nil // settle — let the tracker persist it
-		}
-	}
-
-	// (b) write-then-verify catches a silent no-op and RE-ASSERTS within one
-	// pass until the read-back confirms the Secret present.
-	t.Run("silent-no-op-then-lands-is-reasserted-within-one-pass", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		h := &Handler{
-			log:                           slog.New(slog.NewTextHandler(&logBuf, nil)),
-			consumerHubSyncVerifyAttempts: 6,
-			consumerHubSyncVerifyBackoff:  time.Millisecond,
-		}
-		dep := &Deployment{ID: "dep-5317-b"}
-
-		primaryCS := kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, secretName, meshRWHost, "region-A-pw")
-
-		replicaCS := kfake.NewSimpleClientset()
-		var creates int
-		replicaCS.PrependReactor("create", "secrets", noPersistCreateReactor(func() bool {
-			creates++
-			return creates <= 2 // first two writes are GC'd; the third settles
-		}))
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-
-		if creates < 3 {
-			t.Fatalf("create called %d times — the sync did not re-assert the Secret past the GC flap (want >=3, #5317)", creates)
-		}
-		got, ok := getSharedDataSecret(t, replicaCS, secretName)
-		if !ok {
-			t.Fatalf("replica Secret still absent after verify-retry — the GC-flap self-heal did not converge (#5317)")
-		}
-		if p := string(got.Data["password"]); p != "region-A-pw" {
-			t.Errorf("replica password = %q, want the authoritative region-A password", p)
-		}
-		if !hasClusterMeshEvent(dep, "info", "synced 1", secretName) {
-			t.Errorf("the landed Secret was not reported synced after read-back verify (honest count missing, #5317); events:\n%s", dumpClusterMeshEvents(dep))
-		}
-	})
-
-	// (b′) ANTI-THEATER: a write the apiserver accepts but that NEVER lands
-	// must NOT be counted synced and must NOT be emitted as delivered.
-	// Reverting to the optimistic count (append on copySecretAcrossClusters
-	// success, no read-back) makes this fail — that is the hw283 lie.
-	t.Run("silent-no-op-forever-is-never-counted", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		h := &Handler{
-			log:                           slog.New(slog.NewTextHandler(&logBuf, nil)),
-			consumerHubSyncVerifyAttempts: 3,
-			consumerHubSyncVerifyBackoff:  time.Millisecond,
-		}
-		dep := &Deployment{ID: "dep-5317-noop"}
-
-		primaryCS := kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, secretName, meshRWHost, "region-A-pw")
-
-		replicaCS := kfake.NewSimpleClientset()
-		replicaCS.PrependReactor("create", "secrets", noPersistCreateReactor(func() bool { return true }))
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-
-		if _, ok := getSharedDataSecret(t, replicaCS, secretName); ok {
-			t.Fatalf("replica Secret unexpectedly present — the reactor was supposed to model a permanent GC")
-		}
-		if strings.Contains(logBuf.String(), "consumer-hub Secrets synced") {
-			t.Errorf("sync logged a 'synced' success while the read-back found the Secret ABSENT on the replica — the #5317 verify was bypassed (the hw283 lie):\n%s", logBuf.String())
-		}
-		if hasClusterMeshEvent(dep, "info", "synced 1") {
-			t.Errorf("emitted a 'synced' progress event while region-b held zero consumer secrets — #5317 verify bypassed; events:\n%s", dumpClusterMeshEvents(dep))
-		}
-		if !strings.Contains(logBuf.String(), "write did NOT land") {
-			t.Errorf("expected the #5317 'write did NOT land' warning when the read-back found the Secret absent, got:\n%s", logBuf.String())
-		}
-	})
-
-	// (a) target-namespace-absent-at-first → the write errors and nothing is
-	// counted; once the replica's shared-data namespace materialises a later
-	// level-triggered pass lands + verifies the Secret.
-	t.Run("target-namespace-absent-at-first-then-lands-once-it-appears", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		h := &Handler{
-			log:                           slog.New(slog.NewTextHandler(&logBuf, nil)),
-			consumerHubSyncVerifyAttempts: 3,
-			consumerHubSyncVerifyBackoff:  time.Millisecond,
-		}
-		dep := &Deployment{ID: "dep-5317-a"}
-
-		primaryCS := kfake.NewSimpleClientset()
-		seedHubSecret(t, primaryCS, secretName, meshRWHost, "region-A-pw")
-
-		replicaCS := kfake.NewSimpleClientset()
-		var nsReady bool
-		replicaCS.PrependReactor("create", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
-			if action.GetNamespace() != sharedPGNamespace {
-				return false, nil, nil
-			}
-			if !nsReady {
-				// The replica's shared-data namespace does not exist yet — the
-				// apiserver rejects the Secret create with NotFound.
-				return true, nil, apierrors.NewNotFound(corev1.Resource("namespaces"), sharedPGNamespace)
-			}
-			return false, nil, nil
-		})
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-
-		// Pass 1 — namespace absent: every write errors → NOTHING synced, Secret absent.
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-		if _, ok := getSharedDataSecret(t, replicaCS, secretName); ok {
-			t.Fatalf("replica Secret present despite the target namespace being absent on pass 1")
-		}
-		if strings.Contains(logBuf.String(), "consumer-hub Secrets synced") {
-			t.Errorf("pass 1 claimed a Secret synced while the write errored (namespace absent):\n%s", logBuf.String())
-		}
-		if !strings.Contains(logBuf.String(), "copy to replica failed") {
-			t.Errorf("pass 1 did not surface the namespace-absent write failure:\n%s", logBuf.String())
-		}
-
-		// The replica's shared-data namespace materialises (its bp-postgres
-		// reconciles) → the next level-triggered pass lands + verifies the Secret.
-		nsReady = true
-		logBuf.Reset()
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-		got, ok := getSharedDataSecret(t, replicaCS, secretName)
-		if !ok {
-			t.Fatalf("replica Secret still absent after the namespace appeared — the level-triggered retry did not converge (#5317)")
-		}
-		if p := string(got.Data["password"]); p != "region-A-pw" {
-			t.Errorf("replica password = %q, want the authoritative region-A password", p)
-		}
-		if !hasClusterMeshEvent(dep, "info", "synced 1", secretName) {
-			t.Errorf("Secret was not reported synced after it landed on pass 2 (#5317); events:\n%s", dumpClusterMeshEvents(dep))
-		}
-	})
-
-	// (c) honest count: with TWO source Secrets where one lands and one is
-	// GC'd forever, the emitted count tallies ONLY the verified-present one.
-	t.Run("honest-count-tallies-only-verified-secrets", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		h := &Handler{
-			log:                           slog.New(slog.NewTextHandler(&logBuf, nil)),
-			consumerHubSyncVerifyAttempts: 3,
-			consumerHubSyncVerifyBackoff:  time.Millisecond,
-		}
-		dep := &Deployment{ID: "dep-5317-c"}
-
-		primaryCS := kfake.NewSimpleClientset()
-		// grafana lands; keycloak is GC'd forever on the replica.
-		seedHubSecret(t, primaryCS, "grafana-database-env", meshRWHost, "grafana-pw")
-		seedHubSecret(t, primaryCS, "keycloak-database-secret", meshRWHost, "keycloak-pw")
-
-		replicaCS := kfake.NewSimpleClientset()
-		replicaCS.PrependReactor("create", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
-			if action.GetNamespace() != sharedPGNamespace {
-				return false, nil, nil
-			}
-			if ca, ok := action.(ktesting.CreateAction); ok {
-				if s, ok := ca.GetObject().(*corev1.Secret); ok && s.Name == "keycloak-database-secret" {
-					return true, ca.GetObject(), nil // keycloak: accepted but GC'd
-				}
-			}
-			return false, nil, nil // grafana settles
-		})
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, slots)
-
-		if _, ok := getSharedDataSecret(t, replicaCS, "grafana-database-env"); !ok {
-			t.Fatalf("grafana Secret absent — the verified-present Secret did not land")
-		}
-		if _, ok := getSharedDataSecret(t, replicaCS, "keycloak-database-secret"); ok {
-			t.Fatalf("keycloak Secret present — the reactor was supposed to GC it forever")
-		}
-		// Honest count = 1, naming ONLY the landed Secret.
-		if !hasClusterMeshEvent(dep, "info", "synced 1", "grafana-database-env") {
-			t.Errorf("expected an honest 'synced 1 (grafana-database-env)' event; events:\n%s", dumpClusterMeshEvents(dep))
-		}
-		if hasClusterMeshEvent(dep, "info", "keycloak-database-secret") {
-			t.Errorf("emitted event named the un-landed keycloak Secret as synced — the count is not honest (#5317); events:\n%s", dumpClusterMeshEvents(dep))
-		}
-		if !strings.Contains(logBuf.String(), "write did NOT land") {
-			t.Errorf("expected the #5317 'write did NOT land' warning for the GC'd keycloak Secret, got:\n%s", logBuf.String())
-		}
-	})
-}
-
-// TestAutoEstablishClusterMesh_ConsumerHubSecretsSyncPreMesh locks in #5230:
-// the #3629 consumer-hub Secret sync must fire from the EARLY per-slot phase of
-// autoEstablishClusterMesh — clustermesh NOT required — not from behind the
-// countFullyMeshedRegions full-mesh gate inside enableCNPGPairAfterFullMesh.
-// Region B deliberately declares no peer, so the mesh is never full and the
-// cnpg-pair flip path is never reached; under the pre-#5230
-// wiring the replica's hub Secret therefore stayed divergent for the whole
-// mesh-establishment window (hw274: region-B harbor-core sat in
-// CreateContainerConfigError `secret "harbor-database-secret" not found` for
-// ≈22m37s on every fresh 2-region prov). The only prerequisites the sync
-// genuinely has: region-A's authoritative `-mesh-rw` hub Secret + a reachable
-// replica clientset — both present here.
-func TestAutoEstablishClusterMesh_ConsumerHubSecretsSyncPreMesh(t *testing.T) {
-	fx := newTestFixture(t, []bool{true, false})
-	restore := installClusterMeshClientFactory(fx.clients)
-	defer restore()
-	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
-	defer restoreDyn()
-
-	primaryCS := fx.clients[fx.primaryKubeconfigPath]
-	replicaCS := fx.clients[fx.secondaryKubeconfigPath]
-	// Region-A's hub is AUTHORITATIVE from first render on a fresh prov
-	// (topology-aware -mesh-rw host — the hw274 21:15:53 state).
-	seedHubSecret(t, primaryCS, "harbor-database-secret",
-		"shared-pg-mesh-rw.shared-data.svc.cluster.local", "region-A-authoritative-pw")
-	// Region-B carries its divergent singleton-phase copy (the defect state
-	// the sync must overwrite without waiting for the mesh).
-	seedHubSecret(t, replicaCS, "harbor-database-secret",
-		"shared-pg-rw.shared-data.svc.cluster.local", "region-B-divergent-pw")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	statuses, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep)
-	if err != nil {
-		t.Fatalf("AutoEstablishClusterMesh returned error: %v", err)
-	}
-
-	// Sanity: the mesh must NOT be full (region B declares no peer) —
-	// this is exactly the window in which the pre-#5230 wiring never synced.
-	if fullyMeshed := countFullyMeshedRegions(statuses); fullyMeshed == len(statuses) {
-		t.Fatalf("fixture invalid: mesh fully established (%d/%d) — the pre-mesh window this test locks in did not occur", fullyMeshed, len(statuses))
-	}
-	// Sanity: the cnpg-pair flip must not have landed either (the old call
-	// site's gate) — proves the sync observed below ran OUTSIDE the flip.
-	ks := getBootstrapKitKustomization(t, fx.dynClients[fx.secondaryKubeconfigPath])
-	substitute, _, _ := unstructured.NestedStringMap(ks.Object, "spec", "postBuild", "substitute")
-	if substitute[clusterMeshCNPGPairSubstituteKey] == "true" {
-		t.Fatalf("fixture invalid: SOVEREIGN_ENABLE_CNPG_PAIR flipped ON despite the mesh never establishing")
-	}
-
-	// THE #5230 ASSERTION: region-B's hub Secret already carries region-A's
-	// authoritative host + password — synced pre-mesh, on the very first pass.
-	got, ok := getSharedDataSecret(t, replicaCS, "harbor-database-secret")
-	if !ok {
-		t.Fatalf("replica hub Secret missing — pre-mesh consumer-hub sync did not run (#5230 regression: sync still gated behind the full-mesh flip)")
-	}
-	if h := string(got.Data["host"]); h != "shared-pg-mesh-rw.shared-data.svc.cluster.local" {
-		t.Errorf("replica host = %q, want the -mesh-rw host synced PRE-mesh (#5230)", h)
-	}
-	if p := string(got.Data["password"]); p != "region-A-authoritative-pw" {
-		t.Errorf("replica password = %q, want region-A's authoritative password synced PRE-mesh (#5230) — harbor-core would sit in CreateContainerConfigError until the full-mesh flip otherwise", p)
-	}
-}
-
-// TestReconcileSharedPGConsumerRestart locks in the #4878 RESIDUAL fix
-// (live-verified on hw232): the consumer rollout-restart must NOT fire the
-// instant the shared-data hub Secret changes — it must wait until the corrected
-// region-A credential has actually PROPAGATED into the CONSUMER's own namespace
-// (the emberstack reflector re-push). Firing early recreates the pod against the
-// STALE mounted Secret and it crashloops on `password authentication failed`
-// (keycloak-0 crashlooped 5× 06:43:50→06:47:23Z). Once the credential is
-// consistent in-namespace it restarts EXACTLY ONCE (idempotent per credential
-// fingerprint), so a steady-state / re-checked pass never thrashes (#3241/#3583).
-func TestReconcileSharedPGConsumerRestart(t *testing.T) {
-	h := &Handler{log: silentLogger()}
-	dep := &Deployment{ID: "dep-4878"}
-
-	const (
-		ns         = "keycloak"
-		secretName = "keycloak-database-secret"
-		stsName    = "keycloak"
-	)
-	target := sharedPGConsumerRestartTargets[secretName] // statefulset keycloak/keycloak
-	const regionAHost = "shared-pg-mesh-rw.shared-data.svc.cluster.local"
-	const regionAPassword = "E5WJ-region-A-pw"
-
-	// authoritative is the region-A hub Secret the sync just copied onto the
-	// replica's shared-data (the `src` argument).
-	authoritative := func() *corev1.Secret {
-		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: sharedPGNamespace},
-			Type:       corev1.SecretTypeOpaque,
-			Data: map[string][]byte{
-				"host":     []byte(regionAHost),
-				"password": []byte(regionAPassword),
-				"uri":      []byte("postgresql://keycloak:" + regionAPassword + "@" + regionAHost + ":5432/keycloak"),
-			},
-		}
-	}
-	// consumerSecret is the CONSUMER-namespace reflected copy with a given
-	// password — byte-identical to authoritative() when pw == regionAPassword.
-	consumerSecret := func(pw string) *corev1.Secret {
-		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: ns},
-			Type:       corev1.SecretTypeOpaque,
-			Data: map[string][]byte{
-				"host":     []byte(regionAHost),
-				"password": []byte(pw),
-				"uri":      []byte("postgresql://keycloak:" + pw + "@" + regionAHost + ":5432/keycloak"),
-			},
-		}
-	}
-	newReplica := func(t *testing.T, consumerPW string, withConsumerSecret bool) kubernetes.Interface {
-		t.Helper()
-		cs := kfake.NewSimpleClientset()
-		ctx := context.Background()
-		if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
-			t.Fatalf("create ns: %v", err)
-		}
-		if _, err := cs.AppsV1().StatefulSets(ns).Create(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: stsName, Namespace: ns}}, metav1.CreateOptions{}); err != nil {
-			t.Fatalf("create sts: %v", err)
-		}
-		if withConsumerSecret {
-			if _, err := cs.CoreV1().Secrets(ns).Create(ctx, consumerSecret(consumerPW), metav1.CreateOptions{}); err != nil {
-				t.Fatalf("create consumer secret: %v", err)
-			}
-		}
-		return cs
-	}
-	restartStampOf := func(t *testing.T, cs kubernetes.Interface) (stamp, hash string) {
-		t.Helper()
-		sts, err := cs.AppsV1().StatefulSets(ns).Get(context.Background(), stsName, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("get sts: %v", err)
-		}
-		return sts.Spec.Template.Annotations["catalyst.openova.io/restartedAt"],
-			sts.Spec.Template.Annotations[sharedPGConsumerCredHashAnnotation]
-	}
-
-	t.Run("defers-when-consumer-ns-secret-absent", func(t *testing.T) {
-		cs := newReplica(t, "", false)
-		slot := &regionSlot{key: "secondary", clientset: cs}
-		h.reconcileSharedPGConsumerRestart(context.Background(), dep, slot, secretName, target, authoritative())
-		if stamp, _ := restartStampOf(t, cs); stamp != "" {
-			t.Errorf("restarted despite the consumer-ns Secret being absent (stamp=%q) — the reflector had not propagated yet", stamp)
-		}
-	})
-
-	t.Run("defers-when-consumer-ns-secret-stale", func(t *testing.T) {
-		cs := newReplica(t, "RXq1-region-B-STALE-pw", true)
-		slot := &regionSlot{key: "secondary", clientset: cs}
-		h.reconcileSharedPGConsumerRestart(context.Background(), dep, slot, secretName, target, authoritative())
-		if stamp, _ := restartStampOf(t, cs); stamp != "" {
-			t.Errorf("restarted while the consumer-ns Secret still carried the STALE password (stamp=%q) — this is exactly the premature-restart crashloop the residual fix prevents", stamp)
-		}
-	})
-
-	t.Run("restarts-and-is-idempotent-once-consistent", func(t *testing.T) {
-		cs := newReplica(t, regionAPassword, true) // consumer-ns == authoritative
-		slot := &regionSlot{key: "secondary", clientset: cs}
-		h.reconcileSharedPGConsumerRestart(context.Background(), dep, slot, secretName, target, authoritative())
-		stamp, hash := restartStampOf(t, cs)
-		if stamp == "" {
-			t.Fatalf("did NOT restart even though the consumer-ns credential is consistent with region-A — the stale in-process password would never clear")
-		}
-		if want := sharedPGConsumerCredentialFingerprint(authoritative()); hash != want {
-			t.Errorf("cred-hash annotation = %q, want the authoritative fingerprint %q", hash, want)
-		}
-		// Idempotent re-run: consumer still consistent AND the workload is already
-		// rolled onto this fingerprint → must NOT restart again (no thrash).
-		h.reconcileSharedPGConsumerRestart(context.Background(), dep, slot, secretName, target, authoritative())
-		if stamp2, _ := restartStampOf(t, cs); stamp2 != stamp {
-			t.Errorf("idempotent re-run bumped restartedAt %q -> %q — the #3241/#3583 no-thrash contract broke", stamp, stamp2)
-		}
-	})
-
-	t.Run("re-fires-after-propagation", func(t *testing.T) {
-		// Pass 1 — consumer-ns still STALE → deferred, no restart (the hw232
-		// window where the old code fired prematurely and crashlooped).
-		cs := newReplica(t, "region-B-STALE", true)
-		slot := &regionSlot{key: "secondary", clientset: cs}
-		h.reconcileSharedPGConsumerRestart(context.Background(), dep, slot, secretName, target, authoritative())
-		if stamp, _ := restartStampOf(t, cs); stamp != "" {
-			t.Fatalf("pass 1 restarted against the stale credential (stamp=%q)", stamp)
-		}
-		// The reflector catches up: the consumer-ns Secret now carries region-A's
-		// authoritative password.
-		if _, err := cs.CoreV1().Secrets(ns).Update(context.Background(), consumerSecret(regionAPassword), metav1.UpdateOptions{}); err != nil {
-			t.Fatalf("update consumer secret to consistent: %v", err)
-		}
-		// Pass 2 — now consistent → the restart fires exactly once.
-		h.reconcileSharedPGConsumerRestart(context.Background(), dep, slot, secretName, target, authoritative())
-		if stamp, _ := restartStampOf(t, cs); stamp == "" {
-			t.Fatalf("pass 2 did NOT restart after the corrected credential propagated — the consumer would stay pinned to the stale in-process password")
-		}
-	})
 }
 
 // keycloakAdminSecretNamespace / keycloakAdminSecretName — the host namespace and
@@ -3402,118 +2463,6 @@ func seedKeycloakAdminSecret(t *testing.T, cs kubernetes.Interface, adminPasswor
 // The #4158/#4915 Keycloak admin copy is gone: bp-keycloak pushes one value to
 // every region (SEC-224). TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair
 // proves the orchestrator leaves the follower's copy alone.
-
-func seedSSOOIDCMangledSecret(t *testing.T, cs kubernetes.Interface, name, clientSecret string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: ssoOIDCMangledHostSecretsNamespace},
-	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("create %s namespace: %v", ssoOIDCMangledHostSecretsNamespace, err)
-	}
-	if _, err := cs.CoreV1().Secrets(ssoOIDCMangledHostSecretsNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ssoOIDCMangledHostSecretsNamespace,
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{"GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET": []byte(clientSecret)},
-	}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("create SSO-OIDC mangled Secret %s: %v", name, err)
-	}
-}
-
-func getSSOOIDCMangledSecret(t *testing.T, cs kubernetes.Interface, name string) (*corev1.Secret, bool) {
-	t.Helper()
-	s, err := cs.CoreV1().Secrets(ssoOIDCMangledHostSecretsNamespace).Get(context.Background(), name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, false
-	}
-	if err != nil {
-		t.Fatalf("get SSO-OIDC mangled Secret %s: %v", name, err)
-	}
-	return s, true
-}
-
-// TestSyncSSOOIDCMangledSecrets covers the #4158 best-effort cross-region per-app
-// SSO/OIDC credential sync (the layer above the #4159 DB-secret + #4162
-// admin-secret fixes): (1) region-A's RESOLVED mangled SSO Secret is delivered
-// into the replica's host `mgmt` namespace where region-B's ESO 403s and never
-// materialises it (the live grafana CreateContainerConfigError root cause); (2) a
-// source not yet resolved on region-A is skipped per-Secret (the others still
-// sync); (3) single-region is a no-op; (4) region-A (slots[0]) is NEVER written.
-func TestSyncSSOOIDCMangledSecrets(t *testing.T) {
-	h := &Handler{log: silentLogger()}
-	dep := &Deployment{ID: "dep-4158-sso"}
-	grafanaName := "grafana-sso-oidc-credentials-x-grafana-x-mgmt-vcluster"
-	harborName := "harbor-sso-oidc-credentials-x-harbor-x-mgmt-vcluster"
-
-	t.Run("region-A-resolved-sso-secret-delivered-to-replica", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		replicaCS := kfake.NewSimpleClientset()
-		// Region-A: ESO resolved the OIDC client creds from its OWN host-apiserver
-		// OpenBao auth. Region-B: NOTHING — its ESO 403s, the grafana Pod wedges
-		// CreateContainerConfigError on the absent mangled Secret.
-		seedSSOOIDCMangledSecret(t, primaryCS, grafanaName, "grafana-client-secret-A")
-		// Replica namespace must exist for the copy target.
-		if _, err := replicaCS.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: ssoOIDCMangledHostSecretsNamespace},
-		}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			t.Fatalf("create replica mgmt ns: %v", err)
-		}
-
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSSOOIDCMangledSecrets(context.Background(), dep, slots)
-
-		got, ok := getSSOOIDCMangledSecret(t, replicaCS, grafanaName)
-		if !ok {
-			t.Fatalf("replica %s missing after sync — grafana would stay CreateContainerConfigError", grafanaName)
-		}
-		if s := string(got.Data["GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET"]); s != "grafana-client-secret-A" {
-			t.Errorf("replica grafana SSO client_secret = %q, want region-A's resolved value", s)
-		}
-		// Region-A (the source) must be UNTOUCHED.
-		src, _ := getSSOOIDCMangledSecret(t, primaryCS, grafanaName)
-		if s := string(src.Data["GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET"]); s != "grafana-client-secret-A" {
-			t.Errorf("primary grafana SSO client_secret changed to %q — the source region must never be written", s)
-		}
-	})
-
-	t.Run("per-secret-source-miss-is-independent", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		replicaCS := kfake.NewSimpleClientset()
-		// Only grafana has resolved on region-A; harbor's ESO hasn't yet. The
-		// harbor miss must NOT block grafana's delivery.
-		seedSSOOIDCMangledSecret(t, primaryCS, grafanaName, "grafana-client-secret-A")
-		if _, err := replicaCS.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: ssoOIDCMangledHostSecretsNamespace},
-		}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			t.Fatalf("create replica mgmt ns: %v", err)
-		}
-		slots := []regionSlot{
-			{key: "", clientset: primaryCS},
-			{key: "secondary", clientset: replicaCS},
-		}
-		h.syncSSOOIDCMangledSecrets(context.Background(), dep, slots)
-
-		if _, ok := getSSOOIDCMangledSecret(t, replicaCS, grafanaName); !ok {
-			t.Errorf("grafana SSO Secret not delivered despite being resolved on region-A (a harbor miss must not block it)")
-		}
-		if _, ok := getSSOOIDCMangledSecret(t, replicaCS, harborName); ok {
-			t.Errorf("harbor SSO Secret unexpectedly delivered from an unresolved source")
-		}
-	})
-
-	t.Run("single-region-is-noop", func(t *testing.T) {
-		primaryCS := kfake.NewSimpleClientset()
-		seedSSOOIDCMangledSecret(t, primaryCS, grafanaName, "x")
-		// len(slots) == 1 → no replica → must return immediately, no panic.
-		h.syncSSOOIDCMangledSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}})
-	})
-}
 
 // TestPatchSecondaryCrossRegionHosts — #4436. On a 2-region shared-pg
 // Sovereign the CNPG primary's region-local `shared-pg-rw` Service exists ONLY
