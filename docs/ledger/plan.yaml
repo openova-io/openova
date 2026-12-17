@@ -10086,7 +10086,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-182]
-  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
+  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
   touches:
   - infra/providers/hetzner/**
   - products/catalyst/bootstrap/api/internal/providers/hetzner/**
@@ -10145,7 +10145,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-201]
-  after: [SVC-040]
+  after: [SOV-710, SVC-040]
   touches:
   - products/catalyst/bootstrap/api/internal/providers/aws/**
   - clusters/_template/providers/aws/**
@@ -15302,6 +15302,7 @@ packages:
   touches:
   - products/catalyst/bootstrap/api/internal/lifecycle/pools.go
   - products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go
+  - products/catalyst/bootstrap/api/internal/providers/**
   - products/catalyst/bootstrap/api/cmd/api/pools_wire.go
   - products/catalyst/bootstrap/api/cmd/api/pools_wire_test.go
   - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
