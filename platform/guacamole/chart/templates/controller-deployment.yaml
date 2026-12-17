@@ -14,6 +14,9 @@ ACC-111); and a token of audience openbao, by which it logs in to OpenBao as
 access.recording.openbaoRole to sign and verify the manifests; and the
 review rules (templates/review-rules-configmap.yaml, ACC-202), read once at
 start, whose checksum on the pod rolls it when the rule file changes.
+Once the frame renderer is rendered (templates/frame-renderer.yaml, ACC-205)
+it is told the renderer's address and mounts a token of audience
+access-frame, its credential to the renderer.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
 {{- $a := .Values.access }}
@@ -98,6 +101,13 @@ spec:
             # (:8081) takes it only from this account, catalyst-api's, by its
             # token of audience access-disposition.
             - {{ printf "--disposition-account=%s" $a.review.dispositionAccount | quote }}
+            {{- if include "bp-guacamole.frameRendererRendered" . }}
+            # The frame renderer (ACC-205, templates/frame-renderer.yaml): the
+            # tool access_session_frame and the index of a sealed recording,
+            # called with the token of audience access-frame below.
+            - {{ printf "--frame-renderer-url=http://access-frame-renderer.%s.svc.cluster.local:8090" .Release.Namespace | quote }}
+            - --frame-token-file=/var/run/secrets/access-frame/token
+            {{- end }}
           {{- $vars := dict "guacd" "ACCESS_IMAGE_GUACD" "agent" "ACCESS_IMAGE_AGENT" "dbProxy" "ACCESS_IMAGE_DB_PROXY" "toolPsql" "ACCESS_IMAGE_TOOL_PSQL" "browser" "ACCESS_IMAGE_BROWSER" }}
           {{- $set := list }}
           {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" "browser" }}
@@ -155,6 +165,11 @@ spec:
             - name: review-rules
               mountPath: /etc/access/review
               readOnly: true
+            {{- if include "bp-guacamole.frameRendererRendered" . }}
+            - name: frame-token
+              mountPath: /var/run/secrets/access-frame
+              readOnly: true
+            {{- end }}
       volumes:
         # The exec proxy's own authority (ACC-104), which session pods verify
         # its server certificate with: the key ca.crt alone, a public
@@ -189,4 +204,16 @@ spec:
         - name: review-rules
           configMap:
             name: access-review-rules
+        {{- if include "bp-guacamole.frameRendererRendered" . }}
+        # The controller's token to the frame renderer (ACC-205): audience
+        # access-frame, which the renderer has the API server review, ten
+        # minutes long, renewed by the kubelet.
+        - name: frame-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: access-frame
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
 {{- end }}

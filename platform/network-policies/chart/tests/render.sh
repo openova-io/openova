@@ -646,6 +646,38 @@ check_chart() {
       fi
     fi
   fi
+  # The frame renderer of guacamole (ACC-205): in, the access controller as
+  # its one endpoint on 8090; out, the S3 gateway of seaweedfs on 8333, which
+  # admits that one pod of guacamole and not the namespace.
+  local renderer='        app.kubernetes.io/name: access-frame-renderer'
+  if [ -e "$chart/templates/allow/guacamole.yaml" ] && [ -e "$chart/templates/allow/seaweedfs.yaml" ]; then
+    if ! render "$chart" "$w/frame.yaml" --skip-tests --set 'enforcedNamespaces={guacamole,seaweedfs}'; then
+      echo "R4: the render of guacamole and seaweedfs failed: $(tr '\n' ' ' < "$w/frame.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/frame.yaml" allow-guacamole "$w/frame-guac.yaml"
+      object "$w/frame.yaml" allow-seaweedfs "$w/frame-swfs.yaml"
+      podspec "$w/frame-guac.yaml" "$renderer" "$w/frame-pod.yaml"
+      sed -n '/^    ingress:$/,/^    egress:$/p' "$w/frame-pod.yaml" > "$w/frame-in.yaml"
+      sed -n '/^    egress:$/,$p' "$w/frame-pod.yaml" > "$w/frame-out.yaml"
+      if [ "$(grep -c -x -F '      - fromEndpoints:' "$w/frame-in.yaml")" != 1 ] \
+        || ! grep -q -x -F '            app.kubernetes.io/name: access-controller' "$w/frame-in.yaml"; then
+        echo "R4: the frame renderer of guacamole lets in another endpoint than the access controller, or none"
+        bad=1
+      fi
+      if [ "$(grep -c -x -F '      - toEndpoints:' "$w/frame-out.yaml")" != 1 ] \
+        || ! grep -q -x -F '            io.kubernetes.pod.namespace: seaweedfs' "$w/frame-out.yaml" \
+        || ! grep -q -x -F '          - port: "8333"' "$w/frame-out.yaml"; then
+        echo "R4: the frame renderer of guacamole is not let out to the S3 gateway of seaweedfs on 8333 alone"
+        bad=1
+      fi
+      if ! grep -q -x -F '          app.kubernetes.io/name: access-frame-renderer' "$w/frame-swfs.yaml" \
+        || [ "$(grep -c -x -F '          io.kubernetes.pod.namespace: guacamole' "$w/frame-swfs.yaml")" != 1 ]; then
+        echo "R4: seaweedfs does not admit the frame renderer of guacamole, or admits another pod of guacamole"
+        bad=1
+      fi
+    fi
+  fi
   rm -rf "$w/dummy"
   cp -R "$chart" "$w/dummy"
   mkdir -p "$w/dummy/templates/allow"

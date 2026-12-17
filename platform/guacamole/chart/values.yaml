@@ -60,6 +60,26 @@ access:
         memory: 128Mi
       limits:
         memory: 512Mi
+  # The frame renderer (ACC-205): headless Chromium and the same player
+  # file as the controller, which draws one frame of a sealed recording
+  # for the review tool access_session_frame and indexes each recording
+  # once it is sealed. Its own Deployment, never the controller's
+  # process (templates/frame-renderer.yaml). By digest only:
+  # .github/workflows/build-access-frame-renderer.yaml writes it after the
+  # 32 MB keyframe test passes in the image; while it is empty the chart
+  # renders no renderer and the tool refuses with renderer-unavailable.
+  frameRenderer:
+    image:
+      repository: ghcr.io/openova-io/openova/access-frame-renderer
+      digest: ""
+    imagePullSecrets:
+      - name: ghcr-pull
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
   session:
     # The two images of every session pod, by digest only; CI writes each
     # digest: guacd 1.6.0 by .github/workflows/build-bp-guacamole.yaml, the
@@ -148,7 +168,7 @@ access:
     openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
     openbaoRole: access-binder
     transitKey: access-recordings
-  # The review tools (ACC-203): five tools on port 8082 with which the review
+  # The review tools (ACC-203, ACC-205): six tools on port 8082 with which the review
   # agent reads a session and reports a finding and a verdict; none acts on a
   # session. Only agent.serviceAccount in agent.namespace calls them, with a
   # token of audience access-review; empty: no account does. No tool runs

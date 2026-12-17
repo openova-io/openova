@@ -640,7 +640,7 @@ func TestTools_Protocol(t *testing.T) {
 		}
 		names = append(names, tl.Name)
 	}
-	if !reflect.DeepEqual(names, []string{"access_session_get", "access_session_text", "access_session_rule_matches", "access_session_add_finding", "access_session_set_review"}) {
+	if !reflect.DeepEqual(names, []string{"access_session_get", "access_session_text", "access_session_frame", "access_session_rule_matches", "access_session_add_finding", "access_session_set_review"}) {
 		t.Fatalf("the tools: %q", names)
 	}
 }

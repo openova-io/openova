@@ -33,6 +33,14 @@ on 443 by its DNS name (an address outside the cluster) and through the
 in-cluster gateway, as powerdns-admin: ingress is the gateway VIP's identity,
 host and remote-node the hostNetwork cilium-envoy (hostPort 443) of the
 controller's node and of another node.
+The frame renderer (a pods entry; bp-guacamole templates/frame-renderer.yaml,
+ACC-205): in, the access controller on 8090 (the index of a sealed recording
+and the tool access_session_frame) and the kubelet's probes on 8090; out, the
+recordings bucket on the S3 gateway, seaweedfs-s3.seaweedfs.svc:8333, which
+seaweedfs.yaml admits from this pod alone. The renderer lets in only the
+controller's account, by a token review of audience access-frame: the rule
+of the namespace (_helpers.tpl) still admits the other pods of this namespace
+at the network layer.
 */ -}}
 {{- define "allow.guacamole.rules" }}
 ingress:
@@ -58,6 +66,15 @@ pods:
       - toEntities: [ingress, host, remote-node]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
+  - matchLabels: {app.kubernetes.io/name: access-frame-renderer}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
+        toPorts: [{ports: [{port: "8090", protocol: TCP}]}]
+      - fromEntities: [host]
+        toPorts: [{ports: [{port: "8090", protocol: TCP}]}]
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]

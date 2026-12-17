@@ -1,0 +1,147 @@
+name: Build access-frame-renderer
+
+# The renderer of the review tool access_session_frame (ACC-205), installed by
+# bp-guacamole beside the access controller. On every change: build the image
+# and its test stage, and run the keyframe test there on a 32 MB recording, on
+# the image's own Chromium (never on a workstation). On main: build and sign
+# the image, write its digest into the chart's values (the chart pins it by
+# digest only, and renders the renderer only once it is set) and dispatch
+# blueprint-release for the chart. The shape of access-controller-build.yaml.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/controllers/access/cmd/frame-renderer/**'
+      - 'core/controllers/access/internal/frame/**'
+      - 'core/controllers/access/internal/recording/**'
+      - 'core/controllers/access/web/**'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - '.github/workflows/build-access-frame-renderer.yaml'
+  pull_request:
+    paths:
+      - 'core/controllers/access/cmd/frame-renderer/**'
+      - 'core/controllers/access/internal/frame/**'
+      - 'core/controllers/access/internal/recording/**'
+      - 'core/controllers/access/web/**'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - '.github/workflows/build-access-frame-renderer.yaml'
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/openova-io/openova/access-frame-renderer
+  FILE: core/controllers/access/cmd/frame-renderer/Containerfile
+  VALUES: platform/guacamole/chart/values.yaml
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build the test stage
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ env.FILE }}
+          target: test
+          load: true
+          push: false
+          tags: access-frame-renderer-test:check
+          provenance: false
+      - name: Build the image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ env.FILE }}
+          load: true
+          push: false
+          tags: access-frame-renderer:check
+          provenance: false
+      # As in the renderer's pod: user 10001, a read-only root and a memory /tmp,
+      # and no network but the container's loopback, where the page is served.
+      # TestChrome_KeyframeEqualsFullReplay indexes a 32 MB synthetic screen
+      # recording and holds each frame drawn from a state byte-equal to the same
+      # frame drawn by a full replay.
+      - name: The keyframe test on a 32 MB recording, in the image's browser
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user 10001:10001 --read-only --tmpfs /tmp:mode=1777 \
+            -e ACCESS_FRAME_CHROME_MB=32 access-frame-renderer-test:check \
+            -test.run '^TestChrome_KeyframeEqualsFullReplay$' -test.v -test.count=1 -test.timeout=15m
+      - name: The image's binary refuses to start with no caller
+        run: |
+          set -euo pipefail
+          if docker run --rm --network none --user 10001:10001 --read-only access-frame-renderer:check; then
+            echo "::error::the renderer started with no --caller"; exit 1
+          fi
+
+  build:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the deploy step pushes the digest into the values
+      packages: write
+      id-token: write
+      actions: write # the dispatch of blueprint-release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set short SHA
+        id: vars
+        run: echo "sha_short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ env.FILE }}
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE }}:${{ github.sha }}
+          provenance: false
+      # Signed and attested before its digest is pinned (FND-062).
+      - name: Sign and attest the image
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.build.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Bump access.frameRenderer.image.digest in values.yaml
+        if: github.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          case "${DIGEST}" in sha256:*) ;; *) echo "::error::the build gave no digest: '${DIGEST}'"; exit 1 ;; esac
+          yq -i '.access.frameRenderer.image.digest = strenv(DIGEST)' "${VALUES}"
+          got="$(yq '.access.frameRenderer.image.digest' "${VALUES}")"
+          [ "${got}" = "${DIGEST}" ] || { echo "::error::${VALUES} holds '${got}', not ${DIGEST}"; exit 1; }
+      - name: Commit and push values.yaml bump
+        id: deploy_commit
+        if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: ${{ env.VALUES }}
+          commit-message: "deploy: bump access-frame-renderer image to ${{ steps.vars.outputs.sha_short }}"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+      # The bump commit starts no workflow ([skip ci]): this dispatch publishes the chart.
+      - name: Dispatch blueprint-release for chart re-publish
+        if: github.ref == 'refs/heads/main' && steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run blueprint-release.yaml --repo "${GITHUB_REPOSITORY}" --ref main -f blueprint=guacamole -f tree=platform
