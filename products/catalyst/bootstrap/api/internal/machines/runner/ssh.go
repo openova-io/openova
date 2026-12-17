@@ -76,14 +76,34 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 		return *t
 	}
 	defer func() { _ = client.Close() }()
+	if cfg.OSFamily == WindowsFamily {
+		return windowsFacts(ctx, cfg, env, client, check, validUntil, nil)
+	}
 	fp, osInfo := readFacts(ctx, sshCommander{client})
 	if ctx.Err() != nil {
 		return taskResult{outcome: runresult.Cancelled, message: "cancelled while the facts were read"}
+	}
+	if cfg.OSFamily == "" && osInfo.Family == "" {
+		// No os-release: a machine of no declared family may be a Windows Server.
+		id, err := readWinIdentity(ctx, envClock(env), &scanSession{client: client})
+		if err == nil && (id.Build != "" || id.InstallationType != "") {
+			return windowsFacts(ctx, cfg, env, client, check, validUntil, &id)
+		}
+		if ctx.Err() != nil {
+			return taskResult{outcome: runresult.Cancelled, message: "cancelled while the facts were read"}
+		}
 	}
 	if FingerprintMismatch(cfg.ExpectedFingerprint, fp) {
 		return taskResult{outcome: runresult.IdentityMismatch, message: "the machine at " + cfg.Address +
 			" reports another fingerprint than the one the inventory knows"}
 	}
+	return factsDone(env, check, validUntil, fp, osInfo, "")
+}
+
+// factsDone stores the facts file, and any further file, writes the completion marker
+// of the task facts and returns its result; note ends the message.
+func factsDone(env Env, check *hostKeyCheck, validUntil time.Time, fp runresult.Fingerprint, osInfo runresult.OS,
+	note string, more ...file) taskResult {
 	keys := []runresult.HostKey{*check.seen}
 	data, err := json.Marshal(factsFile{HostKeys: keys, Fingerprint: fp, OS: osInfo})
 	if err != nil {
@@ -97,8 +117,8 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 	}
 	return taskResult{
 		outcome: runresult.Succeeded,
-		message: "certificate valid until " + validUntil.UTC().Format(time.RFC3339) + " (" + certTTL.String() + ")",
-		files:   []file{{kind: KindFacts, name: FileFacts}},
+		message: "certificate valid until " + validUntil.UTC().Format(time.RFC3339) + " (" + certTTL.String() + ")" + note,
+		files:   append([]file{{kind: KindFacts, name: FileFacts}}, more...),
 		facts:   &runresult.Document{HostKeys: keys, Fingerprint: &fp, OS: &osInfo},
 	}
 }
