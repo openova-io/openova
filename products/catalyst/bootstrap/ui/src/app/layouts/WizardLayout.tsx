@@ -32,7 +32,7 @@ import { consumeProvisionFlashBanner } from '@/shared/lib/flashBanner'
  *   6. Domain       — pool subdomain or BYO domain. Admin email was
  *                     decommissioned in #762; orgEmail is now stamped
  *                     from session.email server-side (PR #759).
- *   7. Credentials  — API token per chosen provider + SSH key. Final
+ *   7. Credentials  — API token per chosen provider. Final
  *                     input before Review (#973): operators shape the
  *                     deployment first, hand over keys last. Provider
  *                     (step 3) precedes this so per-region tokens know
@@ -62,7 +62,7 @@ export const WIZARD_STEPS = [
   { id: 4, label: 'Components',   desc: 'Platform building blocks'         },
   { id: 5, label: 'Marketplace',  desc: 'Multi-Organization SaaS storefront' },
   { id: 6, label: 'Domain',       desc: 'Pool subdomain or BYO domain'     },
-  { id: 7, label: 'Credentials',  desc: 'API tokens + SSH key'             },
+  { id: 7, label: 'Credentials',  desc: 'Cloud API credentials'            },
   { id: 8, label: 'Review',       desc: 'Confirm and provision'            },
 ]
 

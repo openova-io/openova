@@ -45,7 +45,7 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	h := d.h
 	// NOTE: wizard pre-submit validation endpoints
 	// (/credentials/validate, /credentials/object-storage/validate,
-	// /sshkey/generate, /registrar/{r}/validate, /subdomains/check)
+	// /registrar/{r}/validate, /subdomains/check)
 	// are registered OUTSIDE the session group at the top of this
 	// function — they are called from the wizard BEFORE the operator
 	// authenticates and gating them on a session cookie produces a

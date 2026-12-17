@@ -1772,6 +1772,10 @@ resource "huaweicloud_compute_instance" "edge" {
 }
 
 # ── SSH key (KPS keypair) ─────────────────────────────────────────────────
+#
+# A node pool needs a password or a key pair, so every node gets this key.
+# No one holds its private half (see var.ssh_public_key): no one logs in to
+# a node with it.
 
 resource "huaweicloud_kps_keypair" "main" {
   name       = "${local.name_prefix}-key"

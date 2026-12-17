@@ -146,7 +146,6 @@ function seedStore(topology: TopologyTemplate, airgap = false) {
     regionWorkerCounts: Array.from({ length: regionCount }, () => 2),
     credentials: { api_token: 'tok-123' },
     credentialValidated: true,
-    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBdkRf2yAJ7E7g1zFJKj7xZl9Q3WkF0K3ZQp5Y7qXmHZ op@example.test',
   })
 }
 

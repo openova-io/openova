@@ -279,7 +279,7 @@ resource "hcloud_firewall" "main" {
   }
 }
 
-# ── SSH key: from wizard input, never auto-generated ──────────────────────
+# ── SSH key: made by catalyst-api, private half held by no one ───────────
 
 resource "hcloud_ssh_key" "main" {
   name       = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}"

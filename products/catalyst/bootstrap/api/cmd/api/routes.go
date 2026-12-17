@@ -109,7 +109,6 @@ func buildRouter(d routeDeps) chi.Router {
 	registerPublicDeployments(r, d)
 	registerPublicSubdomains(r, d)
 	registerPublicCredentials(r, d)
-	registerPublicSSHKey(r, d)
 	registerPublicRegistrar(r, d)
 	registerPublicTenant(r, d)
 	registerPublicSovereign(r, d)
