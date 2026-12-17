@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T10:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T10:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10328](https://github.com/openova-io/openova/issues/10328) | BSS-105 The storefront reads one offer | Other |
-| [#10331](https://github.com/openova-io/openova/issues/10331) | BSS-170 The storefront's application list is generated | Other |
-| [#10333](https://github.com/openova-io/openova/issues/10333) | AIP-243 Scribe; the Blueprint file; the evaluation check | Other |
 | [#10336](https://github.com/openova-io/openova/issues/10336) | ACC-133 Organization isolation journey | Other |
 | [#10339](https://github.com/openova-io/openova/issues/10339) | ACC-123 The console pod shell opens an access session | Other |
 | [#10343](https://github.com/openova-io/openova/issues/10343) | NET-200 Entry failover by DNS | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#10776](https://github.com/openova-io/openova/issues/10776) | INF-515 Kill route; check INF-G07 | Other |
 | [#10779](https://github.com/openova-io/openova/issues/10779) | ACC-213 Graphical database tool | Other |
 | [#10783](https://github.com/openova-io/openova/issues/10783) | SEC-207 Fence the legacy cluster-wide store | Other |
+| [#10788](https://github.com/openova-io/openova/issues/10788) | INF-930 Source type hypervisor | Other |
+| [#10791](https://github.com/openova-io/openova/issues/10791) | NET-328 Console: the cluster class is a choice, and features follow its capabili | Other |
+| [#10792](https://github.com/openova-io/openova/issues/10792) | SOV-440 The offline-key restore drill | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T10:10 | [#10790](https://github.com/openova-io/openova/pull/10790) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:04 | [#10787](https://github.com/openova-io/openova/pull/10787) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:55 | [#10786](https://github.com/openova-io/openova/pull/10786) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:49 | [#10785](https://github.com/openova-io/openova/pull/10785) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:43 | [#10782](https://github.com/openova-io/openova/pull/10782) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T02:58 | [#10744](https://github.com/openova-io/openova/pull/10744) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:17 | [#10743](https://github.com/openova-io/openova/pull/10743) | #7087 | docs(ledger): plan update |
 | 2026-12-17T01:31 | [#10742](https://github.com/openova-io/openova/pull/10742) | #7087 | docs(ledger): plan update |
-| 2026-12-17T01:30 | [#10741](https://github.com/openova-io/openova/pull/10741) | #7087 | docs(ledger): plan update |
-| 2026-12-17T01:16 | [#10740](https://github.com/openova-io/openova/pull/10740) | #7087 | docs(ledger): plan update |
 
 ---
 
