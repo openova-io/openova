@@ -40,3 +40,13 @@ deletionProtection: true
 # The patch ring of the machine: the label machines.openova.io/ring a PatchPolicy's ring
 # matches. Empty sets no label, and a policy whose rings all name the label patches it in none.
 ring: ""
+# The cloud's id of an existing server this machine adopts instead of making one;
+# empty makes a new machine. The adopt route writes it with values equal to the
+# server's observed shape. Fixed at creation. A machine with it is annotated
+# machines.openova.io/adopted "true".
+adoptCloudId: ""
+# With adoptCloudId: true only observes the server (the Workspace's management
+# policies are Observe: nothing is changed or destroyed, and removing the
+# Application leaves the server); the promote route sets false after a plan with
+# no change. Needs deletionProtection true while true. Ignored without adoptCloudId.
+adoptObserveOnly: true

@@ -50,7 +50,7 @@ run "one_machine" {
   command = plan
 
   assert {
-    condition     = huaweicloud_compute_instance.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1" && huaweicloud_networking_secgroup.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1"
+    condition     = huaweicloud_compute_instance.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1" && huaweicloud_networking_secgroup.vm[0].name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1"
     error_message = "The server and its group are not named <name_prefix>-vm-<machine_namespace>-<machine_name>."
   }
   assert {
@@ -294,7 +294,7 @@ run "second_region" {
   command = plan
   variables { region_code = "region-b" }
   assert {
-    condition     = [one(huaweicloud_compute_instance.vm.network).uuid, huaweicloud_networking_secgroup_rule.management.remote_group_id, huaweicloud_compute_instance.vm.availability_zone] == ["subnet-b-0002", "sg-b-0002", "me-east-215b"]
+    condition     = [one(huaweicloud_compute_instance.vm.network).uuid, huaweicloud_networking_secgroup_rule.management[0].remote_group_id, huaweicloud_compute_instance.vm.availability_zone] == ["subnet-b-0002", "sg-b-0002", "me-east-215b"]
     error_message = "The machine of region-b is not on the subnet, management group and zone of region-b."
   }
 }
@@ -329,7 +329,7 @@ run "name_of_70_characters_is_shortened" {
     data_disks   = [{ name = "data", size_gib = 10 }]
   }
   assert {
-    condition     = huaweicloud_compute_instance.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc" && huaweicloud_networking_secgroup.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc"
+    condition     = huaweicloud_compute_instance.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc" && huaweicloud_networking_secgroup.vm[0].name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc"
     error_message = "A server name of 70 characters is not shortened to its first 54 characters, a dash and 375535fc, or its group is not named as the server."
   }
   assert {
@@ -495,7 +495,7 @@ run "two_data_disks" {
     error_message = "A data disk is deleted by the cloud with the server: a replaced server would lose it."
   }
   assert {
-    condition     = huaweicloud_compute_instance.vm.security_group_ids == toset([huaweicloud_networking_secgroup.vm.id])
+    condition     = huaweicloud_compute_instance.vm.security_group_ids == toset([huaweicloud_networking_secgroup.vm[0].id])
     error_message = "The server is not in exactly its own security group."
   }
   assert {
@@ -517,28 +517,28 @@ run "management_rule_names_a_group" {
   }
 
   assert {
-    condition = [huaweicloud_networking_secgroup_rule.management.direction, huaweicloud_networking_secgroup_rule.management.ethertype, huaweicloud_networking_secgroup_rule.management.protocol,
-      tostring(huaweicloud_networking_secgroup_rule.management.port_range_min), tostring(huaweicloud_networking_secgroup_rule.management.port_range_max),
-    huaweicloud_networking_secgroup_rule.management.remote_group_id, huaweicloud_networking_secgroup_rule.management.security_group_id] == ["ingress", "IPv4", "tcp", "22", "22", "sg-a-0001", huaweicloud_networking_secgroup.vm.id]
+    condition = [huaweicloud_networking_secgroup_rule.management[0].direction, huaweicloud_networking_secgroup_rule.management[0].ethertype, huaweicloud_networking_secgroup_rule.management[0].protocol,
+      tostring(huaweicloud_networking_secgroup_rule.management[0].port_range_min), tostring(huaweicloud_networking_secgroup_rule.management[0].port_range_max),
+    huaweicloud_networking_secgroup_rule.management[0].remote_group_id, huaweicloud_networking_secgroup_rule.management[0].security_group_id] == ["ingress", "IPv4", "tcp", "22", "22", "sg-a-0001", huaweicloud_networking_secgroup.vm[0].id]
     error_message = "The machine's group does not let the group sg-a-0001 of the region's nodes reach TCP 22."
   }
   assert {
-    condition     = !can(cidrhost(huaweicloud_networking_secgroup_rule.management.remote_ip_prefix, 0))
+    condition     = !can(cidrhost(huaweicloud_networking_secgroup_rule.management[0].remote_ip_prefix, 0))
     error_message = "The management rule names addresses, not only the group of the region's nodes."
   }
   assert {
-    condition = { for k, r in huaweicloud_networking_secgroup_rule.ingress : k => [r.direction, r.ethertype, r.protocol, r.port_range_min, r.port_range_max, r.remote_ip_prefix, r.security_group_id == huaweicloud_networking_secgroup.vm.id] } == {
+    condition = { for k, r in huaweicloud_networking_secgroup_rule.ingress : k => [r.direction, r.ethertype, r.protocol, r.port_range_min, r.port_range_max, r.remote_ip_prefix, r.security_group_id == huaweicloud_networking_secgroup.vm[0].id] } == {
       "tcp/5432/10.20.0.0/16" = ["ingress", "IPv4", "tcp", 5432, 5432, "10.20.0.0/16", true]
       "udp/53/10.30.1.0/24"   = ["ingress", "IPv4", "udp", 53, 53, "10.30.1.0/24", true]
     }
     error_message = "The ingress rules of the machine's group are not the ingress list as given, a repeated rule once."
   }
   assert {
-    condition     = huaweicloud_networking_secgroup.vm.delete_default_rules == true
+    condition     = huaweicloud_networking_secgroup.vm[0].delete_default_rules == true
     error_message = "The machine's group keeps the cloud's default rules, which let other members of the group in."
   }
   assert {
-    condition     = { for k, r in huaweicloud_networking_secgroup_rule.egress : k => [r.direction, r.ethertype, r.remote_ip_prefix, contains(["tcp", "udp", "icmp", "icmpv6"], r.protocol), r.security_group_id == huaweicloud_networking_secgroup.vm.id] } == { IPv4 = ["egress", "IPv4", "0.0.0.0/0", false, true], IPv6 = ["egress", "IPv6", "::/0", false, true] }
+    condition     = { for k, r in huaweicloud_networking_secgroup_rule.egress : k => [r.direction, r.ethertype, r.remote_ip_prefix, contains(["tcp", "udp", "icmp", "icmpv6"], r.protocol), r.security_group_id == huaweicloud_networking_secgroup.vm[0].id] } == { IPv4 = ["egress", "IPv4", "0.0.0.0/0", false, true], IPv6 = ["egress", "IPv6", "::/0", false, true] }
     error_message = "The machine's group does not let everything out, as the cloud's default rules do."
   }
 }
@@ -546,7 +546,7 @@ run "management_rule_names_a_group" {
 # No ingress list: the management rule is the only inbound rule.
 run "no_ingress_rule_but_management" {
   assert {
-    condition     = length(huaweicloud_networking_secgroup_rule.ingress) == 0 && huaweicloud_networking_secgroup_rule.management.direction == "ingress"
+    condition     = length(huaweicloud_networking_secgroup_rule.ingress) == 0 && huaweicloud_networking_secgroup_rule.management[0].direction == "ingress"
     error_message = "The machine's group has an inbound rule other than the management rule when the ingress list is empty."
   }
 }

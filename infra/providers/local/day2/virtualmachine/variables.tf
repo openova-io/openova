@@ -57,6 +57,17 @@ variable "power_state" {
   }
 }
 
+variable "adopt_cloud_id" {
+  type        = string
+  description = "The identifier of an existing container this machine adopts. Empty: the module makes its own container. Set: the module imports that container instead of making one, and neither an image reference nor a power state replaces it, so the plan of a matching shape changes nothing. The definition makes it immutable."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = can(regex("^$|^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$", var.adopt_cloud_id))
+    error_message = "adopt_cloud_id must be empty or a cloud identifier: at most 128 letters, digits, dashes, dots and underscores, starting with a letter or digit."
+  }
+}
+
 variable "zone" {
   type        = string
   description = "Not honoured (UNSUPPORTED): every machine of this pack runs on one host."

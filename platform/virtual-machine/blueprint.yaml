@@ -163,6 +163,18 @@ spec:
         type: boolean
         default: true
         description: true keeps the VirtualMachine, and so the machine, when the Application is removed.
+      adoptCloudId:
+        type: string
+        default: ""
+        maxLength: 128
+        pattern: '^([A-Za-z0-9][-A-Za-z0-9_.]*)?$'
+        description: The cloud identifier of a running server this machine adopts instead of making one; set by the adopt route, never changed after.
+        x-catalyst-ui-hint: hidden
+      adoptObserveOnly:
+        type: boolean
+        default: true
+        description: While true the adopted server is only observed, never changed; the promote route sets false after a plan with no change.
+        x-catalyst-ui-hint: hidden
   multiInstance:
     enabled: true
     maxPerOrg: 0

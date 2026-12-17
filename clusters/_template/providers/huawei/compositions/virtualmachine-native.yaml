@@ -35,6 +35,18 @@
 # power_state become status.cloudId, status.providerId, status.privateAddress
 # and status.powerState. Deleting the VirtualMachine deletes the Workspace,
 # which destroys the server and its data disks.
+#
+# Adoption (INF-465): spec.adoptCloudId names a server that exists and that
+# no machine made; it is the module's adopt_cloud_id, whose import block
+# takes the server into the Workspace's state instead of creating one. While
+# spec.adoptObserveOnly holds (its default), the Workspace's
+# managementPolicies are ["Observe"]: the provider neither applies nor
+# deletes, so the adopted server is never changed and deleting the
+# VirtualMachine leaves it running. The promote route of the catalyst API
+# sets adoptObserveOnly to false only after a plan of the Workspace with zero
+# changes; the policies are then ["*"]. A machine with no adoptCloudId is
+# always ["*"], whatever adoptObserveOnly says, so a machine the Sovereign
+# makes is composed as before.
 apiVersion: apiextensions.crossplane.io/v1
 kind: Composition
 metadata:
@@ -63,6 +75,7 @@ spec:
                 labels:
                   compose.openova.io/workspace-class: unit
               spec:
+                managementPolicies: ["*"]
                 providerConfigRef:
                   kind: ClusterProviderConfig
                   name: cloud
@@ -96,6 +109,8 @@ spec:
                       value: native
                     - key: machine_images
                       value: "{}"
+                    - key: adopt_cloud_id
+                      value: ""
                   varFiles:
                     - source: ConfigMapKey
                       format: JSON
@@ -200,6 +215,26 @@ spec:
                   string:
                     fmt: '{"%s":{"refs":{"native":"%s"},"os_family":"%s","os_version":"%s","arch":"%s","default_user":"%s"}}'
                 toFieldPath: spec.forProvider.vars[12].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.adoptCloudId
+                toFieldPath: spec.forProvider.vars[13].value
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: spec.adoptCloudId
+                    - fromFieldPath: spec.adoptObserveOnly
+                  strategy: string
+                  string:
+                    fmt: "%s|%v"
+                toFieldPath: spec.managementPolicies
+                transforms:
+                  - type: match
+                    match:
+                      patterns:
+                        - type: regexp
+                          regexp: '^.+\|true$'
+                          result: ["Observe"]
+                      fallbackValue: ["*"]
               - type: FromCompositeFieldPath
                 fromFieldPath: spec.userDataSecretRef
                 toFieldPath: spec.forProvider.env[0].secretKeyRef

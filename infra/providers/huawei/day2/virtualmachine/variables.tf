@@ -55,6 +55,17 @@ variable "power_state" {
   }
 }
 
+variable "adopt_cloud_id" {
+  type        = string
+  description = "The cloud identifier of an existing server this machine adopts. Empty: the module makes its own server. Set: the module imports that server instead of making one and makes no security group, no rule and no image marker of its own, so the plan of a matching shape changes nothing. The definition makes it immutable."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = can(regex("^$|^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$", var.adopt_cloud_id))
+    error_message = "adopt_cloud_id must be empty or a cloud identifier: at most 128 letters, digits, dashes, dots and underscores, starting with a letter or digit."
+  }
+}
+
 variable "zone" {
   type        = string
   description = "Availability zone of the server and its data disks. Empty: the region's availability zone (availability_zone of the region's entry in regions). The definition makes it immutable."

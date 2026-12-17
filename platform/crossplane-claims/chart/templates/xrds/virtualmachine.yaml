@@ -25,10 +25,12 @@
 #      matched by name, only grow;
 #   3. zone is fixed at creation;
 #   4. network.privateAddress is fixed at creation.
-# flavor (a resize), powerState, ingress, the list of data disks and
-# stateless may change. The API server enforces every rule at admission: the
-# server-side dry run of the Flux Kustomization that applies the machine's
-# folder refuses a machine that breaks one.
+# adoptCloudId, the cloud identifier of a running server the machine adopts,
+# is fixed at creation as well. flavor (a resize), powerState, ingress, the
+# list of data disks, stateless and adoptObserveOnly may change. The API
+# server enforces every rule at admission: the server-side dry run of the
+# Flux Kustomization that applies the machine's folder refuses a machine that
+# breaks one.
 {{- $default := dig "virtualmachine" "" (.Values.defaults | default dict) }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
 {{- fail (printf "defaults.virtualmachine is %q: it must name the default Composition of VirtualMachine, such as virtualmachine-native" ($default | toString)) }}
@@ -226,6 +228,19 @@ spec:
                       maxLength: 253
                       pattern: '^[-._a-zA-Z0-9]+$'
                       description: The key of the Secret whose value is the raw cloud-config.
+                adoptCloudId:
+                  type: string
+                  default: ""
+                  maxLength: 128
+                  pattern: '^([A-Za-z0-9][-A-Za-z0-9_.]*)?$'
+                  description: Identifier in the cloud of a machine that already runs and that this machine adopts, the module's variable adopt_cloud_id. Empty creates a new machine. Fixed at creation.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: adoptCloudId is fixed at creation; a machine adopts one server. Add a new machine and remove this one.
+                adoptObserveOnly:
+                  type: boolean
+                  default: true
+                  description: Read only with adoptCloudId set. True keeps the machine's Workspace observing the adopted server, never changing or deleting it; false, set once the Workspace's plan shows no change, lets the Workspace manage the server.
             status:
               type: object
               properties:

@@ -1060,6 +1060,22 @@ func TestINFG03Composition(t *testing.T) {
 		"ingress":           {from: "spec.network.ingress", initial: "[]", transforms: toJSON},
 		"implementation":    {initial: "native"},
 		"machine_images":    {initial: "{}", combine: imageEntry},
+		"adopt_cloud_id":    {from: "spec.adoptCloudId"},
+	}
+	// The Workspace's management policies: Observe alone while the machine
+	// adopts a server and is only observed, every policy otherwise.
+	policies := map[string]any{
+		"type": "CombineFromComposite",
+		"combine": map[string]any{
+			"variables": fromField("spec.adoptCloudId", "spec.adoptObserveOnly"),
+			"strategy":  "string",
+			"string":    map[string]any{"fmt": "%s|%v"},
+		},
+		"toFieldPath": "spec.managementPolicies",
+		"transforms": []any{map[string]any{"type": "match", "match": map[string]any{
+			"patterns":      []any{map[string]any{"type": "regexp", "regexp": `^.+\|true$`, "result": []any{"Observe"}}},
+			"fallbackValue": []any{"*"},
+		}}},
 	}
 	outputs := map[string]string{"cloud_id": "status.cloudId", "provider_id": "status.providerId", "private_address": "status.privateAddress", "power_state": "status.powerState"}
 	// The variables the variable files give, by pack.
@@ -1177,6 +1193,9 @@ func TestINFG03Composition(t *testing.T) {
 				!same(keys, []string{"module", "source", "varFiles", "vars"}) || base.Str("spec", "forProvider", "source") != "Remote" {
 				t.Errorf("the base is not a unit Workspace of the provider config cloud with source, module, vars and varFiles alone: %s", g04JSON(t, base))
 			}
+			if !same(base.Get("spec", "managementPolicies"), []any{"*"}) {
+				t.Errorf("the base's managementPolicies are %s; want every policy", g04JSON(t, base.Get("spec", "managementPolicies")))
+			}
 			if got, want := base.Str("spec", "forProvider", "module"), "git::${GITOPS_REPO_URL}//infra/providers/"+pack+"/day2/virtualmachine?ref=${GITOPS_REVISION}"; got != want {
 				t.Errorf("module %q; want %q", got, want)
 			}
@@ -1292,6 +1311,8 @@ func TestINFG03Composition(t *testing.T) {
 				case p.Str("type") == "CombineFromComposite" && to == "metadata.annotations[crossplane.io/external-name]" &&
 					same(p.Get("combine"), map[string]any{"variables": []any{map[string]any{"fromFieldPath": "metadata.namespace"}, map[string]any{"fromFieldPath": "metadata.name"}}, "strategy": "string", "string": map[string]any{"fmt": "%s-%s"}}):
 					seen["external-name"]++
+				case same(p, policies):
+					seen["managementPolicies"]++
 				case p.Str("type") == "ToCompositeFieldPath" && strings.HasPrefix(from, "status.atProvider.outputs.") && outputs[strings.TrimPrefix(from, "status.atProvider.outputs.")] == to &&
 					module[strings.TrimPrefix(from, "status.atProvider.outputs.")]:
 					seen[from]++
@@ -1299,7 +1320,7 @@ func TestINFG03Composition(t *testing.T) {
 					t.Errorf("patch %d is none the Composition wants: %s", i, g04JSON(t, p))
 				}
 			}
-			want := []string{"name", "external-name", "user-data secretKeyRef", "user-data env name"}
+			want := []string{"name", "external-name", "managementPolicies", "user-data secretKeyRef", "user-data env name"}
 			for k, f := range fields {
 				if f.from != "" || f.combine != nil {
 					want = append(want, k)

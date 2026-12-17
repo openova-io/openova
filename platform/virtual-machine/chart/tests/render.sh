@@ -245,7 +245,33 @@ resolvedImage.osFamily|resolvedImage={"refs":{"native":"img-1"},"osFamily":%s}|r
 resolvedImage.osVersion|resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":%s}|resolvedImage.osVersion 0 is not a string|resolvedImage.osVersion false is not a string|resolvedImage.osVersion "" is not a name of at most 63 characters
 resolvedImage.arch|resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":"24","arch":%s}|resolvedImage.arch 0 is not a string|resolvedImage.arch false is not a string|resolvedImage.arch "" is not a name of at most 63 characters
 resolvedImage.defaultUser|resolvedImage={"refs":{"native":"img-1"},"osFamily":"linux","osVersion":"24","arch":"x86_64","defaultUser":%s}|resolvedImage.defaultUser 0 is not a string|resolvedImage.defaultUser false is not a string|resolvedImage.defaultUser "" is not a name of at most 63 characters
+adoptCloudId|adoptCloudId=%s|adoptCloudId 0 is not a string|adoptCloudId false is not a string|renders
+adoptObserveOnly|adoptObserveOnly=%s|adoptObserveOnly 0 is not true or false|renders|adoptObserveOnly  is not true or false
 ROWS
+
+# R8 Adoption: adoptCloudId names a running server the machine adopts. The spec carries it and
+#    adoptObserveOnly, true unless set false; the machine carries machines.openova.io/adopted "true"; a
+#    server only observed is never deleted with its Application, so deletionProtection false is refused.
+render "$TMP/adopt.yaml" --set-json "$APP" --set-json 'adoptCloudId="srv-0123_a.b"'
+check "R8 adoptCloudId lands in the spec with adoptObserveOnly true" \
+  test "$(q '[.spec.adoptCloudId, .spec.adoptObserveOnly] | to_json(0)' "$TMP/adopt.yaml")" = '["srv-0123_a.b",true]'
+check "R8 and nothing else of the spec changes" \
+  test "$(q '.spec | del(.adoptCloudId) | del(.adoptObserveOnly) | to_json(0)' "$TMP/adopt.yaml")" = "$(q '.spec | to_json(0)' "$TMP/one.yaml")"
+check "R8 the adopted machine carries machines.openova.io/adopted true beside keep" \
+  test "$(q '.metadata.annotations | to_json(0)' "$TMP/adopt.yaml")" = '{"helm.sh/resource-policy":"keep","machines.openova.io/adopted":"true"}'
+check "R8 a machine made new carries no adopted annotation and no adopt field" \
+  test "$(q '[(.metadata.annotations | has("machines.openova.io/adopted")), (.spec | has("adoptCloudId")), (.spec | has("adoptObserveOnly"))] | to_json(0)' "$TMP/one.yaml")" = '[false,false,false]'
+check "R8 deletionProtection false is refused while the adopted server is only observed" \
+  refused 'deletionProtection false with adoptCloudId "srv-0123_a.b" and adoptObserveOnly true: a server only observed is kept when the Application goes' \
+  --set-json 'adoptCloudId="srv-0123_a.b"' --set-json 'deletionProtection=false'
+render "$TMP/promoted.yaml" --set-json "$APP" --set-json 'adoptCloudId="srv-0123_a.b"' --set-json 'adoptObserveOnly=false' --set-json 'deletionProtection=false'
+check "R8 once promoted (adoptObserveOnly false) deletionProtection false renders, adopted and without keep" \
+  test "$(q '[.spec.adoptObserveOnly, .metadata.annotations] | to_json(0)' "$TMP/promoted.yaml")" = '[false,{"machines.openova.io/adopted":"true"}]'
+check "R8 refuses an adoptCloudId that starts with a hyphen" refused 'adoptCloudId "-srv" is not a cloud identifier' --set-json 'adoptCloudId="-srv"'
+check "R8 refuses an adoptCloudId with a blank" refused 'adoptCloudId "srv 1" is not a cloud identifier' --set-json 'adoptCloudId="srv 1"'
+check "R8 refuses an adoptCloudId longer than 128 characters" refused "adoptCloudId \"$LONGER\" is not a cloud identifier" --set-json "adoptCloudId=\"$LONGER\""
+check "R8 a 128-character adoptCloudId renders" \
+  test "$(render "$TMP/long.yaml" --set-json "adoptCloudId=\"${LONGER:126}\"" && q '.spec.adoptCloudId | length' "$TMP/long.yaml")" = 128
 
 # The values the NodePort guard renders the chart with, as it renders it: no --namespace, so default.
 helm template vm "$CHART" --include-crds -f "$CHART/ci/nodeport-render-values.yaml" >"$TMP/guard.yaml"
@@ -294,7 +320,7 @@ done
 sed -e '/^{{/d' -e 's/{{[^}]*}}/x/g' "$CHART/../../crossplane-claims/chart/templates/xrds/virtualmachine.yaml" >"$TMP/xrd.yaml"
 DEF='.spec.versions[0].schema.openAPIV3Schema.properties.spec'
 NORM='del(.. | .description?) | del(.. | ."x-kubernetes-validations"?) | del(.. | ."x-kubernetes-list-type"?) | del(.. | ."x-kubernetes-list-map-keys"?) | del(.. | .additionalProperties?) | del(.. | .dependentRequired?) | del(.. | .uniqueItems?) | del(.. | ."x-catalyst-ui-hint"?) | sort_keys(..) | to_json(0)'
-PAIRS="flavor:flavor image:image resolvedImage:resolvedImage stateless:stateless powerState:powerState zone:zone rootDiskGiB:rootDisk.properties.sizeGiB dataDisks:dataDisks privateAddress:network.properties.privateAddress ingress:network.properties.ingress userDataSecretRef:userDataSecretRef"
+PAIRS="flavor:flavor image:image resolvedImage:resolvedImage stateless:stateless powerState:powerState zone:zone rootDiskGiB:rootDisk.properties.sizeGiB dataDisks:dataDisks privateAddress:network.properties.privateAddress ingress:network.properties.ingress userDataSecretRef:userDataSecretRef adoptCloudId:adoptCloudId adoptObserveOnly:adoptObserveOnly"
 for pair in $PAIRS; do
   key=${pair%%:*} path=${pair#*:} drop=.
   case $key in rootDiskGiB) drop='del(.default)' ;; resolvedImage | userDataSecretRef) drop='del(.default) | del(.required)' ;; esac

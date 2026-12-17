@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/adoption"
 )
 
 // VirtualMachineKind is the informer kind of the VirtualMachines
@@ -68,6 +71,28 @@ func Register(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, 
 // informer cache of the clusters; bus is the audit stream every write of the
 // routes is recorded in first (a nil bus records nothing).
 func RegisterRuns(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, getenv func(string) string, bus *audit.Bus) *Runs {
+	rt := newRuns(log, factory, getenv, bus)
+	r.Post("/api/v1/sovereigns/{id}/machine-runs", rt.Request)
+	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals", rt.Approve)
+	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation", rt.Cancel)
+	return rt
+}
+
+// RegisterAdoption mounts the routes that adopt an unmanaged machine of a
+// cloud account and promote the adoption (INF-465) on r, a group behind the
+// session middleware. deps resolves the intent commit library of an
+// Organization namespace; the other arguments are those of RegisterRuns.
+func RegisterAdoption(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, getenv func(string) string, bus *audit.Bus, deps intent.DepsFunc) *Adoption {
+	rt := &Adoption{Runs: newRuns(log, factory, getenv, bus), Commit: adoption.CommitApplication, Promote: adoption.Promote}
+	rt.Ready = func(ctx context.Context, org string) (intent.Deps, error) { return intent.Ready(ctx, deps, org) }
+	r.Post("/api/v1/sovereigns/{id}/machines/{namespace}/{name}/adopt", rt.adopt)
+	r.Post("/api/v1/sovereigns/{id}/machines/{namespace}/{name}/adopt/promote", rt.promote)
+	return rt
+}
+
+// newRuns reads the clusters, the kinds and the dynamic clients from the
+// informer cache factory returns.
+func newRuns(log *slog.Logger, factory func() *k8scache.Factory, getenv func(string) string, bus *audit.Bus) *Runs {
 	rt := &Runs{Bus: bus, Log: log, FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Now: time.Now}
 	rt.Clusters = func() []string {
 		if f := factory(); f != nil {
@@ -94,9 +119,6 @@ func RegisterRuns(r chi.Router, log *slog.Logger, factory func() *k8scache.Facto
 		}
 		return f.DynamicClientFor(cluster)
 	}
-	r.Post("/api/v1/sovereigns/{id}/machine-runs", rt.Request)
-	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals", rt.Approve)
-	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation", rt.Cancel)
 	return rt
 }
 
