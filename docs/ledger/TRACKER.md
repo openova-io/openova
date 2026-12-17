@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T06:00:05Z` |
+| Last refreshed | `2026-12-17T06:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T06:05 | [#10762](https://github.com/openova-io/openova/pull/10762) | #7087 | docs(ledger): plan update |
 | 2026-12-17T05:38 | [#10760](https://github.com/openova-io/openova/pull/10760) | #7087 | docs(ledger): plan update |
 | 2026-12-17T05:28 | [#10757](https://github.com/openova-io/openova/pull/10757) | #7087 | docs(ledger): plan update |
+| 2026-12-17T06:08 | [#10756](https://github.com/openova-io/openova/pull/10756) | #10755 | ci: lower the Secret census limit to the count of the newest |
 | 2026-12-17T05:02 | [#10754](https://github.com/openova-io/openova/pull/10754) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:44 | [#10753](https://github.com/openova-io/openova/pull/10753) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:22 | [#10752](https://github.com/openova-io/openova/pull/10752) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T04:15 | [#10719](https://github.com/openova-io/openova/pull/10719) | #10715 | refactor(catalyst): read the Keycloak client secret, the adm |
 | 2026-12-16T21:07 | [#10718](https://github.com/openova-io/openova/pull/10718) | #7087 | docs(ledger): plan update |
 | 2026-12-16T21:00 | [#10717](https://github.com/openova-io/openova/pull/10717) | #7087 | docs(ledger): plan update |
-| 2026-12-16T20:25 | [#10716](https://github.com/openova-io/openova/pull/10716) | #7087 | docs(ledger): plan update |
-| 2026-12-16T20:02 | [#10714](https://github.com/openova-io/openova/pull/10714) | #7087 | docs(ledger): plan update |
 
 ---
 
