@@ -32,6 +32,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -58,6 +60,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"golang.org/x/crypto/ssh"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -741,7 +744,12 @@ type Request struct {
 	// that iteration to pick up.
 	Regions []RegionSpec `json:"regions,omitempty"`
 
-	SSHPublicKey string `json:"sshPublicKey"`
+	// SSHPublicKey is the public half of the key planted on every node.
+	// A request body never sets it (json:"-"): Validate fills it with a
+	// key whose private half no one holds, and the store keeps it on the
+	// deployment record, so a resumed or regenerated run plants the same
+	// key and the clouds do not replace the nodes.
+	SSHPublicKey string `json:"-"`
 
 	// Dynadot DNS credentials are passed through to the OpenTofu module as
 	// variables when SovereignDomainMode is "pool" (the module only writes
@@ -1137,8 +1145,15 @@ func (r *Request) Validate() error {
 	if strings.TrimSpace(r.OrgEmail) == "" {
 		return errors.New("organisation email is required (becomes initial sovereign-admin)")
 	}
+	// The nodes' SSH key is never one a person or a service holds. A
+	// deployment made before this rule keeps the key it was made with
+	// until its nodes are replaced.
 	if strings.TrimSpace(r.SSHPublicKey) == "" {
-		return errors.New("SSH public key is required (sovereign-admin break-glass + cluster bootstrap)")
+		key, err := newUnheldSSHPublicKey()
+		if err != nil {
+			return fmt.Errorf("generate the nodes' SSH key: %w", err)
+		}
+		r.SSHPublicKey = key
 	}
 
 	// GHCR pull token: required for managed-pool deployments. Phase 1
@@ -1244,6 +1259,23 @@ func ResolveProvider(r *Request) string {
 		return name
 	}
 	return regionsProvider(r.Regions)
+}
+
+// newUnheldSSHPublicKey returns the OpenSSH public half of a new Ed25519 key
+// and drops the private half before it returns. Both cloud modules plant a key
+// on every node (a Hetzner server without one gets a root password by mail, a
+// Huawei node pool needs a password or a key pair), so the nodes get a key that
+// no person and no service holds.
+func newUnheldSSHPublicKey() (string, error) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
 // normalize resolves the adapter of r.Provider and runs its Normalize on the
@@ -3390,9 +3422,9 @@ func writeTfvars(deployDir string, req Request) error {
 		// entry built from the singular fields above.
 		"regions": regions,
 
-		// SSH key — module creates an hcloud_ssh_key from this and attaches
-		// to all servers. We never generate keys here; sovereign-admin
-		// supplies the public half from their secrets manager.
+		// SSH key — the module plants it on every node, because both clouds
+		// want a key there. It is the key Validate made: no one holds its
+		// private half, so no one logs in to a node with it.
 		"ssh_public_key": req.SSHPublicKey,
 
 		// Domain

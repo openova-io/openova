@@ -166,7 +166,6 @@ routes:
   - {component: catalyst-api, method: DELETE, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: true}
   - {component: catalyst-api, method: PATCH, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill", today: C, writeClass: none, operation: machine-run, disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: POST, path: "/api/v1/sshkey/generate", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/subdomains/check", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/catalyst/v1/apps/instances", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: catalyst-api, method: POST, path: "/oidc/token", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}

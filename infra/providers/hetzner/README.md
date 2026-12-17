@@ -13,7 +13,7 @@ This module is the implementation of [`docs/RUNBOOKS.md`](../../../docs/RUNBOOKS
 | `hcloud_network.region[*]` | **One private 10.0.0.0/16 PER REGION.** Each region gets its own isolated Network — never shared across regions. See [Network](#network) below. |
 | `hcloud_network_subnet.region[*]` | One 10.0.1.0/24 subnet inside each region's Network. Uniform layout: CP at .2, workers at .10+, LB anchor at .254. |
 | `hcloud_firewall.main` | Inbound rules for 80/443 (HTTPS), 53 (DNS) and ICMP, 6443 (k3s API) from `admin_cidrs` and `provisioner_cidrs` only, and an opt-in SSH rule from `ssh_allowed_cidrs`. |
-| `hcloud_ssh_key.main` | The operator's existing SSH key (from their Hetzner project) — never auto-generated. |
+| `hcloud_ssh_key.main` | A key catalyst-api makes per deployment; no one holds its private half (see §SSH key management). |
 | `hcloud_server.control_plane[*]` (primary) | 1 node by default (`ha_enabled=false`); 3 nodes when HA is on. Cloud-init installs k3s + Flux + the bootstrap kit pointer. Attaches to `hcloud_network.region["primary"]`. |
 | `hcloud_server.worker[*]` (primary) | `worker_count` nodes (default **2** — issue #733 multi-node Sovereign). Set to 0 explicitly for solo dev/POC. |
 | `hcloud_server.secondary_control_plane[*]` | One per secondary region, single-CP. Attaches to its own region's `hcloud_network.region[<key>]`. |
@@ -339,16 +339,15 @@ The `INSTALL_K3S_VERSION` environment variable is `var.k3s_version` (default `v1
 
 ---
 
-## SSH key management — why no auto-generated keys
+## SSH key management — a key no one holds
 
-The module **requires** the operator to provide their own SSH public key via `var.ssh_public_key`. We never generate an ephemeral keypair. Rationale:
+No node of a Sovereign accepts a static SSH key that a person or a service holds. A server created without any key gets a root password by mail, so the module still requires `var.ssh_public_key` and attaches it to every server. catalyst-api makes that key for each deployment, drops the private half at once, and keeps only the public half on the deployment record, so a resumed run attaches the same key and no server is replaced. The wizard asks for no key and the request body cannot set one.
 
-1. **Break-glass continuity.** A Sovereign lives for years. An ephemeral key generated at provisioning time disappears the moment the catalyst-provisioner container restarts; at that point the only way back into the cluster is via Hetzner Console password-reset, which itself disrupts the in-cluster SPIRE identity if it forces a kubelet restart. Operator-owned keys (rooted in their corporate identity provider or hardware token) survive provisioner restarts.
-2. **Audit trail.** Hetzner logs every `hcloud_ssh_key.create` and every login that uses it. With operator-owned keys, that log directly traces back to a named human in the operator's IdP. With auto-generated keys, the log says "catalyst-provisioner did it" — useless for incident forensics.
-3. **No private-key custody problem.** Catalyst would have to store the auto-generated private key somewhere to give the operator break-glass. Either we put it in OpenBao (chicken-and-egg: OpenBao isn't running yet during Phase 0), or we ship it back to the wizard (we're now responsible for the key never leaking through the browser, the catalyst-provisioner logs, the OpenTofu state file, ...). Operator-owned keys move that custody problem to whoever's already responsible for it (the operator).
-4. **Compliance.** Most enterprise frameworks (SOC 2 CC6.1, ISO 27001 A.9.4.3) require keys to trace back to a named individual. Auto-generated, vendor-held keys fail this.
+1. **No custody.** There is no private key to store, rotate, leak through the browser or the logs, or hand over.
+2. **Break-glass** is the Hetzner console (out of band); port 22 stays closed unless `ssh_allowed_cidrs` opens it.
+3. **Existing Sovereigns** keep the key they were created with until their servers are replaced.
 
-The validation regex on `var.ssh_public_key` accepts `ssh-rsa`, `ssh-ed25519`, and `ecdsa-sha2-nistp256` formats. Recommend `ssh-ed25519` from a YubiKey-resident key for production.
+The validation regex on `var.ssh_public_key` accepts `ssh-rsa`, `ssh-ed25519`, and `ecdsa-sha2-nistp256` formats; catalyst-api sends `ssh-ed25519`.
 
 ---
 

@@ -257,7 +257,7 @@ variable "huawei_control_plane_count" {
 
 variable "ssh_public_key" {
   type        = string
-  description = "Public SSH key (OpenSSH format) attached to every ECS instance for break-glass access."
+  description = "Public SSH key (OpenSSH format) attached to every ECS instance. catalyst-api makes it and drops the private half, so no one can log in to a node with it."
   validation {
     condition     = can(regex("^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256) ", var.ssh_public_key))
     error_message = "SSH public key must be in OpenSSH format starting with ssh-rsa, ssh-ed25519, or ecdsa-sha2-nistp256."

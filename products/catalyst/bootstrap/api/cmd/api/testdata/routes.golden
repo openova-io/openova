@@ -284,7 +284,6 @@ POST /api/v1/sovereigns/{id}/marketplace handler.(*Handler).HandleSetMarketplace
 POST /api/v1/sovereigns/{id}/rbac/assign handler.(*Handler).HandleRBACAssign-fm 2
 POST /api/v1/sovereigns/{id}/schedules handler.(*Handler).HandleScheduleCreate-fm 2
 POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill routes.(*Runs).Kill-fm 2
-POST /api/v1/sshkey/generate handler.(*Handler).GenerateSSHKey-fm 1
 POST /api/v1/subdomains/check handler.(*Handler).CheckSubdomain-fm 1
 POST /catalyst/v1/apps/instances handler.(*Handler).HandleCreateInstance-fm 2
 POST /oidc/token oidcprovider.(*Provider).Token-fm 1

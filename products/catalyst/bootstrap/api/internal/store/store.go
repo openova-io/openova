@@ -241,6 +241,9 @@ type RedactedRequest struct {
 
 	Regions []provisioner.RegionSpec `json:"regions,omitempty"`
 
+	// SSHPublicKey is the public half of the nodes' key. The request
+	// never reads it from a body; the record keeps it so a resumed run
+	// plants the same key and the clouds do not replace the nodes.
 	SSHPublicKey string `json:"sshPublicKey,omitempty"`
 
 	// Dynadot credentials are persisted ONLY as the redaction marker.
