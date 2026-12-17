@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T16:15:05Z` |
+| Last refreshed | `2026-12-17T16:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T16:29 | [#10884](https://github.com/openova-io/openova/pull/10884) | #7087 | docs(ledger): plan update |
+| 2026-12-17T16:23 | [#10883](https://github.com/openova-io/openova/pull/10883) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:09 | [#10881](https://github.com/openova-io/openova/pull/10881) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:57 | [#10880](https://github.com/openova-io/openova/pull/10880) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:30 | [#10878](https://github.com/openova-io/openova/pull/10878) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T12:24 | [#10841](https://github.com/openova-io/openova/pull/10841) | docs(ledger): the ticket of INF-910 is restored |  |
 | 2026-12-17T11:53 | [#10840](https://github.com/openova-io/openova/pull/10840) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:49 | [#10838](https://github.com/openova-io/openova/pull/10838) | #7087 | docs(ledger): plan update |
-| 2026-12-17T11:40 | [#10836](https://github.com/openova-io/openova/pull/10836) | #7087 | docs(ledger): plan update |
-| 2026-12-17T15:38 | [#10834](https://github.com/openova-io/openova/pull/10834) | #10825 | feat(vm-migration): a migration prepares its machines, makes |
 
 ---
 
