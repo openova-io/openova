@@ -46084,10 +46084,19 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [INF-490, INF-515]
-  after: [FND-011, NET-133, NET-227, AIP-150, AIP-151, AIP-152, AIP-154, AIP-157, AIP-245]
+  after: [FND-011, CLD-107, SOV-190, NET-133, NET-227, SVC-180, SVC-230, CTL-207, CTL-208, CMP-022, CMP-052, CMP-053, CMP-072, CMP-082, CMP-093, CMP-101, CMP-113, CMP-123, CMP-131, CMP-141, CMP-150, BSS-108, AIP-120, AIP-150, AIP-151, AIP-152, AIP-154, AIP-157, AIP-228, AIP-245, INF-250, INF-460, INF-465, INF-930, ACC-101, ACC-122, ACC-204]
   touches:
   - products/openova-mcp/**
   - products/catalyst/bootstrap/ui/src/pages/sovereign/machine-operations/TestScopes*.tsx
+  - products/catalyst/bootstrap/api/internal/machines/routes/**
+  - products/catalyst/bootstrap/api/internal/agenttoken/restrict.go
+  - products/catalyst/bootstrap/api/internal/agenttoken/restrict_test.go
+  - products/catalyst/bootstrap/api/internal/handler/org_scope.go
+  - products/catalyst/bootstrap/api/internal/handler/org_scope_agent_test.go
+  - tests/acceptance/sovereign/internal/suite/check_inf_g07.go
+  - tests/acceptance/sovereign/internal/suite/check_inf_g07_test.go
+  - products/catalyst/bootstrap/ui/src/app/router.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/machine-operations/**
   resources: []
   flips: []
   implements: []
@@ -46097,7 +46106,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 40
+    lines: 3000
   repeatable: false
   ticket_rev: 0
   dropped: false
