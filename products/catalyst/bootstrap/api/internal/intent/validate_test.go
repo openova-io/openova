@@ -36,7 +36,12 @@ func definitionFiles(t *testing.T, root fs.FS) []string {
 		"platform/guacamole/chart/crds/accesstarget.yaml", "platform/guacamole/chart/crds/accessgrant.yaml",
 		// NET-259: the firewall routes (internal/handler/gatewayfirewall)
 		// write the WebApplicationFirewall of ADR-0038.
-		"platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml")
+		"platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml",
+		// INF-490: the machine operations policy routes
+		// (internal/machines/routes) write these kinds.
+		"platform/machine-operations/chart/crds/hardeningbaselines.yaml", "platform/machine-operations/chart/crds/machinesources.yaml",
+		"platform/machine-operations/chart/crds/maintenancewindows.yaml", "platform/machine-operations/chart/crds/patchpolicies.yaml",
+		"platform/machine-operations/chart/crds/scanpolicies.yaml")
 	sort.Strings(files)
 	return files
 }

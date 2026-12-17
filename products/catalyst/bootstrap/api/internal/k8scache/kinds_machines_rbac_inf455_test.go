@@ -20,7 +20,8 @@ import (
 // the rendered role. It holds three things:
 //   - the three rules of the group, verb by verb: machines and machinesources
 //     read-only; machineruns read, created and updated (no patch, no delete);
-//     patchpolicies and maintenancewindows read-only;
+//     patchpolicies and maintenancewindows read-only; scanpolicies and
+//     hardeningbaselines read-only (INF-490);
 //   - nothing wider: no wildcard group, resource or verb reaches the group, and
 //     the role names no other resource of it;
 //   - every kind of the group in DefaultKinds has its rule, so a kind added to
@@ -88,6 +89,8 @@ func TestMachineKindsGrantedToTheCatalystAPI(t *testing.T) {
 		"machineruns":        {"create", "get", "list", "update", "watch"},
 		"patchpolicies":      read,
 		"maintenancewindows": read,
+		"scanpolicies":       read,
+		"hardeningbaselines": read,
 	}
 	if got := slices.Sorted(maps.Keys(verbs)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 		t.Errorf("the role names %v of %s, want exactly %v", got, group, slices.Sorted(maps.Keys(want)))
