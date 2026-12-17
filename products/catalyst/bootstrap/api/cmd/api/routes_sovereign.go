@@ -5,6 +5,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterclass"
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 )
@@ -41,6 +43,9 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// The effective cloud profile of this Sovereign (internal/providersapi).
 	rg.Get("/api/v1/sovereign/cloud-profile", d.providers.Sovereign)
+	// The cluster classes admitted on this Sovereign's cloud, each with the
+	// features its capabilities allow (internal/clusterclass, ADR-0037).
+	rg.Get("/api/v1/sovereign/cluster-classes", clusterclass.New(clusterclass.ReferenceDir, cloudprofile.DefaultDir).Sovereign)
 	h := d.h
 	// Sovereign Console populated views (issue #933). Read-only
 	// endpoints the Console pages on console.<sov-fqdn>/console/*

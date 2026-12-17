@@ -27,13 +27,36 @@ const noProvider = { ...infrastructureTopologyFixture, topology: { ...infrastruc
 const named = infrastructureTopologyFixture.topology.regions[1].provider
 const providerOf = (id: string) => screen.getByTestId(id).querySelector('.cloud-list-detail-row-value')?.textContent
 
+// The admitted cluster classes the route answers (NET-328).
+const classFeature = (id: string, available: boolean, reason?: string) => ({ id, title: id, available, reason })
+const admittedClasses = {
+  provider: 'huawei',
+  classes: [
+    {
+      name: 'cce-standard-vpc',
+      kind: 'managed-byo-cilium',
+      provider: 'huawei',
+      distribution: 'cce',
+      mayHostControlPlane: false,
+      capabilities: {},
+      features: [
+        classFeature('control-plane', false, 'the class file sets mayHostControlPlane to false'),
+        classFeature('organization-workloads', true),
+        classFeature('multi-region', false, 'mesh.cilium is false on this class'),
+      ],
+    },
+  ],
+}
+
 function renderClusters(data: HierarchicalInfrastructure) {
   useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
-  globalThis.fetch = (() =>
-    Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve({ events: [], state: undefined, done: false }),
-    } as unknown as Response)) as typeof fetch
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    const body = url.endsWith('/v1/sovereign/cluster-classes')
+      ? admittedClasses
+      : { events: [], state: undefined, done: false }
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) } as unknown as Response)
+  }) as typeof fetch
 
   const rootRoute = createRootRoute({ component: () => <Outlet /> })
   const cloudRoute = createRoute({
@@ -130,6 +153,23 @@ describe('ClustersPage', () => {
     expect(providerOf('cloud-clusters-detail-provider')).toBe('unknown')
     fireEvent.click(screen.getByTestId('cloud-clusters-row-cluster-eu-helsinki-secondary'))
     expect(providerOf('cloud-clusters-detail-provider')).toBe(named)
+  })
+
+  it('opens the cluster class chooser from the header; a feature the class cannot have shows with its reason (NET-328)', async () => {
+    renderClusters(infrastructureTopologyFixture)
+    expect(screen.queryByTestId('cloud-clusters-class')).toBeNull()
+    const open = await screen.findByTestId('cloud-clusters-new-btn')
+    expect(open.textContent).toBe('Cluster classes')
+    fireEvent.click(open)
+    const drawer = screen.getByTestId('cloud-clusters-class')
+    expect(drawer.getAttribute('aria-label')).toBe('Cluster class of a region')
+    expect(drawer.querySelector('.cloud-list-drawer-title')?.textContent).toBe('Cluster class of a region')
+    fireEvent.click(await screen.findByTestId('cloud-clusters-class-chooser-radio-cce-standard-vpc'))
+    const multi = screen.getByTestId('cloud-clusters-class-chooser-feature-multi-region')
+    expect(multi.getAttribute('data-available')).toBe('false')
+    expect(multi.textContent).toContain('Not available on this class: mesh.cilium is false on this class')
+    fireEvent.click(screen.getByTestId('cloud-clusters-class-close'))
+    expect(screen.queryByTestId('cloud-clusters-class')).toBeNull()
   })
 
   it('shows unknown in the provider column for a region that has none (CLD-123)', async () => {

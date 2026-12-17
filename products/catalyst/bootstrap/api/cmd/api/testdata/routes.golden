@@ -102,6 +102,7 @@ GET /api/v1/refs/regions handler.(*Handler).HandleListRefRegions-fm 2
 GET /api/v1/sovereign/apps handler.(*Handler).HandleSovereignApps-fm 2
 GET /api/v1/sovereign/cloud handler.(*Handler).HandleSovereignCloud-fm 2
 GET /api/v1/sovereign/cloud-profile providersapi.(*Routes).Sovereign-fm 2
+GET /api/v1/sovereign/cluster-classes clusterclass.(*Routes).Sovereign-fm 2
 GET /api/v1/sovereign/cutover/events handler.(*Handler).HandleCutoverEvents-fm 2
 GET /api/v1/sovereign/cutover/status handler.(*Handler).HandleCutoverStatus-fm 2
 GET /api/v1/sovereign/jobs handler.(*Handler).HandleSovereignJobs-fm 2
