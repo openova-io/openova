@@ -999,6 +999,16 @@ The sovereign-admin takes the backup once, after the Sovereign is handed over. C
 
 Store `tofu-state.backup` offline under the sovereign-admin's custody and delete `tofu-state.wrap`. If step 2 answers that the wrapping token is not valid although it is less than one hour old, someone else unwrapped it: treat the key as disclosed, report it, and take a new backup once the key has been rotated. A gate environment takes its backup the same way with its own service account, listed in `stateKey.backupIdentities`. Restoring the key is part of the Sovereign lifecycle and is not done by hand.
 
+**Test the backup.** `sovereign-ops restore-drill` proves that the backup opens the state without the Sovereign's OpenBao, whether that OpenBao runs or not. Run it on the custody machine, which needs `bao`, `tofu` and a network path to the state bucket. The drill starts a scratch OpenBao in development mode on the loopback, restores the backup into it as transit key `tofu-state`, and lets OpenTofu read the state from the bucket through it with the encryption settings of the ownership pivot (`tofu init` and `tofu state pull`, without a lock). It only reads the bucket. It stops the scratch OpenBao and removes its folder at the end, and it passes when the state opens and holds the number of resources the cutover recorded when it pushed the state: `pivot.stateResources` of ConfigMap `catalyst/self-sovereign-cutover-status`.
+
+```sh
+sovereign-ops restore-drill --key-backup tofu-state.backup --bucket <bucket> --endpoint <https://S3 endpoint> \
+  --bucket-credentials <folder with the files access-key and secret-key> --expect-resources <pivot.stateResources> \
+  [--region <region>] [--state-key tofu-state/sovereign-base/terraform.tfstate] [--tofu-cli-config <file>]
+```
+
+`tofu init` installs the providers the state names. Without internet access, give `--tofu-cli-config` an OpenTofu CLI configuration whose `provider_installation` points at a provider mirror. The drill writes one JSON line with `result` and `evidence` on its standard output, and it exits non-zero when the backup does not open the state, when the bucket holds no state at the key, or when the number of resources differs. Gate SOV-G09 runs the same drill: it reads `pivot.stateResources` in the primary region, takes the inputs from `RESTORE_DRILL_KEY_BACKUP`, `RESTORE_DRILL_BUCKET`, `RESTORE_DRILL_ENDPOINT` and `RESTORE_DRILL_BUCKET_CREDENTIALS` (and, when set, `RESTORE_DRILL_REGION`, `RESTORE_DRILL_STATE_KEY`, `RESTORE_DRILL_TOFU_CLI_CONFIG`, `RESTORE_DRILL_BAO`, `RESTORE_DRILL_TOFU`), and runs the binary `SOVEREIGN_OPS` names or builds one from the checkout.
+
 ### 2.18 Restore OpenBao
 
 With `backup.enabled`, CronJob `openbao-backup` in namespace `openbao` takes a raft snapshot every six hours (UTC) and puts it at `s3://<backup.bucket>/<backup.prefix><region>/<UTC time>.snap`. It logs in as auth role `openbao-snapshot`, whose policy reads only `sys/storage/raft/snapshot`, reads the object's size back, and then deletes that region's snapshots older than `backup.retentionDays` (30). The bucket's endpoint and key come from Secret `backup.bucketSecretName` in namespace `openbao`. A failed run is a failed Job: `kubectl -n openbao get jobs -l app.kubernetes.io/name=openbao-backup`.
