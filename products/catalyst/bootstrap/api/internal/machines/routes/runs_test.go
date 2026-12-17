@@ -726,7 +726,8 @@ func TestRegisterRuns(t *testing.T) {
 	slices.Sort(routes)
 	if strings.Join(routes, ",") != "POST /api/v1/sovereigns/{id}/machine-runs,"+
 		"POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals,"+
-		"POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation" {
+		"POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation,"+
+		"POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill" {
 		t.Errorf("routes = %v", routes)
 	}
 	f := realCache(t, map[string][]string{"alpha": {"u"}})

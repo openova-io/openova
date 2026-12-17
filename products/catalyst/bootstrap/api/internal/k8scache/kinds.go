@@ -143,6 +143,9 @@ const (
 const (
 	KindPatchPolicy       = "patchpolicy"
 	KindMaintenanceWindow = "maintenancewindow"
+	// KindTestScope is the scope of the test runs (INF-515), whose test runs
+	// the kill route stops.
+	KindTestScope = "testscope"
 )
 
 // The registry names of the scan kinds of the machine operations Blueprint
@@ -443,6 +446,11 @@ var DefaultKinds = []Kind{
 	// the names of profiles of a published benchmark.
 	{Name: KindScanPolicy, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "scanpolicies"}, Namespaced: true, Optional: true},
 	{Name: KindHardeningBaseline, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "hardeningbaselines"}, Namespaced: true, Optional: true},
+	// INF-515 — the TestScope of bp-machine-operations. The kill route patches
+	// one annotation of it on the cluster; the cache serves it to the console.
+	// Optional as above; not sensitive: selectors, ports, approvers and the
+	// kill state.
+	{Name: KindTestScope, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "testscopes"}, Namespaced: true, Optional: true},
 	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
 	// cluster without the Blueprint has no definition of the kind.
 	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},
