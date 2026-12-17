@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T11:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T11:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10363](https://github.com/openova-io/openova/issues/10363) | PRD-303 Chat front end with the user's identity | Other |
 | [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
 | [#10368](https://github.com/openova-io/openova/issues/10368) | BSS-203 Neutral meter class | Other |
 | [#10372](https://github.com/openova-io/openova/issues/10372) | CTL-222 Batch D2: console sidebar overrides from Git | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10807](https://github.com/openova-io/openova/issues/10807) | SOV-147 Duplicate keys leave the variables ConfigMap of first boot | Other |
 | [#10808](https://github.com/openova-io/openova/issues/10808) | SOV-740 Maintenance window on the base Workspace | Other |
 | [#10814](https://github.com/openova-io/openova/issues/10814) | ACC-250 Regional brokers | Other |
+| [#10820](https://github.com/openova-io/openova/issues/10820) | INF-470 VirtualMachineSnapshot and pre-patch snapshots | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T11:06 | [#10819](https://github.com/openova-io/openova/pull/10819) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:01 | [#10818](https://github.com/openova-io/openova/pull/10818) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:51 | [#10816](https://github.com/openova-io/openova/pull/10816) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:48 | [#10815](https://github.com/openova-io/openova/pull/10815) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:46 | [#10813](https://github.com/openova-io/openova/pull/10813) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T07:08 | [#10763](https://github.com/openova-io/openova/pull/10763) | fix(ci-runner): seven light workflows run beside the bootstr |  |
 | 2026-12-17T06:05 | [#10762](https://github.com/openova-io/openova/pull/10762) | #7087 | docs(ledger): plan update |
 | 2026-12-17T05:38 | [#10760](https://github.com/openova-io/openova/pull/10760) | #7087 | docs(ledger): plan update |
-| 2026-12-17T06:20 | [#10759](https://github.com/openova-io/openova/pull/10759) | #10719 | fix(gate): the derived-secret test knows the two sign-on sec |
-| 2026-12-17T05:28 | [#10757](https://github.com/openova-io/openova/pull/10757) | #7087 | docs(ledger): plan update |
 
 ---
 
