@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T12:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T12:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -333,10 +333,10 @@ flowchart LR
 | 2026-12-17T10:04 | [#10787](https://github.com/openova-io/openova/pull/10787) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:55 | [#10786](https://github.com/openova-io/openova/pull/10786) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:49 | [#10785](https://github.com/openova-io/openova/pull/10785) | #7087 | docs(ledger): plan update |
+| 2026-12-17T12:14 | [#10784](https://github.com/openova-io/openova/pull/10784) | #10783 | fix(external-secrets-stores): fence the cluster-wide store t |
 | 2026-12-17T09:43 | [#10782](https://github.com/openova-io/openova/pull/10782) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:23 | [#10778](https://github.com/openova-io/openova/pull/10778) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:09 | [#10775](https://github.com/openova-io/openova/pull/10775) | #7087 | docs(ledger): plan update |
-| 2026-12-17T08:56 | [#10773](https://github.com/openova-io/openova/pull/10773) | #7087 | docs(ledger): plan update |
 
 ---
 
